@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Layer 2 four-scope out-of-tree guardrail runner.
+# Executes deterministic checks stored in ./guardrails/scope{1..4}*/ against the
+# target team repo (or worktree) without writing anything into the target repo.
+
+usage() {
+  cat <<'EOF'
+Usage: guardrail-runner [options]
+
+Options:
+  --target <path>       Path to target repo or worktree (default: ./<target_repo> from ./.pstack-wrapper)
+  --base <ref>          Base git ref for diff/merge-base (default: auto-detect origin/HEAD, main, master)
+  --scope <1|2|3|4|all> Scope to execute (default: all)
+  --impact-out <path>   File for Scope 3 unchanged impact candidates (default: ./artifacts/impact-candidates.txt)
+  --update-baseline     Allow Scope 4 checks to refresh ./artifacts/baselines/<merge-base-sha>.json
+  -h, --help            Show this help
+
+Check script contract:
+  Place executable scripts under ./guardrails/:
+    scope1-diff/        Diff-only checks
+    scope2-cochange/    Co-change / completeness checks
+    scope3-impact/      Emit unchanged affected paths/symbols (one per line) to stdout
+    scope4-invariants/  Repo/domain-wide invariants (Strict 0 or Baseline/Ratchet)
+
+  Exported environment variables for every check script:
+    WRAPPER_ROOT, TARGET_DIR, BASE_REF, BASE_SHA, CHANGED_FILES_FILE,
+    BASELINE_FILE, IMPACT_OUT, UPDATE_BASELINE
+EOF
+}
+
+if [[ ! -f "./.pstack-wrapper" ]]; then
+  echo "FAIL: ./.pstack-wrapper not found in $(pwd). Run from a wrapper repository root." >&2
+  exit 2
+fi
+
+read_target_repo() {
+  awk -F= '/^[[:space:]]*target_repo[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' ./.pstack-wrapper
+}
+
+TARGET=""
+BASE_REF=""
+SCOPE="all"
+IMPACT_OUT="./artifacts/impact-candidates.txt"
+UPDATE_BASELINE="0"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --target)
+      [[ $# -ge 2 ]] || { echo "FAIL: --target requires a value" >&2; exit 2; }
+      TARGET="$2"
+      shift 2
+      ;;
+    --base)
+      [[ $# -ge 2 ]] || { echo "FAIL: --base requires a value" >&2; exit 2; }
+      BASE_REF="$2"
+      shift 2
+      ;;
+    --scope)
+      [[ $# -ge 2 ]] || { echo "FAIL: --scope requires a value" >&2; exit 2; }
+      SCOPE="$2"
+      shift 2
+      ;;
+    --impact-out)
+      [[ $# -ge 2 ]] || { echo "FAIL: --impact-out requires a value" >&2; exit 2; }
+      IMPACT_OUT="$2"
+      shift 2
+      ;;
+    --update-baseline)
+      UPDATE_BASELINE="1"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "FAIL: Unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$SCOPE" in
+  all|1|2|3|4) ;;
+  *) echo "FAIL: Invalid --scope '$SCOPE' (expected 1, 2, 3, 4, or all)" >&2; exit 2 ;;
+esac
+
+if [[ -z "$TARGET" ]]; then
+  DEFAULT_REPO="$(read_target_repo)"
+  if [[ -z "$DEFAULT_REPO" ]]; then
+    echo "FAIL: target_repo is not set in ./.pstack-wrapper and --target was omitted." >&2
+    exit 2
+  fi
+  TARGET="./$DEFAULT_REPO"
+fi
+
+if ! git -C "$TARGET" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "FAIL: '$TARGET' is not a valid git working tree." >&2
+  exit 2
+fi
+
+WRAPPER_ROOT="$(pwd -P)"
+TARGET_DIR="$(cd "$TARGET" && pwd -P)"
+
+# Auto-detect base ref
+if [[ -z "$BASE_REF" ]]; then
+  for candidate in origin/HEAD main master; do
+    if git -C "$TARGET_DIR" rev-parse --verify "$candidate" >/dev/null 2>&1; then
+      BASE_REF="$candidate"
+      break
+    fi
+  done
+  if [[ -z "$BASE_REF" ]]; then
+    BASE_REF="HEAD"
+  fi
+fi
+
+BASE_SHA=""
+if git -C "$TARGET_DIR" rev-parse --verify HEAD >/dev/null 2>&1 && git -C "$TARGET_DIR" rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
+  BASE_SHA="$(git -C "$TARGET_DIR" merge-base "$BASE_REF" HEAD 2>/dev/null || git -C "$TARGET_DIR" rev-parse HEAD)"
+else
+  BASE_SHA="unborn"
+fi
+
+mkdir -p ./artifacts/baselines "$(dirname "$IMPACT_OUT")"
+BASELINE_FILE="$WRAPPER_ROOT/artifacts/baselines/${BASE_SHA}.json"
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+CHANGED_FILES_FILE="$TMP_DIR/changed-files.txt"
+{
+  if [[ "$BASE_SHA" != "unborn" ]]; then
+    git -C "$TARGET_DIR" diff --name-only "$BASE_SHA"
+  fi
+  git -C "$TARGET_DIR" ls-files --others --exclude-standard
+} | LC_ALL=C sort -u > "$CHANGED_FILES_FILE"
+
+export WRAPPER_ROOT TARGET_DIR BASE_REF BASE_SHA CHANGED_FILES_FILE BASELINE_FILE IMPACT_OUT UPDATE_BASELINE
+
+FAILURES=0
+EXECUTED=0
+
+# Check for expired guardrail exceptions in ./guardrails/exceptions.yaml
+check_exceptions() {
+  local exc_file="./guardrails/exceptions.yaml"
+  [[ -f "$exc_file" ]] || return 0
+  local today
+  today="$(date +%Y-%m-%d)"
+  while IFS= read -r line; do
+    # Match lines like: expires: "2026-01-01" or expires: 2026-01-01
+    if [[ "$line" =~ ^[[:space:]]*expires:[[:space:]]*[\"\']?([0-9]{4}-[0-9]{2}-[0-9]{2})[\"\']? ]]; then
+      local exp="${BASH_REMATCH[1]}"
+      if [[ "$exp" < "$today" ]]; then
+        echo "FAIL: Expired guardrail exception ($exp < $today) in $exc_file" >&2
+        FAILURES=$((FAILURES + 1))
+      fi
+    fi
+  done < "$exc_file"
+}
+
+run_scope_dir() {
+  local scope_num="$1"
+  local dir="$2"
+  local capture_impact="${3:-0}"
+
+  [[ -d "$dir" ]] || return 0
+
+  local script
+  local found=0
+  while IFS= read -r script; do
+    [[ -z "$script" ]] && continue
+    [[ -x "$script" ]] || continue
+    found=1
+    EXECUTED=$((EXECUTED + 1))
+    echo "[scope$scope_num] Running $script"
+    if [[ "$capture_impact" == "1" ]]; then
+      local out_file="$TMP_DIR/impact-$(basename "$script").txt"
+      if "$script" > "$out_file"; then
+        cat "$out_file" >> "$TMP_DIR/impact-raw.txt"
+      else
+        echo "FAIL: [scope$scope_num] $script exited non-zero" >&2
+        FAILURES=$((FAILURES + 1))
+      fi
+    else
+      if ! "$script"; then
+        echo "FAIL: [scope$scope_num] $script exited non-zero" >&2
+        FAILURES=$((FAILURES + 1))
+      fi
+    fi
+  done < <(find "$dir" -maxdepth 1 -type f | LC_ALL=C sort)
+
+  if [[ "$found" == "0" ]]; then
+    echo "[scope$scope_num] No executable checks in $dir (skipped)"
+  fi
+}
+
+echo "guardrail-runner: target=$TARGET_DIR base=$BASE_REF ($BASE_SHA) scope=$SCOPE"
+check_exceptions
+
+if [[ "$SCOPE" == "all" || "$SCOPE" == "1" ]]; then
+  run_scope_dir 1 "./guardrails/scope1-diff" 0
+fi
+
+if [[ "$SCOPE" == "all" || "$SCOPE" == "2" ]]; then
+  run_scope_dir 2 "./guardrails/scope2-cochange" 0
+fi
+
+if [[ "$SCOPE" == "all" || "$SCOPE" == "3" ]]; then
+  : > "$TMP_DIR/impact-raw.txt"
+  run_scope_dir 3 "./guardrails/scope3-impact" 1
+  if [[ -s "$TMP_DIR/impact-raw.txt" ]]; then
+    # Exclude files already in the diff so impact-candidates.txt highlights unchanged callers
+    LC_ALL=C sort -u "$TMP_DIR/impact-raw.txt" \
+      | LC_ALL=C comm -23 - "$CHANGED_FILES_FILE" > "$IMPACT_OUT"
+    echo "[scope3] Wrote $(wc -l < "$IMPACT_OUT" | tr -d ' ') unchanged impact candidate(s) to $IMPACT_OUT"
+  else
+    : > "$IMPACT_OUT"
+  fi
+fi
+
+if [[ "$SCOPE" == "all" || "$SCOPE" == "4" ]]; then
+  run_scope_dir 4 "./guardrails/scope4-invariants" 0
+fi
+
+if [[ "$FAILURES" -gt 0 ]]; then
+  echo "FAIL: guardrail-runner finished with $FAILURES failure(s) across $EXECUTED check(s)." >&2
+  exit 1
+fi
+
+echo "PASS: guardrail-runner ($EXECUTED check(s) passed; baseline=$BASELINE_FILE)"
