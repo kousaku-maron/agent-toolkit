@@ -1,5 +1,7 @@
 # pstack-out-of-tree
 
+> **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
+
 Out-of-tree wrapper and overlay framework for running [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against team-managed repositories with **zero team-repo pollution**.
 
 Instead of forking `pstack` (550+ files), this repository stays tiny (~15 files) and layers cleanly on top of `pstack-claude` using its native **Project Playbooks** (`~/.agents/playbooks/`) and a private **Wrapper Repository (`<wrapped_target_repo>`)** around each product repo.
