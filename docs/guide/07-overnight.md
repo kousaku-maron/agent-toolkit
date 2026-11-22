@@ -87,7 +87,7 @@ A whole program, such as a migration across many packages, has no playbook of it
 
 ## Run many projects in parallel
 
-A coordinator agent (such as the self-hosted Chief of Staff orchestrator in `$BOT_HOME/orchestrator/`) directs subagents in isolated worktrees/containers so work continues while your laptop is closed. Each agent it starts reads [`worker.md`](../../skills/poteto-mode/worker.md) first, holds to the kickoff's bar, decides reversible calls instead of blocking, and opens verified draft PRs for review.
+In **T3 Code**, one coordinator thread can direct parallel `delegate_task(isolation: "worktree", mode: "async")` workers across Claude, Codex, and Antigravity — and target a linked always-on home Windows PC (`t3_environment_links` / `environmentId`) so work continues while your laptop is closed. Each delegated worker reads [`worker.md`](../../skills/poteto-mode/worker.md) first, holds to the kickoff's bar, decides reversible calls instead of blocking, and opens verified draft PRs for review.
 
 A few habits help:
 
@@ -108,7 +108,7 @@ Every loop above still waits for you to start it. A scheduled or event-driven au
 - Every stage can stop the line. Triage can decide the report is expected behavior, repro can fail to reproduce it, and the fixer can judge the change too risky. Each of those outcomes is useful, because it keeps bad work from reaching the next stage, where it costs more to undo.
 - Every stage hands over evidence. Repro attaches screenshots and logs of the broken state, and the fix attaches before-and-after proof under `$BOT_HOME/artifacts/`. A human can then check that the agent fixed the right thing before reading a line of code.
 
-In `my-pstack`, Cursor's `benny` pack has been removed (it required Cursor Automations and committing into team repos); the same triage → reproduce → fix → prove pipeline lives in the self-hosted `$BOT_HOME/orchestrator/` + Discord setup instead.
+In `my-pstack`, Cursor's `benny` pack has been removed (it required Cursor Automations and committing into team repos); the same triage → reproduce → fix → prove pipeline runs natively on **T3 Code `schedule_task`** (`interval`, `fixed_time`, or HMAC-signed `webhook`) + Linked Environments (home Windows PC) + optional Discord bridge in `$BOT_HOME`.
 
 **Pitfall:** a duration is not a finish condition. "work on this for 4 hours" gives the agent nothing to check, and you'll wake up to four hours of motion instead of a result. Give `/loop` a predicate that can pass or fail.
 

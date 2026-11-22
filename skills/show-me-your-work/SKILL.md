@@ -52,7 +52,7 @@ Always store the log out-of-tree at `$BOT_HOME/artifacts/<task-id>/decision-log.
 
 ## Audit the log against the transcript
 
-At the end of the run, before handing back, check the log told the truth. Read this run's transcript from the active harness's workspace-scoped transcript directory (see `../../docs/harness/claude-code.md`). Never glob across unrelated workspaces. Walk this run's rows against what actually happened. Each stretch of them begins at one of this run's `start` rows, or at the first row if this run created the log, and ends at the next `start` row of another run:
+At the end of the run, before handing back, check the log told the truth. Read this run's trail via T3 Code (`t3_thread_read(view="activity")`) or the active provider's workspace-scoped transcript directory (see `../../docs/harness/t3-code.md`). Never read unrelated workspaces. Walk this run's rows against what actually happened. Each stretch of them begins at one of this run's `start` rows, or at the first row if this run created the log, and ends at the next `start` row of another run:
 
 - Check that every row maps to a real decision or action.
 - Check that each row's evidence resolves and shows what the row claims.
@@ -62,7 +62,7 @@ Correct the log, not the story. The audit never edits or removes a row, even an 
 
 ## Cross-model review of the trail
 
-Before handing back, spawn a subagent on another vendor's model than the one that did the work (picked from `$BOT_HOME/profiles/_global/models.yaml`). Self-review is not a substitute. The subagent reads the audit trail and the run's transcript, then flags what the user should pay attention to. Not a redo of the work, a scan for what's suboptimal or risky. Pick each subagent's reasoning level for the job, per the Subagents section of the **poteto-mode** skill.
+Before handing back, spawn a subagent via T3 Code `delegate_task` on another vendor's provider/model than the one that did the work (picked from `$BOT_HOME/profiles/_global/models.yaml`). Self-review is not a substitute. The subagent reads the audit trail and the run's thread/transcript, then flags what the user should pay attention to. Not a redo of the work, a scan for what's suboptimal or risky. Pick the model/options per the Subagents section of the **poteto-mode** skill.
 
 - Decisions logged with weak or absent evidence.
 - Verification steps skipped or claimed without proof in the transcript.

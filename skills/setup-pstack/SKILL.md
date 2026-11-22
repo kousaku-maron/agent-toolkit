@@ -1,19 +1,24 @@
 ---
 name: setup-pstack
-description: Configure which models my-pstack uses per role and at what reasoning budget. Detects your available models across your active harness and writes `$BOT_HOME/profiles/_global/models.yaml` so every harness shares one source of truth. Use for /setup-pstack, "configure pstack models", "pstack budget", or changing pstack's model choices.
+description: Configure which T3 Code providers, models, and reasoning options my-pstack uses per role. Calls `orchestrator_capabilities` and writes `$BOT_HOME/profiles/_global/models.yaml` as the single source of truth. Use for /setup-pstack, "configure pstack models", "pstack budget", or changing pstack's model choices.
 ---
 
-# Setup pstack
+# Setup pstack (T3 Code)
 
-Write `$BOT_HOME/profiles/_global/models.yaml` (default `$BOT_HOME`: `~/Workspace/maron/my-bot-workspace`), a harness-neutral YAML configuration that sets my-pstack's model and reasoning effort per role across Claude Code, Codex, Antigravity, Cursor, and self-hosted orchestrator workers.
+Write `$BOT_HOME/profiles/_global/models.yaml` (default `$BOT_HOME`: `~/Workspace/maron/my-bot-workspace`), storing exact T3 Code `delegate_task` targets (`providerInstanceId`, `model`, `options`) per role across enabled providers (`claudeAgent`, `codex`, `antigravity`, etc.).
 
 Never write model configuration files into a team repository or into `CLAUDE.md` / `AGENTS.md`.
 
 ## Steps
 
-### 1. Detect available models
+### 1. Detect available providers, models, and options
 
-Enumerate the providers and models available in this session (e.g., `orchestrator_capabilities` in T3 Code, the subagent tool schema in Claude Code/Codex, or the active CLI's model catalog). If you cannot detect any, ask the user to confirm the provider/model IDs they have access to. Never write a model ID you have not confirmed is available. The aliases `inherit-parent` and `auto` are always valid.
+Call `orchestrator_capabilities` once (if not already called in this thread). Record every enabled provider (`canRunChildTask: true`), its available `models`, and each model's exact reasoning option key and allowed values:
+- `claudeAgent` → `options.effort`
+- `codex` → `options.reasoningEffort`
+- `antigravity` → `options.thought_level`
+
+Use `orchestrator_capabilities(search=...)` only if a requested catalog model was omitted from the short list. Never write a provider or model you have not confirmed is enabled. The aliases `inherit-parent` and `auto` are always valid.
 
 ### 2. Load current state
 
@@ -21,73 +26,79 @@ If `$BOT_HOME/profiles/_global/models.yaml` already exists, read it and treat it
 
 ### 3. Budget, map, and confirm
 
-**(a) Ask for a budget.** Prefer structured multiple-choice over free text. Offer these three options with these exact labels, naming the current budget when `models.yaml` already records one:
+**(a) Ask for a budget.** Use `ask_question` with these three exact options, naming the current budget when `models.yaml` already records one:
 
 - `large — xhigh reasoning`
 - `medium — high reasoning`
 - `small — medium reasoning`
 
-**(b) Apply it.** Start from the defaults and preserve any role the user explicitly customized by provider/family, list, or alias (`inherit-parent`, `auto`). Each role has a target effort moved by the budget on the ladder `xhigh` > `high` > `medium` > `low`: `large` keeps the default, `medium` lowers one step, and `small` lowers two steps. No role runs above `xhigh`. `inherit-parent` and `auto` do not change. If a target effort is unavailable for a model, pick the highest available effort at or below the target, else mark the role as needing a choice.
+**(b) Apply it.** Start from the defaults and preserve any role the user explicitly customized by `providerInstanceId`, model list, or alias (`inherit-parent`, `auto`). Move each role's reasoning level on the ladder `xhigh` > `high` > `medium` > `low`: `large` keeps the default, `medium` lowers one step, and `small` lowers two steps. Map the resulting level to the provider's native option key (`effort` / `reasoningEffort` / `thought_level`). No role runs above `xhigh`. `inherit-parent` and `auto` do not change. If a target level is unavailable for a model, pick the highest available level at or below the target, else mark the role as needing a choice.
 
-**(c) Show the roles and confirm.** Show every role with its provider, model, and effort, marking any unavailable entry as needing a choice. Ask whether to accept as-is or change specific roles, offering detected models plus `inherit-parent` and `auto`. For panel roles (`arena_runners`, `interrogate_reviewers`), the value is an ordered list and one subagent runs per entry. `arena_cross_judge_pool` is an ordered preference list; Arena picks the first entry from a different vendor than the parent (never `inherit-parent` or `auto`). `swarm_workers` is the default worker model unless a task assigns per-arm models.
+**(c) Show the roles and confirm.** Show every role with its `providerInstanceId`, `model`, and `options`, marking any disabled or unavailable entry as needing a choice. Ask whether to accept as-is or change specific roles. For panel roles (`arena_runners`, `interrogate_reviewers`), one `delegate_task` runs per list entry — prefer cross-vendor coverage across enabled providers (`claudeAgent` + `codex` + `antigravity`). `arena_cross_judge_pool` is an ordered preference list; Arena picks the first entry from a different vendor than the parent (never `inherit-parent` or `auto`). `swarm_workers` is the default worker target unless a task assigns per-arm targets.
 
 ### 4. Validate
 
-Every non-alias model and effort written must be valid for its target harness (see `../../docs/harness/claude-code.md`). If any chosen model is unavailable, stop and ask again.
+Every non-alias `providerInstanceId`, `model`, and `options` entry must match `orchestrator_capabilities` (see `../../docs/harness/t3-code.md`). If any chosen entry is unavailable or disabled, stop and ask again.
 
 ### 5. Write `$BOT_HOME/profiles/_global/models.yaml`
 
-Create parent directories if missing and overwrite `$BOT_HOME/profiles/_global/models.yaml` idempotently. Shape:
+Create parent directories if missing and overwrite `$BOT_HOME/profiles/_global/models.yaml` idempotently. Shape (each role maps 1:1 to T3 Code `delegate_task.target`):
 
 ```yaml
-# my-pstack harness-neutral model configuration
-# Delete a role entry to fall back to skill defaults.
-# Use `inherit-parent` or `auto` to run a role on the parent session model.
-schema_version: 1
+# my-pstack T3 Code model configuration
+# Each entry maps directly to delegate_task.target ({ providerInstanceId, model, options }).
+# Use `inherit-parent` or `auto` to run a role on the current thread's model.
+schema_version: 2
+harness: t3-code
 defaults_version: 3
 budget: large # large (xhigh) | medium (high) | small (medium)
 
 roles:
   feature_refactoring:
-    provider: claudeAgent
+    providerInstanceId: claudeAgent
     model: claude-opus-5-5
-    effort: xhigh
+    options: { effort: xhigh }
   bug_fix:
-    provider: claudeAgent
+    providerInstanceId: claudeAgent
     model: claude-opus-5-5
-    effort: xhigh
+    options: { effort: xhigh }
   perf_issue:
-    provider: claudeAgent
+    providerInstanceId: claudeAgent
     model: claude-opus-5-5
-    effort: xhigh
+    options: { effort: xhigh }
   hillclimb:
-    provider: claudeAgent
+    providerInstanceId: claudeAgent
     model: claude-opus-5-5
-    effort: xhigh
+    options: { effort: xhigh }
   judgment_and_prose:
-    provider: claudeAgent
+    providerInstanceId: claudeAgent
     model: claude-opus-5-5
-    effort: xhigh
+    options: { effort: xhigh }
   swarm_workers:
-    provider: claudeAgent
+    providerInstanceId: claudeAgent
     model: claude-opus-5-5
-    effort: high
+    options: { effort: high }
+  routine_ops:
+    providerInstanceId: antigravity
+    model: gemini-3.8-flash
+    options: { thought_level: low }
   arena_runners:
-    - { provider: claudeAgent, model: claude-fable-5-2, effort: high }
-    - { provider: claudeAgent, model: claude-opus-5-5, effort: high }
-    - { provider: antigravity, model: gemini-4-neon, effort: xhigh }
+    - { providerInstanceId: claudeAgent, model: claude-opus-5-5, options: { effort: high } }
+    - { providerInstanceId: codex, model: gpt-6.2-sol, options: { reasoningEffort: high } }
+    - { providerInstanceId: antigravity, model: gemini-4-neon, options: { thought_level: xhigh } }
   arena_cross_judge_pool:
-    - { provider: claudeAgent, model: claude-opus-5-5, effort: high }
-    - { provider: antigravity, model: gemini-4-neon, effort: xhigh }
+    - { providerInstanceId: claudeAgent, model: claude-opus-5-5, options: { effort: high } }
+    - { providerInstanceId: codex, model: gpt-6.2-sol, options: { reasoningEffort: high } }
+    - { providerInstanceId: antigravity, model: gemini-4-neon, options: { thought_level: xhigh } }
   interrogate_reviewers:
-    - { provider: claudeAgent, model: claude-fable-5-2, effort: high }
-    - { provider: claudeAgent, model: claude-opus-5-5, effort: high }
-    - { provider: antigravity, model: gemini-4-neon, effort: xhigh }
+    - { providerInstanceId: claudeAgent, model: claude-fable-5-2, options: { effort: high } }
+    - { providerInstanceId: codex, model: gpt-6.2-sol, options: { reasoningEffort: high } }
+    - { providerInstanceId: antigravity, model: gemini-4-neon, options: { thought_level: xhigh } }
 ```
 
 ### 6. Confirm
 
-Tell the user `$BOT_HOME/profiles/_global/models.yaml` was written and applies to all harnesses reading `$BOT_HOME`. Re-running this skill updates it.
+Tell the user `$BOT_HOME/profiles/_global/models.yaml` was written and applies to all future T3 Code threads reading `$BOT_HOME`. Re-running this skill updates it.
 
 ### 7. Offer an out-of-tree verification skill (optional)
 

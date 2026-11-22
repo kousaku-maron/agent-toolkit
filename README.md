@@ -1,13 +1,13 @@
-# my-pstack (personal customization of `pstack`)
+# my-pstack (personal customization of `pstack` for T3 Code)
 
-Personal customization of Lauren Tan (`@poteto`)'s [`cursor/plugins/pstack`](https://github.com/cursor/plugins/tree/main/pstack), tuned for:
+Personal customization of Lauren Tan (`@poteto`)'s [`cursor/plugins/pstack`](https://github.com/cursor/plugins/tree/main/pstack), standardized on **T3 Code** as the primary harness and tuned for:
 
 1. **Zero team-repo pollution**: repo-specific verification skills, formal checks, 4-scope deterministic guardrails, and decision logs live out-of-tree in a private workspace repository (`$BOT_HOME`, default `~/Workspace/maron/my-bot-workspace`).
 2. **Four-scope out-of-tree guardrails**: Layer 1 team CI + Layer 2 (`$BOT_HOME/tools/guardrail-runner`) covering Diff-only, Co-change/completeness, Impact Scope (unchanged callers fed to `/blast-radius` & `/interrogate`), and Domain/Repo-wide invariants (Strict 0 or Baseline/Ratchet).
 3. **Trust Ladder (no unattended auto-merge)**: `autopilot-stack` is the default autonomous playbook; merges and high-risk domains require explicit human approval.
-4. **Harness-neutral & self-hosted**: works across Claude Code, Codex, Antigravity (T3 Code), Cursor, and a self-hosted Windows (WSL2 + Docker + Tailscale) orchestrator + Discord.
+4. **T3 Code native orchestration**: uses T3 Code's `orchestrator_capabilities` + `delegate_task` (cross-provider Claude / Codex / Antigravity + `isolation: "worktree"`), `schedule_task` (interval / cron / webhook), `link_pull_request` + `watch_pull_request`, `request_secret`, `preview_*` / `device_*`, and Linked Environments (`environmentId`) for the always-on home Windows PC.
 
-See [`CUSTOMIZATION_POLICY.md`](./CUSTOMIZATION_POLICY.md) for the complete Keep / Modify / Extend / Delete matrix and [`scripts/sync-upstream-pstack.sh`](./scripts/sync-upstream-pstack.sh) for syncing upstream `cursor/plugins/pstack` updates via `upstream-pstack`.
+See [`CUSTOMIZATION_POLICY.md`](./CUSTOMIZATION_POLICY.md), [`docs/harness/t3-code.md`](./docs/harness/t3-code.md), and [`scripts/sync-upstream-pstack.sh`](./scripts/sync-upstream-pstack.sh).
 
 ---
 
@@ -22,8 +22,8 @@ there's a growing sense that ai writes too much slop code. i agree. i don't want
 ## setup & sync
 
 1. Set `BOT_HOME` (default `~/Workspace/maron/my-bot-workspace`) and `MY_PSTACK_HOME` (default `~/Workspace/maron/my-pstack`).
-2. Read the [multi-harness adapter](./docs/harness/claude-code.md) for your active harness (Claude Code, Codex, Antigravity, or self-hosted orchestrator).
-3. Run [`/setup-pstack`](./skills/setup-pstack/SKILL.md) to write `$BOT_HOME/profiles/_global/models.yaml`.
+2. Read the [T3 Code primary harness adapter](./docs/harness/t3-code.md) (or [`docs/harness/claude-code.md`](./docs/harness/claude-code.md) when running standalone Claude Code CLI).
+3. Run [`/setup-pstack`](./skills/setup-pstack/SKILL.md) inside T3 Code to inspect `orchestrator_capabilities` and write `$BOT_HOME/profiles/_global/models.yaml`.
 4. Sync upstream updates anytime with:
 
 ```bash
@@ -137,7 +137,7 @@ to keep [`/poteto-mode`](./skills/poteto-mode/SKILL.md) on across turns, pick it
 | [`/swarm`](./skills/swarm/SKILL.md) | you want N parallel workers across different slices or races, then one aggregated report. |
 | [`/interrogate`](./skills/interrogate/SKILL.md) | you have a diff and want different models to try to break it, keeping only findings a run proves. |
 | [`/automate-me`](./skills/automate-me/SKILL.md) | you want your own `-mode` skill, drafted from how you've actually worked. |
-| [`/make-bot-ui`](./skills/make-bot-ui/SKILL.md) | you want a page or dashboard whose buttons talk to your self-hosted orchestrator over its local webhook API and Tailscale. |
+| [`/make-bot-ui`](./skills/make-bot-ui/SKILL.md) | you want a page, dashboard, or Discord bridge that wakes a T3 Code webhook `schedule_task` over HTTPS/Tailscale with HMAC `request_secret` handoff. |
 | [`/setup-pstack`](./skills/setup-pstack/SKILL.md) | you want to pick which models `my-pstack` uses per role. detects your models and writes `$BOT_HOME/profiles/_global/models.yaml`. |
 | [`/reflect`](./skills/reflect/SKILL.md) | a long task landed and you want the recipe captured as an edit in `$MY_PSTACK_HOME` or `$BOT_HOME`. |
 | [`/correct`](./skills/correct/SKILL.md) | you keep correcting agents for the same mistakes. encodes immediate deterministic checks into `$BOT_HOME/profiles/<repo>/guardrails/` (4 scopes) and queues optional team-wide PR proposals separately. |
@@ -258,10 +258,10 @@ twenty-four short skills, one principle each. `poteto-mode` indexes them inline 
 
 Things intentionally kept out of `my-pstack` and out of team repositories live in your separate private workspace repo (`$BOT_HOME`):
 
-- `$BOT_HOME/profiles/_global/models.yaml` — per-role model and effort choices.
+- `$BOT_HOME/profiles/_global/models.yaml` — per-role T3 Code `delegate_task` targets (`providerInstanceId`, `model`, `options`).
 - `$BOT_HOME/profiles/<repo>/` — repo-specific `profile.yaml`, 4-scope deterministic `guardrails/`, out-of-tree `verify/` skills & feature maps, and `formal/` models.
 - `$BOT_HOME/tools/` — `cleanliness-gate.sh` and `guardrail-runner`.
-- `$BOT_HOME/orchestrator/` — self-hosted Windows (WSL2 + Docker + Tailscale) orchestrator and Discord integration (replacing upstream's Cursor-only `automations/benny/` pack).
+- `$BOT_HOME/ui/` & optional Discord bridge — wakes T3 Code `schedule_task` webhooks over Tailscale, running on your linked always-on home Windows PC (`t3_environment_links`).
 
 ## license
 

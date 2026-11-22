@@ -26,7 +26,7 @@ Update mode changes the rest of the flow:
 
 ### 1. Mine their history
 
-Locate the active workspace's transcripts using the active harness's scoped transcript path (see `../../docs/harness/claude-code.md` — e.g., Claude Code `~/.claude/projects/<slug>/`, Antigravity `<appDataDir>/brain/<conversation-id>/.system_generated/logs/`, or orchestrator `$BOT_HOME/artifacts/`). Use only the scoped workspace/project path. Never glob across unrelated workspaces or private chats from other projects.
+Locate the active project's conversation history via T3 Code (`t3_thread_list` + `t3_thread_read` scoped to the active project) or the active provider's workspace-scoped transcript path (see `../../docs/harness/t3-code.md`). Use only the scoped project/workspace path. Never read private threads from unrelated projects.
 
 Survey recent agent conversations within that scope for recurring patterns. Run multiple parallel subagents across slices of history (e.g. last 2-4 weeks, split into 3 slices so each has enough material). Pick each subagent's reasoning level for the job, per the Subagents section of the **poteto-mode** skill. Each slice mining subagent reads transcripts from the scoped path the parent provides, looks for the signals below, and returns a short structured list of patterns it saw with evidence pointers. Default signals worth hunting:
 
