@@ -1,6 +1,9 @@
 # Team-managed target repository (NEVER committed to the wrapper repo)
 /__TARGET_REPO__/
 
+# Machine-local playbook symlinks (re-created via install.sh --wrapper .)
+/.agents/playbooks/
+
 # Isolated target-repo worktrees and run artifacts
 /worktrees/
 /artifacts/

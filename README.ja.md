@@ -4,7 +4,7 @@
 
 [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) を**チーム管理リポジトリを一切汚さず（out-of-tree）**に運用するための、ラッパー＆オーバーレイ基盤です。
 
-`pstack` 本体（550ファイル超）を fork する代わりに、このリポジトリは最小限の構成に留め、`pstack-claude` 標準の **Project Playbooks**（`~/.agents/playbooks/`）と、プロダクトごとの個人用 **Wrapper Repository（`<wrapped_target_repo>`）** でチームリポジトリの外側から制御します。
+`pstack` 本体（550ファイル超）を fork する代わりに、このリポジトリは最小限の構成に留め、案件ラッパー内限定の **Project Playbooks**（`<wrapped_target_repo>/.agents/playbooks/`）と個人用 **Wrapper Repository（`<wrapped_target_repo>`）** でチームリポジトリの外側から制御します。ラッパー外の普段のリポジトリには一切干渉しません（グローバルは `session hook: off`、ラッパー内だけ `session hook: on`）。
 
 ---
 
@@ -35,8 +35,7 @@
 
 実行すると以下が構成されます：
 - `~/.config/pstack-out-of-tree` → このリポジトリへのシンボリックリンク
-- `~/.agents/playbooks/wrapper-*.md` → `playbooks/` へのシンボリックリンク
-- `~/.claude/pstack-models.md`（未作成の場合のみ `config/pstack-models.md` から初期生成）
+- `~/.claude/pstack-models.md`（未作成の場合のみ `config/pstack-models.md` から初期生成。既定 `session hook: off` のため、普段の非ラッパー repo は素の Claude Code のまま動き、使いたいときだけ `/pstack:poteto-mode` で起動できます）
 - `pstack-claude` が導入済みなら `check-playbooks.mjs` を実行し、全 playbook のアンカー文言が上流と一致しているか検証
 
 ### 3. チームリポジトリをラップして使い始める
@@ -45,6 +44,12 @@
 ./scripts/init-wrapper.sh ~/Workspace/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
 cd ~/Workspace/wrap-my-app
 claude
+```
+
+各ラッパーには専用の `.claude/pstack-models.md`（`session hook: on`）と `.agents/playbooks/wrapper-*.md` シンボリックリンク（gitignore 対象）が配置されるため、**ラッパー内だけで `pstack` ＋ `pstack-out-of-tree` が自動稼働**します。既存ラッパーを別マシン（自宅 Windows WSL2 等）に clone した直後は、1回だけ以下を実行して playbook リンクを張り直します：
+
+```bash
+~/.config/pstack-out-of-tree/scripts/install.sh --wrapper .
 ```
 
 Claude Code は**常に `<wrapped_target_repo>/` 直下から起動**してください（`./<repo>/` や `./worktrees/<task>` の中からは起動しない）。

@@ -107,6 +107,9 @@ for d in scope1-diff scope2-cochange scope3-impact scope4-invariants; do
   touch "$WRAPPER_DIR/guardrails/$d/.gitkeep"
 done
 
+# Link wrapper playbooks locally inside <wrapper-dir>/.agents/playbooks/ (gitignored)
+"$SCRIPT_DIR/install.sh" --wrapper "$WRAPPER_DIR"
+
 if [[ "$DO_GIT_INIT" == "1" ]]; then
   git -C "$WRAPPER_DIR" init -q
 fi
@@ -118,9 +121,12 @@ fi
 cat <<EOF
 Initialized wrapper repository: $WRAPPER_DIR
   - Marker:      $WRAPPER_DIR/.pstack-wrapper (target_repo=$TARGET_REPO)
-  - Ignored:     /$TARGET_REPO/, /worktrees/, /artifacts/
+  - Model sheet: $WRAPPER_DIR/.claude/pstack-models.md (session hook: on)
+  - Playbooks:   $WRAPPER_DIR/.agents/playbooks/ (linked, gitignored)
+  - Ignored:     /$TARGET_REPO/, /.agents/playbooks/, /worktrees/, /artifacts/
   - Next steps:
       1. Fill in build/test/lint commands and high-risk paths in $WRAPPER_DIR/CLAUDE.md
       2. If not cloned yet: git clone <team-repo-url> "$WRAPPER_DIR/$TARGET_REPO"
       3. Launch Claude Code from $WRAPPER_DIR (never from inside $TARGET_REPO or worktrees/)
+      4. On another machine after cloning this wrapper: ~/.config/pstack-out-of-tree/scripts/install.sh --wrapper .
 EOF
