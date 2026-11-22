@@ -12,7 +12,7 @@ When resolving future merge conflicts with `upstream-pstack`, preserve upstream 
 
 | ID | Constraint | Requirement |
 | :--- | :--- | :--- |
-| **A** | **Zero team-repo pollution (Wrapper Repo layout)** | Never commit bot-only files into a team-managed repository (`./<repo>/`). Launch Claude Code from a private wrapper repository (`<wrapped_target_repo>/`) that holds `CLAUDE.md`, `.claude/skills/`, `./guardrails/`, `./scripts/`, `./artifacts/`, and `./worktrees/`, with `./<repo>/` gitignored inside it. Upstream `pstack` skills write to `.claude/skills/` and `./` naturally without touching `./<repo>/`. |
+| **A** | **Zero team-repo pollution (Wrapper Repo required)** | Never commit bot-only files into a team-managed repository (`./<repo>/`). Launch Claude Code from a private wrapper repository (`<wrapped_target_repo>/`) identified by a required marker file `./.my_pstack_wrapped_repo` (fail-closed: if missing, stop immediately and report). The wrapper holds `CLAUDE.md`, `.claude/skills/`, `./guardrails/`, `./scripts/`, `./artifacts/`, and `./worktrees/`, with `./<repo>/` gitignored inside it. |
 | **B** | **Four-scope out-of-tree guardrails** | Run Layer 1 (team repo CI inside `./<repo>/`) followed by Layer 2 (`./scripts/guardrail-runner` using `./guardrails/`) across four scopes: (1) Diff-only, (2) Co-change / completeness, (3) Impact Scope via dependency/reference graph, and (4) Domain/Repo-wide invariants (Strict 0 or Baseline/Ratchet against base branch). Feed unchanged impact candidates into `/blast-radius` and `/interrogate`. |
 | **C** | **Trust Ladder (explicit opt-in for auto-merge)** | Autonomous runs default to `autopilot-stack` (stop at verified green PRs for human review; `--draft` PRs default). `autopilot-full` stays in the repo but runs **only when explicitly named by the user**. High-risk changes (auth, billing, DB migrations, public API breaks, guardrail exceptions) require explicit human confirmation. |
 | **D** | **Claude Code baseline (no Cursor lock-in)** | Standardize on Claude Code (`~/.claude/skills/`, `~/.claude/rules/pstack-models.md`, `docs/harness/claude-code.md`, `gh` CLI) for both MacBook and headless Windows WSL2 (`claude -p`) operation. Remove Cursor-only dependencies (`automations/benny/`, `bugbot-triage.md`, `Origin CLI`, `cursor-team-kit`). |
@@ -23,6 +23,7 @@ When resolving future merge conflicts with `upstream-pstack`, preserve upstream 
 
 ```text
 <wrapped_target_repo>/              # Personal Private Git repo (Claude Code launch root / CWD)
+├── .my_pstack_wrapped_repo         # Required marker file (fail-closed check; may set target_repo=<repo>)
 ├── .gitignore                      # Ignores /<repo>/, /worktrees/, /artifacts/
 ├── CLAUDE.md                       # Target repo rules, CI commands, high-risk paths, ./<repo>/ git rule
 ├── .claude/

@@ -67,10 +67,11 @@ Claude Code has no Cursor Automations, Bugbot, Cursor cloud agents, or built-in 
 | Cursor cloud agents | `environment: "cloud"` maps to a worktree, as in Subagent fields. Skip a step that needs the cloud agent itself, such as its dashboard status or its own machine. |
 | A built-in PR tool | Use the forge command that the step gives, such as `gh pr create`. That is not a skip, so write no line. |
 
-## Wrapper repository layout (`my-pstack`)
+## Wrapper repository layout (`my-pstack`, required)
 
-When working on a team-managed repository inside a private wrapper repository (`<wrapped_target_repo>/` containing gitignored `./<repo>/`):
+`my-pstack` requires a private wrapper repository (`<wrapped_target_repo>/`) as the launch root, identified by a mandatory marker file `./.my_pstack_wrapped_repo` (which may optionally record `target_repo=<repo>`).
 
-- **Wrapper root (`.`):** holds `CLAUDE.md`, `.claude/skills/` (generated verification/formal skills), `./guardrails/` (4-scope deterministic checks), `./scripts/` (`guardrail-runner`, `cleanliness-gate.sh`), `./artifacts/`, and `decisions.tsv`. Never copy or commit any of these into `./<repo>/`.
+- **Fail-closed check (required before work):** Verify `./.my_pstack_wrapped_repo` exists in the current working directory before making edits, generating skills, or running tasks. If missing, **stop immediately and report that the current directory is not a `<wrapped_target_repo>` root** (never proceed inside a bare team repo unless the user explicitly overrides this check).
+- **Wrapper root (`.`):** holds `.my_pstack_wrapped_repo`, `CLAUDE.md`, `.claude/skills/` (generated verification/formal skills), `./guardrails/` (4-scope deterministic checks), `./scripts/` (`guardrail-runner`, `cleanliness-gate.sh`), `./artifacts/`, and `decisions.tsv`. Never copy or commit any of these into `./<repo>/`.
 - **Target product repo (`./<repo>/`):** run all product code edits, `git`, and `gh` commands against `./<repo>/` (or an isolated worktree under `./worktrees/<task>`).
 - **Isolated worktrees:** do **not** use `Agent(isolation: "worktree")` from the wrapper root (that branches the wrapper repo instead of `./<repo>/`). Create isolated target-repo worktrees with `git -C ./<repo> worktree add ../worktrees/<task> <base>` and pass the worktree path in the subagent brief.
