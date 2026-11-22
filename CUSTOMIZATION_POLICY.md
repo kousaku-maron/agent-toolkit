@@ -1,0 +1,63 @@
+# pstack-out-of-tree Policy
+
+This repository provides a lightweight personal overlay and out-of-tree wrapper framework on top of [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude) (installed directly as a Claude Code plugin, never forked).
+
+---
+
+## 1. Four Governing Constraints
+
+| ID | Constraint | How `pstack-out-of-tree` Enforces It |
+| :--- | :--- | :--- |
+| **A** | **Zero team-repo pollution (Wrapper Repo required)** | Never commit bot-only files into a team-managed repository (`./<repo>/`). Always launch Claude Code from `<wrapped_target_repo>/` containing the mandatory fail-closed marker `./.pstack-out-of-tree`. `./<repo>/`, `./worktrees/`, and `./artifacts/` are gitignored in the wrapper, and `./scripts/cleanliness-gate.sh` blocks any bot/stray file from entering `./<repo>/` or a PR diff. |
+| **B** | **Four-scope out-of-tree guardrails** | Layer 1 runs team CI inside `./<repo>/`. Layer 2 runs `./scripts/guardrail-runner` from the wrapper root across 4 scopes: (1) Diff-only, (2) Co-change / completeness, (3) Impact Scope (emitting unchanged candidate paths for `/blast-radius` & `/interrogate`), and (4) Domain/Repo-wide invariants (Strict 0 or Baseline/Ratchet cached per `merge-base` SHA). |
+| **C** | **Trust Ladder (human-gated merges & high-risk pauses)** | `pstack-claude`'s `autopilot-full` already stops at merge-ready for human clicks. `playbooks/wrapper-pr.md` defaults PRs to `--draft`, and `playbooks/wrapper-autopilot.md` defaults multi-PR autonomous runs to `autopilot-stack` (`autopilot-full` only when explicitly named) while pausing on high-risk changes (auth, billing, DB migrations, public API breaks, guardrail exceptions). |
+| **D** | **Claude Code baseline (MacBook + headless Windows WSL2)** | Uses `pstack-claude` natively via Claude Code plugin + `~/.agents/playbooks/` + `~/.claude/pstack-models.md` + `gh` CLI. All wrapper scripts are POSIX/bash portable across macOS and Linux/WSL2 with zero hardcoded machine paths. |
+
+---
+
+## 2. Wrapper Repository Layout (`<wrapped_target_repo>`)
+
+```text
+<wrapped_target_repo>/              # Personal Private Git repo (Claude Code launch root / CWD)
+├── .pstack-out-of-tree             # Required fail-closed marker file (target_repo=<repo>)
+├── .gitignore                      # Ignores /<repo>/, /worktrees/, /artifacts/
+├── CLAUDE.md                       # Wrapper contract, repo CI commands, high-risk paths
+├── .claude/
+│   ├── pstack-models.md            # Optional per-repo model sheet (overrides ~/.claude/pstack-models.md)
+│   └── skills/
+│       ├── verify/                 # Generated & maintained by /create-verification-skill
+│       └── formal-*/               # Generated & maintained by /create-formal-verification-skill
+├── guardrails/
+│   ├── RULES.md                    # Rule catalog (Scope 1–4 + enforcer)
+│   ├── exceptions.yaml             # Time-boxed, human-approved exceptions
+│   ├── team-proposals.md           # Clean standalone PR proposals for ./<repo>/
+│   ├── scope1-diff/                # Executable diff-only checks
+│   ├── scope2-cochange/            # Executable co-change / completeness checks
+│   ├── scope3-impact/              # Executable impact-candidate extractors
+│   └── scope4-invariants/          # Executable repo-wide invariant / ratchet checks
+├── scripts/
+│   ├── cleanliness-gate.sh         # Shim -> ~/.pstack-out-of-tree/scripts/cleanliness-gate.sh
+│   └── guardrail-runner            # Shim -> ~/.pstack-out-of-tree/scripts/guardrail-runner
+├── artifacts/                      # Evidence, task-local proposals, baselines/<sha>.json (gitignored)
+├── worktrees/                      # Target repo worktrees: git -C ./<repo> worktree add ../worktrees/<task>
+└── <repo>/                         # Team-managed git repository (100% clean, gitignored)
+```
+
+---
+
+## 3. Parallel Worktree & Shared State Rules
+
+Per `principle-separate-before-serializing-shared-state`:
+
+1. **Always launch from `<wrapped_target_repo>/`** — never launch Claude Code from inside `./<repo>/` or `./worktrees/<task>`, and never use `Agent(isolation: "worktree")` on the wrapper root (that branches the wrapper instead of `./<repo>/`).
+2. **Create isolated target worktrees explicitly** — `git -C ./<repo> worktree add ../worktrees/<task> -b <branch> <base>`, and pass the worktree path in each subagent brief.
+3. **Keep shared wrapper state read-only during concurrent feature work** — `./guardrails/` and `.claude/skills/` are shared across all worktrees. Feature/bugfix workers must not mutate them directly; instead write proposals to `./artifacts/<task-id>/` and land updates sequentially in a dedicated `/correct` or `/reflect` session.
+4. **Separate Scope 4 baselines by `merge-base` SHA** — store ratchet baselines under `./artifacts/baselines/<merge-base-sha>.json` so parallel worktrees cut from different base commits never collide.
+
+---
+
+## 4. What Lives Here vs. Upstream vs. Wrapper
+
+- **Upstream (`michael-denyer/pstack-claude`)**: core skills, playbooks, principles, hooks, `watch-pr`, `deslop`, `thermos`. Updated via `claude plugin update pstack@pstack-claude`.
+- **This repo (`pstack-out-of-tree`)**: reusable playbook extensions (`playbooks/`), personal model defaults (`config/`), generic gate engines (`scripts/`), and wrapper scaffolding (`wrapper-template/`).
+- **Each `<wrapped_target_repo>`**: product-specific `CLAUDE.md`, `.claude/skills/verify/`, and `./guardrails/` rule implementations.

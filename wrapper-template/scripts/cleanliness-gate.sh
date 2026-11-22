@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="${PSTACK_OUT_OF_TREE_DIR:-$HOME/.pstack-out-of-tree}"
+if [[ ! -x "$ROOT/scripts/cleanliness-gate.sh" ]]; then
+  echo "ERROR: pstack-out-of-tree not installed at $ROOT (run scripts/install.sh in pstack-out-of-tree)." >&2
+  exit 2
+fi
+exec "$ROOT/scripts/cleanliness-gate.sh" "$@"

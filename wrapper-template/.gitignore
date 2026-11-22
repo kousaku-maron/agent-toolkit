@@ -1,0 +1,11 @@
+# Team-managed target repository (NEVER committed to the wrapper repo)
+/__TARGET_REPO__/
+
+# Isolated target-repo worktrees and run artifacts
+/worktrees/
+/artifacts/
+
+# OS / editor noise
+.DS_Store
+*.swp
+*~

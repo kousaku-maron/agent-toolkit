@@ -1,0 +1,3 @@
+# Marker file required by pstack-out-of-tree fail-closed checks.
+# Never copy or commit this file into the wrapped target repository.
+target_repo=__TARGET_REPO__
