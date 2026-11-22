@@ -71,34 +71,35 @@ For a quick status instead of an audit, run [`/ketchup`](../../skills/ketchup/SK
 
 ## When the night holds a queue, not a task
 
-The contract above drives one task to one finish condition. Some nights hold more, a queue of independent changes or a whole program.
+The contract above drives one task to one finish condition. Some nights hold more, a queue of independent changes or a whole program. Two playbooks and one skill scale the same trust up.
 
-[Autopilot-stack](../../skills/poteto-mode/playbooks/autopilot-stack.md) is `my-pstack`'s default autonomous playbook (unattended auto-merge is intentionally disabled under Constraint C). Each PR gets one owner agent in an isolated worktree, followed by independent verification across Layer 1 team CI, Layer 2 4-scope out-of-tree guardrails, Cleanliness Gate, impact-aware `/blast-radius` & `/interrogate`, and live verification. You wake up to verified PRs, each with its verdict and evidence under `$BOT_HOME/artifacts/`, and you review and land them yourself:
+[Autopilot-stack](../../skills/poteto-mode/playbooks/autopilot-stack.md) runs a queue of PRs through independent verification without merging (`Autopilot-full` is intentionally removed in `my-pstack`). You wake up to verified PRs, each with its verdict, and you review and land them yourself. A PR stacks only on a PR it builds on:
 
 ```text
-/poteto-mode autopilot-stack these five changes. i'll review and merge in the morning.
+/poteto-mode autopilot these five changes, but don't merge. i'll land them in the morning.
 ```
 
 A whole program, such as a migration across many packages, has no playbook of its own. `/poteto-mode` routes large or cross-cutting work to [`/figure-it-out`](../../skills/figure-it-out/SKILL.md), which designs one rigorous run for it:
 
 ```text
-/poteto-mode migrate every package to the new store. own it until each one is converted and verified via autopilot-stack. i'll check in twice a day.
+/poteto-mode migrate every package to the new store. own it until each one is converted and merged. i'll check in twice a day.
 ```
 
 ## Run many projects in parallel
 
-In **T3 Code**, one coordinator thread can direct parallel `delegate_task(isolation: "worktree", mode: "async")` workers across Claude, Codex, and Antigravity — and target a linked always-on home Windows PC (`t3_environment_links` / `environmentId`) so work continues while your laptop is closed. Each delegated worker reads [`worker.md`](../../skills/poteto-mode/worker.md) first, holds to the kickoff's bar, decides reversible calls instead of blocking, and opens verified draft PRs for review.
+A [Cursor Project](https://cursor.com/blog/projects) gives one coordinator agent a persistent thread. The coordinator doesn't write code. It directs subagents, which run in the cloud by default, so the work continues when your laptop is closed. Start your prompts to the coordinator with `/poteto-mode`, and the subagents it spawns follow the playbooks. Each agent it starts reads [`worker.md`](../../skills/poteto-mode/worker.md) first, so workers hold to the kickoff's bar, decide reversible calls instead of asking you, and open PRs ready for review.
 
 A few habits help:
 
-- Give each body of work its own thread/queue, such as a feature, a migration, a perf push, or a tech-debt cleanup. Several can run side by side.
-- Give each PR the full independent verification pipeline (`Autopilot-stack`) before handing it off for review.
+- Give each body of work its own Project, such as a feature, a migration, a perf push, or a tech-debt cleanup. Several can run side by side.
+- Drag related chats into the Project, finished ones included. They become context for every agent in it.
+- Give each PR a verification swarm before it merges, and let Autopilot-stack or Autopilot-full carry the queue.
 - Ask the coordinator for a plan backed by data, and have it answer open questions with prototypes before it asks you.
 
-One prompt can carry a whole track, from research through execution:
+One prompt can carry a whole Project, from research through execution:
 
 ```text
-/poteto-mode audit this repo with /correct and /architect on past commits and review comments to find recurring agent mistakes. encode immediate guardrails into $BOT_HOME/profiles/<repo>/guardrails/. answer open questions with prototypes instead of asking me. come back with a plan backed by real data, then run approved items with autopilot-stack.
+/poteto-mode refactor this repo so its architecture is more agent friendly. use /correct and /architect on past commits and review comments to find the mistakes agents make most here. use /recall for context from past chats. answer open questions with prototypes instead of asking me. come back with a plan backed by real data. once i approve it, run it with autopilot-stack or autopilot-full, and ask me which.
 ```
 
 ## Let loops start themselves
@@ -106,9 +107,9 @@ One prompt can carry a whole track, from research through execution:
 Every loop above still waits for you to start it. A scheduled or event-driven automation removes that step. Software maintenance splits into stages that suit this well: triage a report, reproduce it, fix it, verify the fix. Two rules keep such a line trustworthy:
 
 - Every stage can stop the line. Triage can decide the report is expected behavior, repro can fail to reproduce it, and the fixer can judge the change too risky. Each of those outcomes is useful, because it keeps bad work from reaching the next stage, where it costs more to undo.
-- Every stage hands over evidence. Repro attaches screenshots and logs of the broken state, and the fix attaches before-and-after proof under `$BOT_HOME/artifacts/`. A human can then check that the agent fixed the right thing before reading a line of code.
+- Every stage hands over evidence. Repro attaches screenshots and video of the broken state, and the fix attaches before-and-after proof. A human can then check that the agent fixed the right thing before reading a line of code.
 
-In `my-pstack`, Cursor's `benny` pack has been removed (it required Cursor Automations and committing into team repos); the same triage → reproduce → fix → prove pipeline runs natively on **T3 Code `schedule_task`** (`interval`, `fixed_time`, or HMAC-signed `webhook`) + Linked Environments (home Windows PC) + optional Discord bridge in `$BOT_HOME`.
+In `my-pstack`, Cursor's `benny` automation pack is removed; run the same event-driven or scheduled loop with T3 Code `schedule_task` (`interval` / `fixed_time` / `webhook`) and Linked Environments.
 
 **Pitfall:** a duration is not a finish condition. "work on this for 4 hours" gives the agent nothing to check, and you'll wake up to four hours of motion instead of a result. Give `/loop` a predicate that can pass or fail.
 

@@ -49,24 +49,23 @@ $BOT_HOME/
 
 ## 3. Customization Inventory (Upstream vs. `main`)
 
-All **61 `Keep`** items from upstream `pstack` remain untouched so upstream updates merge automatically.
-Only the **27 customized items** (plus `docs/harness/t3-code.md`, `CUSTOMIZATION_POLICY.md`, and `scripts/sync-upstream-pstack.sh`) diverge from `upstream-pstack`:
+All **62 `Keep`** items from upstream `pstack` (including `docs/harness/claude-code.md`) remain untouched so upstream updates merge automatically.
+Only the **26 customized items** (plus `docs/harness/t3-code.md`, `CUSTOMIZATION_POLICY.md`, and `scripts/sync-upstream-pstack.sh`) diverge from `upstream-pstack`:
 
 ### Added in `my-pstack` (3)
 - `CUSTOMIZATION_POLICY.md` — This policy and conflict-resolution contract.
 - `scripts/sync-upstream-pstack.sh` — Safe upstream `cursor/plugins/pstack` snapshot sync onto `upstream-pstack`.
-- `docs/harness/t3-code.md` — Primary **T3 Code** harness adapter (cross-provider `delegate_task`, `schedule_task`, PR link/watch, `request_secret`, `preview_*`/`device_*`, Linked Environments, `$BOT_HOME` remapping).
+- `docs/harness/t3-code.md` — Primary **T3 Code** harness adapter (Cursor-term → T3 Code tool mappings, `$BOT_HOME` path remapping, `models.yaml` format).
 
 ### Deleted (3)
 - `automations/benny/` — Cursor Automations only + commits into target team repo. Replaced by T3 Code `schedule_task` (webhook/cron) + Linked Environments + optional Discord bridge in `$BOT_HOME`.
 - `skills/poteto-mode/playbooks/autopilot-full.md` — Assumes unattended auto-merge. Replaced by self-contained `autopilot-stack.md`.
 - `skills/poteto-mode/references/bugbot-triage.md` — Cursor Bugbot only.
 
-### Extended (4)
+### Extended (3)
 - `skills/blast-radius/SKILL.md` — Supports automated verifier invocation and accepts machine-extracted unchanged impact-candidate files from `$BOT_HOME/tools/guardrail-runner`.
-- `skills/interrogate/SKILL.md` — Runs true cross-provider adversarial panels via T3 Code `delegate_task(isolation: "worktree")` from `$BOT_HOME/profiles/_global/models.yaml` and hunts omissions in unchanged impact-candidate files.
-- `skills/poteto-mode/playbooks/autopilot-stack.md` — Self-contained default autonomous playbook built on T3 Code (`delegate_task` worktrees, `link_pull_request`/`watch_pull_request`, `schedule_task` root audits, Linked Environments) + Layer 1 team CI + Layer 2 4-scope guardrails + Cleanliness Gate (no auto-merge).
-- `docs/harness/claude-code.md` — Slimmed to standalone Claude Code CLI fallback pointing to `docs/harness/t3-code.md` as primary harness.
+- `skills/interrogate/SKILL.md` — Runs cross-provider adversarial panels via `$BOT_HOME/profiles/_global/models.yaml` and hunts omissions in unchanged impact-candidate files.
+- `skills/poteto-mode/playbooks/autopilot-stack.md` — Self-contained default autonomous playbook with Layer 1 team CI + Layer 2 4-scope guardrails + Cleanliness Gate (no auto-merge).
 
 ### Modified (20)
 - **Skills (11)**: `poteto-mode`, `setup-pstack`, `create-verification-skill`, `maintain-verification-skill`, `create-formal-verification-skill`, `maintain-formal-verification-skill`, `correct`, `reflect`, `automate-me`, `show-me-your-work`, `make-bot-ui`.

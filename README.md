@@ -1,42 +1,43 @@
-# my-pstack (personal customization of `pstack` for T3 Code)
+# pstack (`my-pstack`)
 
-Personal customization of Lauren Tan (`@poteto`)'s [`cursor/plugins/pstack`](https://github.com/cursor/plugins/tree/main/pstack), standardized on **T3 Code** as the primary harness and tuned for:
+> Personal customization of [`cursor/plugins/pstack`](https://github.com/cursor/plugins/tree/main/pstack) for **T3 Code** + out-of-tree `$BOT_HOME` profiles. See [`CUSTOMIZATION_POLICY.md`](./CUSTOMIZATION_POLICY.md), [`docs/harness/t3-code.md`](./docs/harness/t3-code.md), and [`scripts/sync-upstream-pstack.sh`](./scripts/sync-upstream-pstack.sh).
 
-1. **Zero team-repo pollution**: repo-specific verification skills, formal checks, 4-scope deterministic guardrails, and decision logs live out-of-tree in a private workspace repository (`$BOT_HOME`, default `~/Workspace/maron/my-bot-workspace`).
-2. **Four-scope out-of-tree guardrails**: Layer 1 team CI + Layer 2 (`$BOT_HOME/tools/guardrail-runner`) covering Diff-only, Co-change/completeness, Impact Scope (unchanged callers fed to `/blast-radius` & `/interrogate`), and Domain/Repo-wide invariants (Strict 0 or Baseline/Ratchet).
-3. **Trust Ladder (no unattended auto-merge)**: `autopilot-stack` is the default autonomous playbook; merges and high-risk domains require explicit human approval.
-4. **T3 Code native orchestration**: uses T3 Code's `orchestrator_capabilities` + `delegate_task` (cross-provider Claude / Codex / Antigravity + `isolation: "worktree"`), `schedule_task` (interval / cron / webhook), `link_pull_request` + `watch_pull_request`, `request_secret`, `preview_*` / `device_*`, and Linked Environments (`environmentId`) for the always-on home Windows PC.
+i'm [poteto](https://x.com/poteto). i'm not a president or ceo, but i've worked with millions of lines of code at Meta, Netflix, and Cursor. i'm also on the react core team where i help build and maintain react compiler.
 
-See [`CUSTOMIZATION_POLICY.md`](./CUSTOMIZATION_POLICY.md), [`docs/harness/t3-code.md`](./docs/harness/t3-code.md), and [`scripts/sync-upstream-pstack.sh`](./scripts/sync-upstream-pstack.sh).
+there's a growing sense that ai writes too much slop code. i agree. i don't want to ship like a team of twenty slop artists. throughput without quality is not a goal i aspire to. if you want to go fast, go deep first. 
 
----
+**pstack is my answer.** these are the same skills i use every day to ship high quality code at Cursor. this turns cursor into a real engineering team. the goal is not to maximize loc, in fact it's the opposite. pstack helps you write less, but higher quality code.
 
-## upstream note
+**pstack gives you fearless parallelism.** when you can go deep on one agent and trust it to write good, verifiable code, you can truly parallelize with confidence. start multiple agents up with `poteto-mode` and trust that they'll apply rigorous engineering principles to their work.
 
-Originally authored by [poteto](https://x.com/poteto) at Cursor:
+**cursor gives you the best of all worlds.** every frontier model has its strengths and weaknesses. use any model with pstack. in fact, many of my skills use multi-model workflows to take advantage of each model's unique strengths.
 
-there's a growing sense that ai writes too much slop code. i agree. i don't want to ship like a team of twenty slop artists. throughput without quality is not a goal i aspire to. if you want to go fast, go deep first.
+fork it. improve it. make it yours. PRs are welcome! 
 
-**pstack is my answer.** the goal is not to maximize loc, in fact it's the opposite. pstack helps you write less, but higher quality code.
-
-## setup & sync
-
-1. Set `BOT_HOME` (default `~/Workspace/maron/my-bot-workspace`) and `MY_PSTACK_HOME` (default `~/Workspace/maron/my-pstack`).
-2. Read the [T3 Code primary harness adapter](./docs/harness/t3-code.md) (or [`docs/harness/claude-code.md`](./docs/harness/claude-code.md) when running standalone Claude Code CLI).
-3. Run [`/setup-pstack`](./skills/setup-pstack/SKILL.md) inside T3 Code to inspect `orchestrator_capabilities` and write `$BOT_HOME/profiles/_global/models.yaml`.
-4. Sync upstream updates anytime with:
+## install
 
 ```bash
-./scripts/sync-upstream-pstack.sh --dry-run
-./scripts/sync-upstream-pstack.sh
-git merge upstream-pstack
+/add-plugin pstack
 ```
+
+in claude code:
+
+```bash
+/plugin marketplace add cursor/plugins
+/plugin install pstack@cursor-plugins
+```
+
+claude code leaves auto-update off for third-party marketplaces, so pstack stays on the version you installed. to turn it on, run `/plugin`, open the **marketplaces** tab, select `cursor-plugins`, and choose **enable auto-update**. to update once by hand, run `claude plugin update pstack@cursor-plugins`.
+
+claude code prefixes plugin commands and agents, so `/poteto-mode` is `/pstack:poteto-mode`. the [claude code adapter](./docs/harness/claude-code.md) maps every other cursor name. in claude code, `/pstack:setup-pstack` writes your model choices to `~/.claude/rules/pstack-models.md`, and a step that needs a cursor-only feature, such as bugbot or automations, is skipped with a one-line note.
+
+claude code installs a generated copy of pstack, including this readme and the guide, from [`harness/pstack/`](https://github.com/cursor/plugins/tree/main/harness/pstack) at the repository root. after you change pstack, run `node scripts/generate-pstack-harness-trees.mjs` from the repository root and commit the result. ci fails while the generated copy is out of date.
 
 ## get started
 
 two steps:
 
-1. run [`/setup-pstack`](./skills/setup-pstack/SKILL.md), pick a reasoning budget, and choose which models you want in `$BOT_HOME/profiles/_global/models.yaml`.
+1. run [`/setup-pstack`](./skills/setup-pstack/SKILL.md), pick a reasoning budget, and choose which models you want.
 2. use [`/poteto-mode`](./skills/poteto-mode/SKILL.md) whenever you're doing anything that requires rigor.
 
 new here? the [pstack guide](./docs/guide/README.md) walks you through a first real task, from setup and prompting through verification and overnight runs. stuck, or unsure which skill fits? ask [`/poteto-help`](./skills/poteto-help/SKILL.md).
@@ -51,7 +52,7 @@ pick `/poteto-mode` from the `/` menu before you type your task, so cursor attac
 
 ### just use [`/poteto-mode`](./skills/poteto-mode/SKILL.md)
 
-this skill is the main shortcut. it routes any non-trivial task to one of twenty-one playbooks (`autopilot-full` is intentionally removed in favor of `autopilot-stack`):
+this skill is the main shortcut. i use it whenever i need the agent to do rigorous engineering work. it comes with twenty-two playbooks:
 
 ```
 /poteto-mode this pr has a subtle bug where the scroll drifts every 750ms even when idle. repro
@@ -59,11 +60,12 @@ first, then fix and verify.
 ```
 
 ```
-/poteto-mode i'm going to bed. run autopilot-stack on this queue and have verified draft PRs ready by morning.
+/poteto-mode i'm going to bed. land the stack even if ci flakes. i want everything merged by
+morning.
 ```
 
 <details>
-<summary>the twenty-one playbooks</summary>
+<summary>the twenty-two playbooks</summary>
 
 | playbook | for |
 |---|---|
@@ -79,15 +81,15 @@ first, then fix and verify.
 | [visual parity](./skills/poteto-mode/playbooks/visual-parity.md) | pixel-exact ui equivalence between two implementations. |
 | [authoring a skill](./skills/poteto-mode/playbooks/authoring-a-skill.md) | writing or editing a SKILL.md. |
 | [eval](./skills/poteto-mode/playbooks/eval.md) | test how a skill or prompt change affects agent behavior, blinded. |
-| [babysit](./skills/poteto-mode/playbooks/babysit.md) | drive a pr or a stack to merge-ready: conflicts, review threads, ci (GitHub `gh` + `watch-pr`). |
-| [shipping](./skills/poteto-mode/playbooks/shipping.md) | independently verify a green stack across Layer 1 + Layer 2 + live behavior, then land bottom-up only after explicit human approval. |
+| [babysit](./skills/poteto-mode/playbooks/babysit.md) | drive a pr or a stack to merge-ready: conflicts, review threads, ci. |
+| [shipping](./skills/poteto-mode/playbooks/shipping.md) | independently verify a green stack, then land the contiguous verified run bottom-up through github by default or origin when available. |
 | [autonomous run](./skills/poteto-mode/playbooks/autonomous-run.md) | drive a long task to completion without stopping. |
-| [autopilot-stack](./skills/poteto-mode/playbooks/autopilot-stack.md) | default autonomous playbook: build and independently verify PRs (Layer 1 + 4-scope Layer 2 + Cleanliness Gate + live proof) and hand off to the operator with no auto-merge. |
-| [session pickup](./skills/poteto-mode/playbooks/session-pickup.md) | resume or take over a prior agent's in-flight work from `$BOT_HOME/artifacts/` or harness transcripts. |
+| [autopilot-stack](./skills/poteto-mode/playbooks/autopilot-stack.md) | default autonomous playbook (no auto-merge). build and independently verify prs across Layer 1 + 4-scope Layer 2 + live proof for the operator to review and land. |
+| [session pickup](./skills/poteto-mode/playbooks/session-pickup.md) | resume or take over a prior agent's in-flight work. |
 | [pause safely](./skills/poteto-mode/playbooks/pause-safely.md) | suspend in-flight work cleanly so it can be resumed later. |
 | [multi-phase plan](./skills/poteto-mode/playbooks/multi-phase-plan.md) | work that spans phases or stacked PRs. |
-| [worktree cleanup](./skills/poteto-mode/playbooks/worktree-cleanup.md) | reclaim disk by pruning merged or abandoned worktrees (WSL2/Docker and optional macOS simulators), safety-gated. |
-| [opening a pr](./skills/poteto-mode/playbooks/opening-a-pr.md) | pass Layer 1 + Layer 2 guardrails + Cleanliness Gate, then open a draft PR (by default) with a 40-line briefing via `gh`. |
+| [worktree cleanup](./skills/poteto-mode/playbooks/worktree-cleanup.md) | reclaim disk by pruning merged or abandoned worktrees and stale ios simulators, safety-gated. |
+| [opening a pr](./skills/poteto-mode/playbooks/opening-a-pr.md) | open a ready pr from small ordered commits with a conventional commits title and a briefing-style body. invoked at the end of every other playbook. |
 
 </details>
 
@@ -137,21 +139,21 @@ to keep [`/poteto-mode`](./skills/poteto-mode/SKILL.md) on across turns, pick it
 | [`/swarm`](./skills/swarm/SKILL.md) | you want N parallel workers across different slices or races, then one aggregated report. |
 | [`/interrogate`](./skills/interrogate/SKILL.md) | you have a diff and want different models to try to break it, keeping only findings a run proves. |
 | [`/automate-me`](./skills/automate-me/SKILL.md) | you want your own `-mode` skill, drafted from how you've actually worked. |
-| [`/make-bot-ui`](./skills/make-bot-ui/SKILL.md) | you want a page, dashboard, or Discord bridge that wakes a T3 Code webhook `schedule_task` over HTTPS/Tailscale with HMAC `request_secret` handoff. |
-| [`/setup-pstack`](./skills/setup-pstack/SKILL.md) | you want to pick which models `my-pstack` uses per role. detects your models and writes `$BOT_HOME/profiles/_global/models.yaml`. |
-| [`/reflect`](./skills/reflect/SKILL.md) | a long task landed and you want the recipe captured as an edit in `$MY_PSTACK_HOME` or `$BOT_HOME`. |
-| [`/correct`](./skills/correct/SKILL.md) | you keep correcting agents for the same mistakes. encodes immediate deterministic checks into `$BOT_HOME/profiles/<repo>/guardrails/` (4 scopes) and queues optional team-wide PR proposals separately. |
+| [`/make-bot-ui`](./skills/make-bot-ui/SKILL.md) | you want a page or dashboard whose buttons wake a Grok Bot over a webhook, including the sender-key handoff and Tailscale. |
+| [`/setup-pstack`](./skills/setup-pstack/SKILL.md) | you want to pick which models pstack uses per role. detects your models and writes a config rule. |
+| [`/reflect`](./skills/reflect/SKILL.md) | a long task landed and you want the recipe captured as a skill edit. |
+| [`/correct`](./skills/correct/SKILL.md) | you keep correcting agents for the same mistakes. mines history for mistake classes, fixes each at the highest level that works (architecture, then types, lint, and ci, then tests, with docs last), and keeps a table pairing each rule with what enforces it. |
 | [`/teach`](./skills/teach/SKILL.md) | you want to actually understand a change or subsystem, not just have it summarized. runs how + why and weaves one plain explanation, built up diagram by diagram. |
 | [`/tdd`](./skills/tdd/SKILL.md) | you're fixing a bug and there's a cheap local test path. write the failing test first, then the fix. |
 | [`/benchmark-checklist`](./skills/benchmark-checklist/SKILL.md) | you ran a benchmark or measured a speedup or regression. vets the number (limiter, tuning, errors, repeat runs, end-to-end relevance) before you report or act on it. |
 | [`/no-comments`](./skills/no-comments/SKILL.md) | strip comments before review; spawns Comment Sicko, fixes accepted findings, offers encodings for claimed constraints. |
 | [`/typescript-best-practices`](./skills/typescript-best-practices/SKILL.md) | you're reading or editing typescript. grounds the type-system-discipline principle in syntax. |
 | [`/figure-it-out`](./skills/figure-it-out/SKILL.md) | no bundled playbook fits. designs a rigorous, auditable playbook for the task. |
-| [`/show-me-your-work`](./skills/show-me-your-work/SKILL.md) | you want a reviewable decision trail. logs decisions to `$BOT_HOME/artifacts/<task-id>/decision-log.tsv` (never committed to team repos). |
-| [`/create-verification-skill`](./skills/create-verification-skill/SKILL.md) | your project has no scripted way to prove app behavior. generates an out-of-tree verify skill with a feature map at `$BOT_HOME/profiles/<repo>/verify/`. |
-| [`/maintain-verification-skill`](./skills/maintain-verification-skill/SKILL.md) | your out-of-tree verify skill's feature map has drifted from the app. audits and updates `$BOT_HOME/profiles/<repo>/verify/` without touching the team repo. |
-| [`/create-formal-verification-skill`](./skills/create-formal-verification-skill/SKILL.md) | tests can't reach the case that breaks a race, retry, state machine, parser, or unsafe code. verifies one property and generates an out-of-tree skill at `$BOT_HOME/profiles/<repo>/formal/`. |
-| [`/maintain-formal-verification-skill`](./skills/maintain-formal-verification-skill/SKILL.md) | code your out-of-tree formal verification covers has changed. updates `$BOT_HOME/profiles/<repo>/formal/`, reruns, and distinguishes verification drift from real bugs. |
+| [`/show-me-your-work`](./skills/show-me-your-work/SKILL.md) | you want a reviewable decision trail. logs decisions to a tsv you can commit. |
+| [`/create-verification-skill`](./skills/create-verification-skill/SKILL.md) | your project has no scripted way to prove app behavior. generates a project-local verify skill with a feature map, for any language or platform. |
+| [`/maintain-verification-skill`](./skills/maintain-verification-skill/SKILL.md) | your verify skill's feature map has drifted from the app. source wave + one live pass, at most one PR of proven corrections. |
+| [`/create-formal-verification-skill`](./skills/create-formal-verification-skill/SKILL.md) | tests can't reach the case that breaks a race, retry, state machine, parser, or unsafe code. verifies one property with the tool that fits and generates a project-local skill to recheck it on every change. |
+| [`/maintain-formal-verification-skill`](./skills/maintain-formal-verification-skill/SKILL.md) | code your formal verification covers has changed since it was last checked. updates the model, harness, or properties to match the code, reruns, and says whether each failure is drift in the verification or a bug in the code. |
 | [`/statechart`](./skills/statechart/SKILL.md) | someone who owns the behavior needs to see it, not read a spec. checks a tla+ model, draws what the user sees as a mermaid statechart, marks each state that breaks a rule, and gives the shortest path to each one. |
 | [`/unslop`](./skills/unslop/SKILL.md) | you're cleaning up writing. removes AI tells. |
 | [`/bro`](./skills/bro/SKILL.md) | you want the last message restated in plain human language, no jargon. |
@@ -254,14 +256,33 @@ twenty-four short skills, one principle each. `poteto-mode` indexes them inline 
 
 </details>
 
-## out-of-tree workspace (`$BOT_HOME`)
+## not shipped here
 
-Things intentionally kept out of `my-pstack` and out of team repositories live in your separate private workspace repo (`$BOT_HOME`):
+a few things `poteto-mode` references but doesn't bundle:
 
-- `$BOT_HOME/profiles/_global/models.yaml` — per-role T3 Code `delegate_task` targets (`providerInstanceId`, `model`, `options`).
-- `$BOT_HOME/profiles/<repo>/` — repo-specific `profile.yaml`, 4-scope deterministic `guardrails/`, out-of-tree `verify/` skills & feature maps, and `formal/` models.
-- `$BOT_HOME/tools/` — `cleanliness-gate.sh` and `guardrail-runner`.
-- `$BOT_HOME/ui/` & optional Discord bridge — wakes T3 Code `schedule_task` webhooks over Tailscale, running on your linked always-on home Windows PC (`t3_environment_links`).
+- `/deslop` and the `deslop` skill ship in the `cursor-team-kit` plugin.
+- `control-cli` (for CLIs and TUIs) and `control-ui` (for browser, Electron, web) ship in `cursor-team-kit` too.
+- `/create-skill` is a cursor built-in. cursor also ships a built-in `/autopilot` that watches a pr. inside `poteto-mode`, pr-status requests go to the [babysit playbook](./skills/poteto-mode/playbooks/babysit.md) instead.
+
+install `cursor-team-kit` alongside pstack if you want the full set.
+
+## why are there no planning skills?
+
+cursor already has a great plan mode which works great with pstack. but personally, i don't believe in planning. the best spec is code. if you do want to make a plan, [`/poteto-mode`](./skills/poteto-mode/SKILL.md) covers it, but it's not a default. 
+
+## make it yours
+
+`poteto-mode` is my style. you may not want exactly that.
+
+type [`/automate-me`](./skills/automate-me/SKILL.md). it mines your recent transcripts, drafts a `<your-name>-mode` skill from how you've actually worked, and routes through pstack underneath. you keep pstack as the base and end up with your own routing skill alongside `poteto-mode`.
+
+models are configurable too. type [`/setup-pstack`](./skills/setup-pstack/SKILL.md). it detects the models you have access to and writes a small always-applied rule mapping each role (code, judgment, the review panels) to a model. every skill reads it and falls back to sensible defaults when the rule is absent, so you override only what you want.
+
+when a default changes, a rule written before the change still pins the old default until you run `/setup-pstack` again. that run replaces the old defaults it recognizes and keeps any other role whose model differs from the default. to drop a pin it does not recognize, delete that role's line or the file first.
+
+## automations
+
+Cursor's `automations/benny/` pack is removed in `my-pstack` (replaced by T3 Code `schedule_task` + Linked Environments + `$BOT_HOME`; see [`CUSTOMIZATION_POLICY.md`](./CUSTOMIZATION_POLICY.md)).
 
 ## license
 
