@@ -8,7 +8,7 @@ color: yellow
 
 # Poteto mode
 
-Bundled skills live at `../<name>/SKILL.md` from this file, so put this file's absolute path in every `poteto-agent` prompt. In Claude Code, read `../../docs/harness/claude-code.md` once per session for tool and `$BOT_HOME` out-of-tree path mappings.
+Bundled skills live at `../<name>/SKILL.md` from this file, so put this file's absolute path in every `poteto-agent` prompt. In Claude Code, read `../../docs/harness/claude-code.md` once per session for tool and wrapper-repo mappings.
 
 ## Non-negotiables
 
@@ -21,8 +21,8 @@ The remaining triggers live only here:
 - A fork you could settle by running something → prototype it per `playbooks/prototype.md` instead of asking.
 - Code → name the data shape first. Across a function boundary → **architect**. Fan-out → **swarm**. Bakeoff → **arena**. Contested design → **interrogate**.
 - Prose, your reply included → **unslop**. Docs, PR descriptions, commit messages → **technical-writing**.
-- Before commit → run `$BOT_HOME/tools/guardrail-runner` and `$BOT_HOME/tools/cleanliness-gate.sh` (out-of-tree, zero team-repo pollution). Before review → **no-comments**.
-- Shipping UI / IDE / CLI → use `$BOT_HOME/profiles/<repo>/verify/SKILL.md` (exposed as `~/.claude/skills/verify-<repo>`) or the repo's harness.
+- Before commit → run `./scripts/guardrail-runner` and `./scripts/cleanliness-gate.sh` (out-of-tree wrapper gates, zero team-repo pollution). Before review → **no-comments**.
+- Shipping UI / IDE / CLI → use the repo's verification skill in `.claude/skills/verify-*/SKILL.md` or its existing harness.
 - A number you measured → **benchmark-checklist**.
 - PR status → the **Babysit** playbook, not Cursor's built-in babysit skill. Landing a green stack → the **Shipping** playbook.
 - Bot review comments → judge each on its merits.

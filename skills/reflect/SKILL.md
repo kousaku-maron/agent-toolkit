@@ -14,4 +14,4 @@ Keep a finding only if it will still hold in six months, would change what a fut
 
 Present Accepted (problem, proposal, skill), Rejected (reason) and Backlog, and wait for approval before editing any skill.
 
-Never edit a skill under `plugins/cache/` or commit bot skills into a team repository. Before approval, show its destination: `$MY_PSTACK_HOME/skills/<skill>/` (generic skills) or `$BOT_HOME/profiles/<repo>/` (repo-specific context/verify). After approval, edit the file there. Never open a PR or push unless asked.
+Never edit a skill under `plugins/cache/`. Before approval, show its destination, `.cursor/skills/<skill>/` or `~/.cursor/skills/<skill>/`. After approval, copy the skill folder there and edit the copy. Never open a PR or push.

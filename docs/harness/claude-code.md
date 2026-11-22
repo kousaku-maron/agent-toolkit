@@ -67,16 +67,10 @@ Claude Code has no Cursor Automations, Bugbot, Cursor cloud agents, or built-in 
 | Cursor cloud agents | `environment: "cloud"` maps to a worktree, as in Subagent fields. Skip a step that needs the cloud agent itself, such as its dashboard status or its own machine. |
 | A built-in PR tool | Use the forge command that the step gives, such as `gh pr create`. That is not a skip, so write no line. |
 
-## Out-of-tree paths (`$BOT_HOME`) — `my-pstack`
+## Wrapper repository layout (`my-pstack`)
 
-Never write bot-only files into a team-managed repository. Store repo-specific assets under `$BOT_HOME` (default `~/Workspace/maron/my-bot-workspace`) and expose repo skills natively via global symlinks under `~/.claude/skills/`:
+When working on a team-managed repository inside a private wrapper repository (`<wrapped_target_repo>/` containing gitignored `./<repo>/`):
 
-| Upstream path | `my-pstack` out-of-tree target |
-| --- | --- |
-| `<team-repo>/.cursor/skills/verify-<app>/` | `$BOT_HOME/profiles/<repo>/verify/` (symlinked at `~/.claude/skills/verify-<repo>`) |
-| `<team-repo>` project-local formal verification skill | `$BOT_HOME/profiles/<repo>/formal/<area>/` (symlinked at `~/.claude/skills/formal-<repo>-<area>`) |
-| Team-repo bot lint / `AGENTS.md` rules | `$BOT_HOME/profiles/<repo>/guardrails/` and `$BOT_HOME/profiles/<repo>/context/` |
-| `decisions.tsv` / `.audit/*.tsv` / proof artifacts | `$BOT_HOME/artifacts/<task-id>/decision-log.tsv` and `evidence/` |
-| Personal skill edits (`~/.cursor/skills/`) | `$MY_PSTACK_HOME/skills/` or `~/.claude/skills/` |
-
-When running Claude Code inside **T3 Code**, cross-vendor panel seats (`gemini-*` or `codex` in `arena` / `interrogate` / `show-me-your-work`) can be delegated via T3 Code's `delegate_task` instead of falling back to the session model.
+- **Wrapper root (`.`):** holds `CLAUDE.md`, `.claude/skills/` (generated verification/formal skills), `./guardrails/` (4-scope deterministic checks), `./scripts/` (`guardrail-runner`, `cleanliness-gate.sh`), `./artifacts/`, and `decisions.tsv`. Never copy or commit any of these into `./<repo>/`.
+- **Target product repo (`./<repo>/`):** run all product code edits, `git`, and `gh` commands against `./<repo>/` (or an isolated worktree under `./worktrees/<task>`).
+- **Isolated worktrees:** do **not** use `Agent(isolation: "worktree")` from the wrapper root (that branches the wrapper repo instead of `./<repo>/`). Create isolated target-repo worktrees with `git -C ./<repo> worktree add ../worktrees/<task> <base>` and pass the worktree path in the subagent brief.

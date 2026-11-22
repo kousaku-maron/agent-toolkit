@@ -9,7 +9,7 @@ Adversaries try to break a change or a design. A finding survives only when a ru
 
 ## Frame
 
-The scope is what the user or verifier pipeline names. Otherwise it is the branch diff from its merge base with the base branch, through the working tree. When `$BOT_HOME/tools/guardrail-runner` supplies an unchanged impact-candidate file list, include it in the scope so adversaries also check for omissions in untouched files. State the intent with the **in-your-own-words** skill, from the user's message, the commits, and the PR description. Ask the user when the intent is unclear.
+The scope is what the user or verifier pipeline names. Otherwise it is the branch diff from its merge base with the base branch, through the working tree. When `./scripts/guardrail-runner` supplies an unchanged impact-candidate file list, include it in the scope so adversaries also check for omissions in untouched files. State the intent with the **in-your-own-words** skill, from the user's message, the commits, and the PR description. Ask the user when the intent is unclear.
 
 ## Fan out
 

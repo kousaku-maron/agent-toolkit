@@ -8,6 +8,6 @@ disable-model-invocation: true
 
 If the lesson needs judgment and cannot be encoded, make the instruction more prominent and add an example of the failure mode.
 
-For shared team repositories, encode bot-specific checks out-of-tree under `$BOT_HOME/profiles/<repo>/guardrails/` first rather than adding bot-only config to the team repo.
+For shared team repositories, encode bot-specific checks in the wrapper's `./guardrails/` first rather than adding bot-only config to `./<repo>/`.
 
 **Corollary:** If the fix is structural, only use the structural fix. The instruction is the symptom.

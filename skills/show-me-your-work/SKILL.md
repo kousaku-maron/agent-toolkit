@@ -43,7 +43,9 @@ A run is one agent conversation, including its later turns and any summary of it
 
 ## Where it lives
 
-Store the log out-of-tree at `$BOT_HOME/artifacts/<task-id>/decision-log.tsv`. Never commit `decisions.tsv` or `.audit/` into a team repository. If a reviewer needs the trail on a PR, summarize it in the PR body while keeping the raw TSV in `$BOT_HOME/artifacts/`.
+By default the log is a working artifact, not committed. Keep it at `decisions.tsv` in the work dir, or `.audit/<task-slug>.tsv` when several efforts run at once, and leave it out of git.
+
+Commit it only when the work is ambitious enough that a reviewer needs the trail to trust the result.
 
 ## Rules
 
