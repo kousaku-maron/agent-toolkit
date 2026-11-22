@@ -5,17 +5,17 @@ description: Configure which models pstack uses per role and at what reasoning b
 
 # Setup pstack
 
-Write `$BOT_HOME/profiles/_global/models.yaml` (default `$BOT_HOME`: `~/Workspace/maron/my-bot-workspace`), a T3 Code–ready YAML config that sets pstack's provider, model, and reasoning options per role.
+Write `~/.cursor/rules/pstack-models.mdc`, an always-applied rule that sets pstack's model per role.
 
 ## Steps
 
 ### 1. Detect available models
 
-Call `orchestrator_capabilities` (per `../../docs/harness/t3-code.md`) to enumerate the enabled providers, model IDs, and reasoning option keys (`effort` for `claudeAgent`, `reasoningEffort` for `codex`, `thought_level` for `antigravity`). If you cannot detect any, ask the user to paste the provider/model IDs they have access to. Never write a model you have not confirmed is available. The aliases `inherit-parent` and `auto` are always valid even though they are not detected models.
+Enumerate the model slugs you can pass to a `Task` subagent in this session. That is the dependable source. If Cursor also exposes a models API or CLI that lists the user's entitled models, prefer it for completeness. If you cannot detect any, ask the user to paste the slugs they have access to. Never write a real slug you have not confirmed is available. The aliases `inherit-parent` and `auto` are always valid even though they are not detected slugs.
 
 ### 2. Load current state
 
-The default role-to-model mapping is the YAML shape shown in step 5 below. If `$BOT_HOME/profiles/_global/models.yaml` already exists, read it and treat its `budget` and `roles` entries as the current choices. Otherwise start from those defaults. Drop any retired role keys not listed in step 5.
+The default role-to-model mapping is the rule shape shown in step 5 below. If `~/.cursor/rules/pstack-models.mdc` already exists, read it and treat its `# budget` line and its role values as the current choices. Otherwise start from those defaults. A line whose role is not in step 5, such as `hardest tasks`, `architect runners`, `reflect tooling`, or `why investigators`, is from a retired role. Drop it.
 
 Older defaults put another Gemini model, then `gemini-4-neon-high`, in the panel seat. So in any rule, a `gemini-4-neon-high` entry, or a `gemini-4-*` entry other than `gemini-4-neon-*`, in a panel role (`arena runners`, `arena cross-judge pool`, `interrogate reviewers`) is an old default. Each one becomes `gemini-4-neon-xhigh`. A Gemini 4 Neon entry at any other level is the user's choice and stays. Tell the user which entries you replaced.
 
@@ -43,39 +43,33 @@ Every other value is the user's choice and stays, including an old slug in any o
 
 Every real slug written must be in the detected set and at `xhigh` or below. `inherit-parent` and `auto` always pass. If a chosen real slug is not available, stop and ask again.
 
-### 5. Write `$BOT_HOME/profiles/_global/models.yaml`
+### 5. Write the rule
 
-Write `$BOT_HOME/profiles/_global/models.yaml` (creating parent dirs if needed) with `defaults_version: 3`, `budget`, and one entry per role mapped directly to T3 Code `delegate_task.target` (`providerInstanceId`, `model`, `options`). Overwrite the whole file so re-runs stay idempotent. Shape:
+Write `~/.cursor/rules/pstack-models.mdc` with `alwaysApply: true`, the `# defaults: 3` line, a `# budget` line with the chosen label and the effort that label names, and one line per role, using the same labels poteto-mode uses. Overwrite the whole file so re-runs stay idempotent. Shape:
 
-```yaml
-# pstack T3 Code model configuration. Delete a role to fall back to the skill default.
-# `inherit-parent` or `auto`: run on the parent thread's model.
-defaults_version: 3
-budget: large # large (xhigh) | medium (high) | small (medium)
-roles:
-  feature_refactoring: { providerInstanceId: claudeAgent, model: claude-opus-5-5, options: { effort: xhigh } }
-  bug_fix: { providerInstanceId: claudeAgent, model: claude-opus-5-5, options: { effort: xhigh } }
-  perf_issue: { providerInstanceId: claudeAgent, model: claude-opus-5-5, options: { effort: xhigh } }
-  hillclimb: { providerInstanceId: claudeAgent, model: claude-opus-5-5, options: { effort: xhigh } }
-  judgment_and_prose: { providerInstanceId: claudeAgent, model: claude-opus-5-5, options: { effort: xhigh } }
-  swarm_workers: { providerInstanceId: claudeAgent, model: claude-opus-5-5, options: { effort: high } }
-  arena_runners:
-    - { providerInstanceId: claudeAgent, model: claude-opus-5-5, options: { effort: high } }
-    - { providerInstanceId: codex, model: gpt-6.2-sol, options: { reasoningEffort: high } }
-    - { providerInstanceId: antigravity, model: gemini-4-neon, options: { thought_level: xhigh } }
-  arena_cross_judge_pool:
-    - { providerInstanceId: claudeAgent, model: claude-opus-5-5, options: { effort: high } }
-    - { providerInstanceId: codex, model: gpt-6.2-sol, options: { reasoningEffort: high } }
-    - { providerInstanceId: antigravity, model: gemini-4-neon, options: { thought_level: xhigh } }
-  interrogate_reviewers:
-    - { providerInstanceId: claudeAgent, model: claude-fable-5-2, options: { effort: high } }
-    - { providerInstanceId: codex, model: gpt-6.2-sol, options: { reasoningEffort: high } }
-    - { providerInstanceId: antigravity, model: gemini-4-neon, options: { thought_level: xhigh } }
+```
+---
+description: pstack per-role model choices (overrides skill defaults)
+alwaysApply: true
+---
+# pstack model configuration. One line per role. Delete a line to fall back to the skill default.
+# `inherit-parent` or `auto` as a value: the role runs on the parent chat model (omit Task `model` and spawn `generalPurpose`). Alias entries in a panel list still count toward its fan-out.
+# defaults: 3
+# budget: large (xhigh)
+feature, refactoring: claude-opus-5-5-xhigh-fast
+bug-fix: claude-opus-5-5-xhigh-fast
+perf-issue: claude-opus-5-5-xhigh-fast
+hillclimb: claude-opus-5-5-xhigh-fast
+judgment and prose: claude-opus-5-5-xhigh-fast
+arena runners: claude-fable-5-2-high, claude-opus-5-5-high-fast, gemini-4-neon-xhigh
+arena cross-judge pool: claude-opus-5-5-high-fast, gemini-4-neon-xhigh
+swarm workers: claude-opus-5-5-high-fast
+interrogate reviewers: claude-fable-5-2-high, claude-opus-5-5-high-fast, gemini-4-neon-xhigh
 ```
 
 ### 6. Confirm
 
-Tell the user `$BOT_HOME/profiles/_global/models.yaml` was written and that it applies to new sessions. Re-running this skill updates it.
+Tell the user the rule was written and that it applies to new sessions. Re-running this skill updates it.
 
 ### 7. Offer a verification skill (optional)
 

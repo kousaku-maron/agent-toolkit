@@ -1,6 +1,6 @@
 # pstack (`my-pstack`)
 
-> Personal customization of [`cursor/plugins/pstack`](https://github.com/cursor/plugins/tree/main/pstack) for **T3 Code** + out-of-tree `$BOT_HOME` profiles. See [`CUSTOMIZATION_POLICY.md`](./CUSTOMIZATION_POLICY.md), [`docs/harness/t3-code.md`](./docs/harness/t3-code.md), and [`scripts/sync-upstream-pstack.sh`](./scripts/sync-upstream-pstack.sh).
+> Personal customization of [`cursor/plugins/pstack`](https://github.com/cursor/plugins/tree/main/pstack), standardized on **Claude Code** + out-of-tree `$BOT_HOME` profiles (with global skill symlinks in `~/.claude/skills/`). See [`CUSTOMIZATION_POLICY.md`](./CUSTOMIZATION_POLICY.md), [`docs/harness/claude-code.md`](./docs/harness/claude-code.md), and [`scripts/sync-upstream-pstack.sh`](./scripts/sync-upstream-pstack.sh).
 
 i'm [poteto](https://x.com/poteto). i'm not a president or ceo, but i've worked with millions of lines of code at Meta, Netflix, and Cursor. i'm also on the react core team where i help build and maintain react compiler.
 
@@ -84,7 +84,8 @@ morning.
 | [babysit](./skills/poteto-mode/playbooks/babysit.md) | drive a pr or a stack to merge-ready: conflicts, review threads, ci. |
 | [shipping](./skills/poteto-mode/playbooks/shipping.md) | independently verify a green stack, then land the contiguous verified run bottom-up through github by default or origin when available. |
 | [autonomous run](./skills/poteto-mode/playbooks/autonomous-run.md) | drive a long task to completion without stopping. |
-| [autopilot-stack](./skills/poteto-mode/playbooks/autopilot-stack.md) | default autonomous playbook (no auto-merge). build and independently verify prs across Layer 1 + 4-scope Layer 2 + live proof for the operator to review and land. |
+| [autopilot-full](./skills/poteto-mode/playbooks/autopilot-full.md) | explicit opt-in only: run independent prs to merged with one owner per pr and swarm verification. |
+| [autopilot-stack](./skills/poteto-mode/playbooks/autopilot-stack.md) | default autonomous playbook (no merge). build and verify prs across Layer 1 + 4-scope Layer 2 + live proof for the operator to review and land. |
 | [session pickup](./skills/poteto-mode/playbooks/session-pickup.md) | resume or take over a prior agent's in-flight work. |
 | [pause safely](./skills/poteto-mode/playbooks/pause-safely.md) | suspend in-flight work cleanly so it can be resumed later. |
 | [multi-phase plan](./skills/poteto-mode/playbooks/multi-phase-plan.md) | work that spans phases or stacked PRs. |
@@ -282,7 +283,7 @@ when a default changes, a rule written before the change still pins the old defa
 
 ## automations
 
-Cursor's `automations/benny/` pack is removed in `my-pstack` (replaced by T3 Code `schedule_task` + Linked Environments + `$BOT_HOME`; see [`CUSTOMIZATION_POLICY.md`](./CUSTOMIZATION_POLICY.md)).
+Cursor's `automations/benny/` pack is removed in `my-pstack` (replaced by out-of-tree automation in `$BOT_HOME`; see [`CUSTOMIZATION_POLICY.md`](./CUSTOMIZATION_POLICY.md)).
 
 ## license
 

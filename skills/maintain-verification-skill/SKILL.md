@@ -22,7 +22,7 @@ Only edit the verification skill's own directory (its SKILL.md, features/, and a
 
 ## Pass
 
-0. **Locate the target.** Find the out-of-tree verification skill to maintain at `$BOT_HOME/profiles/<repo>/verify/` (whose body has launch/drive sections and a feature map). Several candidates → ask which one; none → stop and point at `/create-verification-skill` instead of inventing a target.
+0. **Locate the target.** Find the out-of-tree verification skill to maintain at `$BOT_HOME/profiles/<repo>/verify/` (symlinked at `~/.claude/skills/verify-<repo>`). Several candidates → ask which one; none → stop and point at `/create-verification-skill` instead of inventing a target.
 
 1. **Index hygiene.** Read the feature map README and glob its sibling files. Fix missing, extra, duplicate, or dead entries. Lightweight; no generated inventory.
 

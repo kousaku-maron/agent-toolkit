@@ -73,7 +73,13 @@ For a quick status instead of an audit, run [`/ketchup`](../../skills/ketchup/SK
 
 The contract above drives one task to one finish condition. Some nights hold more, a queue of independent changes or a whole program. Two playbooks and one skill scale the same trust up.
 
-[Autopilot-stack](../../skills/poteto-mode/playbooks/autopilot-stack.md) runs a queue of PRs through independent verification without merging (`Autopilot-full` is intentionally removed in `my-pstack`). You wake up to verified PRs, each with its verdict, and you review and land them yourself. A PR stacks only on a PR it builds on:
+[Autopilot-full](../../skills/poteto-mode/playbooks/autopilot-full.md) runs a queue of independent PRs to merged (**explicit opt-in only** in `my-pstack` — only when you explicitly name `autopilot-full`). Each PR gets one owner agent that carries it from build through merge, and no owner merges on its own verdict. A swarm of fresh verifiers checks the owner's code-ready head. A later rebase or minor fix gets one fresh verifier, and only new behavior or a large new diff calls the full swarm again. Only a clean verdict on the patch that merges authorizes the merge:
+
+```text
+/poteto-mode full autopilot on this queue. each item is independent. i want them merged by morning.
+```
+
+[Autopilot-stack](../../skills/poteto-mode/playbooks/autopilot-stack.md) is Autopilot-full without the merge. You wake up to verified PRs, each with its verdict, and you review and land them yourself. A PR stacks only on a PR it builds on. Pick it over Autopilot-full when you want your own eyes on the work before anything merges:
 
 ```text
 /poteto-mode autopilot these five changes, but don't merge. i'll land them in the morning.
@@ -109,7 +115,7 @@ Every loop above still waits for you to start it. A scheduled or event-driven au
 - Every stage can stop the line. Triage can decide the report is expected behavior, repro can fail to reproduce it, and the fixer can judge the change too risky. Each of those outcomes is useful, because it keeps bad work from reaching the next stage, where it costs more to undo.
 - Every stage hands over evidence. Repro attaches screenshots and video of the broken state, and the fix attaches before-and-after proof. A human can then check that the agent fixed the right thing before reading a line of code.
 
-In `my-pstack`, Cursor's `benny` automation pack is removed; run the same event-driven or scheduled loop with T3 Code `schedule_task` (`interval` / `fixed_time` / `webhook`) and Linked Environments.
+In `my-pstack`, Cursor's `benny` automation pack is removed (it required Cursor Automations and committing into team repos); wire the same triage → repro → fix → prove pipeline out-of-tree via `$BOT_HOME`.
 
 **Pitfall:** a duration is not a finish condition. "work on this for 4 hours" gives the agent nothing to check, and you'll wake up to four hours of motion instead of a result. Give `/loop` a predicate that can pass or fail.
 

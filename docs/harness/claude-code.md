@@ -66,3 +66,17 @@ Claude Code has no Cursor Automations, Bugbot, Cursor cloud agents, or built-in 
 | Bugbot | Bugbot comments on a GitHub PR are ordinary review threads, so triage them with the forge command that the step gives. Skip a step that starts, waits for, or configures Bugbot when the PR has no Bugbot check or comment. |
 | Cursor cloud agents | `environment: "cloud"` maps to a worktree, as in Subagent fields. Skip a step that needs the cloud agent itself, such as its dashboard status or its own machine. |
 | A built-in PR tool | Use the forge command that the step gives, such as `gh pr create`. That is not a skip, so write no line. |
+
+## Out-of-tree paths (`$BOT_HOME`) — `my-pstack`
+
+Never write bot-only files into a team-managed repository. Store repo-specific assets under `$BOT_HOME` (default `~/Workspace/maron/my-bot-workspace`) and expose repo skills natively via global symlinks under `~/.claude/skills/`:
+
+| Upstream path | `my-pstack` out-of-tree target |
+| --- | --- |
+| `<team-repo>/.cursor/skills/verify-<app>/` | `$BOT_HOME/profiles/<repo>/verify/` (symlinked at `~/.claude/skills/verify-<repo>`) |
+| `<team-repo>` project-local formal verification skill | `$BOT_HOME/profiles/<repo>/formal/<area>/` (symlinked at `~/.claude/skills/formal-<repo>-<area>`) |
+| Team-repo bot lint / `AGENTS.md` rules | `$BOT_HOME/profiles/<repo>/guardrails/` and `$BOT_HOME/profiles/<repo>/context/` |
+| `decisions.tsv` / `.audit/*.tsv` / proof artifacts | `$BOT_HOME/artifacts/<task-id>/decision-log.tsv` and `evidence/` |
+| Personal skill edits (`~/.cursor/skills/`) | `$MY_PSTACK_HOME/skills/` or `~/.claude/skills/` |
+
+When running Claude Code inside **T3 Code**, cross-vendor panel seats (`gemini-*` or `codex` in `arena` / `interrogate` / `show-me-your-work`) can be delegated via T3 Code's `delegate_task` instead of falling back to the session model.
