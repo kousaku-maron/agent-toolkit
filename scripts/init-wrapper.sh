@@ -85,7 +85,7 @@ mkdir -p "$WRAPPER_DIR"
 cp -R "$TEMPLATE_DIR"/. "$WRAPPER_DIR"/
 
 # Substitute __TARGET_REPO__ portably across macOS and Linux
-for rel in ".pstack-out-of-tree" ".gitignore" "CLAUDE.md"; do
+for rel in ".pstack-wrapper" ".gitignore" "CLAUDE.md"; do
   file="$WRAPPER_DIR/$rel"
   tmp="$(mktemp)"
   awk -v repo="$TARGET_REPO" '{ gsub(/__TARGET_REPO__/, repo); print }' "$file" > "$tmp"
@@ -117,7 +117,7 @@ fi
 
 cat <<EOF
 Initialized wrapper repository: $WRAPPER_DIR
-  - Marker:      $WRAPPER_DIR/.pstack-out-of-tree (target_repo=$TARGET_REPO)
+  - Marker:      $WRAPPER_DIR/.pstack-wrapper (target_repo=$TARGET_REPO)
   - Ignored:     /$TARGET_REPO/, /worktrees/, /artifacts/
   - Next steps:
       1. Fill in build/test/lint commands and high-risk paths in $WRAPPER_DIR/CLAUDE.md

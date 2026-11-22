@@ -34,7 +34,7 @@ Instead of forking `pstack` (550+ files), this repository stays tiny (~15 files)
 ```
 
 This creates:
-- `~/.pstack-out-of-tree` → symlink to this checkout
+- `~/.config/pstack-out-of-tree` → symlink to this checkout
 - `~/.agents/playbooks/wrapper-*.md` → symlinks to `playbooks/`
 - `~/.claude/pstack-models.md` (created from `config/pstack-models.md` if absent)
 - Runs `pstack-claude`'s `check-playbooks.mjs` when the plugin is installed to verify every playbook anchor matches upstream.

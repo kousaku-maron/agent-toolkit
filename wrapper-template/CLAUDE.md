@@ -4,8 +4,8 @@ This directory is a private `pstack-out-of-tree` wrapper repository for the team
 
 ## Non-Negotiables
 
-1. **Fail-closed wrapper root check:** Verify `./.pstack-out-of-tree` exists in the current working directory before editing files, generating skills, or running tasks. Always run Claude Code from this wrapper root (never from inside `./__TARGET_REPO__/` or `./worktrees/<task>`).
-2. **Zero team-repo pollution:** Never create, copy, or commit wrapper assets (`CLAUDE.md`, `.pstack-out-of-tree`, `.agents/`, `.claude/`, `guardrails/`, `scripts/`, `artifacts/`, `decisions.tsv`, `todo.md`) inside `./__TARGET_REPO__/` or any target worktree.
+1. **Fail-closed wrapper root check:** Verify `./.pstack-wrapper` exists in the current working directory before editing files, generating skills, or running tasks. Always run Claude Code from this wrapper root (never from inside `./__TARGET_REPO__/` or `./worktrees/<task>`).
+2. **Zero team-repo pollution:** Never create, copy, or commit wrapper assets (`CLAUDE.md`, `.pstack-wrapper`, `.agents/`, `.claude/`, `guardrails/`, `scripts/`, `artifacts/`, `decisions.tsv`, `todo.md`) inside `./__TARGET_REPO__/` or any target worktree.
 3. **Target repo git & worktrees:** Run product code edits, `git`, and `gh` commands against `./__TARGET_REPO__/` (or an isolated worktree created via `git -C ./__TARGET_REPO__ worktree add ../worktrees/<task> -b <branch> <base>`). Never use `Agent(isolation: "worktree")` on this wrapper repo.
 4. **Parallel worktree safety:** During concurrent feature/bugfix worktrees, treat `./guardrails/` and `.claude/skills/` as read-only (`principle-separate-before-serializing-shared-state`). Write task-local guardrail or skill proposals to `./artifacts/<task-id>/` and apply them separately in a dedicated `/correct` or `/reflect` run.
 5. **Two-layer verification before commit/PR:**

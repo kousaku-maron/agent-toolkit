@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Layer 2 cleanliness gate: verifies zero bot/wrapper pollution inside the
 # target team repository (or one of its worktrees).
-# Must be executed from a <wrapped_target_repo> root containing ./.pstack-out-of-tree.
+# Must be executed from a <wrapped_target_repo> root containing ./.pstack-wrapper.
 
 usage() {
   cat <<'EOF'
@@ -13,19 +13,19 @@ Checks the target team repository (or worktree) for accidentally created,
 staged, or committed bot/wrapper files.
 
 Options:
-  --target <path>   Path to target repo or worktree (default: ./<target_repo> from ./.pstack-out-of-tree)
+  --target <path>   Path to target repo or worktree (default: ./<target_repo> from ./.pstack-wrapper)
   --base <ref>      Also inspect committed paths in <base>...HEAD
   -h, --help        Show this help
 EOF
 }
 
-if [[ ! -f "./.pstack-out-of-tree" ]]; then
-  echo "FAIL: ./.pstack-out-of-tree not found in $(pwd). Run from a wrapper repository root." >&2
+if [[ ! -f "./.pstack-wrapper" ]]; then
+  echo "FAIL: ./.pstack-wrapper not found in $(pwd). Run from a wrapper repository root." >&2
   exit 2
 fi
 
 read_target_repo() {
-  awk -F= '/^[[:space:]]*target_repo[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' ./.pstack-out-of-tree
+  awk -F= '/^[[:space:]]*target_repo[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' ./.pstack-wrapper
 }
 
 TARGET=""
@@ -58,7 +58,7 @@ done
 if [[ -z "$TARGET" ]]; then
   DEFAULT_REPO="$(read_target_repo)"
   if [[ -z "$DEFAULT_REPO" ]]; then
-    echo "FAIL: target_repo is not set in ./.pstack-out-of-tree and --target was omitted." >&2
+    echo "FAIL: target_repo is not set in ./.pstack-wrapper and --target was omitted." >&2
     exit 2
   fi
   TARGET="./$DEFAULT_REPO"
@@ -69,7 +69,7 @@ if ! git -C "$TARGET" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   exit 2
 fi
 
-FORBIDDEN_REGEX='^(\.pstack-out-of-tree|\.my_pstack_wrapped_repo|\.agents/|\.audit/|guardrails/|decisions\.tsv$|todo\.md$|\.claude/pstack-models\.md$|\.claude/skills/(verify|formal-))|(^|/)(cleanliness-gate\.sh|guardrail-runner)$'
+FORBIDDEN_REGEX='^(\.pstack-wrapper|\.pstack-out-of-tree|\.my_pstack_wrapped_repo|\.agents/|\.audit/|guardrails/|decisions\.tsv$|todo\.md$|\.claude/pstack-models\.md$|\.claude/skills/(verify|formal-))|(^|/)(cleanliness-gate\.sh|guardrail-runner)$'
 
 VIOLATIONS=()
 

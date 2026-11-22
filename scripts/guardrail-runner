@@ -10,7 +10,7 @@ usage() {
 Usage: guardrail-runner [options]
 
 Options:
-  --target <path>       Path to target repo or worktree (default: ./<target_repo> from ./.pstack-out-of-tree)
+  --target <path>       Path to target repo or worktree (default: ./<target_repo> from ./.pstack-wrapper)
   --base <ref>          Base git ref for diff/merge-base (default: auto-detect origin/HEAD, main, master)
   --scope <1|2|3|4|all> Scope to execute (default: all)
   --impact-out <path>   File for Scope 3 unchanged impact candidates (default: ./artifacts/impact-candidates.txt)
@@ -30,13 +30,13 @@ Check script contract:
 EOF
 }
 
-if [[ ! -f "./.pstack-out-of-tree" ]]; then
-  echo "FAIL: ./.pstack-out-of-tree not found in $(pwd). Run from a wrapper repository root." >&2
+if [[ ! -f "./.pstack-wrapper" ]]; then
+  echo "FAIL: ./.pstack-wrapper not found in $(pwd). Run from a wrapper repository root." >&2
   exit 2
 fi
 
 read_target_repo() {
-  awk -F= '/^[[:space:]]*target_repo[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' ./.pstack-out-of-tree
+  awk -F= '/^[[:space:]]*target_repo[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' ./.pstack-wrapper
 }
 
 TARGET=""
@@ -91,7 +91,7 @@ esac
 if [[ -z "$TARGET" ]]; then
   DEFAULT_REPO="$(read_target_repo)"
   if [[ -z "$DEFAULT_REPO" ]]; then
-    echo "FAIL: target_repo is not set in ./.pstack-out-of-tree and --target was omitted." >&2
+    echo "FAIL: target_repo is not set in ./.pstack-wrapper and --target was omitted." >&2
     exit 2
   fi
   TARGET="./$DEFAULT_REPO"

@@ -34,7 +34,7 @@
 ```
 
 実行すると以下が構成されます：
-- `~/.pstack-out-of-tree` → このリポジトリへのシンボリックリンク
+- `~/.config/pstack-out-of-tree` → このリポジトリへのシンボリックリンク
 - `~/.agents/playbooks/wrapper-*.md` → `playbooks/` へのシンボリックリンク
 - `~/.claude/pstack-models.md`（未作成の場合のみ `config/pstack-models.md` から初期生成）
 - `pstack-claude` が導入済みなら `check-playbooks.mjs` を実行し、全 playbook のアンカー文言が上流と一致しているか検証

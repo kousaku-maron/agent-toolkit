@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Installs pstack-out-of-tree overlays on the current machine (macOS or Linux/WSL2):
-#   1. Symlinks ~/.pstack-out-of-tree -> this repository root
+#   1. Symlinks ~/.config/pstack-out-of-tree -> this repository root
 #   2. Symlinks playbooks/wrapper-*.md -> ~/.agents/playbooks/
 #   3. Seeds ~/.claude/pstack-models.md from config/pstack-models.md if absent
 #   4. Runs pstack-claude's check-playbooks.mjs if the plugin is installed
@@ -10,6 +10,8 @@ set -euo pipefail
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+TOOL_LINK="$CONFIG_HOME/pstack-out-of-tree"
 AGENTS_PLAYBOOKS_DIR="$HOME/.agents/playbooks"
 
 FORCE="0"
@@ -69,7 +71,7 @@ find_check_playbooks() {
 }
 
 if [[ "$CHECK_ONLY" == "0" ]]; then
-  link_safe "$REPO_ROOT" "$HOME/.pstack-out-of-tree"
+  link_safe "$REPO_ROOT" "$TOOL_LINK"
 
   mkdir -p "$AGENTS_PLAYBOOKS_DIR"
   for pb in "$REPO_ROOT"/playbooks/*.md; do
