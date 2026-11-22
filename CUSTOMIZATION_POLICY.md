@@ -39,7 +39,7 @@ When resolving future merge conflicts with `upstream-pstack`, preserve upstream 
 └── <repo>/                         # Team-managed git repository (kept 100% clean)
 ```
 
-Global `my-pstack` skills are symlinked once into `~/.claude/skills/`.
+Global `my-pstack` skills are symlinked once into `~/.claude/skills/`. Always launch Claude Code from `<wrapped_target_repo>/` (never from inside `./worktrees/<task>`). During parallel feature/bugfix worktrees, treat `./guardrails/` and `.claude/skills/` as read-only: write task-local proposals to `./artifacts/<task-id>/`, land updates in a dedicated `/correct` or `/reflect` run, and cache Scope 4 baselines per `merge-base` commit SHA in `./artifacts/baselines/<sha>.json`.
 
 ---
 
@@ -55,7 +55,7 @@ Because the wrapper repo absorbs `.claude/skills/`, `CLAUDE.md`, and `decisions.
 - `automations/benny/` — Cursor Automations only + commits into target team repo.
 - `skills/poteto-mode/references/bugbot-triage.md` — Cursor Bugbot only.
 
-### Modified / Extended (14 files, minimal surgical diffs only)
+### Modified / Extended (16 files, minimal surgical diffs only)
 - **Harness & Agent (2)**: `docs/harness/claude-code.md` (append Wrapper Repo layout & worktree rule), `agents/poteto-agent.md` (2 lines: `model:` + `~/.claude/skills/` lookup).
 - **Skills (4)**: `poteto-mode`, `correct`, `blast-radius`, `interrogate`.
 - **Playbooks (6)**: `autopilot-full` (explicit opt-in guard), `autopilot-stack`, `opening-a-pr`, `babysit`, `shipping`, `worktree-cleanup`.
@@ -72,4 +72,4 @@ Because the wrapper repo absorbs `.claude/skills/`, `CLAUDE.md`, and `decisions.
 git merge upstream-pstack
 ```
 
-When resolving conflicts: accept upstream cleanly on all untouched `Keep` files, keep the 2 deleted items deleted (`git rm`), and preserve Constraints A–D on the 14 modified files.
+When resolving conflicts: accept upstream cleanly on all untouched `Keep` files, keep the 2 deleted items deleted (`git rm`), and preserve Constraints A–D on the 16 modified files.
