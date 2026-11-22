@@ -1,5 +1,7 @@
 # Wrapper Repository Rules (`__TARGET_REPO__`)
 
+@.claude/pstack-models.md
+
 This directory is a private `pstack-out-of-tree` wrapper repository for the team-managed product repository `./__TARGET_REPO__/`.
 
 ## Non-Negotiables

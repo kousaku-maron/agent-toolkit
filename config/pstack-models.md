@@ -16,4 +16,4 @@ thermos reviewers: opus
 no-comments reviewer: opus
 
 default effort: high
-session hook: on
+session hook: off
