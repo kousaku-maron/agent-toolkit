@@ -1,68 +1,69 @@
-# pstack in Claude Code
+# Multi-Harness Adapter (`my-pstack`)
 
-pstack skills use Cursor names. In Claude Code, read this file once per session, then map each Cursor name in a skill with the tables below. `<pstack>` means the folder that holds `skills/` and `docs/`. If a Cursor field has no row, drop it and say so. Never pass a field or value the tool schema rejects.
+Upstream `pstack` skills occasionally use Cursor terminology. Read this adapter once per session when running in **Claude Code**, **Codex**, **Antigravity (T3 Code)**, or the **self-hosted orchestrator**, and map tool names, subagent fields, models, and `$BOT_HOME` paths using the tables below.
+
+`<my-pstack>` means the root of this repository (default `$MY_PSTACK_HOME`: `~/Workspace/maron/my-pstack`).
+`$BOT_HOME` means your private workspace repository holding out-of-tree profiles, guardrails, tools, and artifacts (default `~/Workspace/maron/my-bot-workspace`).
+
+Never pass a field or value rejected by your active harness's tool schema.
 
 ## Tools
 
-| Cursor | Claude Code |
-| --- | --- |
-| `Task` | `Agent` |
-| `AskQuestion` | `AskUserQuestion`. In `-p` mode it is absent, so ask in plain text. |
-| Open a todolist, or copy steps into the todolist tool | Use `TodoWrite` if the session offers it. Otherwise keep the list in your reply and update it at each phase. |
-| Run another pstack skill (`/name` or "the **name** skill") | `Read` `<pstack>/skills/<name>/SKILL.md` and follow it. The `Skill` tool refuses most pstack skills. When you tell the user to type it, write `/pstack:<name>`. |
-| `Grep`, `Glob` | `Bash` with `rg` when the session has no `Grep` or `Glob`. |
+| Skill term | Claude Code | Codex | Antigravity / T3 Code | Self-hosted Orchestrator |
+| --- | --- | --- | --- | --- |
+| `Task` (subagent) | `Agent` | `spawn_agent` | `invoke_subagent` (same provider) or `delegate_task` (cross-provider / worktree / custom model) | Worker pool job dispatch |
+| `AskQuestion` | `AskUserQuestion` (plain text in `-p` mode) | Plain text / host question UI | `ask_question` | Discord `#approvals` card / thread reply |
+| Todolist tool | `TodoWrite` (or reply checklist) | Reply checklist / `update_plan` | Reply checklist / artifact | Task queue state in SQLite |
+| Run another skill (`/name`) | `Read` `<my-pstack>/skills/<name>/SKILL.md` and follow it | Read `<my-pstack>/skills/<name>/SKILL.md` and follow it | `read_file` `<my-pstack>/skills/<name>/SKILL.md` and follow it | Prompt loader injects `<my-pstack>/skills/<name>/SKILL.md` |
+| `Grep`, `Glob` | `Grep` / `Glob` (or `Bash` + `rg`/`grep`) | Shell `rg`/`grep`/`find` | `run_command` with `rg`/`grep`/`find` | Shell `rg`/`grep`/`find` inside worktree/container |
+| PR operations | `gh` CLI | `gh` CLI | `gh` CLI (plus `link_pull_request` in T3 Code) | `gh` CLI |
 
 ## Subagent fields
 
-| Cursor | Claude Code |
+| Skill term | Claude Code | Codex | Antigravity / T3 Code |
+| --- | --- | --- | --- |
+| `subagent_type: generalPurpose` | `subagent_type: "general-purpose"` | Default spawned agent | `invoke_subagent(TypeName="self")` or `delegate_task` |
+| `poteto-agent` | Read `<my-pstack>/agents/poteto-agent.md` + `poteto-mode/SKILL.md` in kickoff | Pass `<my-pstack>/agents/poteto-agent.md` & `poteto-mode/SKILL.md` paths in kickoff | Pass paths in `Prompt` / `task` |
+| `comment-sicko` | Read `<my-pstack>/agents/comment-sicko.md` in read-only agent | Read-only spawned agent with `comment-sicko.md` | `research` subagent or read-only `delegate_task` |
+| `readonly: true` | `subagent_type: "Explore"` + brief says "do not edit files"; verify `git status` | Read-only sandbox + verify `git status` | `research` subagent or brief says read-only + verify `git status` |
+| `environment: "cloud"` / isolated work | `isolation: "worktree"` | Dedicated `git worktree` | `delegate_task(..., isolation="worktree")` |
+| `run_in_background: true` | Background agent | Async `spawn_agent` | `delegate_task(..., mode="async")` |
+| `resume` | Spawn fresh agent with prior report & branch | Spawn fresh agent with prior report & branch | Spawn fresh `delegate_task` with prior report & branch |
+
+## Models (`$BOT_HOME/profiles/_global/models.yaml`)
+
+All harnesses read per-role model choices from `$BOT_HOME/profiles/_global/models.yaml` (written by `/setup-pstack`).
+
+| Config value | Claude Code | Codex | Antigravity / T3 Code |
+| --- | --- | --- | --- |
+| `provider: claudeAgent, model: claude-opus-5-5, effort: xhigh` | `model: "opus"`, `effort: "xhigh"` | Cross-provider via T3 `delegate_task` or omit & use session model | `delegate_task(target={providerInstanceId:"claudeAgent", model:"claude-opus-5-5", options:{effort:"xhigh"}})` |
+| `provider: antigravity, model: gemini-4-neon, effort: xhigh` | Omit `model` (runs on session model) and note it, or delegate via T3 | Cross-provider via T3 `delegate_task` or omit & note | `invoke_subagent` (inherit) or `delegate_task(..., options:{thought_level:"xhigh"})` |
+| `provider: codex, model: <id>, effort: <level>` | Cross-provider via T3 `delegate_task` or omit & note | Native model + `reasoningEffort: <level>` | `delegate_task(target={providerInstanceId:"codex", model:"<id>", options:{reasoningEffort:"<level>"}})` |
+| `inherit-parent` or `auto` | Omit `model` | Omit `model` | Omit `model` |
+
+If your active harness cannot target a listed cross-provider model directly (no orchestrator bridge), fall back to the session model and state that explicitly in the report.
+
+## Out-of-Tree Paths (`$BOT_HOME`)
+
+Never write bot-only artifacts into a team-managed repository. Remap every legacy upstream path as follows:
+
+| Legacy upstream path | `my-pstack` out-of-tree target |
 | --- | --- |
-| `subagent_type: generalPurpose` | `subagent_type: "general-purpose"` |
-| `poteto-agent`, `comment-sicko` | `pstack:poteto-agent`, `pstack:comment-sicko` |
-| The `model:` line in `poteto-agent`'s file | It holds a Cursor slug. Pass `model` and `effort` on every `Agent` call that spawns `pstack:poteto-agent`, mapped with the Models table, so that slug never reaches the API. |
-| `readonly: true` | `subagent_type: "Explore"`. It keeps `Bash`, so the brief also says "do not edit files", and you check `git status` afterward. |
-| `readonly: false` | `general-purpose`. It keeps the session's MCP servers. |
-| `environment: "cloud"` | `isolation: "worktree"`. Name the branch or commit the worker checks out. |
-| `environment: "local"` | Omit. |
-| `cloud_base_branch: <b>` | Tell the worker to check out `<b>` first. |
-| `run_in_background: true` | Omit. Subagents run in the background by default and notify you when they finish. |
-| `resume` | Spawn a new agent and paste the earlier result into its brief. |
-| `file_attachments` | List the paths in the brief. |
+| `~/.cursor/rules/pstack-models.mdc` or `~/.claude/rules/pstack-models.md` | `$BOT_HOME/profiles/_global/models.yaml` |
+| `<team-repo>/.cursor/skills/verify-<app>/` | `$BOT_HOME/profiles/<repo>/verify/` |
+| `<team-repo>/.cursor/skills/formal-*/` | `$BOT_HOME/profiles/<repo>/formal/` |
+| `<team-repo>/.cursor/rules/` or `<team-repo>/AGENTS.md` bot rules | `$BOT_HOME/profiles/<repo>/guardrails/` and `$BOT_HOME/profiles/<repo>/context/` |
+| `<team-repo>/decisions.tsv` or `.audit/*.tsv` | `$BOT_HOME/artifacts/<task-id>/decision-log.tsv` |
+| Verification evidence (screenshots, traces, logs) | `$BOT_HOME/artifacts/<task-id>/evidence/` |
+| Session resume checkpoints | `$BOT_HOME/artifacts/<task-id>/checkpoints/` |
+| Personal skills / `-mode` edits (`~/.cursor/skills/`) | `<my-pstack>/skills/` or `$BOT_HOME/profiles/_global/skills/` |
+| Transcript paths (`~/.cursor/projects/<slug>/agent-transcripts/`) | Active harness's workspace-scoped transcript directory (Claude Code: `~/.claude/projects/<slug>/<session>.jsonl`; Antigravity: `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`; Orchestrator: `$BOT_HOME/artifacts/<task-id>/transcript.jsonl`). Never glob across unrelated workspaces. |
 
-## Models
+## Removed Cursor-only Features
 
-| Cursor | Claude Code |
-| --- | --- |
-| `claude-<family>-<version>-<effort>[-fast]`, such as `claude-opus-5-5-xhigh` | `model: "opus"` and `effort: "xhigh"`. `model` takes only `opus`, `sonnet`, `haiku`, `fable`. Drop `-fast`. |
-| A `gemini-*` or other non-Claude slug | Omit `model` so the agent runs on the session model, and say so. |
-| `auto` or `inherit-parent` | Omit `model`. |
-| The `pstack-models.mdc` rule, `~/.cursor/rules/pstack-models.mdc` | `~/.claude/rules/pstack-models.md`. Claude Code loads it into every new session, so its role lines are already in context. If they are not, read the file. If the file or the role's line is missing, use the skill's default slug. |
-| A role value `<model> <effort>`, such as `opus high` | `model: "opus"` and `effort: "high"`. |
+`my-pstack` removes hard dependencies on Cursor-only features:
 
-## setup-pstack
-
-Claude Code loads every `.md` file in `~/.claude/rules/` into each new session, so `setup-pstack` writes its rule there. Follow its steps with these changes:
-
-- Detect. The detected models are the `model` values that the `Agent` tool schema lists, each with an effort from its `effort` values. Write a real model as `<model> <effort>`, such as `opus xhigh`. The effort is the last token, so the budget step works as written.
-- Defaults. Map each default slug with the rows above: `claude-opus-5-5-xhigh-fast` is `opus xhigh`, `claude-opus-5-5-high-fast` is `opus high`, `claude-fable-5-2-high` is `fable high`, and `gemini-4-neon-xhigh` is `inherit-parent`.
-- Write. Write `~/.claude/rules/pstack-models.md` with no frontmatter, then the comment lines, the `# budget` line, and one line per role from step 5. Overwrite the whole file. Never put the role lines in `CLAUDE.md` or `AGENTS.md`.
-
-## Paths
-
-| Cursor | Claude Code |
-| --- | --- |
-| `.cursor/skills/`, `~/.cursor/skills/` | `.claude/skills/`, `~/.claude/skills/` |
-| `~/.cursor/plugins/`, `.cursor-plugin/plugin.json` | `~/.claude/plugins/`, `.claude-plugin/plugin.json` |
-| `.cursor/rules/*.mdc`, always-applied rules | `CLAUDE.md`, or `AGENTS.md` when no `CLAUDE.md` exists. Claude Code never reads `.mdc` files. The model rule is the exception. See Models. |
-| `https://github.com/cursor/plugins/blob/main/pstack/<path>` | `<pstack>/<path>` when that file exists. The plugin ships the skills, `docs/guide/`, and `README.md`. Read the local copy and never fetch it. Give the user the URL when they need a link. |
-| Transcripts in `~/.cursor/projects/<slug>/agent-transcripts/` | `~/.claude/projects/<slug>/<session>.jsonl`. The slug is the workspace path with each `/` and `.` changed to `-`, so `/Users/you/proj` is `-Users-you-proj`. The newest `.jsonl` directly in that folder is the current session. Its `<session>/subagents/` folder holds subagent transcripts. Read only this workspace's folder. |
-
-## Cursor-only features
-
-Claude Code has no Cursor Automations, Bugbot, Cursor cloud agents, or built-in PR tool. When a step needs one, put one line in your reply, `Skipped in Claude Code: <step>. <reason>.`, then go on to the next step. Do not stop, ask, or retry. When a later step needs what the skipped step made, such as a URL or a key, leave a placeholder and name it in the line.
-
-| Cursor | Claude Code |
-| --- | --- |
-| Cursor Automations: routines, `update_state` routine calls, `api2.cursor.sh/automations` webhooks, routine wakes, and `SendToUser` secret requests | Skip with the line. |
-| Bugbot | Bugbot comments on a GitHub PR are ordinary review threads, so triage them with the forge command that the step gives. Skip a step that starts, waits for, or configures Bugbot when the PR has no Bugbot check or comment. |
-| Cursor cloud agents | `environment: "cloud"` maps to a worktree, as in Subagent fields. Skip a step that needs the cloud agent itself, such as its dashboard status or its own machine. |
-| A built-in PR tool | Use the forge command that the step gives, such as `gh pr create`. That is not a skip, so write no line. |
+- **Cursor Automations (`benny`)**: Replaced by the self-hosted orchestrator + Discord workflow in `$BOT_HOME`.
+- **Bugbot**: Treat any automated PR review bot comment as an ordinary GitHub review thread in `playbooks/babysit.md`.
+- **Origin CLI**: Standardized on GitHub CLI (`gh`).
+- **`cursor-team-kit` (`/deslop`, `control-ui`, `control-cli`)**: Replaced by `$BOT_HOME/tools/guardrail-runner`, `$BOT_HOME/tools/cleanliness-gate.sh`, `/no-comments`, and `$BOT_HOME/profiles/<repo>/verify/SKILL.md`.
