@@ -81,7 +81,7 @@ git -C ~/.config/pstack-out-of-tree pull
 ~/.config/pstack-out-of-tree/scripts/install.sh --wrapper <wrapped_target_repo>   # 既存の wrapper ごとに1回
 ```
 
-`install.sh --wrapper` を再実行すると、wrapper の `scripts/` の中継スクリプトを最新化し、置き換わった古い中継スクリプト（`scripts/guardrail-runner` は `scripts/guardrail-runner.sh` に改名、`scripts/cleanliness-gate.sh` はそこに統合）を削除し、wrapper の `AGENTS.md` 冒頭の管理ブロックを `wrapper-template/AGENTS.md` から書き直し（その下の `## Project Notes` は触りません。管理ブロック導入前に作った wrapper は一度だけ `--force` で実行すると、元の内容を `## Legacy Notes` に残して移行します）、wrapper の `AGENTS.md` や `guardrails/` に残った古い参照を表示し（参照は手で直してください）、wrapper の `core.hooksPath` を `scripts/git-hooks/` に向けて、wrapper の repo 自体への `git worktree add` を止めます（作業用の worktree は `./<repo>/` から作ります）。手元で編集した中継スクリプトや管理ブロックは `--force` を付けない限り上書きしません（`--force` 時は `*.bak` に退避）。最後に各 wrapper で変更をコミットしてください。
+`install.sh --wrapper` を再実行すると、wrapper の `scripts/` の中継スクリプトを最新化し、置き換わった古い中継スクリプト（`scripts/guardrail-runner` は `scripts/guardrail-runner.sh` に改名、`scripts/cleanliness-gate.sh` はそこに統合）を削除し、wrapper の `AGENTS.md` 冒頭の管理ブロックを `wrapper-template/AGENTS.md` から書き直し（その下の `## Project Notes` は触りません。管理ブロック導入前に作った wrapper は一度だけ `--force` で実行すると、元の内容を `## Legacy Notes` に残して移行します）、Claude Code は `CLAUDE.md` しか読まないため wrapper の `CLAUDE.md` が `@AGENTS.md` を読み込むようにし（`AGENTS.md` 導入前に作った wrapper のように `CLAUDE.md` にルールを書いている場合は、一度だけ `--force` で実行すると、他の `@` 読み込みは残し、本文を `AGENTS.md` の `## Legacy Notes (from CLAUDE.md)` に移します）、wrapper の `AGENTS.md` や `guardrails/` に残った古い参照を表示し（参照は手で直してください）、wrapper の `core.hooksPath` を `scripts/git-hooks/` に向けて、wrapper の repo 自体への `git worktree add` を止めます（作業用の worktree は `./<repo>/` から作ります）。手元で編集した中継スクリプトや管理ブロックは `--force` を付けない限り上書きしません（`--force` 時は `*.bak` に退避）。最後に各 wrapper で変更をコミットしてください。
 
 ## `pstack-claude` のアップデート手順
 
