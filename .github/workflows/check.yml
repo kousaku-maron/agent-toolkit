@@ -16,3 +16,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: ./dev/check-repo.sh
       - run: ./dev/test-cleanliness-gate.sh
+      - run: ./dev/test-install-wrapper.sh

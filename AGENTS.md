@@ -9,7 +9,7 @@ This repository is the `pstack-out-of-tree` framework itself (NOT a wrapped team
 3. **Never touch `pstack-claude`'s model/hook sheets from scripts:** Leave `~/.claude/pstack-models.md`, `~/.codex/pstack-models.md`, and `~/.gemini/config/pstack-models.md` to `pstack-claude`'s own `/setup-pstack` workflow.
 4. **macOS Bash 3.2 & Linux/WSL2 portability:** Every script under `scripts/` and `wrapper-template/scripts/` must pass `/bin/bash -n` on macOS (GNU Bash 3.2) and run cleanly on Linux/WSL2 without GNU-only flags (`sed -i`, associative arrays, etc.).
 5. **Verify playbook anchors on every edit:** Whenever any file under `playbooks/` changes, run `./scripts/install.sh --check-only` (or run `michael-denyer/pstack-claude`'s `check-playbooks.mjs` directly) and confirm `Every project playbook matches this pstack's playbooks.`.
-6. **Sandbox all tests:** Test `install.sh`, `init-wrapper.sh`, `cleanliness-gate.sh`, and `guardrail-runner` inside a `mktemp -d` sandbox with an isolated `HOME`. Never mutate the developer's real `~/.claude/`, `~/.config/`, or `~/.agents/` during automated tests.
+6. **Sandbox all tests:** Test `install.sh`, `init-wrapper.sh`, `cleanliness-gate.sh`, and `guardrail-runner.sh` inside a `mktemp -d` sandbox with an isolated `HOME`. Never mutate the developer's real `~/.claude/`, `~/.config/`, or `~/.agents/` during automated tests.
 7. **Public OSS hygiene:** Never commit company/client/product names, personal absolute paths (`/Users/...`), tokens, or private repository URLs anywhere in this repository.
 
 ## Rule Enforcement
@@ -21,7 +21,7 @@ This repository is the `pstack-out-of-tree` framework itself (NOT a wrapped team
 | 3. No script touches `pstack-models.md` | `dev/check-repo.sh`: fails on any tracked `pstack-models.md` and on any reference in `scripts/` or `wrapper-template/`. A line that only blocks or reads a sheet opts out with `# check-repo: allow-sheet-ref (<reason>)` |
 | 4. Bash 3.2 portability | `dev/check-repo.sh` runs `/bin/bash -n` (syntax only; GNU-only flags are still text only) |
 | 5. Playbook anchors | `./scripts/install.sh --check-only` (local only; needs the pstack-claude plugin) |
-| 6. Sandbox all tests | Text only. `dev/test-cleanliness-gate.sh` is the sandboxed test for `cleanliness-gate.sh` (local + CI); copy its `mktemp -d` + isolated `HOME` setup for new script tests |
+| 6. Sandbox all tests | Text only. `dev/test-cleanliness-gate.sh` and `dev/test-install-wrapper.sh` are the sandboxed tests for `cleanliness-gate.sh` and `install.sh --wrapper` (local + CI); copy its `mktemp -d` + isolated `HOME` setup for new script tests |
 | 7. Public OSS hygiene | Text only |
 
 When a correction repeats a text-only rule, add a check here in the same change.
@@ -32,8 +32,9 @@ When a correction repeats a text-only rule, add a check here in the same change.
 # 1. Repository checks (same command as CI)
 ./dev/check-repo.sh
 
-# 2. Sandboxed cleanliness-gate test (same command as CI)
+# 2. Sandboxed script tests (same commands as CI)
 ./dev/test-cleanliness-gate.sh
+./dev/test-install-wrapper.sh
 
 # 3. Upstream playbook anchor check (requires michael-denyer/pstack-claude plugin installed)
 ./scripts/install.sh --check-only

@@ -74,6 +74,15 @@ claude   # または codex など AGENTS.md 対応ハーネス
 
 ---
 
+## `pstack-out-of-tree` のアップデート手順
+
+```bash
+git -C ~/.config/pstack-out-of-tree pull
+~/.config/pstack-out-of-tree/scripts/install.sh --wrapper <wrapped_target_repo>   # 既存の wrapper ごとに1回
+```
+
+`install.sh --wrapper` を再実行すると、wrapper の `scripts/` の中継スクリプトを最新化し、名前が変わったエンジンの古い中継スクリプト（例: `scripts/guardrail-runner` → `scripts/guardrail-runner.sh`）を削除し、wrapper の `AGENTS.md` や `guardrails/` に残った古い参照を表示します（参照は手で直してください）。手元で編集した中継スクリプトは `--force` を付けない限り上書きしません（`--force` 時は `*.bak` に退避）。最後に各 wrapper で変更をコミットしてください。
+
 ## `pstack-claude` のアップデート手順
 
 ```bash
