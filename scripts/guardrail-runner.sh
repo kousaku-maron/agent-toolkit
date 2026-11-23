@@ -4,7 +4,8 @@ set -euo pipefail
 # Layer 2 out-of-tree guardrail runner: the one command a wrapper runs before
 # commit/PR. Against the target team repo (or worktree), and without writing
 # anything into it, it runs:
-#   1. the built-in cleanliness check (lib/cleanliness.sh), always, whatever --scope says
+#   1. built-in checks, always, whatever --scope says: cleanliness
+#      (lib/cleanliness.sh) and no worktrees of the wrapper repository
 #   2. the wrapper's own checks in ./guardrails/scope{1..4}*/
 # and fails on expired entries in ./guardrails/exceptions.yaml (lib/exceptions.sh).
 
@@ -203,6 +204,23 @@ fi
 EXECUTED=$((EXECUTED + 1))
 if ! run_cleanliness_check "$TARGET_DIR" "$BASE_SHA"; then
   FAILURES=$((FAILURES + 1))
+fi
+
+# Worktrees of the wrapper repository itself break the out-of-tree layout.
+# scripts/git-hooks/post-checkout blocks them as they are made; this catches
+# the rest (`--no-checkout`, a machine whose hook is not installed yet).
+if [[ -e "$WRAPPER_ROOT/.git" ]]; then
+  EXECUTED=$((EXECUTED + 1))
+  wrapper_worktrees="$(git -C "$WRAPPER_ROOT" worktree list --porcelain | awk '/^worktree /{sub(/^worktree /, ""); print}' | tail -n +2)"
+  if [[ -n "$wrapper_worktrees" ]]; then
+    echo "FAIL: [wrapper-worktrees] The wrapper repository has linked worktrees:" >&2
+    printf '%s\n' "$wrapper_worktrees" | sed 's/^/  - /' >&2
+    echo "Remove each with 'git worktree remove <path>' from the wrapper root, and create product worktrees" >&2
+    echo "from the team repository: git -C ./<repo> worktree add ../worktrees/<task> -b <branch> <base>" >&2
+    FAILURES=$((FAILURES + 1))
+  else
+    echo "[wrapper-worktrees] PASS: no worktrees of the wrapper repository"
+  fi
 fi
 
 if [[ "$SCOPE" == "all" || "$SCOPE" == "1" ]]; then

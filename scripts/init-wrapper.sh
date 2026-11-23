@@ -107,12 +107,12 @@ for d in scope1-diff scope2-cochange scope3-impact scope4-invariants; do
   touch "$WRAPPER_DIR/guardrails/$d/.gitkeep"
 done
 
-# Link wrapper playbooks locally inside <wrapper-dir>/.agents/playbooks/ (gitignored)
-"$SCRIPT_DIR/install.sh" --wrapper "$WRAPPER_DIR"
-
 if [[ "$DO_GIT_INIT" == "1" ]]; then
   git -C "$WRAPPER_DIR" init -q
 fi
+
+# Link wrapper playbooks (gitignored) and install the wrapper's git hooks
+"$SCRIPT_DIR/install.sh" --wrapper "$WRAPPER_DIR"
 
 if [[ -n "$CLONE_URL" ]]; then
   git clone "$CLONE_URL" "$WRAPPER_DIR/$TARGET_REPO"

@@ -134,6 +134,40 @@ exceptions:
 EOF
 expect fail "expired exception of another rule fails the runner"
 
+reset_case
+mkdir -p "$WRAPPER/app/packages/web/.claude/skills/verify"
+echo "skill" > "$WRAPPER/app/packages/web/.claude/skills/verify/SKILL.md"
+expect fail "nested .claude/skills/ inside a package"
+
+reset_case
+mkdir -p "$WRAPPER/app/.claude/skills/my-mode"
+echo "skill" > "$WRAPPER/app/.claude/skills/my-mode/SKILL.md"
+expect fail "any new .claude/skills/ entry, not only verify or formal-"
+
+reset_case
+mkdir -p "$WRAPPER/app/artifacts"
+echo "png" > "$WRAPPER/app/artifacts/results.png"
+expect fail "artifacts/ at the team repo root"
+
+reset_case
+echo "id" > "$WRAPPER/app/decision.tsv"
+expect fail "decision.tsv (singular) at the team repo root"
+
+reset_case
+mkdir -p "$WRAPPER/app/src/artifacts" "$WRAPPER/app/docs"
+echo "x" > "$WRAPPER/app/src/artifacts/build.ts"
+echo "x" > "$WRAPPER/app/docs/todo.md"
+expect pass "generic names deeper in the product tree are product code"
+
+reset_case
+git -C "$WRAPPER" init -q
+expect pass "wrapper repository without linked worktrees"
+git -C "$WRAPPER" commit -q --allow-empty -m init
+git -C "$WRAPPER" worktree add -q --no-checkout "$SANDBOX/wrapper-wt" -b stray
+expect fail "linked worktree of the wrapper repository (hook bypassed with --no-checkout)"
+git -C "$WRAPPER" worktree remove --force "$SANDBOX/wrapper-wt"
+expect pass "after removing the wrapper worktree"
+
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-guardrail-runner: $FAILURES failure(s)." >&2
   exit 1
