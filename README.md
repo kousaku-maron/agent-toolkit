@@ -14,7 +14,7 @@ Instead of forking `pstack` (550+ files), this repository stays tiny and layers 
 | :--- | :--- | :--- |
 | **1. Engine** | [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude) (installed as a Claude Code plugin) | `poteto-mode`, 22 playbooks, 24 principles, `deslop`, `thermos`, `watch-pr`, `SessionStart` routing hook |
 | **2. Overlay & Framework** | **`pstack-out-of-tree`** (this repo) | Cross-repo playbook extensions (`playbooks/`), default model sheet (`config/`), wrapper scaffolding (`wrapper-template/`), and generic out-of-tree gates (`scripts/`) |
-| **3. Product Wrapper** | `<wrapped_target_repo>/` (one private repo per product) | Repo-specific `CLAUDE.md`, `.claude/skills/verify/`, 4-scope `./guardrails/` rules & exceptions, `./worktrees/`, and gitignored `./<repo>/` |
+| **3. Product Wrapper** | `<wrapped_target_repo>/` (one private repo per product) | Repo-specific `AGENTS.md` (+ 2-line `CLAUDE.md` bridge), `.claude/skills/verify/`, 4-scope `./guardrails/` rules & exceptions, `./worktrees/`, and gitignored `./<repo>/` |
 
 ---
 

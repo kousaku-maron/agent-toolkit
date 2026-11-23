@@ -14,7 +14,7 @@
 | :--- | :--- | :--- |
 | **1. エンジン本体** | [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude)（Claude Code プラグインとして直接導入） | `poteto-mode`、22 playbooks、24 principles、`deslop`、`thermos`、`watch-pr`、`SessionStart` ルーティング hook |
 | **2. オーバーレイ＆共通基盤** | **`pstack-out-of-tree`**（このリポジトリ） | 全案件共通の playbook 拡張（`playbooks/`）、モデル既定表（`config/`）、ラッパー雛形（`wrapper-template/`）、汎用 out-of-tree ゲート（`scripts/`） |
-| **3. 案件別ラッパー** | `<wrapped_target_repo>/`（案件ごとの個人 Private repo） | 案件固有の `CLAUDE.md`、`.claude/skills/verify/`、4スコープ `./guardrails/` ルール＆例外、`./worktrees/`、および gitignore された `./<repo>/` |
+| **3. 案件別ラッパー** | `<wrapped_target_repo>/`（案件ごとの個人 Private repo） | 案件固有の `AGENTS.md`（＋2行の `CLAUDE.md` ブリッジ）、`.claude/skills/verify/`、4スコープ `./guardrails/` ルール＆例外、`./worktrees/`、および gitignore された `./<repo>/` |
 
 ---
 

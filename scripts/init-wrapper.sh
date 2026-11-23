@@ -85,7 +85,7 @@ mkdir -p "$WRAPPER_DIR"
 cp -R "$TEMPLATE_DIR"/. "$WRAPPER_DIR"/
 
 # Substitute __TARGET_REPO__ portably across macOS and Linux
-for rel in ".pstack-wrapper" ".gitignore" "CLAUDE.md"; do
+for rel in ".pstack-wrapper" ".gitignore" "AGENTS.md"; do
   file="$WRAPPER_DIR/$rel"
   tmp="$(mktemp)"
   awk -v repo="$TARGET_REPO" '{ gsub(/__TARGET_REPO__/, repo); print }' "$file" > "$tmp"
@@ -125,7 +125,7 @@ Initialized wrapper repository: $WRAPPER_DIR
   - Playbooks:   $WRAPPER_DIR/.agents/playbooks/ (linked, gitignored)
   - Ignored:     /$TARGET_REPO/, /.agents/playbooks/, /worktrees/, /artifacts/
   - Next steps:
-      1. Fill in build/test/lint commands and high-risk paths in $WRAPPER_DIR/CLAUDE.md
+      1. Fill in build/test/lint commands and high-risk paths in $WRAPPER_DIR/AGENTS.md
       2. If not cloned yet: git clone <team-repo-url> "$WRAPPER_DIR/$TARGET_REPO"
       3. Launch Claude Code from $WRAPPER_DIR (never from inside $TARGET_REPO or worktrees/)
       4. On another machine after cloning this wrapper: ~/.config/pstack-out-of-tree/scripts/install.sh --wrapper .

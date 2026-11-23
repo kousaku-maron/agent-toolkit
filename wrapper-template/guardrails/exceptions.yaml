@@ -6,6 +6,6 @@
 #   - rule: "no-raw-sql"
 #     path: "src/reports/legacy.ts"
 #     reason: "Legacy query scheduled for replacement in Q2"
-#     approved_by: "kousaku-maron"
+#     approved_by: "<your-github-handle>"
 #     expires: "2026-12-31"
 exceptions: []

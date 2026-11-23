@@ -21,7 +21,8 @@ This repository provides a lightweight personal overlay and out-of-tree wrapper 
 <wrapped_target_repo>/              # Personal Private Git repo (Claude Code launch root / CWD)
 ├── .pstack-wrapper                 # Required fail-closed marker file (target_repo=<repo>)
 ├── .gitignore                      # Ignores /<repo>/, /.agents/playbooks/, /worktrees/, /artifacts/
-├── CLAUDE.md                       # Wrapper contract (@.claude/pstack-models.md, CI commands, high-risk paths)
+├── AGENTS.md                       # Single source of truth for wrapper rules, CI commands, high-risk paths (Claude Code + Codex)
+├── CLAUDE.md                       # 2-line Claude Code bridge (@AGENTS.md + @.claude/pstack-models.md)
 ├── .agents/
 │   └── playbooks/                  # Gitignored symlinks -> ~/.config/pstack-out-of-tree/playbooks/wrapper-*.md
 ├── .claude/
