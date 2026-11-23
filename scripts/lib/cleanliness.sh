@@ -62,7 +62,7 @@ run_cleanliness_check() {
     printf '  - %s\n' "${violations[@]}" >&2
     echo "If the task explicitly requires editing a team-owned path above, stop and ask the human." >&2
     echo "Only after explicit approval, add a rule \"cleanliness-gate\" entry with that exact path," >&2
-    echo "reason, approved_by, and expires to $EXCEPTIONS_FILE (wrapper AGENTS.md rule 8)." >&2
+    echo "reason, approved_by, and expires to $EXCEPTIONS_FILE (wrapper AGENTS.md rule 6)." >&2
     return 1
   fi
   echo "[cleanliness] PASS: no wrapper/bot artifacts in $target"

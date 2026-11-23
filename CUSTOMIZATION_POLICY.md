@@ -21,7 +21,7 @@ This repository provides a lightweight overlay and out-of-tree wrapper framework
 <wrapped_target_repo>/              # Personal Private Git repo (Claude Code launch root / CWD)
 ├── .pstack-wrapper                 # Required fail-closed marker file (target_repo=<repo>)
 ├── .gitignore                      # Ignores /<repo>/, /.agents/playbooks/, /worktrees/, /artifacts/
-├── AGENTS.md                       # Single source of truth for wrapper rules, CI commands, high-risk paths (Claude Code + Codex + Antigravity)
+├── AGENTS.md                       # Managed block (layout + 6 rules, synced by install.sh --wrapper) + Project Notes (yours)
 ├── CLAUDE.md                       # 1-line Claude Code bridge (@AGENTS.md; /setup-pstack may append @.claude/pstack-models.md)
 ├── .agents/
 │   └── playbooks/                  # Gitignored symlinks -> ~/.config/pstack-out-of-tree/playbooks/wrapper-*.md
@@ -62,4 +62,4 @@ Per `principle-separate-before-serializing-shared-state`:
 
 - **Upstream (`michael-denyer/pstack-claude`)**: core skills, playbooks, principles, hooks, `watch-pr`, `deslop`, `thermos`, and `/setup-pstack` model/hook management. Updated via `claude plugin update pstack@pstack-claude` (or the equivalent runtime update command).
 - **This repo (`pstack-out-of-tree`)**: reusable playbook extensions (`playbooks/`), generic gate engines (`scripts/`), and wrapper scaffolding (`wrapper-template/`).
-- **Each `<wrapped_target_repo>`**: product-specific `AGENTS.md`, `.claude/skills/verify/`, optional `.claude/pstack-models.md`, and `./guardrails/` rule implementations.
+- **Each `<wrapped_target_repo>`**: the `## Project Notes` part of `AGENTS.md`, `.claude/skills/verify/`, optional `.claude/pstack-models.md`, and `./guardrails/` rule implementations.
