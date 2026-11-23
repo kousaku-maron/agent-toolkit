@@ -81,7 +81,7 @@ git -C ~/.config/pstack-out-of-tree pull
 ~/.config/pstack-out-of-tree/scripts/install.sh --wrapper <wrapped_target_repo>   # once per existing wrapper
 ```
 
-Rerunning `install.sh --wrapper` syncs the wrapper's `scripts/` shims, removes replaced shims (`scripts/guardrail-runner` was renamed to `scripts/guardrail-runner.sh`, and `scripts/cleanliness-gate.sh` merged into it), prints any stale references left in the wrapper's `AGENTS.md` or `guardrails/` for you to fix, and points the wrapper's `core.hooksPath` at `scripts/git-hooks/` so `git worktree add` on the wrapper repository itself is blocked (product worktrees come from `./<repo>/`). A shim you edited locally is kept unless you pass `--force`, which backs it up as `*.bak`. Commit the resulting changes in each wrapper.
+Rerunning `install.sh --wrapper` syncs the wrapper's `scripts/` shims, removes replaced shims (`scripts/guardrail-runner` was renamed to `scripts/guardrail-runner.sh`, and `scripts/cleanliness-gate.sh` merged into it), rewrites the managed block at the top of the wrapper's `AGENTS.md` from `wrapper-template/AGENTS.md` (your `## Project Notes` below it are never touched; a wrapper created before the block existed needs one `--force` run, which keeps its old text under `## Legacy Notes`), prints any stale references left in the wrapper's `AGENTS.md` or `guardrails/` for you to fix, and points the wrapper's `core.hooksPath` at `scripts/git-hooks/` so `git worktree add` on the wrapper repository itself is blocked (product worktrees come from `./<repo>/`). A shim or managed block you edited locally is kept unless you pass `--force`, which backs it up as `*.bak`. Commit the resulting changes in each wrapper.
 
 ## Upgrading `pstack-claude`
 

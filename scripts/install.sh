@@ -14,7 +14,8 @@ set -euo pipefail
 #   Wrapper setup (--wrapper <dir>), safe to rerun after updating this repo:
 #     1. Verifies <dir>/.pstack-wrapper exists (fail-closed)
 #     2. Syncs wrapper-template/scripts/* shims into <dir>/scripts/, removes
-#        replaced shims, and warns about stale references
+#        replaced shims, syncs the managed block of <dir>/AGENTS.md, and warns
+#        about stale references
 #     3. Points the wrapper's core.hooksPath at scripts/git-hooks (blocks
 #        worktrees of the wrapper repository itself)
 #     4. Symlinks playbooks/wrapper-*.md -> <dir>/.agents/playbooks/
@@ -161,6 +162,101 @@ warn_stale_shim_references() {
   done
 }
 
+# The wrapper AGENTS.md has a block owned by this repository, between the
+# begin/end markers, and Project Notes owned by the wrapper. Only the block is
+# rewritten from wrapper-template/AGENTS.md. The begin marker records the
+# block's cksum, so an edited block is kept unless --force.
+AGENTS_BEGIN='<!-- pstack-out-of-tree:begin'
+AGENTS_END='<!-- pstack-out-of-tree:end -->'
+
+agents_marker_count() {
+  awk -v m="$1" 'index($0, m) == 1 { n++ } END { print n + 0 }' "$2"
+}
+
+agents_block_body() {
+  awk -v b="$AGENTS_BEGIN" -v e="$AGENTS_END" 'index($0, e) == 1 { inside = 0 } inside { print } index($0, b) == 1 { inside = 1 }' "$1"
+}
+
+agents_write_block() {
+  # agents_write_block <file> <begin line> <body file>
+  local tmp_new="$1.pstack-tmp"
+  awk -v nb="$2" -v body="$3" -v b="$AGENTS_BEGIN" -v e="$AGENTS_END" '
+    index($0, b) == 1 { print nb; while ((getline l < body) > 0) print l; skip = 1; next }
+    index($0, e) == 1 { skip = 0 }
+    !skip { print }' "$1" > "$tmp_new"
+  mv "$tmp_new" "$1"
+}
+
+sync_wrapper_agents() {
+  local file="$WRAPPER_DIR/AGENTS.md" template="$REPO_ROOT/wrapper-template/AGENTS.md"
+  local tmp target suffix want_sum new_begin begins ends have_sum stored
+  target="$(awk -F= '/^[[:space:]]*target_repo[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' "$WRAPPER_DIR/.pstack-wrapper")"
+  if [[ -z "$target" ]]; then
+    echo "SKIP: target_repo is not set in $WRAPPER_DIR/.pstack-wrapper; AGENTS.md not synced." >&2
+    SYNC_SKIPPED="1"
+    return 0
+  fi
+  tmp="$(mktemp -d)"
+  awk -v repo="$target" '{ gsub(/__TARGET_REPO__/, repo); print }' "$template" > "$tmp/template"
+  agents_block_body "$tmp/template" > "$tmp/want"
+  want_sum="$(cksum < "$tmp/want" | awk '{ print $1 }')"
+  suffix="$(awk -v b="$AGENTS_BEGIN" 'index($0, b) == 1 { print substr($0, length(b) + 1); exit }' "$tmp/template")"
+  new_begin="$AGENTS_BEGIN cksum=$want_sum$suffix"
+
+  if [[ ! -f "$file" ]]; then
+    cp "$tmp/template" "$file"
+    agents_write_block "$file" "$new_begin" "$tmp/want"
+    echo "Created $file from wrapper-template/AGENTS.md"
+    rm -rf "$tmp"
+    return 0
+  fi
+
+  begins="$(agents_marker_count "$AGENTS_BEGIN" "$file")"
+  ends="$(agents_marker_count "$AGENTS_END" "$file")"
+  if [[ "$begins" == "0" && "$ends" == "0" ]]; then
+    if [[ "$FORCE" != "1" ]]; then
+      echo "SKIP: $file predates the managed block. Rerun with --force to put the block at the top and keep your current text below it as Legacy Notes (backed up as AGENTS.md.bak)." >&2
+      SYNC_SKIPPED="1"
+    else
+      cp "$file" "${file}.bak"
+      cp "$tmp/template" "$tmp/new"
+      agents_write_block "$tmp/new" "$new_begin" "$tmp/want"
+      {
+        cat "$tmp/new"
+        printf '\n## Legacy Notes\n\nYour previous AGENTS.md, kept by `install.sh --wrapper --force`. Move what still matters into Project Notes, then delete this section.\n\n'
+        cat "${file}.bak"
+      } > "$file"
+      echo "Backed up ${file}.bak and added the managed block to $file (old text kept under Legacy Notes)"
+    fi
+    rm -rf "$tmp"
+    return 0
+  fi
+  if [[ "$begins" != "1" || "$ends" != "1" ]]; then
+    echo "SKIP: $file must contain exactly one '$AGENTS_BEGIN' line and one '$AGENTS_END' line; fix the markers by hand." >&2
+    SYNC_SKIPPED="1"
+    rm -rf "$tmp"
+    return 0
+  fi
+
+  agents_block_body "$file" > "$tmp/have"
+  have_sum="$(cksum < "$tmp/have" | awk '{ print $1 }')"
+  stored="$(awk -v b="$AGENTS_BEGIN" 'index($0, b) == 1 { if (match($0, /cksum=[0-9]+/)) print substr($0, RSTART + 6, RLENGTH - 6); exit }' "$file")"
+  if cmp -s "$tmp/have" "$tmp/want"; then
+    [[ "$stored" == "$want_sum" ]] || agents_write_block "$file" "$new_begin" "$tmp/want"
+  elif [[ -n "$stored" && "$have_sum" == "$stored" ]]; then
+    agents_write_block "$file" "$new_begin" "$tmp/want"
+    echo "Synced the managed block in $file"
+  elif [[ "$FORCE" == "1" ]]; then
+    cp "$file" "${file}.bak"
+    agents_write_block "$file" "$new_begin" "$tmp/want"
+    echo "Backed up ${file}.bak and replaced the locally edited managed block in $file"
+  else
+    echo "SKIP: the managed block in $file was edited locally (pass --force to replace it; move your changes into Project Notes first)." >&2
+    SYNC_SKIPPED="1"
+  fi
+  rm -rf "$tmp"
+}
+
 # The wrapper's local git config points core.hooksPath at this repository's
 # scripts/git-hooks, so hook fixes reach every wrapper without another sync.
 install_wrapper_git_hooks() {
@@ -225,6 +321,7 @@ if [[ -n "$WRAPPER_DIR" ]]; then
   if [[ "$CHECK_ONLY" == "0" ]]; then
     sync_wrapper_shims
     remove_replaced_shims
+    sync_wrapper_agents
     warn_stale_shim_references
     install_wrapper_git_hooks
     mkdir -p "$WRAPPER_DIR/.agents/playbooks"

@@ -69,9 +69,13 @@ make_old_wrapper "$W"
 git -C "$W" init -q
 git -C "$W" commit -q --allow-empty -m init
 
-# 1. Rerun on an old wrapper: no --force needed.
+# 1. Rerun on an old wrapper: shims, hooks and playbooks update; its pre-managed
+#    AGENTS.md is reported and left alone until --force.
+cp "$W/AGENTS.md" "$SANDBOX/legacy-agents.md"
 "$INSTALL" --wrapper "$W" >"$SANDBOX/out1.txt" 2>&1 && rc=0 || rc=$?
-check "rerun on an old wrapper exits 0" test "$rc" -eq 0
+check "rerun on an old wrapper exits 1 for its legacy AGENTS.md" test "$rc" -ne 0
+check "legacy AGENTS.md is reported with the --force migration" grep -q 'predates the managed block' "$SANDBOX/out1.txt"
+check "legacy AGENTS.md is untouched without --force" cmp -s "$SANDBOX/legacy-agents.md" "$W/AGENTS.md"
 check "new shim scripts/guardrail-runner.sh is installed" cmp -s "$REPO_ROOT/wrapper-template/scripts/guardrail-runner.sh" "$W/scripts/guardrail-runner.sh"
 check "new shim is executable" test -x "$W/scripts/guardrail-runner.sh"
 check "old shim scripts/guardrail-runner is removed" test ! -e "$W/scripts/guardrail-runner"
@@ -80,6 +84,16 @@ check "stale guardrail-runner reference is reported" grep -q 'scripts/guardrail-
 check "stale cleanliness-gate.sh reference is reported" grep -q 'scripts/cleanliness-gate.sh is replaced by scripts/guardrail-runner.sh' "$SANDBOX/out1.txt"
 check "stale reference names the AGENTS.md line" grep -q 'AGENTS.md:1:' "$SANDBOX/out1.txt"
 check "playbooks are linked" test -L "$W/.agents/playbooks/wrapper-pr.md"
+
+# 1b. --force migrates the legacy AGENTS.md.
+"$INSTALL" --wrapper "$W" --force >"$SANDBOX/out1b.txt" 2>&1 && rc=0 || rc=$?
+check "legacy AGENTS.md migration with --force exits 0" test "$rc" -eq 0
+check "migrated AGENTS.md starts with the managed block" sh -c "head -1 '$W/AGENTS.md' | grep -q '^<!-- pstack-out-of-tree:begin cksum=[0-9]'"
+check "managed block names the target repo" grep -q 'product repository is `./app/`' "$W/AGENTS.md"
+check "no template placeholder is left" sh -c "! grep -q __TARGET_REPO__ '$W/AGENTS.md'"
+check "old text is kept under Legacy Notes" sh -c "grep -q '^## Legacy Notes' '$W/AGENTS.md' && grep -q 'scripts/cleanliness-gate.sh' '$W/AGENTS.md'"
+check "old AGENTS.md is backed up" cmp -s "$SANDBOX/legacy-agents.md" "$W/AGENTS.md.bak"
+rm -f "$W/AGENTS.md.bak"
 
 # 2. The renamed shim reaches the engine.
 (cd "$W" && PSTACK_OUT_OF_TREE_DIR="$REPO_ROOT" ./scripts/guardrail-runner.sh >"$SANDBOX/out2.txt" 2>&1) && rc=0 || rc=$?
@@ -91,7 +105,7 @@ rm -rf "$W/artifacts"
 # 3. A second rerun changes nothing.
 "$INSTALL" --wrapper "$W" >"$SANDBOX/out3.txt" 2>&1 && rc=0 || rc=$?
 check "second rerun exits 0" test "$rc" -eq 0
-check "second rerun syncs nothing" sh -c "! grep -qE 'Synced shim|Removed replaced shim' '$SANDBOX/out3.txt'"
+check "second rerun syncs nothing" sh -c "! grep -qE 'Synced shim|Removed replaced shim|managed block' '$SANDBOX/out3.txt'"
 
 # 4. A locally modified shim is kept unless --force.
 echo "# local edit" >> "$W/scripts/guardrail-runner.sh"
@@ -139,6 +153,38 @@ check "foreign core.hooksPath without --force fails" test "$rc" -ne 0
 check "foreign core.hooksPath without --force is kept" test "$(git -C "$W" config --local --get core.hooksPath)" = "$SANDBOX/my-hooks"
 "$INSTALL" --wrapper "$W" --force >"$SANDBOX/out12.txt" 2>&1 && rc=0 || rc=$?
 check "foreign core.hooksPath with --force is replaced" test "$(git -C "$W" config --local --get core.hooksPath)" = "$REPO_ROOT/scripts/git-hooks"
+
+# 8. The managed AGENTS.md block follows the template; Project Notes stay yours.
+git -C "$W" config --local core.hooksPath "$REPO_ROOT/scripts/git-hooks"
+echo "- Run pnpm test in ./app before pushing." >> "$W/AGENTS.md"
+printf 'An older managed block.\n' > "$SANDBOX/old-body.txt"
+old_sum="$(cksum < "$SANDBOX/old-body.txt" | awk '{ print $1 }')"
+awk -v sum="$old_sum" -v body="$SANDBOX/old-body.txt" '
+  /^<!-- pstack-out-of-tree:begin/ { print "<!-- pstack-out-of-tree:begin cksum=" sum " (old) -->"; while ((getline l < body) > 0) print l; skip = 1; next }
+  /^<!-- pstack-out-of-tree:end -->/ { skip = 0 }
+  !skip { print }' "$W/AGENTS.md" > "$SANDBOX/agents.tmp" && mv "$SANDBOX/agents.tmp" "$W/AGENTS.md"
+"$INSTALL" --wrapper "$W" >"$SANDBOX/out13.txt" 2>&1 && rc=0 || rc=$?
+check "an unedited older block is updated without --force" test "$rc" -eq 0
+check "the older block text is gone" sh -c "! grep -q 'An older managed block' '$W/AGENTS.md'"
+check "the block matches the template again" grep -q 'Ask a human first' "$W/AGENTS.md"
+check "Project Notes survive the sync" grep -q 'Run pnpm test in ./app before pushing' "$W/AGENTS.md"
+
+sed 's/Ask a human first/Ask the operator first/' "$W/AGENTS.md" > "$SANDBOX/agents.tmp" && mv "$SANDBOX/agents.tmp" "$W/AGENTS.md"
+"$INSTALL" --wrapper "$W" >"$SANDBOX/out14.txt" 2>&1 && rc=0 || rc=$?
+check "a locally edited block without --force fails" test "$rc" -ne 0
+check "a locally edited block is reported" grep -q 'was edited locally' "$SANDBOX/out14.txt"
+check "a locally edited block is kept without --force" grep -q 'Ask the operator first' "$W/AGENTS.md"
+"$INSTALL" --wrapper "$W" --force >"$SANDBOX/out15.txt" 2>&1 && rc=0 || rc=$?
+check "a locally edited block with --force is replaced" sh -c "test $rc -eq 0 && grep -q 'Ask a human first' '$W/AGENTS.md'"
+check "a locally edited block with --force is backed up" grep -q 'Ask the operator first' "$W/AGENTS.md.bak"
+
+# 9. A new wrapper from init-wrapper.sh gets a synced block.
+"$REPO_ROOT/scripts/init-wrapper.sh" "$SANDBOX/fresh" myapp >"$SANDBOX/out16.txt" 2>&1 && rc=0 || rc=$?
+check "init-wrapper.sh exits 0" test "$rc" -eq 0
+check "new wrapper AGENTS.md has a cksum marker" sh -c "head -1 '$SANDBOX/fresh/AGENTS.md' | grep -q 'cksum=[0-9]'"
+check "new wrapper AGENTS.md names its target repo" grep -q 'git -C ./myapp worktree add' "$SANDBOX/fresh/AGENTS.md"
+"$INSTALL" --wrapper "$SANDBOX/fresh" >"$SANDBOX/out17.txt" 2>&1 && rc=0 || rc=$?
+check "rerun on the new wrapper changes nothing" sh -c "test $rc -eq 0 && ! grep -qE 'Synced|managed block|Created' '$SANDBOX/out17.txt'"
 
 if [[ "$FAILURES" -gt 0 ]]; then
   for f in "$SANDBOX"/out*.txt; do echo "--- ${f##*/}"; cat "$f"; done
