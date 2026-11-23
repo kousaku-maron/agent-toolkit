@@ -3,8 +3,12 @@
 # core.hooksPath). Wrapper worktrees break the out-of-tree layout: product work
 # happens in worktrees of the team repository. `git worktree add` (which is also
 # what Agent isolation "worktree" runs) checks the new tree out and then calls
-# this hook inside it, so a linked worktree of the wrapper is removed again and
-# the command fails. Ordinary checkouts in the wrapper itself are untouched.
+# this hook inside it with the null ref as the previous HEAD, so a freshly made
+# linked worktree of the wrapper is removed again and the command fails.
+# A checkout inside a linked worktree that already existed (made with
+# --no-checkout, or before this hook was installed) may hold uncommitted work,
+# so it is only reported, never removed. Ordinary checkouts in the wrapper
+# itself are untouched.
 
 git_dir="$(git rev-parse --absolute-git-dir 2>/dev/null)" || exit 0
 common_dir="$(CDPATH='' cd -- "$(git rev-parse --git-common-dir)" 2>/dev/null && pwd -P)" || exit 0
@@ -14,9 +18,21 @@ git_dir="$(CDPATH='' cd -- "$git_dir" && pwd -P)"
 worktree="$(pwd -P)"
 wrapper_root="$(dirname -- "$common_dir")"
 target_repo="$(awk -F= '/^[[:space:]]*target_repo[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' "$wrapper_root/.pstack-wrapper" 2>/dev/null)"
+fix="  git -C ./${target_repo:-<repo>} worktree add ../worktrees/<task> -b <branch> <base>"
+
+case "${1:-}" in
+  *[!0]* | "")
+    echo "BLOCKED: $worktree is a worktree of the pstack-out-of-tree wrapper repository." >&2
+    echo "It was kept because it may hold work. Move that work to a worktree of the team repository:" >&2
+    echo "$fix" >&2
+    echo "then remove this one from the wrapper root: git worktree remove $worktree" >&2
+    exit 1
+    ;;
+esac
+
 cd "$wrapper_root" || exit 1
 git worktree remove --force "$worktree" >/dev/null 2>&1 || true
 echo "BLOCKED: removed $worktree, a worktree of the pstack-out-of-tree wrapper repository." >&2
 echo "Create product worktrees from the team repository instead:" >&2
-echo "  git -C ./${target_repo:-<repo>} worktree add ../worktrees/<task> -b <branch> <base>" >&2
+echo "$fix" >&2
 exit 1
