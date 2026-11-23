@@ -1,11 +1,19 @@
 # Time-boxed, human-approved exceptions to wrapper guardrails.
-# `./scripts/guardrail-runner` fails loudly when any active entry passes its `expires` date.
+# `./scripts/guardrail-runner.sh` fails loudly when any active entry passes its `expires` date.
 #
 # Example entry:
 # exceptions:
 #   - rule: "no-raw-sql"
 #     path: "src/reports/legacy.ts"
 #     reason: "Legacy query scheduled for replacement in Q2"
+#     approved_by: "<your-github-handle>"
+#     expires: "2026-12-31"
+#   # Lets the built-in cleanliness check of ./scripts/guardrail-runner.sh accept an edit to one team-owned path
+#   # that matches its forbidden list. Exact path only; add it only after the
+#   # human explicitly approves the task's need to edit that path.
+#   - rule: "cleanliness-gate"
+#     path: ".agents/skills/deploy.md"
+#     reason: "Team asked to update their deploy skill (PR #123)"
 #     approved_by: "<your-github-handle>"
 #     expires: "2026-12-31"
 exceptions: []

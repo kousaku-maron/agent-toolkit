@@ -1,6 +1,6 @@
 # Guardrails Rule Catalog
 
-Track every out-of-tree guardrail rule enforced by `./scripts/guardrail-runner`.
+Track every out-of-tree guardrail rule enforced by `./scripts/guardrail-runner.sh`.
 Update this table during dedicated `/correct` runs (never from concurrent feature worktrees).
 
 | Rule ID | Scope (1-4) | Enforcer Script | Mistake Class / Rationale | Status |

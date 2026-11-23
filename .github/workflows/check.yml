@@ -16,3 +16,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: ./dev/check-repo.sh
       - run: ./dev/test-check-repo.sh
+      - run: ./dev/test-guardrail-runner.sh
+      - run: ./dev/test-install-wrapper.sh

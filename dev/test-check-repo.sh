@@ -12,7 +12,7 @@ REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 
-GATE_REL="scripts/cleanliness-gate.sh"
+GATE_REL="scripts/lib/cleanliness.sh"
 FAILURES=0
 
 expect() {
