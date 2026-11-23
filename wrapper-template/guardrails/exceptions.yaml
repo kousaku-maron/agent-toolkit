@@ -8,4 +8,12 @@
 #     reason: "Legacy query scheduled for replacement in Q2"
 #     approved_by: "<your-github-handle>"
 #     expires: "2026-12-31"
+#   # Lets ./scripts/cleanliness-gate.sh accept an edit to one team-owned path
+#   # that matches its forbidden list. Exact path only; add it only after the
+#   # human explicitly approves the task's need to edit that path.
+#   - rule: "cleanliness-gate"
+#     path: ".agents/skills/deploy.md"
+#     reason: "Team asked to update their deploy skill (PR #123)"
+#     approved_by: "<your-github-handle>"
+#     expires: "2026-12-31"
 exceptions: []

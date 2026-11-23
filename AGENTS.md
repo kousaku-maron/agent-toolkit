@@ -21,7 +21,7 @@ This repository is the `pstack-out-of-tree` framework itself (NOT a wrapped team
 | 3. No script touches `pstack-models.md` | `dev/check-repo.sh`: fails on any tracked `pstack-models.md` and on any reference in `scripts/` or `wrapper-template/`. A line that only blocks or reads a sheet opts out with `# check-repo: allow-sheet-ref (<reason>)` |
 | 4. Bash 3.2 portability | `dev/check-repo.sh` runs `/bin/bash -n` (syntax only; GNU-only flags are still text only) |
 | 5. Playbook anchors | `./scripts/install.sh --check-only` (local only; needs the pstack-claude plugin) |
-| 6. Sandbox all tests | Text only |
+| 6. Sandbox all tests | Text only. `dev/test-cleanliness-gate.sh` is the sandboxed test for `cleanliness-gate.sh` (local + CI); copy its `mktemp -d` + isolated `HOME` setup for new script tests |
 | 7. Public OSS hygiene | Text only |
 
 When a correction repeats a text-only rule, add a check here in the same change.
@@ -32,6 +32,9 @@ When a correction repeats a text-only rule, add a check here in the same change.
 # 1. Repository checks (same command as CI)
 ./dev/check-repo.sh
 
-# 2. Upstream playbook anchor check (requires michael-denyer/pstack-claude plugin installed)
+# 2. Sandboxed cleanliness-gate test (same command as CI)
+./dev/test-cleanliness-gate.sh
+
+# 3. Upstream playbook anchor check (requires michael-denyer/pstack-claude plugin installed)
 ./scripts/install.sh --check-only
 ```
