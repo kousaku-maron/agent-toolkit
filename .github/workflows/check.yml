@@ -14,4 +14,4 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: ./scripts/check-repo.sh
+      - run: ./dev/check-repo.sh

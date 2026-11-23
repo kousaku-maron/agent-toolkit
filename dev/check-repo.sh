@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Static checks that enforce the AGENTS.md Non-Negotiables for this repository.
+# Development-only static checks that enforce the AGENTS.md Non-Negotiables
+# for this repository. Lives in dev/, not scripts/: scripts/ is what installed
+# machines and wrappers run through ~/.config/pstack-out-of-tree.
 # Reads files only: it never runs install.sh or init-wrapper.sh and never
 # touches $HOME. Run it locally and in CI with the same command:
 #
-#   ./scripts/check-repo.sh [<repo-root>]
+#   ./dev/check-repo.sh [<repo-root>]
 #
 # <repo-root> defaults to this repository; pass another checkout (for example
 # an extracted old commit) to check that tree instead.
@@ -48,7 +50,7 @@ done < <(find "$ROOT" -name .git -prune -o -name pstack-models.md -print)
 
 while IFS= read -r hit; do
   fail "${hit#"$ROOT"/} references pstack-models.md. Leave the sheet to /pstack:setup-pstack (AGENTS.md rule 3)."
-done < <(grep -rn 'pstack-models' "$ROOT/scripts" "$ROOT/wrapper-template" 2>/dev/null | grep -v 'check-repo: allow-sheet-ref (' | grep -v '^[^:]*/scripts/check-repo\.sh:' || true)
+done < <(grep -rn 'pstack-models' "$ROOT/scripts" "$ROOT/wrapper-template" 2>/dev/null | grep -v 'check-repo: allow-sheet-ref (' || true)
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "check-repo: $FAILURES failure(s)." >&2

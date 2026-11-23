@@ -17,9 +17,9 @@ This repository is the `pstack-out-of-tree` framework itself (NOT a wrapped team
 | Rule | Enforced by |
 |------|-------------|
 | 1. No `playbooks/` links in this repo | Text only |
-| 2. `CLAUDE.md` is exactly `@AGENTS.md` | `scripts/check-repo.sh` (local + CI) |
-| 3. No script touches `pstack-models.md` | `scripts/check-repo.sh`: fails on any tracked `pstack-models.md` and on any reference in `scripts/` or `wrapper-template/`. A line that only blocks or reads a sheet opts out with `# check-repo: allow-sheet-ref (<reason>)` |
-| 4. Bash 3.2 portability | `scripts/check-repo.sh` runs `/bin/bash -n` (syntax only; GNU-only flags are still text only) |
+| 2. `CLAUDE.md` is exactly `@AGENTS.md` | `dev/check-repo.sh` (local + CI) |
+| 3. No script touches `pstack-models.md` | `dev/check-repo.sh`: fails on any tracked `pstack-models.md` and on any reference in `scripts/` or `wrapper-template/`. A line that only blocks or reads a sheet opts out with `# check-repo: allow-sheet-ref (<reason>)` |
+| 4. Bash 3.2 portability | `dev/check-repo.sh` runs `/bin/bash -n` (syntax only; GNU-only flags are still text only) |
 | 5. Playbook anchors | `./scripts/install.sh --check-only` (local only; needs the pstack-claude plugin) |
 | 6. Sandbox all tests | Text only |
 | 7. Public OSS hygiene | Text only |
@@ -30,7 +30,7 @@ When a correction repeats a text-only rule, add a check here in the same change.
 
 ```bash
 # 1. Repository checks (same command as CI)
-./scripts/check-repo.sh
+./dev/check-repo.sh
 
 # 2. Upstream playbook anchor check (requires michael-denyer/pstack-claude plugin installed)
 ./scripts/install.sh --check-only
