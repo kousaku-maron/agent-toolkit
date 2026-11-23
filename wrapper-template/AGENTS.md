@@ -14,7 +14,7 @@ It works with Claude Code (via `CLAUDE.md` → `@AGENTS.md`) as well as Codex an
    - **Layer 2 (Out-of-tree gates):** Run `./scripts/guardrail-runner.sh` from this wrapper root. It always runs the built-in cleanliness check, then the scope checks in `./guardrails/`.
 6. **Impact scope & reviews (`/blast-radius`, `/interrogate`):** Whenever `./scripts/guardrail-runner.sh` writes unchanged impact candidates to `./artifacts/impact-candidates.txt`, include and inspect those files in `/blast-radius` and `/interrogate`.
 7. **Two-tier `/correct` landing:** Land repeated mistake prevention in this wrapper's `./guardrails/` (Scopes 1–4) and `./guardrails/RULES.md` first. Queue broadly useful product/architecture fixes separately in `./guardrails/team-proposals.md` instead of sneaking bot rules into `./__TARGET_REPO__/`.
-8. **Human-gated merges & high-risk pauses:** Default PRs to `--draft`. Always pause for explicit human confirmation before merging to trunk/main or shipping changes to auth, billing, DB migrations, public APIs, or `./guardrails/exceptions.yaml`.
+8. **Human-gated merges & high-risk pauses:** Always pause for explicit human confirmation before merging to trunk/main or shipping changes to auth, billing, DB migrations, public APIs, or `./guardrails/exceptions.yaml`.
 
 ## Target Repository Quick Reference (`./__TARGET_REPO__/`)
 
