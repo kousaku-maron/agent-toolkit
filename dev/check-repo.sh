@@ -42,15 +42,46 @@ done
 
 # Rule 3: pstack-claude owns every pstack-models.md sheet. Ship none, and keep
 # scripts and the wrapper template from referencing one. A line that only
-# blocks or reads a sheet may opt out with the marker
-# 'check-repo: allow-sheet-ref (<reason>)'.
+# blocks or reads a sheet is an exception and, as pstack's /correct requires,
+# carries a reason, an expiry date, and a human's approval on that line:
+#   # check-repo: allow-sheet-ref (reason: <why>; approved: PR #<n>; expires: YYYY-MM-DD)
+SHEET_FIX="Leave the sheet to /pstack:setup-pstack, or, for a line that only blocks or reads a sheet, end it with '# check-repo: allow-sheet-ref (reason: <why>; approved: PR #<n>; expires: YYYY-MM-DD)' (AGENTS.md rule 3)."
+TODAY="$(date +%Y-%m-%d)"
+MARKER_RE='check-repo: allow-sheet-ref \((.*)\)[[:space:]]*$'
+REASON_RE='(^|;)[[:space:]]*reason:[[:space:]]*[^;[:space:]]'
+APPROVED_RE='(^|;)[[:space:]]*approved:[[:space:]]*[^;[:space:]]'
+EXPIRES_RE='(^|;)[[:space:]]*expires:[[:space:]]*([0-9]{4}-[0-9]{2}-[0-9]{2})'
+
+sheet_ref_problem() {
+  local body
+  if [[ ! "$1" =~ $MARKER_RE ]]; then
+    echo "references pstack-models.md"
+    return
+  fi
+  body="${BASH_REMATCH[1]}"
+  if [[ ! "$body" =~ $REASON_RE ]]; then
+    echo "has an allow-sheet-ref exception without 'reason:'"
+  elif [[ ! "$body" =~ $APPROVED_RE ]]; then
+    echo "has an allow-sheet-ref exception without 'approved:'"
+  elif [[ ! "$body" =~ $EXPIRES_RE ]]; then
+    echo "has an allow-sheet-ref exception without 'expires: YYYY-MM-DD'"
+  elif [[ "${BASH_REMATCH[2]}" < "$TODAY" ]]; then
+    echo "has an allow-sheet-ref exception that expired on ${BASH_REMATCH[2]}"
+  fi
+}
+
 while IFS= read -r sheet; do
   fail "${sheet#"$ROOT"/} must not exist. Configure models and the session hook with pstack-claude's /pstack:setup-pstack (AGENTS.md rule 3)."
 done < <(find "$ROOT" -name .git -prune -o -name pstack-models.md -print)
 
 while IFS= read -r hit; do
-  fail "${hit#"$ROOT"/} references pstack-models.md. Leave the sheet to /pstack:setup-pstack (AGENTS.md rule 3)."
-done < <(grep -rn 'pstack-models' "$ROOT/scripts" "$ROOT/wrapper-template" 2>/dev/null | grep -v 'check-repo: allow-sheet-ref (' || true)
+  file="${hit%%:*}"
+  rest="${hit#*:}"
+  problem="$(sheet_ref_problem "${rest#*:}")"
+  if [[ -n "$problem" ]]; then
+    fail "${file#"$ROOT"/}:${rest%%:*} $problem. $SHEET_FIX"
+  fi
+done < <(grep -rn 'pstack-models' "$ROOT/scripts" "$ROOT/wrapper-template" 2>/dev/null || true)
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "check-repo: $FAILURES failure(s)." >&2
