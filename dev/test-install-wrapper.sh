@@ -66,6 +66,8 @@ EOF
 
 W="$SANDBOX/wrapper"
 make_old_wrapper "$W"
+git -C "$W" init -q
+git -C "$W" commit -q --allow-empty -m init
 
 # 1. Rerun on an old wrapper: no --force needed.
 "$INSTALL" --wrapper "$W" >"$SANDBOX/out1.txt" 2>&1 && rc=0 || rc=$?
@@ -106,6 +108,29 @@ printf '#!/usr/bin/env bash\necho custom\n' > "$W/scripts/guardrail-runner"
 "$INSTALL" --wrapper "$W" >"$SANDBOX/out6.txt" 2>&1 && rc=0 || rc=$?
 check "custom file at the old name is kept" grep -q 'echo custom' "$W/scripts/guardrail-runner"
 check "custom file at the old name is reported" grep -q 'is not a pstack-out-of-tree shim' "$SANDBOX/out6.txt"
+
+# 6. Git hooks: the wrapper repository cannot host worktrees, the team repo can.
+rm -f "$W/scripts/guardrail-runner"
+"$INSTALL" --wrapper "$W" >"$SANDBOX/out7.txt" 2>&1 && rc=0 || rc=$?
+check "rerun with hooks exits 0" test "$rc" -eq 0
+check "core.hooksPath points at scripts/git-hooks" test "$(git -C "$W" config --local --get core.hooksPath)" = "$REPO_ROOT/scripts/git-hooks"
+git -C "$W" worktree add -q "$SANDBOX/wrapper-wt" -b stray >"$SANDBOX/out8.txt" 2>&1 && rc=0 || rc=$?
+check "git worktree add on the wrapper fails" test "$rc" -ne 0
+check "the blocked wrapper worktree is removed" test ! -e "$SANDBOX/wrapper-wt"
+check "the block message names the team-repo command" grep -q 'git -C ./app worktree add' "$SANDBOX/out8.txt"
+check "the wrapper lists no linked worktree" test "$(git -C "$W" worktree list | wc -l | tr -d ' ')" -eq 1
+git -C "$W/app" worktree add -q "$W/worktrees/task" -b task >"$SANDBOX/out9.txt" 2>&1 && rc=0 || rc=$?
+check "git worktree add on the team repo still works" test "$rc" -eq 0
+git -C "$W" checkout -q -b other >"$SANDBOX/out10.txt" 2>&1 && rc=0 || rc=$?
+check "an ordinary checkout in the wrapper still works" test "$rc" -eq 0
+
+# 7. Someone else's core.hooksPath is kept unless --force.
+git -C "$W" config --local core.hooksPath "$SANDBOX/my-hooks"
+"$INSTALL" --wrapper "$W" >"$SANDBOX/out11.txt" 2>&1 && rc=0 || rc=$?
+check "foreign core.hooksPath without --force fails" test "$rc" -ne 0
+check "foreign core.hooksPath without --force is kept" test "$(git -C "$W" config --local --get core.hooksPath)" = "$SANDBOX/my-hooks"
+"$INSTALL" --wrapper "$W" --force >"$SANDBOX/out12.txt" 2>&1 && rc=0 || rc=$?
+check "foreign core.hooksPath with --force is replaced" test "$(git -C "$W" config --local --get core.hooksPath)" = "$REPO_ROOT/scripts/git-hooks"
 
 if [[ "$FAILURES" -gt 0 ]]; then
   for f in "$SANDBOX"/out*.txt; do echo "--- ${f##*/}"; cat "$f"; done

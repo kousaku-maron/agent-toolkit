@@ -5,8 +5,13 @@
 # working tree, or committed since the merge base. A path the team already
 # owns (for example its own .agents/) passes only through an exact-path
 # "cleanliness-gate" entry in ./guardrails/exceptions.yaml (lib/exceptions.sh).
+#
+# Forbidden paths: generic names only at the team repo root (guardrails/,
+# artifacts/, decision(s).tsv, todo.md, .github/skills/); agent-specific ones at
+# any depth (.agents/, .audit/, .claude/skills/, the pstack model sheet, the
+# wrapper scripts), since pstack skills may write them inside a package.
 
-CLEANLINESS_FORBIDDEN_REGEX='^(\.pstack-wrapper|\.pstack-out-of-tree|\.my_pstack_wrapped_repo|\.agents/|\.audit/|guardrails/|decisions\.tsv$|todo\.md$|\.claude/pstack-models\.md$|\.claude/skills/(verify|formal-))|(^|/)(cleanliness-gate\.sh|guardrail-runner(\.sh)?)$'  # check-repo: allow-sheet-ref (reason: blocks the sheet from entering the team repo, never writes it; approved: PR #5; expires: 2027-11-23)
+CLEANLINESS_FORBIDDEN_REGEX='^(\.pstack-wrapper|\.pstack-out-of-tree|\.my_pstack_wrapped_repo|guardrails/|artifacts/|decisions?\.tsv$|todo\.md$|\.github/skills/)|(^|/)(\.agents/|\.audit/|\.claude/skills/|\.claude/pstack-models\.md$|cleanliness-gate\.sh$|guardrail-runner(\.sh)?$)'  # check-repo: allow-sheet-ref (reason: blocks the sheet from entering the team repo, never writes it; approved: PR #5; expires: 2027-11-23)
 
 _cleanliness_excepted() {
   local allowed

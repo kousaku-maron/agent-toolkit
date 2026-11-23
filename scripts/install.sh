@@ -15,8 +15,10 @@ set -euo pipefail
 #     1. Verifies <dir>/.pstack-wrapper exists (fail-closed)
 #     2. Syncs wrapper-template/scripts/* shims into <dir>/scripts/, removes
 #        replaced shims, and warns about stale references
-#     3. Symlinks playbooks/wrapper-*.md -> <dir>/.agents/playbooks/
-#     4. Verifies <dir> with pstack-claude's check-playbooks.mjs if installed
+#     3. Points the wrapper's core.hooksPath at scripts/git-hooks (blocks
+#        worktrees of the wrapper repository itself)
+#     4. Symlinks playbooks/wrapper-*.md -> <dir>/.agents/playbooks/
+#     5. Verifies <dir> with pstack-claude's check-playbooks.mjs if installed
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
@@ -159,6 +161,34 @@ warn_stale_shim_references() {
   done
 }
 
+# The wrapper's local git config points core.hooksPath at this repository's
+# scripts/git-hooks, so hook fixes reach every wrapper without another sync.
+install_wrapper_git_hooks() {
+  local hooks_dir="$REPO_ROOT/scripts/git-hooks" current h
+  if [[ ! -e "$WRAPPER_DIR/.git" ]]; then
+    echo "NOTE: $WRAPPER_DIR is not a git repository yet; rerun install.sh --wrapper after git init to install its git hooks."
+    return 0
+  fi
+  current="$(git -C "$WRAPPER_DIR" config --local --get core.hooksPath || true)"
+  if [[ -n "$current" && "$current" != "$hooks_dir" ]]; then
+    if [[ -d "$current" && "$(CDPATH='' cd -- "$current" && pwd -P)" == "$(CDPATH='' cd -- "$hooks_dir" && pwd -P)" ]]; then
+      :
+    elif [[ "$FORCE" != "1" ]]; then
+      echo "SKIP: $WRAPPER_DIR already sets core.hooksPath=$current (pass --force to point it at $hooks_dir)." >&2
+      SYNC_SKIPPED="1"
+      return 0
+    fi
+  fi
+  for h in "$WRAPPER_DIR"/.git/hooks/*; do
+    [[ -f "$h" && "$h" != *.sample ]] || continue
+    echo "WARN: $h is ignored once core.hooksPath is set; move it into a hooks directory you manage." >&2
+  done
+  if [[ "$current" != "$hooks_dir" ]]; then
+    git -C "$WRAPPER_DIR" config --local core.hooksPath "$hooks_dir"
+    echo "Set core.hooksPath: $WRAPPER_DIR -> $hooks_dir"
+  fi
+}
+
 find_check_playbooks() {
   local plugin_root="$CLAUDE_DIR/plugins"
   [[ -d "$plugin_root" ]] || return 1
@@ -196,6 +226,7 @@ if [[ -n "$WRAPPER_DIR" ]]; then
     sync_wrapper_shims
     remove_replaced_shims
     warn_stale_shim_references
+    install_wrapper_git_hooks
     mkdir -p "$WRAPPER_DIR/.agents/playbooks"
     for pb in "$REPO_ROOT"/playbooks/*.md; do
       [[ -f "$pb" ]] || continue
@@ -224,6 +255,6 @@ EOF
 fi
 
 if [[ "$SYNC_SKIPPED" == "1" ]]; then
-  echo "FAIL: Some wrapper shims were not updated. Review the SKIP lines above, then rerun with --force." >&2
+  echo "FAIL: Some wrapper files or settings were not updated. Review the SKIP lines above, then rerun with --force." >&2
   exit 1
 fi
