@@ -14,8 +14,8 @@ set -euo pipefail
 #   Wrapper setup (--wrapper <dir>), safe to rerun after updating this repo:
 #     1. Verifies <dir>/.pstack-wrapper exists (fail-closed)
 #     2. Syncs wrapper-template/scripts/* shims into <dir>/scripts/, removes
-#        replaced shims, syncs the managed block of <dir>/AGENTS.md, and warns
-#        about stale references
+#        replaced shims, syncs the managed block of <dir>/AGENTS.md, makes
+#        <dir>/CLAUDE.md import @AGENTS.md, and warns about stale references
 #     3. Points the wrapper's core.hooksPath at scripts/git-hooks (blocks
 #        worktrees of the wrapper repository itself)
 #     4. Symlinks playbooks/wrapper-*.md -> <dir>/.agents/playbooks/
@@ -257,6 +257,38 @@ sync_wrapper_agents() {
   rm -rf "$tmp"
 }
 
+# Claude Code reads CLAUDE.md, not AGENTS.md, so a wrapper's CLAUDE.md must
+# import @AGENTS.md (or be a symlink to it). Other @ imports, such as the one
+# /pstack:setup-pstack appends, are kept.
+sync_wrapper_claude_bridge() {
+  local file="$WRAPPER_DIR/CLAUDE.md" agents="$WRAPPER_DIR/AGENTS.md" imports
+  if [[ -L "$file" && "$file" -ef "$agents" ]]; then
+    return 0
+  fi
+  if [[ ! -e "$file" ]]; then
+    cp "$REPO_ROOT/wrapper-template/CLAUDE.md" "$file"
+    echo "Created $file (imports AGENTS.md for Claude Code)"
+    return 0
+  fi
+  grep -Eq '^@AGENTS\.md[[:space:]]*$' "$file" && return 0
+  if [[ "$FORCE" != "1" ]]; then
+    echo "SKIP: $file does not import @AGENTS.md, so Claude Code never reads AGENTS.md. Rerun with --force to make it '@AGENTS.md' plus its other @ imports and keep its current text under Legacy Notes in AGENTS.md (backed up as CLAUDE.md.bak)." >&2
+    SYNC_SKIPPED="1"
+    return 0
+  fi
+  cp "$file" "${file}.bak"
+  imports="$(grep -E '^@[^[:space:]]+[[:space:]]*$' "${file}.bak" || true)"
+  {
+    printf '@AGENTS.md\n'
+    [[ -z "$imports" ]] || printf '\n%s\n' "$imports"
+  } > "$file"
+  {
+    printf '\n## Legacy Notes (from CLAUDE.md)\n\nYour previous CLAUDE.md, kept by `install.sh --wrapper --force`. Move what still matters into Project Notes, then delete this section.\n\n'
+    grep -Ev '^@[^[:space:]]+[[:space:]]*$' "${file}.bak" || true
+  } >> "$agents"
+  echo "Backed up ${file}.bak, made $file import @AGENTS.md, and kept its old text under Legacy Notes in $agents"
+}
+
 # The wrapper's local git config points core.hooksPath at this repository's
 # scripts/git-hooks, so hook fixes reach every wrapper without another sync.
 install_wrapper_git_hooks() {
@@ -322,6 +354,7 @@ if [[ -n "$WRAPPER_DIR" ]]; then
     sync_wrapper_shims
     remove_replaced_shims
     sync_wrapper_agents
+    sync_wrapper_claude_bridge
     warn_stale_shim_references
     install_wrapper_git_hooks
     mkdir -p "$WRAPPER_DIR/.agents/playbooks"

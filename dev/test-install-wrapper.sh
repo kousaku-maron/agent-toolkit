@@ -186,6 +186,28 @@ check "new wrapper AGENTS.md names its target repo" grep -q 'git -C ./myapp work
 "$INSTALL" --wrapper "$SANDBOX/fresh" >"$SANDBOX/out17.txt" 2>&1 && rc=0 || rc=$?
 check "rerun on the new wrapper changes nothing" sh -c "test $rc -eq 0 && ! grep -qE 'Synced|managed block|Created' '$SANDBOX/out17.txt'"
 
+# 10. CLAUDE.md must import @AGENTS.md: Claude Code reads only CLAUDE.md.
+check "a missing CLAUDE.md is created as the @AGENTS.md bridge" grep -qx '@AGENTS.md' "$W/CLAUDE.md"
+C="$SANDBOX/claude-wrapper"
+cp -R "$SANDBOX/fresh" "$C"
+printf '# Wrapper Repository Rules\n\n@.claude/pstack-models.md\n\n1. Run `./scripts/guardrail-runner` before a PR.\n' > "$C/CLAUDE.md"
+"$INSTALL" --wrapper "$C" >"$SANDBOX/out18.txt" 2>&1 && rc=0 || rc=$?
+check "a CLAUDE.md without @AGENTS.md fails without --force" test "$rc" -ne 0
+check "a CLAUDE.md without @AGENTS.md is reported" grep -q 'does not import @AGENTS.md' "$SANDBOX/out18.txt"
+check "a CLAUDE.md without @AGENTS.md is kept without --force" grep -q 'Wrapper Repository Rules' "$C/CLAUDE.md"
+"$INSTALL" --wrapper "$C" --force >"$SANDBOX/out19.txt" 2>&1 && rc=0 || rc=$?
+check "--force migrates CLAUDE.md" test "$rc" -eq 0
+check "the migrated CLAUDE.md starts with @AGENTS.md" sh -c "head -1 '$C/CLAUDE.md' | grep -qx '@AGENTS.md'"
+check "the migrated CLAUDE.md keeps its other @ imports" grep -qx '@.claude/pstack-models.md' "$C/CLAUDE.md"
+check "the migrated CLAUDE.md drops its old rules" sh -c "! grep -q 'Wrapper Repository Rules' '$C/CLAUDE.md'"
+check "the old CLAUDE.md rules move to Legacy Notes in AGENTS.md" sh -c "grep -q '## Legacy Notes (from CLAUDE.md)' '$C/AGENTS.md' && grep -q 'Run .*guardrail-runner. before a PR' '$C/AGENTS.md'"
+check "the old CLAUDE.md is backed up" grep -q 'Wrapper Repository Rules' "$C/CLAUDE.md.bak"
+"$INSTALL" --wrapper "$C" >"$SANDBOX/out20.txt" 2>&1 && rc=0 || rc=$?
+check "rerun after the CLAUDE.md migration changes nothing" sh -c "test $rc -eq 0 && ! grep -q 'CLAUDE.md' '$SANDBOX/out20.txt'"
+rm "$C/CLAUDE.md" && ln -s AGENTS.md "$C/CLAUDE.md"
+"$INSTALL" --wrapper "$C" >"$SANDBOX/out21.txt" 2>&1 && rc=0 || rc=$?
+check "a CLAUDE.md symlink to AGENTS.md is accepted" sh -c "test $rc -eq 0 && test -L '$C/CLAUDE.md'"
+
 if [[ "$FAILURES" -gt 0 ]]; then
   for f in "$SANDBOX"/out*.txt; do echo "--- ${f##*/}"; cat "$f"; done
   echo "test-install-wrapper: $FAILURES failure(s)." >&2
