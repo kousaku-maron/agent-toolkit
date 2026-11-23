@@ -5,11 +5,12 @@ This repository is the `pstack-out-of-tree` framework itself (NOT a wrapped team
 ## Non-Negotiables
 
 1. **Do NOT link `playbooks/` into `./.agents/playbooks/` inside this repository:** `playbooks/wrapper-*.md` are templates distributed to wrapped repositories. Linking them into this repo's own `.agents/playbooks/` would falsely require `./.pstack-wrapper` during framework development.
-2. **Keep `AGENTS.md` as the single source of truth:** Put shared agent instructions in `AGENTS.md` (and `wrapper-template/AGENTS.md`). Keep `CLAUDE.md` (and `wrapper-template/CLAUDE.md`) as a 2-line Claude Code bridge (`@AGENTS.md` + `@.claude/pstack-models.md`) so Claude Code, Codex, and other harnesses never drift.
-3. **macOS Bash 3.2 & Linux/WSL2 portability:** Every script under `scripts/` and `wrapper-template/scripts/` must pass `/bin/bash -n` on macOS (GNU Bash 3.2) and run cleanly on Linux/WSL2 without GNU-only flags (`sed -i`, associative arrays, etc.).
-4. **Verify playbook anchors on every edit:** Whenever any file under `playbooks/` changes, run `./scripts/install.sh --check-only` (or run `michael-denyer/pstack-claude`'s `check-playbooks.mjs` directly) and confirm `Every project playbook matches this pstack's playbooks.`.
-5. **Sandbox all tests:** Test `install.sh`, `init-wrapper.sh`, `cleanliness-gate.sh`, and `guardrail-runner` inside a `mktemp -d` sandbox with an isolated `HOME`. Never mutate the developer's real `~/.claude/`, `~/.config/`, or `~/.agents/` during automated tests.
-6. **Public OSS hygiene:** Never commit company/client/product names, personal absolute paths (`/Users/...`), tokens, or private repository URLs anywhere in this repository.
+2. **Keep `AGENTS.md` as the single source of truth:** Put shared agent instructions in `AGENTS.md` (and `wrapper-template/AGENTS.md`). Keep `CLAUDE.md` (and `wrapper-template/CLAUDE.md`) as a minimal `@AGENTS.md` bridge so Claude Code, Codex, Antigravity, and other harnesses never drift — and so `/pstack:setup-pstack` appending `@.claude/pstack-models.md` never shadows `AGENTS.md`.
+3. **Never touch `pstack-claude`'s model/hook sheets from scripts:** Leave `~/.claude/pstack-models.md`, `~/.codex/pstack-models.md`, and `~/.gemini/config/pstack-models.md` to `pstack-claude`'s own `/setup-pstack` workflow.
+4. **macOS Bash 3.2 & Linux/WSL2 portability:** Every script under `scripts/` and `wrapper-template/scripts/` must pass `/bin/bash -n` on macOS (GNU Bash 3.2) and run cleanly on Linux/WSL2 without GNU-only flags (`sed -i`, associative arrays, etc.).
+5. **Verify playbook anchors on every edit:** Whenever any file under `playbooks/` changes, run `./scripts/install.sh --check-only` (or run `michael-denyer/pstack-claude`'s `check-playbooks.mjs` directly) and confirm `Every project playbook matches this pstack's playbooks.`.
+6. **Sandbox all tests:** Test `install.sh`, `init-wrapper.sh`, `cleanliness-gate.sh`, and `guardrail-runner` inside a `mktemp -d` sandbox with an isolated `HOME`. Never mutate the developer's real `~/.claude/`, `~/.config/`, or `~/.agents/` during automated tests.
+7. **Public OSS hygiene:** Never commit company/client/product names, personal absolute paths (`/Users/...`), tokens, or private repository URLs anywhere in this repository.
 
 ## Quick Verification Commands
 

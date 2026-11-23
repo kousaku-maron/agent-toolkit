@@ -121,12 +121,12 @@ fi
 cat <<EOF
 Initialized wrapper repository: $WRAPPER_DIR
   - Marker:      $WRAPPER_DIR/.pstack-wrapper (target_repo=$TARGET_REPO)
-  - Model sheet: $WRAPPER_DIR/.claude/pstack-models.md (session hook: on)
   - Playbooks:   $WRAPPER_DIR/.agents/playbooks/ (linked, gitignored)
   - Ignored:     /$TARGET_REPO/, /.agents/playbooks/, /worktrees/, /artifacts/
   - Next steps:
       1. Fill in build/test/lint commands and high-risk paths in $WRAPPER_DIR/AGENTS.md
       2. If not cloned yet: git clone <team-repo-url> "$WRAPPER_DIR/$TARGET_REPO"
-      3. Launch Claude Code from $WRAPPER_DIR (never from inside $TARGET_REPO or worktrees/)
-      4. On another machine after cloning this wrapper: ~/.config/pstack-out-of-tree/scripts/install.sh --wrapper .
+      3. Launch your coding agent from $WRAPPER_DIR (never from inside $TARGET_REPO or worktrees/)
+      4. Optional (Claude Code): run /pstack:setup-pstack (project sheet -> session hook: on) if your global session hook is off
+      5. On another machine after cloning this wrapper: ~/.config/pstack-out-of-tree/scripts/install.sh --wrapper .
 EOF
