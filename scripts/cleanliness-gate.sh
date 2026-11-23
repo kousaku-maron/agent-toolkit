@@ -73,7 +73,7 @@ if ! git -C "$TARGET" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   exit 2
 fi
 
-FORBIDDEN_REGEX='^(\.pstack-wrapper|\.pstack-out-of-tree|\.my_pstack_wrapped_repo|\.agents/|\.audit/|guardrails/|decisions\.tsv$|todo\.md$|\.claude/pstack-models\.md$|\.claude/skills/(verify|formal-))|(^|/)(cleanliness-gate\.sh|guardrail-runner(\.sh)?)$'  # check-repo: allow-sheet-ref (blocks the sheet from entering the team repo; never writes it)
+FORBIDDEN_REGEX='^(\.pstack-wrapper|\.pstack-out-of-tree|\.my_pstack_wrapped_repo|\.agents/|\.audit/|guardrails/|decisions\.tsv$|todo\.md$|\.claude/pstack-models\.md$|\.claude/skills/(verify|formal-))|(^|/)(cleanliness-gate\.sh|guardrail-runner(\.sh)?)$'  # check-repo: allow-sheet-ref (reason: blocks the sheet from entering the team repo, never writes it; approved: PR #5; expires: 2027-11-23)
 
 VIOLATIONS=()
 EXCEPTED=()
