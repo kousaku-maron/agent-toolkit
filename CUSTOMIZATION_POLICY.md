@@ -10,7 +10,7 @@ This repository provides a lightweight overlay and out-of-tree wrapper framework
 | :--- | :--- | :--- |
 | **A** | **Zero team-repo pollution (Wrapper Repo required)** | Never commit bot-only files into a team-managed repository (`./<repo>/`). Always launch Claude Code from `<wrapped_target_repo>/` containing the mandatory fail-closed marker `./.pstack-wrapper`. `./<repo>/`, `./worktrees/`, and `./artifacts/` are gitignored in the wrapper, and `./scripts/guardrail-runner.sh` always runs a built-in cleanliness check that blocks any bot/stray file from entering `./<repo>/` or a PR diff. |
 | **B** | **Four-scope out-of-tree guardrails** | Layer 1 runs team CI inside `./<repo>/`. Layer 2 runs `./scripts/guardrail-runner.sh` from the wrapper root across 4 scopes: (1) Diff-only, (2) Co-change / completeness, (3) Impact Scope (emitting unchanged candidate paths for `/blast-radius` & `/interrogate`), and (4) Domain/Repo-wide invariants (Strict 0 or Baseline/Ratchet cached per `merge-base` SHA). |
-| **C** | **Trust Ladder (human-gated merges & high-risk pauses)** | `pstack-claude`'s `autopilot-full` already stops at merge-ready for human clicks. `playbooks/wrapper-pr.md` defaults PRs to `--draft`, and `playbooks/wrapper-autopilot.md` defaults multi-PR autonomous runs to `autopilot-stack` (`autopilot-full` only when explicitly named) while pausing on high-risk changes (auth, billing, DB migrations, public API breaks, guardrail exceptions). |
+| **C** | **Trust Ladder (human-gated merges & high-risk pauses)** | `pstack-claude`'s `autopilot-full` already stops at merge-ready for human clicks. PRs open ready for review, as `pstack-claude` does; a wrapper whose team wants draft PRs says so in its own `AGENTS.md` notes. `playbooks/wrapper-autopilot.md` defaults multi-PR autonomous runs to `autopilot-stack` (`autopilot-full` only when explicitly named), and the wrapper `AGENTS.md` requires human confirmation before merges, force-pushes, and high-risk changes. |
 | **D** | **Harness-neutral out-of-tree baseline (macOS / Linux / Windows (WSL2))** | Uses `pstack-claude` directly via plugin + `AGENTS.md` SSOT (+ 1-line `CLAUDE.md` bridge) + per-wrapper `.agents/playbooks/` + `gh` CLI. Leaves `pstack-models.md` and `session hook` management entirely to `pstack-claude`'s own `/setup-pstack`. All wrapper scripts are POSIX/bash portable across macOS, Linux, and Windows (WSL2) with zero hardcoded machine paths. |
 
 ---
@@ -21,7 +21,7 @@ This repository provides a lightweight overlay and out-of-tree wrapper framework
 <wrapped_target_repo>/              # Personal Private Git repo (Claude Code launch root / CWD)
 ├── .pstack-wrapper                 # Required fail-closed marker file (target_repo=<repo>)
 ├── .gitignore                      # Ignores /<repo>/, /.agents/playbooks/, /worktrees/, /artifacts/
-├── AGENTS.md                       # Single source of truth for wrapper rules, CI commands, high-risk paths (Claude Code + Codex + Antigravity)
+├── AGENTS.md                       # Managed block (layout + 6 rules, synced by install.sh --wrapper) + Project Notes (yours)
 ├── CLAUDE.md                       # 1-line Claude Code bridge (@AGENTS.md; /setup-pstack may append @.claude/pstack-models.md)
 ├── .agents/
 │   └── playbooks/                  # Gitignored symlinks -> ~/.config/pstack-out-of-tree/playbooks/wrapper-*.md
@@ -62,4 +62,4 @@ Per `principle-separate-before-serializing-shared-state`:
 
 - **Upstream (`michael-denyer/pstack-claude`)**: core skills, playbooks, principles, hooks, `watch-pr`, `deslop`, `thermos`, and `/setup-pstack` model/hook management. Updated via `claude plugin update pstack@pstack-claude` (or the equivalent runtime update command).
 - **This repo (`pstack-out-of-tree`)**: reusable playbook extensions (`playbooks/`), generic gate engines (`scripts/`), and wrapper scaffolding (`wrapper-template/`).
-- **Each `<wrapped_target_repo>`**: product-specific `AGENTS.md`, `.claude/skills/verify/`, optional `.claude/pstack-models.md`, and `./guardrails/` rule implementations.
+- **Each `<wrapped_target_repo>`**: the `## Project Notes` part of `AGENTS.md`, `.claude/skills/verify/`, optional `.claude/pstack-models.md`, and `./guardrails/` rule implementations.

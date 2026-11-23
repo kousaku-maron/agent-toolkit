@@ -3,6 +3,6 @@ extends: opening-a-pr
 when: Opening or updating a pull request from a pstack-out-of-tree wrapper repository.
 ---
 
-- **Replace** "Work from a git worktree off trunk, and keep unrelated work out of it." with: Work inside `./<repo>/` or an isolated target-repo worktree under `./worktrees/<task>` created from `./<repo>/`, while keeping Claude Code anchored at `<wrapped_target_repo>/` (verified by `./.pstack-wrapper`).
+- **Replace** "Work from a git worktree off trunk, and keep unrelated work out of it." with: Work inside `./<repo>/` or a team-repo worktree under `./worktrees/<task>` (created with `git -C ./<repo> worktree add`), keep unrelated work out of it, and keep the agent anchored at the wrapper root.
+- **In** "then run `git status` and read the tree you are about to ship." Run it against the team checkout, as `git -C <repo-or-worktree> status`; a plain `git status` at the wrapper root shows the wrapper repository.
 - **After** "Run `/deslop` over the diff before commit." Run `./scripts/guardrail-runner.sh --target <repo-or-worktree>` from the wrapper root. Fix any failures before committing or opening the PR, and feed any unchanged impact candidates from `./artifacts/impact-candidates.txt` into `/blast-radius` or `/interrogate`.
-- **Replace** "Open PRs ready, through the run's PR tool with `draft: false`. Without one, use `gh pr create` without `--draft`" with: Default to opening draft PRs via `gh pr create --draft` run against `./<repo>/` (or the task worktree), unless the user explicitly asks for ready-for-review.
