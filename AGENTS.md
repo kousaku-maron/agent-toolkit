@@ -12,13 +12,25 @@ This repository is the `pstack-out-of-tree` framework itself (NOT a wrapped team
 6. **Sandbox all tests:** Test `install.sh`, `init-wrapper.sh`, `cleanliness-gate.sh`, and `guardrail-runner` inside a `mktemp -d` sandbox with an isolated `HOME`. Never mutate the developer's real `~/.claude/`, `~/.config/`, or `~/.agents/` during automated tests.
 7. **Public OSS hygiene:** Never commit company/client/product names, personal absolute paths (`/Users/...`), tokens, or private repository URLs anywhere in this repository.
 
+## Rule Enforcement
+
+| Rule | Enforced by |
+|------|-------------|
+| 1. No `playbooks/` links in this repo | Text only |
+| 2. `CLAUDE.md` is exactly `@AGENTS.md` | `scripts/check-repo.sh` (local + CI) |
+| 3. No script touches `pstack-models.md` | `scripts/check-repo.sh`: fails on any tracked `pstack-models.md` and on any reference in `scripts/` or `wrapper-template/`. A line that only blocks or reads a sheet opts out with `# check-repo: allow-sheet-ref (<reason>)` |
+| 4. Bash 3.2 portability | `scripts/check-repo.sh` runs `/bin/bash -n` (syntax only; GNU-only flags are still text only) |
+| 5. Playbook anchors | `./scripts/install.sh --check-only` (local only; needs the pstack-claude plugin) |
+| 6. Sandbox all tests | Text only |
+| 7. Public OSS hygiene | Text only |
+
+When a correction repeats a text-only rule, add a check here in the same change.
+
 ## Quick Verification Commands
 
 ```bash
-# 1. Bash 3.2 syntax check
-for s in scripts/cleanliness-gate.sh scripts/guardrail-runner scripts/init-wrapper.sh scripts/install.sh wrapper-template/scripts/*; do
-  /bin/bash -n "$s"
-done
+# 1. Repository checks (same command as CI)
+./scripts/check-repo.sh
 
 # 2. Upstream playbook anchor check (requires michael-denyer/pstack-claude plugin installed)
 ./scripts/install.sh --check-only
