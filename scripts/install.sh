@@ -11,10 +11,12 @@ set -euo pipefail
 #     2. Removes any legacy ~/.agents/playbooks/wrapper-*.md links pointing here
 #     3. Verifies playbooks/ with pstack-claude's check-playbooks.mjs if installed
 #
-#   Wrapper setup (--wrapper <dir>):
+#   Wrapper setup (--wrapper <dir>), safe to rerun after updating this repo:
 #     1. Verifies <dir>/.pstack-wrapper exists (fail-closed)
-#     2. Symlinks playbooks/wrapper-*.md -> <dir>/.agents/playbooks/
-#     3. Verifies <dir> with pstack-claude's check-playbooks.mjs if installed
+#     2. Syncs wrapper-template/scripts/* shims into <dir>/scripts/, removes
+#        shims for renamed engines, and warns about stale references
+#     3. Symlinks playbooks/wrapper-*.md -> <dir>/.agents/playbooks/
+#     4. Verifies <dir> with pstack-claude's check-playbooks.mjs if installed
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
@@ -32,9 +34,10 @@ usage() {
 Usage: install.sh [options]
 
 Options:
-  --wrapper <dir>  Link wrapper-*.md playbooks into <dir>/.agents/playbooks/
+  --wrapper <dir>  Sync scripts/ shims and link wrapper-*.md playbooks into <dir>
                    (isolated to that wrapper repo; leaves non-wrapper repos untouched)
-  --force          Replace existing non-symlink files (backing them up as *.bak)
+  --force          Replace existing non-symlink files and locally modified shims
+                   (backing them up as *.bak)
   --check-only     Only run pstack-claude's check-playbooks.mjs verification
   -h, --help       Show this help
 EOF
@@ -92,6 +95,69 @@ cleanup_legacy_global_playbooks() {
   done
 }
 
+# Engines renamed in this repository: "<old shim name> <new shim name>".
+RENAMED_SHIMS="guardrail-runner guardrail-runner.sh"
+SYNC_SKIPPED="0"
+
+# Shims carry no per-wrapper content, so this repository owns them.
+sync_wrapper_shims() {
+  local src name dst
+  mkdir -p "$WRAPPER_DIR/scripts"
+  for src in "$REPO_ROOT"/wrapper-template/scripts/*; do
+    [[ -f "$src" ]] || continue
+    name="$(basename "$src")"
+    dst="$WRAPPER_DIR/scripts/$name"
+    if [[ -f "$dst" ]] && cmp -s "$src" "$dst"; then
+      continue
+    fi
+    if [[ -e "$dst" ]]; then
+      if [[ "$FORCE" != "1" ]]; then
+        echo "SKIP: $dst differs from wrapper-template/scripts/$name (pass --force to replace)." >&2
+        SYNC_SKIPPED="1"
+        continue
+      fi
+      mv "$dst" "${dst}.bak"
+      echo "Backed up ${dst}.bak"
+    fi
+    cp "$src" "$dst"
+    chmod +x "$dst"
+    echo "Synced shim: $dst"
+  done
+}
+
+remove_renamed_shims() {
+  local old new old_path
+  set -- $RENAMED_SHIMS
+  while [[ $# -ge 2 ]]; do
+    old="$1"; new="$2"; shift 2
+    old_path="$WRAPPER_DIR/scripts/$old"
+    [[ -f "$old_path" ]] || continue
+    if grep -Fqx "exec \"\$ROOT/scripts/$old\" \"\$@\"" "$old_path"; then
+      rm -f "$old_path"
+      echo "Removed renamed shim: $old_path (now scripts/$new)"
+    else
+      echo "WARN: $old_path is not a pstack-out-of-tree shim; left in place. Its engine is now scripts/$new." >&2
+    fi
+  done
+}
+
+warn_stale_shim_references() {
+  local old new hits f
+  set -- $RENAMED_SHIMS
+  while [[ $# -ge 2 ]]; do
+    old="$1"; new="$2"; shift 2
+    hits=""
+    for f in "$WRAPPER_DIR"/AGENTS.md "$WRAPPER_DIR"/CLAUDE.md "$WRAPPER_DIR"/guardrails/*.md "$WRAPPER_DIR"/guardrails/*.yaml; do
+      [[ -f "$f" ]] || continue
+      hits="$hits$(grep -nE "scripts/$old([^.]|\$)" "$f" 2>/dev/null | sed "s#^#  ${f#"$WRAPPER_DIR"/}:#" || true)"$'\n'
+    done
+    if [[ -n "${hits//$'\n'/}" ]]; then
+      echo "WARN: Rename these references from scripts/$old to scripts/$new:" >&2
+      printf '%s' "$hits" | grep -v '^$' >&2
+    fi
+  done
+}
+
 find_check_playbooks() {
   local plugin_root="$CLAUDE_DIR/plugins"
   [[ -d "$plugin_root" ]] || return 1
@@ -126,6 +192,9 @@ if [[ -n "$WRAPPER_DIR" ]]; then
   WRAPPER_DIR="$(CDPATH='' cd -- "$WRAPPER_DIR" && pwd)"
 
   if [[ "$CHECK_ONLY" == "0" ]]; then
+    sync_wrapper_shims
+    remove_renamed_shims
+    warn_stale_shim_references
     mkdir -p "$WRAPPER_DIR/.agents/playbooks"
     for pb in "$REPO_ROOT"/playbooks/*.md; do
       [[ -f "$pb" ]] || continue
@@ -151,4 +220,9 @@ Install it in your runtime (e.g. Claude Code / Codex / Antigravity):
     /plugin install pstack@pstack-claude
 Then rerun: ./scripts/install.sh --check-only
 EOF
+fi
+
+if [[ "$SYNC_SKIPPED" == "1" ]]; then
+  echo "FAIL: Some wrapper shims were not updated. Review the SKIP lines above, then rerun with --force." >&2
+  exit 1
 fi

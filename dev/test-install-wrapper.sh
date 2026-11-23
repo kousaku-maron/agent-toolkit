@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Sandbox regression test for `scripts/install.sh --wrapper`: rerunning it must
+# bring an existing wrapper's shims up to date. Runs under mktemp -d with an
+# isolated HOME, so it never touches the developer's real configuration.
+#
+#   ./dev/test-install-wrapper.sh
+
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+INSTALL="$REPO_ROOT/scripts/install.sh"
+SANDBOX="$(mktemp -d)"
+trap 'rm -rf "$SANDBOX"' EXIT
+export HOME="$SANDBOX/home"
+export GIT_CONFIG_NOSYSTEM=1
+unset CLAUDE_CONFIG_DIR XDG_CONFIG_HOME
+mkdir -p "$HOME"
+git config --global user.email "test@example.invalid"
+git config --global user.name "test"
+git config --global init.defaultBranch main
+
+FAILURES=0
+check() {
+  # check <description> <command...>
+  local name="$1"; shift
+  if "$@"; then echo "ok   - $name"; else echo "FAIL - $name"; FAILURES=$((FAILURES + 1)); fi
+}
+
+# A wrapper created before guardrail-runner was renamed to guardrail-runner.sh.
+make_old_wrapper() {
+  local w="$1"
+  mkdir -p "$w/scripts" "$w/guardrails"
+  printf 'target_repo=app\n' > "$w/.pstack-wrapper"
+  cp "$REPO_ROOT/wrapper-template/scripts/cleanliness-gate.sh" "$w/scripts/"
+  cat > "$w/scripts/guardrail-runner" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="${PSTACK_OUT_OF_TREE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pstack-out-of-tree}"
+if [[ ! -x "$ROOT/scripts/guardrail-runner" ]]; then
+  echo "ERROR: pstack-out-of-tree not installed at $ROOT (run scripts/install.sh in pstack-out-of-tree)." >&2
+  exit 2
+fi
+exec "$ROOT/scripts/guardrail-runner" "$@"
+EOF
+  chmod +x "$w/scripts/"*
+  printf '5. Run `./scripts/guardrail-runner` and `./scripts/cleanliness-gate.sh`.\n' > "$w/AGENTS.md"
+  printf 'exceptions: []\n' > "$w/guardrails/exceptions.yaml"
+  git init -q "$SANDBOX/team"
+  echo "app" > "$SANDBOX/team/app.ts"
+  git -C "$SANDBOX/team" add -A
+  git -C "$SANDBOX/team" commit -qm init
+  git clone -q "$SANDBOX/team" "$w/app"
+  rm -rf "$SANDBOX/team"
+}
+
+W="$SANDBOX/wrapper"
+make_old_wrapper "$W"
+
+# 1. Rerun on an old wrapper: no --force needed.
+"$INSTALL" --wrapper "$W" >"$SANDBOX/out1.txt" 2>&1 && rc=0 || rc=$?
+check "rerun on an old wrapper exits 0" test "$rc" -eq 0
+check "new shim scripts/guardrail-runner.sh is installed" cmp -s "$REPO_ROOT/wrapper-template/scripts/guardrail-runner.sh" "$W/scripts/guardrail-runner.sh"
+check "new shim is executable" test -x "$W/scripts/guardrail-runner.sh"
+check "old shim scripts/guardrail-runner is removed" test ! -e "$W/scripts/guardrail-runner"
+check "stale AGENTS.md reference is reported" grep -q 'AGENTS.md:1:.*scripts/guardrail-runner`' "$SANDBOX/out1.txt"
+check "playbooks are linked" test -L "$W/.agents/playbooks/wrapper-pr.md"
+
+# 2. The renamed shim reaches the engine.
+(cd "$W" && PSTACK_OUT_OF_TREE_DIR="$REPO_ROOT" ./scripts/guardrail-runner.sh >"$SANDBOX/out2.txt" 2>&1) && rc=0 || rc=$?
+check "scripts/guardrail-runner.sh runs the engine" test "$rc" -eq 0
+check "engine reports PASS" grep -q '^PASS: guardrail-runner' "$SANDBOX/out2.txt"
+rm -rf "$W/artifacts"
+
+# 3. A second rerun changes nothing.
+"$INSTALL" --wrapper "$W" >"$SANDBOX/out3.txt" 2>&1 && rc=0 || rc=$?
+check "second rerun exits 0" test "$rc" -eq 0
+check "second rerun syncs nothing" sh -c "! grep -qE 'Synced shim|Removed renamed shim' '$SANDBOX/out3.txt'"
+
+# 4. A locally modified shim is kept unless --force.
+echo "# local edit" >> "$W/scripts/cleanliness-gate.sh"
+"$INSTALL" --wrapper "$W" >"$SANDBOX/out4.txt" 2>&1 && rc=0 || rc=$?
+check "modified shim without --force fails" test "$rc" -ne 0
+check "modified shim without --force is kept" grep -q '# local edit' "$W/scripts/cleanliness-gate.sh"
+"$INSTALL" --wrapper "$W" --force >"$SANDBOX/out5.txt" 2>&1 && rc=0 || rc=$?
+check "modified shim with --force exits 0" test "$rc" -eq 0
+check "modified shim with --force is replaced" cmp -s "$REPO_ROOT/wrapper-template/scripts/cleanliness-gate.sh" "$W/scripts/cleanliness-gate.sh"
+check "modified shim with --force is backed up" grep -q '# local edit' "$W/scripts/cleanliness-gate.sh.bak"
+
+# 5. A non-shim file at the old name is left alone.
+printf '#!/usr/bin/env bash\necho custom\n' > "$W/scripts/guardrail-runner"
+"$INSTALL" --wrapper "$W" >"$SANDBOX/out6.txt" 2>&1 && rc=0 || rc=$?
+check "custom file at the old name is kept" grep -q 'echo custom' "$W/scripts/guardrail-runner"
+check "custom file at the old name is reported" grep -q 'is not a pstack-out-of-tree shim' "$SANDBOX/out6.txt"
+
+if [[ "$FAILURES" -gt 0 ]]; then
+  for f in "$SANDBOX"/out*.txt; do echo "--- ${f##*/}"; cat "$f"; done
+  echo "test-install-wrapper: $FAILURES failure(s)." >&2
+  exit 1
+fi
+echo "test-install-wrapper: all cases passed."

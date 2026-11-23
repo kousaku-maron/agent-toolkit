@@ -7,7 +7,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: guardrail-runner [options]
+Usage: guardrail-runner.sh [options]
 
 Options:
   --target <path>       Path to target repo or worktree (default: ./<target_repo> from ./.pstack-wrapper)
