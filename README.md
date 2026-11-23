@@ -30,7 +30,7 @@ In Claude Code:
 
 *(For Codex, Antigravity, Pi, Copilot, etc., follow the install commands in [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude).)*
 
-### 2. Install this overlay (macOS or Linux / WSL2)
+### 2. Install this overlay (macOS / Linux / Windows (WSL2))
 
 ```bash
 ./scripts/install.sh

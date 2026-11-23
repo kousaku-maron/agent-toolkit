@@ -30,7 +30,7 @@ Claude Code の場合：
 
 （※ Codex / Antigravity / Pi / Copilot 等の導入コマンドは [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude) を参照してください）
 
-### 2. このオーバーレイをセットアップ（macOS / Linux・WSL2 共通）
+### 2. このオーバーレイをセットアップ（macOS / Linux / Windows (WSL2) 共通）
 
 ```bash
 ./scripts/install.sh
