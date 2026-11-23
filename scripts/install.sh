@@ -2,13 +2,14 @@
 set -euo pipefail
 
 # Installs pstack-out-of-tree on the current machine (macOS or Linux/WSL2) or
-# links wrapper playbooks into a specific <wrapped_target_repo>:
+# links wrapper playbooks into a specific <wrapped_target_repo>.
+# Intentionally leaves pstack-claude's model/hook sheets untouched (manage those
+# via pstack-claude's own /setup-pstack).
 #
 #   Machine setup (default):
 #     1. Symlinks ~/.config/pstack-out-of-tree -> this repository root
 #     2. Removes any legacy ~/.agents/playbooks/wrapper-*.md links pointing here
-#     3. Seeds ~/.claude/pstack-models.md (session hook: off) if absent
-#     4. Verifies playbooks/ with pstack-claude's check-playbooks.mjs if installed
+#     3. Verifies playbooks/ with pstack-claude's check-playbooks.mjs if installed
 #
 #   Wrapper setup (--wrapper <dir>):
 #     1. Verifies <dir>/.pstack-wrapper exists (fail-closed)
@@ -24,7 +25,6 @@ LEGACY_AGENTS_PLAYBOOKS_DIR="$HOME/.agents/playbooks"
 
 FORCE="0"
 CHECK_ONLY="0"
-SKIP_MODELS="0"
 WRAPPER_DIR=""
 
 usage() {
@@ -36,7 +36,6 @@ Options:
                    (isolated to that wrapper repo; leaves non-wrapper repos untouched)
   --force          Replace existing non-symlink files (backing them up as *.bak)
   --check-only     Only run pstack-claude's check-playbooks.mjs verification
-  --no-models      Do not create or update ~/.claude/pstack-models.md
   -h, --help       Show this help
 EOF
 }
@@ -50,7 +49,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --force) FORCE="1"; shift ;;
     --check-only) CHECK_ONLY="1"; shift ;;
-    --no-models) SKIP_MODELS="1"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -138,23 +136,6 @@ else
   if [[ "$CHECK_ONLY" == "0" ]]; then
     link_safe "$REPO_ROOT" "$TOOL_LINK"
     cleanup_legacy_global_playbooks
-
-    if [[ "$SKIP_MODELS" == "0" ]]; then
-      mkdir -p "$CLAUDE_DIR"
-      MODELS_DST="$CLAUDE_DIR/pstack-models.md"
-      if [[ ! -e "$MODELS_DST" || "$FORCE" == "1" ]]; then
-        [[ -e "$MODELS_DST" ]] && mv "$MODELS_DST" "${MODELS_DST}.bak"
-        cp "$REPO_ROOT/config/pstack-models.md" "$MODELS_DST"
-        echo "Wrote: $MODELS_DST (session hook: off for non-wrapper repos)"
-      else
-        echo "Kept existing: $MODELS_DST (pass --force to overwrite; set 'session hook: off' to keep non-wrapper repos plain)"
-      fi
-
-      CLAUDE_MD="$CLAUDE_DIR/CLAUDE.md"
-      if [[ ! -f "$CLAUDE_MD" ]] || ! grep -Fq "pstack-models.md" "$CLAUDE_MD"; then
-        echo "NOTE: Add '@$MODELS_DST' to $CLAUDE_MD (or run /pstack:setup-pstack) so Claude Code loads your global model sheet."
-      fi
-    fi
   fi
 fi
 
@@ -164,9 +145,10 @@ if [[ -n "$CHECKER" ]]; then
 else
   cat <<'EOF'
 NOTE: michael-denyer/pstack-claude plugin not found under ~/.claude/plugins/.
-Install it inside Claude Code:
-  /plugin marketplace add michael-denyer/pstack-claude
-  /plugin install pstack@pstack-claude
+Install it in your runtime (e.g. Claude Code / Codex / Antigravity):
+  Claude Code:
+    /plugin marketplace add michael-denyer/pstack-claude
+    /plugin install pstack@pstack-claude
 Then rerun: ./scripts/install.sh --check-only
 EOF
 fi
