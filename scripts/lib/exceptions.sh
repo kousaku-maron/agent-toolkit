@@ -1,0 +1,65 @@
+# shellcheck shell=bash
+# Sourced by scripts/guardrail-runner.sh. Reads the wrapper's time-boxed,
+# human-approved exceptions from ./guardrails/exceptions.yaml line by line
+# (Bash 3.2, no yq). After load_exceptions <YYYY-MM-DD>:
+#   EXPIRED_EXCEPTIONS         entries of any rule whose expires is past or invalid
+#   CLEANLINESS_ALLOWED_PATHS  newline-separated exact paths that rule
+#                              "cleanliness-gate" entries allow
+#   CLEANLINESS_IGNORED        "cleanliness-gate" entries ignored as incomplete
+#                              (they need reason, approved_by, and expires) or expired
+
+EXCEPTIONS_FILE="./guardrails/exceptions.yaml"
+EXPIRED_EXCEPTIONS=()
+CLEANLINESS_IGNORED=()
+CLEANLINESS_ALLOWED_PATHS=""
+
+_exc_trim() {
+  local v="$1"
+  v="${v#"${v%%[![:space:]]*}"}"
+  v="${v%"${v##*[![:space:]]}"}"
+  v="${v#\"}"; v="${v%\"}"
+  v="${v#\'}"; v="${v%\'}"
+  printf '%s' "$v"
+}
+
+_exc_flush() {
+  local today="$1" expired="0"
+  if [[ -n "$_E_EXPIRES" ]]; then
+    if [[ ! "$_E_EXPIRES" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ || "$_E_EXPIRES" < "$today" ]]; then
+      expired="1"
+      EXPIRED_EXCEPTIONS+=("rule=${_E_RULE:-?} path=${_E_PATH:-?} expires=$_E_EXPIRES")
+    fi
+  fi
+  if [[ "$_E_RULE" == "cleanliness-gate" && -n "$_E_PATH" ]]; then
+    if [[ -z "$_E_REASON" || -z "$_E_APPROVED" || -z "$_E_EXPIRES" ]]; then
+      CLEANLINESS_IGNORED+=("$_E_PATH (needs reason, approved_by, and expires)")
+    elif [[ "$expired" == "1" ]]; then
+      CLEANLINESS_IGNORED+=("$_E_PATH (expired or invalid expires: $_E_EXPIRES)")
+    else
+      CLEANLINESS_ALLOWED_PATHS="$CLEANLINESS_ALLOWED_PATHS$_E_PATH"$'\n'
+    fi
+  fi
+  _E_RULE=""; _E_PATH=""; _E_REASON=""; _E_APPROVED=""; _E_EXPIRES=""
+}
+
+load_exceptions() {
+  local today="$1" line key value
+  local key_re='^[[:space:]]*(-[[:space:]]+)?([a-z_]+):[[:space:]]*(.*)$'
+  _E_RULE=""; _E_PATH=""; _E_REASON=""; _E_APPROVED=""; _E_EXPIRES=""
+  [[ -f "$EXCEPTIONS_FILE" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^[[:space:]]*# ]] && continue
+    [[ "$line" =~ $key_re ]] || continue
+    [[ -n "${BASH_REMATCH[1]}" ]] && _exc_flush "$today"
+    key="${BASH_REMATCH[2]}"
+    value="$(_exc_trim "${BASH_REMATCH[3]}")"
+    case "$key" in
+      rule) _E_RULE="$value" ;;
+      path) _E_PATH="$value" ;;
+      reason) _E_REASON="$value" ;;
+      approved_by) _E_APPROVED="$value" ;;
+      expires) _E_EXPIRES="$value" ;;
+    esac
+  done < "$EXCEPTIONS_FILE"
+  _exc_flush "$today"
+}

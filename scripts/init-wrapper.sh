@@ -92,7 +92,7 @@ for rel in ".pstack-wrapper" ".gitignore" "AGENTS.md"; do
   mv "$tmp" "$file"
 done
 
-chmod +x "$WRAPPER_DIR/scripts/cleanliness-gate.sh" "$WRAPPER_DIR/scripts/guardrail-runner.sh"
+chmod +x "$WRAPPER_DIR/scripts/guardrail-runner.sh"
 
 mkdir -p \
   "$WRAPPER_DIR/guardrails/scope1-diff" \

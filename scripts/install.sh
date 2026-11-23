@@ -14,7 +14,7 @@ set -euo pipefail
 #   Wrapper setup (--wrapper <dir>), safe to rerun after updating this repo:
 #     1. Verifies <dir>/.pstack-wrapper exists (fail-closed)
 #     2. Syncs wrapper-template/scripts/* shims into <dir>/scripts/, removes
-#        shims for renamed engines, and warns about stale references
+#        replaced shims, and warns about stale references
 #     3. Symlinks playbooks/wrapper-*.md -> <dir>/.agents/playbooks/
 #     4. Verifies <dir> with pstack-claude's check-playbooks.mjs if installed
 
@@ -95,8 +95,9 @@ cleanup_legacy_global_playbooks() {
   done
 }
 
-# Engines renamed in this repository: "<old shim name> <new shim name>".
-RENAMED_SHIMS="guardrail-runner guardrail-runner.sh"
+# Shims replaced in this repository, as "<old shim> <replacement shim>" pairs:
+# guardrail-runner was renamed, and cleanliness-gate.sh merged into it.
+REPLACED_SHIMS="guardrail-runner guardrail-runner.sh cleanliness-gate.sh guardrail-runner.sh"
 SYNC_SKIPPED="0"
 
 # Shims carry no per-wrapper content, so this repository owns them.
@@ -125,25 +126,25 @@ sync_wrapper_shims() {
   done
 }
 
-remove_renamed_shims() {
+remove_replaced_shims() {
   local old new old_path
-  set -- $RENAMED_SHIMS
+  set -- $REPLACED_SHIMS
   while [[ $# -ge 2 ]]; do
     old="$1"; new="$2"; shift 2
     old_path="$WRAPPER_DIR/scripts/$old"
     [[ -f "$old_path" ]] || continue
     if grep -Fqx "exec \"\$ROOT/scripts/$old\" \"\$@\"" "$old_path"; then
       rm -f "$old_path"
-      echo "Removed renamed shim: $old_path (now scripts/$new)"
+      echo "Removed replaced shim: $old_path (use scripts/$new)"
     else
-      echo "WARN: $old_path is not a pstack-out-of-tree shim; left in place. Its engine is now scripts/$new." >&2
+      echo "WARN: $old_path is not a pstack-out-of-tree shim; left in place. Use scripts/$new instead." >&2
     fi
   done
 }
 
 warn_stale_shim_references() {
   local old new hits f
-  set -- $RENAMED_SHIMS
+  set -- $REPLACED_SHIMS
   while [[ $# -ge 2 ]]; do
     old="$1"; new="$2"; shift 2
     hits=""
@@ -152,7 +153,7 @@ warn_stale_shim_references() {
       hits="$hits$(grep -nE "scripts/$old([^.]|\$)" "$f" 2>/dev/null | sed "s#^#  ${f#"$WRAPPER_DIR"/}:#" || true)"$'\n'
     done
     if [[ -n "${hits//$'\n'/}" ]]; then
-      echo "WARN: Rename these references from scripts/$old to scripts/$new:" >&2
+      echo "WARN: scripts/$old is replaced by scripts/$new. Update these references:" >&2
       printf '%s' "$hits" | grep -v '^$' >&2
     fi
   done
@@ -193,7 +194,7 @@ if [[ -n "$WRAPPER_DIR" ]]; then
 
   if [[ "$CHECK_ONLY" == "0" ]]; then
     sync_wrapper_shims
-    remove_renamed_shims
+    remove_replaced_shims
     warn_stale_shim_references
     mkdir -p "$WRAPPER_DIR/.agents/playbooks"
     for pb in "$REPO_ROOT"/playbooks/*.md; do

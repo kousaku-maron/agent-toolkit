@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Sandbox regression test for scripts/cleanliness-gate.sh.
+# Sandbox regression test for scripts/guardrail-runner.sh, focused on its
+# built-in cleanliness check and exceptions handling.
 # Builds a throwaway team repo and wrapper under mktemp -d with an isolated
 # HOME, so it never touches the developer's real configuration.
 #
-#   ./dev/test-cleanliness-gate.sh
+#   ./dev/test-guardrail-runner.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
-GATE="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)/scripts/cleanliness-gate.sh"
+RUNNER="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)/scripts/guardrail-runner.sh"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 export HOME="$SANDBOX/home"
@@ -56,9 +57,10 @@ EOF
 }
 
 expect() {
-  # expect <pass|fail> <case name>
+  # expect <pass|fail> <case name> [runner args...]
   local want="$1" name="$2" got
-  if (cd "$WRAPPER" && "$GATE" >"$SANDBOX/out.txt" 2>&1); then got="pass"; else got="fail"; fi
+  shift 2
+  if (cd "$WRAPPER" && "$RUNNER" "$@" >"$SANDBOX/out.txt" 2>&1); then got="pass"; else got="fail"; fi
   if [[ "$got" == "$want" ]]; then
     echo "ok   - $name"
   else
@@ -117,8 +119,23 @@ echo "bot" > "$WRAPPER/app/guardrails/check.sh"
 write_exception ".agents/" "$FUTURE"
 expect fail "exception path is exact, not a directory prefix"
 
+reset_case
+echo "change" >> "$WRAPPER/app/.agents/skill.md"
+expect fail "cleanliness check runs even with --scope 3" --scope 3
+
+reset_case
+cat > "$WRAPPER/guardrails/exceptions.yaml" <<EOF
+exceptions:
+  - rule: "no-raw-sql"
+    path: "src/app.ts"
+    reason: "Legacy query"
+    approved_by: "someone"
+    expires: "$PAST"
+EOF
+expect fail "expired exception of another rule fails the runner"
+
 if [[ "$FAILURES" -gt 0 ]]; then
-  echo "test-cleanliness-gate: $FAILURES failure(s)." >&2
+  echo "test-guardrail-runner: $FAILURES failure(s)." >&2
   exit 1
 fi
-echo "test-cleanliness-gate: all cases passed."
+echo "test-guardrail-runner: all cases passed."

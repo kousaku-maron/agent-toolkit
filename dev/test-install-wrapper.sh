@@ -27,12 +27,22 @@ check() {
   if "$@"; then echo "ok   - $name"; else echo "FAIL - $name"; FAILURES=$((FAILURES + 1)); fi
 }
 
-# A wrapper created before guardrail-runner was renamed to guardrail-runner.sh.
+# A wrapper created before guardrail-runner was renamed to guardrail-runner.sh
+# and cleanliness-gate.sh was merged into it.
 make_old_wrapper() {
   local w="$1"
   mkdir -p "$w/scripts" "$w/guardrails"
   printf 'target_repo=app\n' > "$w/.pstack-wrapper"
-  cp "$REPO_ROOT/wrapper-template/scripts/cleanliness-gate.sh" "$w/scripts/"
+  cat > "$w/scripts/cleanliness-gate.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="${PSTACK_OUT_OF_TREE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pstack-out-of-tree}"
+if [[ ! -x "$ROOT/scripts/cleanliness-gate.sh" ]]; then
+  echo "ERROR: pstack-out-of-tree not installed at $ROOT (run scripts/install.sh in pstack-out-of-tree)." >&2
+  exit 2
+fi
+exec "$ROOT/scripts/cleanliness-gate.sh" "$@"
+EOF
   cat > "$w/scripts/guardrail-runner" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -63,29 +73,33 @@ check "rerun on an old wrapper exits 0" test "$rc" -eq 0
 check "new shim scripts/guardrail-runner.sh is installed" cmp -s "$REPO_ROOT/wrapper-template/scripts/guardrail-runner.sh" "$W/scripts/guardrail-runner.sh"
 check "new shim is executable" test -x "$W/scripts/guardrail-runner.sh"
 check "old shim scripts/guardrail-runner is removed" test ! -e "$W/scripts/guardrail-runner"
-check "stale AGENTS.md reference is reported" grep -q 'AGENTS.md:1:.*scripts/guardrail-runner`' "$SANDBOX/out1.txt"
+check "old shim scripts/cleanliness-gate.sh is removed" test ! -e "$W/scripts/cleanliness-gate.sh"
+check "stale guardrail-runner reference is reported" grep -q 'scripts/guardrail-runner is replaced by scripts/guardrail-runner.sh' "$SANDBOX/out1.txt"
+check "stale cleanliness-gate.sh reference is reported" grep -q 'scripts/cleanliness-gate.sh is replaced by scripts/guardrail-runner.sh' "$SANDBOX/out1.txt"
+check "stale reference names the AGENTS.md line" grep -q 'AGENTS.md:1:' "$SANDBOX/out1.txt"
 check "playbooks are linked" test -L "$W/.agents/playbooks/wrapper-pr.md"
 
 # 2. The renamed shim reaches the engine.
 (cd "$W" && PSTACK_OUT_OF_TREE_DIR="$REPO_ROOT" ./scripts/guardrail-runner.sh >"$SANDBOX/out2.txt" 2>&1) && rc=0 || rc=$?
 check "scripts/guardrail-runner.sh runs the engine" test "$rc" -eq 0
 check "engine reports PASS" grep -q '^PASS: guardrail-runner' "$SANDBOX/out2.txt"
+check "engine ran the built-in cleanliness check" grep -q '^\[cleanliness\] PASS' "$SANDBOX/out2.txt"
 rm -rf "$W/artifacts"
 
 # 3. A second rerun changes nothing.
 "$INSTALL" --wrapper "$W" >"$SANDBOX/out3.txt" 2>&1 && rc=0 || rc=$?
 check "second rerun exits 0" test "$rc" -eq 0
-check "second rerun syncs nothing" sh -c "! grep -qE 'Synced shim|Removed renamed shim' '$SANDBOX/out3.txt'"
+check "second rerun syncs nothing" sh -c "! grep -qE 'Synced shim|Removed replaced shim' '$SANDBOX/out3.txt'"
 
 # 4. A locally modified shim is kept unless --force.
-echo "# local edit" >> "$W/scripts/cleanliness-gate.sh"
+echo "# local edit" >> "$W/scripts/guardrail-runner.sh"
 "$INSTALL" --wrapper "$W" >"$SANDBOX/out4.txt" 2>&1 && rc=0 || rc=$?
 check "modified shim without --force fails" test "$rc" -ne 0
-check "modified shim without --force is kept" grep -q '# local edit' "$W/scripts/cleanliness-gate.sh"
+check "modified shim without --force is kept" grep -q '# local edit' "$W/scripts/guardrail-runner.sh"
 "$INSTALL" --wrapper "$W" --force >"$SANDBOX/out5.txt" 2>&1 && rc=0 || rc=$?
 check "modified shim with --force exits 0" test "$rc" -eq 0
-check "modified shim with --force is replaced" cmp -s "$REPO_ROOT/wrapper-template/scripts/cleanliness-gate.sh" "$W/scripts/cleanliness-gate.sh"
-check "modified shim with --force is backed up" grep -q '# local edit' "$W/scripts/cleanliness-gate.sh.bak"
+check "modified shim with --force is replaced" cmp -s "$REPO_ROOT/wrapper-template/scripts/guardrail-runner.sh" "$W/scripts/guardrail-runner.sh"
+check "modified shim with --force is backed up" grep -q '# local edit' "$W/scripts/guardrail-runner.sh.bak"
 
 # 5. A non-shim file at the old name is left alone.
 printf '#!/usr/bin/env bash\necho custom\n' > "$W/scripts/guardrail-runner"

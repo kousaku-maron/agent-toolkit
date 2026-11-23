@@ -1,9 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Layer 2 four-scope out-of-tree guardrail runner.
-# Executes deterministic checks stored in ./guardrails/scope{1..4}*/ against the
-# target team repo (or worktree) without writing anything into the target repo.
+# Layer 2 out-of-tree guardrail runner: the one command a wrapper runs before
+# commit/PR. Against the target team repo (or worktree), and without writing
+# anything into it, it runs:
+#   1. the built-in cleanliness check (lib/cleanliness.sh), always, whatever --scope says
+#   2. the wrapper's own checks in ./guardrails/scope{1..4}*/
+# and fails on expired entries in ./guardrails/exceptions.yaml (lib/exceptions.sh).
+
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+# shellcheck source=lib/exceptions.sh
+. "$SCRIPT_DIR/lib/exceptions.sh"
+# shellcheck source=lib/cleanliness.sh
+. "$SCRIPT_DIR/lib/cleanliness.sh"
 
 usage() {
   cat <<'EOF'
@@ -12,7 +21,8 @@ Usage: guardrail-runner.sh [options]
 Options:
   --target <path>       Path to target repo or worktree (default: ./<target_repo> from ./.pstack-wrapper)
   --base <ref>          Base git ref for diff/merge-base (default: auto-detect origin/HEAD, main, master)
-  --scope <1|2|3|4|all> Scope to execute (default: all)
+  --scope <1|2|3|4|all> Wrapper check scope to execute (default: all); the
+                        built-in cleanliness check always runs
   --impact-out <path>   File for Scope 3 unchanged impact candidates (default: ./artifacts/impact-candidates.txt)
   --update-baseline     Allow Scope 4 checks to refresh ./artifacts/baselines/<merge-base-sha>.json
   -h, --help            Show this help
@@ -144,24 +154,6 @@ export WRAPPER_ROOT TARGET_DIR BASE_REF BASE_SHA CHANGED_FILES_FILE BASELINE_FIL
 FAILURES=0
 EXECUTED=0
 
-# Check for expired guardrail exceptions in ./guardrails/exceptions.yaml
-check_exceptions() {
-  local exc_file="./guardrails/exceptions.yaml"
-  [[ -f "$exc_file" ]] || return 0
-  local today
-  today="$(date +%Y-%m-%d)"
-  while IFS= read -r line; do
-    # Match lines like: expires: "2026-01-01" or expires: 2026-01-01
-    if [[ "$line" =~ ^[[:space:]]*expires:[[:space:]]*[\"\']?([0-9]{4}-[0-9]{2}-[0-9]{2})[\"\']? ]]; then
-      local exp="${BASH_REMATCH[1]}"
-      if [[ "$exp" < "$today" ]]; then
-        echo "FAIL: Expired guardrail exception ($exp < $today) in $exc_file" >&2
-        FAILURES=$((FAILURES + 1))
-      fi
-    fi
-  done < "$exc_file"
-}
-
 run_scope_dir() {
   local scope_num="$1"
   local dir="$2"
@@ -199,7 +191,19 @@ run_scope_dir() {
 }
 
 echo "guardrail-runner: target=$TARGET_DIR base=$BASE_REF ($BASE_SHA) scope=$SCOPE"
-check_exceptions
+
+load_exceptions "$(date +%Y-%m-%d)"
+if [[ ${#EXPIRED_EXCEPTIONS[@]} -gt 0 ]]; then
+  for expired in "${EXPIRED_EXCEPTIONS[@]}"; do
+    echo "FAIL: Expired or invalid guardrail exception in $EXCEPTIONS_FILE: $expired" >&2
+    FAILURES=$((FAILURES + 1))
+  done
+fi
+
+EXECUTED=$((EXECUTED + 1))
+if ! run_cleanliness_check "$TARGET_DIR" "$BASE_SHA"; then
+  FAILURES=$((FAILURES + 1))
+fi
 
 if [[ "$SCOPE" == "all" || "$SCOPE" == "1" ]]; then
   run_scope_dir 1 "./guardrails/scope1-diff" 0
