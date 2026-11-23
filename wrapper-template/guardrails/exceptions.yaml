@@ -8,7 +8,7 @@
 #     reason: "Legacy query scheduled for replacement in Q2"
 #     approved_by: "<your-github-handle>"
 #     expires: "2026-12-31"
-#   # Lets ./scripts/cleanliness-gate.sh accept an edit to one team-owned path
+#   # Lets the built-in cleanliness check of ./scripts/guardrail-runner.sh accept an edit to one team-owned path
 #   # that matches its forbidden list. Exact path only; add it only after the
 #   # human explicitly approves the task's need to edit that path.
 #   - rule: "cleanliness-gate"

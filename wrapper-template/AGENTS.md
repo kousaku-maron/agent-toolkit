@@ -11,7 +11,7 @@ It works with Claude Code (via `CLAUDE.md` → `@AGENTS.md`) as well as Codex an
 4. **Parallel worktree safety:** During concurrent feature/bugfix worktrees, treat `./guardrails/` and `.claude/skills/` as read-only (`principle-separate-before-serializing-shared-state`). Write task-local guardrail or skill proposals to `./artifacts/<task-id>/` and apply them separately in a dedicated `/correct` or `/reflect` run.
 5. **Two-layer verification before commit/PR:**
    - **Layer 1 (Team CI):** Run the target repo's own build/lint/test commands inside `./__TARGET_REPO__/` (fill in below).
-   - **Layer 2 (Out-of-tree gates):** Run `./scripts/guardrail-runner.sh` and `./scripts/cleanliness-gate.sh` from this wrapper root.
+   - **Layer 2 (Out-of-tree gates):** Run `./scripts/guardrail-runner.sh` from this wrapper root. It always runs the built-in cleanliness check, then the scope checks in `./guardrails/`.
 6. **Impact scope & reviews (`/blast-radius`, `/interrogate`):** Whenever `./scripts/guardrail-runner.sh` writes unchanged impact candidates to `./artifacts/impact-candidates.txt`, include and inspect those files in `/blast-radius` and `/interrogate`.
 7. **Two-tier `/correct` landing:** Land repeated mistake prevention in this wrapper's `./guardrails/` (Scopes 1–4) and `./guardrails/RULES.md` first. Queue broadly useful product/architecture fixes separately in `./guardrails/team-proposals.md` instead of sneaking bot rules into `./__TARGET_REPO__/`.
 8. **Human-gated merges & high-risk pauses:** Default PRs to `--draft`. Always pause for explicit human confirmation before merging to trunk/main or shipping changes to auth, billing, DB migrations, public APIs, or `./guardrails/exceptions.yaml`.

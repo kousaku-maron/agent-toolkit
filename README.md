@@ -81,7 +81,7 @@ git -C ~/.config/pstack-out-of-tree pull
 ~/.config/pstack-out-of-tree/scripts/install.sh --wrapper <wrapped_target_repo>   # once per existing wrapper
 ```
 
-Rerunning `install.sh --wrapper` syncs the wrapper's `scripts/` shims, removes shims for renamed engines (for example `scripts/guardrail-runner` → `scripts/guardrail-runner.sh`), and prints any stale references left in the wrapper's `AGENTS.md` or `guardrails/` for you to fix. A shim you edited locally is kept unless you pass `--force`, which backs it up as `*.bak`. Commit the resulting changes in each wrapper.
+Rerunning `install.sh --wrapper` syncs the wrapper's `scripts/` shims, removes replaced shims (`scripts/guardrail-runner` was renamed to `scripts/guardrail-runner.sh`, and `scripts/cleanliness-gate.sh` merged into it), and prints any stale references left in the wrapper's `AGENTS.md` or `guardrails/` for you to fix. A shim you edited locally is kept unless you pass `--force`, which backs it up as `*.bak`. Commit the resulting changes in each wrapper.
 
 ## Upgrading `pstack-claude`
 
