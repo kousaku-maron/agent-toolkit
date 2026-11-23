@@ -1,6 +1,6 @@
 # pstack-out-of-tree Policy
 
-This repository provides a lightweight personal overlay and out-of-tree wrapper framework on top of [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude) (installed directly as a Claude Code plugin, never forked).
+This repository provides a lightweight overlay and out-of-tree wrapper framework on top of [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude) (installed directly as a plugin, never forked).
 
 ---
 
@@ -11,7 +11,7 @@ This repository provides a lightweight personal overlay and out-of-tree wrapper 
 | **A** | **Zero team-repo pollution (Wrapper Repo required)** | Never commit bot-only files into a team-managed repository (`./<repo>/`). Always launch Claude Code from `<wrapped_target_repo>/` containing the mandatory fail-closed marker `./.pstack-wrapper`. `./<repo>/`, `./worktrees/`, and `./artifacts/` are gitignored in the wrapper, and `./scripts/cleanliness-gate.sh` blocks any bot/stray file from entering `./<repo>/` or a PR diff. |
 | **B** | **Four-scope out-of-tree guardrails** | Layer 1 runs team CI inside `./<repo>/`. Layer 2 runs `./scripts/guardrail-runner` from the wrapper root across 4 scopes: (1) Diff-only, (2) Co-change / completeness, (3) Impact Scope (emitting unchanged candidate paths for `/blast-radius` & `/interrogate`), and (4) Domain/Repo-wide invariants (Strict 0 or Baseline/Ratchet cached per `merge-base` SHA). |
 | **C** | **Trust Ladder (human-gated merges & high-risk pauses)** | `pstack-claude`'s `autopilot-full` already stops at merge-ready for human clicks. `playbooks/wrapper-pr.md` defaults PRs to `--draft`, and `playbooks/wrapper-autopilot.md` defaults multi-PR autonomous runs to `autopilot-stack` (`autopilot-full` only when explicitly named) while pausing on high-risk changes (auth, billing, DB migrations, public API breaks, guardrail exceptions). |
-| **D** | **Harness-neutral out-of-tree baseline (MacBook + headless Windows WSL2)** | Uses `pstack-claude` directly via plugin + `AGENTS.md` SSOT (+ 1-line `CLAUDE.md` bridge) + per-wrapper `.agents/playbooks/` + `gh` CLI. Leaves `pstack-models.md` and `session hook` management entirely to `pstack-claude`'s own `/setup-pstack`. All wrapper scripts are POSIX/bash portable across macOS and Linux/WSL2 with zero hardcoded machine paths. |
+| **D** | **Harness-neutral out-of-tree baseline (macOS + Linux / WSL2)** | Uses `pstack-claude` directly via plugin + `AGENTS.md` SSOT (+ 1-line `CLAUDE.md` bridge) + per-wrapper `.agents/playbooks/` + `gh` CLI. Leaves `pstack-models.md` and `session hook` management entirely to `pstack-claude`'s own `/setup-pstack`. All wrapper scripts are POSIX/bash portable across macOS and Linux/WSL2 with zero hardcoded machine paths. |
 
 ---
 

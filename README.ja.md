@@ -30,7 +30,7 @@ Claude Code の場合：
 
 （※ Codex / Antigravity / Pi / Copilot 等の導入コマンドは [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude) を参照してください）
 
-### 2. このオーバーレイをセットアップ（MacBook / Windows WSL2 共通）
+### 2. このオーバーレイをセットアップ（macOS / Linux・WSL2 共通）
 
 ```bash
 ./scripts/install.sh
@@ -48,7 +48,7 @@ cd ~/Workspace/wrap-my-app
 claude   # または codex など AGENTS.md 対応ハーネス
 ```
 
-各ラッパーには gitignore 対象の `.agents/playbooks/wrapper-*.md` シンボリックリンクが自動生成されるため、非ラッパーの普段のリポジトリへラッパールールが漏れることはありません。既存ラッパーを別マシン（自宅 Windows WSL2 等）に clone した直後は、1回だけ以下を実行して playbook リンクを張り直します：
+各ラッパーには gitignore 対象の `.agents/playbooks/wrapper-*.md` シンボリックリンクが自動生成されるため、非ラッパーの普段のリポジトリへラッパールールが漏れることはありません。既存ラッパーを別マシンに clone した直後は、1回だけ以下を実行して playbook リンクを張り直します：
 
 ```bash
 ~/.config/pstack-out-of-tree/scripts/install.sh --wrapper .

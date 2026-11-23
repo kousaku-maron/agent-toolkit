@@ -30,7 +30,7 @@ In Claude Code:
 
 *(For Codex, Antigravity, Pi, Copilot, etc., follow the install commands in [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude).)*
 
-### 2. Install this overlay (MacBook or Windows WSL2)
+### 2. Install this overlay (macOS or Linux / WSL2)
 
 ```bash
 ./scripts/install.sh
@@ -48,7 +48,7 @@ cd ~/Workspace/wrap-my-app
 claude   # or codex / your preferred AGENTS.md-compatible harness
 ```
 
-Each wrapper gets its own gitignored `.agents/playbooks/wrapper-*.md` symlinks, so non-wrapper repositories never see wrapper playbooks. When cloning an existing wrapper repo on another machine (e.g. Windows WSL2), re-link its playbooks once:
+Each wrapper gets its own gitignored `.agents/playbooks/wrapper-*.md` symlinks, so non-wrapper repositories never see wrapper playbooks. When cloning an existing wrapper repo on another machine, re-link its playbooks once:
 
 ```bash
 ~/.config/pstack-out-of-tree/scripts/install.sh --wrapper .
