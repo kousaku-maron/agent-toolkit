@@ -123,6 +123,14 @@ git -C "$W/app" worktree add -q "$W/worktrees/task" -b task >"$SANDBOX/out9.txt"
 check "git worktree add on the team repo still works" test "$rc" -eq 0
 git -C "$W" checkout -q -b other >"$SANDBOX/out10.txt" 2>&1 && rc=0 || rc=$?
 check "an ordinary checkout in the wrapper still works" test "$rc" -eq 0
+git -C "$W" worktree add -q --no-checkout "$SANDBOX/old-wt" -b old-wt >/dev/null 2>&1
+git -C "$SANDBOX/old-wt" reset -q --hard
+echo "uncommitted work" > "$SANDBOX/old-wt/work.txt"
+git -C "$SANDBOX/old-wt" checkout -q -b old-wt-2 >"$SANDBOX/out10b.txt" 2>&1 && rc=0 || rc=$?
+check "a checkout in an existing wrapper worktree is reported" test "$rc" -ne 0
+check "an existing wrapper worktree keeps its uncommitted work" test -f "$SANDBOX/old-wt/work.txt"
+check "the report says how to move the work" grep -q 'It was kept because it may hold work' "$SANDBOX/out10b.txt"
+git -C "$W" worktree remove --force "$SANDBOX/old-wt"
 
 # 7. Someone else's core.hooksPath is kept unless --force.
 git -C "$W" config --local core.hooksPath "$SANDBOX/my-hooks"
