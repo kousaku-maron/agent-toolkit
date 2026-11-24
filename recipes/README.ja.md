@@ -8,4 +8,4 @@
 
 | レシピ | 守らせること | 対応ハーネス |
 |--------|--------------|--------------|
-| [`draft-pr/`](./draft-pr/README.ja.md) | PR を draft で作る | Claude Code（PreToolUse hook） |
+| [`draft-pr/`](./draft-pr/README.ja.md) | PR を draft で作る | Claude Code・Codex・Antigravity（PreToolUse hook） |

@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^Bash$|^mcp__.*(create_pull_request|pull_request_create)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(git rev-parse --show-toplevel)/guardrails/hooks/draft-pr-gate.sh\"",
+            "statusMessage": "Checking draft pull requests"
+          }
+        ]
+      }
+    ]
+  }
+}

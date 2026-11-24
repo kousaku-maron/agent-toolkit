@@ -8,4 +8,4 @@ To use one, copy its files into a wrapper as its README says, then commit them t
 
 | Recipe | What it enforces | Harness |
 |--------|------------------|---------|
-| [`draft-pr/`](./draft-pr/) | Pull requests open as drafts | Claude Code (PreToolUse hook) |
+| [`draft-pr/`](./draft-pr/) | Pull requests open as drafts | Claude Code, Codex, Antigravity (PreToolUse hook) |
