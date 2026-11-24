@@ -208,6 +208,9 @@ rm "$C/CLAUDE.md" && ln -s AGENTS.md "$C/CLAUDE.md"
 "$INSTALL" --wrapper "$C" >"$SANDBOX/out21.txt" 2>&1 && rc=0 || rc=$?
 check "a CLAUDE.md symlink to AGENTS.md is accepted" sh -c "test $rc -eq 0 && test -L '$C/CLAUDE.md'"
 
+# 11. Rules live in the AGENTS.md rule table, which every harness loads.
+check "a new wrapper has the rule table in Project Notes" grep -q '^### Rules this wrapper added' "$SANDBOX/fresh/AGENTS.md"
+
 if [[ "$FAILURES" -gt 0 ]]; then
   for f in "$SANDBOX"/out*.txt; do echo "--- ${f##*/}"; cat "$f"; done
   echo "test-install-wrapper: $FAILURES failure(s)." >&2

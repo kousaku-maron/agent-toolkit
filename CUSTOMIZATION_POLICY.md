@@ -21,7 +21,7 @@ This repository provides a lightweight overlay and out-of-tree wrapper framework
 <wrapped_target_repo>/              # Personal Private Git repo (Claude Code launch root / CWD)
 ├── .pstack-wrapper                 # Required fail-closed marker file (target_repo=<repo>)
 ├── .gitignore                      # Ignores /<repo>/, /.agents/playbooks/, /worktrees/, /artifacts/
-├── AGENTS.md                       # Managed block (layout + 6 rules, synced by install.sh --wrapper) + Project Notes (yours)
+├── AGENTS.md                       # Managed block (layout + 6 rules, synced by install.sh --wrapper) + Project Notes (yours, incl. the rule table)
 ├── CLAUDE.md                       # 1-line Claude Code bridge (@AGENTS.md; /setup-pstack may append @.claude/pstack-models.md)
 ├── .agents/
 │   └── playbooks/                  # Gitignored symlinks -> ~/.config/pstack-out-of-tree/playbooks/wrapper-*.md
@@ -31,7 +31,6 @@ This repository provides a lightweight overlay and out-of-tree wrapper framework
 │       ├── verify/                 # Generated & maintained by /create-verification-skill
 │       └── formal-*/               # Generated & maintained by /create-formal-verification-skill
 ├── guardrails/
-│   ├── RULES.md                    # Rule catalog (Scope 1–4 + enforcer)
 │   ├── exceptions.yaml             # Time-boxed, human-approved exceptions
 │   ├── team-proposals.md           # Clean standalone PR proposals for ./<repo>/
 │   ├── scope1-diff/                # Executable diff-only checks
