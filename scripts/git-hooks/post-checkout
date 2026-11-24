@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Installed into each wrapper repository by `install.sh --wrapper` (through
 # core.hooksPath). Wrapper worktrees break the out-of-tree layout: product work
-# happens in worktrees of the team repository. `git worktree add` (which is also
-# what Agent isolation "worktree" runs) checks the new tree out and then calls
-# this hook inside it with the null ref as the previous HEAD, so a freshly made
-# linked worktree of the wrapper is removed again and the command fails.
+# happens in worktrees of the team repository. `git worktree add` checks the
+# new tree out and then calls this hook inside it with the null ref as the
+# previous HEAD, so a freshly made linked worktree of the wrapper is removed
+# again and the command fails.
 # A checkout inside a linked worktree that already existed (made with
 # --no-checkout, or before this hook was installed) may hold uncommitted work,
 # so it is only reported, never removed. Ordinary checkouts in the wrapper
-# itself are untouched.
+# itself are untouched. Claude Code's Agent isolation runs `git worktree add`
+# with git hooks disabled, so scripts/claude-hooks/worktree-create covers it.
 
 git_dir="$(git rev-parse --absolute-git-dir 2>/dev/null)" || exit 0
 common_dir="$(CDPATH='' cd -- "$(git rev-parse --git-common-dir)" 2>/dev/null && pwd -P)" || exit 0

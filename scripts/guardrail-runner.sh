@@ -207,8 +207,9 @@ if ! run_cleanliness_check "$TARGET_DIR" "$BASE_SHA"; then
 fi
 
 # Worktrees of the wrapper repository itself break the out-of-tree layout.
-# scripts/git-hooks/post-checkout blocks them as they are made; this catches
-# the rest (`--no-checkout`, a machine whose hook is not installed yet).
+# scripts/git-hooks/post-checkout and scripts/claude-hooks/worktree-create
+# block them as they are made; this catches the rest (`--no-checkout`, a
+# machine or harness without those hooks).
 if [[ -e "$WRAPPER_ROOT/.git" ]]; then
   EXECUTED=$((EXECUTED + 1))
   wrapper_worktrees="$(git -C "$WRAPPER_ROOT" worktree list --porcelain | awk '/^worktree /{sub(/^worktree /, ""); print}' | tail -n +2)"
