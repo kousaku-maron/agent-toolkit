@@ -85,7 +85,7 @@ git -C ~/.config/pstack-out-of-tree pull
 
 ## レシピ
 
-[`recipes/`](./recipes/) には、一部のチームにだけある決まり（例：PR を draft で作る、[`recipes/draft-pr/`](./recipes/draft-pr/)）を守らせる任意のガードレールを置いています。全 wrapper 共通のルールではないので、`install.sh` は入れません。使う wrapper に README の手順でコピーすると、それ以降はその wrapper のものになります。
+[`recipes/`](./recipes/README.ja.md) には、一部のチームにだけある決まり（例：PR を draft で作る、[`recipes/draft-pr/`](./recipes/draft-pr/README.ja.md)）を守らせる任意のガードレールを置いています。全 wrapper 共通のルールではないので、`install.sh` は入れません。使う wrapper に README の手順でコピーすると、それ以降はその wrapper のものになります。
 
 ## `pstack-claude` のアップデート手順
 

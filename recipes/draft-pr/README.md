@@ -1,5 +1,7 @@
 # Recipe: draft pull requests
 
+> **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
+
 For a team that opens pull requests as drafts. pstack opens them ready for review, so without a check an agent that forgets `--draft` opens a ready PR.
 
 `draft-pr-gate.sh` is a Claude Code PreToolUse hook. It blocks:
