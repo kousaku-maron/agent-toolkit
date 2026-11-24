@@ -61,5 +61,5 @@ Per `principle-separate-before-serializing-shared-state`:
 ## 4. What Lives Here vs. Upstream vs. Wrapper
 
 - **Upstream (`michael-denyer/pstack-claude`)**: core skills, playbooks, principles, hooks, `watch-pr`, `deslop`, `thermos`, and `/setup-pstack` model/hook management. Updated via `claude plugin update pstack@pstack-claude` (or the equivalent runtime update command).
-- **This repo (`pstack-out-of-tree`)**: reusable playbook extensions (`playbooks/`), generic gate engines (`scripts/`), and wrapper scaffolding (`wrapper-template/`).
+- **This repo (`pstack-out-of-tree`)**: reusable playbook extensions (`playbooks/`), generic gate engines (`scripts/`), wrapper scaffolding (`wrapper-template/`), and optional guardrails for conventions only some teams have (`recipes/`, copied into a wrapper by hand, never installed).
 - **Each `<wrapped_target_repo>`**: the `## Project Notes` part of `AGENTS.md`, `.claude/skills/verify/`, optional `.claude/pstack-models.md`, and `./guardrails/` rule implementations.

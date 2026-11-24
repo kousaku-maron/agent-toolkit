@@ -83,6 +83,10 @@ git -C ~/.config/pstack-out-of-tree pull
 
 `install.sh --wrapper` を再実行すると、wrapper の `scripts/` の中継スクリプトを最新化し、置き換わった古い中継スクリプト（`scripts/guardrail-runner` は `scripts/guardrail-runner.sh` に改名、`scripts/cleanliness-gate.sh` はそこに統合）を削除し、wrapper の `AGENTS.md` 冒頭の管理ブロックを `wrapper-template/AGENTS.md` から書き直し（その下の `## Project Notes` は触りません。管理ブロック導入前に作った wrapper は一度だけ `--force` で実行すると、元の内容を `## Legacy Notes` に残して移行します）、Claude Code は `CLAUDE.md` しか読まないため wrapper の `CLAUDE.md` が `@AGENTS.md` を読み込むようにし（`AGENTS.md` 導入前に作った wrapper のように `CLAUDE.md` にルールを書いている場合は、一度だけ `--force` で実行すると、他の `@` 読み込みは残し、本文を `AGENTS.md` の `## Legacy Notes (from CLAUDE.md)` に移します）、wrapper の `AGENTS.md` や `guardrails/` に残った古い参照を表示し（参照は手で直してください）、wrapper の repo 自体の worktree を作れないようにします（作業用の worktree は `./<repo>/` から作ります）。具体的には、Claude Code の Agent の worktree 分離は git hook を切って `git worktree add` を実行するため、wrapper の `.claude/settings.json` に Claude Code の `WorktreeCreate` hook を作って止めます（`settings.json` が既にある場合は書き換えずに知らせるので、`wrapper-template/.claude/settings.json` の項目を手で足してください）。手で打つ `git worktree add` は、wrapper の `core.hooksPath` を `scripts/git-hooks/` に向けて止めます。手元で編集した中継スクリプトや管理ブロックは `--force` を付けない限り上書きしません（`--force` 時は `*.bak` に退避）。最後に各 wrapper で変更をコミットしてください。
 
+## レシピ
+
+[`recipes/`](./recipes/README.ja.md) には、一部のチームにだけある決まり（例：PR を draft で作る、[`recipes/draft-pr/`](./recipes/draft-pr/README.ja.md)）を守らせる任意のガードレールを置いています。全 wrapper 共通のルールではないので、`install.sh` は入れません。使う wrapper に README の手順でコピーすると、それ以降はその wrapper のものになります。
+
 ## `pstack-claude` のアップデート手順
 
 ```bash
