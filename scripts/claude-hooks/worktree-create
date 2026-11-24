@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Claude Code WorktreeCreate hook, registered by each wrapper's
+# .claude/settings.json (synced by `install.sh --wrapper`). Agent isolation
+# "worktree" from the wrapper root would branch the wrapper repository, and
+# Claude Code runs its `git worktree add` with every git hook disabled, so
+# scripts/git-hooks/post-checkout never sees it. Claude Code runs this hook
+# instead of git; a non-zero exit fails the Agent call and shows stderr.
+
+cat >/dev/null
+wrapper_root="${CLAUDE_PROJECT_DIR:-$(pwd)}"
+target_repo="$(awk -F= '/^[[:space:]]*target_repo[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' "$wrapper_root/.pstack-wrapper" 2>/dev/null)"
+echo "BLOCKED: Agent worktree isolation here would create a worktree of the pstack-out-of-tree wrapper repository, not of the team repository." >&2
+echo "Create the worktree from the team repository and pass its path to an Agent without isolation:" >&2
+echo "  git -C ./${target_repo:-<repo>} worktree add ../worktrees/<task> -b <branch> <base>" >&2
+exit 2

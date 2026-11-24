@@ -211,6 +211,25 @@ check "a CLAUDE.md symlink to AGENTS.md is accepted" sh -c "test $rc -eq 0 && te
 # 11. Rules live in the AGENTS.md rule table, which every harness loads.
 check "a new wrapper has the rule table in Project Notes" grep -q '^### Rules this wrapper added' "$SANDBOX/fresh/AGENTS.md"
 
+# 12. Agent worktree isolation: Claude Code runs `git worktree add` with git
+#     hooks disabled, so the wrapper registers a WorktreeCreate hook.
+hook_command() { sed -n 's/^ *"command": "\(.*\)"$/\1/p' "$1/.claude/settings.json" | sed 's/\\"/"/g'; }
+check "a new wrapper registers the WorktreeCreate hook" grep -q '"WorktreeCreate"' "$SANDBOX/fresh/.claude/settings.json"
+check "rerun on an old wrapper creates .claude/settings.json" cmp -s "$REPO_ROOT/wrapper-template/.claude/settings.json" "$W/.claude/settings.json"
+cmd="$(hook_command "$SANDBOX/fresh" || true)"
+(cd "$SANDBOX/fresh" && echo '{"hook_event_name":"WorktreeCreate","name":"agent-1"}' | CLAUDE_PROJECT_DIR="$SANDBOX/fresh" PSTACK_OUT_OF_TREE_DIR="$REPO_ROOT" sh -c "$cmd" >"$SANDBOX/out23.txt" 2>&1) && rc=0 || rc=$?
+check "the registered hook fails the worktree creation" test "$rc" -eq 2
+check "the hook names the team-repo worktree command" grep -q 'git -C ./myapp worktree add ../worktrees/<task>' "$SANDBOX/out23.txt"
+(cd "$SANDBOX/fresh" && echo '{}' | PSTACK_OUT_OF_TREE_DIR="$SANDBOX/missing" sh -c "$cmd" >/dev/null 2>&1) && rc=0 || rc=$?
+check "the hook fails closed when pstack-out-of-tree is not installed" test "$rc" -ne 0
+check "the hook leaves no worktree behind" sh -c "test \$(git -C '$SANDBOX/fresh' worktree list | wc -l) -eq 1"
+printf '{\n  "hooks": { "PreToolUse": [] }\n}\n' > "$C/.claude/settings.json"
+cp "$C/.claude/settings.json" "$SANDBOX/own-settings.json"
+"$INSTALL" --wrapper "$C" >"$SANDBOX/out24.txt" 2>&1 && rc=0 || rc=$?
+check "a settings.json without the hook fails the run" test "$rc" -ne 0
+check "a settings.json without the hook is reported" grep -q 'settings.json has no WorktreeCreate hook' "$SANDBOX/out24.txt"
+check "a settings.json without the hook is not rewritten" cmp -s "$SANDBOX/own-settings.json" "$C/.claude/settings.json"
+
 if [[ "$FAILURES" -gt 0 ]]; then
   for f in "$SANDBOX"/out*.txt; do echo "--- ${f##*/}"; cat "$f"; done
   echo "test-install-wrapper: $FAILURES failure(s)." >&2

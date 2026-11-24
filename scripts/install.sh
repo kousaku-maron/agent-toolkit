@@ -16,8 +16,10 @@ set -euo pipefail
 #     2. Syncs wrapper-template/scripts/* shims into <dir>/scripts/, removes
 #        replaced shims, syncs the managed block of <dir>/AGENTS.md, makes
 #        <dir>/CLAUDE.md import @AGENTS.md, and warns about stale references
-#     3. Points the wrapper's core.hooksPath at scripts/git-hooks (blocks
-#        worktrees of the wrapper repository itself)
+#     3. Blocks worktrees of the wrapper repository itself: creates
+#        <dir>/.claude/settings.json with the Claude Code WorktreeCreate hook
+#        (Agent isolation) or reports one without it, and points the wrapper's
+#        core.hooksPath at scripts/git-hooks (`git worktree add`)
 #     4. Symlinks playbooks/wrapper-*.md -> <dir>/.agents/playbooks/
 #     5. Verifies <dir> with pstack-claude's check-playbooks.mjs if installed
 
@@ -289,6 +291,23 @@ sync_wrapper_claude_bridge() {
   echo "Backed up ${file}.bak, made $file import @AGENTS.md, and kept its old text under Legacy Notes in $agents"
 }
 
+# Claude Code creates Agent isolation worktrees with git hooks disabled, so only
+# its own WorktreeCreate hook can stop one of the wrapper repository. The
+# wrapper's .claude/settings.json may hold its own hooks; this script cannot
+# merge JSON portably, so a file without the hook is reported, never rewritten.
+sync_wrapper_claude_settings() {
+  local file="$WRAPPER_DIR/.claude/settings.json"
+  if [[ ! -e "$file" ]]; then
+    mkdir -p "$WRAPPER_DIR/.claude"
+    cp "$REPO_ROOT/wrapper-template/.claude/settings.json" "$file"
+    echo "Created $file (blocks Agent worktree isolation of the wrapper)"
+    return 0
+  fi
+  grep -q 'scripts/claude-hooks/worktree-create' "$file" && return 0
+  echo "SKIP: $file has no WorktreeCreate hook, so Agent worktree isolation from the wrapper root creates worktrees of the wrapper repository. Add the \"WorktreeCreate\" entry from wrapper-template/.claude/settings.json to its \"hooks\" by hand." >&2
+  SYNC_SKIPPED="1"
+}
+
 # The wrapper's local git config points core.hooksPath at this repository's
 # scripts/git-hooks, so hook fixes reach every wrapper without another sync.
 install_wrapper_git_hooks() {
@@ -355,6 +374,7 @@ if [[ -n "$WRAPPER_DIR" ]]; then
     remove_replaced_shims
     sync_wrapper_agents
     sync_wrapper_claude_bridge
+    sync_wrapper_claude_settings
     warn_stale_shim_references
     install_wrapper_git_hooks
     mkdir -p "$WRAPPER_DIR/.agents/playbooks"
@@ -385,6 +405,6 @@ EOF
 fi
 
 if [[ "$SYNC_SKIPPED" == "1" ]]; then
-  echo "FAIL: Some wrapper files or settings were not updated. Review the SKIP lines above, then rerun with --force." >&2
+  echo "FAIL: Some wrapper files or settings were not updated. Review the SKIP lines above: most are fixed by rerunning with --force, and the rest name the edit to make." >&2
   exit 1
 fi

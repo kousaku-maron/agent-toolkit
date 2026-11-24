@@ -26,6 +26,7 @@ This repository provides a lightweight overlay and out-of-tree wrapper framework
 ├── .agents/
 │   └── playbooks/                  # Gitignored symlinks -> ~/.config/pstack-out-of-tree/playbooks/wrapper-*.md
 ├── .claude/
+│   ├── settings.json               # WorktreeCreate hook: blocks Agent worktree isolation of the wrapper (synced by install.sh --wrapper)
 │   ├── pstack-models.md            # Optional: created via /pstack:setup-pstack (e.g. session hook: on when global is off)
 │   └── skills/
 │       ├── verify/                 # Generated & maintained by /create-verification-skill
