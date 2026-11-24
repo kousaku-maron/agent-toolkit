@@ -12,7 +12,7 @@ This directory is a pstack-out-of-tree wrapper. The team-owned product repositor
 
 | Rule | Enforced by |
 |------|-------------|
-| 1. Worktrees come from the team repository | git hook installed by `install.sh --wrapper`, and the runner's `[wrapper-worktrees]` check |
+| 1. Worktrees come from the team repository | Claude Code `WorktreeCreate` hook in `.claude/settings.json` (Agent isolation), git hook (`git worktree add`), both installed by `install.sh --wrapper`, and the runner's `[wrapper-worktrees]` check. Antigravity's workspace modes: text only |
 | 2. Which repository a skill means | Text only |
 | 3. Agent files stay in the wrapper | The runner's `[cleanliness]` check (forbidden paths) |
 | 4. Guardrails stay in the wrapper | Text only (an edit to a team file cannot be told apart from product work) |
