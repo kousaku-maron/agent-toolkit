@@ -16,7 +16,6 @@ set -euo pipefail
 #     2. Syncs wrapper-template/scripts/* shims into <dir>/scripts/, removes
 #        replaced shims, syncs the managed block of <dir>/AGENTS.md, makes
 #        <dir>/CLAUDE.md import @AGENTS.md, and warns about stale references
-#        and a leftover guardrails/RULES.md
 #     3. Points the wrapper's core.hooksPath at scripts/git-hooks (blocks
 #        worktrees of the wrapper repository itself)
 #     4. Symlinks playbooks/wrapper-*.md -> <dir>/.agents/playbooks/
@@ -161,15 +160,6 @@ warn_stale_shim_references() {
       printf '%s' "$hits" | grep -v '^$' >&2
     fi
   done
-}
-
-# Rules used to live in guardrails/RULES.md, which no harness loads. Judgment
-# rules there reach an agent only if it opens the file, so they belong in the
-# rule table in AGENTS.md Project Notes. The file is the wrapper's own text, so
-# this only warns.
-warn_rules_file() {
-  [[ -f "$WRAPPER_DIR/guardrails/RULES.md" ]] || return 0
-  echo "WARN: guardrails/RULES.md is not loaded by Claude Code, Codex or Antigravity. Move its rules, judgment rules first, into the rule table under Project Notes in AGENTS.md, then delete the file." >&2
 }
 
 # The wrapper AGENTS.md has a block owned by this repository, between the
@@ -366,7 +356,6 @@ if [[ -n "$WRAPPER_DIR" ]]; then
     sync_wrapper_agents
     sync_wrapper_claude_bridge
     warn_stale_shim_references
-    warn_rules_file
     install_wrapper_git_hooks
     mkdir -p "$WRAPPER_DIR/.agents/playbooks"
     for pb in "$REPO_ROOT"/playbooks/*.md; do

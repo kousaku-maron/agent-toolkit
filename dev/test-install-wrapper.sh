@@ -209,14 +209,7 @@ rm "$C/CLAUDE.md" && ln -s AGENTS.md "$C/CLAUDE.md"
 check "a CLAUDE.md symlink to AGENTS.md is accepted" sh -c "test $rc -eq 0 && test -L '$C/CLAUDE.md'"
 
 # 11. Rules live in the AGENTS.md rule table, which every harness loads.
-check "a new wrapper has no guardrails/RULES.md" test ! -e "$SANDBOX/fresh/guardrails/RULES.md"
 check "a new wrapper has the rule table in Project Notes" grep -q '^### Rules this wrapper added' "$SANDBOX/fresh/AGENTS.md"
-check "a new wrapper gets no RULES.md warning" sh -c "! grep -q 'guardrails/RULES.md' '$SANDBOX/out17.txt'"
-printf '## Judgment rules\n- Keep CMS layers as they are.\n' > "$C/guardrails/RULES.md"
-"$INSTALL" --wrapper "$C" >"$SANDBOX/out22.txt" 2>&1 && rc=0 || rc=$?
-check "a leftover RULES.md does not fail the run" test "$rc" -eq 0
-check "a leftover RULES.md is reported with where its rules go" grep -q 'guardrails/RULES.md is not loaded.*Project Notes in AGENTS.md' "$SANDBOX/out22.txt"
-check "a leftover RULES.md is kept" grep -q 'Keep CMS layers' "$C/guardrails/RULES.md"
 
 if [[ "$FAILURES" -gt 0 ]]; then
   for f in "$SANDBOX"/out*.txt; do echo "--- ${f##*/}"; cat "$f"; done
