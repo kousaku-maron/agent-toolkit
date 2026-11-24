@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|mcp__.*(create_pull_request|pull_request_create)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/guardrails/hooks/draft-pr-gate.sh"
+          }
+        ]
+      }
+    ]
+  }
+}

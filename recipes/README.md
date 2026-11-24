@@ -1,0 +1,9 @@
+# Recipes
+
+A recipe is an optional guardrail for a convention that only some teams have, such as opening pull requests as drafts. It is not part of the common wrapper rules, so `install.sh` never installs, syncs or checks it.
+
+To use one, copy its files into a wrapper as its README says, then commit them there. From then on the copy belongs to that wrapper: change it freely, and pull later fixes from here by hand.
+
+| Recipe | What it enforces | Harness |
+|--------|------------------|---------|
+| [`draft-pr/`](./draft-pr/) | Pull requests open as drafts | Claude Code (PreToolUse hook) |
