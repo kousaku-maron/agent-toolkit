@@ -83,6 +83,15 @@ git -C ~/.config/pstack-out-of-tree pull
 
 `install.sh --wrapper` を再実行すると、wrapper の `scripts/` の中継スクリプトを最新化し、置き換わった古い中継スクリプト（`scripts/guardrail-runner` は `scripts/guardrail-runner.sh` に改名、`scripts/cleanliness-gate.sh` はそこに統合）を削除し、wrapper の `AGENTS.md` 冒頭の管理ブロックを `wrapper-template/AGENTS.md` から書き直し（その下の `## Project Notes` は触りません。管理ブロック導入前に作った wrapper は一度だけ `--force` で実行すると、元の内容を `## Legacy Notes` に残して移行します）、Claude Code は `CLAUDE.md` しか読まないため wrapper の `CLAUDE.md` が `@AGENTS.md` を読み込むようにし（`AGENTS.md` 導入前に作った wrapper のように `CLAUDE.md` にルールを書いている場合は、一度だけ `--force` で実行すると、他の `@` 読み込みは残し、本文を `AGENTS.md` の `## Legacy Notes (from CLAUDE.md)` に移します）、wrapper の `AGENTS.md` や `guardrails/` に残った古い参照を表示し（参照は手で直してください）、ハーネスの hook を登録し、wrapper の repo 自体の worktree を作れないようにします（作業用の worktree は `./<repo>/` から作ります）。Claude Code の Agent の worktree 分離は git hook を切って `git worktree add` を実行するため、wrapper の `.claude/settings.json` の Claude Code `WorktreeCreate` hook で止めます。また `.claude/settings.json`・`.codex/hooks.json`・`.agents/hooks.json` に Claude Code・Codex・Antigravity 共通の PreToolUse ゲートを登録します。このゲートは `git push` と `gh pr create` の前に guardrail runner を走らせ、wrapper に向いた `gh pr` コマンドを止め、マージと force push の前に人に確認させます。手で編集済みの hook ファイルは書き換えずに知らせるので、`wrapper-template/` の同じファイルの項目を手で足してください。Codex では `/hooks` で一度信頼するまでゲートは動きません。手で打つ `git worktree add` は、wrapper の `core.hooksPath` を `scripts/git-hooks/` に向けて止めます。手元で編集した中継スクリプトや管理ブロックは `--force` を付けない限り上書きしません（`--force` 時は `*.bak` に退避）。最後に各 wrapper で変更をコミットしてください。
 
+## wrapper のチェックを書く
+
+wrapper の `./guardrails/scope{1..4}*/` に実行可能なチェックを置きます。渡される環境変数は `./scripts/guardrail-runner.sh --help` にあります。チェックは `"$GUARDRAIL_HELPERS"` を source すると次の2つを使えます（このリポジトリに入っているので `git pull` で更新されます）。
+
+- `guardrail_excepted <rule> <path>`：`./guardrails/exceptions.yaml` に rule と path が完全一致し、`reason`・`approved_by`・期限内の `expires` がそろった項目があれば成功します。組み込みの `cleanliness-gate` の例外と同じ基準です。
+- `guardrail_ratchet <name> <count> [<違反リストのファイル>]`：Scope 4 のラチェットです。merge-base ごとの baseline より件数が増えると失敗し、ファイルを渡すと増えた違反を表示します。件数 0 は常に成功します（Strict 0）。baseline が無いと、人が `--update-baseline` で今の件数を記録するまで失敗します。
+
+新しい wrapper には無効な見本が1つずつ入ります（`guardrails/scope1-diff/example-no-raw-sql.sh` と `guardrails/scope4-invariants/example-todo-ratchet.sh`）。`chmod +x` で有効になります。見本は wrapper のものなので `install.sh --wrapper` は同期しません。
+
 ## レシピ
 
 [`recipes/`](./recipes/README.ja.md) には、一部のチームにだけある決まり（例：PR を draft で作る、[`recipes/draft-pr/`](./recipes/draft-pr/README.ja.md)）を守らせる任意のガードレールを置いています。全 wrapper 共通のルールではないので、`install.sh` は入れません。使う wrapper に README の手順でコピーすると、それ以降はその wrapper のものになります。

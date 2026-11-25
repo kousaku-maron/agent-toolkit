@@ -24,7 +24,7 @@ fail() {
 }
 
 # Rule 4: every shell script parses under the system bash (3.2 on macOS).
-for s in "$ROOT"/scripts/* "$ROOT"/scripts/lib/* "$ROOT"/scripts/git-hooks/* "$ROOT"/scripts/claude-hooks/* "$ROOT"/scripts/agent-hooks/* "$ROOT"/wrapper-template/scripts/* "$ROOT"/recipes/*/*.sh; do
+for s in "$ROOT"/scripts/* "$ROOT"/scripts/lib/* "$ROOT"/scripts/git-hooks/* "$ROOT"/scripts/claude-hooks/* "$ROOT"/scripts/agent-hooks/* "$ROOT"/wrapper-template/scripts/* "$ROOT"/wrapper-template/guardrails/*/*.sh "$ROOT"/recipes/*/*.sh; do
   [[ -f "$s" ]] || continue
   if ! "$BASH_BIN" -n "$s" 2>/dev/null; then
     fail "${s#"$ROOT"/} does not parse with $BASH_BIN -n. Keep scripts Bash 3.2 compatible (AGENTS.md rule 4)."

@@ -25,7 +25,8 @@ Options:
   --scope <1|2|3|4|all> Wrapper check scope to execute (default: all); the
                         built-in cleanliness check always runs
   --impact-out <path>   File for Scope 3 unchanged impact candidates (default: ./artifacts/impact-candidates.txt)
-  --update-baseline     Allow Scope 4 checks to refresh ./artifacts/baselines/<merge-base-sha>.json
+  --update-baseline     Let Scope 4 checks record their current counts as the baseline
+                        for this merge base (./artifacts/baselines/<merge-base-sha>/)
   -h, --help            Show this help
 
 Check script contract:
@@ -37,7 +38,15 @@ Check script contract:
 
   Exported environment variables for every check script:
     WRAPPER_ROOT, TARGET_DIR, BASE_REF, BASE_SHA, CHANGED_FILES_FILE,
-    BASELINE_FILE, IMPACT_OUT, UPDATE_BASELINE
+    BASELINE_FILE, BASELINE_DIR, IMPACT_OUT, UPDATE_BASELINE, GUARDRAIL_HELPERS
+
+  Helpers: `. "$GUARDRAIL_HELPERS"`, then
+    guardrail_excepted <rule> <path>             exact, approved, unexpired entry
+                                                 in ./guardrails/exceptions.yaml
+    guardrail_ratchet <name> <count> [<list>]    fail when count exceeds the
+                                                 baseline in BASELINE_DIR; 0 always
+                                                 passes; no baseline fails until
+                                                 --update-baseline records one
 EOF
 }
 
@@ -138,6 +147,8 @@ fi
 
 mkdir -p ./artifacts/baselines "$(dirname "$IMPACT_OUT")"
 BASELINE_FILE="$WRAPPER_ROOT/artifacts/baselines/${BASE_SHA}.json"
+BASELINE_DIR="$WRAPPER_ROOT/artifacts/baselines/${BASE_SHA}"
+GUARDRAIL_HELPERS="$SCRIPT_DIR/lib/check-helpers.sh"
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
@@ -150,7 +161,7 @@ CHANGED_FILES_FILE="$TMP_DIR/changed-files.txt"
   git -C "$TARGET_DIR" ls-files --others --exclude-standard
 } | LC_ALL=C sort -u > "$CHANGED_FILES_FILE"
 
-export WRAPPER_ROOT TARGET_DIR BASE_REF BASE_SHA CHANGED_FILES_FILE BASELINE_FILE IMPACT_OUT UPDATE_BASELINE
+export WRAPPER_ROOT TARGET_DIR BASE_REF BASE_SHA CHANGED_FILES_FILE BASELINE_FILE BASELINE_DIR IMPACT_OUT UPDATE_BASELINE GUARDRAIL_HELPERS
 
 FAILURES=0
 EXECUTED=0
@@ -199,6 +210,10 @@ if [[ ${#EXPIRED_EXCEPTIONS[@]} -gt 0 ]]; then
     echo "FAIL: Expired or invalid guardrail exception in $EXCEPTIONS_FILE: $expired" >&2
     FAILURES=$((FAILURES + 1))
   done
+fi
+if [[ ${#IGNORED_EXCEPTIONS[@]} -gt 0 ]]; then
+  echo "NOTE: Ignored guardrail exceptions in $EXCEPTIONS_FILE (each needs reason, approved_by, and an unexpired expires):" >&2
+  printf '  - %s\n' "${IGNORED_EXCEPTIONS[@]}" >&2
 fi
 
 EXECUTED=$((EXECUTED + 1))
