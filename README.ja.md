@@ -67,7 +67,8 @@ claude   # または codex など AGENTS.md 対応ハーネス
 1. **グローバル設定は `session hook: off` にする**
    - `/pstack:setup-pstack`（ユーザー設定）等でグローバルの `session hook` を **`off`** にします（Claude Code: `~/.claude/pstack-models.md`、Codex: `~/.codex/pstack-models.md`、Antigravity: `~/.gemini/config/pstack-models.md`）。普段の repo では自動発動せず、使いたいときだけ手動で `poteto-mode` を呼べます。
 2. **リポジトリ単位の設定に対応したランタイム（Claude Code / Pi）では、対象ディレクトリだけ `session hook: on` にする**
-   - `<wrapped_target_repo>` や `pstack` で常時開発したいリポジトリ（`pstack-out-of-tree` 自身など）の中で `/pstack:setup-pstack` を実行し、**project sheet（`.claude/pstack-models.md`）に `session hook: on`** を設定します。
+   - `<wrapped_target_repo>` や `pstack` で常時開発したいリポジトリの中で `/pstack:setup-pstack` を実行し、**project sheet（`.claude/pstack-models.md`）に `session hook: on`** を設定します。
+   - `pstack-out-of-tree` 本体はこの project sheet（`.claude/pstack-models.md`、`session hook: on`）をコミット済みなので、このリポジトリの Claude Code セッションでは常に poteto-mode が効きます。フレームワークが同梱するシートはこれだけです（AGENTS.md ルール3）。Codex / Antigravity はグローバルのシートしか読まないため、本体開発でも poteto-mode を明示的に呼んでください。
    - `CLAUDE.md` にあらかじめ `@AGENTS.md` が入っているため、`setup-pstack` が `@.claude/pstack-models.md` を追記しても `AGENTS.md` が無視されることなく安全に併用できます。
 3. **グローバル設定のみのランタイム（Codex / Antigravity）の場合**
    - リポジトリ単位の `pstack-models.md` が仕様上無いため、グローバルを `off` にしてラッパー作業時だけ `$poteto-mode` / `/poteto-mode` を明示呼び出しするか、グローバルを `on` にして運用します（`wrapper-*.md` は各ラッパー内 `.agents/playbooks/` に隔離されているので、グローバル `on` でも非ラッパー repo にラッパールールは漏れません）。

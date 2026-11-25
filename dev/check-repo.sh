@@ -40,8 +40,10 @@ for f in CLAUDE.md wrapper-template/CLAUDE.md; do
   fi
 done
 
-# Rule 3: pstack-claude owns every pstack-models.md sheet. Ship none, and keep
-# scripts and the wrapper template from referencing one. A line that only
+# Rule 3: pstack-claude owns every pstack-models.md sheet. Ship none except
+# this repository's own project sheet, ./.claude/pstack-models.md, which the
+# owner commits so poteto-mode is always on here. Keep scripts and the wrapper
+# template from referencing one. A line that only
 # blocks or reads a sheet is an exception and, as pstack's /correct requires,
 # carries a reason, an expiry date, and a human's approval on that line:
 #   # check-repo: allow-sheet-ref (reason: <why>; approved: PR #<n>; expires: YYYY-MM-DD)
@@ -71,6 +73,7 @@ sheet_ref_problem() {
 }
 
 while IFS= read -r sheet; do
+  [[ "$sheet" != "$ROOT/.claude/pstack-models.md" ]] || continue
   fail "${sheet#"$ROOT"/} must not exist. Configure models and the session hook with pstack-claude's /pstack:setup-pstack (AGENTS.md rule 3)."
 done < <(find "$ROOT" -name .git -prune -o -name pstack-models.md -print)
 
