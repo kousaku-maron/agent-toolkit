@@ -21,7 +21,7 @@ This repository is the `pstack-out-of-tree` framework itself (NOT a wrapped team
 | 3. No script touches `pstack-models.md` | `dev/check-repo.sh`: fails on any tracked `pstack-models.md` and on any reference in `scripts/` or `wrapper-template/`. A line that only blocks or reads a sheet is an exception: per pstack's `/correct`, it ends with `# check-repo: allow-sheet-ref (reason: <why>; approved: PR #<n>; expires: YYYY-MM-DD)`, and a missing field or past expiry fails (tested by `dev/test-check-repo.sh`) |
 | 4. Bash 3.2 portability | `dev/check-repo.sh` runs `/bin/bash -n` (syntax only; GNU-only flags are still text only) |
 | 5. Playbook anchors | `./scripts/install.sh --check-only` (local only; needs the pstack-claude plugin) |
-| 6. Sandbox all tests | Text only. `dev/test-guardrail-runner.sh` and `dev/test-install-wrapper.sh` are the sandboxed tests for `guardrail-runner.sh` and `install.sh --wrapper`, and `dev/test-recipes.sh` tests the recipe hooks (local + CI); copy its `mktemp -d` + isolated `HOME` setup for new script tests |
+| 6. Sandbox all tests | Text only. `dev/test-guardrail-runner.sh`, `dev/test-install-wrapper.sh` and `dev/test-install-checker.sh` are the sandboxed tests for `guardrail-runner.sh`, `install.sh --wrapper` and the checker `install.sh` picks, and `dev/test-recipes.sh` tests the recipe hooks (local + CI); copy its `mktemp -d` + isolated `HOME` setup for new script tests |
 | 7. Public OSS hygiene | Text only |
 
 When a correction repeats a text-only rule, add a check here in the same change.
@@ -36,6 +36,7 @@ When a correction repeats a text-only rule, add a check here in the same change.
 # 2. Sandboxed script tests (same commands as CI)
 ./dev/test-guardrail-runner.sh
 ./dev/test-install-wrapper.sh
+./dev/test-install-checker.sh
 ./dev/test-recipes.sh
 
 # 3. Upstream playbook anchor check (requires michael-denyer/pstack-claude plugin installed)
