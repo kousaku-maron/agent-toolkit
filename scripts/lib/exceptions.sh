@@ -43,7 +43,7 @@ _exc_flush() {
 }
 
 load_exceptions() {
-  local today="$1" line key value
+  local today="$1" line item key value
   local key_re='^[[:space:]]*(-[[:space:]]+)?([a-z_]+):[[:space:]]*(.*)$'
   EXPIRED_EXCEPTIONS=(); IGNORED_EXCEPTIONS=(); ACTIVE_EXCEPTIONS=""
   _E_RULE=""; _E_PATH=""; _E_REASON=""; _E_APPROVED=""; _E_EXPIRES=""
@@ -51,9 +51,11 @@ load_exceptions() {
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ "$line" =~ ^[[:space:]]*# ]] && continue
     [[ "$line" =~ $key_re ]] || continue
-    [[ -n "${BASH_REMATCH[1]}" ]] && _exc_flush "$today"
+    # BASH_REMATCH is global: copy it out before _exc_flush runs its own match.
+    item="${BASH_REMATCH[1]}"
     key="${BASH_REMATCH[2]}"
     value="$(_exc_trim "${BASH_REMATCH[3]}")"
+    [[ -n "$item" ]] && _exc_flush "$today"
     case "$key" in
       rule) _E_RULE="$value" ;;
       path) _E_PATH="$value" ;;
