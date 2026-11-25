@@ -20,6 +20,12 @@ git config --global user.email "test@example.invalid"
 git config --global user.name "test"
 git config --global init.defaultBranch main
 
+# Run the runner and the wrapper checks under /bin/bash: Bash 3.2 on macOS, the
+# shell wrapper users get, even where a newer bash comes first on PATH (CI).
+mkdir -p "$SANDBOX/bin"
+ln -s /bin/bash "$SANDBOX/bin/bash"
+export PATH="$SANDBOX/bin:$PATH"
+
 TODAY="$(date +%Y-%m-%d)"
 FUTURE="2999-12-31"
 PAST="2000-01-01"
@@ -66,6 +72,17 @@ expect() {
     echo "ok   - $name"
   else
     echo "FAIL - $name (want $want, got $got)"
+    sed 's/^/       /' "$SANDBOX/out.txt"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+expect_output() {
+  # expect_output <case name> <fixed string>: the last expect run printed it
+  if grep -Fq -- "$2" "$SANDBOX/out.txt"; then
+    echo "ok   - $1"
+  else
+    echo "FAIL - $1 (output lacks '$2')"
     sed 's/^/       /' "$SANDBOX/out.txt"
     FAILURES=$((FAILURES + 1))
   fi
@@ -135,6 +152,41 @@ exceptions:
 EOF
 expect fail "expired exception of another rule fails the runner"
 
+# Several entries: each later "- rule:" line flushes the entry before it.
+write_mixed_exceptions() {
+  # write_mixed_exceptions <expires of the no-raw-sql entry>
+  cat > "$WRAPPER/guardrails/exceptions.yaml" <<EOF
+exceptions:
+  - rule: "no-raw-sql"
+    path: "src/app.ts"
+    reason: "Legacy query"
+    approved_by: "someone"
+    expires: "$1"
+  # Missing approved_by.
+  - rule: "cleanliness-gate"
+    path: "AGENTS.md"
+    reason: "Team asked for this edit"
+    expires: "$FUTURE"
+  - rule: "cleanliness-gate"
+    path: ".agents/skill.md"
+    reason: "Team asked for this edit"
+    approved_by: "someone"
+    expires: "$FUTURE"
+EOF
+}
+
+reset_case
+echo "change" >> "$WRAPPER/app/.agents/skill.md"
+write_mixed_exceptions "$FUTURE"
+expect pass "several entries: the last one still covers its path"
+expect_output "several entries: the incomplete one is noted" "rule=cleanliness-gate path=AGENTS.md (needs reason"
+
+reset_case
+echo "change" >> "$WRAPPER/app/.agents/skill.md"
+write_mixed_exceptions "$PAST"
+expect fail "several entries: an expired one fails the runner"
+expect_output "several entries: the expired one is named" "rule=no-raw-sql path=src/app.ts expires=$PAST"
+
 reset_case
 mkdir -p "$WRAPPER/app/packages/web/.claude/skills/verify"
 echo "skill" > "$WRAPPER/app/packages/web/.claude/skills/verify/SKILL.md"
@@ -162,17 +214,6 @@ expect pass "generic names deeper in the product tree are product code"
 
 # --- Helpers for wrapper checks (lib/check-helpers.sh), through the shipped examples.
 TEMPLATE="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)/wrapper-template/guardrails"
-
-expect_output() {
-  # expect_output <case name> <fixed string>: the last expect run printed it
-  if grep -Fq -- "$2" "$SANDBOX/out.txt"; then
-    echo "ok   - $1"
-  else
-    echo "FAIL - $1 (output lacks '$2')"
-    sed 's/^/       /' "$SANDBOX/out.txt"
-    FAILURES=$((FAILURES + 1))
-  fi
-}
 
 write_sql_exception() {
   # write_sql_exception <path> <expires> [approved_by]
@@ -218,6 +259,27 @@ reset_case
 echo 'db.run("SELECT id FROM users")' > "$WRAPPER/app/src/report.ts"
 write_exception "src/report.ts" "$FUTURE"
 expect fail "an exception of another rule does not cover the path" --scope 1
+
+reset_case
+echo 'db.run("SELECT id FROM users")' > "$WRAPPER/app/src/report.ts"
+cat > "$WRAPPER/guardrails/exceptions.yaml" <<EOT
+exceptions:
+  - rule: "cleanliness-gate"
+    path: "src/report.ts"
+    reason: "Team asked for this edit"
+    approved_by: "someone"
+    expires: "$FUTURE"
+  - rule: "no-raw-sql"
+    path: "src/report.ts"
+    reason: "Legacy query"
+    approved_by: "someone"
+    expires: "$FUTURE"
+  - rule: "no-raw-sql"
+    path: "src/other.ts"
+    reason: "Legacy query"
+EOT
+expect pass "custom check finds its exception among several entries" --scope 1
+expect_output "custom check reports the exception it used among several" "allowed by exception: src/report.ts"
 
 rm -f "$WRAPPER/guardrails/scope1-diff/example-no-raw-sql.sh"
 cp "$TEMPLATE/scope4-invariants/example-todo-ratchet.sh" "$WRAPPER/guardrails/scope4-invariants/"

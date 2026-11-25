@@ -151,7 +151,10 @@ BASELINE_DIR="$WRAPPER_ROOT/artifacts/baselines/${BASE_SHA}"
 GUARDRAIL_HELPERS="$SCRIPT_DIR/lib/check-helpers.sh"
 
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+RUNNER_FINISHED="0"
+# Bash 3.2 exits 0 after this trap when set -u aborts on an unset array
+# element, so the runner fails unless it reached its PASS line.
+trap 'rm -rf "$TMP_DIR"; [[ "$RUNNER_FINISHED" == "1" ]] || exit 1' EXIT
 
 CHANGED_FILES_FILE="$TMP_DIR/changed-files.txt"
 {
@@ -269,4 +272,5 @@ if [[ "$FAILURES" -gt 0 ]]; then
   exit 1
 fi
 
+RUNNER_FINISHED="1"
 echo "PASS: guardrail-runner ($EXECUTED check(s) passed; baseline=$BASELINE_FILE)"
