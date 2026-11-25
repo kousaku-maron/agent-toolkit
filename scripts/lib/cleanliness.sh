@@ -13,14 +13,6 @@
 
 CLEANLINESS_FORBIDDEN_REGEX='^(\.pstack-wrapper|\.pstack-out-of-tree|\.my_pstack_wrapped_repo|guardrails/|artifacts/|decisions?\.tsv$|todo\.md$|\.github/skills/)|(^|/)(\.agents/|\.audit/|\.claude/skills/|\.claude/pstack-models\.md$|cleanliness-gate\.sh$|guardrail-runner(\.sh)?$)'  # check-repo: allow-sheet-ref (reason: blocks the sheet from entering the team repo, never writes it; approved: PR #5; expires: 2027-11-23)
 
-_cleanliness_excepted() {
-  local allowed
-  while IFS= read -r allowed; do
-    [[ -n "$allowed" && "$allowed" == "$1" ]] && return 0
-  done <<< "$CLEANLINESS_ALLOWED_PATHS"
-  return 1
-}
-
 # run_cleanliness_check <target-dir> <base-sha|unborn>: returns 1 on pollution.
 run_cleanliness_check() {
   local target="$1" base_sha="$2" line path
@@ -36,7 +28,7 @@ run_cleanliness_check() {
     path="${path%\"}"
     path="${path#\"}"
     if [[ "$path" =~ $CLEANLINESS_FORBIDDEN_REGEX ]]; then
-      if _cleanliness_excepted "$path"; then excepted+=("working-tree: $path"); else violations+=("working-tree: $path"); fi
+      if exception_active cleanliness-gate "$path"; then excepted+=("working-tree: $path"); else violations+=("working-tree: $path"); fi
     fi
   done < <(git -C "$target" status --porcelain --untracked-files=all)
 
@@ -44,15 +36,11 @@ run_cleanliness_check() {
     while IFS= read -r path; do
       [[ -z "$path" ]] && continue
       if [[ "$path" =~ $CLEANLINESS_FORBIDDEN_REGEX ]]; then
-        if _cleanliness_excepted "$path"; then excepted+=("committed ($base_sha..HEAD): $path"); else violations+=("committed ($base_sha..HEAD): $path"); fi
+        if exception_active cleanliness-gate "$path"; then excepted+=("committed ($base_sha..HEAD): $path"); else violations+=("committed ($base_sha..HEAD): $path"); fi
       fi
     done < <(git -C "$target" diff --name-only "$base_sha" HEAD)
   fi
 
-  if [[ ${#CLEANLINESS_IGNORED[@]} -gt 0 ]]; then
-    echo "[cleanliness] NOTE: Ignored cleanliness-gate exceptions in $EXCEPTIONS_FILE:" >&2
-    printf '  - %s\n' "${CLEANLINESS_IGNORED[@]}" >&2
-  fi
   if [[ ${#excepted[@]} -gt 0 ]]; then
     echo "[cleanliness] NOTE: Allowed by human-approved exceptions in $EXCEPTIONS_FILE:"
     printf '  - %s\n' "${excepted[@]}"

@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Sandbox regression test for scripts/guardrail-runner.sh, focused on its
-# built-in cleanliness check and exceptions handling.
+# built-in cleanliness check, exceptions handling, and the helpers for
+# wrapper checks (lib/check-helpers.sh) through the wrapper-template examples.
 # Builds a throwaway team repo and wrapper under mktemp -d with an isolated
 # HOME, so it never touches the developer's real configuration.
 #
@@ -158,6 +159,94 @@ mkdir -p "$WRAPPER/app/src/artifacts" "$WRAPPER/app/docs"
 echo "x" > "$WRAPPER/app/src/artifacts/build.ts"
 echo "x" > "$WRAPPER/app/docs/todo.md"
 expect pass "generic names deeper in the product tree are product code"
+
+# --- Helpers for wrapper checks (lib/check-helpers.sh), through the shipped examples.
+TEMPLATE="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)/wrapper-template/guardrails"
+
+expect_output() {
+  # expect_output <case name> <fixed string>: the last expect run printed it
+  if grep -Fq -- "$2" "$SANDBOX/out.txt"; then
+    echo "ok   - $1"
+  else
+    echo "FAIL - $1 (output lacks '$2')"
+    sed 's/^/       /' "$SANDBOX/out.txt"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+write_sql_exception() {
+  # write_sql_exception <path> <expires> [approved_by]
+  cat > "$WRAPPER/guardrails/exceptions.yaml" <<EOT
+exceptions:
+  - rule: "no-raw-sql"
+    path: "$1"
+    reason: "Legacy query"
+    approved_by: "${3-someone}"
+    expires: "$2"
+EOT
+}
+
+mkdir -p "$WRAPPER/guardrails/scope1-diff" "$WRAPPER/guardrails/scope4-invariants"
+cp "$TEMPLATE/scope1-diff/example-no-raw-sql.sh" "$WRAPPER/guardrails/scope1-diff/"
+chmod +x "$WRAPPER/guardrails/scope1-diff/example-no-raw-sql.sh"
+SQL_CHECK_FAIL="FAIL: [scope1] ./guardrails/scope1-diff/example-no-raw-sql.sh exited non-zero"
+
+reset_case
+echo 'db.run("SELECT id FROM users")' > "$WRAPPER/app/src/report.ts"
+expect fail "raw SQL without exception" --scope 1
+
+reset_case
+echo 'db.run("SELECT id FROM users")' > "$WRAPPER/app/src/report.ts"
+write_sql_exception "src/report.ts" "$FUTURE"
+expect pass "approved no-raw-sql exception lets the custom check pass" --scope 1
+expect_output "custom check reports the exception it used" "allowed by exception: src/report.ts"
+
+reset_case
+echo 'db.run("SELECT id FROM users")' > "$WRAPPER/app/src/report.ts"
+write_sql_exception "src/report.ts" "$PAST"
+expect fail "expired no-raw-sql exception" --scope 1
+expect_output "custom check ignores the expired exception" "$SQL_CHECK_FAIL"
+
+reset_case
+echo 'db.run("SELECT id FROM users")' > "$WRAPPER/app/src/report.ts"
+write_sql_exception "src/report.ts" "$FUTURE" ""
+expect fail "no-raw-sql exception without approved_by" --scope 1
+expect_output "custom check ignores the incomplete exception" "$SQL_CHECK_FAIL"
+expect_output "runner notes the incomplete exception" "rule=no-raw-sql path=src/report.ts (needs reason"
+
+reset_case
+echo 'db.run("SELECT id FROM users")' > "$WRAPPER/app/src/report.ts"
+write_exception "src/report.ts" "$FUTURE"
+expect fail "an exception of another rule does not cover the path" --scope 1
+
+rm -f "$WRAPPER/guardrails/scope1-diff/example-no-raw-sql.sh"
+cp "$TEMPLATE/scope4-invariants/example-todo-ratchet.sh" "$WRAPPER/guardrails/scope4-invariants/"
+chmod +x "$WRAPPER/guardrails/scope4-invariants/example-todo-ratchet.sh"
+rm -rf "$WRAPPER/artifacts"
+
+reset_case
+expect pass "ratchet: 0 violations need no baseline" --scope 4
+
+reset_case
+printf 'a // TODO\nb // TODO\n' > "$WRAPPER/app/src/legacy.ts"
+git -C "$WRAPPER/app" add -A
+git -C "$WRAPPER/app" commit -qm "legacy todos"
+git -C "$WRAPPER/app" update-ref refs/remotes/origin/HEAD HEAD
+expect fail "ratchet: violations and no baseline" --scope 4
+expect_output "ratchet: missing baseline names the fix" "--update-baseline"
+expect pass "ratchet: --update-baseline records the count" --scope 4 --update-baseline
+expect pass "ratchet: same count as the baseline" --scope 4
+
+echo 'c // TODO' >> "$WRAPPER/app/src/legacy.ts"
+echo 'd // TODO' > "$WRAPPER/app/src/new.ts"
+expect fail "ratchet: count above the baseline" --scope 4
+expect_output "ratchet: failure lists the new violations" "src/new.ts:1"
+
+reset_case
+printf 'a // TODO\n' > "$WRAPPER/app/src/legacy.ts"
+expect pass "ratchet: count below the baseline" --scope 4
+
+rm -f "$WRAPPER/guardrails/scope4-invariants/example-todo-ratchet.sh"
 
 reset_case
 git -C "$WRAPPER" init -q

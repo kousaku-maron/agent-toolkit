@@ -1,17 +1,17 @@
 # shellcheck shell=bash
-# Sourced by scripts/guardrail-runner.sh. Reads the wrapper's time-boxed,
-# human-approved exceptions from ./guardrails/exceptions.yaml line by line
-# (Bash 3.2, no yq). After load_exceptions <YYYY-MM-DD>:
-#   EXPIRED_EXCEPTIONS         entries of any rule whose expires is past or invalid
-#   CLEANLINESS_ALLOWED_PATHS  newline-separated exact paths that rule
-#                              "cleanliness-gate" entries allow
-#   CLEANLINESS_IGNORED        "cleanliness-gate" entries ignored as incomplete
-#                              (they need reason, approved_by, and expires) or expired
+# Sourced by scripts/guardrail-runner.sh and scripts/lib/check-helpers.sh.
+# Reads the wrapper's time-boxed, human-approved exceptions from
+# $EXCEPTIONS_FILE line by line (Bash 3.2, no yq). After load_exceptions <YYYY-MM-DD>:
+#   EXPIRED_EXCEPTIONS  entries of any rule whose expires is past or invalid
+#   ACTIVE_EXCEPTIONS   newline-separated "<rule><TAB><path>" lines for entries
+#                       with reason, approved_by, and an unexpired expires
+#   IGNORED_EXCEPTIONS  entries with a rule and path that are incomplete or expired
+# exception_active <rule> <path> then succeeds only for an exact rule and path.
 
-EXCEPTIONS_FILE="./guardrails/exceptions.yaml"
+EXCEPTIONS_FILE="${EXCEPTIONS_FILE:-./guardrails/exceptions.yaml}"
 EXPIRED_EXCEPTIONS=()
-CLEANLINESS_IGNORED=()
-CLEANLINESS_ALLOWED_PATHS=""
+IGNORED_EXCEPTIONS=()
+ACTIVE_EXCEPTIONS=""
 
 _exc_trim() {
   local v="$1"
@@ -30,13 +30,13 @@ _exc_flush() {
       EXPIRED_EXCEPTIONS+=("rule=${_E_RULE:-?} path=${_E_PATH:-?} expires=$_E_EXPIRES")
     fi
   fi
-  if [[ "$_E_RULE" == "cleanliness-gate" && -n "$_E_PATH" ]]; then
+  if [[ -n "$_E_RULE" && -n "$_E_PATH" ]]; then
     if [[ -z "$_E_REASON" || -z "$_E_APPROVED" || -z "$_E_EXPIRES" ]]; then
-      CLEANLINESS_IGNORED+=("$_E_PATH (needs reason, approved_by, and expires)")
+      IGNORED_EXCEPTIONS+=("rule=$_E_RULE path=$_E_PATH (needs reason, approved_by, and expires)")
     elif [[ "$expired" == "1" ]]; then
-      CLEANLINESS_IGNORED+=("$_E_PATH (expired or invalid expires: $_E_EXPIRES)")
+      IGNORED_EXCEPTIONS+=("rule=$_E_RULE path=$_E_PATH (expired or invalid expires: $_E_EXPIRES)")
     else
-      CLEANLINESS_ALLOWED_PATHS="$CLEANLINESS_ALLOWED_PATHS$_E_PATH"$'\n'
+      ACTIVE_EXCEPTIONS="$ACTIVE_EXCEPTIONS$_E_RULE"$'\t'"$_E_PATH"$'\n'
     fi
   fi
   _E_RULE=""; _E_PATH=""; _E_REASON=""; _E_APPROVED=""; _E_EXPIRES=""
@@ -45,6 +45,7 @@ _exc_flush() {
 load_exceptions() {
   local today="$1" line key value
   local key_re='^[[:space:]]*(-[[:space:]]+)?([a-z_]+):[[:space:]]*(.*)$'
+  EXPIRED_EXCEPTIONS=(); IGNORED_EXCEPTIONS=(); ACTIVE_EXCEPTIONS=""
   _E_RULE=""; _E_PATH=""; _E_REASON=""; _E_APPROVED=""; _E_EXPIRES=""
   [[ -f "$EXCEPTIONS_FILE" ]] || return 0
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -62,4 +63,12 @@ load_exceptions() {
     esac
   done < "$EXCEPTIONS_FILE"
   _exc_flush "$today"
+}
+
+exception_active() {
+  local want="$1"$'\t'"$2" entry
+  while IFS= read -r entry; do
+    [[ -n "$entry" && "$entry" == "$want" ]] && return 0
+  done <<< "$ACTIVE_EXCEPTIONS"
+  return 1
 }
