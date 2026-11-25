@@ -16,10 +16,11 @@ set -euo pipefail
 #     2. Syncs wrapper-template/scripts/* shims into <dir>/scripts/, removes
 #        replaced shims, syncs the managed block of <dir>/AGENTS.md, makes
 #        <dir>/CLAUDE.md import @AGENTS.md, and warns about stale references
-#     3. Blocks worktrees of the wrapper repository itself: creates
-#        <dir>/.claude/settings.json with the Claude Code WorktreeCreate hook
-#        (Agent isolation) or reports one without it, and points the wrapper's
-#        core.hooksPath at scripts/git-hooks (`git worktree add`)
+#     3. Registers the harness hooks: creates <dir>/.claude/settings.json
+#        (WorktreeCreate and PreToolUse), <dir>/.codex/hooks.json and
+#        <dir>/.agents/hooks.json (PreToolUse), or reports one without them, and
+#        points the wrapper's core.hooksPath at scripts/git-hooks to block
+#        `git worktree add` of the wrapper repository
 #     4. Symlinks playbooks/wrapper-*.md -> <dir>/.agents/playbooks/
 #     5. Verifies <dir> with pstack-claude's check-playbooks.mjs if installed
 
@@ -291,20 +292,39 @@ sync_wrapper_claude_bridge() {
   echo "Backed up ${file}.bak, made $file import @AGENTS.md, and kept its old text under Legacy Notes in $agents"
 }
 
-# Claude Code creates Agent isolation worktrees with git hooks disabled, so only
-# its own WorktreeCreate hook can stop one of the wrapper repository. The
-# wrapper's .claude/settings.json may hold its own hooks; this script cannot
-# merge JSON portably, so a file without the hook is reported, never rewritten.
-sync_wrapper_claude_settings() {
-  local file="$WRAPPER_DIR/.claude/settings.json"
+# Hook files register this repository's hooks with each harness: Claude Code's
+# WorktreeCreate hook (Agent isolation runs `git worktree add` with git hooks
+# disabled, so only it can stop a worktree of the wrapper) and the PreToolUse
+# gate for Claude Code, Codex and Antigravity. A wrapper may keep its own hooks
+# in these files, and this script cannot merge JSON portably, so a file is
+# created when missing, replaced only while it is an unedited older template
+# (listed by cksum below), and otherwise reported, never rewritten.
+OLD_HOOK_FILES=".claude/settings.json=3753776269"
+
+sync_wrapper_hook_file() {
+  # sync_wrapper_hook_file <path in the wrapper> <hook script>...
+  local rel="$1" file="$WRAPPER_DIR/$1" src="$REPO_ROOT/wrapper-template/$1" sum missing="" h
+  shift
   if [[ ! -e "$file" ]]; then
-    mkdir -p "$WRAPPER_DIR/.claude"
-    cp "$REPO_ROOT/wrapper-template/.claude/settings.json" "$file"
-    echo "Created $file (blocks Agent worktree isolation of the wrapper)"
+    mkdir -p "$(dirname "$file")"
+    cp "$src" "$file"
+    echo "Created $file (registers the pstack-out-of-tree hooks)"
     return 0
   fi
-  grep -q 'scripts/claude-hooks/worktree-create' "$file" && return 0
-  echo "SKIP: $file has no WorktreeCreate hook, so Agent worktree isolation from the wrapper root creates worktrees of the wrapper repository. Add the \"WorktreeCreate\" entry from wrapper-template/.claude/settings.json to its \"hooks\" by hand." >&2
+  cmp -s "$src" "$file" && return 0
+  sum="$(cksum < "$file" | awk '{ print $1 }')"
+  case " $OLD_HOOK_FILES " in
+    *" $rel=$sum "*)
+      cp "$src" "$file"
+      echo "Updated $file to the current wrapper-template/$rel"
+      return 0
+      ;;
+  esac
+  for h in "$@"; do
+    grep -q "scripts/$h" "$file" || missing="$missing scripts/$h"
+  done
+  [[ -z "$missing" ]] && return 0
+  echo "SKIP: $file does not register$missing, so the wrapper rules those hooks enforce are not enforced for this harness. Add the matching entries from wrapper-template/$rel by hand." >&2
   SYNC_SKIPPED="1"
 }
 
@@ -336,12 +356,45 @@ install_wrapper_git_hooks() {
   fi
 }
 
+# Prefers the pstack-claude version Claude Code actually loads: the
+# installPath that installed_plugins.json records, then the newest version
+# under cache/, and only then a marketplaces/ clone, which can be ahead of or
+# behind what is installed. Versions compare numerically, so 0.9.146 beats
+# 0.9.99.
 find_check_playbooks() {
-  local plugin_root="$CLAUDE_DIR/plugins"
+  local plugin_root="$CLAUDE_DIR/plugins" rel="skills/poteto-mode/scripts/check-playbooks.mjs" found p
   [[ -d "$plugin_root" ]] || return 1
-  find "$plugin_root" -path '*/skills/poteto-mode/scripts/check-playbooks.mjs' -type f 2>/dev/null \
-    | LC_ALL=C sort \
-    | tail -n 1
+  if [[ -f "$plugin_root/installed_plugins.json" ]] && command -v node >/dev/null 2>&1; then
+    found="$(node -e '
+      const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+      for (const [k, v] of Object.entries(d.plugins || {})) {
+        if (!k.startsWith("pstack@")) continue;
+        for (const e of [].concat(v)) if (e && e.installPath) console.log(e.installPath);
+      }' "$plugin_root/installed_plugins.json" 2>/dev/null \
+      | while IFS= read -r p; do [[ -f "$p/$rel" ]] && printf '%s\n' "$p/$rel"; done \
+      | newest_by_version)" || true
+    [[ -n "$found" ]] && { printf '%s\n' "$found"; return 0; }
+  fi
+  for p in cache marketplaces; do
+    [[ -d "$plugin_root/$p" ]] || continue
+    found="$(find "$plugin_root/$p" -path "*/$rel" -type f 2>/dev/null | newest_by_version)" || true
+    [[ -n "$found" ]] && { printf '%s\n' "$found"; return 0; }
+  done
+  return 1
+}
+
+# Reads checker paths on stdin and prints the one whose plugin directory name
+# (cache/<marketplace>/<plugin>/<version>/skills/...) is the highest version.
+# Pads each numeric part instead of using GNU-only `sort -V`.
+newest_by_version() {
+  awk '{
+    root = $0; sub("/skills/poteto-mode/scripts/check-playbooks.mjs$", "", root)
+    ver = root; sub(".*/", "", ver)
+    n = split(ver, part, "[^0-9]+"); key = ""; c = 0
+    for (i = 1; i <= n && c < 4; i++) if (part[i] != "") { key = key sprintf("%012d", part[i]); c++ }
+    for (; c < 4; c++) key = key sprintf("%012d", 0)
+    print key "\t" $0
+  }' | LC_ALL=C sort | tail -n 1 | cut -f 2-
 }
 
 verify_playbooks() {
@@ -374,7 +427,9 @@ if [[ -n "$WRAPPER_DIR" ]]; then
     remove_replaced_shims
     sync_wrapper_agents
     sync_wrapper_claude_bridge
-    sync_wrapper_claude_settings
+    sync_wrapper_hook_file .claude/settings.json claude-hooks/worktree-create agent-hooks/pre-tool-use
+    sync_wrapper_hook_file .codex/hooks.json agent-hooks/pre-tool-use
+    sync_wrapper_hook_file .agents/hooks.json agent-hooks/pre-tool-use
     warn_stale_shim_references
     install_wrapper_git_hooks
     mkdir -p "$WRAPPER_DIR/.agents/playbooks"

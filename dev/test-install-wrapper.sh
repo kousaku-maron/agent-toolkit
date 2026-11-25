@@ -213,7 +213,7 @@ check "a new wrapper has the rule table in Project Notes" grep -q '^### Rules th
 
 # 12. Agent worktree isolation: Claude Code runs `git worktree add` with git
 #     hooks disabled, so the wrapper registers a WorktreeCreate hook.
-hook_command() { sed -n 's/^ *"command": "\(.*\)"$/\1/p' "$1/.claude/settings.json" | sed 's/\\"/"/g'; }
+hook_command() { sed -n 's/^ *"command": "\(.*worktree-create.*\)",\{0,1\}$/\1/p' "$1/.claude/settings.json" | sed 's/\\"/"/g'; }
 check "a new wrapper registers the WorktreeCreate hook" grep -q '"WorktreeCreate"' "$SANDBOX/fresh/.claude/settings.json"
 check "rerun on an old wrapper creates .claude/settings.json" cmp -s "$REPO_ROOT/wrapper-template/.claude/settings.json" "$W/.claude/settings.json"
 cmd="$(hook_command "$SANDBOX/fresh" || true)"
@@ -227,8 +227,47 @@ printf '{\n  "hooks": { "PreToolUse": [] }\n}\n' > "$C/.claude/settings.json"
 cp "$C/.claude/settings.json" "$SANDBOX/own-settings.json"
 "$INSTALL" --wrapper "$C" >"$SANDBOX/out24.txt" 2>&1 && rc=0 || rc=$?
 check "a settings.json without the hook fails the run" test "$rc" -ne 0
-check "a settings.json without the hook is reported" grep -q 'settings.json has no WorktreeCreate hook' "$SANDBOX/out24.txt"
+check "a settings.json without the hook is reported" grep -q 'settings.json does not register scripts/claude-hooks/worktree-create scripts/agent-hooks/pre-tool-use' "$SANDBOX/out24.txt"
 check "a settings.json without the hook is not rewritten" cmp -s "$SANDBOX/own-settings.json" "$C/.claude/settings.json"
+
+# 13. The PreToolUse gate is registered for Claude Code, Codex and Antigravity.
+for f in .claude/settings.json .codex/hooks.json .agents/hooks.json; do
+  check "a new wrapper gets $f from the template" cmp -s "$REPO_ROOT/wrapper-template/$f" "$SANDBOX/fresh/$f"
+  check "rerun on an old wrapper creates $f" cmp -s "$REPO_ROOT/wrapper-template/$f" "$W/$f"
+  check "$f registers the pre-tool-use gate" grep -q 'scripts/agent-hooks/pre-tool-use' "$SANDBOX/fresh/$f"
+done
+U="$SANDBOX/upgrade-wrapper"
+cp -R "$SANDBOX/fresh" "$U"
+cat > "$U/.claude/settings.json" <<'EOF'
+{
+  "hooks": {
+    "WorktreeCreate": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${PSTACK_OUT_OF_TREE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pstack-out-of-tree}/scripts/claude-hooks/worktree-create\""
+          }
+        ]
+      }
+    ]
+  }
+}
+EOF
+rm "$U/.codex/hooks.json"
+"$INSTALL" --wrapper "$U" >"$SANDBOX/out25.txt" 2>&1 && rc=0 || rc=$?
+check "rerun on a wrapper with the previous settings.json template exits 0" test "$rc" -eq 0
+check "the previous settings.json template is updated in place" cmp -s "$REPO_ROOT/wrapper-template/.claude/settings.json" "$U/.claude/settings.json"
+check "a deleted .codex/hooks.json is recreated" cmp -s "$REPO_ROOT/wrapper-template/.codex/hooks.json" "$U/.codex/hooks.json"
+printf '{\n  "draft-pr": { "PreToolUse": [] }\n}\n' > "$U/.agents/hooks.json"
+cp "$U/.agents/hooks.json" "$SANDBOX/own-agy-hooks.json"
+"$INSTALL" --wrapper "$U" >"$SANDBOX/out26.txt" 2>&1 && rc=0 || rc=$?
+check "an .agents/hooks.json without the gate fails the run" test "$rc" -ne 0
+check "an .agents/hooks.json without the gate is reported" grep -q 'hooks.json does not register scripts/agent-hooks/pre-tool-use' "$SANDBOX/out26.txt"
+check "an .agents/hooks.json without the gate is not rewritten" cmp -s "$SANDBOX/own-agy-hooks.json" "$U/.agents/hooks.json"
+printf '{\n  "mine": {},\n  "pstack-out-of-tree": { "command": "scripts/agent-hooks/pre-tool-use antigravity" }\n}\n' > "$U/.agents/hooks.json"
+"$INSTALL" --wrapper "$U" >"$SANDBOX/out27.txt" 2>&1 && rc=0 || rc=$?
+check "an .agents/hooks.json that merged the gate by hand is accepted" sh -c "test $rc -eq 0 && grep -q mine '$U/.agents/hooks.json'"
 
 if [[ "$FAILURES" -gt 0 ]]; then
   for f in "$SANDBOX"/out*.txt; do echo "--- ${f##*/}"; cat "$f"; done
