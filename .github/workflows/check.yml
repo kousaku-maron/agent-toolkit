@@ -19,3 +19,4 @@ jobs:
       - run: ./dev/test-guardrail-runner.sh
       - run: ./dev/test-install-wrapper.sh
       - run: ./dev/test-recipes.sh
+      - run: ./dev/test-pre-tool-use.sh
