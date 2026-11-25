@@ -67,7 +67,8 @@ If you only want automatic `poteto-mode` routing in specific repositories while 
 1. **Global sheet → `session hook: off`**
    - Run `/pstack:setup-pstack` (user sheet) and turn the session hook **off** (`~/.claude/pstack-models.md`, `~/.codex/pstack-models.md`, or `~/.gemini/config/pstack-models.md`). Ordinary repos stay untouched unless you explicitly invoke `poteto-mode`.
 2. **Per-repository sheet → `session hook: on` (Claude Code / Pi)**
-   - In runtimes that support repository-level override sheets (Claude Code, Pi), run `/pstack:setup-pstack` → **project sheet** with `session hook: on` inside each `<wrapped_target_repo>` (and any repo you always develop with `pstack`, such as `pstack-out-of-tree` itself).
+   - In runtimes that support repository-level override sheets (Claude Code, Pi), run `/pstack:setup-pstack` → **project sheet** with `session hook: on` inside each `<wrapped_target_repo>` (and any repo you always develop with `pstack`).
+   - `pstack-out-of-tree` itself already commits this project sheet (`.claude/pstack-models.md`, `session hook: on`), so Claude Code sessions in this repository always run with poteto-mode. It is the only sheet the framework ships (AGENTS.md rule 3). Codex and Antigravity still read only their global sheet, so invoke poteto-mode explicitly when developing the framework there.
    - Because `CLAUDE.md` already contains `@AGENTS.md`, `setup-pstack` safely appends `@.claude/pstack-models.md` without shadowing `AGENTS.md`.
 3. **Global-only runtimes (Codex / Antigravity)**
    - These runtimes read only their global `pstack-models.md`. Keep `session hook: off` globally and invoke `$poteto-mode` / `/poteto-mode` explicitly when working in a wrapper (or leave it `on` globally—wrapper playbooks still stay isolated inside each wrapper's `.agents/playbooks/`).
