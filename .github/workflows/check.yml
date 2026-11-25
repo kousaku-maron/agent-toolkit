@@ -20,3 +20,4 @@ jobs:
       - run: ./dev/test-install-wrapper.sh
       - run: ./dev/test-recipes.sh
       - run: ./dev/test-install-checker.sh
+      - run: ./dev/test-pre-tool-use.sh

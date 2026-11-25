@@ -10,7 +10,7 @@ This repository provides a lightweight overlay and out-of-tree wrapper framework
 | :--- | :--- | :--- |
 | **A** | **Zero team-repo pollution (Wrapper Repo required)** | Never commit bot-only files into a team-managed repository (`./<repo>/`). Always launch Claude Code from `<wrapped_target_repo>/` containing the mandatory fail-closed marker `./.pstack-wrapper`. `./<repo>/`, `./worktrees/`, and `./artifacts/` are gitignored in the wrapper, and `./scripts/guardrail-runner.sh` always runs a built-in cleanliness check that blocks any bot/stray file from entering `./<repo>/` or a PR diff. |
 | **B** | **Four-scope out-of-tree guardrails** | Layer 1 runs team CI inside `./<repo>/`. Layer 2 runs `./scripts/guardrail-runner.sh` from the wrapper root across 4 scopes: (1) Diff-only, (2) Co-change / completeness, (3) Impact Scope (emitting unchanged candidate paths for `/blast-radius` & `/interrogate`), and (4) Domain/Repo-wide invariants (Strict 0 or Baseline/Ratchet cached per `merge-base` SHA). |
-| **C** | **Trust Ladder (human-gated merges & high-risk pauses)** | `pstack-claude`'s `autopilot-full` already stops at merge-ready for human clicks. PRs open ready for review, as `pstack-claude` does; a wrapper whose team wants draft PRs says so in its own `AGENTS.md` notes. `playbooks/wrapper-autopilot.md` defaults multi-PR autonomous runs to `autopilot-stack` (`autopilot-full` only when explicitly named), and the wrapper `AGENTS.md` requires human confirmation before merges, force-pushes, and high-risk changes. |
+| **C** | **Trust Ladder (human-gated merges & high-risk pauses)** | `pstack-claude`'s `autopilot-full` already stops at merge-ready for human clicks. PRs open ready for review, as `pstack-claude` does; a wrapper whose team wants draft PRs says so in its own `AGENTS.md` notes. `playbooks/wrapper-autopilot.md` defaults multi-PR autonomous runs to `autopilot-stack` (`autopilot-full` only when explicitly named), the wrapper's PreToolUse gate (`scripts/agent-hooks/pre-tool-use`) asks a human before merges and force-pushes, and the wrapper `AGENTS.md` requires human confirmation before high-risk changes. |
 | **D** | **Harness-neutral out-of-tree baseline (macOS / Linux / Windows (WSL2))** | Uses `pstack-claude` directly via plugin + `AGENTS.md` SSOT (+ 1-line `CLAUDE.md` bridge) + per-wrapper `.agents/playbooks/` + `gh` CLI. Leaves `pstack-models.md` and `session hook` management entirely to `pstack-claude`'s own `/setup-pstack`. All wrapper scripts are POSIX/bash portable across macOS, Linux, and Windows (WSL2) with zero hardcoded machine paths. |
 
 ---
@@ -24,9 +24,12 @@ This repository provides a lightweight overlay and out-of-tree wrapper framework
 ├── AGENTS.md                       # Managed block (layout + 6 rules, synced by install.sh --wrapper) + Project Notes (yours, incl. the rule table)
 ├── CLAUDE.md                       # 1-line Claude Code bridge (@AGENTS.md; /setup-pstack may append @.claude/pstack-models.md)
 ├── .agents/
+│   ├── hooks.json                  # Antigravity PreToolUse gate (synced by install.sh --wrapper)
 │   └── playbooks/                  # Gitignored symlinks -> ~/.config/pstack-out-of-tree/playbooks/wrapper-*.md
+├── .codex/
+│   └── hooks.json                  # Codex PreToolUse gate (synced by install.sh --wrapper; trust it in /hooks)
 ├── .claude/
-│   ├── settings.json               # WorktreeCreate hook: blocks Agent worktree isolation of the wrapper (synced by install.sh --wrapper)
+│   ├── settings.json               # WorktreeCreate hook (blocks Agent worktree isolation of the wrapper) + PreToolUse gate (synced by install.sh --wrapper)
 │   ├── pstack-models.md            # Optional: created via /pstack:setup-pstack (e.g. session hook: on when global is off)
 │   └── skills/
 │       ├── verify/                 # Generated & maintained by /create-verification-skill

@@ -9,6 +9,18 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|mcp__.*merge_pull_request",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${PSTACK_OUT_OF_TREE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pstack-out-of-tree}/scripts/agent-hooks/pre-tool-use\" claude || { echo 'BLOCKED: the pstack-out-of-tree pre-tool-use gate did not run; reinstall pstack-out-of-tree.' >&2; exit 2; }",
+            "timeout": 600
+          }
+        ]
+      }
     ]
   }
 }

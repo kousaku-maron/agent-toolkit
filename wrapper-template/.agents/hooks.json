@@ -1,0 +1,16 @@
+{
+  "pstack-out-of-tree": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${PSTACK_OUT_OF_TREE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pstack-out-of-tree}/scripts/agent-hooks/pre-tool-use\" antigravity || echo '{\"decision\":\"deny\",\"reason\":\"BLOCKED: the pstack-out-of-tree pre-tool-use gate did not run; reinstall pstack-out-of-tree.\"}'",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
+}

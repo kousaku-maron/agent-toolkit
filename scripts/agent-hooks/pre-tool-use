@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# PreToolUse gate for wrapper sessions, registered by each wrapper's
+# .claude/settings.json, .codex/hooks.json and .agents/hooks.json (synced by
+# `install.sh --wrapper`). The first argument names the harness: claude, codex
+# or antigravity. It reads each shell command as text and enforces the wrapper
+# AGENTS.md rules a command can show:
+#   rule 2  `gh pr ...` without -R whose repository is the wrapper: deny.
+#           `git push` of the wrapper repository: ask.
+#   rule 5  `git push` and `gh pr create`: run guardrail-runner.sh on the
+#           repository being pushed first, and deny if it fails.
+#   rule 6  `gh pr merge`, an MCP merge tool, and a force push: ask.
+# Codex cannot ask (it runs the tool when a hook says "ask"), so on Codex an ask
+# becomes a deny that tells the agent to have a human run the command.
+# Claude Code and Codex send {"tool_name", "tool_input": {"command"}, "cwd"} and
+# take hookSpecificOutput.permissionDecision. Antigravity sends
+# {"toolCall": {"name", "args": {"CommandLine", "Cwd"}}} and takes {"decision"}.
+# Every path exits 0: the decision travels on stdout.
+
+harness="${1:-claude}"
+payload="$(cat)"
+ENGINE_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)"
+
+decide() {
+  # decide <allow|ask|deny> [reason]
+  local reason="${2:-}"
+  reason="$(printf '%s' "${reason% }" | awk -v esc="$(printf '\033')" 'BEGIN { ORS = "" }
+    { gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, " "); gsub(/\r/, ""); gsub(esc, ""); if (NR > 1) print "\\n"; print }')"
+  case "$harness:$1" in
+    antigravity:allow) printf '{"decision":"allow"}\n' ;;
+    antigravity:ask) printf '{"decision":"force_ask","reason":"%s"}\n' "$reason" ;;
+    antigravity:deny) printf '{"decision":"deny","reason":"BLOCKED: %s"}\n' "$reason" ;;
+    *:allow) ;;
+    codex:ask) printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"BLOCKED: %s This needs a human: Codex hooks cannot ask, so stop and ask the user to run it themselves."}}\n' "$reason" ;;
+    *) printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"%s"}}\n' "$1" "$([[ "$1" == deny ]] && printf 'BLOCKED: ')$reason" ;;
+  esac
+  exit 0
+}
+
+# One line per git push or gh call the command makes:
+#   mcp-merge<TAB><cwd>
+#   push<TAB><force 0|1><TAB><dir>
+#   gh<TAB><pr subcommand><TAB><has -R 0|1><TAB><dir>
+# <dir> follows `cd` segments and `git -C` from the session's cwd.
+actions="$(printf '%s' "$payload" | awk -v harness="$harness" -v pwd="$(pwd)" -v home="$HOME" '
+  function jstr(s, key,    i, rest, j, k, c, n, out) {
+    i = index(s, "\"" key "\"")
+    if (i == 0) return ""
+    rest = substr(s, i + length(key) + 2)
+    j = index(rest, "\"")
+    out = ""
+    for (k = j + 1; k <= length(rest); k++) {
+      c = substr(rest, k, 1)
+      if (c == "\\") {
+        n = substr(rest, k + 1, 1)
+        if (n == "n") out = out "\n"; else if (n == "t") out = out " "; else out = out n
+        k++
+        continue
+      }
+      if (c == "\"") break
+      out = out c
+    }
+    return out
+  }
+  function join(base, p) {
+    gsub(/^["'\'']|["'\'']$/, "", p)
+    if (p == "" || p ~ /[$`]/) return base
+    if (p ~ /^\//) return p
+    if (p == "~") return home
+    if (p ~ /^~\//) return home substr(p, 2)
+    return base "/" p
+  }
+  { s = s $0 "\n" }
+  END {
+    if (harness == "antigravity") {
+      cmd = jstr(s, "CommandLine"); dir = jstr(s, "Cwd")
+    } else {
+      cmd = jstr(s, "command"); dir = jstr(s, "cwd"); tool = jstr(s, "tool_name")
+    }
+    if (dir == "") dir = pwd
+    if (tool ~ /^mcp__.*merge_pull_request$/) { printf "mcp-merge\t%s\n", dir; exit }
+    if (harness != "antigravity" && tool != "Bash") exit
+    gsub(/&&|\|\||;|\||\(|\)/, "\n", cmd)
+    nseg = split(cmd, segs, "\n")
+    for (x = 1; x <= nseg; x++) {
+      ntok = split(segs[x], tk, /[[:space:]]+/)
+      first = (tk[1] == "") ? 2 : 1
+      if (tk[first] == "cd" || tk[first] == "pushd") {
+        p = tk[first + 1]
+        if (p == "--") p = tk[first + 2]
+        dir = (p == "") ? home : join(dir, p)
+        continue
+      }
+      for (y = first; y <= ntok; y++) {
+        if (tk[y] ~ /^([^"'\'']*\/)?git$/) {
+          d = dir
+          for (z = y + 1; z <= ntok; z++) {
+            if (tk[z] == "-C") { d = join(d, tk[z + 1]); z++; continue }
+            if (tk[z] == "-c") { z++; continue }
+            if (tk[z] ~ /^-/) continue
+            break
+          }
+          if (tk[z] != "push") break
+          force = 0
+          for (w = z + 1; w <= ntok; w++)
+            if (tk[w] ~ /^(--force|--force-with-lease|--force-if-includes)(=.*)?$/ || tk[w] ~ /^-[a-zA-Z]*f[a-zA-Z]*$/ || tk[w] ~ /^\+/) force = 1
+          printf "push\t%d\t%s\n", force, d
+          break
+        }
+        if (tk[y] ~ /^([^"'\'']*\/)?gh$/) {
+          repo = 0
+          for (w = first; w <= ntok; w++)
+            if (tk[w] ~ /^(-R|--repo)/ || tk[w] ~ /^GH_REPO=/) repo = 1
+          for (z = y + 1; z <= ntok; z++) {
+            if (tk[z] == "-R" || tk[z] == "--repo") { z++; continue }
+            if (tk[z] ~ /^-/) continue
+            break
+          }
+          if (tk[z] == "pr") printf "gh\t%s\t%d\t%s\n", (tk[z + 1] == "" ? "-" : tk[z + 1]), repo, dir
+          break
+        }
+      }
+    }
+  }
+')"
+
+[[ -n "$actions" ]] || decide allow
+
+wrapper=""
+for start in "${CLAUDE_PROJECT_DIR:-}" "$(printf '%s\n' "$actions" | awk -F'\t' '{ print $NF; exit }')" "$(pwd)"; do
+  [[ -n "$start" ]] || continue
+  d="$(CDPATH='' cd -- "$start" 2>/dev/null && pwd -P)" || continue
+  while [[ -n "$d" && "$d" != "/" ]]; do
+    if [[ -f "$d/.pstack-wrapper" ]]; then wrapper="$d"; break 2; fi
+    d="$(dirname -- "$d")"
+  done
+done
+[[ -n "$wrapper" ]] || decide allow
+target_repo="$(awk -F= '/^[[:space:]]*target_repo[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' "$wrapper/.pstack-wrapper")"
+in_repo="git -C ./${target_repo:-<repo>}"
+
+denies=""
+asks=""
+targets=""
+# One repository per line; "." stands for the wrapper's default target.
+add_target() { printf '%s\n' "$targets" | grep -Fqx -- "$1" || targets="$targets$1
+"; }
+
+while IFS="$(printf '\t')" read -r kind a b c; do
+  [[ -n "$kind" ]] || continue
+  if [[ "$kind" == "mcp-merge" ]]; then
+    asks="${asks}Merging a pull request needs a human's approval (AGENTS.md rule 6). "
+    continue
+  fi
+  dir="$c"; [[ "$kind" == "push" ]] && dir="$b"
+  real="$(CDPATH='' cd -- "$dir" 2>/dev/null && pwd -P)" || real="$dir"
+  top="$(git -C "$real" rev-parse --show-toplevel 2>/dev/null)" && top="$(CDPATH='' cd -- "$top" && pwd -P)" || top=""
+  is_wrapper=0
+  [[ "$top" == "$wrapper" || ( -z "$top" && "$real" == "$wrapper" ) ]] && is_wrapper=1
+  if [[ "$kind" == "push" ]]; then
+    if [[ "$is_wrapper" == 1 ]]; then
+      asks="${asks}This pushes the wrapper repository, not ./${target_repo:-<repo>}: git at the wrapper root means the wrapper (AGENTS.md rule 2). For product work use $in_repo push or push from the task worktree. "
+    else
+      add_target "${top:-$real}"
+    fi
+    [[ "$a" == 1 ]] && asks="${asks}Force-pushing needs a human's approval (AGENTS.md rule 6). "
+    continue
+  fi
+  if [[ "$is_wrapper" == 1 && "$b" == 0 ]]; then
+    denies="${denies}gh pr $a here works on the wrapper repository: gh at the wrapper root means the wrapper (AGENTS.md rule 2). Run it inside ./${target_repo:-<repo>} or the task worktree (cd there first), or pass -R <owner>/<repo>. "
+    continue
+  fi
+  if [[ "$a" == "create" ]]; then
+    if [[ "$is_wrapper" == 1 ]]; then add_target .; else add_target "${top:-$real}"; fi
+  fi
+  [[ "$a" == "merge" ]] && asks="${asks}Merging a pull request needs a human's approval (AGENTS.md rule 6). "
+done <<EOF
+$actions
+EOF
+
+[[ -z "$denies" ]] || decide deny "$denies"
+
+# Rule 5: the runner must pass on each repository being pushed or PR'd.
+while IFS= read -r t; do
+  [[ -n "$t" ]] || continue
+  set --
+  [[ "$t" == "." ]] || set -- --target "$t"
+  out="$(cd "$wrapper" && "$ENGINE_DIR/scripts/guardrail-runner.sh" "$@" </dev/null 2>&1)" && continue
+  [[ "$t" == "." ]] && t="./$target_repo"
+  decide deny "guardrail-runner.sh failed on $t (AGENTS.md rule 5). Fix what it reports, then retry. Last lines:
+$(printf '%s\n' "$out" | tail -n 30)"
+done <<EOF
+$targets
+EOF
+
+[[ -z "$asks" ]] || decide ask "$asks"
+decide allow
