@@ -356,12 +356,45 @@ install_wrapper_git_hooks() {
   fi
 }
 
+# Prefers the pstack-claude version Claude Code actually loads: the
+# installPath that installed_plugins.json records, then the newest version
+# under cache/, and only then a marketplaces/ clone, which can be ahead of or
+# behind what is installed. Versions compare numerically, so 0.9.146 beats
+# 0.9.99.
 find_check_playbooks() {
-  local plugin_root="$CLAUDE_DIR/plugins"
+  local plugin_root="$CLAUDE_DIR/plugins" rel="skills/poteto-mode/scripts/check-playbooks.mjs" found p
   [[ -d "$plugin_root" ]] || return 1
-  find "$plugin_root" -path '*/skills/poteto-mode/scripts/check-playbooks.mjs' -type f 2>/dev/null \
-    | LC_ALL=C sort \
-    | tail -n 1
+  if [[ -f "$plugin_root/installed_plugins.json" ]] && command -v node >/dev/null 2>&1; then
+    found="$(node -e '
+      const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+      for (const [k, v] of Object.entries(d.plugins || {})) {
+        if (!k.startsWith("pstack@")) continue;
+        for (const e of [].concat(v)) if (e && e.installPath) console.log(e.installPath);
+      }' "$plugin_root/installed_plugins.json" 2>/dev/null \
+      | while IFS= read -r p; do [[ -f "$p/$rel" ]] && printf '%s\n' "$p/$rel"; done \
+      | newest_by_version)" || true
+    [[ -n "$found" ]] && { printf '%s\n' "$found"; return 0; }
+  fi
+  for p in cache marketplaces; do
+    [[ -d "$plugin_root/$p" ]] || continue
+    found="$(find "$plugin_root/$p" -path "*/$rel" -type f 2>/dev/null | newest_by_version)" || true
+    [[ -n "$found" ]] && { printf '%s\n' "$found"; return 0; }
+  done
+  return 1
+}
+
+# Reads checker paths on stdin and prints the one whose plugin directory name
+# (cache/<marketplace>/<plugin>/<version>/skills/...) is the highest version.
+# Pads each numeric part instead of using GNU-only `sort -V`.
+newest_by_version() {
+  awk '{
+    root = $0; sub("/skills/poteto-mode/scripts/check-playbooks.mjs$", "", root)
+    ver = root; sub(".*/", "", ver)
+    n = split(ver, part, "[^0-9]+"); key = ""; c = 0
+    for (i = 1; i <= n && c < 4; i++) if (part[i] != "") { key = key sprintf("%012d", part[i]); c++ }
+    for (; c < 4; c++) key = key sprintf("%012d", 0)
+    print key "\t" $0
+  }' | LC_ALL=C sort | tail -n 1 | cut -f 2-
 }
 
 verify_playbooks() {
