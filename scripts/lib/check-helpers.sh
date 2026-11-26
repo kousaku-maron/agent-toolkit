@@ -29,6 +29,17 @@
 #     - no baseline exists and count is above 0 (record one with --update-baseline)
 #   With --update-baseline (UPDATE_BASELINE=1) it records count and the list and passes.
 #   A count of 0 always passes: Strict 0 needs no baseline.
+#
+# guardrail_diff_matches [--added|--removed] [--path <pathspec>]... <ERE>
+#   Searches the lines changed from $BASE_SHA to the working tree of
+#   $TARGET_DIR for the extended regex (grep -E), without the +/- prefix and
+#   without file headers. Untracked files count as added lines, as they do in
+#   $CHANGED_FILES_FILE; with BASE_SHA=unborn they are all there is. Both sides
+#   by default; --added or --removed limits it to one. Each --path narrows it
+#   to a git pathspec. Returns 0 on a match, 1 on none, and 2 on a usage error
+#   or a git failure, which never reads as "no match". Use it instead of
+#   `git diff | grep -q`: under pipefail, grep -q exits at the first match,
+#   git dies of SIGPIPE, and the pipe reports failure.
 
 _GUARDRAIL_HELPERS_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=exceptions.sh
@@ -153,4 +164,69 @@ guardrail_ratchet() {
   else
     echo "[ratchet] $name: PASS ($count, same as the baseline)"
   fi
+}
+
+guardrail_diff_matches() {
+  local usage="usage: guardrail_diff_matches [--added|--removed] [--path <pathspec>]... <ERE>"
+  local added=0 removed=0 tmp f rc=0
+  local -a paths=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --added) added=1; shift ;;
+      --removed) removed=1; shift ;;
+      --path)
+        [[ $# -ge 2 ]] || { echo "FAIL: [guardrail_diff_matches] --path needs a value; $usage" >&2; return 2; }
+        paths+=("$2"); shift 2 ;;
+      --) shift; break ;;
+      -*) echo "FAIL: [guardrail_diff_matches] unknown option $1; $usage" >&2; return 2 ;;
+      *) break ;;
+    esac
+  done
+  if [[ $# -ne 1 || -z "$1" ]]; then
+    echo "FAIL: [guardrail_diff_matches] $usage" >&2
+    return 2
+  fi
+  if [[ -z "${TARGET_DIR:-}" || -z "${BASE_SHA:-}" ]]; then
+    echo "FAIL: [guardrail_diff_matches] TARGET_DIR and BASE_SHA are not set. Run this check through scripts/guardrail-runner.sh." >&2
+    return 2
+  fi
+  [[ "$added$removed" != "00" ]] || { added=1; removed=1; }
+
+  tmp="$(mktemp -d)" || { echo "FAIL: [guardrail_diff_matches] mktemp -d failed" >&2; return 2; }
+  : > "$tmp/lines"
+  if [[ "$BASE_SHA" != "unborn" ]]; then
+    if ! git -C "$TARGET_DIR" diff --no-color --no-ext-diff --no-textconv -U0 "$BASE_SHA" -- ${paths[@]+"${paths[@]}"} > "$tmp/diff"; then
+      rc=2
+    # A header runs from "diff --git" to the first @@, so a content line that
+    # starts with ++ or -- is never taken for a +++ or --- header.
+    elif ! awk -v add="$added" -v rm="$removed" '
+        /^diff / { header = 1; next }
+        /^@@/ { header = 0; next }
+        header { next }
+        /^\+/ { if (add) print substr($0, 2); next }
+        /^-/ { if (rm) print substr($0, 2) }
+      ' "$tmp/diff" > "$tmp/lines"; then
+      rc=2
+    fi
+  fi
+  if [[ "$rc" == "0" && "$added" == "1" ]]; then
+    if git -C "$TARGET_DIR" ls-files -z --others --exclude-standard -- ${paths[@]+"${paths[@]}"} > "$tmp/untracked"; then
+      while IFS= read -r -d '' f; do
+        [[ -f "$TARGET_DIR/$f" ]] || continue
+        # awk 1 ends each file with a newline, so files never join on one line.
+        awk 1 "$TARGET_DIR/$f" >> "$tmp/lines" || { rc=2; break; }
+      done < "$tmp/untracked"
+    else
+      rc=2
+    fi
+  fi
+  if [[ "$rc" == "0" ]]; then
+    grep -Eq -e "$1" "$tmp/lines" || rc=$?
+  fi
+  rm -rf "$tmp"
+  if [[ "$rc" -gt 1 ]]; then
+    echo "FAIL: [guardrail_diff_matches] could not search the diff of $TARGET_DIR from $BASE_SHA for '$1'" >&2
+    return 2
+  fi
+  return "$rc"
 }
