@@ -92,6 +92,8 @@ wrapper の `./guardrails/scope{1..4}*/` に実行可能なチェックを置き
 - `guardrail_excepted <rule> <path>`：`./guardrails/exceptions.yaml` に rule と path が完全一致し、`match` がなく、`reason`・`approved_by`・期限内の `expires` がそろった項目があれば成功します。組み込みの `cleanliness-gate` の例外と同じ基準です。
 - `guardrail_ratchet <name> <count> [<違反リストのファイル>]`：Scope 4 のラチェットです。merge-base ごとの baseline より件数が増えると失敗し、ファイルを渡すと増えた違反を表示します。件数 0 は常に成功します（Strict 0）。baseline が無いと、人が `--update-baseline` で今の件数を記録するまで失敗します。
 
+まだ全ブランチに入っていない製品コードを前提にするチェック（例: ブランチ上の機能のテスト）は、その前提を待てます。`exceptions.yaml` に `requires` のエントリを書きます。`rule` はチェックのファイル名から拡張子を除いたもの、項目は `- file: "<path>"` と `- grep: { path: "<path>", text: "<固定文字列>" }`（すべてそろう必要があります。`grep` の2つの値はダブルクォートで囲み、ワイルドカードは使えません）、それに `reason`・`approved_by`・`expires` を書きます。対象にすべての項目がそろうまで runner はそのチェックを SKIP し、要約に件数（`N skipped by requires`）を出します。merge-base にはあるのに対象にない項目は、このブランチが消したか名前を変えたので、SKIP せず FAIL にします。書式の誤り・項目の不足・期限切れのエントリは runner を失敗させます。すべての項目がそろうとチェックは通常どおり動きます。項目が merge-base にもすべてそろったら機能はマージ済みなので、runner がエントリは未使用だと WARN で知らせます。そのとき削除してください。機能ブランチ自身（とその上に積んだPR）では WARN を出さずに動かします。main 起点の他のブランチはまだそのエントリを必要とするからです。
+
 新しい wrapper には無効な見本が1つずつ入ります（`guardrails/scope1-diff/example-no-raw-sql.sh` と `guardrails/scope4-invariants/example-todo-ratchet.sh`）。`chmod +x` で有効になります。ファイル全体ではなく指摘1件だけを許すときは、テンプレートの `exceptions.yaml` にある `match:` の例を写してください。見本は wrapper のものなので `install.sh --wrapper` は同期しません。
 
 ## レシピ

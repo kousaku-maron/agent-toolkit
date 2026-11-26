@@ -428,6 +428,135 @@ expect pass "ratchet: count below the baseline" --scope 4
 
 rm -f "$WRAPPER/guardrails/scope4-invariants/example-todo-ratchet.sh"
 
+# --- requires: a rule's check runs only once the target holds what it needs.
+cat > "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh" <<'EOT'
+#!/usr/bin/env bash
+echo "widget-invariants ran"
+EOT
+chmod +x "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh"
+
+write_requires() {
+  # write_requires <expires> <requires item lines...>
+  local expires="$1" item
+  shift
+  {
+    printf 'exceptions:\n  - rule: "widget-invariants"\n    requires:\n'
+    for item in "$@"; do printf '      %s\n' "$item"; done
+    printf '    reason: "Widget repo lands in the feature branch"\n    approved_by: "someone"\n    expires: "%s"\n' "$expires"
+    # A later entry must still parse after the requires list.
+    printf '  - rule: "cleanliness-gate"\n    path: ".agents/skill.md"\n    reason: "Team asked"\n    approved_by: "someone"\n    expires: "%s"\n' "$FUTURE"
+  } > "$WRAPPER/guardrails/exceptions.yaml"
+}
+REQ_FILE='- file: "src/widget/repo.go"'
+REQ_GREP='- grep: { path: "src/widget/repo.go", text: "func NewWidgetRepo(" }'
+add_widget() {
+  mkdir -p "$WRAPPER/app/src/widget"
+  printf 'package widget\n\nfunc NewWidgetRepo() {}\n' > "$WRAPPER/app/src/widget/repo.go"
+}
+expect_no_output() {
+  if grep -Fq -- "$2" "$SANDBOX/out.txt"; then
+    echo "FAIL - $1 (output has '$2')"; sed 's/^/       /' "$SANDBOX/out.txt"; FAILURES=$((FAILURES + 1))
+  else
+    echo "ok   - $1"
+  fi
+}
+
+reset_case
+write_requires "$FUTURE" "$REQ_FILE" "$REQ_GREP"
+expect pass "requires: unmet in the target and the base skips the check"
+expect_no_output "requires: the skipped check did not run" "widget-invariants ran"
+expect_output "requires: the skip names the missing item" 'requires file "src/widget/repo.go": not in the target or the merge base yet'
+expect_output "requires: the summary counts the skip" "1 skipped by requires"
+
+reset_case
+mkdir -p "$WRAPPER/app/src/widget"
+echo 'package widget' > "$WRAPPER/app/src/widget/repo.go"
+write_requires "$FUTURE" "$REQ_FILE" "$REQ_GREP"
+expect pass "requires: every item must hold (file present, text absent skips)"
+expect_no_output "requires: AND of items keeps the check off" "widget-invariants ran"
+
+reset_case
+add_widget
+echo "change" >> "$WRAPPER/app/.agents/skill.md"
+write_requires "$FUTURE" "$REQ_FILE" "$REQ_GREP"
+expect pass "requires: met in the target runs the check (later entry still parses)"
+expect_output "requires: the met check ran" "widget-invariants ran"
+expect_no_output "requires: met in the target but not the base (feature branch) is not unused" "WARN: [requires]"
+expect_output "requires: the summary counts no skip" "0 skipped by requires"
+
+reset_case
+write_requires "$PAST" "$REQ_FILE"
+expect fail "requires: an expired entry fails the run"
+expect_output "requires: the expired entry is named" "exceptions.yaml:2 rule=widget-invariants requires expires=$PAST"
+
+reset_case
+write_requires "$FUTURE" '- glob: "src/*.go"'
+expect fail "requires: an unknown item fails the run"
+expect_output "requires: the unknown item is named" "unknown requires item '- glob: \"src/*.go\"'"
+
+reset_case
+write_requires "$FUTURE" '- file: "src/widget/*.go"'
+expect fail "requires: a wildcard path fails the run"
+expect_output "requires: the wildcard is named" "file path takes no wildcards: src/widget/*.go"
+
+reset_case
+write_requires "$FUTURE" '- grep: { path: "src/widget/repo.go" }'
+expect fail "requires: grep without text fails the run"
+
+reset_case
+cat > "$WRAPPER/guardrails/exceptions.yaml" <<EOT
+exceptions:
+  - rule: "widget-invariants"
+    requires:
+      - file: "src/widget/repo.go"
+    reason: "Widget repo lands in the feature branch"
+    expires: "$FUTURE"
+EOT
+expect fail "requires: an entry without approved_by fails the run"
+expect_output "requires: the missing field is named" "needs reason, approved_by, and expires"
+
+reset_case
+cat > "$WRAPPER/guardrails/exceptions.yaml" <<EOT
+exceptions:
+  - rule: "gadget-invariants"
+    requires:
+      - file: "src/gadget.go"
+    reason: "Typo in the rule name"
+    approved_by: "someone"
+    expires: "$FUTURE"
+EOT
+expect pass "requires: an entry for no check passes"
+expect_output "requires: an entry for no check is reported" "(rule=gadget-invariants) names no executable check"
+
+# The merge base gains the widget repo; a branch that drops it must fail.
+reset_case
+add_widget
+git -C "$WRAPPER/app" add -A
+git -C "$WRAPPER/app" commit -qm "add widget repo"
+git -C "$WRAPPER/app" update-ref refs/remotes/origin/HEAD HEAD
+git -C "$WRAPPER/app" rm -q src/widget/repo.go
+git -C "$WRAPPER/app" commit -qm "rename widget repo"
+write_requires "$FUTURE" "$REQ_FILE" "$REQ_GREP"
+expect fail "requires: an item in the merge base but gone from the target fails"
+expect_output "requires: the failure says the branch removed it" 'requires file "src/widget/repo.go": in the merge base'
+expect_no_output "requires: the check did not run" "widget-invariants ran"
+
+reset_case
+write_requires "$FUTURE" "$REQ_FILE" "$REQ_GREP"
+expect pass "requires: met through the merge base runs the check"
+expect_output "requires: the check ran on the base content" "widget-invariants ran"
+expect_output "requires: met in the merge base (feature merged) is reported as unused" "WARN: [requires] exceptions.yaml:2 (rule=widget-invariants): every requirement is in the merge base too"
+
+# The file merged, but one item's text exists only on this branch: not unused.
+reset_case
+echo 'func NewWidgetCache() {}' >> "$WRAPPER/app/src/widget/repo.go"
+write_requires "$FUTURE" "$REQ_FILE" '- grep: { path: "src/widget/repo.go", text: "func NewWidgetCache(" }'
+expect pass "requires: one item only in the target runs the check"
+expect_output "requires: the partly merged check ran" "widget-invariants ran"
+expect_no_output "requires: a partly merged entry is not unused" "WARN: [requires]"
+
+rm -f "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh"
+
 reset_case
 git -C "$WRAPPER" init -q
 expect pass "wrapper repository without linked worktrees"
