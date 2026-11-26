@@ -86,12 +86,13 @@ git -C ~/.config/pstack-out-of-tree pull
 
 ## wrapper のチェックを書く
 
-wrapper の `./guardrails/scope{1..4}*/` に実行可能なチェックを置きます。渡される環境変数は `./scripts/guardrail-runner.sh --help` にあります。チェックは `"$GUARDRAIL_HELPERS"` を source すると次の2つを使えます（このリポジトリに入っているので `git pull` で更新されます）。
+wrapper の `./guardrails/scope{1..4}*/` に実行可能なチェックを置きます。渡される環境変数は `./scripts/guardrail-runner.sh --help` にあります。チェックは `"$GUARDRAIL_HELPERS"` を source すると次のヘルパーを使えます（このリポジトリに入っているので `git pull` で更新されます）。
 
-- `guardrail_excepted <rule> <path>`：`./guardrails/exceptions.yaml` に rule と path が完全一致し、`reason`・`approved_by`・期限内の `expires` がそろった項目があれば成功します。組み込みの `cleanliness-gate` の例外と同じ基準です。
+- `guardrail_finding <rule> <path> <key> <message>`：指摘を1件報告し、`./guardrails/exceptions.yaml` の例外に当たれば 0、当たらなければ 1 を返します。違反のときは message と key を表示します。key は行番号ではなく指摘の内容（例: 違反した行の本文）から作り、行がずれても変わらないようにします。例外に当たる条件は、`rule` と `path` が完全一致し、`reason`・`approved_by`・期限内の `expires` がそろっていることです。`match` のない例外はファイル全体に効きます。`match:` と `max:`（必ずセット、`max` は1以上の整数）を書いた例外は、key が `match` を含む指摘（大文字小文字を区別する部分一致。ワイルドカードや正規表現は使えません）だけに、最大 `max` 件まで効きます。それを超えると runner が失敗します。全チェックのあと、path が今回の差分にあるのにどの指摘にも当たらなかった `match` つき例外を runner が WARN で知らせます（`--scope all` のときだけ）。`exceptions.yaml` は全ブランチで共有されるので、失敗にはしません。
+- `guardrail_excepted <rule> <path>`：`./guardrails/exceptions.yaml` に rule と path が完全一致し、`match` がなく、`reason`・`approved_by`・期限内の `expires` がそろった項目があれば成功します。組み込みの `cleanliness-gate` の例外と同じ基準です。
 - `guardrail_ratchet <name> <count> [<違反リストのファイル>]`：Scope 4 のラチェットです。merge-base ごとの baseline より件数が増えると失敗し、ファイルを渡すと増えた違反を表示します。件数 0 は常に成功します（Strict 0）。baseline が無いと、人が `--update-baseline` で今の件数を記録するまで失敗します。
 
-新しい wrapper には無効な見本が1つずつ入ります（`guardrails/scope1-diff/example-no-raw-sql.sh` と `guardrails/scope4-invariants/example-todo-ratchet.sh`）。`chmod +x` で有効になります。見本は wrapper のものなので `install.sh --wrapper` は同期しません。
+新しい wrapper には無効な見本が1つずつ入ります（`guardrails/scope1-diff/example-no-raw-sql.sh` と `guardrails/scope4-invariants/example-todo-ratchet.sh`）。`chmod +x` で有効になります。ファイル全体ではなく指摘1件だけを許すときは、テンプレートの `exceptions.yaml` にある `match:` の例を写してください。見本は wrapper のものなので `install.sh --wrapper` は同期しません。
 
 ## レシピ
 

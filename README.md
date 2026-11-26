@@ -86,12 +86,13 @@ Rerunning `install.sh --wrapper` syncs the wrapper's `scripts/` shims, removes r
 
 ## Writing Wrapper Checks
 
-Put executable checks under the wrapper's `./guardrails/scope{1..4}*/`; `./scripts/guardrail-runner.sh --help` lists the environment they get. A check can source `"$GUARDRAIL_HELPERS"` (shipped with this repository, so `git pull` updates it) for two helpers:
+Put executable checks under the wrapper's `./guardrails/scope{1..4}*/`; `./scripts/guardrail-runner.sh --help` lists the environment they get. A check can source `"$GUARDRAIL_HELPERS"` (shipped with this repository, so `git pull` updates it) for these helpers:
 
-- `guardrail_excepted <rule> <path>`: succeeds for an exact entry in `./guardrails/exceptions.yaml` with `reason`, `approved_by`, and an unexpired `expires`, the same rules as the built-in `cleanliness-gate` exceptions.
+- `guardrail_finding <rule> <path> <key> <message>`: reports one finding and returns 0 when an exception in `./guardrails/exceptions.yaml` covers it, 1 otherwise. On a violation it prints the message and the key. Build the key from the finding's content, not its line number (for example the offending line's text), so it stays the same when lines move. An exception covers the finding when its `rule` and `path` match exactly and it has `reason`, `approved_by`, and an unexpired `expires`. An entry without `match` covers the whole file. An entry with `match:` and `max:` (always together; `max` is an integer of 1 or more) covers only findings whose key contains `match` (case-sensitive plain text, no wildcards or regular expressions), and at most `max` of them; one more fails the runner. After all checks, the runner warns about an entry with `match` that covered nothing while its path is in the diff (with `--scope all` only), so a stale entry gets noticed without failing other branches that share `exceptions.yaml`.
+- `guardrail_excepted <rule> <path>`: succeeds for an exact entry without `match` in `./guardrails/exceptions.yaml` with `reason`, `approved_by`, and an unexpired `expires`, the same rules as the built-in `cleanliness-gate` exceptions.
 - `guardrail_ratchet <name> <count> [<violations-file>]`: the Scope 4 ratchet. It fails when the count exceeds the baseline for the merge base, and lists the new violations when you pass a file. A count of 0 always passes (Strict 0). With no baseline it fails until a human runs `--update-baseline`, which records the current count.
 
-New wrappers get one disabled example of each, `guardrails/scope1-diff/example-no-raw-sql.sh` and `guardrails/scope4-invariants/example-todo-ratchet.sh`: `chmod +x` one to turn it on. Examples belong to the wrapper, so `install.sh --wrapper` does not sync them.
+New wrappers get one disabled example of each, `guardrails/scope1-diff/example-no-raw-sql.sh` and `guardrails/scope4-invariants/example-todo-ratchet.sh`: `chmod +x` one to turn it on. Copy the `match:` example in the template's `exceptions.yaml` to allow one finding instead of a whole file. Examples belong to the wrapper, so `install.sh --wrapper` does not sync them.
 
 ## Recipes
 

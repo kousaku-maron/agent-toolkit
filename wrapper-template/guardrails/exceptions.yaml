@@ -8,6 +8,18 @@
 #     reason: "Legacy query scheduled for replacement in Q2"
 #     approved_by: "<your-github-handle>"
 #     expires: "2026-12-31"
+#   # With match and max (always together), the entry covers only the findings
+#   # whose key contains match (case-sensitive, plain text, no wildcards), and
+#   # at most max of them; one more fails the runner. A failing check prints
+#   # each finding's key: paste the part that names it. The runner warns when
+#   # the path is in the diff but the entry matched no finding.
+#   - rule: "no-raw-sql"
+#     path: "src/db/queries.ts"
+#     match: "FROM orders_archive"
+#     max: 1
+#     reason: "One read from the archive table until the export job ships"
+#     approved_by: "<your-github-handle>"
+#     expires: "2026-12-31"
 #   # Lets the built-in cleanliness check of ./scripts/guardrail-runner.sh accept an edit to one team-owned path
 #   # that matches its forbidden list. Exact path only; add it only after the
 #   # human explicitly approves the task's need to edit that path.

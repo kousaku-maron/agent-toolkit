@@ -240,7 +240,7 @@ reset_case
 echo 'db.run("SELECT id FROM users")' > "$WRAPPER/app/src/report.ts"
 write_sql_exception "src/report.ts" "$FUTURE"
 expect pass "approved no-raw-sql exception lets the custom check pass" --scope 1
-expect_output "custom check reports the exception it used" "allowed by exception: src/report.ts"
+expect_output "custom check reports the exception it used" "excepted by exceptions.yaml:2: src/report.ts"
 
 reset_case
 echo 'db.run("SELECT id FROM users")' > "$WRAPPER/app/src/report.ts"
@@ -279,7 +279,125 @@ exceptions:
     reason: "Legacy query"
 EOT
 expect pass "custom check finds its exception among several entries" --scope 1
-expect_output "custom check reports the exception it used among several" "allowed by exception: src/report.ts"
+expect_output "custom check reports the exception it used among several" "excepted by exceptions.yaml:7: src/report.ts"
+
+# --- match and max: an exception that covers only the findings whose key
+# (here the line's text) contains match, at most max of them.
+write_match_exception() {
+  # write_match_exception <match line or ""> <max line or "">
+  {
+    printf 'exceptions:\n  - rule: "no-raw-sql"\n    path: "src/report.ts"\n'
+    [[ -z "$1" ]] || printf '    %s\n' "$1"
+    [[ -z "$2" ]] || printf '    %s\n' "$2"
+    printf '    reason: "One approved query"\n    approved_by: "someone"\n    expires: "%s"\n' "$FUTURE"
+  } > "$WRAPPER/guardrails/exceptions.yaml"
+}
+two_queries() {
+  printf '%s\n' 'db.run("SELECT id FROM orders")' 'db.run("SELECT * FROM users")' > "$WRAPPER/app/src/report.ts"
+}
+
+reset_case
+two_queries
+write_sql_exception "src/report.ts" "$FUTURE"
+expect pass "match: an entry without match still covers every finding in the file"
+
+reset_case
+echo 'db.run("SELECT id FROM orders")' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "FROM orders"' 'max: 1'
+expect pass "match: the entry covers the finding whose key contains match"
+expect_output "match: the covered finding names the entry and its key" 'excepted by exceptions.yaml:2: src/report.ts (key: db.run("SELECT id FROM orders"))'
+
+reset_case
+two_queries
+write_match_exception 'match: "FROM orders"' 'max: 1'
+expect fail "match: another finding in the same file is not covered"
+expect_output "match: the uncovered finding prints its key to copy into match" 'key: db.run("SELECT * FROM users")'
+
+reset_case
+echo 'db.run("SELECT id FROM orders")' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "from orders"' 'max: 1'
+expect fail "match: comparison is case-sensitive"
+
+reset_case
+echo 'db.run("SELECT * FROM users")' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "SELECT * FROM"' 'max: 1'
+expect pass "match: * in match is a literal character, not a wildcard"
+
+reset_case
+printf '%s\n' 'db.run("SELECT id FROM orders")' 'db.run("SELECT total FROM orders")' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "FROM orders"' 'max: 1'
+expect fail "max: more findings than max fail the run"
+expect_output "max: the check names the overused entry" "exceptions.yaml:2 already covers max=1 finding(s)"
+expect_output "max: the runner names the overused entry" 'FAIL: [exceptions] exceptions.yaml:2 (rule=no-raw-sql path=src/report.ts match="FROM orders" max=1) matched 2 finding(s), more than max'
+
+reset_case
+printf '%s\n' 'db.run("SELECT id FROM orders")' 'db.run("SELECT total FROM orders")' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "FROM orders"' 'max: 2'
+expect pass "max: findings up to max pass"
+
+reset_case
+echo 'db.run("SELECT id FROM orders")' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "FROM orders"' ''
+expect fail "config: match without max disables the entry"
+expect_output "config: the runner notes match without max" "exceptions.yaml:2 rule=no-raw-sql path=src/report.ts (match and max go together"
+
+reset_case
+echo 'db.run("SELECT id FROM orders")' > "$WRAPPER/app/src/report.ts"
+write_match_exception '' 'max: 1'
+expect fail "config: max without match disables the entry"
+expect_output "config: the runner notes max without match" "(match and max go together"
+
+reset_case
+echo 'db.run("SELECT id FROM orders")' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "FROM orders"' 'max: 0'
+expect fail "config: max below 1 disables the entry"
+expect_output "config: the runner notes the invalid max" "(max must be an integer of 1 or more: 0)"
+
+reset_case
+echo 'const ok = 1' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "FROM orders"' 'max: 1'
+expect pass "unused: an entry whose path is in the diff but matched nothing passes"
+expect_output "unused: it is reported as a warning" 'WARN: [exceptions] exceptions.yaml:2 (rule=no-raw-sql path=src/report.ts match="FROM orders" max=1) matched no finding'
+
+reset_case
+write_match_exception 'match: "FROM orders"' 'max: 1'
+expect pass "unused: an entry whose path is not in the diff passes"
+if grep -Fq "WARN: [exceptions]" "$SANDBOX/out.txt"; then
+  echo "FAIL - unused: an entry for another branch's file is not reported"; FAILURES=$((FAILURES + 1))
+else
+  echo "ok   - unused: an entry for another branch's file is not reported"
+fi
+
+reset_case
+echo "change" >> "$WRAPPER/app/.agents/skill.md"
+cat > "$WRAPPER/guardrails/exceptions.yaml" <<EOT
+exceptions:
+  - rule: "cleanliness-gate"
+    path: ".agents/skill.md"
+    match: "skill"
+    max: 1
+    reason: "Team asked for this edit"
+    approved_by: "someone"
+    expires: "$FUTURE"
+EOT
+expect fail "an entry with match never covers a whole path (guardrail_excepted, cleanliness)"
+
+# A check that calls guardrail_finding in a pipe's subshell and ignores its
+# result: max still holds, because the runner counts the recorded findings.
+cat > "$WRAPPER/guardrails/scope1-diff/sloppy.sh" <<'EOT'
+#!/usr/bin/env bash
+. "$GUARDRAIL_HELPERS"
+printf 'a FROM orders\nb FROM orders\n' | while IFS= read -r k; do
+  guardrail_finding no-raw-sql src/report.ts "$k" "raw SQL" || true
+done
+exit 0
+EOT
+chmod +x "$WRAPPER/guardrails/scope1-diff/sloppy.sh"
+reset_case
+write_match_exception 'match: "FROM orders"' 'max: 1'
+expect fail "max: holds across subshells even when the check ignores the result"
+expect_output "max: the runner reports the overuse" "matched 2 finding(s), more than max"
+rm -f "$WRAPPER/guardrails/scope1-diff/sloppy.sh"
 
 rm -f "$WRAPPER/guardrails/scope1-diff/example-no-raw-sql.sh"
 cp "$TEMPLATE/scope4-invariants/example-todo-ratchet.sh" "$WRAPPER/guardrails/scope4-invariants/"

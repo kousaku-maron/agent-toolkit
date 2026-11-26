@@ -38,11 +38,18 @@ Check script contract:
 
   Exported environment variables for every check script:
     WRAPPER_ROOT, TARGET_DIR, BASE_REF, BASE_SHA, CHANGED_FILES_FILE,
-    BASELINE_FILE, BASELINE_DIR, IMPACT_OUT, UPDATE_BASELINE, GUARDRAIL_HELPERS
+    BASELINE_FILE, BASELINE_DIR, IMPACT_OUT, UPDATE_BASELINE, GUARDRAIL_HELPERS,
+    GUARDRAIL_FINDINGS_FILE
 
   Helpers: `. "$GUARDRAIL_HELPERS"`, then
+    guardrail_finding <rule> <path> <key> <msg>  report one finding; 0 when an
+                                                 approved, unexpired entry in
+                                                 ./guardrails/exceptions.yaml covers
+                                                 it (same rule and path, and key
+                                                 contains its match, up to max),
+                                                 1 after printing msg and key
     guardrail_excepted <rule> <path>             exact, approved, unexpired entry
-                                                 in ./guardrails/exceptions.yaml
+                                                 without match
     guardrail_ratchet <name> <count> [<list>]    fail when count exceeds the
                                                  baseline in BASELINE_DIR; 0 always
                                                  passes; no baseline fails until
@@ -151,6 +158,8 @@ BASELINE_DIR="$WRAPPER_ROOT/artifacts/baselines/${BASE_SHA}"
 GUARDRAIL_HELPERS="$SCRIPT_DIR/lib/check-helpers.sh"
 
 TMP_DIR="$(mktemp -d)"
+GUARDRAIL_FINDINGS_FILE="$TMP_DIR/findings.tsv"
+: > "$GUARDRAIL_FINDINGS_FILE"
 RUNNER_FINISHED="0"
 # Bash 3.2 exits 0 after this trap when set -u aborts on an unset array
 # element, so the runner fails unless it reached its PASS line.
@@ -164,7 +173,7 @@ CHANGED_FILES_FILE="$TMP_DIR/changed-files.txt"
   git -C "$TARGET_DIR" ls-files --others --exclude-standard
 } | LC_ALL=C sort -u > "$CHANGED_FILES_FILE"
 
-export WRAPPER_ROOT TARGET_DIR BASE_REF BASE_SHA CHANGED_FILES_FILE BASELINE_FILE BASELINE_DIR IMPACT_OUT UPDATE_BASELINE GUARDRAIL_HELPERS
+export WRAPPER_ROOT TARGET_DIR BASE_REF BASE_SHA CHANGED_FILES_FILE BASELINE_FILE BASELINE_DIR IMPACT_OUT UPDATE_BASELINE GUARDRAIL_HELPERS GUARDRAIL_FINDINGS_FILE
 
 FAILURES=0
 EXECUTED=0
@@ -215,7 +224,7 @@ if [[ ${#EXPIRED_EXCEPTIONS[@]} -gt 0 ]]; then
   done
 fi
 if [[ ${#IGNORED_EXCEPTIONS[@]} -gt 0 ]]; then
-  echo "NOTE: Ignored guardrail exceptions in $EXCEPTIONS_FILE (each needs reason, approved_by, and an unexpired expires):" >&2
+  echo "NOTE: Ignored guardrail exceptions in $EXCEPTIONS_FILE:" >&2
   printf '  - %s\n' "${IGNORED_EXCEPTIONS[@]}" >&2
 fi
 
@@ -266,6 +275,22 @@ fi
 if [[ "$SCOPE" == "all" || "$SCOPE" == "4" ]]; then
   run_scope_dir 4 "./guardrails/scope4-invariants" 0
 fi
+
+# Entries with match, against the findings the checks reported through
+# guardrail_finding. An unused entry is only a warning: exceptions.yaml is
+# shared by every branch, so an entry for another branch is unused here. Its
+# path in this diff means the key changed or the change is gone.
+while IFS="$EXC_SEP" read -r e_rule e_path e_match e_max e_line; do
+  [[ -n "$e_rule" && -n "$e_match" ]] || continue
+  e_id="exceptions.yaml:$e_line (rule=$e_rule path=$e_path match=\"$e_match\" max=$e_max)"
+  e_used="$(awk -F'\t' -v n="$e_line" '$5 == n { c++ } END { print c + 0 }' "$GUARDRAIL_FINDINGS_FILE")"
+  if [[ "$e_used" -gt "$e_max" ]]; then
+    echo "FAIL: [exceptions] $e_id matched $e_used finding(s), more than max. Narrow match, or ask a human to raise max." >&2
+    FAILURES=$((FAILURES + 1))
+  elif [[ "$e_used" -eq 0 && "$SCOPE" == "all" ]] && grep -Fxq -- "$e_path" "$CHANGED_FILES_FILE"; then
+    echo "WARN: [exceptions] $e_id matched no finding, though its path is in this diff. The key changed or the change is gone: fix match or remove the entry." >&2
+  fi
+done <<< "$ACTIVE_EXCEPTIONS"
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "FAIL: guardrail-runner finished with $FAILURES failure(s) across $EXECUTED check(s)." >&2
