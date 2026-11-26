@@ -30,6 +30,8 @@ Options:
   --impact-out <path>   File for Scope 3 unchanged impact candidates (default: ./artifacts/impact-candidates.txt)
   --update-baseline     Let Scope 4 checks record their current counts as the baseline
                         for this merge base (./artifacts/baselines/<merge-base-sha>/)
+  --fail-unchecked      Fail on a check that exits 75 instead of warning
+                        (also GUARDRAIL_FAIL_UNCHECKED=1)
   -h, --help            Show this help
 
 Check script contract:
@@ -38,6 +40,15 @@ Check script contract:
     scope2-cochange/    Co-change / completeness checks
     scope3-impact/      Emit unchanged affected paths/symbols (one per line) to stdout
     scope4-invariants/  Repo/domain-wide invariants (Strict 0 or Baseline/Ratchet)
+
+  A check's exit code is its result:
+    0     passed
+    75    not checked: something it needs is missing on this machine (Docker, a
+          toolchain). A warning, not a pass; --fail-unchecked makes it a failure
+    other failed
+  Its output streams through with stderr merged into stdout (Scope 3: stderr
+  only, since stdout is the impact list). Each run appends its date, rule,
+  target HEAD, exit code, and seconds to ./artifacts/guardrail-timings.tsv.
 
   A check's rule is its file name without the extension. A requires entry in
   ./guardrails/exceptions.yaml skips that rule's check until the target holds
@@ -71,6 +82,13 @@ Check script contract:
                                                  baseline in BASELINE_DIR; 0 always
                                                  passes; no baseline fails until
                                                  --update-baseline records one
+    guardrail_diff_matches [--added|--removed] [--path <pathspec>]... <ERE>
+                                                 0 when a line added or removed
+                                                 since BASE_SHA matches (untracked
+                                                 files count as added), 1 when none
+                                                 does, 2 on a usage or git error.
+                                                 Use it, not `git diff | grep -q`,
+                                                 which SIGPIPE turns into no match
 EOF
 }
 
@@ -88,6 +106,7 @@ BASE_REF=""
 SCOPE="all"
 IMPACT_OUT="./artifacts/impact-candidates.txt"
 UPDATE_BASELINE="0"
+FAIL_UNCHECKED="${GUARDRAIL_FAIL_UNCHECKED:-0}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -113,6 +132,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --update-baseline)
       UPDATE_BASELINE="1"
+      shift
+      ;;
+    --fail-unchecked)
+      FAIL_UNCHECKED="1"
       shift
       ;;
     -h|--help)
@@ -173,6 +196,8 @@ mkdir -p ./artifacts/baselines "$(dirname "$IMPACT_OUT")"
 BASELINE_FILE="$WRAPPER_ROOT/artifacts/baselines/${BASE_SHA}.json"
 BASELINE_DIR="$WRAPPER_ROOT/artifacts/baselines/${BASE_SHA}"
 GUARDRAIL_HELPERS="$SCRIPT_DIR/lib/check-helpers.sh"
+TIMINGS_FILE="$WRAPPER_ROOT/artifacts/guardrail-timings.tsv"
+TARGET_HEAD="$(git -C "$TARGET_DIR" rev-parse --verify -q HEAD || echo unborn)"
 
 TMP_DIR="$(mktemp -d)"
 GUARDRAIL_FINDINGS_FILE="$TMP_DIR/findings.tsv"
@@ -194,8 +219,27 @@ export WRAPPER_ROOT TARGET_DIR BASE_REF BASE_SHA CHANGED_FILES_FILE BASELINE_FIL
 
 FAILURES=0
 EXECUTED=0
+UNCHECKED=0
 SKIPPED=0
 SEEN_RULES=" "
+UNCHECKED_REPORT="$TMP_DIR/unchecked.txt"
+: > "$UNCHECKED_REPORT"
+
+# The one place a wrapper check's exit code becomes its outcome. 3 stays a
+# failure on purpose: only 75 (sysexits EX_TEMPFAIL) means "could not run here".
+check_outcome() {
+  case "$1" in
+    0) echo pass ;;
+    75) if [[ "$FAIL_UNCHECKED" == "1" ]]; then echo fail; else echo unchecked; fi ;;
+    *) echo fail ;;
+  esac
+}
+
+record_timing() {
+  # record_timing <rule> <exit code> <seconds>
+  [[ -f "$TIMINGS_FILE" ]] || printf 'datetime\trule\ttarget_head\texit\tseconds\n' > "$TIMINGS_FILE"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$1" "$TARGET_HEAD" "$2" "$3" >> "$TIMINGS_FILE"
+}
 
 run_scope_dir() {
   local scope_num="$1"
@@ -204,7 +248,8 @@ run_scope_dir() {
 
   [[ -d "$dir" ]] || return 0
 
-  local script rule ln
+  local script rule ln rc started seconds
+  local log="$TMP_DIR/check.log" out_file="$TMP_DIR/impact-out.txt"
   local found=0
   while IFS= read -r script; do
     [[ -z "$script" ]] && continue
@@ -228,22 +273,42 @@ run_scope_dir() {
     for ln in $REQ_MET; do
       echo "WARN: [requires] exceptions.yaml:$ln (rule=$rule): every requirement is in the merge base too, so the feature has merged and the entry does nothing. Remove it." >&2
     done
-    EXECUTED=$((EXECUTED + 1))
     echo "[scope$scope_num] Running $script"
+    # tee keeps the output for the not-checked report; pipefail gives the check's code.
+    rc=0
+    started="$(date +%s)"
     if [[ "$capture_impact" == "1" ]]; then
-      local out_file="$TMP_DIR/impact-$(basename "$script").txt"
-      if "$script" > "$out_file"; then
-        cat "$out_file" >> "$TMP_DIR/impact-raw.txt"
-      else
-        echo "FAIL: [scope$scope_num] $script exited non-zero" >&2
-        FAILURES=$((FAILURES + 1))
-      fi
+      "$script" 2>&1 > "$out_file" | tee "$log" >&2 || rc=$?
     else
-      if ! "$script"; then
-        echo "FAIL: [scope$scope_num] $script exited non-zero" >&2
-        FAILURES=$((FAILURES + 1))
-      fi
+      "$script" 2>&1 | tee "$log" || rc=$?
     fi
+    seconds=$(( $(date +%s) - started ))
+    echo "[scope$scope_num] $rule: exit $rc in ${seconds}s"
+    record_timing "$rule" "$rc" "$seconds"
+    case "$(check_outcome "$rc")" in
+      pass)
+        EXECUTED=$((EXECUTED + 1))
+        if [[ "$capture_impact" == "1" ]]; then
+          cat "$out_file" >> "$TMP_DIR/impact-raw.txt"
+        fi
+        ;;
+      unchecked)
+        UNCHECKED=$((UNCHECKED + 1))
+        {
+          echo "WARN: [scope$scope_num] $script exited 75: not checked on this machine (--fail-unchecked makes this a failure)"
+          tail -n 5 "$log" | sed 's/^/    /'
+        } >> "$UNCHECKED_REPORT"
+        ;;
+      fail)
+        EXECUTED=$((EXECUTED + 1))
+        FAILURES=$((FAILURES + 1))
+        if [[ "$rc" == "75" ]]; then
+          echo "FAIL: [scope$scope_num] $script exited 75 (not checked on this machine), a failure under --fail-unchecked or GUARDRAIL_FAIL_UNCHECKED=1" >&2
+        else
+          echo "FAIL: [scope$scope_num] $script exited non-zero" >&2
+        fi
+        ;;
+    esac
   done < <(find "$dir" -maxdepth 1 -type f | LC_ALL=C sort)
 
   if [[ "$found" == "0" ]]; then
@@ -343,10 +408,12 @@ if [[ "$SCOPE" == "all" ]]; then
   done <<< "$REQUIRES_ACTIVE"
 fi
 
+cat "$UNCHECKED_REPORT" >&2
+
 if [[ "$FAILURES" -gt 0 ]]; then
-  echo "FAIL: guardrail-runner finished with $FAILURES failure(s) across $EXECUTED check(s), $SKIPPED skipped by requires." >&2
+  echo "FAIL: guardrail-runner finished with $FAILURES failure(s) across $EXECUTED check(s), $UNCHECKED not checked, $SKIPPED skipped by requires." >&2
   exit 1
 fi
 
 RUNNER_FINISHED="1"
-echo "PASS: guardrail-runner ($EXECUTED check(s) passed, $SKIPPED skipped by requires; baseline=$BASELINE_FILE)"
+echo "PASS: guardrail-runner ($EXECUTED check(s) passed, $UNCHECKED not checked, $SKIPPED skipped by requires; baseline=$BASELINE_FILE)"

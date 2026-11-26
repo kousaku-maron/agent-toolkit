@@ -552,6 +552,189 @@ expect_no_output "requires: a partly merged entry is not unused" "WARN: [require
 
 rm -f "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh"
 
+# --- Exit codes: 0 passed, 75 not checked on this machine, anything else failed.
+write_check() {
+  # write_check <name> <exit code>: a scope1 check that prints 7 lines, then exits
+  cat > "$WRAPPER/guardrails/scope1-diff/$1.sh" <<EOT
+#!/usr/bin/env bash
+for i in 1 2 3 4 5 6; do echo "$1: line \$i"; done
+echo "$1: docker is not installed" >&2
+exit $2
+EOT
+  chmod +x "$WRAPPER/guardrails/scope1-diff/$1.sh"
+}
+NOT_CHECKED_WARN="WARN: [scope1] ./guardrails/scope1-diff/needs-docker.sh exited 75: not checked on this machine (--fail-unchecked makes this a failure)"
+
+reset_case
+write_check needs-docker 75
+expect pass "exit 75: a check that could not run does not fail the run" --scope 1
+expect_output "exit 75: the summary counts it as not checked" "1 check(s) passed, 1 not checked, 0 skipped by requires"
+expect_output "exit 75: a warning names the check and the flag" "$NOT_CHECKED_WARN"
+expect_output "exit 75: the warning quotes the check's last output line" "    needs-docker: docker is not installed"
+expect_no_output "exit 75: the warning keeps only the last 5 lines" "    needs-docker: line 1"
+
+expect fail "exit 75: --fail-unchecked fails the run" --scope 1 --fail-unchecked
+expect_output "exit 75: the failure names the flag" "exited 75 (not checked on this machine), a failure under --fail-unchecked"
+
+export GUARDRAIL_FAIL_UNCHECKED=1
+expect fail "exit 75: GUARDRAIL_FAIL_UNCHECKED=1 fails the run" --scope 1
+unset GUARDRAIL_FAIL_UNCHECKED
+rm -f "$WRAPPER/guardrails/scope1-diff/needs-docker.sh"
+
+reset_case
+write_check exits-three 3
+expect fail "exit 3 is a failure, not 'not checked'"
+expect_output "exit 3: reported as a failed check" "FAIL: [scope1] ./guardrails/scope1-diff/exits-three.sh exited non-zero"
+rm -f "$WRAPPER/guardrails/scope1-diff/exits-three.sh"
+
+reset_case
+rm -f "$WRAPPER/artifacts/guardrail-timings.tsv"
+write_check needs-docker 75
+write_check quick-pass 0
+cat > "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh" <<'EOT'
+#!/usr/bin/env bash
+echo "widget-invariants ran"
+EOT
+chmod +x "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh"
+write_requires "$FUTURE" '- file: "src/not-yet.go"'
+expect pass "a requires skip and an exit 75 are counted apart"
+expect_output "the summary counts each kind once" "2 check(s) passed, 1 not checked, 1 skipped by requires"
+expect_output "timings: the run prints each check's time" "[scope1] quick-pass: exit 0 in"
+TIMINGS="$WRAPPER/artifacts/guardrail-timings.tsv"
+TARGET_HEAD="$(git -C "$WRAPPER/app" rev-parse HEAD)"
+expect_timing() {
+  # expect_timing <case name> <awk condition on the TSV rows>
+  if [[ -f "$TIMINGS" ]] && awk -F'\t' -v head="$TARGET_HEAD" "$2 { found = 1 } END { exit !found }" "$TIMINGS"; then
+    echo "ok   - $1"
+  else
+    echo "FAIL - $1"; sed 's/^/       /' "$TIMINGS" 2>/dev/null || true; FAILURES=$((FAILURES + 1))
+  fi
+}
+expect_timing "timings: a new file starts with a header" 'NR == 1 && $0 == "datetime\trule\ttarget_head\texit\tseconds"'
+expect_timing "timings: a row has the rule, target HEAD, exit code, and seconds" '$2 == "quick-pass" && $3 == head && $4 == "0" && $5 ~ /^[0-9]+$/'
+expect_timing "timings: an exit 75 is recorded too" '$2 == "needs-docker" && $4 == "75"'
+if grep -Fq "widget-invariants" "$TIMINGS"; then
+  echo "FAIL - timings: a check skipped by requires gets no row"; FAILURES=$((FAILURES + 1))
+else
+  echo "ok   - timings: a check skipped by requires gets no row"
+fi
+rm -f "$WRAPPER/guardrails/scope1-diff/needs-docker.sh" "$WRAPPER/guardrails/scope1-diff/quick-pass.sh" \
+  "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh"
+
+# Scope 3: stdout is the impact list, stderr streams through.
+mkdir -p "$WRAPPER/guardrails/scope3-impact"
+write_impact_check() {
+  # write_impact_check <exit code>
+  printf '#!/usr/bin/env bash\necho "src/caller.ts"\necho "callers: scanned 1 file" >&2\nexit %s\n' "$1" \
+    > "$WRAPPER/guardrails/scope3-impact/callers.sh"
+  chmod +x "$WRAPPER/guardrails/scope3-impact/callers.sh"
+}
+IMPACT="$WRAPPER/artifacts/impact-candidates.txt"
+
+reset_case
+write_impact_check 0
+expect pass "scope 3: a passing check writes its impact list" --scope 3
+expect_output "scope 3: its stderr reaches the terminal" "callers: scanned 1 file"
+expect_no_output "scope 3: its stdout stays out of the terminal" "src/caller.ts"
+if [[ "$(cat "$IMPACT")" == "src/caller.ts" ]]; then
+  echo "ok   - scope 3: the impact file holds the check's stdout"
+else
+  echo "FAIL - scope 3: the impact file holds the check's stdout"; FAILURES=$((FAILURES + 1))
+fi
+
+reset_case
+write_impact_check 75
+expect pass "scope 3: an exit 75 does not fail the run" --scope 3
+expect_output "scope 3: the warning quotes the check's stderr" "    callers: scanned 1 file"
+if [[ ! -s "$IMPACT" ]]; then
+  echo "ok   - scope 3: a check that was not checked adds no impact candidates"
+else
+  echo "FAIL - scope 3: a check that was not checked adds no impact candidates"; FAILURES=$((FAILURES + 1))
+fi
+rm -rf "$WRAPPER/guardrails/scope3-impact"
+
+# --- guardrail_diff_matches, called the way a check calls it.
+mkdir -p "$SANDBOX/tmp"
+diff_matches() {
+  # diff_matches <want 0|1|2> <case name> [guardrail_diff_matches args...]
+  local want="$1" name="$2" got=0
+  shift 2
+  (
+    export TARGET_DIR="$WRAPPER/app" BASE_SHA="$DIFF_BASE" WRAPPER_ROOT="$WRAPPER" TMPDIR="$SANDBOX/tmp"
+    export GUARDRAIL_FINDINGS_FILE="$SANDBOX/findings.tsv"
+    . "$(dirname "$RUNNER")/lib/check-helpers.sh"
+    guardrail_diff_matches "$@"
+  ) >"$SANDBOX/out.txt" 2>&1 || got=$?
+  if [[ "$got" == "$want" ]]; then
+    echo "ok   - $name"
+  else
+    echo "FAIL - $name (want $want, got $got)"
+    sed 's/^/       /' "$SANDBOX/out.txt"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+reset_case
+mkdir -p "$WRAPPER/app/docs"
+printf 'removed_marker\n--minusminus_marker\nstay\n' > "$WRAPPER/app/src/diffme.ts"
+printf 'docs\n' > "$WRAPPER/app/docs/notes.md"
+git -C "$WRAPPER/app" add -A
+git -C "$WRAPPER/app" commit -qm "diff fixtures"
+git -C "$WRAPPER/app" update-ref refs/remotes/origin/HEAD HEAD
+DIFF_BASE="$(git -C "$WRAPPER/app" rev-parse HEAD)"
+printf 'added_marker\n++plusplus_marker\nstay\n' > "$WRAPPER/app/src/diffme.ts"
+echo "docs_marker" >> "$WRAPPER/app/docs/notes.md"
+printf 'untracked_marker' > "$WRAPPER/app/src/new.ts"
+
+diff_matches 0 "diff: an added line matches by default" 'added_marker'
+diff_matches 0 "diff: a removed line matches by default" 'removed_marker'
+diff_matches 1 "diff: an unchanged line is not in the diff" 'stay'
+diff_matches 0 "diff: --added finds an added line" --added 'added_marker'
+diff_matches 1 "diff: --added skips removed lines" --added 'removed_marker'
+diff_matches 0 "diff: --removed finds a removed line" --removed 'removed_marker'
+diff_matches 1 "diff: --removed skips added lines" --removed 'added_marker'
+diff_matches 0 "diff: --path keeps lines under the pathspec" --path docs 'docs_marker'
+diff_matches 1 "diff: --path drops lines elsewhere" --path docs 'added_marker'
+diff_matches 0 "diff: untracked file content counts as added" --added '^untracked_marker$'
+diff_matches 1 "diff: untracked file content is never removed" --removed 'untracked_marker'
+diff_matches 1 "diff: --path filters untracked files too" --path docs 'untracked_marker'
+diff_matches 0 "diff: an added line starting with ++ keeps it" --added '^[+][+]plusplus_marker$'
+diff_matches 0 "diff: a removed line starting with -- keeps it" --removed '^--minusminus_marker$'
+diff_matches 1 "diff: +++ file headers are not content" '^[+][+] b/'
+diff_matches 1 "diff: --- file headers are not content" '^-- a/'
+diff_matches 1 "diff: diff --git and @@ lines are not content" '(^diff |^@@)'
+diff_matches 2 "diff: no pattern is a usage error"
+diff_matches 2 "diff: an unknown option is a usage error" --both 'x'
+DIFF_BASE="0000000000000000000000000000000000000000"
+diff_matches 2 "diff: a bad BASE_SHA is an error, not 'no match'" 'added_marker'
+expect_output "diff: the error is reported" "FAIL: [guardrail_diff_matches]"
+DIFF_BASE=""
+diff_matches 2 "diff: an unset BASE_SHA is an error" 'added_marker'
+DIFF_BASE="unborn"
+diff_matches 0 "diff: unborn base searches untracked files" 'untracked_marker'
+diff_matches 1 "diff: unborn base has no tracked changes" 'added_marker'
+if [[ -z "$(ls -A "$SANDBOX/tmp")" ]]; then
+  echo "ok   - diff: temp files are removed"
+else
+  echo "FAIL - diff: temp files are removed (left: $(ls -A "$SANDBOX/tmp"))"; FAILURES=$((FAILURES + 1))
+fi
+
+# The SIGPIPE trap: grep -q exits at the first match, git dies writing the
+# rest, and pipefail reports the pipe failed, so a match reads as "no match".
+reset_case
+echo "sigpipe_marker" > "$WRAPPER/app/src/a-first.ts"
+awk 'BEGIN { for (i = 0; i < 200000; i++) printf "line %d of a large generated change\n", i }' > "$WRAPPER/app/src/zz-big.txt"
+git -C "$WRAPPER/app" add -A
+DIFF_BASE="$(git -C "$WRAPPER/app" rev-parse HEAD)"
+old_rc=0
+(set -o pipefail; git -C "$WRAPPER/app" diff "$DIFF_BASE" | grep -q sigpipe_marker) || old_rc=$?
+if [[ "$old_rc" != "0" ]]; then
+  echo "ok   - sigpipe: 'git diff | grep -q' misses a match near the top of a large diff (exit $old_rc)"
+else
+  echo "FAIL - sigpipe: 'git diff | grep -q' found the match; make the diff bigger so it reproduces"; FAILURES=$((FAILURES + 1))
+fi
+diff_matches 0 "sigpipe: guardrail_diff_matches finds the same match" 'sigpipe_marker'
+
 reset_case
 git -C "$WRAPPER" init -q
 expect pass "wrapper repository without linked worktrees"
