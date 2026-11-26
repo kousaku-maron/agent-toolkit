@@ -50,8 +50,8 @@ Check script contract:
       approved_by: "..."
       expires: "YYYY-MM-DD"
   An item in the merge base but not the target fails the check instead of
-  skipping it. Once every item is present the runner warns that the entry is
-  unused. Malformed, incomplete, or expired entries fail the run.
+  skipping it. Once every item is in the merge base too (the feature merged)
+  the runner warns that the entry is unused. Malformed, incomplete, or expired entries fail the run.
 
   Exported environment variables for every check script:
     WRAPPER_ROOT, TARGET_DIR, BASE_REF, BASE_SHA, CHANGED_FILES_FILE,
@@ -226,7 +226,7 @@ run_scope_dir() {
       continue
     fi
     for ln in $REQ_MET; do
-      echo "WARN: [requires] exceptions.yaml:$ln (rule=$rule): every requirement is in the target and the check runs, so the entry does nothing. Remove it." >&2
+      echo "WARN: [requires] exceptions.yaml:$ln (rule=$rule): every requirement is in the merge base too, so the feature has merged and the entry does nothing. Remove it." >&2
     done
     EXECUTED=$((EXECUTED + 1))
     echo "[scope$scope_num] Running $script"

@@ -26,7 +26,7 @@
 #   # file: the path exists; grep: the path contains the text (fixed string,
 #   # both values double-quoted). An item in the merge base but not the target
 #   # fails instead of skipping (the branch removed it). The runner warns once
-#   # every item is present: then remove the entry.
+#   # every item is in the merge base too (the feature merged): then remove it.
 #   - rule: "widget-invariants"
 #     requires:
 #       - file: "src/widget/repo.go"

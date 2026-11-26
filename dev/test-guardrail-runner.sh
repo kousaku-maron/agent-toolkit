@@ -481,7 +481,7 @@ echo "change" >> "$WRAPPER/app/.agents/skill.md"
 write_requires "$FUTURE" "$REQ_FILE" "$REQ_GREP"
 expect pass "requires: met in the target runs the check (later entry still parses)"
 expect_output "requires: the met check ran" "widget-invariants ran"
-expect_output "requires: a met entry is reported as unused" "WARN: [requires] exceptions.yaml:2 (rule=widget-invariants): every requirement is in the target"
+expect_no_output "requires: met in the target but not the base (feature branch) is not unused" "WARN: [requires]"
 expect_output "requires: the summary counts no skip" "0 skipped by requires"
 
 reset_case
@@ -545,6 +545,15 @@ reset_case
 write_requires "$FUTURE" "$REQ_FILE" "$REQ_GREP"
 expect pass "requires: met through the merge base runs the check"
 expect_output "requires: the check ran on the base content" "widget-invariants ran"
+expect_output "requires: met in the merge base (feature merged) is reported as unused" "WARN: [requires] exceptions.yaml:2 (rule=widget-invariants): every requirement is in the merge base too"
+
+# The file merged, but one item's text exists only on this branch: not unused.
+reset_case
+echo 'func NewWidgetCache() {}' >> "$WRAPPER/app/src/widget/repo.go"
+write_requires "$FUTURE" "$REQ_FILE" '- grep: { path: "src/widget/repo.go", text: "func NewWidgetCache(" }'
+expect pass "requires: one item only in the target runs the check"
+expect_output "requires: the partly merged check ran" "widget-invariants ran"
+expect_no_output "requires: a partly merged entry is not unused" "WARN: [requires]"
 
 rm -f "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh"
 
