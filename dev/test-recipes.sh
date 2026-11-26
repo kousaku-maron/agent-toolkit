@@ -6,7 +6,9 @@ set -euo pipefail
 #
 #   ./dev/test-recipes.sh
 
-ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+. "$SCRIPT_DIR/lib/system-bash.sh"
+ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 GATE="$ROOT/recipes/draft-pr/draft-pr-gate.sh"
 FAILURES=0
 

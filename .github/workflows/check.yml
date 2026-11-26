@@ -14,10 +14,4 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: ./dev/check-repo.sh
-      - run: ./dev/test-check-repo.sh
-      - run: ./dev/test-guardrail-runner.sh
-      - run: ./dev/test-install-wrapper.sh
-      - run: ./dev/test-recipes.sh
-      - run: ./dev/test-install-checker.sh
-      - run: ./dev/test-pre-tool-use.sh
+      - run: ./dev/run-all.sh

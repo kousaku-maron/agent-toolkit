@@ -16,30 +16,24 @@ This repository is the `pstack-out-of-tree` framework itself (NOT a wrapped team
 
 | Rule | Enforced by |
 |------|-------------|
-| 1. No `playbooks/` links in this repo | Text only |
-| 2. `CLAUDE.md` is exactly `@AGENTS.md` | `dev/check-repo.sh` (local + CI) |
-| 3. No script touches `pstack-models.md` | `dev/check-repo.sh`: fails on any `pstack-models.md` other than the root `./.claude/pstack-models.md` (tested by `dev/test-check-repo.sh`) and on any reference in `scripts/` or `wrapper-template/`. A line that only blocks or reads a sheet is an exception: per pstack's `/correct`, it ends with `# check-repo: allow-sheet-ref (reason: <why>; approved: PR #<n>; expires: YYYY-MM-DD)`, and a missing field or past expiry fails (tested by `dev/test-check-repo.sh`) |
-| 4. Bash 3.2 portability | `dev/check-repo.sh` runs `/bin/bash -n` (syntax only; GNU-only flags are still text only) |
+| 1. No `playbooks/` links in this repo | `dev/check-repo.sh`: fails when `./.agents/playbooks/` is a symlink, or holds a link into `playbooks/` or a copy of a `playbooks/` file |
+| 2. `CLAUDE.md` is exactly `@AGENTS.md` | `dev/check-repo.sh` |
+| 3. No script touches `pstack-models.md` | `dev/check-repo.sh`: fails on any `pstack-models.md` other than the root `./.claude/pstack-models.md` and on any reference in `scripts/` or `wrapper-template/`. A line that only blocks or reads a sheet ends with an `allow-sheet-ref` exception |
+| 4. Bash 3.2 portability | `dev/check-repo.sh`: runs `/bin/bash -n` on every shell script a commit carries (a `.sh` name or a `bash`/`sh` shebang, `dev/` included), fails on GNU-only flags and Bash 4+ syntax (`sed -i`, `declare -A`, `mapfile`, `${x,,}`, `grep -P`, `readlink -f`, `date -d`, `[[ -v`, `stat -c`) with the portable replacement in the message, and fails on a `dev/test-*.sh` that does not source `dev/lib/system-bash.sh`, which reruns the test and every `#!/usr/bin/env bash` script it starts under `/bin/bash`. A line that must keep a flagged construct ends with an `allow-nonportable` exception |
 | 5. Playbook anchors | `./scripts/install.sh --check-only` (local only; needs the pstack-claude plugin) |
-| 6. Sandbox all tests | Text only. `dev/test-guardrail-runner.sh`, `dev/test-install-wrapper.sh`, `dev/test-install-checker.sh` and `dev/test-pre-tool-use.sh` are the sandboxed tests for `guardrail-runner.sh`, `install.sh --wrapper`, the checker `install.sh` picks and the wrapper PreToolUse gate, and `dev/test-recipes.sh` tests the recipe hooks (local + CI); copy its `mktemp -d` + isolated `HOME` setup for new script tests |
-| 7. Public OSS hygiene | Text only |
+| 6. Sandbox all tests | `dev/check-repo.sh`: fails on a `dev/test-*.sh` that mentions `scripts/` without `mktemp -d` and `export HOME=`, unless one of its lines carries an `allow-unsandboxed-test` exception. Copy the setup at the top of `dev/test-install-wrapper.sh` for a new script test |
+| 7. Public OSS hygiene | `dev/check-repo.sh`: fails on personal home paths (`/Users/<name>`, `/home/<name>`) and token shapes (GitHub, `sk-`, Slack, AWS, private keys) in every file a commit carries, printing only the location. A line that must keep one ends with an `allow-private-ref` exception. Company, client and product names and private URLs are text only |
+
+Every exception follows pstack's `/correct`: it ends the line with `# check-repo: allow-<kind> (reason: <why>; approved: PR #<n>; expires: YYYY-MM-DD)` (wrapped in `<!-- -->` in Markdown), and a missing field or past expiry fails. `dev/test-check-repo.sh` breaks each rule above the way a past change did and proves `dev/check-repo.sh` fails on it. `dev/run-all.sh` runs `dev/check-repo.sh` and every `dev/test-*.sh`, locally and in CI.
 
 When a correction repeats a text-only rule, add a check here in the same change.
 
 ## Quick Verification Commands
 
 ```bash
-# 1. Repository checks and their test (same commands as CI)
-./dev/check-repo.sh
-./dev/test-check-repo.sh
+# 1. dev/check-repo.sh and every dev/test-*.sh (the command CI runs)
+./dev/run-all.sh
 
-# 2. Sandboxed script tests (same commands as CI)
-./dev/test-guardrail-runner.sh
-./dev/test-install-wrapper.sh
-./dev/test-install-checker.sh
-./dev/test-recipes.sh
-./dev/test-pre-tool-use.sh
-
-# 3. Upstream playbook anchor check (requires michael-denyer/pstack-claude plugin installed)
+# 2. Upstream playbook anchor check (requires michael-denyer/pstack-claude plugin installed)
 ./scripts/install.sh --check-only
 ```

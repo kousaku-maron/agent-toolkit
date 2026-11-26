@@ -1,43 +1,52 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Regression test for dev/check-repo.sh: an allow-sheet-ref exception passes
-# only with a reason, an approval, and an unexpired expiry date, and the only
-# pstack-models.md allowed is the repository's own ./.claude/pstack-models.md.
-# Works on a copy of the repository under mktemp -d.
+# Regression test for dev/check-repo.sh: each case copies the repository into
+# mktemp -d, breaks one rule the way a past change did, and expects check-repo
+# to fail, or adds a complete exception and expects it to pass.
 #
 #   ./dev/test-check-repo.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+. "$SCRIPT_DIR/lib/system-bash.sh"
 REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
+export HOME="$SANDBOX/home"
+export GIT_CONFIG_NOSYSTEM=1
+mkdir -p "$HOME"
 
+BASE="$SANDBOX/base"
+T="$SANDBOX/tree"
 GATE_REL="scripts/lib/cleanliness.sh"
+OK_EXCEPTION="reason: test; approved: PR #1; expires: 2999-12-31"
 FAILURES=0
-# A path, relative to the tree, where expect plants an extra pstack-models.md.
-PLANT=""
 
+# The tree a commit would carry, as a fresh git work tree so check-repo lists
+# files the same way it does here.
+mkdir -p "$BASE"
+(cd "$REPO_ROOT" && git ls-files --cached --others --exclude-standard) | while IFS= read -r f; do
+  [[ -e "$REPO_ROOT/$f" || -L "$REPO_ROOT/$f" ]] || continue
+  mkdir -p "$BASE/$(dirname "$f")"
+  cp -P "$REPO_ROOT/$f" "$BASE/$f"
+done
+git -C "$BASE" init -q
+
+# expect <pass|fail> <case name> [<command> [args...]]: runs <command> inside a
+# fresh copy of the tree, then check-repo on it. A failing "rule N: ..." case
+# must fail on rule N.
 expect() {
-  # expect <pass|fail> <case name> [marker body]
-  local want="$1" name="$2" tree="$SANDBOX/tree" got
-  rm -rf "$tree"
-  mkdir -p "$tree"
-  cp -R "$REPO_ROOT/scripts" "$REPO_ROOT/wrapper-template" "$REPO_ROOT/CLAUDE.md" "$REPO_ROOT/.claude" "$tree/"
-  if [[ -n "$PLANT" ]]; then
-    mkdir -p "$(dirname "$tree/$PLANT")"
-    echo "session hook: on" > "$tree/$PLANT"
+  local want="$1" name="$2" got rule
+  shift 2
+  rm -rf "$T"
+  cp -R "$BASE" "$T"
+  if [[ $# -gt 0 ]]; then (cd "$T" && "$@"); fi
+  if "$T/dev/check-repo.sh" "$T" >"$SANDBOX/out.txt" 2>&1; then got="pass"; else got="fail"; fi
+  rule="${name#rule }"
+  rule="${rule%%:*}"
+  if [[ "$got" == fail && "$name" == rule* ]] && ! grep -q "(AGENTS.md rule $rule)" "$SANDBOX/out.txt"; then
+    got="fail on another rule"
   fi
-  if [[ $# -ge 3 ]]; then
-    awk -v body="$3" '
-      /check-repo: allow-sheet-ref \(/ {
-        sub(/[[:space:]]*# check-repo: allow-sheet-ref \(.*\)[[:space:]]*$/, "")
-        if (body != "") { $0 = $0 "  # check-repo: allow-sheet-ref (" body ")" }
-      }
-      { print }' "$tree/$GATE_REL" > "$SANDBOX/gate.tmp"
-    mv "$SANDBOX/gate.tmp" "$tree/$GATE_REL"
-  fi
-  if "$REPO_ROOT/dev/check-repo.sh" "$tree" >"$SANDBOX/out.txt" 2>&1; then got="pass"; else got="fail"; fi
   if [[ "$got" == "$want" ]]; then
     echo "ok   - $name"
   else
@@ -47,22 +56,103 @@ expect() {
   fi
 }
 
+# put <path> <line>...: writes the lines as the file's whole content.
+put() {
+  local f="$1"
+  shift
+  mkdir -p "$(dirname "$f")"
+  printf '%s\n' "$@" > "$f"
+}
+# add <path> <line>: appends one line.
+add() { printf '%s\n' "$2" >> "$1"; }
+# gate_marker <body>: rewrites the allow-sheet-ref exception in the gate.
+gate_marker() {
+  awk -v body="$1" '
+    /check-repo: allow-sheet-ref \(/ {
+      sub(/[[:space:]]*# check-repo: allow-sheet-ref \(.*\)[[:space:]]*$/, "")
+      if (body != "") { $0 = $0 "  # check-repo: allow-sheet-ref (" body ")" }
+    }
+    { print }' "$GATE_REL" > gate.tmp
+  mv gate.tmp "$GATE_REL"
+}
+script() { put "$1" '#!/usr/bin/env bash' "$2"; }
+
 [[ -f "$REPO_ROOT/.claude/pstack-models.md" ]] || { echo "FAIL - ./.claude/pstack-models.md is missing" >&2; exit 1; }
 expect pass "current repository, with its ./.claude/pstack-models.md"
-expect pass "complete exception" "reason: blocks only; approved: PR #1; expires: 2999-12-31"
-expect fail "no exception marker" ""
-expect fail "reason only" "blocks the sheet from entering the team repo"
-expect fail "missing approved" "reason: blocks only; expires: 2999-12-31"
-expect fail "missing expires" "reason: blocks only; approved: PR #1"
-expect fail "missing reason" "approved: PR #1; expires: 2999-12-31"
-expect fail "expired exception" "reason: blocks only; approved: PR #1; expires: 2000-01-01"
 
-PLANT="wrapper-template/.claude/pstack-models.md"
-expect fail "sheet in the wrapper template"
-PLANT="docs/.claude/pstack-models.md"
-expect fail "nested .claude sheet"
-PLANT="pstack-models.md"
-expect fail "sheet at the repository root"
+# Rule 1: playbooks/ never reaches this repository's .agents/playbooks/.
+expect fail "rule 1: a playbook linked into .agents/playbooks" sh -c 'mkdir -p .agents/playbooks && ln -s ../../playbooks/wrapper-pr.md .agents/playbooks/wrapper-pr.md'
+expect fail "rule 1: a playbook copied into .agents/playbooks" sh -c 'mkdir -p .agents/playbooks && cp playbooks/wrapper-pr.md .agents/playbooks/'
+expect fail "rule 1: .agents/playbooks linked to playbooks/" sh -c 'mkdir -p .agents && ln -s ../playbooks .agents/playbooks'
+expect pass "rule 1: a project playbook of this repository's own" put .agents/playbooks/release.md '---' 'extends: shipping' '---'
+
+# Rule 2: CLAUDE.md is exactly the @AGENTS.md bridge.
+expect fail "rule 2: CLAUDE.md with a rule of its own" add CLAUDE.md "- Run tests before pushing."
+expect fail "rule 2: wrapper-template/CLAUDE.md drift" add wrapper-template/CLAUDE.md "@.claude/pstack-models.md"
+expect fail "rule 2: CLAUDE.md missing" rm CLAUDE.md
+
+# Rule 3: an allow-sheet-ref exception needs a reason, an approval and an
+# unexpired date; the only sheet is ./.claude/pstack-models.md.
+expect pass "rule 3: complete exception" gate_marker "reason: blocks only; approved: PR #1; expires: 2999-12-31"
+expect fail "rule 3: no exception marker" gate_marker ""
+expect fail "rule 3: reason only" gate_marker "blocks the sheet from entering the team repo"
+expect fail "rule 3: missing approved" gate_marker "reason: blocks only; expires: 2999-12-31"
+expect fail "rule 3: missing expires" gate_marker "reason: blocks only; approved: PR #1"
+expect fail "rule 3: missing reason" gate_marker "approved: PR #1; expires: 2999-12-31"
+expect fail "rule 3: expired exception" gate_marker "reason: blocks only; approved: PR #1; expires: 2000-01-01"
+expect fail "rule 3: sheet in the wrapper template" put wrapper-template/.claude/pstack-models.md "session hook: on"
+expect fail "rule 3: nested .claude sheet" put docs/.claude/pstack-models.md "session hook: on"
+expect fail "rule 3: sheet at the repository root" put pstack-models.md "session hook: on"
+
+# Rule 4: every shell script parses, wherever it lives.
+expect fail "rule 4: syntax error in recipes/" add recipes/draft-pr/draft-pr-gate.sh "if then"
+expect fail "rule 4: syntax error in a new scripts/ subdirectory" script scripts/newdir/tool.sh "if then"
+expect fail "rule 4: syntax error in dev/" add dev/test-recipes.sh "if then"
+expect fail "rule 4: syntax error in a bash script without .sh" script scripts/newdir/tool "if then"
+
+# Rule 4: GNU-only flags and Bash 4+ syntax fail; a comment or a complete
+# exception passes. The probes are assembled so this file does not match.
+d='$'
+for probe in "s""ed -i 's/a/b/' f" "s""ed -i.bak 's/a/b/' f" "declare -""A map" "local -""A map" \
+  "map""file -t lines < f" "read""array lines < f" "echo ${d}{name,,}" "echo ${d}{name^^}" \
+  "g""rep -P '\\d' f" "g""rep -oP 'x' f" "read""link -f \"${d}0\"" "d""ate -d tomorrow" \
+  "[[ -""v name ]]" "s""tat -c %s f" "s""ed -E -i.bak 's/a/b/' f" "s""ed -e s/a/b/ -i f" \
+  "g""rep -o -P x f" "read""link -n -f x" "d""ate -u -d tomorrow" "echo ${d}{1,,}"; do
+  expect fail "rule 4: nonportable: $probe" script recipes/draft-pr/probe.sh "$probe"
+done
+expect pass "rule 4: nonportable construct in a comment" script recipes/draft-pr/probe.sh "# never declare -""A here"
+expect pass "rule 4: nonportable construct with a complete exception" script recipes/draft-pr/probe.sh "declare -""A map  # check-repo: allow-nonportable ($OK_EXCEPTION)"
+expect fail "rule 4: nonportable construct with an impossible expiry date" script recipes/draft-pr/probe.sh "declare -""A map  # check-repo: allow-nonportable (reason: x; approved: PR #1; expires: 9999-99-99)"
+expect fail "rule 4: nonportable construct approved by no PR" script recipes/draft-pr/probe.sh "declare -""A map  # check-repo: allow-nonportable (reason: x; approved: me; expires: 2999-12-31)"
+expect fail "rule 4: nonportable construct with an expired exception" script recipes/draft-pr/probe.sh "declare -""A map  # check-repo: allow-nonportable (reason: x; approved: PR #1; expires: 2000-01-01)"
+expect pass "rule 4: portable look-alikes" script recipes/draft-pr/probe.sh "s""ed -n 's/i/j/p' f; d""ate +%Y-%m-%d; g""rep -E 'P' f; echo ${d}{name:-x}" \
+  "s""ed -n p f | tr -d x; g""rep -q x f && ls -P"
+expect fail "rule 4: syntax error in a file with a non-ASCII name" script "recipes/draft-pr/caf$(printf '\303\251').sh" "if then"
+
+# Rule 4: every dev/test-*.sh runs under /bin/bash.
+expect fail "rule 4: a dev test that skips lib/system-bash.sh" script dev/test-new.sh "echo hi"
+
+# Rule 6: a dev test that runs scripts/ has a mktemp -d sandbox and its own HOME.
+expect fail "rule 6: a dev test that runs scripts/ with the real HOME" put dev/test-new.sh '#!/usr/bin/env bash' \
+  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'SANDBOX="$(mktemp -d)"' '"$SCRIPT_DIR/../scripts/install.sh"'
+expect pass "rule 6: the same test with an isolated HOME" put dev/test-new.sh '#!/usr/bin/env bash' \
+  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'SANDBOX="$(mktemp -d)"' 'export HOME="$SANDBOX/home"' '"$SCRIPT_DIR/../scripts/install.sh"'
+expect pass "rule 6: the same test with a complete exception" put dev/test-new.sh '#!/usr/bin/env bash' \
+  "# check-repo: allow-unsandboxed-test ($OK_EXCEPTION)" 'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' '"$SCRIPT_DIR/../scripts/install.sh" --help'
+expect fail "rule 6: the same test with an exception missing approved" put dev/test-new.sh '#!/usr/bin/env bash' \
+  "# check-repo: allow-unsandboxed-test (reason: x; expires: 2999-12-31)" 'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' '"$SCRIPT_DIR/../scripts/install.sh" --help'
+
+# Rule 7: no personal paths or credentials in any file a commit carries.
+fake36="$(printf 'a%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36)"
+expect fail "rule 7: a macOS home path in a README" add README.md "See /""Users/alice/src/app."
+expect fail "rule 7: a Linux home path in a script" add scripts/install.sh "# cache: /""home/alice/.cache"
+expect fail "rule 7: a GitHub token" add AGENTS.md "token: gh""p_$fake36"
+expect fail "rule 7: an API key" add recipes/README.md "key: s""k-$fake36"
+expect fail "rule 7: a path in an untracked, unignored file" put notes/todo.md "/""Users/alice/x"
+expect pass "rule 7: a path in an ignored file" put .env "/""Users/alice/x"
+expect pass "rule 7: a path with a complete exception" add README.md "/""Users/alice/x  <!-- check-repo: allow-private-ref ($OK_EXCEPTION) -->"
+expect pass "rule 7: a home directory inside a test sandbox" add dev/test-install-wrapper.sh 'mkdir -p "$SANDBOX/home/alice" "${S}/home/bob"'
+expect pass "rule 7: placeholders and look-alikes" add README.md "Paths like /""Users/... or ~/x; task-slug-with-many-words-and-more."
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-check-repo: $FAILURES failure(s)." >&2

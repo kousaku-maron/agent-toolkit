@@ -8,6 +8,7 @@ set -euo pipefail
 #   ./dev/test-install-wrapper.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+. "$SCRIPT_DIR/lib/system-bash.sh"
 REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 INSTALL="$REPO_ROOT/scripts/install.sh"
 SANDBOX="$(mktemp -d)"
@@ -25,6 +26,35 @@ check() {
   # check <description> <command...>
   local name="$1"; shift
   if "$@"; then echo "ok   - $name"; else echo "FAIL - $name"; FAILURES=$((FAILURES + 1)); fi
+}
+
+# tree_state <dir>: every path under <dir> (.git directories aside) with its
+# mode and checksum or link target, then the local git config.
+tree_state() {
+  (
+    cd "$1"
+    find . -name .git -prune -o -print | LC_ALL=C sort | while IFS= read -r p; do
+      if [[ -L "$p" ]]; then
+        echo "link $p -> $(readlink "$p")"
+      elif [[ -f "$p" ]]; then
+        echo "file $p $([[ -x "$p" ]] && echo x || echo -) $(cksum < "$p")"
+      else
+        echo "dir  $p"
+      fi
+    done
+    git config --local --list 2>/dev/null || true
+  )
+}
+
+# rerun_changes_nothing <wrapper>: install.sh --wrapper exits 0 and leaves the
+# wrapper's files, links and git config exactly as they were.
+rerun_changes_nothing() {
+  local out="$SANDBOX/out-rerun-${1##*/}.txt"
+  tree_state "$1" > "$SANDBOX/before.txt"
+  "$INSTALL" --wrapper "$1" >"$out" 2>&1 || { echo "       install.sh --wrapper exited non-zero"; return 1; }
+  tree_state "$1" > "$SANDBOX/after.txt"
+  diff "$SANDBOX/before.txt" "$SANDBOX/after.txt" | sed 's/^/       /'
+  cmp -s "$SANDBOX/before.txt" "$SANDBOX/after.txt"
 }
 
 # A wrapper created before guardrail-runner was renamed to guardrail-runner.sh
@@ -103,9 +133,7 @@ check "engine ran the built-in cleanliness check" grep -q '^\[cleanliness\] PASS
 rm -rf "$W/artifacts"
 
 # 3. A second rerun changes nothing.
-"$INSTALL" --wrapper "$W" >"$SANDBOX/out3.txt" 2>&1 && rc=0 || rc=$?
-check "second rerun exits 0" test "$rc" -eq 0
-check "second rerun syncs nothing" sh -c "! grep -qE 'Synced shim|Removed replaced shim|managed block' '$SANDBOX/out3.txt'"
+check "second rerun changes nothing" rerun_changes_nothing "$W"
 
 # 4. A locally modified shim is kept unless --force.
 echo "# local edit" >> "$W/scripts/guardrail-runner.sh"
@@ -183,8 +211,7 @@ check "a locally edited block with --force is backed up" grep -q 'Ask the operat
 check "init-wrapper.sh exits 0" test "$rc" -eq 0
 check "new wrapper AGENTS.md has a cksum marker" sh -c "head -1 '$SANDBOX/fresh/AGENTS.md' | grep -q 'cksum=[0-9]'"
 check "new wrapper AGENTS.md names its target repo" grep -q 'git -C ./myapp worktree add' "$SANDBOX/fresh/AGENTS.md"
-"$INSTALL" --wrapper "$SANDBOX/fresh" >"$SANDBOX/out17.txt" 2>&1 && rc=0 || rc=$?
-check "rerun on the new wrapper changes nothing" sh -c "test $rc -eq 0 && ! grep -qE 'Synced|managed block|Created' '$SANDBOX/out17.txt'"
+check "rerun on the new wrapper changes nothing" rerun_changes_nothing "$SANDBOX/fresh"
 
 # 10. CLAUDE.md must import @AGENTS.md: Claude Code reads only CLAUDE.md.
 check "a missing CLAUDE.md is created as the @AGENTS.md bridge" grep -qx '@AGENTS.md' "$W/CLAUDE.md"
@@ -202,8 +229,7 @@ check "the migrated CLAUDE.md keeps its other @ imports" grep -qx '@.claude/psta
 check "the migrated CLAUDE.md drops its old rules" sh -c "! grep -q 'Wrapper Repository Rules' '$C/CLAUDE.md'"
 check "the old CLAUDE.md rules move to Legacy Notes in AGENTS.md" sh -c "grep -q '## Legacy Notes (from CLAUDE.md)' '$C/AGENTS.md' && grep -q 'Run .*guardrail-runner. before a PR' '$C/AGENTS.md'"
 check "the old CLAUDE.md is backed up" grep -q 'Wrapper Repository Rules' "$C/CLAUDE.md.bak"
-"$INSTALL" --wrapper "$C" >"$SANDBOX/out20.txt" 2>&1 && rc=0 || rc=$?
-check "rerun after the CLAUDE.md migration changes nothing" sh -c "test $rc -eq 0 && ! grep -q 'CLAUDE.md' '$SANDBOX/out20.txt'"
+check "rerun after the CLAUDE.md migration changes nothing" rerun_changes_nothing "$C"
 rm "$C/CLAUDE.md" && ln -s AGENTS.md "$C/CLAUDE.md"
 "$INSTALL" --wrapper "$C" >"$SANDBOX/out21.txt" 2>&1 && rc=0 || rc=$?
 check "a CLAUDE.md symlink to AGENTS.md is accepted" sh -c "test $rc -eq 0 && test -L '$C/CLAUDE.md'"
