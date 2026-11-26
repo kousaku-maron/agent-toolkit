@@ -6,12 +6,15 @@ set -euo pipefail
 # anything into it, it runs:
 #   1. built-in checks, always, whatever --scope says: cleanliness
 #      (lib/cleanliness.sh) and no worktrees of the wrapper repository
-#   2. the wrapper's own checks in ./guardrails/scope{1..4}*/
+#   2. the wrapper's own checks in ./guardrails/scope{1..4}*/, each skipped
+#      while the requires entries for it are unmet (lib/requires.sh)
 # and fails on expired entries in ./guardrails/exceptions.yaml (lib/exceptions.sh).
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 # shellcheck source=lib/exceptions.sh
 . "$SCRIPT_DIR/lib/exceptions.sh"
+# shellcheck source=lib/requires.sh
+. "$SCRIPT_DIR/lib/requires.sh"
 # shellcheck source=lib/cleanliness.sh
 . "$SCRIPT_DIR/lib/cleanliness.sh"
 
@@ -36,13 +39,34 @@ Check script contract:
     scope3-impact/      Emit unchanged affected paths/symbols (one per line) to stdout
     scope4-invariants/  Repo/domain-wide invariants (Strict 0 or Baseline/Ratchet)
 
+  A check's rule is its file name without the extension. A requires entry in
+  ./guardrails/exceptions.yaml skips that rule's check until the target holds
+  every item (file: path exists; grep: path contains the fixed text):
+    - rule: "widget-invariants"
+      requires:
+        - file: "src/widget/repo.go"
+        - grep: { path: "src/widget/repo.go", text: "func NewWidgetRepo(" }
+      reason: "..."
+      approved_by: "..."
+      expires: "YYYY-MM-DD"
+  An item in the merge base but not the target fails the check instead of
+  skipping it. Once every item is in the merge base too (the feature merged)
+  the runner warns that the entry is unused. Malformed, incomplete, or expired entries fail the run.
+
   Exported environment variables for every check script:
     WRAPPER_ROOT, TARGET_DIR, BASE_REF, BASE_SHA, CHANGED_FILES_FILE,
-    BASELINE_FILE, BASELINE_DIR, IMPACT_OUT, UPDATE_BASELINE, GUARDRAIL_HELPERS
+    BASELINE_FILE, BASELINE_DIR, IMPACT_OUT, UPDATE_BASELINE, GUARDRAIL_HELPERS,
+    GUARDRAIL_FINDINGS_FILE
 
   Helpers: `. "$GUARDRAIL_HELPERS"`, then
+    guardrail_finding <rule> <path> <key> <msg>  report one finding; 0 when an
+                                                 approved, unexpired entry in
+                                                 ./guardrails/exceptions.yaml covers
+                                                 it (same rule and path, and key
+                                                 contains its match, up to max),
+                                                 1 after printing msg and key
     guardrail_excepted <rule> <path>             exact, approved, unexpired entry
-                                                 in ./guardrails/exceptions.yaml
+                                                 without match
     guardrail_ratchet <name> <count> [<list>]    fail when count exceeds the
                                                  baseline in BASELINE_DIR; 0 always
                                                  passes; no baseline fails until
@@ -151,6 +175,8 @@ BASELINE_DIR="$WRAPPER_ROOT/artifacts/baselines/${BASE_SHA}"
 GUARDRAIL_HELPERS="$SCRIPT_DIR/lib/check-helpers.sh"
 
 TMP_DIR="$(mktemp -d)"
+GUARDRAIL_FINDINGS_FILE="$TMP_DIR/findings.tsv"
+: > "$GUARDRAIL_FINDINGS_FILE"
 RUNNER_FINISHED="0"
 # Bash 3.2 exits 0 after this trap when set -u aborts on an unset array
 # element, so the runner fails unless it reached its PASS line.
@@ -164,10 +190,12 @@ CHANGED_FILES_FILE="$TMP_DIR/changed-files.txt"
   git -C "$TARGET_DIR" ls-files --others --exclude-standard
 } | LC_ALL=C sort -u > "$CHANGED_FILES_FILE"
 
-export WRAPPER_ROOT TARGET_DIR BASE_REF BASE_SHA CHANGED_FILES_FILE BASELINE_FILE BASELINE_DIR IMPACT_OUT UPDATE_BASELINE GUARDRAIL_HELPERS
+export WRAPPER_ROOT TARGET_DIR BASE_REF BASE_SHA CHANGED_FILES_FILE BASELINE_FILE BASELINE_DIR IMPACT_OUT UPDATE_BASELINE GUARDRAIL_HELPERS GUARDRAIL_FINDINGS_FILE
 
 FAILURES=0
 EXECUTED=0
+SKIPPED=0
+SEEN_RULES=" "
 
 run_scope_dir() {
   local scope_num="$1"
@@ -176,12 +204,30 @@ run_scope_dir() {
 
   [[ -d "$dir" ]] || return 0
 
-  local script
+  local script rule ln
   local found=0
   while IFS= read -r script; do
     [[ -z "$script" ]] && continue
     [[ -x "$script" ]] || continue
     found=1
+    rule="${script##*/}"; rule="${rule%.*}"
+    SEEN_RULES="$SEEN_RULES$rule "
+    evaluate_requires "$rule"
+    if [[ "$REQ_STATE" == "fail" ]]; then
+      echo "FAIL: [scope$scope_num] $script: a requirement disappeared on this branch" >&2
+      printf '%s' "$REQ_LOG" | sed 's/^/  - /' >&2
+      FAILURES=$((FAILURES + 1))
+      continue
+    fi
+    if [[ "$REQ_STATE" == "skip" ]]; then
+      echo "[scope$scope_num] SKIP $script (requires not met)"
+      printf '%s' "$REQ_LOG" | sed 's/^/  - /'
+      SKIPPED=$((SKIPPED + 1))
+      continue
+    fi
+    for ln in $REQ_MET; do
+      echo "WARN: [requires] exceptions.yaml:$ln (rule=$rule): every requirement is in the merge base too, so the feature has merged and the entry does nothing. Remove it." >&2
+    done
     EXECUTED=$((EXECUTED + 1))
     echo "[scope$scope_num] Running $script"
     if [[ "$capture_impact" == "1" ]]; then
@@ -215,8 +261,14 @@ if [[ ${#EXPIRED_EXCEPTIONS[@]} -gt 0 ]]; then
   done
 fi
 if [[ ${#IGNORED_EXCEPTIONS[@]} -gt 0 ]]; then
-  echo "NOTE: Ignored guardrail exceptions in $EXCEPTIONS_FILE (each needs reason, approved_by, and an unexpired expires):" >&2
+  echo "NOTE: Ignored guardrail exceptions in $EXCEPTIONS_FILE:" >&2
   printf '  - %s\n' "${IGNORED_EXCEPTIONS[@]}" >&2
+fi
+if [[ ${#REQUIRES_ERRORS[@]} -gt 0 ]]; then
+  for req_error in "${REQUIRES_ERRORS[@]}"; do
+    echo "FAIL: Invalid requires entry in $EXCEPTIONS_FILE: $req_error" >&2
+    FAILURES=$((FAILURES + 1))
+  done
 fi
 
 EXECUTED=$((EXECUTED + 1))
@@ -267,10 +319,34 @@ if [[ "$SCOPE" == "all" || "$SCOPE" == "4" ]]; then
   run_scope_dir 4 "./guardrails/scope4-invariants" 0
 fi
 
+# Entries with match, against the findings the checks reported through
+# guardrail_finding. An unused entry is only a warning: exceptions.yaml is
+# shared by every branch, so an entry for another branch is unused here. Its
+# path in this diff means the key changed or the change is gone.
+while IFS="$EXC_SEP" read -r e_rule e_path e_match e_max e_line; do
+  [[ -n "$e_rule" && -n "$e_match" ]] || continue
+  e_id="exceptions.yaml:$e_line (rule=$e_rule path=$e_path match=\"$e_match\" max=$e_max)"
+  e_used="$(awk -F'\t' -v n="$e_line" '$5 == n { c++ } END { print c + 0 }' "$GUARDRAIL_FINDINGS_FILE")"
+  if [[ "$e_used" -gt "$e_max" ]]; then
+    echo "FAIL: [exceptions] $e_id matched $e_used finding(s), more than max. Narrow match, or ask a human to raise max." >&2
+    FAILURES=$((FAILURES + 1))
+  elif [[ "$e_used" -eq 0 && "$SCOPE" == "all" ]] && grep -Fxq -- "$e_path" "$CHANGED_FILES_FILE"; then
+    echo "WARN: [exceptions] $e_id matched no finding, though its path is in this diff. The key changed or the change is gone: fix match or remove the entry." >&2
+  fi
+done <<< "$ACTIVE_EXCEPTIONS"
+
+if [[ "$SCOPE" == "all" ]]; then
+  while IFS="$EXC_SEP" read -r r_rule r_line r_rest; do
+    [[ -n "$r_rule" && "$SEEN_RULES" != *" $r_rule "* ]] || continue
+    SEEN_RULES="$SEEN_RULES$r_rule "
+    echo "WARN: [requires] exceptions.yaml:$r_line (rule=$r_rule) names no executable check under ./guardrails/scope*/ (a check's rule is its file name without the extension)." >&2
+  done <<< "$REQUIRES_ACTIVE"
+fi
+
 if [[ "$FAILURES" -gt 0 ]]; then
-  echo "FAIL: guardrail-runner finished with $FAILURES failure(s) across $EXECUTED check(s)." >&2
+  echo "FAIL: guardrail-runner finished with $FAILURES failure(s) across $EXECUTED check(s), $SKIPPED skipped by requires." >&2
   exit 1
 fi
 
 RUNNER_FINISHED="1"
-echo "PASS: guardrail-runner ($EXECUTED check(s) passed; baseline=$BASELINE_FILE)"
+echo "PASS: guardrail-runner ($EXECUTED check(s) passed, $SKIPPED skipped by requires; baseline=$BASELINE_FILE)"

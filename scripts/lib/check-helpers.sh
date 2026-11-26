@@ -3,10 +3,23 @@
 # exports this file's path as GUARDRAIL_HELPERS; a check sources it with
 #   . "$GUARDRAIL_HELPERS"
 #
+# guardrail_finding <rule> <path> <key> <message>
+#   Report one finding. <key> names the finding by its content, not its line
+#   number, so it stays the same when lines move (whitespace is normalized
+#   here). Returns 0 when an exception in ./guardrails/exceptions.yaml covers
+#   the finding, 1 for a violation, which it prints with its key to stderr:
+#     - an entry with match and max covers a finding of that exact rule and
+#       path whose key contains match (case-sensitive, no wildcards), at most
+#       max findings; one more is a violation
+#     - an entry without match covers every finding of that rule and path
+#   Each result goes to $GUARDRAIL_FINDINGS_FILE, where the runner reports
+#   unused and overused entries.
+#
 # guardrail_excepted <rule> <path>
-#   Succeeds when ./guardrails/exceptions.yaml has an entry with that exact rule
-#   and path, a reason, an approved_by, and an expires not yet past: the same
-#   rules as the built-in "cleanliness-gate" exceptions (lib/exceptions.sh).
+#   Succeeds when ./guardrails/exceptions.yaml has a whole-file entry (no
+#   match) with that exact rule and path, a reason, an approved_by, and an
+#   expires not yet past: the same rules as the built-in "cleanliness-gate"
+#   exceptions (lib/exceptions.sh).
 #
 # guardrail_ratchet <name> <count> [<violations-file>]
 #   Scope 4 ratchet against $BASELINE_DIR/<name>.count (one per merge-base SHA).
@@ -22,13 +35,66 @@ _GUARDRAIL_HELPERS_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &&
 . "$_GUARDRAIL_HELPERS_DIR/exceptions.sh"
 EXCEPTIONS_FILE="${WRAPPER_ROOT:-.}/guardrails/exceptions.yaml"
 _GUARDRAIL_EXCEPTIONS_LOADED="0"
+# The runner sets this; a check run on its own records findings in a temp file.
+if [[ -z "${GUARDRAIL_FINDINGS_FILE:-}" ]]; then
+  GUARDRAIL_FINDINGS_FILE="$(mktemp)"
+  export GUARDRAIL_FINDINGS_FILE
+fi
 
-guardrail_excepted() {
+_guardrail_load_exceptions() {
   if [[ "$_GUARDRAIL_EXCEPTIONS_LOADED" == "0" ]]; then
     load_exceptions "$(date +%Y-%m-%d)"
     _GUARDRAIL_EXCEPTIONS_LOADED="1"
   fi
+}
+
+guardrail_excepted() {
+  _guardrail_load_exceptions
   exception_active "$1" "$2"
+}
+
+# Findings of exception <line> recorded as excepted so far, across subshells.
+_guardrail_used() {
+  awk -F'\t' -v n="$1" '$4 == "excepted" && $5 == n { c++ } END { print c + 0 }' "$GUARDRAIL_FINDINGS_FILE"
+}
+
+guardrail_finding() {
+  if [[ $# -ne 4 ]]; then
+    echo "FAIL: [guardrail_finding] usage: guardrail_finding <rule> <path> <key> <message>" >&2
+    return 1
+  fi
+  local rule="$1" path="$2" key msg="$4" e_rule e_path e_match e_max e_line
+  local status="violation" hit="-" full="" over="" over_max=""
+  key="$(printf '%s' "$3" | tr '\t\r\n' '   ' | sed -e 's/[[:space:]][[:space:]]*/ /g' -e 's/^ //' -e 's/ $//')"
+  _guardrail_load_exceptions
+  while IFS="$EXC_SEP" read -r e_rule e_path e_match e_max e_line; do
+    [[ -n "$e_rule" && "$e_rule" == "$rule" && "$e_path" == "$path" ]] || continue
+    if [[ -z "$e_match" ]]; then
+      [[ -n "$full" ]] || full="$e_line"
+    elif [[ "$key" == *"$e_match"* ]]; then
+      if [[ "$(_guardrail_used "$e_line")" -lt "$e_max" ]]; then
+        status="excepted"; hit="$e_line"
+        break
+      fi
+      [[ -n "$over" ]] || { over="$e_line"; over_max="$e_max"; }
+    fi
+  done <<< "$ACTIVE_EXCEPTIONS"
+  if [[ "$status" != "excepted" && -n "$full" ]]; then
+    status="excepted"; hit="$full"
+  elif [[ "$status" != "excepted" && -n "$over" ]]; then
+    status="over"; hit="$over"
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$rule" "$path" "$key" "$status" "$hit" >> "$GUARDRAIL_FINDINGS_FILE"
+  if [[ "$status" == "excepted" ]]; then
+    echo "[$rule] excepted by exceptions.yaml:$hit: $path (key: $key)" >&2
+    return 0
+  fi
+  echo "FAIL: [$rule] $msg" >&2
+  echo "  key: $key" >&2
+  if [[ "$status" == "over" ]]; then
+    echo "  exceptions.yaml:$over already covers max=$over_max finding(s); narrow its match or raise max" >&2
+  fi
+  return 1
 }
 
 guardrail_ratchet() {

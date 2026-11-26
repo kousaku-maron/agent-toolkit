@@ -240,7 +240,7 @@ reset_case
 echo 'db.run("SELECT id FROM users")' > "$WRAPPER/app/src/report.ts"
 write_sql_exception "src/report.ts" "$FUTURE"
 expect pass "approved no-raw-sql exception lets the custom check pass" --scope 1
-expect_output "custom check reports the exception it used" "allowed by exception: src/report.ts"
+expect_output "custom check reports the exception it used" "excepted by exceptions.yaml:2: src/report.ts"
 
 reset_case
 echo 'db.run("SELECT id FROM users")' > "$WRAPPER/app/src/report.ts"
@@ -279,7 +279,125 @@ exceptions:
     reason: "Legacy query"
 EOT
 expect pass "custom check finds its exception among several entries" --scope 1
-expect_output "custom check reports the exception it used among several" "allowed by exception: src/report.ts"
+expect_output "custom check reports the exception it used among several" "excepted by exceptions.yaml:7: src/report.ts"
+
+# --- match and max: an exception that covers only the findings whose key
+# (here the line's text) contains match, at most max of them.
+write_match_exception() {
+  # write_match_exception <match line or ""> <max line or "">
+  {
+    printf 'exceptions:\n  - rule: "no-raw-sql"\n    path: "src/report.ts"\n'
+    [[ -z "$1" ]] || printf '    %s\n' "$1"
+    [[ -z "$2" ]] || printf '    %s\n' "$2"
+    printf '    reason: "One approved query"\n    approved_by: "someone"\n    expires: "%s"\n' "$FUTURE"
+  } > "$WRAPPER/guardrails/exceptions.yaml"
+}
+two_queries() {
+  printf '%s\n' 'db.run("SELECT id FROM orders")' 'db.run("SELECT * FROM users")' > "$WRAPPER/app/src/report.ts"
+}
+
+reset_case
+two_queries
+write_sql_exception "src/report.ts" "$FUTURE"
+expect pass "match: an entry without match still covers every finding in the file"
+
+reset_case
+echo 'db.run("SELECT id FROM orders")' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "FROM orders"' 'max: 1'
+expect pass "match: the entry covers the finding whose key contains match"
+expect_output "match: the covered finding names the entry and its key" 'excepted by exceptions.yaml:2: src/report.ts (key: db.run("SELECT id FROM orders"))'
+
+reset_case
+two_queries
+write_match_exception 'match: "FROM orders"' 'max: 1'
+expect fail "match: another finding in the same file is not covered"
+expect_output "match: the uncovered finding prints its key to copy into match" 'key: db.run("SELECT * FROM users")'
+
+reset_case
+echo 'db.run("SELECT id FROM orders")' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "from orders"' 'max: 1'
+expect fail "match: comparison is case-sensitive"
+
+reset_case
+echo 'db.run("SELECT * FROM users")' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "SELECT * FROM"' 'max: 1'
+expect pass "match: * in match is a literal character, not a wildcard"
+
+reset_case
+printf '%s\n' 'db.run("SELECT id FROM orders")' 'db.run("SELECT total FROM orders")' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "FROM orders"' 'max: 1'
+expect fail "max: more findings than max fail the run"
+expect_output "max: the check names the overused entry" "exceptions.yaml:2 already covers max=1 finding(s)"
+expect_output "max: the runner names the overused entry" 'FAIL: [exceptions] exceptions.yaml:2 (rule=no-raw-sql path=src/report.ts match="FROM orders" max=1) matched 2 finding(s), more than max'
+
+reset_case
+printf '%s\n' 'db.run("SELECT id FROM orders")' 'db.run("SELECT total FROM orders")' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "FROM orders"' 'max: 2'
+expect pass "max: findings up to max pass"
+
+reset_case
+echo 'db.run("SELECT id FROM orders")' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "FROM orders"' ''
+expect fail "config: match without max disables the entry"
+expect_output "config: the runner notes match without max" "exceptions.yaml:2 rule=no-raw-sql path=src/report.ts (match and max go together"
+
+reset_case
+echo 'db.run("SELECT id FROM orders")' > "$WRAPPER/app/src/report.ts"
+write_match_exception '' 'max: 1'
+expect fail "config: max without match disables the entry"
+expect_output "config: the runner notes max without match" "(match and max go together"
+
+reset_case
+echo 'db.run("SELECT id FROM orders")' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "FROM orders"' 'max: 0'
+expect fail "config: max below 1 disables the entry"
+expect_output "config: the runner notes the invalid max" "(max must be an integer of 1 or more: 0)"
+
+reset_case
+echo 'const ok = 1' > "$WRAPPER/app/src/report.ts"
+write_match_exception 'match: "FROM orders"' 'max: 1'
+expect pass "unused: an entry whose path is in the diff but matched nothing passes"
+expect_output "unused: it is reported as a warning" 'WARN: [exceptions] exceptions.yaml:2 (rule=no-raw-sql path=src/report.ts match="FROM orders" max=1) matched no finding'
+
+reset_case
+write_match_exception 'match: "FROM orders"' 'max: 1'
+expect pass "unused: an entry whose path is not in the diff passes"
+if grep -Fq "WARN: [exceptions]" "$SANDBOX/out.txt"; then
+  echo "FAIL - unused: an entry for another branch's file is not reported"; FAILURES=$((FAILURES + 1))
+else
+  echo "ok   - unused: an entry for another branch's file is not reported"
+fi
+
+reset_case
+echo "change" >> "$WRAPPER/app/.agents/skill.md"
+cat > "$WRAPPER/guardrails/exceptions.yaml" <<EOT
+exceptions:
+  - rule: "cleanliness-gate"
+    path: ".agents/skill.md"
+    match: "skill"
+    max: 1
+    reason: "Team asked for this edit"
+    approved_by: "someone"
+    expires: "$FUTURE"
+EOT
+expect fail "an entry with match never covers a whole path (guardrail_excepted, cleanliness)"
+
+# A check that calls guardrail_finding in a pipe's subshell and ignores its
+# result: max still holds, because the runner counts the recorded findings.
+cat > "$WRAPPER/guardrails/scope1-diff/sloppy.sh" <<'EOT'
+#!/usr/bin/env bash
+. "$GUARDRAIL_HELPERS"
+printf 'a FROM orders\nb FROM orders\n' | while IFS= read -r k; do
+  guardrail_finding no-raw-sql src/report.ts "$k" "raw SQL" || true
+done
+exit 0
+EOT
+chmod +x "$WRAPPER/guardrails/scope1-diff/sloppy.sh"
+reset_case
+write_match_exception 'match: "FROM orders"' 'max: 1'
+expect fail "max: holds across subshells even when the check ignores the result"
+expect_output "max: the runner reports the overuse" "matched 2 finding(s), more than max"
+rm -f "$WRAPPER/guardrails/scope1-diff/sloppy.sh"
 
 rm -f "$WRAPPER/guardrails/scope1-diff/example-no-raw-sql.sh"
 cp "$TEMPLATE/scope4-invariants/example-todo-ratchet.sh" "$WRAPPER/guardrails/scope4-invariants/"
@@ -309,6 +427,135 @@ printf 'a // TODO\n' > "$WRAPPER/app/src/legacy.ts"
 expect pass "ratchet: count below the baseline" --scope 4
 
 rm -f "$WRAPPER/guardrails/scope4-invariants/example-todo-ratchet.sh"
+
+# --- requires: a rule's check runs only once the target holds what it needs.
+cat > "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh" <<'EOT'
+#!/usr/bin/env bash
+echo "widget-invariants ran"
+EOT
+chmod +x "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh"
+
+write_requires() {
+  # write_requires <expires> <requires item lines...>
+  local expires="$1" item
+  shift
+  {
+    printf 'exceptions:\n  - rule: "widget-invariants"\n    requires:\n'
+    for item in "$@"; do printf '      %s\n' "$item"; done
+    printf '    reason: "Widget repo lands in the feature branch"\n    approved_by: "someone"\n    expires: "%s"\n' "$expires"
+    # A later entry must still parse after the requires list.
+    printf '  - rule: "cleanliness-gate"\n    path: ".agents/skill.md"\n    reason: "Team asked"\n    approved_by: "someone"\n    expires: "%s"\n' "$FUTURE"
+  } > "$WRAPPER/guardrails/exceptions.yaml"
+}
+REQ_FILE='- file: "src/widget/repo.go"'
+REQ_GREP='- grep: { path: "src/widget/repo.go", text: "func NewWidgetRepo(" }'
+add_widget() {
+  mkdir -p "$WRAPPER/app/src/widget"
+  printf 'package widget\n\nfunc NewWidgetRepo() {}\n' > "$WRAPPER/app/src/widget/repo.go"
+}
+expect_no_output() {
+  if grep -Fq -- "$2" "$SANDBOX/out.txt"; then
+    echo "FAIL - $1 (output has '$2')"; sed 's/^/       /' "$SANDBOX/out.txt"; FAILURES=$((FAILURES + 1))
+  else
+    echo "ok   - $1"
+  fi
+}
+
+reset_case
+write_requires "$FUTURE" "$REQ_FILE" "$REQ_GREP"
+expect pass "requires: unmet in the target and the base skips the check"
+expect_no_output "requires: the skipped check did not run" "widget-invariants ran"
+expect_output "requires: the skip names the missing item" 'requires file "src/widget/repo.go": not in the target or the merge base yet'
+expect_output "requires: the summary counts the skip" "1 skipped by requires"
+
+reset_case
+mkdir -p "$WRAPPER/app/src/widget"
+echo 'package widget' > "$WRAPPER/app/src/widget/repo.go"
+write_requires "$FUTURE" "$REQ_FILE" "$REQ_GREP"
+expect pass "requires: every item must hold (file present, text absent skips)"
+expect_no_output "requires: AND of items keeps the check off" "widget-invariants ran"
+
+reset_case
+add_widget
+echo "change" >> "$WRAPPER/app/.agents/skill.md"
+write_requires "$FUTURE" "$REQ_FILE" "$REQ_GREP"
+expect pass "requires: met in the target runs the check (later entry still parses)"
+expect_output "requires: the met check ran" "widget-invariants ran"
+expect_no_output "requires: met in the target but not the base (feature branch) is not unused" "WARN: [requires]"
+expect_output "requires: the summary counts no skip" "0 skipped by requires"
+
+reset_case
+write_requires "$PAST" "$REQ_FILE"
+expect fail "requires: an expired entry fails the run"
+expect_output "requires: the expired entry is named" "exceptions.yaml:2 rule=widget-invariants requires expires=$PAST"
+
+reset_case
+write_requires "$FUTURE" '- glob: "src/*.go"'
+expect fail "requires: an unknown item fails the run"
+expect_output "requires: the unknown item is named" "unknown requires item '- glob: \"src/*.go\"'"
+
+reset_case
+write_requires "$FUTURE" '- file: "src/widget/*.go"'
+expect fail "requires: a wildcard path fails the run"
+expect_output "requires: the wildcard is named" "file path takes no wildcards: src/widget/*.go"
+
+reset_case
+write_requires "$FUTURE" '- grep: { path: "src/widget/repo.go" }'
+expect fail "requires: grep without text fails the run"
+
+reset_case
+cat > "$WRAPPER/guardrails/exceptions.yaml" <<EOT
+exceptions:
+  - rule: "widget-invariants"
+    requires:
+      - file: "src/widget/repo.go"
+    reason: "Widget repo lands in the feature branch"
+    expires: "$FUTURE"
+EOT
+expect fail "requires: an entry without approved_by fails the run"
+expect_output "requires: the missing field is named" "needs reason, approved_by, and expires"
+
+reset_case
+cat > "$WRAPPER/guardrails/exceptions.yaml" <<EOT
+exceptions:
+  - rule: "gadget-invariants"
+    requires:
+      - file: "src/gadget.go"
+    reason: "Typo in the rule name"
+    approved_by: "someone"
+    expires: "$FUTURE"
+EOT
+expect pass "requires: an entry for no check passes"
+expect_output "requires: an entry for no check is reported" "(rule=gadget-invariants) names no executable check"
+
+# The merge base gains the widget repo; a branch that drops it must fail.
+reset_case
+add_widget
+git -C "$WRAPPER/app" add -A
+git -C "$WRAPPER/app" commit -qm "add widget repo"
+git -C "$WRAPPER/app" update-ref refs/remotes/origin/HEAD HEAD
+git -C "$WRAPPER/app" rm -q src/widget/repo.go
+git -C "$WRAPPER/app" commit -qm "rename widget repo"
+write_requires "$FUTURE" "$REQ_FILE" "$REQ_GREP"
+expect fail "requires: an item in the merge base but gone from the target fails"
+expect_output "requires: the failure says the branch removed it" 'requires file "src/widget/repo.go": in the merge base'
+expect_no_output "requires: the check did not run" "widget-invariants ran"
+
+reset_case
+write_requires "$FUTURE" "$REQ_FILE" "$REQ_GREP"
+expect pass "requires: met through the merge base runs the check"
+expect_output "requires: the check ran on the base content" "widget-invariants ran"
+expect_output "requires: met in the merge base (feature merged) is reported as unused" "WARN: [requires] exceptions.yaml:2 (rule=widget-invariants): every requirement is in the merge base too"
+
+# The file merged, but one item's text exists only on this branch: not unused.
+reset_case
+echo 'func NewWidgetCache() {}' >> "$WRAPPER/app/src/widget/repo.go"
+write_requires "$FUTURE" "$REQ_FILE" '- grep: { path: "src/widget/repo.go", text: "func NewWidgetCache(" }'
+expect pass "requires: one item only in the target runs the check"
+expect_output "requires: the partly merged check ran" "widget-invariants ran"
+expect_no_output "requires: a partly merged entry is not unused" "WARN: [requires]"
+
+rm -f "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh"
 
 reset_case
 git -C "$WRAPPER" init -q
