@@ -2,13 +2,9 @@
 
 > [English (`wrapper-checks-go.md`)](./wrapper-checks-go.md) | **日本語 (`wrapper-checks-go.ja.md`)**
 
-このガイドを読む場面:
+このガイドは、Go のコードに対するチェック（overlay テスト、型や AST が要る構造のルール）を書く・直すときに読みます。終了コード 75 と `guardrail_diff_matches` はどの言語のチェックにも当てはまります。説明は README の [wrapper のチェックを書く](../README.ja.md#wrapper-のチェックを書く) 節にあり、このガイドでは Go のチェックでの使い方を示します。
 
-- Go のコードに対するチェックを書く・直すとき（overlay テスト、型や AST が要る構造のルール）
-- Docker・データベース・ツールチェーンがないマシンでチェックをどう扱うか決めるとき
-- 差分を検索するチェックを書くとき
-
-このガイドは、sh チェックで足りる場面、wrapper が持つ Go のテストを `go test -overlay` で製品のパッケージに足して走らせる方法、その結果を `guardrail-runner.sh` に伝える方法を扱います。
+ここでは、sh チェックで足りる場面、wrapper が持つ Go のテストを `go test -overlay` で製品のパッケージに足して走らせる方法、その結果を `guardrail-runner.sh` に伝える方法を扱います。
 
 ## sh チェックと overlay テストを使い分ける
 

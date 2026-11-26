@@ -2,11 +2,7 @@
 
 > **English (`wrapper-checks-go.md`)** | [日本語 (`wrapper-checks-go.ja.md`)](./wrapper-checks-go.ja.md)
 
-Read this guide when you:
-
-- write or fix a check on Go code: an overlay test, or a structural rule that needs types or the AST
-- decide what a check does when Docker, a database, or a toolchain is missing on a machine
-- write a check that searches the diff
+Read this guide when you write or fix a check on Go code: an overlay test, or a structural rule that needs types or the AST. The exit code 75 and `guardrail_diff_matches` apply to checks in every language. The README section [Writing Wrapper Checks](../README.md#writing-wrapper-checks) describes them, and this guide shows how a Go check uses them.
 
 This guide covers when a shell check is enough, how to run a wrapper-owned Go test against product packages with `go test -overlay`, and how such a check reports its result to `guardrail-runner.sh`.
 
