@@ -2,7 +2,13 @@
 
 > **English (`wrapper-checks-go.md`)** | [日本語 (`wrapper-checks-go.ja.md`)](./wrapper-checks-go.ja.md)
 
-This guide is for a wrapper check under `./guardrails/scope*/` that checks Go code in the team repository. It covers when a shell check is enough, how to run a wrapper-owned Go test against product packages with `go test -overlay`, and how such a check reports its result to `guardrail-runner.sh`.
+Read this guide when you:
+
+- write or fix a check on Go code: an overlay test, or a structural rule that needs types or the AST
+- decide what a check does when Docker, a database, or a toolchain is missing on a machine
+- write a check that searches the diff
+
+This guide covers when a shell check is enough, how to run a wrapper-owned Go test against product packages with `go test -overlay`, and how such a check reports its result to `guardrail-runner.sh`.
 
 ## Choose a shell check or an overlay test
 

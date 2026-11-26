@@ -2,7 +2,13 @@
 
 > [English (`wrapper-checks-go.md`)](./wrapper-checks-go.md) | **日本語 (`wrapper-checks-go.ja.md`)**
 
-このガイドは、チームのリポジトリの Go のコードを確かめる wrapper チェック（`./guardrails/scope*/` に置くもの）を書く人向けです。sh チェックで足りる場面、wrapper が持つ Go のテストを `go test -overlay` で製品のパッケージに足して走らせる方法、その結果を `guardrail-runner.sh` に伝える方法を扱います。
+このガイドを読む場面:
+
+- Go のコードに対するチェックを書く・直すとき（overlay テスト、型や AST が要る構造のルール）
+- Docker・データベース・ツールチェーンがないマシンでチェックをどう扱うか決めるとき
+- 差分を検索するチェックを書くとき
+
+このガイドは、sh チェックで足りる場面、wrapper が持つ Go のテストを `go test -overlay` で製品のパッケージに足して走らせる方法、その結果を `guardrail-runner.sh` に伝える方法を扱います。
 
 ## sh チェックと overlay テストを使い分ける
 
