@@ -621,7 +621,20 @@ fi
 rm -f "$WRAPPER/guardrails/scope1-diff/needs-docker.sh" "$WRAPPER/guardrails/scope1-diff/quick-pass.sh" \
   "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh"
 
-# Scope 3: stdout is the impact list, stderr streams through.
+# A background process that keeps the check's output open must not hold up the runner.
+reset_case
+printf '#!/usr/bin/env bash\nsleep 6 &\necho started\nexit 0\n' > "$WRAPPER/guardrails/scope1-diff/bg-server.sh"
+chmod +x "$WRAPPER/guardrails/scope1-diff/bg-server.sh"
+bg_started="$(date +%s)"
+expect pass "a check that leaves a background process passes" --scope 1
+if [[ $(( $(date +%s) - bg_started )) -lt 4 ]]; then
+  echo "ok   - the runner does not wait for a check's background process"
+else
+  echo "FAIL - the runner does not wait for a check's background process"; FAILURES=$((FAILURES + 1))
+fi
+rm -f "$WRAPPER/guardrails/scope1-diff/bg-server.sh"
+
+# Scope 3: stdout is the impact list, stderr goes to the terminal.
 mkdir -p "$WRAPPER/guardrails/scope3-impact"
 write_impact_check() {
   # write_impact_check <exit code>
@@ -718,6 +731,19 @@ if [[ -z "$(ls -A "$SANDBOX/tmp")" ]]; then
 else
   echo "FAIL - diff: temp files are removed (left: $(ls -A "$SANDBOX/tmp"))"; FAILURES=$((FAILURES + 1))
 fi
+
+# A textconv diff driver rewrites what git diff prints; the helper searches the real lines.
+reset_case
+printf 'plain\n' > "$WRAPPER/app/src/data.dat"
+git -C "$WRAPPER/app" add -A
+DIFF_BASE="$(git -C "$WRAPPER/app" rev-parse HEAD)"
+git -C "$WRAPPER/app" commit -qm "data fixture"
+printf '*.dat diff=upper\n' > "$WRAPPER/app/.git/info/attributes"
+git -C "$WRAPPER/app" config diff.upper.textconv "tr a-z A-Z <"
+diff_matches 0 "textconv: the real added line matches" --added '^plain$'
+diff_matches 1 "textconv: the converted text is not searched" --added 'PLAIN'
+rm -f "$WRAPPER/app/.git/info/attributes"
+git -C "$WRAPPER/app" config --unset diff.upper.textconv
 
 # The SIGPIPE trap: grep -q exits at the first match, git dies writing the
 # rest, and pipefail reports the pipe failed, so a match reads as "no match".

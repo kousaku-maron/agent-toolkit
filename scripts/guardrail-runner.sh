@@ -46,8 +46,8 @@ Check script contract:
     75    not checked: something it needs is missing on this machine (Docker, a
           toolchain). A warning, not a pass; --fail-unchecked makes it a failure
     other failed
-  Its output streams through with stderr merged into stdout (Scope 3: stderr
-  only, since stdout is the impact list). Each run appends its date, rule,
+  The runner prints a check's output when the check exits, with stderr merged
+  into stdout (Scope 3: stderr only, since stdout is the impact list). Each run appends its date, rule,
   target HEAD, exit code, and seconds to ./artifacts/guardrail-timings.tsv.
 
   A check's rule is its file name without the extension. A requires entry in
@@ -274,13 +274,16 @@ run_scope_dir() {
       echo "WARN: [requires] exceptions.yaml:$ln (rule=$rule): every requirement is in the merge base too, so the feature has merged and the entry does nothing. Remove it." >&2
     done
     echo "[scope$scope_num] Running $script"
-    # tee keeps the output for the not-checked report; pipefail gives the check's code.
+    # A file, not a pipe to tee: a pipe would make the runner wait for any
+    # background process the check leaves holding its output.
     rc=0
     started="$(date +%s)"
     if [[ "$capture_impact" == "1" ]]; then
-      "$script" 2>&1 > "$out_file" | tee "$log" >&2 || rc=$?
+      "$script" > "$out_file" 2> "$log" || rc=$?
+      cat "$log" >&2
     else
-      "$script" 2>&1 | tee "$log" || rc=$?
+      "$script" > "$log" 2>&1 || rc=$?
+      cat "$log"
     fi
     seconds=$(( $(date +%s) - started ))
     echo "[scope$scope_num] $rule: exit $rc in ${seconds}s"

@@ -33,7 +33,9 @@ Run a slow test, such as one that starts a database container, only when the dif
 
 Return `75` only when the environment is missing. Do not return `75` for a test that fails or for a wrapper test that no longer compiles. `75` is `EX_TEMPFAIL` from `sysexits.h`. The runner does not use `3`, because existing checks return `3` to mean failure.
 
-Use `--fail-unchecked` on the run that must prove the invariant, for example the owner's push.
+Under `set -e`, a command that fails makes the check exit with that command's code. Catch the exit codes of the tools the check runs, so that the check exits `75` only on purpose.
+
+The PreToolUse gate runs the runner without `--fail-unchecked` and hides its output when it passes, so a not-checked check gets past `git push` without a word. Before a push that must prove the invariant, run `./scripts/guardrail-runner.sh --fail-unchecked` yourself on a machine that has the tools.
 
 ## Avoid the Go overlay traps
 

@@ -195,7 +195,7 @@ guardrail_diff_matches() {
   tmp="$(mktemp -d)" || { echo "FAIL: [guardrail_diff_matches] mktemp -d failed" >&2; return 2; }
   : > "$tmp/lines"
   if [[ "$BASE_SHA" != "unborn" ]]; then
-    if ! git -C "$TARGET_DIR" diff --no-color --no-ext-diff -U0 "$BASE_SHA" -- ${paths[@]+"${paths[@]}"} > "$tmp/diff"; then
+    if ! git -C "$TARGET_DIR" diff --no-color --no-ext-diff --no-textconv -U0 "$BASE_SHA" -- ${paths[@]+"${paths[@]}"} > "$tmp/diff"; then
       rc=2
     # A header runs from "diff --git" to the first @@, so a content line that
     # starts with ++ or -- is never taken for a +++ or --- header.
