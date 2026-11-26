@@ -10,6 +10,7 @@ set -euo pipefail
 #   ./dev/test-guardrail-runner.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+. "$SCRIPT_DIR/lib/system-bash.sh"
 RUNNER="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)/scripts/guardrail-runner.sh"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
@@ -19,12 +20,6 @@ mkdir -p "$HOME"
 git config --global user.email "test@example.invalid"
 git config --global user.name "test"
 git config --global init.defaultBranch main
-
-# Run the runner and the wrapper checks under /bin/bash: Bash 3.2 on macOS, the
-# shell wrapper users get, even where a newer bash comes first on PATH (CI).
-mkdir -p "$SANDBOX/bin"
-ln -s /bin/bash "$SANDBOX/bin/bash"
-export PATH="$SANDBOX/bin:$PATH"
 
 TODAY="$(date +%Y-%m-%d)"
 FUTURE="2999-12-31"

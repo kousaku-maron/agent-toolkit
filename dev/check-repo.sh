@@ -11,11 +11,17 @@ set -euo pipefail
 #
 # <repo-root> defaults to this repository; pass another checkout (for example
 # an extracted old commit) to check that tree instead.
+#
+# A line a check flags can carry an exception only when, as pstack's /correct
+# requires, it ends with a reason, a human's approval, and an expiry date:
+#   # check-repo: allow-<kind> (reason: <why>; approved: PR #<n>; expires: YYYY-MM-DD)
+# In Markdown, wrap it in <!-- ... -->.
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$(CDPATH='' cd -- "${1:-$SCRIPT_DIR/..}" && pwd)"
 BASH_BIN="/bin/bash"
 [[ -x "$BASH_BIN" ]] || BASH_BIN="$(command -v bash)"
+cd "$ROOT"
 
 FAILURES=0
 fail() {
@@ -23,19 +29,101 @@ fail() {
   FAILURES=$((FAILURES + 1))
 }
 
-# Rule 4: every shell script parses under the system bash (3.2 on macOS).
-for s in "$ROOT"/scripts/* "$ROOT"/scripts/lib/* "$ROOT"/scripts/git-hooks/* "$ROOT"/scripts/claude-hooks/* "$ROOT"/scripts/agent-hooks/* "$ROOT"/wrapper-template/scripts/* "$ROOT"/wrapper-template/guardrails/*/*.sh "$ROOT"/recipes/*/*.sh; do
-  [[ -f "$s" ]] || continue
-  if ! "$BASH_BIN" -n "$s" 2>/dev/null; then
-    fail "${s#"$ROOT"/} does not parse with $BASH_BIN -n. Keep scripts Bash 3.2 compatible (AGENTS.md rule 4)."
+TODAY="$(date +%Y-%m-%d)"
+REASON_RE='(^|;)[[:space:]]*reason:[[:space:]]*[^;[:space:]]'
+APPROVED_RE='(^|;)[[:space:]]*approved:[[:space:]]*PR #[0-9]+'
+EXPIRES_RE='(^|;)[[:space:]]*expires:[[:space:]]*([0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))([;[:space:]]|$)'
+
+# exception_status <kind> <line>: prints "none" when <line> carries no
+# allow-<kind> marker, "ok" for a complete unexpired one, else what is wrong.
+exception_status() {
+  local re="check-repo: allow-$1 \\((.*)\\)[[:space:]]*(-->)?[[:space:]]*\$" body
+  if [[ ! "$2" =~ $re ]]; then
+    echo "none"
+    return
   fi
+  body="${BASH_REMATCH[1]}"
+  if [[ ! "$body" =~ $REASON_RE ]]; then
+    echo "has an allow-$1 exception without 'reason:'"
+  elif [[ ! "$body" =~ $APPROVED_RE ]]; then
+    echo "has an allow-$1 exception without 'approved: PR #<n>'"
+  elif [[ ! "$body" =~ $EXPIRES_RE ]]; then
+    echo "has an allow-$1 exception without 'expires: YYYY-MM-DD'"
+  elif [[ "${BASH_REMATCH[2]}" < "$TODAY" ]]; then
+    echo "has an allow-$1 exception that expired on ${BASH_REMATCH[2]}"
+  else
+    echo "ok"
+  fi
+}
+
+exception_fix() {
+  echo "end the line with '# check-repo: allow-$1 (reason: <why>; approved: PR #<n>; expires: YYYY-MM-DD)'"
+}
+
+# check_hits <kind> <problem> <fix> <rule>: reads grep -n hits (file:line:text)
+# on stdin and fails each one that carries no valid allow-<kind> exception.
+check_hits() {
+  local hit file rest status
+  while IFS= read -r hit; do
+    file="${hit%%:*}"
+    rest="${hit#*:}"
+    status="$(exception_status "$1" "${rest#*:}")"
+    case "$status" in
+      ok) ;;
+      none) fail "$file:${rest%%:*} $2. $3, or, if the line must stay, $(exception_fix "$1") (AGENTS.md rule $4)." ;;
+      *) fail "$file:${rest%%:*} $status. $(exception_fix "$1") (AGENTS.md rule $4)." ;;
+    esac
+  done
+}
+
+# The files a commit would carry: tracked plus untracked-but-not-ignored, or
+# every file when <repo-root> is not a git work tree. Symlinks are skipped:
+# their content belongs to the file they point at.
+FILES=()
+if [[ "$(git rev-parse --show-toplevel 2>/dev/null || true)" == "$(pwd -P)" ]]; then
+  list_files() { git -c core.quotePath=false ls-files --cached --others --exclude-standard; }
+else
+  list_files() { find . -name .git -prune -o -type f -print | sed 's|^\./||'; }
+fi
+while IFS= read -r f; do
+  if [[ -f "$f" && ! -L "$f" ]]; then FILES+=("$f"); fi
+done < <(list_files | LC_ALL=C sort -u)
+
+if [[ ${#FILES[@]} -eq 0 ]]; then
+  echo "check-repo: no files found under $ROOT." >&2
+  exit 1
+fi
+
+# Shell scripts: a .sh name or a bash/sh shebang, in any directory.
+SHELL_FILES=()
+for f in "${FILES[@]}"; do
+  case "$f" in
+    *.sh) SHELL_FILES+=("$f") ;;
+    *) if head -n 1 "$f" | grep -qE '^#!.*[/ ](ba)?sh([[:space:]]|$)'; then SHELL_FILES+=("$f"); fi ;;
+  esac
 done
+
+# Rule 1: this repository never links or copies playbooks/ into its own
+# .agents/playbooks/.
+RULE1_FIX="Delete it: playbooks/wrapper-*.md are templates for wrapped repositories, and loading them here makes pstack require ./.pstack-wrapper (AGENTS.md rule 1)."
+if [[ -L .agents/playbooks ]]; then
+  fail ".agents/playbooks is a symlink. $RULE1_FIX"
+elif [[ -d .agents/playbooks ]]; then
+  for e in .agents/playbooks/* .agents/playbooks/.[!.]*; do
+    [[ -e "$e" || -L "$e" ]] || continue
+    if [[ -L "$e" && "$(readlink "$e")" == *playbooks/* ]]; then
+      fail "$e links into playbooks/. $RULE1_FIX"
+    elif [[ -f "playbooks/${e##*/}" ]]; then
+      fail "$e copies playbooks/${e##*/}. $RULE1_FIX"
+    fi
+  done
+fi
 
 # Rule 2: CLAUDE.md files are exactly the @AGENTS.md bridge.
 for f in CLAUDE.md wrapper-template/CLAUDE.md; do
-  if [[ ! -f "$ROOT/$f" ]]; then
+  if [[ ! -f "$f" ]]; then
     fail "$f is missing. It must contain exactly '@AGENTS.md' (AGENTS.md rule 2)."
-  elif [[ "$(cat "$ROOT/$f")" != "@AGENTS.md" ]]; then
+  elif [[ "$(cat "$f")" != "@AGENTS.md" ]]; then
     fail "$f must contain exactly '@AGENTS.md'. Move its rules into the sibling AGENTS.md (AGENTS.md rule 2)."
   fi
 done
@@ -43,48 +131,78 @@ done
 # Rule 3: pstack-claude owns every pstack-models.md sheet. Ship none except
 # this repository's own project sheet, ./.claude/pstack-models.md, which the
 # owner commits so poteto-mode is always on here. Keep scripts and the wrapper
-# template from referencing one. A line that only
-# blocks or reads a sheet is an exception and, as pstack's /correct requires,
-# carries a reason, an expiry date, and a human's approval on that line:
-#   # check-repo: allow-sheet-ref (reason: <why>; approved: PR #<n>; expires: YYYY-MM-DD)
-SHEET_FIX="Leave the sheet to /pstack:setup-pstack, or, for a line that only blocks or reads a sheet, end it with '# check-repo: allow-sheet-ref (reason: <why>; approved: PR #<n>; expires: YYYY-MM-DD)' (AGENTS.md rule 3)."
-TODAY="$(date +%Y-%m-%d)"
-MARKER_RE='check-repo: allow-sheet-ref \((.*)\)[[:space:]]*$'
-REASON_RE='(^|;)[[:space:]]*reason:[[:space:]]*[^;[:space:]]'
-APPROVED_RE='(^|;)[[:space:]]*approved:[[:space:]]*[^;[:space:]]'
-EXPIRES_RE='(^|;)[[:space:]]*expires:[[:space:]]*([0-9]{4}-[0-9]{2}-[0-9]{2})'
-
-sheet_ref_problem() {
-  local body
-  if [[ ! "$1" =~ $MARKER_RE ]]; then
-    echo "references pstack-models.md"
-    return
-  fi
-  body="${BASH_REMATCH[1]}"
-  if [[ ! "$body" =~ $REASON_RE ]]; then
-    echo "has an allow-sheet-ref exception without 'reason:'"
-  elif [[ ! "$body" =~ $APPROVED_RE ]]; then
-    echo "has an allow-sheet-ref exception without 'approved:'"
-  elif [[ ! "$body" =~ $EXPIRES_RE ]]; then
-    echo "has an allow-sheet-ref exception without 'expires: YYYY-MM-DD'"
-  elif [[ "${BASH_REMATCH[2]}" < "$TODAY" ]]; then
-    echo "has an allow-sheet-ref exception that expired on ${BASH_REMATCH[2]}"
-  fi
-}
-
+# template from referencing one, except on a line that only blocks or reads a
+# sheet and carries an allow-sheet-ref exception.
 while IFS= read -r sheet; do
-  [[ "$sheet" != "$ROOT/.claude/pstack-models.md" ]] || continue
-  fail "${sheet#"$ROOT"/} must not exist. Configure models and the session hook with pstack-claude's /pstack:setup-pstack (AGENTS.md rule 3)."
-done < <(find "$ROOT" -name .git -prune -o -name pstack-models.md -print)
+  [[ "$sheet" != "./.claude/pstack-models.md" ]] || continue
+  fail "${sheet#./} must not exist. Configure models and the session hook with pstack-claude's /pstack:setup-pstack (AGENTS.md rule 3)."
+done < <(find . -name .git -prune -o -name pstack-models.md -print)
 
-while IFS= read -r hit; do
-  file="${hit%%:*}"
-  rest="${hit#*:}"
-  problem="$(sheet_ref_problem "${rest#*:}")"
-  if [[ -n "$problem" ]]; then
-    fail "${file#"$ROOT"/}:${rest%%:*} $problem. $SHEET_FIX"
+check_hits sheet-ref "references pstack-models.md" "Leave the sheet to /pstack:setup-pstack" 3 \
+  < <(grep -rn 'pstack-models' scripts wrapper-template 2>/dev/null || true)
+
+# Rule 4: every shell script parses under the system bash (3.2 on macOS).
+for s in ${SHELL_FILES[@]+"${SHELL_FILES[@]}"}; do
+  if ! "$BASH_BIN" -n "$s" 2>/dev/null; then
+    fail "$s does not parse with $BASH_BIN -n. Keep scripts Bash 3.2 compatible (AGENTS.md rule 4)."
   fi
-done < <(grep -rn 'pstack-models' "$ROOT/scripts" "$ROOT/wrapper-template" 2>/dev/null || true)
+done
+
+# Rule 4: no GNU-only flags or Bash 4+ syntax. bash -n accepts most of these
+# and they fail only when run on macOS. Comment lines are skipped. The bracket
+# in each pattern keeps this file from matching itself.
+# A flag may follow other arguments of the same command (sed -E -i), so the
+# patterns allow any words that are not a pipe, a list operator or a ")".
+ARGS='([[:space:]]+[^|;&)[:space:]]+)*[[:space:]]+'
+nonportable() {
+  # nonportable <extended regex> <what breaks and the portable replacement>
+  [[ ${#SHELL_FILES[@]} -gt 0 ]] || return 0
+  check_hits nonportable "is not portable: $2" "Rewrite it" 4 \
+    < <(grep -HnE "$1" "${SHELL_FILES[@]}" 2>/dev/null | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' || true)
+}
+nonportable "(^|[^[:alnum:]_])[s]ed$ARGS(-[a-zA-Z]*i|--in-place)" "BSD and GNU sed disagree on in-place editing; write to a temp file and mv it over the original"
+nonportable '(declare|typeset|local)[[:space:]]+-[a-zA-Z]*[A]' "associative arrays need Bash 4; use a case statement, parallel indexed arrays, or a key=value list read with a while loop"
+nonportable '(^|[^[:alnum:]_])(map[f]ile|read[a]rray)([^[:alnum:]_]|$)' "this builtin needs Bash 4; fill the array with 'while IFS= read -r line; do arr+=(\"\$line\"); done'"
+nonportable '\$[{][#!]?([A-Za-z_][A-Za-z0-9_]*|[0-9@*])(\[[^]]*\])?(,,?|\^\^?)' "case conversion in parameter expansion needs Bash 4; pipe through tr '[:upper:]' '[:lower:]'"
+nonportable "(^|[^[:alnum:]_])[g]rep$ARGS(-[a-zA-Z]*P|--perl-regexp)" "BSD grep has no Perl regex; use grep -E with a POSIX class"
+nonportable "(^|[^[:alnum:]_])[r]eadlink$ARGS-[a-zA-Z]*[fem]" "older macOS readlink cannot canonicalize; use \"\$(CDPATH='' cd -- \"\$(dirname -- \"\$p\")\" && pwd -P)\""
+nonportable "(^|[^[:alnum:]_])[d]ate$ARGS(-[a-zA-Z]*d|--date)" "BSD date cannot parse a date argument; compare YYYY-MM-DD strings or let a tool such as git or node parse it"
+nonportable '\[\[[[:space:]]+-[v][[:space:]]' "the -v test needs Bash 4.2; test \"\${name+set}\" instead"
+nonportable "(^|[^[:alnum:]_])[s]tat$ARGS-[a-zA-Z]*c" "BSD stat takes a different format flag than GNU stat; read a size with wc, or compare times with find -newer"
+
+# Rule 4: every dev/test-*.sh runs itself, and every script it starts through
+# `#!/usr/bin/env bash`, under /bin/bash (Bash 3.2 on macOS), even on CI
+# runners where a newer bash comes first on PATH.
+for t in dev/test-*.sh; do
+  [[ -f "$t" ]] || continue
+  grep -qE '^[[:space:]]*(\.|source)[[:space:]].*lib/system-bash\.sh' "$t" \
+    || fail "$t does not run under /bin/bash. Add '. \"\$SCRIPT_DIR/lib/system-bash.sh\"' right after it sets SCRIPT_DIR (AGENTS.md rule 4)."
+done
+
+# Rule 6: a dev/test-*.sh that runs scripts/ works in a mktemp -d sandbox with
+# an isolated HOME. A test that cannot carries an allow-unsandboxed-test
+# exception on any line.
+for t in dev/test-*.sh; do
+  [[ -f "$t" ]] || continue
+  grep -q 'scripts/' "$t" || continue
+  if grep -q 'mktemp -d' "$t" && grep -qE '^[[:space:]]*export HOME=' "$t"; then
+    continue
+  fi
+  marker="$(grep -n 'check-repo: allow-unsandboxed-test' "$t" | head -n 1 || true)"
+  if [[ -z "$marker" ]]; then
+    fail "$t runs scripts/ without a sandbox. Create it with SANDBOX=\"\$(mktemp -d)\" and isolate HOME with export HOME=\"\$SANDBOX/home\" (copy the setup in dev/test-install-wrapper.sh), or, if it never writes outside its sandbox, $(exception_fix unsandboxed-test) (AGENTS.md rule 6)."
+  else
+    status="$(exception_status unsandboxed-test "${marker#*:}")"
+    [[ "$status" != none ]] || status="has a malformed allow-unsandboxed-test exception"
+    [[ "$status" == ok ]] || fail "$t:${marker%%:*} $status. $(exception_fix unsandboxed-test) (AGENTS.md rule 6)."
+  fi
+done
+
+# Rule 7: no personal absolute paths or credentials in any file a commit
+# carries. Only the location is printed, so a real token never reaches CI logs.
+PRIVATE_RE='/[U]sers/[A-Za-z0-9_]|(^|[^[:alnum:]_}.~-])/[h]ome/[a-z_][a-z0-9_-]*|gh[pousr]_[A-Za-z0-9]{36}|github_[p]at_[A-Za-z0-9_]{22}|(^|[^A-Za-z0-9])[s]k-[A-Za-z0-9_-]{20}|xox[abprs]-[A-Za-z0-9-]{10}|AKI[A][0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----'
+check_hits private-ref "looks like a personal path or a credential" "Replace it with a placeholder such as ~/, <you> or <token>, and rotate the credential if it was real" 7 \
+  < <(grep -HnIE "$PRIVATE_RE" "${FILES[@]}" 2>/dev/null || true)
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "check-repo: $FAILURES failure(s)." >&2

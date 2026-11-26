@@ -1,0 +1,4 @@
+#!/bin/sh
+# dev/lib/system-bash.sh puts this directory first on PATH, so every
+# `#!/usr/bin/env bash` script a test starts runs under /bin/bash.
+exec /bin/bash "$@"

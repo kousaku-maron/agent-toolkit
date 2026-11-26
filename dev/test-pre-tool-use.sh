@@ -9,6 +9,7 @@ set -euo pipefail
 #   ./dev/test-pre-tool-use.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+. "$SCRIPT_DIR/lib/system-bash.sh"
 REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 GATE="$REPO_ROOT/scripts/agent-hooks/pre-tool-use"
 SANDBOX="$(mktemp -d)"
