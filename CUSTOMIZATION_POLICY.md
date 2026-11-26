@@ -35,7 +35,7 @@ This repository provides a lightweight overlay and out-of-tree wrapper framework
 │       ├── verify/                 # Generated & maintained by /create-verification-skill
 │       └── formal-*/               # Generated & maintained by /create-formal-verification-skill
 ├── guardrails/
-│   ├── exceptions.yaml             # Time-boxed, human-approved exceptions (whole file, or one finding via match + max)
+│   ├── exceptions.yaml             # Time-boxed, human-approved exceptions (whole file, or one finding via match + max) and requires entries that hold a check until the target has what it needs
 │   ├── team-proposals.md           # Clean standalone PR proposals for ./<repo>/
 │   ├── scope1-diff/                # Executable diff-only checks (disabled example: guardrail_finding from $GUARDRAIL_HELPERS)
 │   ├── scope2-cochange/            # Executable co-change / completeness checks

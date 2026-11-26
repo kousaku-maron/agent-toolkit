@@ -6,12 +6,15 @@ set -euo pipefail
 # anything into it, it runs:
 #   1. built-in checks, always, whatever --scope says: cleanliness
 #      (lib/cleanliness.sh) and no worktrees of the wrapper repository
-#   2. the wrapper's own checks in ./guardrails/scope{1..4}*/
+#   2. the wrapper's own checks in ./guardrails/scope{1..4}*/, each skipped
+#      while the requires entries for it are unmet (lib/requires.sh)
 # and fails on expired entries in ./guardrails/exceptions.yaml (lib/exceptions.sh).
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 # shellcheck source=lib/exceptions.sh
 . "$SCRIPT_DIR/lib/exceptions.sh"
+# shellcheck source=lib/requires.sh
+. "$SCRIPT_DIR/lib/requires.sh"
 # shellcheck source=lib/cleanliness.sh
 . "$SCRIPT_DIR/lib/cleanliness.sh"
 
@@ -35,6 +38,20 @@ Check script contract:
     scope2-cochange/    Co-change / completeness checks
     scope3-impact/      Emit unchanged affected paths/symbols (one per line) to stdout
     scope4-invariants/  Repo/domain-wide invariants (Strict 0 or Baseline/Ratchet)
+
+  A check's rule is its file name without the extension. A requires entry in
+  ./guardrails/exceptions.yaml skips that rule's check until the target holds
+  every item (file: path exists; grep: path contains the fixed text):
+    - rule: "widget-invariants"
+      requires:
+        - file: "src/widget/repo.go"
+        - grep: { path: "src/widget/repo.go", text: "func NewWidgetRepo(" }
+      reason: "..."
+      approved_by: "..."
+      expires: "YYYY-MM-DD"
+  An item in the merge base but not the target fails the check instead of
+  skipping it. Once every item is present the runner warns that the entry is
+  unused. Malformed, incomplete, or expired entries fail the run.
 
   Exported environment variables for every check script:
     WRAPPER_ROOT, TARGET_DIR, BASE_REF, BASE_SHA, CHANGED_FILES_FILE,
@@ -177,6 +194,8 @@ export WRAPPER_ROOT TARGET_DIR BASE_REF BASE_SHA CHANGED_FILES_FILE BASELINE_FIL
 
 FAILURES=0
 EXECUTED=0
+SKIPPED=0
+SEEN_RULES=" "
 
 run_scope_dir() {
   local scope_num="$1"
@@ -185,12 +204,30 @@ run_scope_dir() {
 
   [[ -d "$dir" ]] || return 0
 
-  local script
+  local script rule ln
   local found=0
   while IFS= read -r script; do
     [[ -z "$script" ]] && continue
     [[ -x "$script" ]] || continue
     found=1
+    rule="${script##*/}"; rule="${rule%.*}"
+    SEEN_RULES="$SEEN_RULES$rule "
+    evaluate_requires "$rule"
+    if [[ "$REQ_STATE" == "fail" ]]; then
+      echo "FAIL: [scope$scope_num] $script: a requirement disappeared on this branch" >&2
+      printf '%s' "$REQ_LOG" | sed 's/^/  - /' >&2
+      FAILURES=$((FAILURES + 1))
+      continue
+    fi
+    if [[ "$REQ_STATE" == "skip" ]]; then
+      echo "[scope$scope_num] SKIP $script (requires not met)"
+      printf '%s' "$REQ_LOG" | sed 's/^/  - /'
+      SKIPPED=$((SKIPPED + 1))
+      continue
+    fi
+    for ln in $REQ_MET; do
+      echo "WARN: [requires] exceptions.yaml:$ln (rule=$rule): every requirement is in the target and the check runs, so the entry does nothing. Remove it." >&2
+    done
     EXECUTED=$((EXECUTED + 1))
     echo "[scope$scope_num] Running $script"
     if [[ "$capture_impact" == "1" ]]; then
@@ -226,6 +263,12 @@ fi
 if [[ ${#IGNORED_EXCEPTIONS[@]} -gt 0 ]]; then
   echo "NOTE: Ignored guardrail exceptions in $EXCEPTIONS_FILE:" >&2
   printf '  - %s\n' "${IGNORED_EXCEPTIONS[@]}" >&2
+fi
+if [[ ${#REQUIRES_ERRORS[@]} -gt 0 ]]; then
+  for req_error in "${REQUIRES_ERRORS[@]}"; do
+    echo "FAIL: Invalid requires entry in $EXCEPTIONS_FILE: $req_error" >&2
+    FAILURES=$((FAILURES + 1))
+  done
 fi
 
 EXECUTED=$((EXECUTED + 1))
@@ -292,10 +335,18 @@ while IFS="$EXC_SEP" read -r e_rule e_path e_match e_max e_line; do
   fi
 done <<< "$ACTIVE_EXCEPTIONS"
 
+if [[ "$SCOPE" == "all" ]]; then
+  while IFS="$EXC_SEP" read -r r_rule r_line r_rest; do
+    [[ -n "$r_rule" && "$SEEN_RULES" != *" $r_rule "* ]] || continue
+    SEEN_RULES="$SEEN_RULES$r_rule "
+    echo "WARN: [requires] exceptions.yaml:$r_line (rule=$r_rule) names no executable check under ./guardrails/scope*/ (a check's rule is its file name without the extension)." >&2
+  done <<< "$REQUIRES_ACTIVE"
+fi
+
 if [[ "$FAILURES" -gt 0 ]]; then
-  echo "FAIL: guardrail-runner finished with $FAILURES failure(s) across $EXECUTED check(s)." >&2
+  echo "FAIL: guardrail-runner finished with $FAILURES failure(s) across $EXECUTED check(s), $SKIPPED skipped by requires." >&2
   exit 1
 fi
 
 RUNNER_FINISHED="1"
-echo "PASS: guardrail-runner ($EXECUTED check(s) passed; baseline=$BASELINE_FILE)"
+echo "PASS: guardrail-runner ($EXECUTED check(s) passed, $SKIPPED skipped by requires; baseline=$BASELINE_FILE)"
