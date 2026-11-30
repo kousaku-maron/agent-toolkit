@@ -74,9 +74,9 @@ From the wrapper root:
 
    ```bash
    g=guardrails/hooks/ja-pr-gate.sh
-   echo '{"tool_name":"Bash","tool_input":{"command":"gh pr create --title \"feat: Add checkout\" --body x"}}' | $g   # prints a "deny" decision
-   echo '{"tool_name":"Bash","tool_input":{"command":"gh pr create --title \"決済画面を追加する\" --body \"## Why\\n決済を始められるようにする。\""}}' | $g   # prints nothing
-   echo '{"toolCall":{"name":"run_command","args":{"CommandLine":"gh pr comment 3 --body \"Thanks, this looks good\""}}}' | $g   # Antigravity: "deny"
+   printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"gh pr create --title \"feat: Add checkout\" --body x"}}' | $g   # prints a "deny" decision
+   printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"gh pr create --title \"決済画面を追加する\" --body \"## Why\n決済を始められるようにする。\""}}' | $g   # prints nothing
+   printf '%s\n' '{"toolCall":{"name":"run_command","args":{"CommandLine":"gh pr comment 3 --body \"Thanks, this looks good\""}}}' | $g   # Antigravity: "deny"
    ```
 
    Then ask the agent in each harness to run `gh pr create --title "Add checkout" --body "Adds checkout."` in a repository with no GitHub remote: the hook should block it before `gh` runs.

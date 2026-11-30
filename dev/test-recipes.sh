@@ -131,6 +131,17 @@ expect deny "ja-pr: Antigravity: an English comment is blocked" "$(agy_input 'gh
 expect allow "ja-pr: Antigravity: a Japanese title and body pass" "$(agy_input "gh pr create --title \\\"ログインを直す\\\" --body \\\"$JA_BODY\\\"")"
 expect allow "ja-pr: Antigravity: --body-file resolved through Cwd passes" "$(agy_input 'gh pr create --title \"ログインを直す\" --body-file ja.md' "$TMP")"
 expect allow "ja-pr: Antigravity: other tools pass" '{"toolCall":{"name":"view_file","args":{"AbsolutePath":"/w/a.md"}}}'
+# The check examples in the READMEs, read from the files, give what their comments say.
+for readme in "$ROOT/recipes/ja-pr/README.md" "$ROOT/recipes/ja-pr/README.ja.md"; do
+  n=0
+  while IFS= read -r line; do
+    note="${line#*| \$g   # }"
+    case "$note" in *deny*) want="deny" ;; *) want="allow" ;; esac
+    expect "$want" "ja-pr: ${readme##*/} example: $note" "$(eval "${line%%| \$g   #*}")"
+    n=$((n + 1))
+  done < <(grep '| \$g   # ' "$readme")
+  if [[ "$n" -eq 0 ]]; then echo "FAIL - ja-pr: ${readme##*/} has no check examples"; FAILURES=$((FAILURES + 1)); fi
+done
 out="$(agy_input 'gh pr view 3' | "$GATE")"
 if [[ "$out" == '{"decision":"allow"}' ]]; then echo "ok   - ja-pr: Antigravity: an allowed call prints an explicit allow"; else echo "FAIL - ja-pr: Antigravity: an allowed call prints an explicit allow (got '$out')"; FAILURES=$((FAILURES + 1)); fi
 
