@@ -1,11 +1,4 @@
 # shellcheck shell=bash
-# Sourced by scripts/guardrail-runner.sh, which runs this check on every
-# invocation, before and regardless of --scope. Fails when wrapper/bot files
-# appear inside the team repository: untracked, modified, or staged in its
-# working tree, or committed since the merge base. A path the team already
-# owns (for example its own .agents/) passes only through an exact-path
-# "cleanliness-gate" entry in ./guardrails/exceptions.yaml (lib/exceptions.sh).
-#
 # Forbidden paths: generic names only at the team repo root (guardrails/,
 # artifacts/, decision(s).tsv, todo.md, .github/skills/); agent-specific ones at
 # any depth (.agents/, .audit/, .claude/skills/, the pstack model sheet, the
@@ -13,7 +6,6 @@
 
 CLEANLINESS_FORBIDDEN_REGEX='^(\.pstack-wrapper|\.pstack-out-of-tree|\.my_pstack_wrapped_repo|guardrails/|artifacts/|decisions?\.tsv$|todo\.md$|\.github/skills/)|(^|/)(\.agents/|\.audit/|\.claude/skills/|\.claude/pstack-models\.md$|cleanliness-gate\.sh$|guardrail-runner(\.sh)?$)'  # check-repo: allow-sheet-ref (reason: blocks the sheet from entering the team repo, never writes it; approved: PR #5; expires: 2027-11-23)
 
-# run_cleanliness_check <target-dir> <base-sha|unborn>: returns 1 on pollution.
 run_cleanliness_check() {
   local target="$1" base_sha="$2" line path
   local violations=() excepted=()

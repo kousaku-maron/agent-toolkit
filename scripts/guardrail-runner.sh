@@ -1,15 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Layer 2 out-of-tree guardrail runner: the one command a wrapper runs before
-# commit/PR. Against the target team repo (or worktree), and without writing
-# anything into it, it runs:
-#   1. built-in checks, always, whatever --scope says: cleanliness
-#      (lib/cleanliness.sh) and no worktrees of the wrapper repository
-#   2. the wrapper's own checks in ./guardrails/scope{1..4}*/, each skipped
-#      while the requires entries for it are unmet (lib/requires.sh)
-# and fails on expired entries in ./guardrails/exceptions.yaml (lib/exceptions.sh).
-
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 # shellcheck source=lib/exceptions.sh
 . "$SCRIPT_DIR/lib/exceptions.sh"
@@ -172,7 +163,6 @@ fi
 WRAPPER_ROOT="$(pwd -P)"
 TARGET_DIR="$(cd "$TARGET" && pwd -P)"
 
-# Auto-detect base ref
 if [[ -z "$BASE_REF" ]]; then
   for candidate in origin/HEAD main master; do
     if git -C "$TARGET_DIR" rev-parse --verify "$candidate" >/dev/null 2>&1; then
@@ -225,8 +215,6 @@ SEEN_RULES=" "
 UNCHECKED_REPORT="$TMP_DIR/unchecked.txt"
 : > "$UNCHECKED_REPORT"
 
-# The one place a wrapper check's exit code becomes its outcome. 3 stays a
-# failure on purpose: only 75 (sysexits EX_TEMPFAIL) means "could not run here".
 check_outcome() {
   case "$1" in
     0) echo pass ;;
@@ -236,7 +224,6 @@ check_outcome() {
 }
 
 record_timing() {
-  # record_timing <rule> <exit code> <seconds>
   [[ -f "$TIMINGS_FILE" ]] || printf 'datetime\trule\ttarget_head\texit\tseconds\n' > "$TIMINGS_FILE"
   printf '%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$1" "$TARGET_HEAD" "$2" "$3" >> "$TIMINGS_FILE"
 }
@@ -344,10 +331,6 @@ if ! run_cleanliness_check "$TARGET_DIR" "$BASE_SHA"; then
   FAILURES=$((FAILURES + 1))
 fi
 
-# Worktrees of the wrapper repository itself break the out-of-tree layout.
-# scripts/git-hooks/post-checkout and scripts/claude-hooks/worktree-create
-# block them as they are made; this catches the rest (`--no-checkout`, a
-# machine or harness without those hooks).
 if [[ -e "$WRAPPER_ROOT/.git" ]]; then
   EXECUTED=$((EXECUTED + 1))
   wrapper_worktrees="$(git -C "$WRAPPER_ROOT" worktree list --porcelain | awk '/^worktree /{sub(/^worktree /, ""); print}' | tail -n +2)"
@@ -374,7 +357,6 @@ if [[ "$SCOPE" == "all" || "$SCOPE" == "3" ]]; then
   : > "$TMP_DIR/impact-raw.txt"
   run_scope_dir 3 "./guardrails/scope3-impact" 1
   if [[ -s "$TMP_DIR/impact-raw.txt" ]]; then
-    # Exclude files already in the diff so impact-candidates.txt highlights unchanged callers
     LC_ALL=C sort -u "$TMP_DIR/impact-raw.txt" \
       | LC_ALL=C comm -23 - "$CHANGED_FILES_FILE" > "$IMPACT_OUT"
     echo "[scope3] Wrote $(wc -l < "$IMPACT_OUT" | tr -d ' ') unchanged impact candidate(s) to $IMPACT_OUT"
@@ -387,10 +369,6 @@ if [[ "$SCOPE" == "all" || "$SCOPE" == "4" ]]; then
   run_scope_dir 4 "./guardrails/scope4-invariants" 0
 fi
 
-# Entries with match, against the findings the checks reported through
-# guardrail_finding. An unused entry is only a warning: exceptions.yaml is
-# shared by every branch, so an entry for another branch is unused here. Its
-# path in this diff means the key changed or the change is gone.
 while IFS="$EXC_SEP" read -r e_rule e_path e_match e_max e_line; do
   [[ -n "$e_rule" && -n "$e_match" ]] || continue
   e_id="exceptions.yaml:$e_line (rule=$e_rule path=$e_path match=\"$e_match\" max=$e_max)"

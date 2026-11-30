@@ -1,31 +1,4 @@
 # shellcheck shell=bash
-# Sourced by scripts/guardrail-runner.sh and scripts/lib/check-helpers.sh.
-# Reads the wrapper's time-boxed, human-approved exceptions from
-# $EXCEPTIONS_FILE line by line (Bash 3.2, no yq). After load_exceptions <YYYY-MM-DD>:
-#   EXPIRED_EXCEPTIONS  entries of any rule whose expires is past or invalid
-#   ACTIVE_EXCEPTIONS   one line per valid entry, fields joined by $EXC_SEP:
-#                         <rule> <path> <match> <max> <line>
-#                       <match> and <max> are empty for a whole-file entry;
-#                       <line> is where the entry starts in $EXCEPTIONS_FILE
-#   IGNORED_EXCEPTIONS  entries with a rule and path that are incomplete,
-#                       expired, or set only one of match and max
-#   REQUIRES_ACTIVE     one line per requirement of a valid requires entry:
-#                         <rule> <line> <file|grep> <path> <text>
-#   REQUIRES_ERRORS     requires entries that are malformed or incomplete
-# A requires entry names a rule and lists what the target must contain before
-# that rule's check runs (evaluated by lib/requires.sh):
-#   - rule: "widget-invariants"
-#     requires:
-#       - file: "src/widget/repo.go"
-#       - grep: { path: "src/widget/repo.go", text: "func NewWidgetRepo(" }
-#     reason: ...
-#     approved_by: ...
-#     expires: YYYY-MM-DD
-# Both grep values are double-quoted and taken literally (no escapes); text
-# runs to the last quote before the closing brace.
-# exception_active <rule> <path> then succeeds only for a whole-file entry
-# (no match) with that exact rule and path. Entries with match need a
-# finding's key: see guardrail_finding in check-helpers.sh.
 
 EXCEPTIONS_FILE="${EXCEPTIONS_FILE:-./guardrails/exceptions.yaml}"
 EXC_SEP=$'\037'
@@ -54,7 +27,6 @@ _exc_require_error() {
   [[ -n "$_E_REQ_ERR" ]] || _E_REQ_ERR="$1"
 }
 
-# One "- file: ..." or "- grep: { ... }" line under requires, indentation removed.
 _exc_require_item() {
   local item="$1" kind path text=""
   local file_re='^-[[:space:]]+file:[[:space:]]*(.*)$'
@@ -149,7 +121,6 @@ load_exceptions() {
     [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
     [[ "$line" =~ ^([[:space:]]*)(.*)$ ]]
     indent="${#BASH_REMATCH[1]}"
-    # Lines indented under "requires:" are its items, not new entries.
     if [[ "$in_req" == "1" && "$indent" -gt "$req_indent" ]]; then
       _exc_require_item "${BASH_REMATCH[2]}"
       continue

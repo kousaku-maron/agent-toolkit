@@ -46,7 +46,6 @@ _GUARDRAIL_HELPERS_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &&
 . "$_GUARDRAIL_HELPERS_DIR/exceptions.sh"
 EXCEPTIONS_FILE="${WRAPPER_ROOT:-.}/guardrails/exceptions.yaml"
 _GUARDRAIL_EXCEPTIONS_LOADED="0"
-# The runner sets this; a check run on its own records findings in a temp file.
 if [[ -z "${GUARDRAIL_FINDINGS_FILE:-}" ]]; then
   GUARDRAIL_FINDINGS_FILE="$(mktemp)"
   export GUARDRAIL_FINDINGS_FILE
@@ -64,7 +63,6 @@ guardrail_excepted() {
   exception_active "$1" "$2"
 }
 
-# Findings of exception <line> recorded as excepted so far, across subshells.
 _guardrail_used() {
   awk -F'\t' -v n="$1" '$4 == "excepted" && $5 == n { c++ } END { print c + 0 }' "$GUARDRAIL_FINDINGS_FILE"
 }
