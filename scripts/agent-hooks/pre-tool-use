@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# PreToolUse gate for wrapper sessions, registered by each wrapper's
-# .claude/settings.json, .codex/hooks.json and .agents/hooks.json (synced by
-# `install.sh --wrapper`). The first argument names the harness: claude, codex
-# or antigravity. It reads each shell command as text and enforces the wrapper
-# AGENTS.md rules a command can show:
-#   rule 2  `gh pr ...` without -R whose repository is the wrapper: deny.
-#           `git push` of the wrapper repository: ask.
-#   rule 5  `git push` and `gh pr create`: run guardrail-runner.sh on the
-#           repository being pushed first, and deny if it fails.
-#   rule 6  `gh pr merge`, an MCP merge tool, and a force push: ask.
 # Codex cannot ask (it runs the tool when a hook says "ask"), so on Codex an ask
 # becomes a deny that tells the agent to have a human run the command.
 # Claude Code and Codex send {"tool_name", "tool_input": {"command"}, "cwd"} and
@@ -21,7 +11,6 @@ payload="$(cat)"
 ENGINE_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)"
 
 decide() {
-  # decide <allow|ask|deny> [reason]
   local reason="${2:-}"
   reason="$(printf '%s' "${reason% }" | awk -v esc="$(printf '\033')" 'BEGIN { ORS = "" }
     { gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, " "); gsub(/\r/, ""); gsub(esc, ""); if (NR > 1) print "\\n"; print }')"
@@ -36,11 +25,6 @@ decide() {
   exit 0
 }
 
-# One line per git push or gh call the command makes:
-#   mcp-merge<TAB><cwd>
-#   push<TAB><force 0|1><TAB><dir>
-#   gh<TAB><pr subcommand><TAB><has -R 0|1><TAB><dir>
-# <dir> follows `cd` segments and `git -C` from the session's cwd.
 actions="$(printf '%s' "$payload" | awk -v harness="$harness" -v pwd="$(pwd)" -v home="$HOME" '
   function jstr(s, key,    i, rest, j, k, c, n, out) {
     i = index(s, "\"" key "\"")
@@ -141,7 +125,6 @@ in_repo="git -C ./${target_repo:-<repo>}"
 denies=""
 asks=""
 targets=""
-# One repository per line; "." stands for the wrapper's default target.
 add_target() { printf '%s\n' "$targets" | grep -Fqx -- "$1" || targets="$targets$1
 "; }
 
@@ -179,7 +162,6 @@ EOF
 
 [[ -z "$denies" ]] || decide deny "$denies"
 
-# Rule 5: the runner must pass on each repository being pushed or PR'd.
 while IFS= read -r t; do
   [[ -n "$t" ]] || continue
   set --

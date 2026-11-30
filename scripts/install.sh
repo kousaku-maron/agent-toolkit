@@ -1,29 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Installs pstack-out-of-tree on the current machine (macOS or Linux/WSL2) or
-# links wrapper playbooks into a specific <wrapped_target_repo>.
-# Intentionally leaves pstack-claude's model/hook sheets untouched (manage those
-# via pstack-claude's own /setup-pstack).
-#
-#   Machine setup (default):
-#     1. Symlinks ~/.config/pstack-out-of-tree -> this repository root
-#     2. Removes any legacy ~/.agents/playbooks/wrapper-*.md links pointing here
-#     3. Verifies playbooks/ with pstack-claude's check-playbooks.mjs if installed
-#
-#   Wrapper setup (--wrapper <dir>), safe to rerun after updating this repo:
-#     1. Verifies <dir>/.pstack-wrapper exists (fail-closed)
-#     2. Syncs wrapper-template/scripts/* shims into <dir>/scripts/, removes
-#        replaced shims, syncs the managed block of <dir>/AGENTS.md, makes
-#        <dir>/CLAUDE.md import @AGENTS.md, and warns about stale references
-#     3. Registers the harness hooks: creates <dir>/.claude/settings.json
-#        (WorktreeCreate and PreToolUse), <dir>/.codex/hooks.json and
-#        <dir>/.agents/hooks.json (PreToolUse), or reports one without them, and
-#        points the wrapper's core.hooksPath at scripts/git-hooks to block
-#        `git worktree add` of the wrapper repository
-#     4. Symlinks playbooks/wrapper-*.md -> <dir>/.agents/playbooks/
-#     5. Verifies <dir> with pstack-claude's check-playbooks.mjs if installed
-
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
@@ -101,12 +78,9 @@ cleanup_legacy_global_playbooks() {
   done
 }
 
-# Shims replaced in this repository, as "<old shim> <replacement shim>" pairs:
-# guardrail-runner was renamed, and cleanliness-gate.sh merged into it.
 REPLACED_SHIMS="guardrail-runner guardrail-runner.sh cleanliness-gate.sh guardrail-runner.sh"
 SYNC_SKIPPED="0"
 
-# Shims carry no per-wrapper content, so this repository owns them.
 sync_wrapper_shims() {
   local src name dst
   mkdir -p "$WRAPPER_DIR/scripts"
@@ -165,10 +139,6 @@ warn_stale_shim_references() {
   done
 }
 
-# The wrapper AGENTS.md has a block owned by this repository, between the
-# begin/end markers, and Project Notes owned by the wrapper. Only the block is
-# rewritten from wrapper-template/AGENTS.md. The begin marker records the
-# block's cksum, so an edited block is kept unless --force.
 AGENTS_BEGIN='<!-- pstack-out-of-tree:begin'
 AGENTS_END='<!-- pstack-out-of-tree:end -->'
 
@@ -181,7 +151,6 @@ agents_block_body() {
 }
 
 agents_write_block() {
-  # agents_write_block <file> <begin line> <body file>
   local tmp_new="$1.pstack-tmp"
   awk -v nb="$2" -v body="$3" -v b="$AGENTS_BEGIN" -v e="$AGENTS_END" '
     index($0, b) == 1 { print nb; while ((getline l < body) > 0) print l; skip = 1; next }
@@ -260,9 +229,6 @@ sync_wrapper_agents() {
   rm -rf "$tmp"
 }
 
-# Claude Code reads CLAUDE.md, not AGENTS.md, so a wrapper's CLAUDE.md must
-# import @AGENTS.md (or be a symlink to it). Other @ imports, such as the one
-# /pstack:setup-pstack appends, are kept.
 sync_wrapper_claude_bridge() {
   local file="$WRAPPER_DIR/CLAUDE.md" agents="$WRAPPER_DIR/AGENTS.md" imports
   if [[ -L "$file" && "$file" -ef "$agents" ]]; then
@@ -292,17 +258,9 @@ sync_wrapper_claude_bridge() {
   echo "Backed up ${file}.bak, made $file import @AGENTS.md, and kept its old text under Legacy Notes in $agents"
 }
 
-# Hook files register this repository's hooks with each harness: Claude Code's
-# WorktreeCreate hook (Agent isolation runs `git worktree add` with git hooks
-# disabled, so only it can stop a worktree of the wrapper) and the PreToolUse
-# gate for Claude Code, Codex and Antigravity. A wrapper may keep its own hooks
-# in these files, and this script cannot merge JSON portably, so a file is
-# created when missing, replaced only while it is an unedited older template
-# (listed by cksum below), and otherwise reported, never rewritten.
 OLD_HOOK_FILES=".claude/settings.json=3753776269"
 
 sync_wrapper_hook_file() {
-  # sync_wrapper_hook_file <path in the wrapper> <hook script>...
   local rel="$1" file="$WRAPPER_DIR/$1" src="$REPO_ROOT/wrapper-template/$1" sum missing="" h
   shift
   if [[ ! -e "$file" ]]; then
@@ -328,8 +286,6 @@ sync_wrapper_hook_file() {
   SYNC_SKIPPED="1"
 }
 
-# The wrapper's local git config points core.hooksPath at this repository's
-# scripts/git-hooks, so hook fixes reach every wrapper without another sync.
 install_wrapper_git_hooks() {
   local hooks_dir="$REPO_ROOT/scripts/git-hooks" current h
   if [[ ! -e "$WRAPPER_DIR/.git" ]]; then
@@ -359,8 +315,7 @@ install_wrapper_git_hooks() {
 # Prefers the pstack-claude version Claude Code actually loads: the
 # installPath that installed_plugins.json records, then the newest version
 # under cache/, and only then a marketplaces/ clone, which can be ahead of or
-# behind what is installed. Versions compare numerically, so 0.9.146 beats
-# 0.9.99.
+# behind what is installed.
 find_check_playbooks() {
   local plugin_root="$CLAUDE_DIR/plugins" rel="skills/poteto-mode/scripts/check-playbooks.mjs" found p
   [[ -d "$plugin_root" ]] || return 1
@@ -383,8 +338,6 @@ find_check_playbooks() {
   return 1
 }
 
-# Reads checker paths on stdin and prints the one whose plugin directory name
-# (cache/<marketplace>/<plugin>/<version>/skills/...) is the highest version.
 # Pads each numeric part instead of using GNU-only `sort -V`.
 newest_by_version() {
   awk '{
@@ -403,7 +356,6 @@ verify_playbooks() {
     echo "Verifying wrapper playbooks with: $checker"
     node "$checker" "$WRAPPER_DIR"
   else
-    # Verify this repo's playbooks/ in an isolated staging dir without touching ~/.agents/playbooks/
     local stage rc=0
     stage="$(mktemp -d)"
     mkdir -p "$stage/.agents"

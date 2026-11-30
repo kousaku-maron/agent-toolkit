@@ -1,21 +1,6 @@
 # shellcheck shell=bash
-# Sourced by scripts/guardrail-runner.sh after lib/exceptions.sh. Decides
-# whether a check runs, from the requires entries in REQUIRES_ACTIVE for its
-# rule (the check's file name without its extension). Reads TARGET_DIR,
-# BASE_SHA and TMP_DIR. After evaluate_requires <rule>:
-#   REQ_STATE  run   no entry, or every requirement is in the target
-#              skip  a requirement is in neither the target nor the merge base:
-#                    the feature the check needs has not reached this branch
-#              fail  a requirement is in the merge base but not the target:
-#                    this branch deleted or renamed it
-#   REQ_LOG    one line per missing requirement, for the runner to print
-#   REQ_MET    " <line> " list of entries whose requirements are all in the
-#              merge base too: the feature has merged, so the entry is unused.
-#              Present in the target alone is the feature branch itself (or a
-#              PR stacked on it), where other branches still need the entry.
 
 _req_in_target() {
-  # _req_in_target <file|grep> <path> <text>
   if [[ "$1" == "file" ]]; then
     [[ -e "$TARGET_DIR/$2" ]]
   else

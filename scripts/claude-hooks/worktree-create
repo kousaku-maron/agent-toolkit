@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# Claude Code WorktreeCreate hook, registered by each wrapper's
-# .claude/settings.json (synced by `install.sh --wrapper`). Agent isolation
-# "worktree" from the wrapper root would branch the wrapper repository, and
-# Claude Code runs its `git worktree add` with every git hook disabled, so
-# scripts/git-hooks/post-checkout never sees it. Claude Code runs this hook
-# instead of git; a non-zero exit fails the Agent call and shows stderr.
+# Agent isolation "worktree" from the wrapper root would branch the wrapper
+# repository, and Claude Code runs its `git worktree add` with every git hook
+# disabled, so scripts/git-hooks/post-checkout never sees it. Claude Code runs
+# this hook instead of git; a non-zero exit fails the Agent call and shows stderr.
 
 cat >/dev/null
 wrapper_root="${CLAUDE_PROJECT_DIR:-$(pwd)}"

@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Scaffolds a new <wrapped_target_repo> from wrapper-template/.
-
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 TEMPLATE_DIR="$REPO_ROOT/wrapper-template"
@@ -84,7 +82,6 @@ fi
 mkdir -p "$WRAPPER_DIR"
 cp -R "$TEMPLATE_DIR"/. "$WRAPPER_DIR"/
 
-# Substitute __TARGET_REPO__ portably across macOS and Linux
 for rel in ".pstack-wrapper" ".gitignore" "AGENTS.md"; do
   file="$WRAPPER_DIR/$rel"
   tmp="$(mktemp)"
@@ -111,7 +108,6 @@ if [[ "$DO_GIT_INIT" == "1" ]]; then
   git -C "$WRAPPER_DIR" init -q
 fi
 
-# Link wrapper playbooks (gitignored) and install the wrapper's git hooks
 "$SCRIPT_DIR/install.sh" --wrapper "$WRAPPER_DIR"
 
 if [[ -n "$CLONE_URL" ]]; then
