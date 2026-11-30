@@ -74,9 +74,9 @@ wrapper のルートで実行します。
 
    ```bash
    g=guardrails/hooks/ja-pr-gate.sh
-   echo '{"tool_name":"Bash","tool_input":{"command":"gh pr create --title \"feat: Add checkout\" --body x"}}' | $g   # "deny" の判定が出る
-   echo '{"tool_name":"Bash","tool_input":{"command":"gh pr create --title \"決済画面を追加する\" --body \"## Why\\n決済を始められるようにする。\""}}' | $g   # 何も出ない
-   echo '{"toolCall":{"name":"run_command","args":{"CommandLine":"gh pr comment 3 --body \"Thanks, this looks good\""}}}' | $g   # Antigravity: "deny"
+   printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"gh pr create --title \"feat: Add checkout\" --body x"}}' | $g   # "deny" の判定が出る
+   printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"gh pr create --title \"決済画面を追加する\" --body \"## Why\n決済を始められるようにする。\""}}' | $g   # 何も出ない
+   printf '%s\n' '{"toolCall":{"name":"run_command","args":{"CommandLine":"gh pr comment 3 --body \"Thanks, this looks good\""}}}' | $g   # Antigravity: "deny"
    ```
 
    そのあと、GitHub のリモートが無いリポジトリで、各ハーネスのエージェントに `gh pr create --title "Add checkout" --body "Adds checkout."` を実行させてください。`gh` が動く前に hook が止めれば成功です。
