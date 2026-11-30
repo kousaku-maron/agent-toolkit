@@ -9,3 +9,4 @@
 | レシピ | 守らせること | 対応ハーネス |
 |--------|--------------|--------------|
 | [`draft-pr/`](./draft-pr/README.ja.md) | PR を draft で作る | Claude Code・Codex・Antigravity（PreToolUse hook） |
+| [`ja-pr/`](./ja-pr/README.ja.md) | PR のタイトル・本文・コメントを日本語で書く | Claude Code・Codex・Antigravity（PreToolUse hook）と、プロジェクト playbook |
