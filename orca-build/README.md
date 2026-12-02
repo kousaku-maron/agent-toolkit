@@ -62,7 +62,10 @@ Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`�
 ## 操作
 
 - セッションをクリック: その worktree を開く。既定は今のウィンドウで開き直す（設定 `orcaBuild.openIn`）。
-- キーボード: ↑↓ で行を移動、Home / End で先頭・末尾、Enter（または Space）でセッションを開く。
+- リポジトリ（フォルダ）の行をクリック: その下のセッション（pstack のラッパーの worktree も含む）を隠す／出す。行のどこを押してもよい。開いているときは開いたフォルダ（codicon `folder-opened`）、閉じているときは閉じたフォルダ（codicon `folder`）。矢印は出さない。
+  - 閉じたリポジトリは覚えていて、読み直しでも、ウィンドウの開き直し（worktree を開いたときの再読み込みを含む）でも閉じたまま。VS Code の `globalState`（リポジトリのパスで識別）に保存するので、ウィンドウをまたいで同じ。最初はすべて開いている。
+  - 閉じていても、中に動作中・未読・動いていそうのセッションがあれば、フォルダの行の右端に小さな印（回転・青い点・緑の波形のうち一番強いもの）が出る。
+- キーボード: ↑↓ で行を移動、Home / End で先頭・末尾。リポジトリ行では ← で閉じる、→ で開く（開いていれば最初のセッションへ）、Enter / Space で切り替え。セッション行では Enter / Space で開く、← で親のリポジトリ行へ。
 - 右クリック: 「Open in This Window」「Open in New Window」「Add Folder to Workspace」（マルチルートに足す）。リポジトリの行でも使え、本体のチェックアウトを開く。
 - 右上の ⟳: 今すぐ読み直す。
 
@@ -126,6 +129,7 @@ npm run package            # orca-build.vsix を作る
 - `src/uri.ts` — 開くフォルダの URI の組み立て（`vscode` に依存しない）
 - `src/orca.ts` — `orca` コマンドの実行
 - `src/wrapper.ts` — pstack のラッパーの worktree の一覧と状態の推定（`vscode` に依存しない）
+- `src/collapsed.ts` — 閉じたリポジトリの記憶（`vscode` に依存しない）
 - `src/view.ts` — WebviewViewProvider
 - `src/webview/main.ts` — Webview の中で行を描き、マウス・キーボードを扱う（`media/sidebar.css` と合わせて dist に入る）
 - `src/extension.ts` — 起動、定期更新、コマンド

@@ -26,7 +26,7 @@ export function renderHtml(p: HtmlParts): string {
 <link rel="stylesheet" href="${p.styleUri}">
 </head>
 <body>
-<div id="list" role="listbox" tabindex="0" aria-label="Repositories"></div>
+<div id="list" role="tree" tabindex="0" aria-label="Repositories"></div>
 <p id="message" hidden></p>
 <script nonce="${p.nonce}" src="${p.scriptUri}"></script>
 </body>

@@ -97,6 +97,11 @@ body {
   white-space: nowrap;
 }
 
+/* Right-edge marker on a collapsed repo. */
+.icon.summary {
+  font-size: 14px;
+}
+
 .age {
   flex: none;
   color: var(--vscode-descriptionForeground);

@@ -3,6 +3,7 @@ import * as vscode from "vscode";
 import { renderHtml } from "./html";
 import type { FromWebview, ToWebview } from "./protocol";
 import { buildRows } from "./rows";
+import type { CollapsedRepos } from "./collapsed";
 import type { SessionsStore } from "./store";
 
 export class SessionsView implements vscode.WebviewViewProvider {
@@ -15,6 +16,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly store: SessionsStore,
+    private readonly collapsed: CollapsedRepos,
     private readonly onOpen: (path: string) => void,
   ) {
     store.onChange(() => this.post());
@@ -38,6 +40,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
     view.webview.onDidReceiveMessage((message: FromWebview) => {
       if (message.type === "ready") this.post();
       else if (message.type === "open" && typeof message.path === "string") this.onOpen(message.path);
+      else if (message.type === "toggle" && typeof message.path === "string") void this.toggle(message.path);
     });
     view.onDidChangeVisibility(() => {
       if (view.visible) void this.store.refresh();
@@ -46,10 +49,16 @@ export class SessionsView implements vscode.WebviewViewProvider {
     void this.store.refresh();
   }
 
+  /** Collapses or expands a repo, remembers it, and redraws without reloading from orca. */
+  async toggle(repoPath: string): Promise<void> {
+    await this.collapsed.toggle(repoPath);
+    this.post();
+  }
+
   private post(): void {
     const { nodes, message } = this.store.current;
     const currentPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    this.lastState = { type: "state", rows: buildRows(nodes, Date.now(), currentPath), message };
+    this.lastState = { type: "state", rows: buildRows(nodes, Date.now(), currentPath, this.collapsed.paths), message };
     void this.view?.webview.postMessage(this.lastState);
   }
 }

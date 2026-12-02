@@ -45,6 +45,25 @@ function tests(): void {
       assert.equal(state.message, undefined);
     });
 
+    test("collapses a repo, keeps it collapsed across refreshes, and expands it again", async () => {
+      const api = await activate();
+      await vscode.commands.executeCommand("orcaBuild.sessions.focus");
+      const alpha = await until(
+        () => api.view.lastState?.rows.find((r) => r.kind === "repo" && r.label === "alpha"),
+        "alpha row",
+      );
+      await api.view.toggle(alpha.path);
+      try {
+        await vscode.commands.executeCommand("orcaBuild.refresh");
+        const rows = api.view.lastState?.rows ?? [];
+        assert.deepEqual(summary(rows).slice(0, 2), ["[alpha]", "[beta]"]);
+        assert.deepEqual(rows[0], { ...alpha, expanded: false, summary: "running" });
+      } finally {
+        await api.view.toggle(alpha.path);
+      }
+      assert.equal(api.view.lastState?.rows[1]?.label, "me/fix-y");
+    });
+
     test("explains a missing orca command in the view", async () => {
       const api = await activate();
       const config = vscode.workspace.getConfiguration("orcaBuild");

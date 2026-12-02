@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import * as vscode from "vscode";
 import { expandHome, OrcaCli } from "./orca";
+import { CollapsedRepos } from "./collapsed";
 import { SessionsStore, type TreeSource } from "./store";
 import { folderUriParts } from "./uri";
 import { SessionsView } from "./view";
@@ -67,7 +68,7 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
     return { loadTree: async () => wrappers.augment(await cli.loadTree(), expandKeys(config().wrappedRepos)) };
   };
   const store = new SessionsStore(source());
-  const view = new SessionsView(context.extensionUri, store, (path) => void openFolder(path, config().openIn));
+  const view = new SessionsView(context.extensionUri, store, new CollapsedRepos(context.globalState), (path) => void openFolder(path, config().openIn));
 
   let timer: NodeJS.Timeout | undefined;
   const schedule = () => {

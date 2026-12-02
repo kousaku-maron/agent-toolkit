@@ -7,6 +7,10 @@ export interface RepoRow {
   readonly label: string;
   readonly path: string;
   readonly tooltip: string;
+  /** Whether its sessions are shown; undefined when it has none. */
+  readonly expanded: boolean | undefined;
+  /** While collapsed: the strongest marker among the hidden sessions, if any needs noticing. */
+  readonly summary: "running" | "unread" | "active" | undefined;
 }
 
 export interface SessionRow {
@@ -20,13 +24,19 @@ export interface SessionRow {
   readonly tooltip: string;
   /** The worktree this window has open. */
   readonly current: boolean;
+  /** Key of the repo row it sits under. */
+  readonly parentKey: string;
 }
 
 export type Row = RepoRow | SessionRow;
 
 export type ToWebview = { readonly type: "state"; readonly rows: readonly Row[]; readonly message?: string };
 
-export type FromWebview = { readonly type: "ready" } | { readonly type: "open"; readonly path: string };
+export type FromWebview =
+  | { readonly type: "ready" }
+  | { readonly type: "open"; readonly path: string }
+  /** Collapse or expand the repo at `path`. */
+  | { readonly type: "toggle"; readonly path: string };
 
 /** `data-vscode-context` on a row; VS Code passes it to the right-click menu commands. */
 export interface RowContext {

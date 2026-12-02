@@ -19,17 +19,24 @@ function icon(row: Row): HTMLElement {
   el.className = "icon";
   el.setAttribute("aria-hidden", "true");
   if (row.kind === "repo") {
-    el.classList.add("codicon", "codicon-folder");
-  } else if (row.status === "running") {
+    el.classList.add("codicon", row.expanded ? "codicon-folder-opened" : "codicon-folder");
+  } else {
+    drawStatus(el, row.status);
+  }
+  return el;
+}
+
+/** Spinner, pulse, or a dot, drawn into `el`. */
+function drawStatus(el: HTMLElement, status: keyof typeof STATUS_TEXT): void {
+  if (status === "running") {
     el.classList.add("codicon", "codicon-loading", "spin");
-  } else if (row.status === "active") {
+  } else if (status === "active") {
     el.classList.add("codicon", "codicon-pulse", "active");
   } else {
     const dot = document.createElement("span");
-    dot.className = `dot ${row.status}`;
+    dot.className = `dot ${status}`;
     el.append(dot);
   }
-  return el;
 }
 
 const STATUS_TEXT = { running: "動作中", unread: "未読", active: "動いていそう", done: "終了" } as const;
@@ -38,12 +45,21 @@ function rowElement(row: Row, index: number): HTMLElement {
   const el = document.createElement("div");
   el.id = `row-${index}`;
   el.className = `row ${row.kind}`;
-  el.setAttribute("role", "option");
+  el.setAttribute("role", "treeitem");
+  el.setAttribute("aria-level", row.kind === "repo" ? "1" : "2");
+  if (row.kind === "repo" && row.expanded !== undefined) el.setAttribute("aria-expanded", String(row.expanded));
   el.dataset.key = row.key;
   el.title = row.tooltip;
   const context: RowContext = { webviewSection: row.kind, path: row.path, preventDefaultContextMenuItems: true };
   el.dataset.vscodeContext = JSON.stringify(context);
-  el.setAttribute("aria-label", row.kind === "session" ? `${row.label}、${STATUS_TEXT[row.status]}` : row.label);
+  el.setAttribute(
+    "aria-label",
+    row.kind === "session"
+      ? `${row.label}、${STATUS_TEXT[row.status]}`
+      : row.summary
+        ? `${row.label}、中に${STATUS_TEXT[row.summary]}あり`
+        : row.label,
+  );
 
   const label = document.createElement("span");
   label.className = "label";
@@ -54,6 +70,14 @@ function rowElement(row: Row, index: number): HTMLElement {
     age.className = "age";
     age.textContent = row.age;
     el.append(age);
+  }
+  if (row.kind === "repo" && row.summary) {
+    // Collapsed repo: a small marker so hidden activity is still noticed.
+    const summary = document.createElement("span");
+    summary.className = "icon summary";
+    summary.setAttribute("aria-hidden", "true");
+    drawStatus(summary, row.summary);
+    el.append(summary);
   }
   return el;
 }
@@ -79,8 +103,21 @@ function open(row: Row | undefined): void {
   if (row?.kind === "session") vscode.postMessage({ type: "open", path: row.path });
 }
 
+function toggle(row: Row | undefined): void {
+  if (row?.kind === "repo" && row.expanded !== undefined) vscode.postMessage({ type: "toggle", path: row.path });
+}
+
+/** Repo rows toggle; session rows open their worktree. */
+function activate(row: Row | undefined): void {
+  if (row?.kind === "repo") toggle(row);
+  else open(row);
+}
+
 function render(state: ToWebview): void {
+  // A selected session hidden by collapsing hands the selection to its repo.
+  const before = rows.find((r) => r.key === selected);
   rows = state.rows;
+  if (before?.kind === "session" && !rows.some((r) => r.key === before.key)) selected = before.parentKey;
   message.hidden = !state.message;
   message.textContent = state.message ?? "";
   list.replaceChildren(...rows.map(rowElement));
@@ -99,7 +136,7 @@ list.addEventListener("click", (event) => {
   const row = rowFromEvent(event);
   if (!row) return;
   select(row.key);
-  open(row);
+  activate(row);
 });
 
 // Right-click selects the row; VS Code then shows the webview/context menu.
@@ -127,9 +164,25 @@ list.addEventListener("keydown", (event) => {
     case "End":
       move(rows.length - 1);
       break;
+    case "ArrowLeft": {
+      const row = rows[index];
+      if (row?.kind === "repo") {
+        if (row.expanded) toggle(row);
+      } else if (row) {
+        select(row.parentKey);
+      }
+      break;
+    }
+    case "ArrowRight": {
+      const row = rows[index];
+      if (row?.kind !== "repo") break;
+      if (row.expanded === false) toggle(row);
+      else if (row.expanded) move(index + 1);
+      break;
+    }
     case "Enter":
     case " ":
-      open(rows[index]);
+      activate(rows[index]);
       break;
     default:
       return;

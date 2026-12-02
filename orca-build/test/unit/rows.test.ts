@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RepoNode, Session } from "../../src/model";
-import { buildRows } from "../../src/rows";
+import { buildRows, summaryStatus } from "../../src/rows";
 
 const now = 100 * 3600_000;
 const session = (over: Partial<Session>): Session => ({
@@ -50,5 +50,29 @@ describe("buildRows", () => {
       "Invite by email（終了）\nブランチ: me/task\n場所: /w/b\n依頼: 招待を作って\n最後の返事: 作りました",
     );
     expect(rows[0]?.tooltip).toBe("/repos/web");
+  });
+});
+
+describe("collapsing", () => {
+  it("hides a collapsed repo's sessions and marks expanded state", () => {
+    const rows = buildRows(nodes, now, undefined, new Set(["/repos/web"]));
+    expect(rows.map((r) => r.label)).toEqual(["web", "api"]);
+    expect(rows[0]).toMatchObject({ kind: "repo", expanded: false, summary: "running" });
+    // A repo without sessions has nothing to expand.
+    expect(rows[1]).toMatchObject({ kind: "repo", expanded: undefined, summary: undefined });
+  });
+
+  it("shows no summary while expanded, and links sessions to their repo", () => {
+    const rows = buildRows(nodes, now, undefined);
+    expect(rows[0]).toMatchObject({ expanded: true, summary: undefined });
+    expect(rows[1]).toMatchObject({ kind: "session", parentKey: "repo:r1" });
+  });
+
+  it("summarizes with the strongest status that needs noticing", () => {
+    const of = (...statuses: Session["status"][]) => summaryStatus(statuses.map((status) => session({ status })));
+    expect(of("done", "active", "unread", "running")).toBe("running");
+    expect(of("active", "unread", "done")).toBe("unread");
+    expect(of("done", "active")).toBe("active");
+    expect(of("done", "done")).toBeUndefined();
   });
 });
