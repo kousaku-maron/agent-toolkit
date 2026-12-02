@@ -27,11 +27,37 @@ ORCA BUILD: REPOSITORIES                    ⟳
 |---|---|---|
 | 回転するアイコン（codicon `loading`） | 動作中 | `status === "working"`、または `agents[].state` のどれかが `"working"` |
 | 青い点 | 未読 | 動作中でなく `unread === true` |
+| 緑の波形（codicon `pulse`） | 動いていそう（推定） | pstack のラッパーの worktree だけ。下の「pstack のラッパー」を参照 |
 | 灰色の点 | 終了 | それ以外（`status` が `inactive` / `done`、エージェントが `done` か無し） |
 
 - 出さないもの: Bot のホーム（`botHome: true`。`~/.orca/bots` 配下の `folder-workspace`）、アーカイブ済み（`isArchived`）、別ホストのもの（`hostId` が `local` 以外）、エージェントのいない本体のチェックアウト（`isMainWorktree` で `agents` が空）。
 - 行にマウスを載せると、ブランチ・場所・最後の依頼・最後の返事がツールチップに出る。
 - 色・フォント・大きさは VS Code のテーマ変数（`--vscode-*`）に従う。ライトテーマでも読める。
+
+## pstack のラッパー
+
+Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`）があると、`<リポジトリ>/<名前>` を本体のチェックアウトとみなし、その `git worktree list --porcelain` の worktree をリポジトリの下に AI セッションと同じ形で並べる。本体のチェックアウト自身、`prunable` のもの、Orca のセッションとして既に出ているパスは出さない。Orca には何も登録しない。
+
+- 題名は worktree のフォルダ名。ツールチップにブランチ（detached なら `detached HEAD (<短い SHA>)`）、パス、推定であることが出る。
+- クリック・右クリックは Orca のセッションと同じ。
+- 印（Orca からは状態が分からないので推定）:
+  - 動作中: そのラッパーの Orca のセッションで動いているエージェントの依頼・最後の返事・道具の入力に、worktree のフォルダ名が入っている
+  - 動いていそう（緑の波形）: worktree の中のファイルが 5 分以内に更新された
+  - それ以外は灰色の点
+- 経過時間は、推定に使った最終更新時刻（worktree の git の index・HEAD・reflog と、ファイル・フォルダの mtime の新しいほう）から出す。
+- 重くしないため、ファイルの走査は `.git`・`node_modules`・`dist`・`build` などを飛ばし、1 回 4000 項目・深さ 8 まで。`git worktree list` と走査の結果は 30 秒使い回す（5 秒ごとの読み直しでは使い回した結果を出す）。
+
+`.pstack-wrapper` が無いリポジトリは、設定 `orcaBuild.wrappedRepos` に「リポジトリのパス → 本体のフォルダ」を書く:
+
+```jsonc
+"orcaBuild.wrappedRepos": {
+  "~/workspace/kousaku-maron/foo-wrapped": "foo"   // 値は絶対パスか、リポジトリからの相対パス
+}
+```
+
+## 制限モード（信頼していないフォルダ）でも動く
+
+セッションを開くと、まだ信頼していないフォルダは VS Code の制限モード（Restricted Mode）で開く。この拡張機能は `capabilities.untrustedWorkspaces.supported: true` を宣言しているので、制限モードでも止められず、サイドバーに Orca Build が残る。開いたフォルダの中身は読まず、実行するのはマシン単位の設定（`orcaBuild.orcaPath`、`orcaBuild.wrappedRepos`。ワークスペースの設定では変えられない）で決まる `orca` と `git` だけなので、制限モードで動かしても開いたフォルダからは何も実行されない。
 
 ## 操作
 
@@ -47,6 +73,7 @@ ORCA BUILD: REPOSITORIES                    ⟳
 | 設定 | 既定 | 説明 |
 |---|---|---|
 | `orcaBuild.orcaPath` | `orca` | `orca` コマンドの場所。既定のまま PATH に無いときは `~/.config/orca/cli/bin/orca` も試す。見つからないときはビューに案内が出る。マシン単位の設定（リモートでは「Remote」タブで設定する） |
+| `orcaBuild.wrappedRepos` | `{}` | pstack のラッパーのように、リポジトリの中に本体のチェックアウトがあるときの「リポジトリのパス → 本体のフォルダ」。`.pstack-wrapper` があれば不要。マシン単位の設定 |
 | `orcaBuild.refreshIntervalSeconds` | `5` | ビューが見えている間、何秒ごとに読み直すか。`0` で自動更新しない |
 | `orcaBuild.openIn` | `sameWindow` | クリックで開くウィンドウ。`sameWindow` / `newWindow` |
 
@@ -98,6 +125,7 @@ npm run package            # orca-build.vsix を作る
 - `src/html.ts` — Webview の HTML（CSP と nonce）
 - `src/uri.ts` — 開くフォルダの URI の組み立て（`vscode` に依存しない）
 - `src/orca.ts` — `orca` コマンドの実行
+- `src/wrapper.ts` — pstack のラッパーの worktree の一覧と状態の推定（`vscode` に依存しない）
 - `src/view.ts` — WebviewViewProvider
 - `src/webview/main.ts` — Webview の中で行を描き、マウス・キーボードを扱う（`media/sidebar.css` と合わせて dist に入る）
 - `src/extension.ts` — 起動、定期更新、コマンド

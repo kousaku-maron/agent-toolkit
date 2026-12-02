@@ -7,8 +7,11 @@ export interface Repo {
   readonly path: string;
 }
 
-/** What the row marker shows. */
-export type SessionStatus = "running" | "unread" | "done";
+/**
+ * What the row marker shows. `active` is only estimated (pstack wrapper
+ * worktrees that Orca does not know): files changed in the last few minutes.
+ */
+export type SessionStatus = "running" | "unread" | "active" | "done";
 
 export interface Session {
   readonly worktreeId: string;
@@ -20,6 +23,10 @@ export interface Session {
   readonly lastActivityAt: number;
   readonly lastPrompt: string | undefined;
   readonly lastMessage: string | undefined;
+  /** Prompt, last reply and tool input of each agent that is working now. */
+  readonly workingAgentText: readonly string[];
+  /** Extra tooltip line (e.g. how the status was estimated). */
+  readonly note?: string;
 }
 
 export interface RepoNode {
@@ -136,6 +143,10 @@ export function parseSessions(text: string): Session[] {
       lastActivityAt: typeof raw.lastActivityAt === "number" ? raw.lastActivityAt : 0,
       lastPrompt: firstAgent ? oneLine(str(firstAgent, "prompt")) : undefined,
       lastMessage: firstAgent ? oneLine(str(firstAgent, "lastAssistantMessage")) : undefined,
+      workingAgentText: agents
+        .filter((a) => a.state === "working")
+        .flatMap((a) => [str(a, "prompt"), str(a, "lastAssistantMessage"), str(a, "toolInput")])
+        .filter((t): t is string => !!t),
     });
   }
   return sessions;

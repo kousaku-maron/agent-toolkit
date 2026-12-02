@@ -13,6 +13,7 @@ const session = (over: Partial<Session>): Session => ({
   lastActivityAt: now - 3 * 3600_000,
   lastPrompt: undefined,
   lastMessage: undefined,
+  workingAgentText: [],
   ...over,
 });
 const nodes: RepoNode[] = [

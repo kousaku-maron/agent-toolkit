@@ -5,6 +5,7 @@ import type { Row } from "./protocol";
 const STATUS_LABEL: Record<SessionStatus, string> = {
   running: "動作中",
   unread: "未読",
+  active: "動いていそう",
   done: "終了",
 };
 
@@ -19,6 +20,7 @@ function sessionTooltip(s: Session): string {
     `場所: ${s.path}`,
     s.lastPrompt && `依頼: ${clip(s.lastPrompt)}`,
     s.lastMessage && `最後の返事: ${clip(s.lastMessage)}`,
+    s.note,
   ]
     .filter(Boolean)
     .join("\n");

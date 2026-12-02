@@ -22,6 +22,8 @@ function icon(row: Row): HTMLElement {
     el.classList.add("codicon", "codicon-folder");
   } else if (row.status === "running") {
     el.classList.add("codicon", "codicon-loading", "spin");
+  } else if (row.status === "active") {
+    el.classList.add("codicon", "codicon-pulse", "active");
   } else {
     const dot = document.createElement("span");
     dot.className = `dot ${row.status}`;
@@ -30,7 +32,7 @@ function icon(row: Row): HTMLElement {
   return el;
 }
 
-const STATUS_TEXT = { running: "動作中", unread: "未読", done: "終了" } as const;
+const STATUS_TEXT = { running: "動作中", unread: "未読", active: "動いていそう", done: "終了" } as const;
 
 function rowElement(row: Row, index: number): HTMLElement {
   const el = document.createElement("div");

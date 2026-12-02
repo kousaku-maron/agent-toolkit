@@ -37,7 +37,11 @@ function tests(): void {
         "[beta]",
         "main (running)",
         "[gamma]",
+        "[wrapped]",
+        "feature-x (active)",
       ]);
+      const wrapped = state.rows.at(-1);
+      assert.match(wrapped?.tooltip ?? "", /ブランチ: feature\/x[\s\S]*推定/);
       assert.equal(state.message, undefined);
     });
 

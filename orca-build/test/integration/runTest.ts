@@ -1,5 +1,6 @@
 // Starts a real VS Code extension host with the built extension and runs suite.ts.
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runTests } from "@vscode/test-electron";
@@ -9,11 +10,29 @@ async function main(): Promise<void> {
   const fixtures = join(root, "test", "fixtures");
   const sandbox = mkdtempSync(join(tmpdir(), "orca-build-it-"));
 
-  // A stand-in for the orca CLI that prints the unit-test fixtures.
+  // A pstack wrapper repo: <wrapper>/app is the real checkout, with one worktree.
+  const wrapper = join(sandbox, "wrapped");
+  const app = join(wrapper, "app");
+  mkdirSync(app, { recursive: true });
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: app, stdio: "ignore" });
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(app, "f.txt"), "1");
+  git("add", ".");
+  git("commit", "-q", "-m", "init");
+  git("worktree", "add", "-q", "-b", "feature/x", join(wrapper, "worktrees", "feature-x"));
+  writeFileSync(join(wrapper, ".pstack-wrapper"), "target_repo=app\n");
+
+  // The unit-test repo list plus the wrapper.
+  const repoList = JSON.parse(readFileSync(join(fixtures, "repo-list.json"), "utf8"));
+  repoList.result.repos.push({ id: "repo-wrapped", path: wrapper, displayName: "wrapped", kind: "git" });
+  writeFileSync(join(sandbox, "repo-list.json"), JSON.stringify(repoList));
+
+  // A stand-in for the orca CLI that prints the fixtures.
   const fakeOrca = join(sandbox, "orca");
   writeFileSync(
     fakeOrca,
-    `#!/bin/sh\ncase "$1" in repo) cat "${fixtures}/repo-list.json";; worktree) cat "${fixtures}/worktree-ps.json";; esac\n`,
+    `#!/bin/sh\ncase "$1" in repo) cat "${sandbox}/repo-list.json";; worktree) cat "${fixtures}/worktree-ps.json";; esac\n`,
   );
   chmodSync(fakeOrca, 0o755);
 

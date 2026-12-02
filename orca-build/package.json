@@ -19,6 +19,13 @@
   "extensionKind": [
     "workspace"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true,
+      "description": "ワークスペースの中身は読まず、実行するのはマシン単位の設定 orcaBuild.orcaPath の orca と git だけなので、制限モードでも動かす。"
+    },
+    "virtualWorkspaces": false
+  },
   "main": "./dist/extension.js",
   "activationEvents": [],
   "contributes": {
@@ -112,6 +119,15 @@
           "default": "orca",
           "markdownDescription": "`orca` コマンドの場所。PATH に無いときは絶対パス（例: `~/.config/orca/cli/bin/orca`）を指定する。",
           "scope": "machine"
+        },
+        "orcaBuild.wrappedRepos": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "string"
+          },
+          "scope": "machine",
+          "markdownDescription": "pstack のラッパーのように、Orca のリポジトリの中に本体のチェックアウトがあるときの対応表。キーは Orca のリポジトリのパス、値は本体のフォルダ（絶対パスか、リポジトリからの相対パス）。本体の `git worktree list` の worktree をそのリポジトリの下に並べる。リポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`）があれば書かなくてよい。例: `{ \"~/workspace/foo-wrapped\": \"foo\" }`"
         },
         "orcaBuild.refreshIntervalSeconds": {
           "type": "number",

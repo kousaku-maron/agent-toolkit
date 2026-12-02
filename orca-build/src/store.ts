@@ -1,6 +1,10 @@
 // Loads the tree from orca and tells listeners when it changed. No `vscode` import.
 import type { RepoNode } from "./model";
-import { OrcaNotFoundError, type OrcaCli } from "./orca";
+import { OrcaNotFoundError } from "./orca";
+
+export interface TreeSource {
+  loadTree(): Promise<RepoNode[]>;
+}
 
 export interface Snapshot {
   readonly nodes: readonly RepoNode[];
@@ -14,14 +18,14 @@ export class SessionsStore {
   private inFlight: Promise<void> | undefined;
   private readonly listeners = new Set<(s: Snapshot) => void>();
 
-  constructor(private cli: OrcaCli) {}
+  constructor(private source: TreeSource) {}
 
   get current(): Snapshot {
     return this.snapshot;
   }
 
-  setCli(cli: OrcaCli): void {
-    this.cli = cli;
+  setSource(source: TreeSource): void {
+    this.source = source;
   }
 
   onChange(listener: (s: Snapshot) => void): { dispose(): void } {
@@ -38,7 +42,7 @@ export class SessionsStore {
   private async load(): Promise<void> {
     let next: Snapshot;
     try {
-      const nodes = await this.cli.loadTree();
+      const nodes = await this.source.loadTree();
       next = {
         nodes,
         message: nodes.length === 0 ? "Orca にリポジトリがありません。Orca でリポジトリを追加してください。" : undefined,
