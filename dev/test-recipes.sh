@@ -164,11 +164,14 @@ cp "$ROOT/wrapper-template/guardrails/scope1-diff/example-no-raw-sql.sh" "$W/gua
 git -C "$W" init -q -b main
 git -C "$W" add -A
 git -C "$W" -c user.name=t -c user.email=t@example.invalid commit -qm init
+W_INIT="$(git -C "$W" rev-parse HEAD)"
+git init -q --bare "$TMP/wrapper-remote.git"
 tp_case() {
   # tp_case <pass|fail> <description> <setup commands run in the wrapper>
   local want="$1" name="$2" got
   git -C "$W" checkout -q -f main
-  git -C "$W" reset -q --hard main
+  git -C "$W" reset -q --hard "$W_INIT"
+  git -C "$W" remote remove origin 2>/dev/null || true
   git -C "$W" clean -qfd
   (cd "$W" && eval "$3")
   if (cd "$W" && "$ROOT/scripts/guardrail-runner.sh" >"$TMP/tp.out" 2>&1); then got="pass"; else got="fail"; fi
@@ -188,11 +191,16 @@ tp_case fail "a new guardrail committed on a branch without a line fails" "git c
 tp_case fail "a changed guardrail without a line fails" "printf '# more\\n' >>guardrails/scope1-diff/example-no-raw-sql.sh"
 tp_case pass "a new guardrail with a team row passes" "$NEW_CHECK; printf '| 2026-12-02 | Debug prints | Add a no-console lint rule | proposed |\n' >>guardrails/team-proposals.md"
 tp_case pass "a new guardrail with a personal line passes" "$NEW_CHECK; printf '\n## Personal (not for the team)\n\n- personal: guardrails/scope1-diff/no-debug.sh: only agents leave these\n' >>guardrails/team-proposals.md"
+tp_case fail "editing an existing row is not a new line" "printf '| 2026-11-24 | Old | Old change | proposed |\\n' >>guardrails/team-proposals.md; git add -A; git -c user.name=t -c user.email=t@example.invalid commit -qm row; git checkout -q -B topic; $NEW_CHECK; sed 's/| proposed |/| merged |/' guardrails/team-proposals.md >tp.tmp; mv tp.tmp guardrails/team-proposals.md"
+tp_case pass "editing a row and adding one passes" "printf '| 2026-11-24 | Old | Old change | proposed |\\n' >>guardrails/team-proposals.md; git add -A; git -c user.name=t -c user.email=t@example.invalid commit -qm row; git checkout -q -B topic; $NEW_CHECK; sed 's/| proposed |/| merged |/' guardrails/team-proposals.md >tp.tmp; mv tp.tmp guardrails/team-proposals.md; printf '| 2026-12-02 | New | New change | proposed |\\n' >>guardrails/team-proposals.md"
+tp_case fail "a guardrail committed to main but not pushed fails when origin/HEAD is unset" "git remote add origin '$TMP/wrapper-remote.git'; git push -q -f origin main; git rev-parse -q --verify origin/HEAD >/dev/null && exit 1; $NEW_CHECK; git add -A; git -c user.name=t -c user.email=t@example.invalid commit -qm add"
 tp_case fail "a blank line or a table separator in team-proposals.md does not count" "$NEW_CHECK; printf '\n| :--- | :--- |\n' >>guardrails/team-proposals.md"
 tp_case pass "a change to team-proposals.md alone passes" "printf '| 2026-12-02 | x | y | proposed |\n' >>guardrails/team-proposals.md"
 tp_case pass "a change to exceptions.yaml alone passes" "printf '# note\n' >>guardrails/exceptions.yaml"
 tp_case pass "a change outside guardrails/ passes" "printf 'notes\n' >NOTES.md; printf 'x\n' >app/new.txt"
 tp_case pass "a deleted guardrail passes" "git rm -q guardrails/scope1-diff/example-no-raw-sql.sh"
+tp_case pass "a wrapper with no commit yet is not checked" "rm -rf .git; git init -q -b main; $NEW_CHECK; git add -A"
+if grep -Fq 'team-proposals.sh exited 75' "$TMP/tp.out"; then echo "ok   - team-proposals: a wrapper with no commit yet exits 75"; else echo "FAIL - team-proposals: a wrapper with no commit yet exits 75"; sed 's/^/       /' "$TMP/tp.out"; FAILURES=$((FAILURES + 1)); fi
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-recipes: $FAILURES failure(s)." >&2

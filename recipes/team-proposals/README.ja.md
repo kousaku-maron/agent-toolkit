@@ -8,7 +8,7 @@
 
 ## チェックの中身
 
-見るのは target リポジトリではなく wrapper リポジトリの差分です。wrapper の `origin/HEAD`・`main`・`master` との merge base から作業ツリーまでの変更で、未追跡のファイルも含みます。リモートがなく `main` に直接コミットする wrapper では、まだコミットしていない変更がそれに当たります。
+見るのは target リポジトリではなく wrapper リポジトリの差分です。wrapper の `origin/HEAD`・`origin/main`・`origin/master`・`main`・`master`（先に見つかったもの）との merge base から作業ツリーまでの変更で、未追跡のファイルも含みます。リモートに push する wrapper では、まだ push していない変更すべてです。リモートがなく `main` に直接コミットする wrapper では、まだコミットしていない変更です。
 
 | 差分の中身 | 結果 |
 |------------|------|
@@ -17,9 +17,9 @@
 | ガードレールを消しただけ | 通る |
 | ガードレール（checks、hooks、lint ルール、overlay テストなど `guardrails/` 配下のファイル）を足した・変えた。`team-proposals.md` に表の行か `- personal:` の行が増えた | 通る |
 | ガードレールを足した・変えた。`team-proposals.md` にどちらも増えていない | 落ちる。変わったガードレールと直し方を2通り表示する |
-| wrapper がそれ自体の git リポジトリでない | exit 75（未チェック） |
+| wrapper がそれ自体の git リポジトリでない、またはまだコミットがない | exit 75（未チェック） |
 
-`team-proposals.md` の空行や表の区切り行は数えません。求めるのは変更ごとに1行で、ガードレールごとに1行ではありません。提案が PR 中か、取り込み済みか、見送りかは Status 列を更新する側の担当で、このチェックは見ません。
+`team-proposals.md` の空行や表の区切り行は数えません。消した行の数を差し引いて数えるので、行の書き換え（Status の変更など）は新しい行になりません。求めるのは変更ごとに1行で、ガードレールごとに1行ではありません。提案が PR 中か、取り込み済みか、見送りかは Status 列を更新する側の担当で、このチェックは見ません。
 
 ## 行の書き方
 
@@ -75,7 +75,7 @@ wrapper のルートで次を行います。
    | A change that adds or edits a guardrail adds a row to `guardrails/team-proposals.md`, or a `- personal:` line when the team should not own it | `guardrails/scope2-cochange/team-proposals.sh` |
    ```
 
-4. 動きを確かめてから、チェック・`team-proposals.md`・`AGENTS.md` をコミットする。
+4. wrapper に1つ以上コミットがある状態で動きを確かめてから、チェック・`team-proposals.md`・`AGENTS.md` をコミットする。
 
    ```bash
    ./scripts/guardrail-runner.sh --scope 2                      # 通る（チェックは自分自身のファイルを数えない）
@@ -90,4 +90,4 @@ wrapper のルートで次を行います。
 
 - わかるのは `team-proposals.md` に行が増えたことだけです。その行が変わったガードレールについてのものか、チーム向けの行がよい提案かはわかりません。そこはエージェントとレビュアーの判断です。
 - チェックを入れる前にたまった分は見つけません。足りない行は一度だけ手で足してください。
-- wrapper の `main` にコミットして push したガードレールは merge base に入るので、その後の実行では見えません。コミットや push の前の実行で止めます。
+- リモートに push したガードレールや、リモートのない wrapper で `main` にコミットしたガードレールは merge base に入るので、その後の実行では見えません。それより前の実行で止めます。

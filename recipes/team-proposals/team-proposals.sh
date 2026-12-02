@@ -4,8 +4,10 @@
 # the wrapper's diff adds or changes a guardrail under ./guardrails/ and adds
 # no line to ./guardrails/team-proposals.md: either a table row the team should
 # own, or a "- personal: <path>: <why>" line for a guardrail that stays here.
-# The wrapper's diff runs from its merge base with origin/HEAD, main or master
-# to the working tree, untracked files included. It ignores the target repo.
+# The wrapper's diff runs from its merge base with origin/HEAD, origin/main,
+# origin/master, main or master to the working tree, untracked files included.
+# It ignores the target repo. Lines count net of removed ones, so an edited
+# row is not a new line.
 set -euo pipefail
 
 PROPOSALS="guardrails/team-proposals.md"
@@ -16,13 +18,16 @@ if [[ "$(git -C "$W" rev-parse --show-toplevel 2>/dev/null || true)" != "$W" ]];
   exit 75
 fi
 
-base=""
-for ref in origin/HEAD main master; do
-  if git -C "$W" rev-parse --verify -q "$ref" >/dev/null && git -C "$W" rev-parse --verify -q HEAD >/dev/null; then
+if ! git -C "$W" rev-parse --verify -q HEAD >/dev/null; then
+  echo "[team-proposals] The wrapper has no commit yet, so its diff has no base. Commit once, then rerun."
+  exit 75
+fi
+base="$(git -C "$W" rev-parse HEAD)"
+for ref in origin/HEAD origin/main origin/master main master; do
+  if git -C "$W" rev-parse --verify -q "$ref" >/dev/null; then
     base="$(git -C "$W" merge-base "$ref" HEAD)" && break
   fi
 done
-[[ -n "$base" ]] || base="$(git -C "$W" rev-parse --verify -q HEAD || git -C "$W" hash-object -t tree /dev/null)"
 
 self_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 self="${self_dir#"$W"/}/${0##*/}"
@@ -35,16 +40,19 @@ changed="$(
 )"
 [[ -n "$changed" ]] || exit 0
 
-added="$(
-  if [[ -n "$(git -C "$W" ls-files --others --exclude-standard -- "$PROPOSALS")" ]]; then
-    cat "$W/$PROPOSALS"
-  else
-    git -C "$W" diff --no-color --no-ext-diff -U0 "$base" -- "$PROPOSALS" | awk '/^@@/ { body = 1; next } body && /^\+/ { print substr($0, 2) }'
-  fi
-)"
-if printf '%s\n' "$added" | grep -Eq '^- personal: [^[:space:]]|^\|.*[^|:[:space:]-].*\|'; then
-  exit 0
+LINE_RE='^- personal: [^[:space:]]|^[|].*[^|:[:space:]-].*[|]'
+if [[ -n "$(git -C "$W" ls-files --others --exclude-standard -- "$PROPOSALS")" ]]; then
+  net="$(grep -Ec "$LINE_RE" "$W/$PROPOSALS" || true)"
+else
+  net="$(git -C "$W" diff --no-color --no-ext-diff -U0 "$base" -- "$PROPOSALS" | awk -v re="$LINE_RE" '
+    /^@@/ { body = 1; next }
+    !body { next }
+    { line = substr($0, 2) }
+    /^\+/ && line ~ re { n++ }
+    /^-/ && line ~ re { n-- }
+    END { print n + 0 }')"
 fi
+[[ "$net" -le 0 ]] || exit 0
 
 echo "FAIL: [team-proposals] These guardrails changed, and $PROPOSALS has no new line:"
 printf '%s\n' "$changed" | sed 's/^/  - /'

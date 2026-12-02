@@ -8,7 +8,7 @@ For a wrapper whose `guardrails/team-proposals.md` falls behind. Wrapper rule 4 
 
 ## What the check does
 
-It reads the wrapper repository's diff, not the target repository's: the changes from the wrapper's merge base with `origin/HEAD`, `main` or `master` to the working tree, untracked files included. On a wrapper that commits straight to `main` with no remote, that is the uncommitted work.
+It reads the wrapper repository's diff, not the target repository's: the changes from the wrapper's merge base with `origin/HEAD`, `origin/main`, `origin/master`, `main` or `master` (the first that exists) to the working tree, untracked files included. On a wrapper that pushes to a remote, that is everything not pushed yet. On a wrapper that commits straight to `main` with no remote, it is the uncommitted work.
 
 | The diff holds | Result |
 |----------------|--------|
@@ -17,9 +17,9 @@ It reads the wrapper repository's diff, not the target repository's: the changes
 | Only deleted guardrails | Passes |
 | An added or changed guardrail (checks, hooks, lint rules, overlay tests, any other file under `guardrails/`), and `team-proposals.md` gains a table row or a `- personal:` line | Passes |
 | An added or changed guardrail, and `team-proposals.md` gains neither | Fails, naming each guardrail and both fixes |
-| The wrapper is not its own git repository | Exits 75 (not checked) |
+| The wrapper is not its own git repository, or has no commit yet | Exits 75 (not checked) |
 
-A blank line or a table separator in `team-proposals.md` does not count. The check asks for one line per change, not one per guardrail. Whether a proposal is open, merged or declined belongs to whoever updates the Status column, not to this check.
+A blank line or a table separator in `team-proposals.md` does not count. Lines count net of removed ones, so editing a row, such as changing its Status, is not a new line. The check asks for one line per change, not one per guardrail. Whether a proposal is open, merged or declined belongs to whoever updates the Status column, not to this check.
 
 ## Write the line
 
@@ -75,7 +75,7 @@ From the wrapper root:
    | A change that adds or edits a guardrail adds a row to `guardrails/team-proposals.md`, or a `- personal:` line when the team should not own it | `guardrails/scope2-cochange/team-proposals.sh` |
    ```
 
-4. Check it, then commit the check, `team-proposals.md` and `AGENTS.md`:
+4. With at least one commit in the wrapper, check it, then commit the check, `team-proposals.md` and `AGENTS.md`:
 
    ```bash
    ./scripts/guardrail-runner.sh --scope 2                      # passes: the check skips its own file
@@ -90,4 +90,4 @@ To turn it off, delete the file or remove its executable bit: the runner skips a
 
 - It knows that `team-proposals.md` gained a line, not that the line is about the guardrail that changed, or that the team row is a good proposal. That stays a judgment for the agent and the reviewer.
 - Backlog from before the check is not found. Add the missing rows by hand once.
-- A guardrail committed and pushed to the wrapper's `main` is in the merge base, so a later run no longer sees it. The check catches the change in the run before the commit or push.
+- A guardrail pushed to the wrapper's remote, or committed to `main` in a wrapper with no remote, is in the merge base, so a later run no longer sees it. The check catches the change in the runs before that.
