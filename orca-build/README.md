@@ -42,7 +42,7 @@ Orca のセッション行の題名は、その worktree でいちばん最近�
 2. 会話名: `conversationName`（多くは最初の依頼文の冒頭）を 1 行・40 文字までに縮めたもの
 3. worktree 名: worktree の `displayName`
 
-会話名を出しているセッションは、バックグラウンドでログイン済みの `claude` CLI に短い題名を作らせ、差し替える。モデルは既定で Haiku。設定 `orcaBuild.titleModel` と `orcaBuild.titleEffort` で変えられる。
+会話名を出しているセッションは、バックグラウンドでログイン済みの `claude` CLI に短い題名を作らせ、差し替える。モデルは既定で Haiku、effort は既定で `low`。設定 `orcaBuild.titleModel` と `orcaBuild.titleEffort` で変えられる。
 
 - 入力は最初の依頼（Orca の前置きの `=== TASK ===` より後）と最後の返事。どちらも 2000 文字で切る。プロンプトは [`prompts/session-title.md`](prompts/session-title.md)。
 - 作った題名は VS Code の `globalState` に、セッション（`agents[].orcaSessionId`、無ければ `address`）ごとに保存し、一度作ったら変えない。読み直しのたびに呼び直さない。モデルや effort の設定を変えても、作り済みの題名は作り直さず、変えた後の設定はまだ題名の無いセッションにだけ使う。
@@ -106,7 +106,7 @@ Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`�
 | `orcaBuild.generateTitles` | `true` | 会話名しか無いセッションに `claude` で短い題名を作る。マシン単位の設定 |
 | `orcaBuild.claudePath` | `claude` | 題名を作る `claude` コマンドの場所。既定のまま PATH に無いときは `~/.local/bin/claude` も試す。マシン単位の設定 |
 | `orcaBuild.titleModel` | `haiku` | 題名を作るモデル。`claude --model` にそのまま渡す（`haiku`・`sonnet` などの別名か正式名）。マシン単位の設定 |
-| `orcaBuild.titleEffort` | `default` | 題名を作るときの `claude --effort`。`low` / `medium` / `high` / `xhigh` / `max`。`default` なら渡さない。マシン単位の設定 |
+| `orcaBuild.titleEffort` | `low` | 題名を作るときの `claude --effort`。`low` / `medium` / `high` / `xhigh` / `max`。`default` なら渡さず claude に任せる。マシン単位の設定 |
 | `orcaBuild.refreshIntervalSeconds` | `5` | ビューが見えている間、何秒ごとに読み直すか。`0` で自動更新しない |
 | `orcaBuild.openIn` | `sameWindow` | クリックで開くウィンドウ。`sameWindow` / `newWindow` |
 

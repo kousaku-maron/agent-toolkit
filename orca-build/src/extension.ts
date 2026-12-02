@@ -19,7 +19,7 @@ function config() {
     wrappedRepos: c.get<Record<string, string>>("wrappedRepos", {}),
     claudePath: c.get<string>("claudePath", "claude"),
     titleModel: c.get<string>("titleModel", "haiku"),
-    titleEffort: c.get<string>("titleEffort", "default"),
+    titleEffort: c.get<string>("titleEffort", "low"),
     generateTitles: c.get<boolean>("generateTitles", true),
     refreshIntervalSeconds: c.get<number>("refreshIntervalSeconds", 5),
     openIn: c.get<OpenMode>("openIn", "sameWindow"),

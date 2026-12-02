@@ -34,6 +34,16 @@ describe("model and effort", () => {
     expect(claudeArgs("P", { model: "  ", effort: undefined })[2]).toBe("haiku");
   });
 
+  it("defaults to Haiku with effort low, in code and in package.json", () => {
+    const args = claudeArgs("P");
+    expect(args.slice(0, 5)).toEqual(["-p", "--model", "haiku", "--effort", "low"]);
+    const props = JSON.parse(readFileSync(join(__dirname, "..", "..", "package.json"), "utf8")).contributes.configuration.properties;
+    expect(props["orcaBuild.titleModel"].default).toBe("haiku");
+    expect(props["orcaBuild.titleEffort"].default).toBe("low");
+    // "default" stays selectable: it passes no --effort.
+    expect(props["orcaBuild.titleEffort"].enum).toContain("default");
+  });
+
   it("accepts only the levels claude --effort knows; default means none", () => {
     expect(EFFORT_LEVELS).toEqual(["low", "medium", "high", "xhigh", "max"]);
     expect(parseEffort("xhigh")).toBe("xhigh");

@@ -159,15 +159,15 @@
           ],
           "enumDescriptions": [
             "--effort を渡さない（claude に任せる）",
-            "low",
+            "low（既定。題名は短いので軽く速く作る）",
             "medium",
             "high",
             "xhigh",
             "max"
           ],
-          "default": "default",
+          "default": "low",
           "scope": "machine",
-          "markdownDescription": "題名を作るときの `claude --effort`。`default` なら渡さない。変えても、作り済みの題名は作り直さない。"
+          "markdownDescription": "題名を作るときの `claude --effort`。既定は `low`。`default` なら `--effort` を渡さず claude に任せる。変えても、作り済みの題名は作り直さない。まだ題名の無いセッションにだけ使う。"
         },
         "orcaBuild.refreshIntervalSeconds": {
           "type": "number",

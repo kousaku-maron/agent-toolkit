@@ -48,7 +48,8 @@ export interface TitleModelOptions {
   readonly effort: EffortLevel | undefined;
 }
 
-export const DEFAULT_TITLE_MODEL: TitleModelOptions = { model: "haiku", effort: undefined };
+/** Defaults of orcaBuild.titleModel / titleEffort: Haiku with low effort (a title is short). */
+export const DEFAULT_TITLE_MODEL: TitleModelOptions = { model: "haiku", effort: "low" };
 
 /** Reads orcaBuild.titleEffort: one of EFFORT_LEVELS, anything else (incl. "default") means "do not pass". */
 export function parseEffort(value: unknown): EffortLevel | undefined {

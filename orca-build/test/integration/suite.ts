@@ -82,11 +82,12 @@ function tests(): void {
         // Task-named sessions keep their task name.
         assert.ok(api.view.lastState?.rows.some((r) => r.label === "機能 X の実装"));
         const args = readFileSync(join(process.env.ORCA_BUILD_SANDBOX ?? "", "claude-args"), "utf8");
-        assert.match(args, /-p --model haiku --no-session-persistence --restricted/);
+        // Defaults: Haiku with effort low.
+        assert.match(args, /-p --model haiku --effort low --no-session-persistence --restricted/);
 
         // Changing the model or effort must not remake a title that exists.
         await config.update("titleModel", "sonnet", vscode.ConfigurationTarget.Global);
-        await config.update("titleEffort", "low", vscode.ConfigurationTarget.Global);
+        await config.update("titleEffort", "high", vscode.ConfigurationTarget.Global);
         await vscode.commands.executeCommand("orcaBuild.refresh");
         await api.titles.idle();
         assert.equal(api.titles.title("s-unread"), "生成した題名");
