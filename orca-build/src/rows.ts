@@ -13,9 +13,19 @@ function clip(text: string, max = 200): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
+const TITLE_NOTE: Record<Session["titleSource"], string | undefined> = {
+  task: undefined,
+  conversation: "題名は会話名（短い題名はまだ作っていない）",
+  worktree: undefined,
+  generated: "題名は会話から claude で作ったもの",
+};
+
 function sessionTooltip(s: Session): string {
   return [
     `${s.name}（${STATUS_LABEL[s.status]}）`,
+    TITLE_NOTE[s.titleSource],
+    s.conversationName && s.conversationName !== s.name && `会話名: ${clip(s.conversationName)}`,
+    s.worktreeName !== s.name && `worktree: ${s.worktreeName}`,
     s.branch && `ブランチ: ${s.branch}`,
     `場所: ${s.path}`,
     s.lastPrompt && `依頼: ${clip(s.lastPrompt)}`,

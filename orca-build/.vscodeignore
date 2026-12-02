@@ -4,6 +4,7 @@
 !dist/sidebar.css
 !dist/codicons/**
 !resources/**
+!prompts/**
 !package.json
 !README.md
 !LICENSE*

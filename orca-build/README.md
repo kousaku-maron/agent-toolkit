@@ -34,6 +34,32 @@ ORCA BUILD: REPOSITORIES                    ⟳
 - 行にマウスを載せると、ブランチ・場所・最後の依頼・最後の返事がツールチップに出る。
 - 色・フォント・大きさは VS Code のテーマ変数（`--vscode-*`）に従う。ライトテーマでも読める。
 
+## セッションの題名
+
+Orca のセッション行の題名は、その worktree でいちばん最近のエージェント（`agents[].updatedAt` が最大のもの、無ければ `stateStartedAt`）から、次の順で決める。
+
+1. 作業名: `taskTitle`、無ければエージェントの `displayName`
+2. 会話名: `conversationName`（多くは最初の依頼文の冒頭）を 1 行・40 文字までに縮めたもの
+3. worktree 名: worktree の `displayName`
+
+会話名を出しているセッションは、バックグラウンドでログイン済みの `claude` CLI に短い題名を作らせ、差し替える。モデルは既定で Haiku。設定 `orcaBuild.titleModel` と `orcaBuild.titleEffort` で変えられる。
+
+- 入力は最初の依頼（Orca の前置きの `=== TASK ===` より後）と最後の返事。どちらも 2000 文字で切る。プロンプトは [`prompts/session-title.md`](prompts/session-title.md)。
+- 作った題名は VS Code の `globalState` に、セッション（`agents[].orcaSessionId`、無ければ `address`）ごとに保存し、一度作ったら変えない。読み直しのたびに呼び直さない。モデルや effort の設定を変えても、作り済みの題名は作り直さず、変えた後の設定はまだ題名の無いセッションにだけ使う。
+- 失敗（ログインしていない、タイムアウトなど）も記録し、1 時間は同じセッションで再試行しない。
+- 同時に 1 本だけ、順番に作る。1 本 60 秒で打ち切る。終わったら（タイムアウトでも）`claude` のプロセスグループごと終わらせる。
+- `claude` は Orca や他のセッションと混ざらないように、次の形で動かす:
+  - 毎回作る空の一時フォルダで動かし、終わったら消す。
+  - 環境変数から `ORCA_*` と `CLAUDE*`（ログインの場所を示す `CLAUDE_CONFIG_DIR` は残す）を除く。VS Code が Orca の端末から起動されていても、その Orca や Claude Code のセッションにつながらない。
+  - `-p --no-session-persistence`: 会話を保存しないので、再開できるセッションとして残らない。
+  - `--restricted --tools ""`: ユーザー・プロジェクトの設定（フックやプラグイン）を読まず、道具も使わせない。
+  - `--strict-mcp-config --disable-slash-commands`: MCP サーバーもスキルも読まない。
+  - `--system-prompt`: 既定のプロンプトの代わりに上のプロンプトを使う。
+  - `--bare` はもっと絞れるが、API キーしか受け付けず、ログイン済みのアカウントでは動かないので使わない。
+- ツールチップには、題名が会話から作ったものか会話名のままかと、元の会話名・worktree 名・ブランチが出る。
+- 作業名のあるセッション、pstack のラッパーの worktree（フォルダ名のまま）は作らない。Orca には何も書き戻さない。
+- 作った結果は「出力」パネルの「Orca Build」に出る（かかった秒数、失敗の理由）。
+
 ## pstack のラッパー
 
 Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`）があると、`<リポジトリ>/<名前>` を本体のチェックアウトとみなし、その `git worktree list --porcelain` の worktree をリポジトリの下に AI セッションと同じ形で並べる。本体のチェックアウト自身、`prunable` のもの、Orca のセッションとして既に出ているパスは出さない。Orca には何も登録しない。
@@ -57,7 +83,7 @@ Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`�
 
 ## 制限モード（信頼していないフォルダ）でも動く
 
-セッションを開くと、まだ信頼していないフォルダは VS Code の制限モード（Restricted Mode）で開く。この拡張機能は `capabilities.untrustedWorkspaces.supported: true` を宣言しているので、制限モードでも止められず、サイドバーに Orca Build が残る。開いたフォルダの中身は読まず、実行するのはマシン単位の設定（`orcaBuild.orcaPath`、`orcaBuild.wrappedRepos`。ワークスペースの設定では変えられない）で決まる `orca` と `git` だけなので、制限モードで動かしても開いたフォルダからは何も実行されない。
+セッションを開くと、まだ信頼していないフォルダは VS Code の制限モード（Restricted Mode）で開く。この拡張機能は `capabilities.untrustedWorkspaces.supported: true` を宣言しているので、制限モードでも止められず、サイドバーに Orca Build が残る。開いたフォルダの中身は読まず、実行するのはマシン単位の設定（`orcaBuild.orcaPath`、`orcaBuild.wrappedRepos`、`orcaBuild.claudePath`。ワークスペースの設定では変えられない）で決まる `orca`・`git`・`claude` だけなので、制限モードで動かしても開いたフォルダからは何も実行されない。
 
 ## 操作
 
@@ -77,6 +103,10 @@ Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`�
 |---|---|---|
 | `orcaBuild.orcaPath` | `orca` | `orca` コマンドの場所。既定のまま PATH に無いときは `~/.config/orca/cli/bin/orca` も試す。見つからないときはビューに案内が出る。マシン単位の設定（リモートでは「Remote」タブで設定する） |
 | `orcaBuild.wrappedRepos` | `{}` | pstack のラッパーのように、リポジトリの中に本体のチェックアウトがあるときの「リポジトリのパス → 本体のフォルダ」。`.pstack-wrapper` があれば不要。マシン単位の設定 |
+| `orcaBuild.generateTitles` | `true` | 会話名しか無いセッションに `claude` で短い題名を作る。マシン単位の設定 |
+| `orcaBuild.claudePath` | `claude` | 題名を作る `claude` コマンドの場所。既定のまま PATH に無いときは `~/.local/bin/claude` も試す。マシン単位の設定 |
+| `orcaBuild.titleModel` | `haiku` | 題名を作るモデル。`claude --model` にそのまま渡す（`haiku`・`sonnet` などの別名か正式名）。マシン単位の設定 |
+| `orcaBuild.titleEffort` | `default` | 題名を作るときの `claude --effort`。`low` / `medium` / `high` / `xhigh` / `max`。`default` なら渡さない。マシン単位の設定 |
 | `orcaBuild.refreshIntervalSeconds` | `5` | ビューが見えている間、何秒ごとに読み直すか。`0` で自動更新しない |
 | `orcaBuild.openIn` | `sameWindow` | クリックで開くウィンドウ。`sameWindow` / `newWindow` |
 
@@ -129,6 +159,9 @@ npm run package            # orca-build.vsix を作る
 - `src/uri.ts` — 開くフォルダの URI の組み立て（`vscode` に依存しない）
 - `src/orca.ts` — `orca` コマンドの実行
 - `src/wrapper.ts` — pstack のラッパーの worktree の一覧と状態の推定（`vscode` に依存しない）
+- `src/titles.ts` — 作った題名の保存と、1 本ずつの生成の順番待ち（`vscode` に依存しない）
+- `src/claude.ts` — `claude` CLI を 1 回だけ動かす（`vscode` に依存しない）
+- `prompts/session-title.md` — 題名を作るプロンプト
 - `src/collapsed.ts` — 閉じたリポジトリの記憶（`vscode` に依存しない）
 - `src/view.ts` — WebviewViewProvider
 - `src/webview/main.ts` — Webview の中で行を描き、マウス・キーボードを扱う（`media/sidebar.css` と合わせて dist に入る）

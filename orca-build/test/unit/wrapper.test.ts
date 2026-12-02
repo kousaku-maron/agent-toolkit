@@ -133,6 +133,8 @@ describe("WrappedWorktrees", () => {
       worktreeId: "orca",
       repoId: "wrapped",
       name: "main",
+      titleSource: "worktree",
+      worktreeName: "main",
       path: wrapper,
       branch: "main",
       status: "running",

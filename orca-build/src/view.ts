@@ -4,6 +4,7 @@ import { renderHtml } from "./html";
 import type { FromWebview, ToWebview } from "./protocol";
 import { buildRows } from "./rows";
 import type { CollapsedRepos } from "./collapsed";
+import type { RepoNode } from "./model";
 import type { SessionsStore } from "./store";
 
 export class SessionsView implements vscode.WebviewViewProvider {
@@ -18,6 +19,8 @@ export class SessionsView implements vscode.WebviewViewProvider {
     private readonly store: SessionsStore,
     private readonly collapsed: CollapsedRepos,
     private readonly onOpen: (path: string) => void,
+    /** Last touches before drawing, e.g. generated titles over conversation names. */
+    private readonly decorate: (nodes: readonly RepoNode[]) => readonly RepoNode[] = (n) => n,
   ) {
     store.onChange(() => this.post());
   }
@@ -55,8 +58,10 @@ export class SessionsView implements vscode.WebviewViewProvider {
     this.post();
   }
 
-  private post(): void {
-    const { nodes, message } = this.store.current;
+  /** Redraws from the last loaded data (no orca call). */
+  post(): void {
+    const nodes = this.decorate(this.store.current.nodes);
+    const { message } = this.store.current;
     const currentPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     this.lastState = { type: "state", rows: buildRows(nodes, Date.now(), currentPath, this.collapsed.paths), message };
     void this.view?.webview.postMessage(this.lastState);

@@ -1,7 +1,18 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildTree, formatAge, OrcaOutputError, parseRepoList, parseSessions, sessionStatus } from "../../src/model";
+import {
+  buildTree,
+  chooseTitle,
+  CONVERSATION_TITLE_MAX,
+  formatAge,
+  OrcaOutputError,
+  parseRepoList,
+  parseSessions,
+  requestText,
+  sessionStatus,
+  shortConversationName,
+} from "../../src/model";
 
 const fixture = (name: string) => readFileSync(join(__dirname, "..", "fixtures", name), "utf8");
 
@@ -47,12 +58,65 @@ describe("parseSessions", () => {
     expect(status["repo-b::/home/me/workspace/beta"]).toBe("running");
   });
 
-  it("shortens the branch, flattens the prompt, and names unnamed rows by branch", () => {
+  it("shortens the branch and flattens the prompt", () => {
     const running = sessions[0]!;
     expect(running.branch).toBe("me/feature-x");
     expect(running.lastPrompt).toBe("実装して ください");
     expect(running.lastMessage).toBe("進めています");
-    expect(sessions[1]!.name).toBe("me/fix-y");
+  });
+
+  it("titles rows by task name, else conversation name, else worktree name", () => {
+    const byId = Object.fromEntries(sessions.map((s) => [s.worktreeId, s]));
+    expect(byId["repo-a::/wt/running"]).toMatchObject({ name: "機能 X の実装", titleSource: "task", worktreeName: "Feature X" });
+    expect(byId["repo-a::/wt/done"]).toMatchObject({ name: "Old task", titleSource: "worktree" });
+    // Two agents: the most recent one (updatedAt 5000) has only a conversation name.
+    expect(byId["repo-a::/wt/unread"]).toMatchObject({
+      name: "ログイン画面の不具合を直して",
+      titleSource: "conversation",
+      worktreeName: "me/fix-y",
+      titleRequest: { key: "s-unread", firstPrompt: "ログイン画面の不具合を直して", lastReply: "直しました" },
+    });
+  });
+});
+
+describe("chooseTitle", () => {
+  it("prefers taskTitle, then the agent's displayName", () => {
+    expect(chooseTitle([{ taskTitle: "A", displayName: "B" }], "wt").name).toBe("A");
+    expect(chooseTitle([{ taskTitle: null, displayName: "B", conversationName: "C" }], "wt").name).toBe("B");
+  });
+
+  it("uses the agent with the latest updatedAt, falling back to stateStartedAt", () => {
+    const agents = [
+      { taskTitle: "older", updatedAt: 10 },
+      { taskTitle: "newer", stateStartedAt: 20 },
+    ];
+    expect(chooseTitle(agents, "wt").name).toBe("newer");
+  });
+
+  it("keys the title request by orcaSessionId, else address", () => {
+    const base = { conversationName: "c", prompt: "p" };
+    expect(chooseTitle([{ ...base, orcaSessionId: "id", address: "addr" }], "wt").titleRequest?.key).toBe("id");
+    expect(chooseTitle([{ ...base, address: "addr" }], "wt").titleRequest?.key).toBe("addr");
+    expect(chooseTitle([{ conversationName: "c" }], "wt").titleRequest).toBeUndefined();
+  });
+
+  it("falls back to the worktree name when there is no agent or name", () => {
+    expect(chooseTitle([], "wt")).toEqual({ name: "wt", titleSource: "worktree" });
+    expect(chooseTitle([{ prompt: "x" }], "wt")).toEqual({ name: "wt", titleSource: "worktree" });
+  });
+});
+
+describe("shortConversationName", () => {
+  it("keeps one line, drops Orca's trailing dots, and cuts long names", () => {
+    expect(shortConversationName("直して\nください...")).toBe("直して ください");
+    expect(shortConversationName("あ".repeat(60))).toBe(`${"あ".repeat(CONVERSATION_TITLE_MAX)}…`);
+  });
+});
+
+describe("requestText", () => {
+  it("drops Orca's dispatch preamble", () => {
+    expect(requestText("You are working inside Orca.\n=== TASK ===\n直して")).toBe("直して");
+    expect(requestText("直接の依頼")).toBe("直接の依頼");
   });
 });
 
@@ -68,7 +132,7 @@ describe("buildTree", () => {
   it("nests sessions under repos in Orca's order, newest first, and drops orphans", () => {
     const tree = buildTree(parseRepoList(fixture("repo-list.json")), parseSessions(fixture("worktree-ps.json")));
     expect(tree.map((n) => [n.repo.id, n.sessions.map((s) => s.name)])).toEqual([
-      ["repo-a", ["me/fix-y", "Feature X", "Old task"]],
+      ["repo-a", ["ログイン画面の不具合を直して", "機能 X の実装", "Old task"]],
       ["repo-b", ["main"]],
       ["repo-c", []],
     ]);

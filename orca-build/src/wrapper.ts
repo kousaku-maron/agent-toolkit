@@ -207,6 +207,8 @@ export class WrappedWorktrees {
           worktreeId: `pstack:${w.path}`,
           repoId: node.repo.id,
           name,
+          titleSource: "worktree",
+          worktreeName: name,
           path: w.path,
           branch: w.branch ?? `detached HEAD${w.head ? ` (${w.head.slice(0, 7)})` : ""}`,
           status,

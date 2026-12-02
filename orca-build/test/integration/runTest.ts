@@ -36,12 +36,23 @@ async function main(): Promise<void> {
   );
   chmodSync(fakeOrca, 0o755);
 
+  // A stand-in for the claude CLI: records its arguments and prints a fixed title.
+  const fakeClaude = join(sandbox, "claude");
+  writeFileSync(fakeClaude, `#!/bin/sh\necho "$@" > "${sandbox}/claude-args"\ncat > /dev/null\necho "「生成した題名」"\n`);
+  chmodSync(fakeClaude, 0o755);
+
   // orcaBuild.orcaPath is machine-scoped, so it goes in user settings.
   const userDataDir = join(sandbox, "user-data");
   mkdirSync(join(userDataDir, "User"), { recursive: true });
   writeFileSync(
     join(userDataDir, "User", "settings.json"),
-    JSON.stringify({ "orcaBuild.orcaPath": fakeOrca, "orcaBuild.refreshIntervalSeconds": 0 }),
+    JSON.stringify({
+      "orcaBuild.orcaPath": fakeOrca,
+      "orcaBuild.refreshIntervalSeconds": 0,
+      "orcaBuild.claudePath": fakeClaude,
+      // Off at first so the first test sees conversation names; a test turns it on.
+      "orcaBuild.generateTitles": false,
+    }),
   );
   const workspace = join(sandbox, "workspace");
   mkdirSync(workspace);
@@ -51,7 +62,7 @@ async function main(): Promise<void> {
     extensionDevelopmentPath: root,
     extensionTestsPath: join(__dirname, "suite"),
     launchArgs: [workspace, "--disable-extensions", `--user-data-dir=${userDataDir}`, "--disable-gpu"],
-    extensionTestsEnv: { ORCA_BUILD_FAKE_ORCA: fakeOrca },
+    extensionTestsEnv: { ORCA_BUILD_FAKE_ORCA: fakeOrca, ORCA_BUILD_SANDBOX: sandbox },
   });
 }
 

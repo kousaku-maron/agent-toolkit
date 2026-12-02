@@ -20,7 +20,12 @@
         "lastActivityAt": 1000,
         "unread": true,
         "status": "working",
-        "agents": [{ "state": "working", "prompt": "x" }]
+        "agents": [
+          {
+            "state": "working",
+            "prompt": "x"
+          }
+        ]
       },
       {
         "workspaceKind": "git",
@@ -39,7 +44,12 @@
           {
             "state": "working",
             "prompt": "  実装して\n  ください ",
-            "lastAssistantMessage": "進めています"
+            "lastAssistantMessage": "進めています",
+            "taskTitle": "機能 X の実装",
+            "displayName": "機能 X の実装",
+            "conversationName": "実装してください",
+            "orcaSessionId": "s-running",
+            "updatedAt": 3000
           }
         ]
       },
@@ -56,7 +66,27 @@
         "lastActivityAt": 5000,
         "unread": true,
         "status": "inactive",
-        "agents": [{ "state": "done", "prompt": "直して", "lastAssistantMessage": "直しました" }]
+        "agents": [
+          {
+            "state": "done",
+            "taskTitle": "古い作業",
+            "conversationName": "古い依頼",
+            "orcaSessionId": "s-old",
+            "updatedAt": 1000,
+            "prompt": "古い依頼"
+          },
+          {
+            "state": "done",
+            "prompt": "You are working inside Orca.\n=== TASK ===\nログイン画面の不具合を直して",
+            "lastAssistantMessage": "直しました",
+            "taskTitle": null,
+            "displayName": null,
+            "conversationName": "ログイン画面の不具合を直して...",
+            "orcaSessionId": "s-unread",
+            "address": "orca_session_id:s-unread",
+            "updatedAt": 5000
+          }
+        ]
       },
       {
         "workspaceKind": "git",
@@ -101,7 +131,12 @@
         "lastActivityAt": 4000,
         "unread": false,
         "status": "working",
-        "agents": [{ "state": "working", "prompt": "main で作業" }]
+        "agents": [
+          {
+            "state": "working",
+            "prompt": "main で作業"
+          }
+        ]
       },
       {
         "workspaceKind": "git",

@@ -7,6 +7,8 @@ const session = (over: Partial<Session>): Session => ({
   worktreeId: "wt",
   repoId: "r1",
   name: "Task",
+  titleSource: "worktree",
+  worktreeName: "Task",
   path: "/w/task",
   branch: "me/task",
   status: "done",
@@ -47,7 +49,7 @@ describe("buildRows", () => {
   it("moves the branch and conversation into the tooltip", () => {
     expect(rows[2]?.label).toBe("Invite by email");
     expect(rows[2]?.tooltip).toBe(
-      "Invite by email（終了）\nブランチ: me/task\n場所: /w/b\n依頼: 招待を作って\n最後の返事: 作りました",
+      "Invite by email（終了）\nworktree: Task\nブランチ: me/task\n場所: /w/b\n依頼: 招待を作って\n最後の返事: 作りました",
     );
     expect(rows[0]?.tooltip).toBe("/repos/web");
   });

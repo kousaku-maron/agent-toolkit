@@ -1,8 +1,11 @@
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import * as vscode from "vscode";
 import { expandHome, OrcaCli } from "./orca";
+import { parseEffort, runClaude } from "./claude";
 import { CollapsedRepos } from "./collapsed";
 import { SessionsStore, type TreeSource } from "./store";
+import { applyTitles, TitleGenerator } from "./titles";
 import { folderUriParts } from "./uri";
 import { SessionsView } from "./view";
 import { WrappedWorktrees } from "./wrapper";
@@ -14,6 +17,10 @@ function config() {
   return {
     orcaPath: c.get<string>("orcaPath", "orca"),
     wrappedRepos: c.get<Record<string, string>>("wrappedRepos", {}),
+    claudePath: c.get<string>("claudePath", "claude"),
+    titleModel: c.get<string>("titleModel", "haiku"),
+    titleEffort: c.get<string>("titleEffort", "default"),
+    generateTitles: c.get<boolean>("generateTitles", true),
     refreshIntervalSeconds: c.get<number>("refreshIntervalSeconds", 5),
     openIn: c.get<OpenMode>("openIn", "sameWindow"),
   };
@@ -59,6 +66,7 @@ async function openFolder(path: string | undefined, mode: OpenMode): Promise<voi
 export interface OrcaBuildApi {
   readonly store: SessionsStore;
   readonly view: SessionsView;
+  readonly titles: TitleGenerator;
 }
 
 export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
@@ -68,7 +76,39 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
     return { loadTree: async () => wrappers.augment(await cli.loadTree(), expandKeys(config().wrappedRepos)) };
   };
   const store = new SessionsStore(source());
-  const view = new SessionsView(context.extensionUri, store, new CollapsedRepos(context.globalState), (path) => void openFolder(path, config().openIn));
+
+  // Short titles for sessions that only have a conversation name, made by claude one at a time.
+  const promptPath = vscode.Uri.joinPath(context.extensionUri, "prompts", "session-title.md").fsPath;
+  const log = vscode.window.createOutputChannel("Orca Build", { log: true });
+  context.subscriptions.push(log);
+  const titles = new TitleGenerator(context.globalState, async (request) => {
+    const started = Date.now();
+    try {
+      // Read per call: a changed model or effort applies to titles not made yet, never to stored ones.
+      const { claudePath, titleModel, titleEffort } = config();
+      const options = { model: titleModel, effort: parseEffort(titleEffort) };
+      const output = await runClaude(claudePath, await readFile(promptPath, "utf8"), request, options);
+      log.info(`title for ${request.key} (${options.model}${options.effort ? `, effort ${options.effort}` : ""}) in ${((Date.now() - started) / 1000).toFixed(1)}s: ${output.trim()}`);
+      return output;
+    } catch (error) {
+      log.warn(`title for ${request.key} failed after ${((Date.now() - started) / 1000).toFixed(1)}s: ${error}`);
+      throw error;
+    }
+  });
+  const requestTitles = () => {
+    if (!config().generateTitles) return;
+    titles.request(store.current.nodes.flatMap((n) => n.sessions.flatMap((s) => s.titleRequest ?? [])));
+  };
+
+  const view = new SessionsView(
+    context.extensionUri,
+    store,
+    new CollapsedRepos(context.globalState),
+    (path) => void openFolder(path, config().openIn),
+    (nodes) => applyTitles(nodes, (key) => titles.title(key)),
+  );
+  store.onChange(requestTitles);
+  titles.onChange(() => view.post());
 
   let timer: NodeJS.Timeout | undefined;
   const schedule = () => {
@@ -94,6 +134,7 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
         void store.refresh();
       }
       if (e.affectsConfiguration("orcaBuild.refreshIntervalSeconds")) schedule();
+      if (e.affectsConfiguration("orcaBuild.generateTitles")) requestTitles();
     }),
     vscode.commands.registerCommand("orcaBuild.refresh", () => store.refresh()),
     vscode.commands.registerCommand("orcaBuild.openSessionInSameWindow", (arg: unknown) =>
@@ -108,7 +149,7 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
   );
 
   schedule();
-  return { store, view };
+  return { store, view, titles };
 }
 
 export function deactivate(): void {}

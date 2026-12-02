@@ -22,7 +22,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": true,
-      "description": "ワークスペースの中身は読まず、実行するのはマシン単位の設定 orcaBuild.orcaPath の orca と git だけなので、制限モードでも動かす。"
+      "description": "ワークスペースの中身は読まず、実行するのはマシン単位の設定で決まる orca・git・claude だけなので、制限モードでも動かす。"
     },
     "virtualWorkspaces": false
   },
@@ -128,6 +128,46 @@
           },
           "scope": "machine",
           "markdownDescription": "pstack のラッパーのように、Orca のリポジトリの中に本体のチェックアウトがあるときの対応表。キーは Orca のリポジトリのパス、値は本体のフォルダ（絶対パスか、リポジトリからの相対パス）。本体の `git worktree list` の worktree をそのリポジトリの下に並べる。リポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`）があれば書かなくてよい。例: `{ \"~/workspace/foo-wrapped\": \"foo\" }`"
+        },
+        "orcaBuild.generateTitles": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "markdownDescription": "会話名しか無い AI セッションに、ログイン済みの `claude` CLI（Haiku）で短い題名を作って付ける。作った題名はセッションごとに保存して固定する。"
+        },
+        "orcaBuild.claudePath": {
+          "type": "string",
+          "default": "claude",
+          "scope": "machine",
+          "markdownDescription": "題名を作るときに使う `claude` コマンドの場所。既定のまま PATH に無いときは `~/.local/bin/claude` も試す。"
+        },
+        "orcaBuild.titleModel": {
+          "type": "string",
+          "default": "haiku",
+          "scope": "machine",
+          "markdownDescription": "題名を作るときのモデル。`claude --model` にそのまま渡す（`haiku`・`sonnet` などの別名か、モデルの正式名）。変えても、作り済みの題名は作り直さない。まだ題名の無いセッションにだけ使う。"
+        },
+        "orcaBuild.titleEffort": {
+          "type": "string",
+          "enum": [
+            "default",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "enumDescriptions": [
+            "--effort を渡さない（claude に任せる）",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "default",
+          "scope": "machine",
+          "markdownDescription": "題名を作るときの `claude --effort`。`default` なら渡さない。変えても、作り済みの題名は作り直さない。"
         },
         "orcaBuild.refreshIntervalSeconds": {
           "type": "number",
