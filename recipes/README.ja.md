@@ -10,3 +10,4 @@
 |--------|--------------|--------------|
 | [`draft-pr/`](./draft-pr/README.ja.md) | PR を draft で作る | Claude Code・Codex・Antigravity（PreToolUse hook） |
 | [`ja-pr/`](./ja-pr/README.ja.md) | PR のタイトル・本文・コメントを日本語で書く | Claude Code・Codex・Antigravity（PreToolUse hook）と、プロジェクト playbook |
+| [`team-proposals/`](./team-proposals/README.ja.md) | ガードレールを足す・変える変更で `guardrails/team-proposals.md` に1行足す（チームへの提案か、個人用の行） | 全ハーネス（guardrail runner の Scope 2 チェック） |

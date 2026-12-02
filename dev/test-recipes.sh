@@ -3,6 +3,8 @@ set -euo pipefail
 
 # Tests the hooks under recipes/ with the JSON each harness sends them. They
 # read stdin and, for ja-pr's --body-file cases, files under a mktemp -d dir.
+# Tests the team-proposals check through scripts/guardrail-runner.sh in a
+# throwaway wrapper under the same dir, with an isolated HOME.
 #
 #   ./dev/test-recipes.sh
 
@@ -12,6 +14,9 @@ ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 FAILURES=0
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+export HOME="$TMP/home"
+export GIT_CONFIG_NOSYSTEM=1
+mkdir -p "$HOME"
 
 expect() {
   # expect <deny|allow> <description> <hook input>, run through $GATE
@@ -144,6 +149,50 @@ for readme in "$ROOT/recipes/ja-pr/README.md" "$ROOT/recipes/ja-pr/README.ja.md"
 done
 out="$(agy_input 'gh pr view 3' | "$GATE")"
 if [[ "$out" == '{"decision":"allow"}' ]]; then echo "ok   - ja-pr: Antigravity: an allowed call prints an explicit allow"; else echo "FAIL - ja-pr: Antigravity: an allowed call prints an explicit allow (got '$out')"; FAILURES=$((FAILURES + 1)); fi
+
+# team-proposals: a guardrail change needs a new line in team-proposals.md.
+W="$TMP/wrapper"
+mkdir -p "$TMP/team" "$W/guardrails/scope2-cochange" "$W/guardrails/scope1-diff"
+git -C "$TMP/team" init -q -b main
+git -C "$TMP/team" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+git clone -q "$TMP/team" "$W/app"
+printf 'target_repo=app\n' >"$W/.pstack-wrapper"
+printf '/app/\n/artifacts/\n' >"$W/.gitignore"
+cp "$ROOT/wrapper-template/guardrails/team-proposals.md" "$ROOT/wrapper-template/guardrails/exceptions.yaml" "$W/guardrails/"
+cp "$ROOT/recipes/team-proposals/team-proposals.sh" "$W/guardrails/scope2-cochange/"
+cp "$ROOT/wrapper-template/guardrails/scope1-diff/example-no-raw-sql.sh" "$W/guardrails/scope1-diff/"
+git -C "$W" init -q -b main
+git -C "$W" add -A
+git -C "$W" -c user.name=t -c user.email=t@example.invalid commit -qm init
+tp_case() {
+  # tp_case <pass|fail> <description> <setup commands run in the wrapper>
+  local want="$1" name="$2" got
+  git -C "$W" checkout -q -f main
+  git -C "$W" reset -q --hard main
+  git -C "$W" clean -qfd
+  (cd "$W" && eval "$3")
+  if (cd "$W" && "$ROOT/scripts/guardrail-runner.sh" >"$TMP/tp.out" 2>&1); then got="pass"; else got="fail"; fi
+  if [[ "$got" == "$want" ]]; then
+    echo "ok   - team-proposals: $name"
+  else
+    echo "FAIL - team-proposals: $name (got $got, want $want)"
+    sed 's/^/       /' "$TMP/tp.out"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+NEW_CHECK='printf "#!/bin/sh\nexit 0\n" >guardrails/scope1-diff/no-debug.sh; chmod +x guardrails/scope1-diff/no-debug.sh'
+tp_case pass "nothing changed passes" ':'
+tp_case fail "a new guardrail without a team-proposals.md line fails" "$NEW_CHECK"
+if grep -Fq 'guardrails/scope1-diff/no-debug.sh' "$TMP/tp.out" && grep -Fq -- '- personal: <guardrail path>' "$TMP/tp.out"; then echo "ok   - team-proposals: the failure names the guardrail and both fixes"; else echo "FAIL - team-proposals: the failure names the guardrail and both fixes"; sed 's/^/       /' "$TMP/tp.out"; FAILURES=$((FAILURES + 1)); fi
+tp_case fail "a new guardrail committed on a branch without a line fails" "git checkout -q -B topic; $NEW_CHECK; git add -A; git -c user.name=t -c user.email=t@example.invalid commit -qm add"
+tp_case fail "a changed guardrail without a line fails" "printf '# more\\n' >>guardrails/scope1-diff/example-no-raw-sql.sh"
+tp_case pass "a new guardrail with a team row passes" "$NEW_CHECK; printf '| 2026-12-02 | Debug prints | Add a no-console lint rule | proposed |\n' >>guardrails/team-proposals.md"
+tp_case pass "a new guardrail with a personal line passes" "$NEW_CHECK; printf '\n## Personal (not for the team)\n\n- personal: guardrails/scope1-diff/no-debug.sh: only agents leave these\n' >>guardrails/team-proposals.md"
+tp_case fail "a blank line or a table separator in team-proposals.md does not count" "$NEW_CHECK; printf '\n| :--- | :--- |\n' >>guardrails/team-proposals.md"
+tp_case pass "a change to team-proposals.md alone passes" "printf '| 2026-12-02 | x | y | proposed |\n' >>guardrails/team-proposals.md"
+tp_case pass "a change to exceptions.yaml alone passes" "printf '# note\n' >>guardrails/exceptions.yaml"
+tp_case pass "a change outside guardrails/ passes" "printf 'notes\n' >NOTES.md; printf 'x\n' >app/new.txt"
+tp_case pass "a deleted guardrail passes" "git rm -q guardrails/scope1-diff/example-no-raw-sql.sh"
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-recipes: $FAILURES failure(s)." >&2

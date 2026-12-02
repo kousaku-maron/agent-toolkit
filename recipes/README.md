@@ -10,3 +10,4 @@ To use one, copy its files into a wrapper as its README says, then commit them t
 |--------|------------------|---------|
 | [`draft-pr/`](./draft-pr/) | Pull requests open as drafts | Claude Code, Codex, Antigravity (PreToolUse hook) |
 | [`ja-pr/`](./ja-pr/) | Pull request titles, descriptions and comments are in Japanese | Claude Code, Codex, Antigravity (PreToolUse hook), plus a project playbook |
+| [`team-proposals/`](./team-proposals/) | A change that adds or edits a guardrail adds a line to `guardrails/team-proposals.md`: a proposal for the team, or a personal line | Any (Scope 2 check for the guardrail runner) |
