@@ -1,0 +1,55 @@
+import { randomBytes } from "node:crypto";
+import * as vscode from "vscode";
+import { renderHtml } from "./html";
+import type { FromWebview, ToWebview } from "./protocol";
+import { buildRows } from "./rows";
+import type { SessionsStore } from "./store";
+
+export class SessionsView implements vscode.WebviewViewProvider {
+  static readonly id = "orcaBuild.sessions";
+
+  private view: vscode.WebviewView | undefined;
+  /** Last state sent to the webview (read by the integration test). */
+  lastState: ToWebview | undefined;
+
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly store: SessionsStore,
+    private readonly onOpen: (path: string) => void,
+  ) {
+    store.onChange(() => this.post());
+  }
+
+  get visible(): boolean {
+    return this.view?.visible ?? false;
+  }
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    const dist = vscode.Uri.joinPath(this.extensionUri, "dist");
+    view.webview.options = { enableScripts: true, localResourceRoots: [dist] };
+    view.webview.html = renderHtml({
+      cspSource: view.webview.cspSource,
+      nonce: randomBytes(16).toString("base64"),
+      scriptUri: view.webview.asWebviewUri(vscode.Uri.joinPath(dist, "webview.js")).toString(),
+      styleUri: view.webview.asWebviewUri(vscode.Uri.joinPath(dist, "sidebar.css")).toString(),
+      codiconUri: view.webview.asWebviewUri(vscode.Uri.joinPath(dist, "codicons", "codicon.css")).toString(),
+    });
+    view.webview.onDidReceiveMessage((message: FromWebview) => {
+      if (message.type === "ready") this.post();
+      else if (message.type === "open" && typeof message.path === "string") this.onOpen(message.path);
+    });
+    view.onDidChangeVisibility(() => {
+      if (view.visible) void this.store.refresh();
+    });
+    view.onDidDispose(() => (this.view = undefined));
+    void this.store.refresh();
+  }
+
+  private post(): void {
+    const { nodes, message } = this.store.current;
+    const currentPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    this.lastState = { type: "state", rows: buildRows(nodes, Date.now(), currentPath), message };
+    void this.view?.webview.postMessage(this.lastState);
+  }
+}

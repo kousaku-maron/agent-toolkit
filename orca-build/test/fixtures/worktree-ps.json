@@ -1,0 +1,153 @@
+{
+  "id": "req-2",
+  "ok": true,
+  "result": {
+    "totalCount": 9,
+    "truncated": false,
+    "worktrees": [
+      {
+        "workspaceKind": "folder-workspace",
+        "worktreeId": "folder:bot-home",
+        "repoId": "folder-workspace:bots",
+        "hostId": "local",
+        "repo": "Bots",
+        "path": "/home/me/.orca/bots/engineer",
+        "branch": "",
+        "isArchived": false,
+        "isMainWorktree": false,
+        "botHome": true,
+        "displayName": "Engineer",
+        "lastActivityAt": 1000,
+        "unread": true,
+        "status": "working",
+        "agents": [{ "state": "working", "prompt": "x" }]
+      },
+      {
+        "workspaceKind": "git",
+        "worktreeId": "repo-a::/wt/running",
+        "repoId": "repo-a",
+        "hostId": "local",
+        "path": "/home/me/orca/workspaces/alpha/running",
+        "branch": "refs/heads/me/feature-x",
+        "isArchived": false,
+        "isMainWorktree": false,
+        "displayName": "Feature X",
+        "lastActivityAt": 3000,
+        "unread": true,
+        "status": "inactive",
+        "agents": [
+          {
+            "state": "working",
+            "prompt": "  実装して\n  ください ",
+            "lastAssistantMessage": "進めています"
+          }
+        ]
+      },
+      {
+        "workspaceKind": "git",
+        "worktreeId": "repo-a::/wt/unread",
+        "repoId": "repo-a",
+        "hostId": "local",
+        "path": "/home/me/orca/workspaces/alpha/unread",
+        "branch": "refs/heads/me/fix-y",
+        "isArchived": false,
+        "isMainWorktree": false,
+        "displayName": "",
+        "lastActivityAt": 5000,
+        "unread": true,
+        "status": "inactive",
+        "agents": [{ "state": "done", "prompt": "直して", "lastAssistantMessage": "直しました" }]
+      },
+      {
+        "workspaceKind": "git",
+        "worktreeId": "repo-a::/wt/done",
+        "repoId": "repo-a",
+        "hostId": "local",
+        "path": "/home/me/orca/workspaces/alpha/done",
+        "branch": "refs/heads/me/old",
+        "isArchived": false,
+        "isMainWorktree": false,
+        "displayName": "Old task",
+        "lastActivityAt": 2000,
+        "unread": false,
+        "status": "inactive",
+        "agents": []
+      },
+      {
+        "workspaceKind": "git",
+        "worktreeId": "repo-a::/home/me/workspace/alpha",
+        "repoId": "repo-a",
+        "hostId": "local",
+        "path": "/home/me/workspace/alpha",
+        "branch": "refs/heads/main",
+        "isArchived": false,
+        "isMainWorktree": true,
+        "displayName": "main",
+        "lastActivityAt": 9000,
+        "unread": false,
+        "status": "inactive",
+        "agents": []
+      },
+      {
+        "workspaceKind": "git",
+        "worktreeId": "repo-b::/home/me/workspace/beta",
+        "repoId": "repo-b",
+        "hostId": "local",
+        "path": "/home/me/workspace/beta",
+        "branch": "refs/heads/main",
+        "isArchived": false,
+        "isMainWorktree": true,
+        "displayName": "main",
+        "lastActivityAt": 4000,
+        "unread": false,
+        "status": "working",
+        "agents": [{ "state": "working", "prompt": "main で作業" }]
+      },
+      {
+        "workspaceKind": "git",
+        "worktreeId": "repo-a::/wt/archived",
+        "repoId": "repo-a",
+        "hostId": "local",
+        "path": "/home/me/orca/workspaces/alpha/archived",
+        "branch": "refs/heads/me/archived",
+        "isArchived": true,
+        "isMainWorktree": false,
+        "displayName": "Archived",
+        "lastActivityAt": 8000,
+        "unread": false,
+        "status": "inactive",
+        "agents": []
+      },
+      {
+        "workspaceKind": "git",
+        "worktreeId": "repo-a::/wt/remote",
+        "repoId": "repo-a",
+        "hostId": "ssh:other-box",
+        "path": "/srv/alpha/remote",
+        "branch": "refs/heads/me/remote",
+        "isArchived": false,
+        "isMainWorktree": false,
+        "displayName": "On another host",
+        "lastActivityAt": 8000,
+        "unread": false,
+        "status": "inactive",
+        "agents": []
+      },
+      {
+        "workspaceKind": "git",
+        "worktreeId": "repo-zzz::/wt/orphan",
+        "repoId": "repo-zzz",
+        "hostId": "local",
+        "path": "/home/me/orca/workspaces/zzz/orphan",
+        "branch": "refs/heads/me/orphan",
+        "isArchived": false,
+        "isMainWorktree": false,
+        "displayName": "Repo not in list",
+        "lastActivityAt": 1,
+        "unread": false,
+        "status": "inactive",
+        "agents": []
+      }
+    ]
+  }
+}

@@ -1,0 +1,36 @@
+// Messages and rows shared by the extension and the sidebar webview. Types only.
+import type { SessionStatus } from "./model";
+
+export interface RepoRow {
+  readonly kind: "repo";
+  readonly key: string;
+  readonly label: string;
+  readonly path: string;
+  readonly tooltip: string;
+}
+
+export interface SessionRow {
+  readonly kind: "session";
+  readonly key: string;
+  readonly label: string;
+  readonly path: string;
+  readonly status: SessionStatus;
+  /** "now", "5m", "3h", "2d", or "" when unknown. */
+  readonly age: string;
+  readonly tooltip: string;
+  /** The worktree this window has open. */
+  readonly current: boolean;
+}
+
+export type Row = RepoRow | SessionRow;
+
+export type ToWebview = { readonly type: "state"; readonly rows: readonly Row[]; readonly message?: string };
+
+export type FromWebview = { readonly type: "ready" } | { readonly type: "open"; readonly path: string };
+
+/** `data-vscode-context` on a row; VS Code passes it to the right-click menu commands. */
+export interface RowContext {
+  readonly webviewSection: Row["kind"];
+  readonly path: string;
+  readonly preventDefaultContextMenuItems: true;
+}

@@ -1,0 +1,163 @@
+{
+  "name": "orca-build",
+  "displayName": "Orca Build",
+  "description": "Orca のリポジトリと AI セッションを VS Code のサイドバーに並べる",
+  "version": "0.1.0",
+  "publisher": "kousaku-maron",
+  "private": true,
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kousaku-maron/orca-build.git"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "orcaBuild",
+          "title": "Orca Build",
+          "icon": "resources/orca.svg"
+        }
+      ]
+    },
+    "views": {
+      "orcaBuild": [
+        {
+          "type": "webview",
+          "id": "orcaBuild.sessions",
+          "name": "Repositories",
+          "icon": "resources/orca.svg"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "orcaBuild.refresh",
+        "title": "Refresh",
+        "category": "Orca Build",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "orcaBuild.openSessionInNewWindow",
+        "title": "Open in New Window",
+        "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.openSessionInSameWindow",
+        "title": "Open in This Window",
+        "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.addSessionToWorkspace",
+        "title": "Add Folder to Workspace",
+        "category": "Orca Build"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "orcaBuild.refresh",
+          "when": "view == orcaBuild.sessions",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "orcaBuild.openSessionInNewWindow",
+          "when": "false"
+        },
+        {
+          "command": "orcaBuild.openSessionInSameWindow",
+          "when": "false"
+        },
+        {
+          "command": "orcaBuild.addSessionToWorkspace",
+          "when": "false"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "orcaBuild.openSessionInSameWindow",
+          "when": "webviewId == 'orcaBuild.sessions' && webviewSection =~ /^(session|repo)$/",
+          "group": "open@1"
+        },
+        {
+          "command": "orcaBuild.openSessionInNewWindow",
+          "when": "webviewId == 'orcaBuild.sessions' && webviewSection =~ /^(session|repo)$/",
+          "group": "open@2"
+        },
+        {
+          "command": "orcaBuild.addSessionToWorkspace",
+          "when": "webviewId == 'orcaBuild.sessions' && webviewSection =~ /^(session|repo)$/",
+          "group": "open@3"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Orca Build",
+      "properties": {
+        "orcaBuild.orcaPath": {
+          "type": "string",
+          "default": "orca",
+          "markdownDescription": "`orca` コマンドの場所。PATH に無いときは絶対パス（例: `~/.config/orca/cli/bin/orca`）を指定する。",
+          "scope": "machine"
+        },
+        "orcaBuild.refreshIntervalSeconds": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0,
+          "markdownDescription": "ビューが見えている間、何秒ごとに Orca を読み直すか。`0` で自動更新しない。"
+        },
+        "orcaBuild.openIn": {
+          "type": "string",
+          "enum": [
+            "sameWindow",
+            "newWindow"
+          ],
+          "enumDescriptions": [
+            "今のウィンドウでフォルダを開き直す",
+            "新しいウィンドウで開く"
+          ],
+          "default": "sameWindow",
+          "markdownDescription": "AI セッションをクリックしたときに worktree をどのウィンドウで開くか。右クリックからはもう一方も選べる。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p src/webview && tsc --noEmit -p test/integration",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:integration": "npm run build && tsc -p test/integration && node out/test/integration/runTest.js",
+    "package": "vsce package --no-dependencies --skip-license --out orca-build.vsix",
+    "vscode:prepublish": "node scripts/build.mjs --production"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/codicons": "^0.0.46-24",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.16.0",
+    "mocha": "^11.7.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}

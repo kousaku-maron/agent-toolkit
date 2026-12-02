@@ -1,0 +1,13 @@
+{
+  "id": "req-1",
+  "ok": true,
+  "result": {
+    "repos": [
+      { "id": "repo-a", "path": "/home/me/workspace/alpha", "displayName": "alpha", "kind": "git" },
+      { "id": "repo-b", "path": "/home/me/workspace/beta", "displayName": "", "kind": "git" },
+      { "id": "repo-c", "path": "/home/me/workspace/gamma", "displayName": "gamma", "kind": "git" },
+      { "path": "/no/id" },
+      "garbage"
+    ]
+  }
+}

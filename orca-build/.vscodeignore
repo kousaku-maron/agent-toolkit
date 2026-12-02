@@ -1,0 +1,9 @@
+**
+!dist/extension.js
+!dist/webview.js
+!dist/sidebar.css
+!dist/codicons/**
+!resources/**
+!package.json
+!README.md
+!LICENSE*
