@@ -38,7 +38,7 @@ Claude Code の場合：
 
 行うのは次の2点だけです（`~/.claude/pstack-models.md` 等のランタイム設定は一切変更しません）：
 - `~/.config/pstack-out-of-tree` → このリポジトリへのシンボリックリンクを作成
-- `pstack-claude` が導入済みなら `check-playbooks.mjs` を実行し、`playbooks/wrapper-*.md` の全アンカー文言が上流と一致しているか検証
+- `pstack-claude` が導入済み（Claude Code のプラグイン、または `npx open-pstack`）なら `check-playbooks.mjs` を実行し、`playbooks/wrapper-*.md` の全アンカー文言が上流と一致しているか検証
 
 ### 3. チームリポジトリをラップして使い始める
 
