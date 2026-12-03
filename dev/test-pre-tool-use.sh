@@ -36,6 +36,7 @@ LOG="$SANDBOX/runner-targets.txt"
 # A wrapper check that records where the runner ran and fails while FAIL exists.
 cat > "$W/guardrails/scope1-diff/record.sh" <<EOF
 #!/bin/sh
+# team-proposal: personal: test check
 echo "\$TARGET_DIR" >> "$LOG"
 if [ -e "$SANDBOX/FAIL" ]; then echo "no debug prints"; exit 1; fi
 EOF

@@ -4,6 +4,8 @@
 # Fails on each line of raw SQL in a changed source file, unless an approved,
 # unexpired entry with rule "no-raw-sql" and that exact path covers it: the
 # whole file, or with match and max only the lines whose text contains match.
+# Before enabling it, replace the next line with your decision (AGENTS.md rule 4):
+# team-proposal: <personal: why it stays in the wrapper | row: its Mistake Class in guardrails/team-proposals.md>
 set -euo pipefail
 . "$GUARDRAIL_HELPERS"
 

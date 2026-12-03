@@ -17,7 +17,8 @@ Options:
   --target <path>       Path to target repo or worktree (default: ./<target_repo> from ./.pstack-wrapper)
   --base <ref>          Base git ref for diff/merge-base (default: auto-detect origin/HEAD, main, master)
   --scope <1|2|3|4|all> Wrapper check scope to execute (default: all); the
-                        built-in cleanliness check always runs
+                        built-in cleanliness, wrapper-worktrees and
+                        team-proposal checks always run
   --impact-out <path>   File for Scope 3 unchanged impact candidates (default: ./artifacts/impact-candidates.txt)
   --update-baseline     Let Scope 4 checks record their current counts as the baseline
                         for this merge base (./artifacts/baselines/<merge-base-sha>/)
@@ -31,6 +32,11 @@ Check script contract:
     scope2-cochange/    Co-change / completeness checks
     scope3-impact/      Emit unchanged affected paths/symbols (one per line) to stdout
     scope4-invariants/  Repo/domain-wide invariants (Strict 0 or Baseline/Ratchet)
+
+  Each executable check records within its first 20 lines whether the team
+  should own it, or the built-in [team-proposal] check fails:
+    # team-proposal: personal: <why it stays in this wrapper>
+    # team-proposal: row: <Mistake Class of its row in guardrails/team-proposals.md>
 
   A check's exit code is its result:
     0     passed
@@ -343,6 +349,48 @@ if [[ -e "$WRAPPER_ROOT/.git" ]]; then
   else
     echo "[wrapper-worktrees] PASS: no worktrees of the wrapper repository"
   fi
+fi
+
+# Each enabled check records in its first 20 lines whether the team should own
+# it: "team-proposal: personal: <why>" or "team-proposal: row: <Mistake Class>",
+# the latter matching a table row of guardrails/team-proposals.md.
+EXECUTED=$((EXECUTED + 1))
+PROPOSALS_FILE="./guardrails/team-proposals.md"
+unmarked=""
+unmatched=""
+while IFS= read -r check; do
+  [[ -n "$check" && -x "$check" ]] || continue
+  mark="$(head -n 20 "$check" | sed -n 's/.*team-proposal:[[:space:]]*//p' | head -n 1 | sed 's/[[:space:]]*$//')"
+  case "$mark" in
+    "personal:"*) value="${mark#personal:}" ;;
+    "row:"*) value="${mark#row:}" ;;
+    *) value="" ;;
+  esac
+  value="$(printf '%s' "$value" | sed 's/^[[:space:]]*//')"
+  case "$value" in
+    ""|"<"*) unmarked="$unmarked  - ${check#./}"$'\n'; continue ;;
+  esac
+  if [[ "$mark" == "row:"* ]] && ! { [[ -f "$PROPOSALS_FILE" ]] && grep '^[[:space:]]*|' "$PROPOSALS_FILE" | grep -Fq -- "$value"; }; then
+    unmatched="$unmatched  - ${check#./}: row: $value"$'\n'
+  fi
+done < <(find ./guardrails/scope1-diff ./guardrails/scope2-cochange ./guardrails/scope3-impact ./guardrails/scope4-invariants -maxdepth 1 -type f 2>/dev/null | LC_ALL=C sort)
+if [[ -n "$unmarked" || -n "$unmatched" ]]; then
+  if [[ -n "$unmarked" ]]; then
+    echo "FAIL: [team-proposal] These checks do not record whether the team should own them:" >&2
+    printf '%s' "$unmarked" >&2
+    echo "Decide for each, then add one comment line within its first 20 lines:" >&2
+    echo "  # team-proposal: personal: <why it stays in this wrapper>" >&2
+    echo "  # team-proposal: row: <Mistake Class of its row in guardrails/team-proposals.md>" >&2
+  fi
+  if [[ -n "$unmatched" ]]; then
+    echo "FAIL: [team-proposal] guardrails/team-proposals.md has no table row containing the Mistake Class these checks name:" >&2
+    printf '%s' "$unmatched" >&2
+    echo "Add the row, with that text as its Mistake Class:" >&2
+    echo "  | $(date +%Y-%m-%d) | <Mistake Class> | <clean change in the team repo> | proposed |" >&2
+  fi
+  FAILURES=$((FAILURES + 1))
+else
+  echo "[team-proposal] PASS: every enabled check records whether the team should own it"
 fi
 
 if [[ "$SCOPE" == "all" || "$SCOPE" == "1" ]]; then

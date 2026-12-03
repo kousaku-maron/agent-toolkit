@@ -83,6 +83,15 @@ expect_output() {
   fi
 }
 
+enable_check() {
+  # enable_check <path>: puts a personal team-proposal line under the shebang,
+  # drops any other team-proposal line, then makes the check executable
+  awk 'NR == 1 { print; print "# team-proposal: personal: test check"; next }
+       /team-proposal:/ { next } { print }' "$1" > "$1.tmp"
+  mv "$1.tmp" "$1"
+  chmod +x "$1"
+}
+
 reset_case
 expect pass "team already tracks .agents/, untouched"
 
@@ -224,7 +233,7 @@ EOT
 
 mkdir -p "$WRAPPER/guardrails/scope1-diff" "$WRAPPER/guardrails/scope4-invariants"
 cp "$TEMPLATE/scope1-diff/example-no-raw-sql.sh" "$WRAPPER/guardrails/scope1-diff/"
-chmod +x "$WRAPPER/guardrails/scope1-diff/example-no-raw-sql.sh"
+enable_check "$WRAPPER/guardrails/scope1-diff/example-no-raw-sql.sh"
 SQL_CHECK_FAIL="FAIL: [scope1] ./guardrails/scope1-diff/example-no-raw-sql.sh exited non-zero"
 
 reset_case
@@ -387,7 +396,7 @@ printf 'a FROM orders\nb FROM orders\n' | while IFS= read -r k; do
 done
 exit 0
 EOT
-chmod +x "$WRAPPER/guardrails/scope1-diff/sloppy.sh"
+enable_check "$WRAPPER/guardrails/scope1-diff/sloppy.sh"
 reset_case
 write_match_exception 'match: "FROM orders"' 'max: 1'
 expect fail "max: holds across subshells even when the check ignores the result"
@@ -396,7 +405,7 @@ rm -f "$WRAPPER/guardrails/scope1-diff/sloppy.sh"
 
 rm -f "$WRAPPER/guardrails/scope1-diff/example-no-raw-sql.sh"
 cp "$TEMPLATE/scope4-invariants/example-todo-ratchet.sh" "$WRAPPER/guardrails/scope4-invariants/"
-chmod +x "$WRAPPER/guardrails/scope4-invariants/example-todo-ratchet.sh"
+enable_check "$WRAPPER/guardrails/scope4-invariants/example-todo-ratchet.sh"
 rm -rf "$WRAPPER/artifacts"
 
 reset_case
@@ -428,7 +437,7 @@ cat > "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh" <<'EOT'
 #!/usr/bin/env bash
 echo "widget-invariants ran"
 EOT
-chmod +x "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh"
+enable_check "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh"
 
 write_requires() {
   # write_requires <expires> <requires item lines...>
@@ -561,14 +570,14 @@ for i in 1 2 3 4 5 6; do echo "$1: line \$i"; done
 echo "$1: docker is not installed" >&2
 exit $2
 EOT
-  chmod +x "$WRAPPER/guardrails/scope1-diff/$1.sh"
+  enable_check "$WRAPPER/guardrails/scope1-diff/$1.sh"
 }
 NOT_CHECKED_WARN="WARN: [scope1] ./guardrails/scope1-diff/needs-docker.sh exited 75: not checked on this machine (--fail-unchecked makes this a failure)"
 
 reset_case
 write_check needs-docker 75
 expect pass "exit 75: a check that could not run does not fail the run" --scope 1
-expect_output "exit 75: the summary counts it as not checked" "1 check(s) passed, 1 not checked, 0 skipped by requires"
+expect_output "exit 75: the summary counts it as not checked" "2 check(s) passed, 1 not checked, 0 skipped by requires"
 expect_output "exit 75: a warning names the check and the flag" "$NOT_CHECKED_WARN"
 expect_output "exit 75: the warning quotes the check's last output line" "    needs-docker: docker is not installed"
 expect_no_output "exit 75: the warning keeps only the last 5 lines" "    needs-docker: line 1"
@@ -595,10 +604,10 @@ cat > "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh" <<'EOT'
 #!/usr/bin/env bash
 echo "widget-invariants ran"
 EOT
-chmod +x "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh"
+enable_check "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh"
 write_requires "$FUTURE" '- file: "src/not-yet.go"'
 expect pass "a requires skip and an exit 75 are counted apart"
-expect_output "the summary counts each kind once" "2 check(s) passed, 1 not checked, 1 skipped by requires"
+expect_output "the summary counts each kind once" "3 check(s) passed, 1 not checked, 1 skipped by requires"
 expect_output "timings: the run prints each check's time" "[scope1] quick-pass: exit 0 in"
 TIMINGS="$WRAPPER/artifacts/guardrail-timings.tsv"
 TARGET_HEAD="$(git -C "$WRAPPER/app" rev-parse HEAD)"
@@ -624,7 +633,7 @@ rm -f "$WRAPPER/guardrails/scope1-diff/needs-docker.sh" "$WRAPPER/guardrails/sco
 # A background process that keeps the check's output open must not hold up the runner.
 reset_case
 printf '#!/usr/bin/env bash\nsleep 6 &\necho started\nexit 0\n' > "$WRAPPER/guardrails/scope1-diff/bg-server.sh"
-chmod +x "$WRAPPER/guardrails/scope1-diff/bg-server.sh"
+enable_check "$WRAPPER/guardrails/scope1-diff/bg-server.sh"
 bg_started="$(date +%s)"
 expect pass "a check that leaves a background process passes" --scope 1
 if [[ $(( $(date +%s) - bg_started )) -lt 4 ]]; then
@@ -640,7 +649,7 @@ write_impact_check() {
   # write_impact_check <exit code>
   printf '#!/usr/bin/env bash\necho "src/caller.ts"\necho "callers: scanned 1 file" >&2\nexit %s\n' "$1" \
     > "$WRAPPER/guardrails/scope3-impact/callers.sh"
-  chmod +x "$WRAPPER/guardrails/scope3-impact/callers.sh"
+  enable_check "$WRAPPER/guardrails/scope3-impact/callers.sh"
 }
 IMPACT="$WRAPPER/artifacts/impact-candidates.txt"
 
@@ -769,6 +778,47 @@ git -C "$WRAPPER" worktree add -q --no-checkout "$SANDBOX/wrapper-wt" -b stray
 expect fail "linked worktree of the wrapper repository (hook bypassed with --no-checkout)"
 git -C "$WRAPPER" worktree remove --force "$SANDBOX/wrapper-wt"
 expect pass "after removing the wrapper worktree"
+
+# --- team-proposal: each enabled check records whether the team should own it.
+TP_CHECK="$WRAPPER/guardrails/scope1-diff/no-debug.sh"
+write_tp_check() {
+  # write_tp_check [team-proposal line]: an enabled scope1 check that passes
+  { echo '#!/usr/bin/env bash'; [[ -z "${1-}" ]] || echo "$1"; echo 'exit 0'; } > "$TP_CHECK"
+  chmod +x "$TP_CHECK"
+}
+TP_TABLE="$WRAPPER/guardrails/team-proposals.md"
+printf '| Date | Mistake Class | Proposed Clean Change in Target Repo | Status |\n| :--- | :--- | :--- | :--- |\n| 2026-12-01 | Debug prints left in handlers | Add a no-console lint rule | proposed |\n' > "$TP_TABLE"
+
+reset_case
+write_tp_check
+expect fail "team-proposal: an enabled check without the line fails"
+expect_output "team-proposal: the failure names the check" "  - guardrails/scope1-diff/no-debug.sh"
+expect_output "team-proposal: the failure shows the personal form" "# team-proposal: personal: <why it stays in this wrapper>"
+expect_output "team-proposal: the failure shows the row form" "# team-proposal: row: <Mistake Class of its row in guardrails/team-proposals.md>"
+
+chmod -x "$TP_CHECK"
+expect pass "team-proposal: a check without the executable bit is skipped"
+
+write_tp_check '# team-proposal: personal: only agents leave these prints'
+expect pass "team-proposal: a personal line passes"
+expect_output "team-proposal: the pass is reported" "[team-proposal] PASS"
+
+write_tp_check '# team-proposal: personal: <why it stays in this wrapper>'
+expect fail "team-proposal: the placeholder copied from the message fails"
+
+write_tp_check '// team-proposal: row: Debug prints left in handlers'
+expect pass "team-proposal: a row line whose Mistake Class is in the table passes"
+
+write_tp_check '# team-proposal: row: Raw SQL in handlers'
+expect fail "team-proposal: a row line with no matching table row fails"
+expect_output "team-proposal: the failure names the check and its Mistake Class" "  - guardrails/scope1-diff/no-debug.sh: row: Raw SQL in handlers"
+
+rm -f "$TP_CHECK" "$TP_TABLE"
+cp "$TEMPLATE/scope1-diff/example-no-raw-sql.sh" "$WRAPPER/guardrails/scope1-diff/"
+chmod +x "$WRAPPER/guardrails/scope1-diff/example-no-raw-sql.sh"
+expect fail "team-proposal: the template example enabled as shipped fails until its line is filled in"
+expect_output "team-proposal: the failure names the example" "  - guardrails/scope1-diff/example-no-raw-sql.sh"
+rm -f "$WRAPPER/guardrails/scope1-diff/example-no-raw-sql.sh"
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-guardrail-runner: $FAILURES failure(s)." >&2
