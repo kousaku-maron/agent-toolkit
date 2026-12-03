@@ -3,7 +3,8 @@ set -euo pipefail
 
 # Sandbox regression test for which pstack-claude check-playbooks.mjs
 # `scripts/install.sh --check-only` runs: the installed version first, the
-# numerically newest cache/ version next, and a marketplaces/ clone last. Runs
+# numerically newest cache/ version next, a marketplaces/ clone after that,
+# and the copy open-pstack stages under the XDG data directory last. Runs
 # under mktemp -d with an isolated HOME, so it never touches the developer's
 # real configuration.
 #
@@ -49,9 +50,25 @@ expect() {
 
 CACHE="$PLUGINS/cache/pstack-claude/pstack"
 MARKET="$PLUGINS/marketplaces/pstack-claude/plugins/pstack"
+OPEN_PSTACK="$HOME/.local/share/open-pstack/pstack"
+
+CASE=$((CASE + 1))
+"$INSTALL" --check-only >"$SANDBOX/out$CASE.txt" 2>&1 || true
+if grep -q "npx open-pstack" "$SANDBOX/out$CASE.txt"; then
+  echo "ok   - with no copy anywhere, the note names npx open-pstack"
+else
+  echo "FAIL - with no copy anywhere, the note names npx open-pstack"
+  FAILURES=$((FAILURES + 1))
+fi
+
+fake_plugin "$SANDBOX/xdg-data/open-pstack/pstack"
+XDG_DATA_HOME="$SANDBOX/xdg-data" expect "open-pstack's copy under XDG_DATA_HOME is used without ~/.claude/plugins" "$SANDBOX/xdg-data/open-pstack/pstack"
+
+fake_plugin "$OPEN_PSTACK"
+expect "open-pstack's copy under ~/.local/share is used without ~/.claude/plugins" "$OPEN_PSTACK"
 
 fake_plugin "$MARKET"
-expect "a marketplaces/ clone alone is used" "$MARKET"
+expect "a marketplaces/ clone beats open-pstack's copy" "$MARKET"
 
 fake_plugin "$CACHE/0.9.99"
 fake_plugin "$CACHE/0.9.146"

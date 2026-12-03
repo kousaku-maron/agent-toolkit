@@ -38,7 +38,7 @@ In Claude Code:
 
 This does only two things (it never modifies `~/.claude/pstack-models.md` or other runtime configs):
 - Links `~/.config/pstack-out-of-tree` → this checkout
-- Runs `pstack-claude`'s `check-playbooks.mjs` (when installed) to verify every `playbooks/wrapper-*.md` anchor matches upstream.
+- Runs `pstack-claude`'s `check-playbooks.mjs` (when installed as a Claude Code plugin or through `npx open-pstack`) to verify every `playbooks/wrapper-*.md` anchor matches upstream.
 
 ### 3. Wrap a team repository
 

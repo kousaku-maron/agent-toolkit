@@ -315,10 +315,11 @@ install_wrapper_git_hooks() {
 # Prefers the pstack-claude version Claude Code actually loads: the
 # installPath that installed_plugins.json records, then the newest version
 # under cache/, and only then a marketplaces/ clone, which can be ahead of or
-# behind what is installed.
+# behind what is installed. The copy open-pstack stages for Codex, Antigravity
+# and the other harnesses comes last.
 find_check_playbooks() {
   local plugin_root="$CLAUDE_DIR/plugins" rel="skills/poteto-mode/scripts/check-playbooks.mjs" found p
-  [[ -d "$plugin_root" ]] || return 1
+  local open_pstack="${XDG_DATA_HOME:-$HOME/.local/share}/open-pstack/pstack"
   if [[ -f "$plugin_root/installed_plugins.json" ]] && command -v node >/dev/null 2>&1; then
     found="$(node -e '
       const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
@@ -335,6 +336,7 @@ find_check_playbooks() {
     found="$(find "$plugin_root/$p" -path "*/$rel" -type f 2>/dev/null | newest_by_version)" || true
     [[ -n "$found" ]] && { printf '%s\n' "$found"; return 0; }
   done
+  [[ -f "$open_pstack/$rel" ]] && { printf '%s\n' "$open_pstack/$rel"; return 0; }
   return 1
 }
 
@@ -402,8 +404,11 @@ if [[ -n "$CHECKER" ]]; then
   verify_playbooks "$CHECKER"
 else
   cat <<'EOF'
-NOTE: michael-denyer/pstack-claude plugin not found under ~/.claude/plugins/.
+NOTE: michael-denyer/pstack-claude plugin not found under ~/.claude/plugins/
+or in open-pstack's copy (~/.local/share/open-pstack/pstack).
 Install it in your runtime (e.g. Claude Code / Codex / Antigravity):
+  Any harness:
+    npx open-pstack
   Claude Code:
     /plugin marketplace add michael-denyer/pstack-claude
     /plugin install pstack@pstack-claude
