@@ -19,7 +19,7 @@ This guide covers when a shell check is enough, how to run a wrapper-owned Go te
 
 A wrapper never adds files to the team repository, so an overlay test never runs in the team's CI. It runs only when the owner or an agent runs `./scripts/guardrail-runner.sh` from the wrapper, which the wrapper rules ask for before every commit and the PreToolUse gate runs before `git push` and `gh pr create`.
 
-As a result, a teammate can break an invariant and nobody finds out until the owner's next run. An overlay test does not block team pull requests. When the team should own an invariant, propose it as a team test in `./guardrails/team-proposals.md`, and use the overlay test, with proof that it fails on the broken code, as the evidence.
+As a result, a teammate can break an invariant and nobody finds out until the owner's next run. An overlay test does not block team pull requests. When the team should own an invariant, propose it to the team as a team test, and use the overlay test, with proof that it fails on the broken code, as the evidence.
 
 Run a slow test, such as one that starts a database container, only when the diff touches the code it covers.
 
