@@ -2,11 +2,10 @@
 // (a Quick Diff source per folder, see folder.ts) against a base chosen per workspace folder.
 import * as vscode from "vscode";
 import { BASE_SCHEME, FolderDiff } from "./folder";
-import { parseChoice, recentCommits, shortSha, upstreamOf, type BaseChoice } from "./git";
-import { CHANGE_LOOK, choiceLabel, statusBar, type DiffState } from "./present";
+import { parseChoice, upstreamOf, type BaseChoice } from "./git";
+import { baseName, CHANGE_LOOK, choiceLabel, statusBar, type DiffState } from "./present";
 
 const STATE_KEY = "orcaBuild.diffBase";
-const DEFAULT_CHOICE: BaseChoice = { kind: "pr" };
 const FETCH_TIMEOUT_MS = 5 * 60_000;
 
 export class DiffBaseController implements vscode.Disposable {
@@ -21,7 +20,7 @@ export class DiffBaseController implements vscode.Disposable {
   readonly ready: Promise<void>;
 
   constructor(private readonly memento: vscode.Memento) {
-    this.status.name = "Orca Build: 差分の比較先";
+    this.status.name = "Orca Build: Diff Base";
     this.status.command = "orcaBuild.diffBase.pick";
     this.disposables.push(
       this.status,
@@ -91,7 +90,7 @@ export class DiffBaseController implements vscode.Disposable {
   private async openFolder(key: string, folder: vscode.WorkspaceFolder): Promise<void> {
     this.opening.add(key);
     try {
-      const choice = parseChoice(this.storedChoices()[key]) ?? DEFAULT_CHOICE;
+      const choice = parseChoice(this.storedChoices()[key]);
       const save = (c: BaseChoice) => this.memento.update(STATE_KEY, { ...this.storedChoices(), [key]: c });
       const diff = await FolderDiff.open(folder, choice, save, (uris) => this.changed(diff, uris));
       if (!diff) return;
@@ -131,7 +130,7 @@ export class DiffBaseController implements vscode.Disposable {
       const look = CHANGE_LOOK[change.kind];
       const decoration = new vscode.FileDecoration(
         look.badge,
-        `${look.tooltip}（${choiceLabel(diff.choice)}から）`,
+        `${look.tooltip} (${choiceLabel(diff.choice)})`,
         new vscode.ThemeColor(look.color),
       );
       decoration.propagate = true;
@@ -140,14 +139,10 @@ export class DiffBaseController implements vscode.Disposable {
     return undefined;
   }
 
-  private folderName(diff: FolderDiff): string | undefined {
-    return this.folders.size > 1 ? diff.folder.name : undefined;
-  }
-
   private render(): void {
     const diff = this.activeFolder();
     if (!diff) return this.status.hide();
-    const { text, tooltip } = statusBar(diff.choice, diff.state, this.folderName(diff));
+    const { text, tooltip } = statusBar(diff.choice, diff.state);
     this.status.text = text;
     this.status.tooltip = tooltip;
     this.status.show();
@@ -156,70 +151,59 @@ export class DiffBaseController implements vscode.Disposable {
   private async pick(): Promise<void> {
     const diff = this.activeFolder();
     if (!diff) {
-      void vscode.window.showInformationMessage("信頼した git のリポジトリのフォルダを開くと、差分の比較先を選べます。");
+      void vscode.window.showInformationMessage("Open a trusted git repository folder to compare changes.");
       return;
     }
-    const upstream = await upstreamOf(diff.git);
     const state = diff.state;
+    const [upstream, prBase] = await Promise.all([
+      upstreamOf(diff.git),
+      diff.choice.kind === "pr" && state?.state === "ready"
+        ? state.base
+        : diff.resolve({ kind: "pr" }).catch((error: unknown) => (error instanceof Error ? error.message : String(error))),
+    ]);
     const mark = (kind: BaseChoice["kind"]) => (diff.choice.kind === kind ? "$(check) " : "");
     const choose = (choice: BaseChoice) => () => this.select(diff.folder, choice);
-    const items: (vscode.QuickPickItem & { action?: () => Promise<void> })[] = [
-      { label: `${mark("off")}通常`, description: "この機能の表示なし（VS Code 標準の git の表示だけ）", action: choose({ kind: "off" }) },
-      {
-        label: `${mark("pr")}PR 全体`,
-        description:
-          diff.choice.kind === "pr" && state?.state === "ready"
-            ? `今は ${state.base.from}`
-            : "PR のマージ先 → 分岐元 → origin/HEAD の順に決める",
-        action: choose({ kind: "pr" }),
-      },
-      {
-        label: `${mark("unpushed")}未 push`,
-        description: upstream ? `${upstream} から` : "このブランチには upstream が無いので選べません",
-        action: upstream
-          ? choose({ kind: "unpushed" })
-          : async () => void vscode.window.showWarningMessage("このブランチには upstream が無いので「未 push」は選べません。一度 push すると選べます。"),
-      },
-      {
-        label: `${mark("commit")}このコミットから…`,
-        description: diff.choice.kind === "commit" ? `今は ${shortSha(diff.choice.sha)} ${diff.choice.subject}` : "コミット一覧から選ぶ",
-        action: () => this.pickCommit(diff),
-      },
+    type Item = vscode.QuickPickItem & { action?: () => Promise<void>; choice?: BaseChoice["kind"] };
+    const items: Item[] = [
+      { choice: "off", label: `${mark("off")}Off`, description: "Built-in Git changes only", action: choose({ kind: "off" }) },
+      { choice: "pr", label: `${mark("pr")}PR changes`, description: typeof prBase === "string" ? prBase : `vs ${baseName(prBase)}`, action: choose({ kind: "pr" }) },
+      upstream
+        ? { choice: "unpushed", label: `${mark("unpushed")}Unpushed`, description: `vs ${upstream}`, action: choose({ kind: "unpushed" }) }
+        : { choice: "unpushed", label: `${mark("unpushed")}Unpushed`, description: "No upstream branch" },
       { label: "", kind: vscode.QuickPickItemKind.Separator },
-      { label: "$(cloud-download) マージ先を取得し直す（git fetch）", action: () => this.fetch(diff) },
-      {
-        label: "$(eye) 標準の git の行の色帯の表示を切り替える",
-        description: "行番号の右クリック →「Diff Decorations」と同じ",
-        action: toggleGitGutter,
-      },
+      { label: "$(cloud-download) Fetch", description: "git fetch to update the base", action: () => this.fetch(diff) },
     ];
-    const name = this.folderName(diff);
-    const picked = await vscode.window.showQuickPick(items, {
-      title: `差分の比較先${name ? `（${name}）` : ""}: 起点 → 今の作業ツリー`,
-      placeHolder: `今: ${choiceLabel(diff.choice)}`,
+    const picked = await new Promise<Item | undefined>((resolve) => {
+      const quickPick = vscode.window.createQuickPick<Item>();
+      quickPick.title = "Compare changes against";
+      quickPick.placeholder = `Current: ${choiceLabel(diff.choice)}`;
+      quickPick.items = items;
+      quickPick.activeItems = items.filter((item) => item.choice === diff.choice.kind);
+      // Unpushed without an upstream has no action: accepting it keeps the picker open.
+      quickPick.onDidAccept(() => {
+        const item = quickPick.selectedItems[0];
+        if (!item?.action) return;
+        resolve(item);
+        quickPick.hide();
+      });
+      quickPick.onDidHide(() => {
+        resolve(undefined);
+        quickPick.dispose();
+      });
+      quickPick.show();
     });
     await picked?.action?.();
-  }
-
-  private async pickCommit(diff: FolderDiff): Promise<void> {
-    const commits = await recentCommits(diff.git);
-    const when = (iso: string) => new Date(iso).toLocaleString("ja-JP", { dateStyle: "short", timeStyle: "short" });
-    const picked = await vscode.window.showQuickPick(
-      commits.map((commit) => ({ label: commit.subject, description: `${shortSha(commit.sha)} · ${when(commit.committedAt)}`, commit })),
-      { title: "このコミットから: 選んだコミット → 今の作業ツリー", placeHolder: "メッセージ・短い SHA で絞り込む", matchOnDescription: true },
-    );
-    if (picked) await this.select(diff.folder, { kind: "commit", sha: picked.commit.sha, subject: picked.commit.subject });
   }
 
   private async fetch(diff: FolderDiff | undefined): Promise<void> {
     if (!diff) return;
     await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `git fetch（${diff.folder.name}）` },
+      { location: vscode.ProgressLocation.Notification, title: `git fetch (${diff.folder.name})` },
       async () => {
         try {
           await diff.git(["fetch"], { timeoutMs: FETCH_TIMEOUT_MS });
         } catch (error) {
-          void vscode.window.showErrorMessage(`git fetch が失敗しました: ${error}`);
+          void vscode.window.showErrorMessage(`git fetch failed: ${error}`);
         }
       },
     );
@@ -239,14 +223,3 @@ function workspaceFolders(): Map<string, vscode.WorkspaceFolder> {
   return new Map((vscode.workspace.workspaceFolders ?? []).map((f) => [f.uri.toString(), f]));
 }
 
-/**
- * VS Code 1.149 lets each Quick Diff source be hidden from the gutter (line number context menu →
- * Diff Decorations) and remembers it. Extensions can flip it through this command but cannot read it.
- */
-async function toggleGitGutter(): Promise<void> {
-  try {
-    await vscode.commands.executeCommand("workbench.scm.action.toggleQuickDiffVisibility.git.quickDiffProvider");
-  } catch {
-    void vscode.window.showWarningMessage("この VS Code では切り替えられません。行番号の右クリック →「Diff Decorations」から選んでください。");
-  }
-}

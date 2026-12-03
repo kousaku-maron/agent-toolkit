@@ -96,26 +96,25 @@ Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`�
 
 ## 差分の比較先（ステータスバー）
 
-下のステータスバーの「差分: PR 全体」を押すと、エクスプローラーの色・バッジと、エディターの行の横の色帯を、どこからの差分で出すかを選べる。比較はいつも「起点 → 今の作業ツリー（未コミットの変更と追跡外のファイルも含む）」で、選ぶのは起点だけ。
+下のステータスバーの `Diff: PR` を押すと、エクスプローラーの色・バッジと、エディターの行の横の色帯を、どこからの差分で出すかを選べる（QuickPick の題は `Compare changes against`）。比較はいつも「起点 → 今の作業ツリー（未コミットの変更と追跡外のファイルも含む）」で、選ぶのは起点だけ。この機能の表示は英語だけ。
 
 | 選択肢 | 起点 |
 |---|---|
-| 通常 | この機能の表示なし（VS Code 標準の git の表示だけ） |
-| PR 全体（既定） | 比べるブランチと今の HEAD の分岐点（`git merge-base HEAD <ブランチ>`）。比べるブランチは次の順に決める: (1) ブランチに PR があれば、`gh pr view` の `baseRefName` の `origin/<マージ先>`。(2) PR が無ければ、そのブランチの reflog の最初の項目「branch: Created from <ref>」の分岐元（`origin/main` やローカルのブランチ。worktree でも共通の `.git` の reflog を読む）。分岐元がローカルのブランチなら、upstream ではなくローカルのまま使う（親のブランチに未 push のコミットがあっても、分岐点がずれないため）。(3) 取れない（reflog が無い、HEAD や SHA から作った、分岐元のブランチが消えた）ときは `origin/HEAD`（無ければ `main`・`master`）。どれを使っているかはツールチップとメニューに「origin/main から（分岐元）」のように出る |
-| 未 push | upstream と HEAD の分岐点。upstream が無いブランチでは選べないと出る |
-| このコミットから… | コミット一覧（メッセージ・短い SHA・日時）から選んだコミット |
+| Off | この機能の表示なし（VS Code 標準の git の表示だけ） |
+| PR changes（既定） | 比べるブランチと今の HEAD の分岐点（`git merge-base HEAD <ブランチ>`）。比べるブランチは次の順に決める: (1) ブランチに PR があれば、`gh pr view` の `baseRefName` の `origin/<マージ先>`（`PR base`）。(2) PR が無ければ、そのブランチの reflog の最初の項目「branch: Created from <ref>」の分岐元（`branched from`。`origin/main` やローカルのブランチ。worktree でも共通の `.git` の reflog を読む）。分岐元がローカルのブランチなら、upstream ではなくローカルのまま使う（親のブランチに未 push のコミットがあっても、分岐点がずれないため）。(3) 取れない（reflog が無い、HEAD や SHA から作った、分岐元のブランチが消えた）ときは `origin/HEAD`（無ければ `main`・`master`。`default branch`）。メニューに `vs origin/main (PR base)`、ツールチップに `Comparing with origin/main (PR base). Click to change.` のように出る |
+| Unpushed | upstream と HEAD の分岐点（`vs origin/<ブランチ>`）。upstream が無いブランチでは `No upstream branch` と出て選べない |
 
-- 選択は worktree（ワークスペースのフォルダ）ごとに `workspaceState` に覚える。マルチルートでは、アクティブなエディターのフォルダ（無ければ最初のフォルダ）の分を出す。
+- 選択は worktree（ワークスペースのフォルダ）ごとに `workspaceState` に覚える。以前の版で選んだ「このコミットから」は PR changes に戻る。マルチルートでは、アクティブなエディターのフォルダ（無ければ最初のフォルダ）の分を出す。
 - エクスプローラー: 起点から変わったファイルを、標準の git と同じ配色テーマ色（`gitDecoration.modifiedResourceForeground` など）と `M`・`A`・`D`・`R`・`U`（追跡外）・`!`（競合）のバッジで塗る。フォルダにも伝わる。
-- 行の色帯: 起点の中身（`orcabuild-base:` で `git show <起点>:<パス>` を返す）を元にした Quick Diff。ソース管理ビューにも「差分: PR 全体」が出て、起点から変わったファイルの一覧を押すと起点との差分を開く。
-- 更新: ファイルの保存・作成・削除と、git の HEAD・index・refs の変化で取り直す。自動では fetch しない。マージ先を最新にするときはメニューの「マージ先を取得し直す（git fetch）」。
+- 行の色帯: 起点の中身（`orcabuild-base:` で `git show <起点>:<パス>` を返す）を元にした Quick Diff。ソース管理ビューにも `Diff: PR` が出て、`Changes since origin/main` の一覧を押すと `<ファイル名> (origin/main ↔ Working Tree)` の差分を開く。
+- 更新: ファイルの保存・作成・削除と、git の HEAD・index・refs の変化で取り直す。自動では fetch しない。マージ先を最新にするときはメニューの `Fetch`（`git fetch`）。
 - 信頼したフォルダでだけ動く（リポジトリの設定で git がコマンドを実行しうるため。git 拡張機能と同じ）。
 - git 2.31 以上が要る（`git rev-parse --path-format` を使う）。それより古いと、この機能は出ない。
 
 標準の git の表示とは重ねて出す（ユーザー設定は書き換えない）。VS Code 1.149 で試した結果:
 
 - エクスプローラー: 両方に当たるファイルはバッジが `M, A` のように並ぶ（git が先、こちらが後）。色は git のほうが勝つ。未コミットの変更が無いファイルは、こちらの色とバッジだけ。標準側を消すには `git.decorations.enabled` を切るしかない。
-- 行の色帯: 両方の色帯が重なって出る。PR 全体の差分は未コミットの変更をほぼ含むので、見た目はこちらだけのときとほぼ同じ。標準側は、行番号の右クリック →「Diff Decorations」で Quick Diff ごとに消せる（VS Code が覚える）。ステータスバーのメニューの「標準の git の行の色帯の表示を切り替える」も同じ切り替えを呼ぶ（拡張機能からは今の状態を読めないので、切り替えだけ）。
+- 行の色帯: 両方の色帯が重なって出る。PR changes の差分は未コミットの変更をほぼ含むので、見た目はこちらだけのときとほぼ同じ。標準側は、行番号の右クリック →「Diff Decorations」で Quick Diff ごとに消せる（VS Code が覚える）。
 
 ## 操作
 

@@ -1,19 +1,20 @@
 // No `vscode` import: unit tests run this against real repositories.
 import { execFile } from "node:child_process";
 
-export type BaseChoice =
-  | { kind: "off" }
-  | { kind: "pr" }
-  | { kind: "unpushed" }
-  | { kind: "commit"; sha: string; subject: string };
+export type BaseChoice = { kind: "off" } | { kind: "pr" } | { kind: "unpushed" };
 
 export type ActiveChoice = Exclude<BaseChoice, { kind: "off" }>;
 
+/** How PR changes found the branch it compares with. */
+export type PrSource = "PR base" | "branched from" | "default branch";
+
 export interface ResolvedBase {
+  /** The fork point of HEAD and `ref`. */
   readonly sha: string;
-  /** Where the base comes from, e.g. `origin/main から（分岐元）`. */
-  readonly from: string;
-  readonly detail: string;
+  /** The branch compared with, e.g. `origin/main`. */
+  readonly ref: string;
+  /** Set for PR changes; Unpushed compares with the upstream. */
+  readonly source?: PrSource;
 }
 
 export type Change =
@@ -21,12 +22,6 @@ export type Change =
   | { readonly repoPath: string; readonly kind: "renamed"; readonly oldRepoPath: string };
 
 export type ChangeKind = Change["kind"];
-
-export interface Commit {
-  readonly sha: string;
-  readonly subject: string;
-  readonly committedAt: string;
-}
 
 export type Git = (args: readonly string[], options?: { timeoutMs?: number }) => Promise<string>;
 
@@ -56,17 +51,10 @@ export function repoAt(cwd: string): Repo {
   };
 }
 
-export const shortSha = (sha: string) => sha.slice(0, 7);
-
-/** Reads a stored choice back; anything this version does not know is dropped. */
-export function parseChoice(value: unknown): BaseChoice | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const v = value as Record<string, unknown>;
-  if (v.kind === "off" || v.kind === "pr" || v.kind === "unpushed") return { kind: v.kind };
-  if (v.kind === "commit" && typeof v.sha === "string" && typeof v.subject === "string") {
-    return { kind: "commit", sha: v.sha, subject: v.subject };
-  }
-  return undefined;
+/** Reads a stored choice back. Anything else (nothing stored, or a commit from an older version) is PR changes. */
+export function parseChoice(value: unknown): BaseChoice {
+  const kind = typeof value === "object" && value !== null ? (value as Record<string, unknown>).kind : undefined;
+  return kind === "off" || kind === "unpushed" ? { kind } : { kind: "pr" };
 }
 
 /** Parses `git diff --name-status -z -M`. */
@@ -90,19 +78,6 @@ export function parseNameStatus(output: string): Change[] {
   return changes;
 }
 
-const LOG_FORMAT = "--format=%H%x1f%s%x1f%cI%x1e";
-
-export function parseLog(output: string): Commit[] {
-  return output
-    .split("\x1e")
-    .map((record) => record.replace(/^\n/, ""))
-    .filter(Boolean)
-    .map((record) => {
-      const [sha = "", subject = "", committedAt = ""] = record.split("\x1f");
-      return { sha, subject, committedAt };
-    });
-}
-
 export async function changesSince(git: Git, sha: string): Promise<Change[]> {
   const [diff, untracked] = await Promise.all([
     git(["diff", "--name-status", "-z", "-M", "--no-color", "--no-ext-diff", sha, "--"]),
@@ -124,10 +99,6 @@ export async function showFile(git: Git, sha: string, repoPath: string): Promise
 
 export async function existsInCommit(git: Git, sha: string, repoPath: string): Promise<boolean> {
   return (await ask(git, ["cat-file", "-t", `${sha}:${repoPath}`])) !== undefined;
-}
-
-export async function recentCommits(git: Git, limit = 50): Promise<Commit[]> {
-  return parseLog(await git(["log", `-n${limit}`, LOG_FORMAT]));
 }
 
 /** For questions git answers by failing: does this ref exist, is there an upstream. */
@@ -172,27 +143,27 @@ async function createdFrom(git: Git): Promise<string | undefined> {
 }
 
 /**
- * What PR 全体 compares with, in the owner's order: the PR's base branch; else the branch this one
+ * What PR changes compares with, in the owner's order: the PR's base branch; else the branch this one
  * was created from (a local parent branch as is, since its fork point is exact even when the parent
  * has commits not pushed yet); else origin/HEAD (then main or master).
  */
-async function mergeTarget(repo: Repo): Promise<{ ref: string; from: string }> {
+async function mergeTarget(repo: Repo): Promise<{ ref: string; source: PrSource }> {
   const { git } = repo;
   const exists = (ref: string) => ask(git, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
   const pr = await repo.prBaseBranch();
   if (pr) {
     // origin/<branch> is what the PR merges into; a repository with no remote has only the local branch.
-    for (const ref of [`origin/${pr}`, pr]) if (await exists(ref)) return { ref, from: "PR のマージ先" };
-    throw new BaseUnavailableError(`PR のマージ先 origin/${pr} が見つかりません。git fetch で取得してください`);
+    for (const ref of [`origin/${pr}`, pr]) if (await exists(ref)) return { ref, source: "PR base" };
+    throw new BaseUnavailableError(`PR base origin/${pr} not found. Run Fetch to get it`);
   }
   const source = await createdFrom(git);
-  if (source) return { ref: source, from: "分岐元" };
+  if (source) return { ref: source, source: "branched from" };
   const head = await ask(git, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  if (head && (await exists(head))) return { ref: head, from: "origin/HEAD" };
+  if (head && (await exists(head))) return { ref: head, source: "default branch" };
   for (const ref of ["origin/main", "origin/master", "main", "master"]) {
-    if (await exists(ref)) return { ref, from: "既定のブランチ" };
+    if (await exists(ref)) return { ref, source: "default branch" };
   }
-  throw new BaseUnavailableError("比べるブランチが見つかりません（PR・分岐元・origin/HEAD・main・master が無い）");
+  throw new BaseUnavailableError("No branch to compare with (no PR, branch source, origin/HEAD, main or master)");
 }
 
 /** The choice has no commit to compare with (no upstream, no such commit). Shown to the owner as is. */
@@ -204,23 +175,11 @@ async function forkPoint(git: Git, ref: string): Promise<string> {
 
 export async function resolveBase(repo: Repo, choice: ActiveChoice): Promise<ResolvedBase> {
   const { git } = repo;
-  switch (choice.kind) {
-    case "pr": {
-      const target = await mergeTarget(repo);
-      const sha = await forkPoint(git, target.ref);
-      const from = `${target.ref} から（${target.from}）`;
-      return { sha, from, detail: `${from}・分岐点 ${shortSha(sha)}` };
-    }
-    case "unpushed": {
-      const upstream = await upstreamOf(git);
-      if (!upstream) throw new BaseUnavailableError("このブランチには upstream がありません");
-      const sha = await forkPoint(git, upstream);
-      return { sha, from: `${upstream} から`, detail: `${upstream} から・分岐点 ${shortSha(sha)}` };
-    }
-    case "commit": {
-      const sha = await ask(git, ["rev-parse", "--verify", "--quiet", `${choice.sha}^{commit}`]);
-      if (!sha) throw new BaseUnavailableError(`コミット ${shortSha(choice.sha)} が見つかりません`);
-      return { sha, from: `${shortSha(sha)} から`, detail: `${shortSha(sha)} ${choice.subject}` };
-    }
+  if (choice.kind === "pr") {
+    const { ref, source } = await mergeTarget(repo);
+    return { sha: await forkPoint(git, ref), ref, source };
   }
+  const upstream = await upstreamOf(git);
+  if (!upstream) throw new BaseUnavailableError("This branch has no upstream branch");
+  return { sha: await forkPoint(git, upstream), ref: upstream };
 }

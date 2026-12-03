@@ -1,5 +1,4 @@
 import * as assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { appendFileSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import Mocha from "mocha";
@@ -151,7 +150,7 @@ function tests(): void {
       await vscode.commands.executeCommand("orcaBuild.openSessionInNewWindow", rowContext("/nonexistent/worktree"));
     });
 
-    test("diff base: PR 全体 by default, then 通常, このコミットから and 未 push", async () => {
+    test("diff base: PR changes by default, then Off and Unpushed", async () => {
       const api = await activate();
       await api.diffBase.ready;
       const folder = vscode.workspace.workspaceFolders?.[0];
@@ -160,7 +159,7 @@ function tests(): void {
       const current = () => api.diffBase.snapshot.get(root);
       const changed = () => (current()?.state?.state === "ready" ? current()?.changes : current()?.state?.state);
 
-      // PR 全体: the commit on the branch, from the fork point with origin/main.
+      // PR changes: the commit on the branch, from the fork point with origin/main.
       assert.deepEqual(current()?.choice, { kind: "pr" });
       assert.deepEqual(changed(), ["A pr.txt", "M base.txt"]);
       const original = await vscode.workspace.openTextDocument(vscode.Uri.file(join(root, "base.txt")).with({ scheme: "orcabuild-base" }));
@@ -175,15 +174,11 @@ function tests(): void {
         await api.diffBase.select(folder, { kind: "off" });
         assert.equal(current()?.state, undefined);
 
-        const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
-        await api.diffBase.select(folder, { kind: "commit", sha: head, subject: "feature work" });
-        assert.deepEqual(changed(), ["U notes.txt"]);
-
-        // The branch has no upstream: 未 push says so instead of showing a diff.
+        // The branch has no upstream: Unpushed says so instead of showing a diff.
         await api.diffBase.select(folder, { kind: "unpushed" });
         const state = current()?.state;
         assert.equal(state?.state, "error");
-        assert.match(state?.state === "error" ? state.message : "", /upstream がありません/);
+        assert.match(state?.state === "error" ? state.message : "", /no upstream branch/);
       } finally {
         await vscode.workspace.fs.delete(notes);
         await api.diffBase.select(folder, { kind: "pr" });

@@ -74,12 +74,12 @@
       },
       {
         "command": "orcaBuild.diffBase.pick",
-        "title": "差分の比較先を選ぶ",
+        "title": "Compare Changes Against...",
         "category": "Orca Build"
       },
       {
         "command": "orcaBuild.diffBase.fetch",
-        "title": "マージ先を取得し直す（git fetch）",
+        "title": "Fetch to Update the Diff Base",
         "category": "Orca Build"
       }
     ],

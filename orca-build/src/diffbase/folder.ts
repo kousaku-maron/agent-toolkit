@@ -1,4 +1,4 @@
-// One workspace folder's diff base: the stored choice, and while it is not 通常, the live diff
+// One workspace folder's diff base: the stored choice, and while it is not Off, the live diff
 // (file watchers, the changed files, and a Quick Diff source with its SCM view file list).
 import { relative, resolve, sep } from "node:path";
 import * as vscode from "vscode";
@@ -16,7 +16,7 @@ import {
   type Repo,
   type ResolvedBase,
 } from "./git";
-import { choiceLabel, type DiffState } from "./present";
+import { diffTitle, type DiffState } from "./present";
 
 export const BASE_SCHEME = "orcabuild-base";
 const REFRESH_DELAY_MS = 400;
@@ -90,7 +90,7 @@ export class FolderDiff implements vscode.Disposable {
     return this.chosen;
   }
 
-  /** `undefined` while the choice is 通常. */
+  /** `undefined` while the choice is Off. */
   get state(): DiffState | undefined {
     const live = this.active?.live;
     if (!live) return undefined;
@@ -115,6 +115,11 @@ export class FolderDiff implements vscode.Disposable {
   async setChoice(choice: BaseChoice): Promise<void> {
     this.chosen = choice;
     await Promise.all([this.save(choice), this.start()]);
+  }
+
+  /** The base a choice compares with now, for the picker to name a choice that is not live. */
+  resolve(choice: ActiveChoice): Promise<ResolvedBase> {
+    return resolveBase(this.repo, choice);
   }
 
   refresh(): Promise<void> {
@@ -194,7 +199,7 @@ class ActiveDiff implements vscode.Disposable {
       }
       next = { state: "ready", base, changes };
     } catch (error) {
-      next = { state: "error", message: error instanceof BaseUnavailableError ? error.message : `git が失敗しました: ${error}` };
+      next = { state: "error", message: error instanceof BaseUnavailableError ? error.message : `git failed: ${error}` };
     }
     if (generation !== this.generation) return;
     const touched = this.touched();
@@ -218,17 +223,19 @@ class ActiveDiff implements vscode.Disposable {
     if (!this.scm) {
       this.scm = vscode.scm.createSourceControl(
         "orcaBuild.diffBase",
-        `差分: ${choiceLabel(this.choice)}`,
+        diffTitle(this.choice),
         vscode.Uri.file(this.folder.paths.root),
       );
       this.scm.inputBox.visible = false;
       // Left undefined, the SCM view would add this list to the activity bar badge next to git's count.
       this.scm.count = 0;
       this.scm.quickDiffProvider = { provideOriginalResource: (uri) => this.originalResource(uri) };
-      this.group = this.scm.createResourceGroup("changes", "起点から変わったファイル");
+      this.group = this.scm.createResourceGroup("changes", "");
     }
     if (this.group) {
-      this.group.resourceStates = [...live.changes].map(([key, change]) => resourceState(vscode.Uri.parse(key), change));
+      // The base can move (a new PR base, a fetch), so the label follows it.
+      this.group.label = `Changes since ${live.base.ref}`;
+      this.group.resourceStates = [...live.changes].map(([key, change]) => resourceState(vscode.Uri.parse(key), change, live.base.ref));
     }
   }
 
@@ -254,11 +261,11 @@ class ActiveDiff implements vscode.Disposable {
   }
 }
 
-function resourceState(uri: vscode.Uri, change: Change): vscode.SourceControlResourceState {
+function resourceState(uri: vscode.Uri, change: Change, baseRef: string): vscode.SourceControlResourceState {
   const name = uri.path.slice(uri.path.lastIndexOf("/") + 1);
   const command: vscode.Command =
     change.kind === "deleted"
-      ? { title: "起点の中身を開く", command: "vscode.open", arguments: [originalUri(uri)] }
-      : { title: "起点との差分を開く", command: "vscode.diff", arguments: [originalUri(uri), uri, `${name}（起点 ↔ 作業ツリー）`] };
+      ? { title: "Open Base Version", command: "vscode.open", arguments: [originalUri(uri)] }
+      : { title: "Open Changes", command: "vscode.diff", arguments: [originalUri(uri), uri, `${name} (${baseRef} ↔ Working Tree)`] };
   return { resourceUri: uri, command, decorations: { strikeThrough: change.kind === "deleted" } };
 }
