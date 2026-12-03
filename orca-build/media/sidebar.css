@@ -53,11 +53,6 @@ body {
   color: var(--vscode-icon-foreground);
 }
 
-/* Estimated: files changed in the last few minutes (pstack wrapper worktrees). */
-.icon.active {
-  color: var(--vscode-charts-green);
-}
-
 .dot {
   width: 6px;
   height: 6px;

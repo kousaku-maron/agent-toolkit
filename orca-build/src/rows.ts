@@ -5,26 +5,38 @@ import type { RepoRow, Row } from "./protocol";
 const STATUS_LABEL: Record<SessionStatus, string> = {
   running: "動作中",
   unread: "未読",
-  active: "動いていそう",
   done: "終了",
+  none: "",
 };
 
 function clip(text: string, max = 200): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
-const TITLE_NOTE: Record<Session["titleSource"], string | undefined> = {
-  task: undefined,
-  conversation: "題名は会話名（短い題名はまだ作っていない）",
-  worktree: undefined,
-  generated: "題名は会話から claude で作ったもの",
-};
+const AGENT_NAME = { claude: "Claude Code", codex: "Codex" } as const;
+
+/** Where the title came from, in words. */
+function titleNote(s: Session): string | undefined {
+  const of = s.titleOrigin ? "この worktree を作った会話" : "会話";
+  switch (s.titleSource) {
+    case "agent":
+      return s.agentTitle && `題名は ${AGENT_NAME[s.agentTitle.by]} が${of}に付けたもの`;
+    case "generated":
+      return `題名は、${of}の最初の依頼と最後の返事から Orca Build が claude で作ったもの`;
+    case "conversation":
+      return `題名は${of}の冒頭（エージェントの題名も生成した題名もまだ無い）`;
+    case "worktree":
+      return undefined;
+  }
+}
 
 function sessionTooltip(s: Session): string {
   return [
-    `${s.name}（${STATUS_LABEL[s.status]}）`,
-    TITLE_NOTE[s.titleSource],
-    s.conversationName && s.conversationName !== s.name && `会話名: ${clip(s.conversationName)}`,
+    s.status === "none" ? s.name : `${s.name}（${STATUS_LABEL[s.status]}）`,
+    titleNote(s),
+    s.titleOrigin && `作った会話: ${s.titleOrigin}`,
+    s.taskName && s.taskName !== s.name && `作業名: ${clip(s.taskName)}`,
+    s.conversationName && s.conversationName !== s.name && s.conversationName !== s.taskName && `会話名: ${clip(s.conversationName)}`,
     s.worktreeName !== s.name && `worktree: ${s.worktreeName}`,
     s.branch && `ブランチ: ${s.branch}`,
     `場所: ${s.path}`,
@@ -37,7 +49,7 @@ function sessionTooltip(s: Session): string {
 }
 
 /** Strongest first: what a collapsed repo shows for its hidden sessions. */
-const SUMMARY_ORDER = ["running", "unread", "active"] as const;
+const SUMMARY_ORDER = ["running", "unread"] as const;
 
 /** The marker a collapsed repo shows: the strongest status among its sessions that needs noticing. */
 export function summaryStatus(sessions: readonly Session[]): RepoRow["summary"] {

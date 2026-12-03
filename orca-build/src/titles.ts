@@ -1,7 +1,7 @@
-// Short titles for sessions that only have a conversation name: generated
-// one at a time in the background, stored once and then kept. No `vscode` import.
+// Titles Orca Build generates with claude for conversations the agent has not
+// titled: one at a time in the background, stored once and then kept. No `vscode` import.
 import type { Memento } from "./collapsed";
-import type { RepoNode, TitleRequest } from "./model";
+import type { AgentTitle, LogRef, RepoNode, TitleRequest } from "./model";
 
 export type StoredTitle =
   | { readonly title: string; readonly at: number }
@@ -15,30 +15,75 @@ export const RETRY_AFTER_MS = 60 * 60_000;
 /** Longest generated title kept. */
 export const TITLE_MAX = 40;
 
-/** First non-empty line, without quotes or brackets around it, cut to TITLE_MAX. */
+/** Quotes and brackets claude may put around a whole title. */
+const PAIRS: Readonly<Record<string, string>> = { "「": "」", "『": "』", '"': '"', "'": "'", "“": "”", "‘": "’", "【": "】" };
+
+/**
+ * Removes quotes around the whole text. Brackets that belong to the title stay:
+ * "確認（WSL2）" keeps its "）", and "「設定」と「表示」" is two quotes, not one around it all.
+ */
+function unwrap(text: string): string {
+  let t = text.trim();
+  for (;;) {
+    const open = t[0] ?? "";
+    const close = PAIRS[open];
+    const inner = t.slice(1, -1);
+    if (t.length < 2 || close === undefined || t.at(-1) !== close || inner.includes(open) || inner.includes(close)) break;
+    t = inner.trim();
+  }
+  return t;
+}
+
+/** First non-empty line, without quotes or a "題名:" label around it, cut to TITLE_MAX. */
 export function cleanTitle(output: string): string | undefined {
   const line = output
     .split(/\r?\n/)
     .map((l) => l.trim())
     .find(Boolean);
   if (!line) return undefined;
-  const bare = line
-    .replace(/^(題名|タイトル|title)\s*[:：]\s*/i, "")
-    .replace(/^[「『"'“‘【[(（]+|[」』"'”’】\])）]+$/g, "")
-    .trim();
+  // Quotes may sit outside or inside a "題名:" label.
+  const bare = unwrap(unwrap(line).replace(/^(題名|タイトル|title)\s*[:：]\s*/i, ""));
   if (!bare) return undefined;
   return bare.length > TITLE_MAX ? `${bare.slice(0, TITLE_MAX)}…` : bare;
 }
 
-/** Puts generated titles over conversation-name titles. Nothing else changes. */
+/**
+ * The title each row shows: the agent's own title, else a generated one,
+ * else the worktree name it already has.
+ */
 export function applyTitles(nodes: readonly RepoNode[], titles: (key: string) => string | undefined): RepoNode[] {
   return nodes.map((node) => ({
     ...node,
     sessions: node.sessions.map((s) => {
-      const title = s.titleSource === "conversation" && s.titleRequest ? titles(s.titleRequest.key) : undefined;
-      return title ? { ...s, name: title, titleSource: "generated" as const } : s;
+      if (s.agentTitle) return { ...s, name: s.agentTitle.title, titleSource: "agent" as const };
+      const generated = s.titleRequest && titles(s.titleRequest.key);
+      return generated ? { ...s, name: generated, titleSource: "generated" as const } : s;
     }),
   }));
+}
+
+/** Finds the title an agent gave the conversation of an Orca agent working in `cwd` (ConversationIndex.orcaTitle). */
+export type FindAgentTitle = (cwd: string, ref: LogRef) => Promise<AgentTitle | undefined>;
+
+/** Reads each Orca row's agent title from the agent's log; read on every refresh, since the agent may retitle it. */
+export async function withAgentTitles(nodes: readonly RepoNode[], find: FindAgentTitle): Promise<RepoNode[]> {
+  return Promise.all(
+    nodes.map(async (node) => ({
+      ...node,
+      sessions: await Promise.all(
+        node.sessions.map(async (s) => {
+          if (s.agentTitle || !s.logRef) return s;
+          const agentTitle = await find(s.path, s.logRef).catch(() => undefined);
+          return agentTitle ? { ...s, agentTitle } : s;
+        }),
+      ),
+    })),
+  );
+}
+
+/** What to generate titles for: rows with a request and no title from the agent. */
+export function titleRequests(nodes: readonly RepoNode[]): TitleRequest[] {
+  return nodes.flatMap((n) => n.sessions.flatMap((s) => (!s.agentTitle && s.titleRequest ? [s.titleRequest] : [])));
 }
 
 export type Generate = (request: TitleRequest) => Promise<string>;
@@ -46,6 +91,8 @@ export type Generate = (request: TitleRequest) => Promise<string>;
 export class TitleGenerator {
   private readonly queue: TitleRequest[] = [];
   private running = false;
+  /** The key being generated now: a refresh meanwhile must not queue it again. */
+  private current: string | undefined;
   private readonly listeners = new Set<() => void>();
 
   constructor(
@@ -73,14 +120,14 @@ export class TitleGenerator {
 
   /**
    * Queues sessions that have no title yet. Sessions with a title, already
-   * queued, or that failed within RETRY_AFTER_MS are skipped.
+   * queued or being made, or that failed within RETRY_AFTER_MS are skipped.
    */
   request(requests: readonly TitleRequest[]): void {
     const stored = this.stored;
     for (const r of requests) {
       const entry = stored[r.key];
       if (entry && ("title" in entry || this.now() - entry.failedAt < RETRY_AFTER_MS)) continue;
-      if (this.queue.some((q) => q.key === r.key)) continue;
+      if (r.key === this.current || this.queue.some((q) => q.key === r.key)) continue;
       this.queue.push(r);
     }
     void this.drain();
@@ -97,6 +144,7 @@ export class TitleGenerator {
     this.running = true;
     try {
       for (let r = this.queue.shift(); r; r = this.queue.shift()) {
+        this.current = r.key;
         let entry: StoredTitle;
         try {
           const title = cleanTitle(await this.generate(r));
@@ -108,6 +156,7 @@ export class TitleGenerator {
         this.notify();
       }
     } finally {
+      this.current = undefined;
       this.running = false;
     }
   }

@@ -83,6 +83,7 @@
             "displayName": null,
             "conversationName": "ログイン画面の不具合を直して...",
             "orcaSessionId": "s-unread",
+            "agentType": "claude",
             "address": "orca_session_id:s-unread",
             "updatedAt": 5000
           }

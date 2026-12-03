@@ -10,7 +10,7 @@ export interface RepoRow {
   /** Whether its sessions are shown; undefined when it has none. */
   readonly expanded: boolean | undefined;
   /** While collapsed: the strongest marker among the hidden sessions, if any needs noticing. */
-  readonly summary: "running" | "unread" | "active" | undefined;
+  readonly summary: "running" | "unread" | undefined;
 }
 
 export interface SessionRow {

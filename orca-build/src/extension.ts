@@ -5,9 +5,10 @@ import { expandHome, OrcaCli } from "./orca";
 import { parseEffort, runClaude } from "./claude";
 import { CollapsedRepos } from "./collapsed";
 import { SessionsStore, type TreeSource } from "./store";
-import { applyTitles, TitleGenerator } from "./titles";
+import { applyTitles, TitleGenerator, titleRequests, withAgentTitles } from "./titles";
 import { folderUriParts } from "./uri";
 import { SessionsView } from "./view";
+import { ConversationIndex } from "./transcripts";
 import { WrappedWorktrees } from "./wrapper";
 
 type OpenMode = "sameWindow" | "newWindow" | "addToWorkspace";
@@ -70,14 +71,21 @@ export interface OrcaBuildApi {
 }
 
 export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
-  const wrappers = new WrappedWorktrees();
+  // Titles come from the agents' own logs: Orca agents' conversations, and the conversation that made a wrapper worktree.
+  const conversations = new ConversationIndex();
+  const wrappers = new WrappedWorktrees(Date.now, (root) => conversations.creators(root));
   const source = (): TreeSource => {
     const cli = new OrcaCli(config().orcaPath);
-    return { loadTree: async () => wrappers.augment(await cli.loadTree(), expandKeys(config().wrappedRepos)) };
+    return {
+      loadTree: async () =>
+        withAgentTitles(await wrappers.augment(await cli.loadTree(), expandKeys(config().wrappedRepos)), (cwd, ref) =>
+          conversations.orcaTitle(cwd, ref),
+        ),
+    };
   };
   const store = new SessionsStore(source());
 
-  // Short titles for sessions that only have a conversation name, made by claude one at a time.
+  // Titles for conversations the agent has not titled, made by claude one at a time.
   const promptPath = vscode.Uri.joinPath(context.extensionUri, "prompts", "session-title.md").fsPath;
   const log = vscode.window.createOutputChannel("Orca Build", { log: true });
   context.subscriptions.push(log);
@@ -97,7 +105,7 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
   });
   const requestTitles = () => {
     if (!config().generateTitles) return;
-    titles.request(store.current.nodes.flatMap((n) => n.sessions.flatMap((s) => s.titleRequest ?? [])));
+    titles.request(titleRequests(store.current.nodes));
   };
 
   const view = new SessionsView(

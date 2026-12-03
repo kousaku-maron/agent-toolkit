@@ -27,8 +27,8 @@ ORCA BUILD: REPOSITORIES                    ⟳
 |---|---|---|
 | 回転するアイコン（codicon `loading`） | 動作中 | `status === "working"`、または `agents[].state` のどれかが `"working"` |
 | 青い点 | 未読 | 動作中でなく `unread === true` |
-| 緑の波形（codicon `pulse`） | 動いていそう（推定） | pstack のラッパーの worktree だけ。下の「pstack のラッパー」を参照 |
 | 灰色の点 | 終了 | それ以外（`status` が `inactive` / `done`、エージェントが `done` か無し） |
+| なし | — | pstack のラッパーの worktree。Orca からは状態が分からないので印を出さない（下の「pstack のラッパー」） |
 
 - 出さないもの: Bot のホーム（`botHome: true`。`~/.orca/bots` 配下の `folder-workspace`）、アーカイブ済み（`isArchived`）、別ホストのもの（`hostId` が `local` 以外）、エージェントのいない本体のチェックアウト（`isMainWorktree` で `agents` が空）。
 - 行にマウスを載せると、ブランチ・場所・最後の依頼・最後の返事がツールチップに出る。
@@ -36,17 +36,23 @@ ORCA BUILD: REPOSITORIES                    ⟳
 
 ## セッションの題名
 
-Orca のセッション行の題名は、その worktree でいちばん最近のエージェント（`agents[].updatedAt` が最大のもの、無ければ `stateStartedAt`）から、次の順で決める。
+Orca のセッション行の題名は、その worktree でいちばん最近のエージェント（`agents[].updatedAt` が最大のもの、無ければ `stateStartedAt`）の会話から、次の順で決める。pstack のラッパーの worktree も、それを作った会話から同じ順で決める（下の「pstack のラッパー」）。
 
-1. 作業名: `taskTitle`、無ければエージェントの `displayName`
-2. 会話名: `conversationName`（多くは最初の依頼文の冒頭）を 1 行・40 文字までに縮めたもの
-3. worktree 名: worktree の `displayName`
+1. **エージェントの題名**: Claude Code や Codex が会話に自動で付けた題名。会話が進むと変わることがあるので、読み直しのたびに最新を読む。
+   - Claude Code: 会話記録 `~/.claude/projects/<作業フォルダの英数字以外を - にしたもの>/<セッション ID>.jsonl`（`CLAUDE_CONFIG_DIR` があればそちら）の、最後の `{"type":"ai-title","aiTitle":…}`。Orca のエージェント（`agents[].orcaSessionId`）とは、会話の最初の依頼にある「Your Orca session ID is: orca_session_id:<id>」で結ぶ。同じ ID の記録が複数あれば新しいもの。
+   - Codex: `~/.codex/state_<n>.sqlite`（`CODEX_HOME` があればそちら）の `threads.title`。Orca のエージェントとは、`first_user_message` の中の同じ一文で結ぶ。VS Code の拡張ホストの `node:sqlite` で読む（読めなければ無いものとして扱う）。
+2. **Orca Build が作った題名**: 1 が無い会話は、バックグラウンドでログイン済みの `claude` CLI に短い題名を作らせる。モデルは既定で Haiku、effort は既定で `low`。設定 `orcaBuild.titleModel` と `orcaBuild.titleEffort` で変えられる。一度作ったら固定し、あとから 1 が付けば 1 を出す。
+3. **会話の冒頭**: 1 も 2 もまだ無い間（作っている最中、失敗、設定でオフ）は、会話名 `conversationName`、無ければ最初の依頼を 1 行・40 文字までに縮めたもの。
+4. **worktree 名**: 会話が見つからないとき（エージェントのいない worktree など）だけ、worktree の `displayName`。
 
-会話名を出しているセッションは、バックグラウンドでログイン済みの `claude` CLI に短い題名を作らせ、差し替える。モデルは既定で Haiku、effort は既定で `low`。設定 `orcaBuild.titleModel` と `orcaBuild.titleEffort` で変えられる。
+Bot が付けた作業名（`taskTitle` / `displayName`）は題名には使わず、ツールチップに出す。
 
-- 入力は最初の依頼（Orca の前置きの `=== TASK ===` より後）と最後の返事。どちらも 2000 文字で切る。プロンプトは [`prompts/session-title.md`](prompts/session-title.md)。
-- 作った題名は VS Code の `globalState` に、セッション（`agents[].orcaSessionId`、無ければ `address`）ごとに保存し、一度作ったら変えない。読み直しのたびに呼び直さない。モデルや effort の設定を変えても、作り済みの題名は作り直さず、変えた後の設定はまだ題名の無いセッションにだけ使う。
-- 失敗（ログインしていない、タイムアウトなど）も記録し、1 時間は同じセッションで再試行しない。
+2 の作り方:
+
+- 入力は最初の依頼（Orca の前置きの `=== TASK ===` より後）と、あれば最後の返事。どちらも 2000 文字で切る。プロンプトは [`prompts/session-title.md`](prompts/session-title.md)。
+- 作った題名は VS Code の `globalState` に、セッション（`agents[].orcaSessionId`、無ければ `address`。ラッパーの worktree は作った会話の `claude:<セッション ID>` / `codex:<スレッド ID>`）ごとに保存し、一度作ったら変えない。読み直しのたびに呼び直さない。モデルや effort の設定を変えても、作り済みの題名は作り直さず、変えた後の設定はまだ題名の無いセッションにだけ使う。
+- `claude` の出力は、最初の行から全体を囲む引用符と「題名:」を外し、40 文字で切って使う。題名の一部のかっこ（例「（WSL2移行後）」）は残す。
+- 失敗（ログインしていない、タイムアウト、空の出力など）も記録し、1 時間は同じセッションで再試行しない。
 - 同時に 1 本だけ、順番に作る。1 本 60 秒で打ち切る。終わったら（タイムアウトでも）`claude` のプロセスグループごと終わらせる。
 - `claude` は Orca や他のセッションと混ざらないように、次の形で動かす:
   - 毎回作る空の一時フォルダで動かし、終わったら消す。
@@ -56,21 +62,24 @@ Orca のセッション行の題名は、その worktree でいちばん最近�
   - `--strict-mcp-config --disable-slash-commands`: MCP サーバーもスキルも読まない。
   - `--system-prompt`: 既定のプロンプトの代わりに上のプロンプトを使う。
   - `--bare` はもっと絞れるが、API キーしか受け付けず、ログイン済みのアカウントでは動かないので使わない。
-- ツールチップには、題名が会話から作ったものか会話名のままかと、元の会話名・worktree 名・ブランチが出る。
-- 作業名のあるセッション、pstack のラッパーの worktree（フォルダ名のまま）は作らない。Orca には何も書き戻さない。
+- ツールチップには、題名の出どころ（エージェントの題名・Orca Build が作った題名・会話の冒頭）と、作業名・会話名・worktree 名・ブランチが出る。
+- 1 がある会話には作らない。Orca には何も書き戻さない。会話記録とデータベースは読むだけ。
 - 作った結果は「出力」パネルの「Orca Build」に出る（かかった秒数、失敗の理由）。
 
 ## pstack のラッパー
 
 Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`）があると、`<リポジトリ>/<名前>` を本体のチェックアウトとみなし、その `git worktree list --porcelain` の worktree をリポジトリの下に AI セッションと同じ形で並べる。本体のチェックアウト自身、`prunable` のもの、Orca のセッションとして既に出ているパスは出さない。Orca には何も登録しない。
 
-- 題名は worktree のフォルダ名。ツールチップにブランチ（detached なら `detached HEAD (<短い SHA>)`）、パス、推定であることが出る。
+- ラッパーのリポジトリ自身の本体（main / master）の行は、エージェントがいても出さない。そこで動くエージェントはラッパーの worktree で作業していて、その worktree の行が別にあるため。ラッパー以外のリポジトリの本体の行の扱いは上のとおり。
+- 題名は、その worktree を `git worktree add` で作った会話から、上の「セッションの題名」と同じ順（エージェントの題名 → Orca Build が作った題名 → 最初の依頼の冒頭）で決める。作った会話が見つからなければフォルダ名。ブランチやコミットからは作らない。
+- ツールチップには作った会話（例「Claude Code の会話 f2d7329f（2026-12-03）」）、元のフォルダ名、ブランチ（detached なら `detached HEAD (<短い SHA>)`）、パス、最初の依頼が出る。
+  - 読む記録: Claude Code はラッパーの根元で始めた会話（`~/.claude/projects/<根元のパスの英数字以外を - にしたもの>/*.jsonl`、`CLAUDE_CONFIG_DIR` があればそちら）、Codex は根元で始めたセッション（`~/.codex/sessions/` と `archived_sessions/`、`CODEX_HOME` があればそちら）。読むだけで書かない。
+  - コマンドは `cd`・`git -C`・`$HOME`・`~`（サブシェルや `{ }`、`if` / `for` の中も）だけを追って追加先を決める。ほかの変数で決まる場所は分からないものとして扱う。
+  - 同じパスに `git worktree add` した会話が複数あれば、今の worktree を作った会話（worktree の `.git` が書かれる前のいちばん新しい追加。分からなければいちばん早い追加）。消して同じパスに作り直した worktree に、前の会話の題名が付かない。
+  - 会話記録は追記しかされないので、ファイルごとに読んだ位置を覚え、大きくなった分だけを読む。Codex の記録は先頭行でラッパーで始めた会話か確かめてから読み、一覧は 30 秒使い回す。
 - クリック・右クリックは Orca のセッションと同じ。
-- 印（Orca からは状態が分からないので推定）:
-  - 動作中: そのラッパーの Orca のセッションで動いているエージェントの依頼・最後の返事・道具の入力に、worktree のフォルダ名が入っている
-  - 動いていそう（緑の波形）: worktree の中のファイルが 5 分以内に更新された
-  - それ以外は灰色の点
-- 経過時間は、推定に使った最終更新時刻（worktree の git の index・HEAD・reflog と、ファイル・フォルダの mtime の新しいほう）から出す。
+- 印は出さない。行は題名（またはフォルダ名）と経過時間だけ。閉じたリポジトリ行の右端の印にも数えない。
+- 経過時間は、最終更新時刻（worktree の git の index・HEAD・reflog と、ファイル・フォルダの mtime の新しいほう）から出す。
 - 重くしないため、ファイルの走査は `.git`・`node_modules`・`dist`・`build` などを飛ばし、1 回 4000 項目・深さ 8 まで。`git worktree list` と走査の結果は 30 秒使い回す（5 秒ごとの読み直しでは使い回した結果を出す）。
 
 `.pstack-wrapper` が無いリポジトリは、設定 `orcaBuild.wrappedRepos` に「リポジトリのパス → 本体のフォルダ」を書く:
@@ -90,7 +99,7 @@ Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`�
 - セッションをクリック: その worktree を開く。既定は今のウィンドウで開き直す（設定 `orcaBuild.openIn`）。
 - リポジトリ（フォルダ）の行をクリック: その下のセッション（pstack のラッパーの worktree も含む）を隠す／出す。行のどこを押してもよい。開いているときは開いたフォルダ（codicon `folder-opened`）、閉じているときは閉じたフォルダ（codicon `folder`）。矢印は出さない。
   - 閉じたリポジトリは覚えていて、読み直しでも、ウィンドウの開き直し（worktree を開いたときの再読み込みを含む）でも閉じたまま。VS Code の `globalState`（リポジトリのパスで識別）に保存するので、ウィンドウをまたいで同じ。最初はすべて開いている。
-  - 閉じていても、中に動作中・未読・動いていそうのセッションがあれば、フォルダの行の右端に小さな印（回転・青い点・緑の波形のうち一番強いもの）が出る。
+  - 閉じていても、中に動作中・未読のセッションがあれば、フォルダの行の右端に小さな印（回転・青い点のうち強いほう）が出る。pstack のラッパーの worktree は数えない。
 - キーボード: ↑↓ で行を移動、Home / End で先頭・末尾。リポジトリ行では ← で閉じる、→ で開く（開いていれば最初のセッションへ）、Enter / Space で切り替え。セッション行では Enter / Space で開く、← で親のリポジトリ行へ。
 - 右クリック: 「Open in This Window」「Open in New Window」「Add Folder to Workspace」（マルチルートに足す）。リポジトリの行でも使え、本体のチェックアウトを開く。
 - 右上の ⟳: 今すぐ読み直す。
@@ -103,7 +112,7 @@ Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`�
 |---|---|---|
 | `orcaBuild.orcaPath` | `orca` | `orca` コマンドの場所。既定のまま PATH に無いときは `~/.config/orca/cli/bin/orca` も試す。見つからないときはビューに案内が出る。マシン単位の設定（リモートでは「Remote」タブで設定する） |
 | `orcaBuild.wrappedRepos` | `{}` | pstack のラッパーのように、リポジトリの中に本体のチェックアウトがあるときの「リポジトリのパス → 本体のフォルダ」。`.pstack-wrapper` があれば不要。マシン単位の設定 |
-| `orcaBuild.generateTitles` | `true` | 会話名しか無いセッションに `claude` で短い題名を作る。マシン単位の設定 |
+| `orcaBuild.generateTitles` | `true` | Claude Code や Codex の題名が無い会話に、`claude` で短い題名を作る。オフの間は会話の冒頭を出す。マシン単位の設定 |
 | `orcaBuild.claudePath` | `claude` | 題名を作る `claude` コマンドの場所。既定のまま PATH に無いときは `~/.local/bin/claude` も試す。マシン単位の設定 |
 | `orcaBuild.titleModel` | `haiku` | 題名を作るモデル。`claude --model` にそのまま渡す（`haiku`・`sonnet` などの別名か正式名）。マシン単位の設定 |
 | `orcaBuild.titleEffort` | `low` | 題名を作るときの `claude --effort`。`low` / `medium` / `high` / `xhigh` / `max`。`default` なら渡さず claude に任せる。マシン単位の設定 |
@@ -158,7 +167,8 @@ npm run package            # orca-build.vsix を作る
 - `src/html.ts` — Webview の HTML（CSP と nonce）
 - `src/uri.ts` — 開くフォルダの URI の組み立て（`vscode` に依存しない）
 - `src/orca.ts` — `orca` コマンドの実行
-- `src/wrapper.ts` — pstack のラッパーの worktree の一覧と状態の推定（`vscode` に依存しない）
+- `src/wrapper.ts` — pstack のラッパーの worktree の一覧（`vscode` に依存しない）
+- `src/transcripts.ts` — Claude Code・Codex の会話記録から、worktree を作った会話と最初の依頼を探す（`vscode` に依存しない）
 - `src/titles.ts` — 作った題名の保存と、1 本ずつの生成の順番待ち（`vscode` に依存しない）
 - `src/claude.ts` — `claude` CLI を 1 回だけ動かす（`vscode` に依存しない）
 - `prompts/session-title.md` — 題名を作るプロンプト

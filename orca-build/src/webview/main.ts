@@ -1,4 +1,5 @@
 // Runs inside the sidebar webview. Draws the rows and handles mouse/keyboard.
+import type { SessionStatus } from "../model";
 import type { FromWebview, Row, RowContext, ToWebview } from "../protocol";
 
 declare function acquireVsCodeApi(): {
@@ -26,20 +27,18 @@ function icon(row: Row): HTMLElement {
   return el;
 }
 
-/** Spinner, pulse, or a dot, drawn into `el`. */
-function drawStatus(el: HTMLElement, status: keyof typeof STATUS_TEXT): void {
+/** Spinner or a dot, drawn into `el`; `none` leaves it empty so the label stays aligned. */
+function drawStatus(el: HTMLElement, status: SessionStatus): void {
   if (status === "running") {
     el.classList.add("codicon", "codicon-loading", "spin");
-  } else if (status === "active") {
-    el.classList.add("codicon", "codicon-pulse", "active");
-  } else {
+  } else if (status !== "none") {
     const dot = document.createElement("span");
     dot.className = `dot ${status}`;
     el.append(dot);
   }
 }
 
-const STATUS_TEXT = { running: "動作中", unread: "未読", active: "動いていそう", done: "終了" } as const;
+const STATUS_TEXT = { running: "動作中", unread: "未読", done: "終了" } as const;
 
 function rowElement(row: Row, index: number): HTMLElement {
   const el = document.createElement("div");
@@ -55,7 +54,9 @@ function rowElement(row: Row, index: number): HTMLElement {
   el.setAttribute(
     "aria-label",
     row.kind === "session"
-      ? `${row.label}、${STATUS_TEXT[row.status]}`
+      ? row.status === "none"
+        ? row.label
+        : `${row.label}、${STATUS_TEXT[row.status]}`
       : row.summary
         ? `${row.label}、中に${STATUS_TEXT[row.summary]}あり`
         : row.label,

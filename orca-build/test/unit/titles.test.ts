@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Memento } from "../../src/collapsed";
-import type { RepoNode, Session, TitleRequest } from "../../src/model";
-import { applyTitles, cleanTitle, RETRY_AFTER_MS, TITLE_MAX, TitleGenerator } from "../../src/titles";
+import type { LogRef, RepoNode, Session, TitleRequest } from "../../src/model";
+import { applyTitles, cleanTitle, titleRequests, withAgentTitles, RETRY_AFTER_MS, TITLE_MAX, TitleGenerator } from "../../src/titles";
 
 function memento(): Memento & { data: Record<string, unknown> } {
   const data: Record<string, unknown> = {};
@@ -14,12 +14,21 @@ function memento(): Memento & { data: Record<string, unknown> } {
 
 const req = (key: string): TitleRequest => ({ key, firstPrompt: `依頼 ${key}`, lastReply: undefined });
 
+
 describe("cleanTitle", () => {
   it("takes the first line and strips quotes and labels", () => {
     expect(cleanTitle("\n「ログイン不具合の修正」\n説明")).toBe("ログイン不具合の修正");
     expect(cleanTitle("題名: PR #12 のレビュー対応")).toBe("PR #12 のレビュー対応");
+    expect(cleanTitle("「題名: ログイン修正」")).toBe("ログイン修正");
     expect(cleanTitle("   ")).toBeUndefined();
     expect(cleanTitle("あ".repeat(80))).toBe(`${"あ".repeat(TITLE_MAX)}…`);
+  });
+
+  it("keeps brackets and quotes that belong to the title", () => {
+    expect(cleanTitle("カード版会員登録の動作確認（WSL2移行後）")).toBe("カード版会員登録の動作確認（WSL2移行後）");
+    expect(cleanTitle("「設定」と「表示」")).toBe("「設定」と「表示」");
+    expect(cleanTitle('"a" vs "b"')).toBe('"a" vs "b"');
+    expect(cleanTitle("「『題名』」")).toBe("題名");
   });
 });
 
@@ -112,7 +121,8 @@ describe("TitleGenerator", () => {
       return r.key;
     });
     titles.request([req("a"), req("b")]);
-    titles.request([req("b"), req("c")]);
+    // A refresh while "a" is being made must not queue it again.
+    titles.request([req("a"), req("b"), req("c")]);
     await titles.idle();
     expect(maxRunning).toBe(1);
     expect(order).toEqual(["a", "b", "c"]);
@@ -132,8 +142,8 @@ describe("applyTitles", () => {
   const session = (over: Partial<Session>): Session => ({
     worktreeId: "w",
     repoId: "r",
-    name: "会話名",
-    titleSource: "conversation",
+    name: "wt",
+    titleSource: "worktree",
     worktreeName: "wt",
     path: "/w",
     branch: "b",
@@ -141,23 +151,43 @@ describe("applyTitles", () => {
     lastActivityAt: 0,
     lastPrompt: undefined,
     lastMessage: undefined,
-    workingAgentText: [],
     titleRequest: req("a"),
     ...over,
   });
   const nodes: RepoNode[] = [
     {
       repo: { id: "r", name: "r", path: "/r" },
-      sessions: [session({}), session({ name: "作業名", titleSource: "task", titleRequest: undefined })],
+      sessions: [
+        session({}),
+        session({ agentTitle: { title: "Claude の題名", by: "claude" } }),
+        session({ name: "plain", worktreeName: "plain", titleRequest: undefined }),
+      ],
     },
   ];
 
-  it("replaces only conversation-name titles that have a generated title", () => {
+  it("shows the agent's title, else a generated one, else the name the row starts with", () => {
     const out = applyTitles(nodes, (key) => (key === "a" ? "生成した題名" : undefined));
     expect(out[0]!.sessions.map((s) => [s.name, s.titleSource])).toEqual([
       ["生成した題名", "generated"],
-      ["作業名", "task"],
+      ["Claude の題名", "agent"],
+      ["plain", "worktree"],
     ]);
-    expect(applyTitles(nodes, () => undefined)[0]!.sessions[0]!.name).toBe("会話名");
+    expect(applyTitles(nodes, () => undefined)[0]!.sessions[0]!).toMatchObject({ name: "wt", titleSource: "worktree" });
+  });
+
+  it("asks to generate only for rows the agent has not titled", () => {
+    expect(titleRequests(nodes)).toEqual([req("a")]);
+  });
+
+  it("reads agent titles on every call, so a retitled conversation shows its new title", async () => {
+    const withLog = [{ ...nodes[0]!, sessions: [session({ logRef: { agent: "claude", orcaSessionId: "o1" } })] }];
+    let title = "最初の題名";
+    const find = async (cwd: string, ref: LogRef) => (cwd === "/w" && ref.orcaSessionId === "o1" ? { title, by: "claude" as const } : undefined);
+    expect((await withAgentTitles(withLog, find))[0]!.sessions[0]!.agentTitle?.title).toBe("最初の題名");
+    title = "変わった題名";
+    const second = await withAgentTitles(withLog, find);
+    expect(applyTitles(second, () => "生成した題名")[0]!.sessions[0]!.name).toBe("変わった題名");
+    // A log that cannot be read leaves the row as it was.
+    expect((await withAgentTitles(withLog, async () => Promise.reject(new Error("x"))))[0]!.sessions[0]!.agentTitle).toBeUndefined();
   });
 });

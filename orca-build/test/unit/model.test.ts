@@ -3,15 +3,13 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildTree,
-  chooseTitle,
-  CONVERSATION_TITLE_MAX,
   formatAge,
   OrcaOutputError,
   parseRepoList,
   parseSessions,
   requestText,
   sessionStatus,
-  shortConversationName,
+  titleInputs,
 } from "../../src/model";
 
 const fixture = (name: string) => readFileSync(join(__dirname, "..", "fixtures", name), "utf8");
@@ -65,51 +63,59 @@ describe("parseSessions", () => {
     expect(running.lastMessage).toBe("進めています");
   });
 
-  it("titles rows by task name, else conversation name, else worktree name", () => {
+  it("starts a row with the conversation's opening, never the bot's task name, and the worktree name without an agent", () => {
     const byId = Object.fromEntries(sessions.map((s) => [s.worktreeId, s]));
-    expect(byId["repo-a::/wt/running"]).toMatchObject({ name: "機能 X の実装", titleSource: "task", worktreeName: "Feature X" });
+    expect(byId["repo-a::/wt/running"]).toMatchObject({
+      name: "実装してください",
+      titleSource: "conversation",
+      worktreeName: "Feature X",
+      taskName: "機能 X の実装",
+      conversationName: "実装してください",
+    });
+    // Two agents: the most recent one (updatedAt 5000) is used.
     expect(byId["repo-a::/wt/done"]).toMatchObject({ name: "Old task", titleSource: "worktree" });
-    // Two agents: the most recent one (updatedAt 5000) has only a conversation name.
+    expect(byId["repo-b::/home/me/workspace/beta"]).toMatchObject({ name: "main で作業", titleSource: "conversation" });
     expect(byId["repo-a::/wt/unread"]).toMatchObject({
       name: "ログイン画面の不具合を直して",
       titleSource: "conversation",
       worktreeName: "me/fix-y",
+      logRef: { agent: "claude", orcaSessionId: "s-unread" },
       titleRequest: { key: "s-unread", firstPrompt: "ログイン画面の不具合を直して", lastReply: "直しました" },
     });
   });
 });
 
-describe("chooseTitle", () => {
-  it("prefers taskTitle, then the agent's displayName", () => {
-    expect(chooseTitle([{ taskTitle: "A", displayName: "B" }], "wt").name).toBe("A");
-    expect(chooseTitle([{ taskTitle: null, displayName: "B", conversationName: "C" }], "wt").name).toBe("B");
-  });
-
+describe("titleInputs", () => {
   it("uses the agent with the latest updatedAt, falling back to stateStartedAt", () => {
     const agents = [
       { taskTitle: "older", updatedAt: 10 },
       { taskTitle: "newer", stateStartedAt: 20 },
     ];
-    expect(chooseTitle(agents, "wt").name).toBe("newer");
+    expect(titleInputs(agents, "wt").taskName).toBe("newer");
   });
 
-  it("keys the title request by orcaSessionId, else address", () => {
-    const base = { conversationName: "c", prompt: "p" };
-    expect(chooseTitle([{ ...base, orcaSessionId: "id", address: "addr" }], "wt").titleRequest?.key).toBe("id");
-    expect(chooseTitle([{ ...base, address: "addr" }], "wt").titleRequest?.key).toBe("addr");
-    expect(chooseTitle([{ conversationName: "c" }], "wt").titleRequest).toBeUndefined();
+  it("titles a row with the conversation name, else the first request's opening, never the bot's task name", () => {
+    expect(titleInputs([{ taskTitle: "A", displayName: "B", conversationName: "C..." }], "wt")).toMatchObject({ name: "C", titleSource: "conversation", taskName: "A" });
+    const prompt = `You are working inside Orca…\n=== TASK ===\n${"長い依頼\n".repeat(20)}`;
+    expect(titleInputs([{ prompt }], "wt").name).toBe(`${"長い依頼 ".repeat(8)}…`);
+    expect(titleInputs([{ taskTitle: "A" }], "wt")).toMatchObject({ name: "wt", titleSource: "worktree" });
   });
 
-  it("falls back to the worktree name when there is no agent or name", () => {
-    expect(chooseTitle([], "wt")).toEqual({ name: "wt", titleSource: "worktree" });
-    expect(chooseTitle([{ prompt: "x" }], "wt")).toEqual({ name: "wt", titleSource: "worktree" });
+  it("links a Claude or Codex agent's log by its Orca session ID", () => {
+    expect(titleInputs([{ agentType: "codex", orcaSessionId: "id" }], "wt").logRef).toEqual({ agent: "codex", orcaSessionId: "id" });
+    expect(titleInputs([{ agentType: "gemini", orcaSessionId: "id" }], "wt").logRef).toBeUndefined();
+    expect(titleInputs([{ agentType: "claude" }], "wt").logRef).toBeUndefined();
   });
-});
 
-describe("shortConversationName", () => {
-  it("keeps one line, drops Orca's trailing dots, and cuts long names", () => {
-    expect(shortConversationName("直して\nください...")).toBe("直して ください");
-    expect(shortConversationName("あ".repeat(60))).toBe(`${"あ".repeat(CONVERSATION_TITLE_MAX)}…`);
+  it("keys the title request by orcaSessionId, else address, and needs a prompt", () => {
+    const base = { prompt: "You are working inside Orca…\n=== TASK ===\n直して" };
+    expect(titleInputs([{ ...base, orcaSessionId: "id", address: "addr" }], "wt").titleRequest).toEqual({ key: "id", firstPrompt: "直して", lastReply: undefined });
+    expect(titleInputs([{ ...base, address: "addr" }], "wt").titleRequest?.key).toBe("addr");
+    expect(titleInputs([{ orcaSessionId: "id" }], "wt").titleRequest).toBeUndefined();
+  });
+
+  it("has nothing but the worktree name without an agent", () => {
+    expect(titleInputs([], "wt")).toEqual({ name: "wt", titleSource: "worktree" });
   });
 });
 
@@ -132,8 +138,8 @@ describe("buildTree", () => {
   it("nests sessions under repos in Orca's order, newest first, and drops orphans", () => {
     const tree = buildTree(parseRepoList(fixture("repo-list.json")), parseSessions(fixture("worktree-ps.json")));
     expect(tree.map((n) => [n.repo.id, n.sessions.map((s) => s.name)])).toEqual([
-      ["repo-a", ["ログイン画面の不具合を直して", "機能 X の実装", "Old task"]],
-      ["repo-b", ["main"]],
+      ["repo-a", ["ログイン画面の不具合を直して", "実装してください", "Old task"]],
+      ["repo-b", ["main で作業"]],
       ["repo-c", []],
     ]);
   });

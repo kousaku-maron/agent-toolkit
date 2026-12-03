@@ -7,18 +7,40 @@ export interface Repo {
   readonly path: string;
 }
 
+/** What the row marker shows. `none`: no marker (pstack wrapper worktrees, whose state Orca does not know). */
+export type SessionStatus = "running" | "unread" | "done" | "none";
+
 /**
- * What the row marker shows. `active` is only estimated (pstack wrapper
- * worktrees that Orca does not know): files changed in the last few minutes.
+ * Where a session's title came from, strongest first:
+ * - agent:     the title Claude Code or Codex gave the conversation
+ * - generated:    made by Orca Build with claude from the first request and last reply
+ * - conversation: neither exists yet (being made, failed, or turned off), so the
+ *                 conversation's opening: its conversation name, else its first request
+ * - worktree:     no conversation was found, so the worktree (or folder) name
  */
-export type SessionStatus = "running" | "unread" | "active" | "done";
+export type TitleSource = "agent" | "generated" | "conversation" | "worktree";
 
-/** Where a session's title came from. */
-export type TitleSource = "task" | "conversation" | "worktree" | "generated";
+/** The agents whose conversation logs are read. */
+export type AgentKind = "claude" | "codex";
 
-/** What the title generator needs for a session titled by its conversation name. */
+/** The title an agent gave a conversation. */
+export interface AgentTitle {
+  readonly title: string;
+  readonly by: AgentKind;
+}
+
+/** Which conversation log belongs to an Orca agent: found by the Orca session ID in its first message. */
+export interface LogRef {
+  readonly agent: AgentKind;
+  readonly orcaSessionId: string;
+}
+
+/** What the title generator needs to make a title for a conversation. */
 export interface TitleRequest {
-  /** agents[].orcaSessionId, else agents[].address: the key a generated title is stored under. */
+  /**
+   * The key a generated title is stored under: agents[].orcaSessionId, else
+   * agents[].address; `claude:<id>` / `codex:<id>` (the conversation that made it) for a pstack wrapper worktree.
+   */
   readonly key: string;
   readonly firstPrompt: string;
   readonly lastReply: string | undefined;
@@ -32,18 +54,24 @@ export interface Session {
   readonly titleSource: TitleSource;
   /** The worktree's own name (Orca's displayName, or the folder name). */
   readonly worktreeName: string;
-  /** The most recent agent's conversation name, one line. */
+  /** The most recent agent's task name (from the bot), one line. Tooltip only. */
+  readonly taskName?: string;
+  /** The most recent agent's conversation name, one line. Tooltip only. */
   readonly conversationName?: string;
-  /** Set while the title is the conversation name, so a short one can be generated. */
+  /** The most recent Orca agent's conversation log, to read the agent's own title from. */
+  readonly logRef?: LogRef;
+  /** The title the agent gave the conversation, read again on every refresh. */
+  readonly agentTitle?: AgentTitle;
+  /** What a generated title is made from, for when there is no agentTitle. */
   readonly titleRequest?: TitleRequest;
+  /** The conversation the titles come from, for the tooltip (e.g. the one that made a wrapper worktree). */
+  readonly titleOrigin?: string;
   readonly path: string;
   readonly branch: string;
   readonly status: SessionStatus;
   readonly lastActivityAt: number;
   readonly lastPrompt: string | undefined;
   readonly lastMessage: string | undefined;
-  /** Prompt, last reply and tool input of each agent that is working now. */
-  readonly workingAgentText: readonly string[];
   /** Extra tooltip line (e.g. how the status was estimated). */
   readonly note?: string;
 }
@@ -127,13 +155,14 @@ function oneLine(text: string | undefined): string | undefined {
   return t ? t : undefined;
 }
 
-/** Longest conversation name shown as a title; Orca cuts them at about 60 characters with "...". */
-export const CONVERSATION_TITLE_MAX = 40;
+/** Longest conversation opening shown as a title; Orca cuts conversation names at about 60 characters with "...". */
+export const OPENING_MAX = 40;
 
-/** One line, without Orca's trailing "...", cut to CONVERSATION_TITLE_MAX characters. */
-export function shortConversationName(name: string): string {
-  const line = (oneLine(name) ?? "").replace(/(\.\.\.|…)$/, "").trimEnd();
-  return line.length > CONVERSATION_TITLE_MAX ? `${line.slice(0, CONVERSATION_TITLE_MAX)}…` : line;
+/** A conversation's opening as a title: one line, without Orca's trailing "...", cut to OPENING_MAX characters. */
+export function conversationOpening(text: string): string | undefined {
+  const line = (oneLine(text) ?? "").replace(/(\.\.\.|…)$/, "").trimEnd();
+  if (!line) return undefined;
+  return line.length > OPENING_MAX ? `${line.slice(0, OPENING_MAX)}…` : line;
 }
 
 /** A worker's prompt starts with Orca's dispatch preamble; the request itself follows `=== TASK ===`. */
@@ -149,32 +178,35 @@ function updatedAt(agent: Json): number {
   return 0;
 }
 
+const AGENT_KINDS: readonly AgentKind[] = ["claude", "codex"];
+
 /**
- * Title for a worktree row, from its most recent agent (largest
- * `updatedAt`, else `stateStartedAt`): the task name (`taskTitle`, else
- * the agent's `displayName`), else its `conversationName` (shortened),
- * else the worktree's own name.
+ * What a worktree row's title is made from, from its most recent agent
+ * (largest `updatedAt`, else `stateStartedAt`). The row starts with the
+ * conversation's opening (its conversation name, else its first request), or
+ * the worktree's name without an agent; the agent's own title (logRef) or a
+ * generated one (titleRequest) replace it later. The bot's task name is kept
+ * for the tooltip only.
  */
-export function chooseTitle(
+export function titleInputs(
   agents: readonly Json[],
   worktreeName: string,
-): Pick<Session, "name" | "titleSource" | "conversationName" | "titleRequest"> {
+): Pick<Session, "name" | "titleSource" | "taskName" | "conversationName" | "logRef" | "titleRequest"> {
   const agent = [...agents].sort((a, b) => updatedAt(b) - updatedAt(a))[0];
-  if (!agent) return { name: worktreeName, titleSource: "worktree" };
-  const task = oneLine(str(agent, "taskTitle")) ?? oneLine(str(agent, "displayName"));
-  const conversation = oneLine(str(agent, "conversationName"));
-  if (task) return { name: task, titleSource: "task", conversationName: conversation };
-  if (!conversation) return { name: worktreeName, titleSource: "worktree" };
-  const key = str(agent, "orcaSessionId") || str(agent, "address");
-  const prompt = str(agent, "prompt");
+  const base = { name: worktreeName, titleSource: "worktree" as const };
+  if (!agent) return base;
+  const orcaSessionId = str(agent, "orcaSessionId");
+  const kind = AGENT_KINDS.find((k) => k === agent.agentType);
+  const key = orcaSessionId || str(agent, "address");
+  const prompt = requestText(str(agent, "prompt") ?? "");
+  const conversationName = oneLine(str(agent, "conversationName"));
+  const opening = conversationOpening(conversationName ?? prompt);
   return {
-    name: shortConversationName(conversation),
-    titleSource: "conversation",
-    conversationName: conversation,
-    titleRequest:
-      key && prompt
-        ? { key, firstPrompt: requestText(prompt), lastReply: str(agent, "lastAssistantMessage") }
-        : undefined,
+    ...(opening ? { name: opening, titleSource: "conversation" as const } : base),
+    taskName: oneLine(str(agent, "taskTitle")) ?? oneLine(str(agent, "displayName")),
+    conversationName,
+    logRef: orcaSessionId && kind ? { agent: kind, orcaSessionId } : undefined,
+    titleRequest: key && prompt ? { key, firstPrompt: prompt, lastReply: str(agent, "lastAssistantMessage") } : undefined,
   };
 }
 
@@ -209,15 +241,11 @@ export function parseSessions(text: string): Session[] {
       path,
       branch,
       worktreeName: str(raw, "displayName") || branch || path,
-      ...chooseTitle(agents, str(raw, "displayName") || branch || path),
+      ...titleInputs(agents, str(raw, "displayName") || branch || path),
       status: sessionStatus(raw),
       lastActivityAt: typeof raw.lastActivityAt === "number" ? raw.lastActivityAt : 0,
       lastPrompt: firstAgent ? oneLine(requestText(str(firstAgent, "prompt") ?? "")) : undefined,
       lastMessage: firstAgent ? oneLine(str(firstAgent, "lastAssistantMessage")) : undefined,
-      workingAgentText: agents
-        .filter((a) => a.state === "working")
-        .flatMap((a) => [str(a, "prompt"), str(a, "lastAssistantMessage"), str(a, "toolInput")])
-        .filter((t): t is string => !!t),
     });
   }
   return sessions;

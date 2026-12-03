@@ -133,7 +133,7 @@
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "markdownDescription": "会話名しか無い AI セッションに、ログイン済みの `claude` CLI（Haiku）で短い題名を作って付ける。作った題名はセッションごとに保存して固定する。"
+          "markdownDescription": "Claude Code や Codex が題名を付けていない会話に、ログイン済みの `claude` CLI（Haiku）で短い題名を作って付ける。作った題名は会話ごとに保存して固定する。オフの間は会話の冒頭を出す。"
         },
         "orcaBuild.claudePath": {
           "type": "string",

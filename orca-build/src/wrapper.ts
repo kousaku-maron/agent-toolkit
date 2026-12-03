@@ -5,7 +5,8 @@ import { execFile } from "node:child_process";
 import type { Dirent } from "node:fs";
 import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import type { RepoNode, Session, SessionStatus } from "./model";
+import { conversationOpening, type RepoNode, type Session, type TitleRequest } from "./model";
+import type { Creator } from "./transcripts";
 
 /** Reads `target_repo=<name>` from a `.pstack-wrapper` file. */
 export function parsePstackWrapper(text: string): string | undefined {
@@ -43,26 +44,6 @@ export function parseWorktreePorcelain(text: string): GitWorktree[] {
     });
   }
   return result;
-}
-
-/** Files changed this recently make a worktree look busy. */
-export const ACTIVE_WINDOW_MS = 5 * 60_000;
-
-/**
- * Estimated marker for a worktree Orca does not track:
- * - running: an agent working in the wrapper's Orca sessions mentions the worktree folder name
- * - active:  a file in the worktree changed within ACTIVE_WINDOW_MS
- * - done:    otherwise
- */
-export function estimateStatus(
-  worktreeName: string,
-  lastModified: number,
-  now: number,
-  workingAgentText: readonly string[],
-): SessionStatus {
-  if (workingAgentText.some((t) => t.includes(worktreeName))) return "running";
-  if (lastModified > 0 && now - lastModified < ACTIVE_WINDOW_MS) return "active";
-  return "done";
 }
 
 const SKIP_DIRS = new Set([
@@ -152,6 +133,57 @@ async function readTarget(repoPath: string): Promise<string | undefined> {
   }
 }
 
+/** The conversations that ran `git worktree add` for each worktree, by path, oldest first (ConversationIndex.creators). */
+export type CreatorsOf = (wrapperRoot: string) => Promise<ReadonlyMap<string, readonly Creator[]>>;
+
+export const AGENT_LABEL: Record<Creator["conversation"]["agent"], string> = { claude: "Claude Code", codex: "Codex" };
+
+/** A log line is written just before its command runs; this much slack covers clocks and slow commands. */
+const CREATED_SLACK_MS = 5 * 60_000;
+
+/**
+ * The conversation that made the worktree that is there now: the latest add
+ * before the worktree's `.git` file was written (a path can be reused after
+ * `git worktree remove`), else the oldest add.
+ */
+export function pickCreator(creators: readonly Creator[], createdAt: number | undefined): Creator | undefined {
+  const before = createdAt === undefined ? [] : creators.filter((c) => c.at <= createdAt + CREATED_SLACK_MS);
+  return before.at(-1) ?? creators[0];
+}
+
+function localDate(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
+ * The titles of a worktree made by `creator`: the agent's own title, what a
+ * generated one is made from (stored per conversation), and the opening of
+ * its first request to show until then.
+ */
+export function creatorTitle(
+  creator: Creator,
+): Pick<Session, "agentTitle" | "titleRequest" | "titleOrigin"> & Partial<Pick<Session, "name" | "titleSource">> {
+  const { agent, id } = creator.conversation;
+  const date = creator.at > 0 ? `（${localDate(creator.at)}）` : "";
+  const titleRequest: TitleRequest | undefined = creator.firstPrompt
+    ? { key: `${agent}:${id}`, firstPrompt: creator.firstPrompt, lastReply: creator.lastReply }
+    : undefined;
+  const opening = creator.firstPrompt && conversationOpening(creator.firstPrompt);
+  return {
+    ...(opening ? { name: opening, titleSource: "conversation" as const } : {}),
+    agentTitle: creator.title,
+    titleRequest,
+    titleOrigin: `${AGENT_LABEL[agent]} の会話 ${id.slice(0, 8)}${date}`,
+  };
+}
+
+/** When the worktree was made: its `.git` file is written by `git worktree add` and not touched after. */
+async function createdAt(worktree: string): Promise<number | undefined> {
+  return stat(join(worktree, ".git")).then((s) => s.mtimeMs, () => undefined);
+}
+
 /** git and file scans are slow next to a 5 s refresh, so their results are reused this long. */
 export const CACHE_TTL_MS = 30_000;
 
@@ -164,7 +196,11 @@ export class WrappedWorktrees {
   private readonly worktrees = new Map<string, Cached<GitWorktree[]>>();
   private readonly activity = new Map<string, Cached<number>>();
 
-  constructor(private readonly now: () => number = Date.now) {}
+  /** `creators` finds the conversation that made each worktree; without it, rows keep their folder names. */
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly creators: CreatorsOf = async () => new Map(),
+  ) {}
 
   /** Forget cached git listings and scans (after a settings change). */
   clear(): void {
@@ -173,7 +209,9 @@ export class WrappedWorktrees {
   }
 
   /**
-   * Adds the wrapped worktrees to each repo that is a pstack wrapper.
+   * Adds the wrapped worktrees to each repo that is a pstack wrapper, and drops
+   * the wrapper's own main checkout row (agents there work on the wrapped
+   * worktrees, which have rows of their own).
    * `overrides` maps a repo path to its real checkout folder (absolute, or
    * relative to the repo) for repos without a `.pstack-wrapper` file.
    */
@@ -183,26 +221,30 @@ export class WrappedWorktrees {
         const target = overrides[node.repo.path] ?? (await readTarget(node.repo.path));
         if (!target) return node;
         const checkout = resolve(node.repo.path, target);
-        const extra = await this.sessionsFor(node, checkout);
-        if (extra.length === 0) return node;
-        const sessions = [...node.sessions, ...extra].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+        const extra = await this.sessionsFor(node, checkout, await this.creators(node.repo.path).catch(() => new Map()));
+        const own = node.sessions.filter((s) => resolve(s.path) !== resolve(node.repo.path));
+        const sessions = [...own, ...extra].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
         return { ...node, sessions };
       }),
     );
   }
 
-  private async sessionsFor(node: RepoNode, checkout: string): Promise<Session[]> {
+  private async sessionsFor(
+    node: RepoNode,
+    checkout: string,
+    creators: ReadonlyMap<string, readonly Creator[]>,
+  ): Promise<Session[]> {
     const listed = await this.cached(this.worktrees, checkout, async () =>
       parseWorktreePorcelain(await git(checkout, ["worktree", "list", "--porcelain"])),
     ).catch(() => []);
     const known = new Set(node.sessions.map((s) => s.path));
-    const agentText = node.sessions.flatMap((s) => s.workingAgentText);
     const wanted = listed.filter((w) => !w.prunable && resolve(w.path) !== checkout && !known.has(w.path));
     return Promise.all(
       wanted.map(async (w) => {
         const name = basename(w.path);
         const lastModified = await this.cached(this.activity, w.path, () => latestModified(w.path));
-        const status = estimateStatus(name, lastModified, this.now(), agentText);
+        const made = creators.get(resolve(w.path));
+        const creator = made && pickCreator(made, await createdAt(w.path));
         return {
           worktreeId: `pstack:${w.path}`,
           repoId: node.repo.id,
@@ -211,16 +253,13 @@ export class WrappedWorktrees {
           worktreeName: name,
           path: w.path,
           branch: w.branch ?? `detached HEAD${w.head ? ` (${w.head.slice(0, 7)})` : ""}`,
-          status,
+          status: "none",
           lastActivityAt: lastModified,
-          lastPrompt: undefined,
+          lastPrompt: creator?.firstPrompt?.replace(/\s+/g, " ").trim(),
           lastMessage: undefined,
-          workingAgentText: [],
-          note:
-            "pstack のラッパーの worktree。Orca に無いので状態は推定" +
-            (status === "running"
-              ? "（ラッパーで動いているエージェントの依頼・返事にこの名前がある）"
-              : "（ファイルの最終更新から。5 分以内なら動いていそう）"),
+          note: "pstack のラッパーの worktree。Orca に無いので状態の印は出さない（経過時間はファイルの最終更新から）",
+          // Last, so the conversation's opening replaces the folder name.
+          ...(creator && creatorTitle(creator)),
         } satisfies Session;
       }),
     );
