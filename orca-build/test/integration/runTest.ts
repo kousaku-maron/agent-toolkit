@@ -120,8 +120,23 @@ async function main(): Promise<void> {
       "orcaBuild.generateTitles": false,
     }),
   );
+  // The open folder: a clone whose branch has one commit on top of origin/main, for the diff base selector.
+  const origin = join(sandbox, "origin.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
   const workspace = join(sandbox, "workspace");
-  mkdirSync(workspace);
+  execFileSync("git", ["clone", "-q", origin, workspace], { stdio: "ignore" });
+  const ws = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: workspace, stdio: "ignore" });
+  writeFileSync(join(workspace, "base.txt"), "one\ntwo\n");
+  ws("add", ".");
+  ws("commit", "-q", "-m", "init");
+  ws("push", "-q", "origin", "main");
+  ws("remote", "set-head", "origin", "main");
+  ws("checkout", "-q", "-b", "feature");
+  writeFileSync(join(workspace, "base.txt"), "one\nTWO\n");
+  writeFileSync(join(workspace, "pr.txt"), "added in the PR\n");
+  ws("add", ".");
+  ws("commit", "-q", "-m", "feature work");
 
   await runTests({
     version: process.env.VSCODE_TEST_VERSION ?? "stable",

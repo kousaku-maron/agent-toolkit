@@ -22,12 +22,14 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": true,
-      "description": "ワークスペースの中身は読まず、実行するのはマシン単位の設定で決まる orca・git・claude だけなので、制限モードでも動かす。"
+      "description": "サイドバーはワークスペースの中身を読まず、実行するのはマシン単位の設定で決まる orca・git・claude だけなので、制限モードでも動かす。差分の比較先（ステータスバー）は、リポジトリの設定で git がコマンドを実行しうるので、信頼したフォルダでだけ動く。"
     },
     "virtualWorkspaces": false
   },
   "main": "./dist/extension.js",
-  "activationEvents": [],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "contributes": {
     "viewsContainers": {
       "activitybar": [
@@ -68,6 +70,16 @@
       {
         "command": "orcaBuild.addSessionToWorkspace",
         "title": "Add Folder to Workspace",
+        "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.diffBase.pick",
+        "title": "差分の比較先を選ぶ",
+        "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.diffBase.fetch",
+        "title": "マージ先を取得し直す（git fetch）",
         "category": "Orca Build"
       }
     ],

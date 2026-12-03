@@ -4,6 +4,7 @@ import * as vscode from "vscode";
 import { expandHome, OrcaCli } from "./orca";
 import { parseEffort, runClaude } from "./claude";
 import { CollapsedRepos } from "./collapsed";
+import { DiffBaseController } from "./diffbase/controller";
 import { SessionsStore, type TreeSource } from "./store";
 import { applyTitles, TitleGenerator, titleRequests, withAgentTitles } from "./titles";
 import { folderUriParts } from "./uri";
@@ -68,6 +69,7 @@ export interface OrcaBuildApi {
   readonly store: SessionsStore;
   readonly view: SessionsView;
   readonly titles: TitleGenerator;
+  readonly diffBase: DiffBaseController;
 }
 
 export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
@@ -156,8 +158,11 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
     ),
   );
 
+  const diffBase = new DiffBaseController(context.workspaceState);
+  context.subscriptions.push(diffBase);
+
   schedule();
-  return { store, view, titles };
+  return { store, view, titles, diffBase };
 }
 
 export function deactivate(): void {}

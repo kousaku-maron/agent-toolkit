@@ -1,4 +1,5 @@
 import * as assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { appendFileSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import Mocha from "mocha";
@@ -148,6 +149,46 @@ function tests(): void {
     test("refuses to open a folder that does not exist", async () => {
       await activate();
       await vscode.commands.executeCommand("orcaBuild.openSessionInNewWindow", rowContext("/nonexistent/worktree"));
+    });
+
+    test("diff base: PR 全体 by default, then 通常, このコミットから and 未 push", async () => {
+      const api = await activate();
+      await api.diffBase.ready;
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      assert.ok(folder);
+      const root = folder.uri.fsPath;
+      const current = () => api.diffBase.snapshot.get(root);
+      const changed = () => (current()?.state?.state === "ready" ? current()?.changes : current()?.state?.state);
+
+      // PR 全体: the commit on the branch, from the fork point with origin/main.
+      assert.deepEqual(current()?.choice, { kind: "pr" });
+      assert.deepEqual(changed(), ["A pr.txt", "M base.txt"]);
+      const original = await vscode.workspace.openTextDocument(vscode.Uri.file(join(root, "base.txt")).with({ scheme: "orcabuild-base" }));
+      assert.equal(original.getText(), "one\ntwo\n");
+
+      // A saved edit shows up without a manual refresh.
+      const notes = vscode.Uri.file(join(root, "notes.txt"));
+      await vscode.workspace.fs.writeFile(notes, new TextEncoder().encode("draft\n"));
+      await until(() => (changed()?.includes("U notes.txt") ? true : undefined), "untracked file in the diff");
+
+      try {
+        await api.diffBase.select(folder, { kind: "off" });
+        assert.equal(current()?.state, undefined);
+
+        const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+        await api.diffBase.select(folder, { kind: "commit", sha: head, subject: "feature work" });
+        assert.deepEqual(changed(), ["U notes.txt"]);
+
+        // The branch has no upstream: 未 push says so instead of showing a diff.
+        await api.diffBase.select(folder, { kind: "unpushed" });
+        const state = current()?.state;
+        assert.equal(state?.state, "error");
+        assert.match(state?.state === "error" ? state.message : "", /upstream がありません/);
+      } finally {
+        await vscode.workspace.fs.delete(notes);
+        await api.diffBase.select(folder, { kind: "pr" });
+      }
+      assert.deepEqual(changed(), ["A pr.txt", "M base.txt"]);
     });
   });
 }
