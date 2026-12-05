@@ -1,0 +1,66 @@
+/* The Explorer section. Colors and type follow the VS Code theme. */
+body {
+  margin: 0;
+  padding: 0;
+  color: var(--vscode-foreground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+  font-weight: var(--vscode-font-weight);
+}
+
+#root {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 8px 20px 12px;
+}
+
+.block[hidden],
+.line[hidden],
+.bar[hidden] {
+  display: none;
+}
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+h2 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--vscode-descriptionForeground);
+}
+
+h2 .folder {
+  text-transform: none;
+  font-weight: normal;
+  letter-spacing: normal;
+}
+
+.line {
+  margin: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.muted {
+  color: var(--vscode-descriptionForeground);
+}
+
+.bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--vscode-input-background, var(--vscode-editorWidget-background));
+  overflow: hidden;
+}
+
+.bar .fill {
+  width: 0;
+  height: 100%;
+  background: var(--vscode-progressBar-background);
+}

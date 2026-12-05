@@ -4,6 +4,7 @@ import { join } from "node:path";
 import Mocha from "mocha";
 import * as vscode from "vscode";
 import type { OrcaBuildApi } from "../../src/extension";
+import type { ViewedState } from "../../src/changes/protocol";
 import type { Row, RowContext } from "../../src/protocol";
 
 async function activate(): Promise<OrcaBuildApi> {
@@ -184,6 +185,86 @@ function tests(): void {
         await api.diffBase.select(folder, { kind: "pr" });
       }
       assert.deepEqual(changed(), ["A pr.txt", "M base.txt"]);
+    });
+
+    test("Explorer section: follows the status bar's choice", async () => {
+      const api = await activate();
+      await api.diffBase.ready;
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      assert.ok(folder);
+      const viewed = (want: (v: ViewedState) => boolean, what: string) =>
+        until(() => {
+          const state = api.changes.lastState;
+          return state?.type === "state" && want(state.viewed) ? state.viewed : undefined;
+        }, what);
+
+      assert.deepEqual(await viewed((v) => v.kind === "progress", "progress in the pane"), {
+        kind: "progress",
+        viewed: 0,
+        total: 2,
+        text: "0 / 2 viewed",
+      });
+      try {
+        // The status bar's picker ends in select().
+        await api.diffBase.select(folder, { kind: "off" });
+        await until(() => (api.changes.lastState?.type === "message" && api.changes.lastState.message.startsWith("Diff is off.") ? true : undefined), "Off in the pane");
+        await api.diffBase.select(folder, { kind: "unpushed" });
+        await viewed((v) => v.kind === "note" && v.text === "This branch has no upstream branch.", "Unpushed error in the pane");
+      } finally {
+        await api.diffBase.select(folder, { kind: "pr" });
+      }
+      await viewed((v) => v.kind === "progress", "progress back in the pane");
+    });
+
+    test("Viewed: a mark shows as a badge and in the progress, survives identical bytes, and drops on an edit", async () => {
+      const api = await activate();
+      await api.diffBase.ready;
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      assert.ok(folder);
+      const root = folder.uri.fsPath;
+      const pr = vscode.Uri.file(join(root, "pr.txt"));
+      const notes = vscode.Uri.file(join(root, "notes.txt"));
+      const progress = () => {
+        const state = api.changes.lastState;
+        return state?.type === "state" && state.viewed.kind !== "hidden" ? state.viewed.text : undefined;
+      };
+      const badge = () => api.viewed.decoration(pr)?.badge;
+      const write = (uri: vscode.Uri, text: string) => vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(text));
+      await until(() => (progress() === "0 / 2 viewed" ? true : undefined), "nothing viewed");
+
+      try {
+        await vscode.commands.executeCommand("orcaBuild.viewed.mark", pr);
+        assert.equal(badge(), "✓");
+        await until(() => (progress() === "1 / 2 viewed" ? true : undefined), "1 / 2 viewed");
+
+        // Same bytes written again (a save without changes): still Viewed once the diff has refreshed.
+        await write(pr, "added in the PR\n");
+        await write(notes, "draft\n");
+        await until(() => (progress() === "1 / 3 viewed" ? true : undefined), "the refresh that sees notes.txt");
+        await new Promise((r) => setTimeout(r, 500));
+        assert.equal(badge(), "✓");
+
+        // Different content: back to Unviewed.
+        await write(pr, "edited by the AI\n");
+        await until(() => (progress() === "0 / 3 viewed" ? true : undefined), "the mark to drop");
+        assert.equal(badge(), undefined);
+
+        // Off hides badges and keeps the mark for when it comes back on.
+        await vscode.commands.executeCommand("orcaBuild.viewed.mark", pr);
+        assert.equal(badge(), "✓");
+        await api.diffBase.select(folder, { kind: "off" });
+        assert.equal(badge(), undefined);
+        await api.diffBase.select(folder, { kind: "pr" });
+        assert.equal(badge(), "✓");
+
+        // The SCM view passes resource states.
+        await vscode.commands.executeCommand("orcaBuild.viewed.unmark", { resourceUri: pr });
+        assert.equal(badge(), undefined);
+      } finally {
+        await write(pr, "added in the PR\n");
+        await vscode.workspace.fs.delete(notes).then(undefined, () => undefined);
+        await api.diffBase.select(folder, { kind: "pr" });
+      }
     });
   });
 }

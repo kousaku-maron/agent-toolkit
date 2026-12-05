@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
-import { renderHtml } from "./html";
+import { renderHtml, SESSIONS_BODY } from "./html";
 import type { FromWebview, ToWebview } from "./protocol";
 import { buildRows } from "./rows";
 import type { CollapsedRepos } from "./collapsed";
@@ -39,6 +39,8 @@ export class SessionsView implements vscode.WebviewViewProvider {
       scriptUri: view.webview.asWebviewUri(vscode.Uri.joinPath(dist, "webview.js")).toString(),
       styleUri: view.webview.asWebviewUri(vscode.Uri.joinPath(dist, "sidebar.css")).toString(),
       codiconUri: view.webview.asWebviewUri(vscode.Uri.joinPath(dist, "codicons", "codicon.css")).toString(),
+      lang: "ja",
+      body: SESSIONS_BODY,
     });
     view.webview.onDidReceiveMessage((message: FromWebview) => {
       if (message.type === "ready") this.post();

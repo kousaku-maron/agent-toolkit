@@ -104,7 +104,7 @@ Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`�
 | PR changes（既定） | 比べるブランチと今の HEAD の分岐点（`git merge-base HEAD <ブランチ>`）。比べるブランチは次の順に決める: (1) ブランチに PR があれば、`gh pr view` の `baseRefName` の `origin/<マージ先>`（`PR base`）。(2) PR が無ければ、そのブランチの reflog の最初の項目「branch: Created from <ref>」の分岐元（`branched from`。`origin/main` やローカルのブランチ。worktree でも共通の `.git` の reflog を読む）。分岐元がローカルのブランチなら、upstream ではなくローカルのまま使う（親のブランチに未 push のコミットがあっても、分岐点がずれないため）。(3) 取れない（reflog が無い、HEAD や SHA から作った、分岐元のブランチが消えた）ときは `origin/HEAD`（無ければ `main`・`master`。`default branch`）。メニューに `vs origin/main (PR base)`、ツールチップに `Comparing with origin/main (PR base). Click to change.` のように出る |
 | Unpushed | upstream と HEAD の分岐点（`vs origin/<ブランチ>`）。upstream が無いブランチでは `No upstream branch` と出て選べない |
 
-- 選択は worktree（ワークスペースのフォルダ）ごとに `workspaceState` に覚える。以前の版で選んだ「このコミットから」は PR changes に戻る。マルチルートでは、アクティブなエディターのフォルダ（無ければ最初のフォルダ）の分を出す。
+- 選択は worktree（ワークスペースのフォルダ）ごとに `workspaceState` に覚える。以前の版で選んだ「このコミットから」は PR changes に戻る。マルチルートでは、アクティブなエディターのフォルダ（無ければ最初のフォルダ）の分を出す。エクスプローラーの「Orca Build」の欄（下の「エクスプローラーの Orca Build と Viewed」）も同じフォルダの分を出す。
 - エクスプローラー: 起点から変わったファイルを、標準の git と同じ配色テーマ色（`gitDecoration.modifiedResourceForeground` など）と `M`・`A`・`D`・`R`・`U`（追跡外）・`!`（競合）のバッジで塗る。フォルダにも伝わる。
 - 行の色帯: 起点の中身（`orcabuild-base:` で `git show <起点>:<パス>` を返す）を元にした Quick Diff。ソース管理ビューにも `Diff: PR` が出て、`Changes since origin/main` の一覧を押すと `<ファイル名> (origin/main ↔ Working Tree)` の差分を開く。
 - 更新: ファイルの保存・作成・削除と、git の HEAD・index・refs の変化で取り直す。自動では fetch しない。マージ先を最新にするときはメニューの `Fetch`（`git fetch`）。
@@ -115,6 +115,37 @@ Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`�
 
 - エクスプローラー: 両方に当たるファイルはバッジが `M, A` のように並ぶ（git が先、こちらが後）。色は git のほうが勝つ。未コミットの変更が無いファイルは、こちらの色とバッジだけ。標準側を消すには `git.decorations.enabled` を切るしかない。
 - 行の色帯: 両方の色帯が重なって出る。PR changes の差分は未コミットの変更をほぼ含むので、見た目はこちらだけのときとほぼ同じ。標準側は、行番号の右クリック →「Diff Decorations」で Quick Diff ごとに消せる（VS Code が覚える）。
+
+## エクスプローラーの Orca Build と Viewed
+
+エクスプローラー（Outline・Timeline と同じ並び）に「Orca Build」の欄（WebviewView `orcaBuild.changes`）が出る。Activity Bar の Orca Build（Repositories）とは別。表示は英語だけ。
+
+```
+ORCA BUILD
+ VIEWED
+ ━━━━━━━━━━━━──────────
+ 3 / 11 viewed
+```
+
+- 比較先は欄では選ばない。下のステータスバーの `Diff: …`（上の「差分の比較先」）で選び、欄はその起点からの差分を出す。
+- Viewed: 起点から変わったファイル（消えたファイルも数える）のうち、Viewed の印が付いた数（`3 / 11 viewed`）と棒。起点が取れないときはその理由（例 `This branch has no upstream branch.`）。読み込み中は出さない。
+- ステータスバーで比較先が Off のときは `Diff is off. Turn it on in the status bar to review changes.` とだけ出て、VIEWED の見出しも出ない。Off 以外に戻すと元に戻る。
+- 信頼したフォルダの git リポジトリが無いときは `Open a trusted git repository folder to compare changes.` とだけ出る。
+
+Viewed は GitHub の PR の「Viewed」と同じく、見終わったファイルに付ける印。
+
+- 付け外し: 起点から変わったファイルにだけ出る。
+  - エクスプローラーのファイルの右クリック:「Mark as Viewed」／「Mark as Unviewed」
+  - ソース管理ビューの `Changes since …` の一覧: 行の右の丸（codicon `circle-large-outline`）／塗りのチェック（`pass-filled`）と、右クリック。差分で消えたファイルにも付けられる
+  - エディターの右上（タイトルバー）の同じアイコン
+  - コマンドパレット「Orca Build: Mark as Viewed」／「Mark as Unviewed」（アクティブなエディターのファイル）
+  - キーボードショートカットは無い
+- 印の見え方: エクスプローラーとソース管理ビューで `✓` のバッジ（`✓, M` のように git や差分の比較先のバッジと並ぶ。フォルダには伝わらない）。ソース管理ビューでは行が薄くなり、ツールチップに `Viewed`。
+- 中身が変わると外れる: 印を付けたときのファイルの中身の sha256 を覚え、今の中身と違えば自動で外す（AI の編集も手の編集も同じ）。同じ中身で保存し直しただけなら外れない。ファイルを消すと外れる。差分で消えたファイルの印は「無い」ことを覚え、ファイルが戻れば外れる。差分から外れた消えたファイルの印は捨てる。確かめるのは、差分を取り直すたび（保存・ファイルの変化・git の変化）と、フォルダを開いたとき（VS Code を閉じている間の編集も拾う）、Off から戻したとき。
+- 保存: ワークスペースのフォルダごと（`workspaceState`、リポジトリからの相対パスで識別）。リポジトリには何も書かない。PR changes と Unpushed で同じ印を使う（Unpushed で差分に出ないファイルの印も消えない）。Off の間はバッジもコマンドも出ない（印は残り、戻すと出る）。
+- ファイルの中身は保存されたディスク上のものを見る（未保存の編集は数えない）。
+
+`resourcePath in orcaBuild.viewed.unviewed` のように、変わったファイルのパスを入れたコンテキストキー（`setContext`）でメニューを出し分ける。ソース管理ビューは行の `contextValue`（`viewed` / `unviewed`）で出し分ける。VS Code 1.149 で、エクスプローラーの右クリック、ソース管理ビューの行のボタンと右クリック、エディターのタイトルバー、コマンドパレットのどれにも出ることを確かめた。
 
 ## 操作
 

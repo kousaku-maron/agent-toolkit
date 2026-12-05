@@ -48,6 +48,14 @@
           "name": "Repositories",
           "icon": "resources/orca.svg"
         }
+      ],
+      "explorer": [
+        {
+          "type": "webview",
+          "id": "orcaBuild.changes",
+          "name": "Orca Build",
+          "contextualTitle": "Orca Build"
+        }
       ]
     },
     "commands": [
@@ -81,6 +89,18 @@
         "command": "orcaBuild.diffBase.fetch",
         "title": "Fetch to Update the Diff Base",
         "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.viewed.mark",
+        "title": "Mark as Viewed",
+        "category": "Orca Build",
+        "icon": "$(circle-large-outline)"
+      },
+      {
+        "command": "orcaBuild.viewed.unmark",
+        "title": "Mark as Unviewed",
+        "category": "Orca Build",
+        "icon": "$(pass-filled)"
       }
     ],
     "menus": {
@@ -89,6 +109,52 @@
           "command": "orcaBuild.refresh",
           "when": "view == orcaBuild.sessions",
           "group": "navigation"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "orcaBuild.viewed.mark",
+          "when": "!explorerResourceIsFolder && resourcePath in orcaBuild.viewed.unviewed",
+          "group": "3_compare@10"
+        },
+        {
+          "command": "orcaBuild.viewed.unmark",
+          "when": "!explorerResourceIsFolder && resourcePath in orcaBuild.viewed.viewed",
+          "group": "3_compare@10"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "orcaBuild.viewed.mark",
+          "when": "resourcePath in orcaBuild.viewed.unviewed",
+          "group": "navigation"
+        },
+        {
+          "command": "orcaBuild.viewed.unmark",
+          "when": "resourcePath in orcaBuild.viewed.viewed",
+          "group": "navigation"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "command": "orcaBuild.viewed.mark",
+          "when": "scmProvider == orcaBuild.diffBase && scmResourceState == unviewed",
+          "group": "inline"
+        },
+        {
+          "command": "orcaBuild.viewed.unmark",
+          "when": "scmProvider == orcaBuild.diffBase && scmResourceState == viewed",
+          "group": "inline"
+        },
+        {
+          "command": "orcaBuild.viewed.mark",
+          "when": "scmProvider == orcaBuild.diffBase && scmResourceState == unviewed",
+          "group": "viewed"
+        },
+        {
+          "command": "orcaBuild.viewed.unmark",
+          "when": "scmProvider == orcaBuild.diffBase && scmResourceState == viewed",
+          "group": "viewed"
         }
       ],
       "commandPalette": [
@@ -103,6 +169,14 @@
         {
           "command": "orcaBuild.addSessionToWorkspace",
           "when": "false"
+        },
+        {
+          "command": "orcaBuild.viewed.mark",
+          "when": "resourcePath in orcaBuild.viewed.unviewed"
+        },
+        {
+          "command": "orcaBuild.viewed.unmark",
+          "when": "resourcePath in orcaBuild.viewed.viewed"
         }
       ],
       "webview/context": [

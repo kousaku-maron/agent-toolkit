@@ -1,0 +1,29 @@
+// The Explorer section's words, from the active folder's diff base. No `vscode` import.
+import type { BaseChoice } from "../diffbase/git";
+import type { DiffState } from "../diffbase/present";
+import type { ToChanges, ViewedState } from "./protocol";
+
+export interface ChangesInput {
+  readonly choice: BaseChoice;
+  readonly state: DiffState | undefined;
+  readonly folder: string | undefined;
+  readonly progress: { readonly viewed: number; readonly total: number };
+}
+
+export const NO_REPOSITORY = "Open a trusted git repository folder to compare changes.";
+export const DIFF_OFF = "Diff is off. Turn it on in the status bar to review changes.";
+
+export function changesState(input: ChangesInput | undefined): ToChanges {
+  if (!input) return { type: "message", message: NO_REPOSITORY };
+  const { choice, state, progress } = input;
+  if (choice.kind === "off") return { type: "message", message: DIFF_OFF };
+  const viewed: ViewedState =
+    state?.state === "error"
+      ? { kind: "note", text: `${state.message}.` }
+      : state?.state !== "ready"
+        ? { kind: "hidden" }
+        : progress.total === 0
+          ? { kind: "note", text: "No changed files." }
+          : { kind: "progress", ...progress, text: `${progress.viewed} / ${progress.total} viewed` };
+  return { type: "state", folder: input.folder, viewed };
+}

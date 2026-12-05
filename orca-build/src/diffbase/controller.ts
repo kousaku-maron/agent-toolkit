@@ -4,6 +4,7 @@ import * as vscode from "vscode";
 import { BASE_SCHEME, FolderDiff } from "./folder";
 import { parseChoice, upstreamOf, type BaseChoice } from "./git";
 import { baseName, CHANGE_LOOK, choiceLabel, statusBar, type DiffState } from "./present";
+import type { ViewedMarks } from "../viewed/store";
 
 const STATE_KEY = "orcaBuild.diffBase";
 const FETCH_TIMEOUT_MS = 5 * 60_000;
@@ -15,17 +16,27 @@ export class DiffBaseController implements vscode.Disposable {
   private readonly status = vscode.window.createStatusBarItem("orcaBuild.diffBase", vscode.StatusBarAlignment.Left, 10);
   private readonly decorationsChanged = new vscode.EventEmitter<vscode.Uri[]>();
   private readonly originalsChanged = new vscode.EventEmitter<vscode.Uri>();
+  private readonly didChange = new vscode.EventEmitter<void>();
+  /** Any folder's choice, state or changed files, or the active folder changed. */
+  readonly onDidChange = this.didChange.event;
   private readonly disposables: vscode.Disposable[] = [];
   /** Resolves when the folders open at activation have loaded once. */
   readonly ready: Promise<void>;
 
-  constructor(private readonly memento: vscode.Memento) {
+  constructor(
+    private readonly memento: vscode.Memento,
+    private readonly marks: ViewedMarks,
+  ) {
     this.status.name = "Orca Build: Diff Base";
     this.status.command = "orcaBuild.diffBase.pick";
     this.disposables.push(
       this.status,
       this.decorationsChanged,
       this.originalsChanged,
+      this.didChange,
+      marks.onChange(() => {
+        for (const diff of this.folders.values()) diff.restyle();
+      }),
       vscode.window.registerFileDecorationProvider({
         onDidChangeFileDecorations: this.decorationsChanged.event,
         provideFileDecoration: (uri) => this.decoration(uri),
@@ -40,7 +51,7 @@ export class DiffBaseController implements vscode.Disposable {
       vscode.workspace.onDidSaveTextDocument((doc) => void this.folderOf(doc.uri)?.refresh()),
       vscode.window.onDidChangeActiveTextEditor(() => this.render()),
       vscode.commands.registerCommand("orcaBuild.diffBase.pick", () => this.pick()),
-      vscode.commands.registerCommand("orcaBuild.diffBase.fetch", () => this.fetch(this.activeFolder())),
+      vscode.commands.registerCommand("orcaBuild.diffBase.fetch", () => this.fetch(this.active)),
     );
     this.ready = this.syncFolders();
   }
@@ -57,6 +68,10 @@ export class DiffBaseController implements vscode.Disposable {
         },
       ]),
     );
+  }
+
+  get diffs(): Iterable<FolderDiff> {
+    return this.folders.values();
   }
 
   async select(folder: vscode.WorkspaceFolder, choice: BaseChoice): Promise<void> {
@@ -92,7 +107,13 @@ export class DiffBaseController implements vscode.Disposable {
     try {
       const choice = parseChoice(this.storedChoices()[key]);
       const save = (c: BaseChoice) => this.memento.update(STATE_KEY, { ...this.storedChoices(), [key]: c });
-      const diff = await FolderDiff.open(folder, choice, save, (uris) => this.changed(diff, uris));
+      const diff = await FolderDiff.open(
+        folder,
+        choice,
+        save,
+        (uris) => this.changed(diff, uris),
+        (repoPath) => this.marks.isViewed(key, repoPath),
+      );
       if (!diff) return;
       // The folder may have left the workspace, or the extension stopped, while git answered.
       if (this.disposed || !workspaceFolders().has(key)) return diff.dispose();
@@ -112,13 +133,13 @@ export class DiffBaseController implements vscode.Disposable {
     this.render();
   }
 
-  private folderOf(uri: vscode.Uri): FolderDiff | undefined {
+  folderOf(uri: vscode.Uri): FolderDiff | undefined {
     const folder = vscode.workspace.getWorkspaceFolder(uri.with({ scheme: "file" }));
     return folder && this.folders.get(folder.uri.toString());
   }
 
-  /** The folder the status bar speaks for: the active editor's, else the first. */
-  private activeFolder(): FolderDiff | undefined {
+  /** The folder the status bar and the Explorer section speak for: the active editor's, else the first. */
+  get active(): FolderDiff | undefined {
     const uri = vscode.window.activeTextEditor?.document.uri;
     return (uri && this.folderOf(uri)) ?? this.folders.values().next().value;
   }
@@ -140,7 +161,8 @@ export class DiffBaseController implements vscode.Disposable {
   }
 
   private render(): void {
-    const diff = this.activeFolder();
+    this.didChange.fire();
+    const diff = this.active;
     if (!diff) return this.status.hide();
     const { text, tooltip } = statusBar(diff.choice, diff.state);
     this.status.text = text;
@@ -149,7 +171,7 @@ export class DiffBaseController implements vscode.Disposable {
   }
 
   private async pick(): Promise<void> {
-    const diff = this.activeFolder();
+    const diff = this.active;
     if (!diff) {
       void vscode.window.showInformationMessage("Open a trusted git repository folder to compare changes.");
       return;

@@ -4,12 +4,15 @@ import * as vscode from "vscode";
 import { expandHome, OrcaCli } from "./orca";
 import { parseEffort, runClaude } from "./claude";
 import { CollapsedRepos } from "./collapsed";
+import { ChangesView } from "./changes/view";
 import { DiffBaseController } from "./diffbase/controller";
 import { SessionsStore, type TreeSource } from "./store";
 import { applyTitles, TitleGenerator, titleRequests, withAgentTitles } from "./titles";
 import { folderUriParts } from "./uri";
 import { SessionsView } from "./view";
 import { ConversationIndex } from "./transcripts";
+import { ViewedController } from "./viewed/controller";
+import { ViewedMarks } from "./viewed/store";
 import { WrappedWorktrees } from "./wrapper";
 
 type OpenMode = "sameWindow" | "newWindow" | "addToWorkspace";
@@ -70,6 +73,8 @@ export interface OrcaBuildApi {
   readonly view: SessionsView;
   readonly titles: TitleGenerator;
   readonly diffBase: DiffBaseController;
+  readonly viewed: ViewedController;
+  readonly changes: ChangesView;
 }
 
 export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
@@ -158,11 +163,14 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
     ),
   );
 
-  const diffBase = new DiffBaseController(context.workspaceState);
-  context.subscriptions.push(diffBase);
+  const marks = new ViewedMarks(context.workspaceState);
+  const diffBase = new DiffBaseController(context.workspaceState, marks);
+  const viewed = new ViewedController(marks, diffBase);
+  const changes = new ChangesView(context.extensionUri, diffBase, viewed, marks);
+  context.subscriptions.push(diffBase, viewed, changes, vscode.window.registerWebviewViewProvider(ChangesView.id, changes));
 
   schedule();
-  return { store, view, titles, diffBase };
+  return { store, view, titles, diffBase, viewed, changes };
 }
 
 export function deactivate(): void {}

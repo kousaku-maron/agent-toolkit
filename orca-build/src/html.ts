@@ -1,4 +1,4 @@
-// Pure: the sidebar webview's HTML shell. Rows are drawn by dist/webview.js.
+// Pure: the webviews' HTML shell. Their scripts draw the rest.
 
 export interface HtmlParts {
   /** `webview.cspSource` */
@@ -7,7 +7,17 @@ export interface HtmlParts {
   readonly scriptUri: string;
   readonly styleUri: string;
   readonly codiconUri: string;
+  readonly lang: string;
+  /** Static markup the script fills in. */
+  readonly body: string;
 }
+
+/** The Repositories view's body: rows are drawn by dist/webview.js. */
+export const SESSIONS_BODY = `<div id="list" role="tree" tabindex="0" aria-label="Repositories"></div>
+<p id="message" hidden></p>`;
+
+/** The Explorer section's body: drawn by dist/changes.js. */
+export const CHANGES_BODY = `<main id="root" aria-label="Orca Build"></main>`;
 
 export function renderHtml(p: HtmlParts): string {
   const csp = [
@@ -17,7 +27,7 @@ export function renderHtml(p: HtmlParts): string {
     `script-src 'nonce-${p.nonce}'`,
   ].join("; ");
   return `<!DOCTYPE html>
-<html lang="ja">
+<html lang="${p.lang}">
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
@@ -26,8 +36,7 @@ export function renderHtml(p: HtmlParts): string {
 <link rel="stylesheet" href="${p.styleUri}">
 </head>
 <body>
-<div id="list" role="tree" tabindex="0" aria-label="Repositories"></div>
-<p id="message" hidden></p>
+${p.body}
 <script nonce="${p.nonce}" src="${p.scriptUri}"></script>
 </body>
 </html>`;

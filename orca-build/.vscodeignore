@@ -2,6 +2,8 @@
 !dist/extension.js
 !dist/webview.js
 !dist/sidebar.css
+!dist/changes.js
+!dist/changes.css
 !dist/codicons/**
 !resources/**
 !prompts/**

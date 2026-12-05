@@ -1,5 +1,5 @@
-// Bundles the extension (dist/extension.js) and the sidebar webview (dist/webview.js),
-// and copies the webview's stylesheet and the codicon font into dist/.
+// Bundles the extension (dist/extension.js) and the webviews (dist/webview.js for Repositories,
+// dist/changes.js for the Explorer section), and copies their stylesheets and the codicon font into dist/.
 import { cpSync, mkdirSync } from "node:fs";
 import * as esbuild from "esbuild";
 
@@ -11,6 +11,7 @@ for (const file of ["codicon.css", "codicon.ttf"]) {
   cpSync(`node_modules/@vscode/codicons/dist/${file}`, `dist/codicons/${file}`);
 }
 cpSync("media/sidebar.css", "dist/sidebar.css");
+cpSync("media/changes.css", "dist/changes.css");
 
 const common = { bundle: true, minify: production, sourcemap: !production, logLevel: "info" };
 const contexts = await Promise.all([
@@ -30,6 +31,14 @@ const contexts = await Promise.all([
     platform: "browser",
     target: "es2022",
     outfile: "dist/webview.js",
+  }),
+  esbuild.context({
+    ...common,
+    entryPoints: ["src/webview/changes.ts"],
+    format: "iife",
+    platform: "browser",
+    target: "es2022",
+    outfile: "dist/changes.js",
   }),
 ]);
 

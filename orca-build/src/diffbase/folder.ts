@@ -50,6 +50,8 @@ export class FolderDiff implements vscode.Disposable {
     private chosen: BaseChoice,
     private readonly save: (choice: BaseChoice) => Thenable<void>,
     private readonly changed: (uris: vscode.Uri[]) => void,
+    /** Whether a file (by repo path) is marked Viewed, for the SCM view's list. */
+    readonly isViewed: (repoPath: string) => boolean,
   ) {
     const repo = repoAt(paths.root);
     this.repo = { git: repo.git, prBaseBranch: () => (this.prBase ??= repo.prBaseBranch()) };
@@ -60,6 +62,7 @@ export class FolderDiff implements vscode.Disposable {
     choice: BaseChoice,
     save: (choice: BaseChoice) => Thenable<void>,
     changed: (uris: vscode.Uri[]) => void,
+    isViewed: (repoPath: string) => boolean,
   ): Promise<FolderDiff | undefined> {
     if (folder.uri.scheme !== "file") return undefined;
     let out: string;
@@ -79,7 +82,12 @@ export class FolderDiff implements vscode.Disposable {
     // A bare repository or a .git folder has no working tree to compare.
     if (inside !== "true") return undefined;
     const paths = { root: resolve(folder.uri.fsPath, cdup), gitDir, commonDir };
-    return new FolderDiff(folder, paths, choice, save, changed);
+    return new FolderDiff(folder, paths, choice, save, changed, isViewed);
+  }
+
+  /** The workspace folder's URI, the key for its stored choice and Viewed marks. */
+  get key(): string {
+    return this.folder.uri.toString();
   }
 
   get git(): Git {
@@ -124,6 +132,11 @@ export class FolderDiff implements vscode.Disposable {
 
   refresh(): Promise<void> {
     return this.active?.refresh() ?? Promise.resolve();
+  }
+
+  /** Redraws the SCM view's list, after Viewed marks changed. */
+  restyle(): void {
+    this.active?.syncScm();
   }
 
   forgetMergeTarget(): void {
@@ -213,7 +226,7 @@ class ActiveDiff implements vscode.Disposable {
   }
 
   /** The Quick Diff source lives only while a base is resolved, so an error leaves only the git extension's. */
-  private syncScm(): void {
+  syncScm(): void {
     const live = this.live;
     if (live.state !== "ready") {
       this.scm?.dispose();
@@ -235,7 +248,9 @@ class ActiveDiff implements vscode.Disposable {
     if (this.group) {
       // The base can move (a new PR base, a fetch), so the label follows it.
       this.group.label = `Changes since ${live.base.ref}`;
-      this.group.resourceStates = [...live.changes].map(([key, change]) => resourceState(vscode.Uri.parse(key), change, live.base.ref));
+      this.group.resourceStates = [...live.changes].map(([key, change]) =>
+        resourceState(vscode.Uri.parse(key), change, live.base.ref, this.folder.isViewed(change.repoPath)),
+      );
     }
   }
 
@@ -261,11 +276,17 @@ class ActiveDiff implements vscode.Disposable {
   }
 }
 
-function resourceState(uri: vscode.Uri, change: Change, baseRef: string): vscode.SourceControlResourceState {
+function resourceState(uri: vscode.Uri, change: Change, baseRef: string, viewed: boolean): vscode.SourceControlResourceState {
   const name = uri.path.slice(uri.path.lastIndexOf("/") + 1);
   const command: vscode.Command =
     change.kind === "deleted"
       ? { title: "Open Base Version", command: "vscode.open", arguments: [originalUri(uri)] }
       : { title: "Open Changes", command: "vscode.diff", arguments: [originalUri(uri), uri, `${name} (${baseRef} ↔ Working Tree)`] };
-  return { resourceUri: uri, command, decorations: { strikeThrough: change.kind === "deleted" } };
+  return {
+    resourceUri: uri,
+    command,
+    // `scmResourceState` in the Viewed menus' when clauses.
+    contextValue: viewed ? "viewed" : "unviewed",
+    decorations: { strikeThrough: change.kind === "deleted", faded: viewed, tooltip: viewed ? "Viewed" : undefined },
+  };
 }
