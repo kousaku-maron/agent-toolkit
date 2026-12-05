@@ -107,6 +107,52 @@ async function main(): Promise<void> {
   );
   chmodSync(fakeClaude, 0o755);
 
+  // A stand-in for gh's Viewed calls: the PR of each branch and each file's Viewed live in github.json,
+  // which tests rewrite to change things "on GitHub"; every call is appended to gh-calls.
+  const github = join(sandbox, "github.json");
+  writeFileSync(
+    github,
+    JSON.stringify({
+      prs: { feature: { id: "PR_1", number: 1, url: "https://github.com/acme/workspace/pull/1" } },
+      files: { "base.txt": "UNVIEWED", "pr.txt": "UNVIEWED" },
+      failMutations: false,
+    }),
+  );
+  const fakeGh = join(sandbox, "gh");
+  writeFileSync(
+    fakeGh,
+    [
+      "#!/usr/bin/env node",
+      'const fs = require("fs");',
+      `const STATE = ${JSON.stringify(github)};`,
+      "const args = process.argv.slice(2);",
+      `fs.appendFileSync(${JSON.stringify(join(sandbox, "gh-calls"))}, JSON.stringify(args) + "\\n");`,
+      'const state = JSON.parse(fs.readFileSync(STATE, "utf8"));',
+      'const field = (name) => args.find((a) => a.startsWith(name + "="))?.slice(name.length + 1);',
+      'const fail = (message) => { process.stderr.write(message + "\\n"); process.exit(1); };',
+      'if (args[0] === "pr" && args[1] === "view") {',
+      '  const branch = require("child_process").execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" }).trim();',
+      "  const pr = state.prs[branch];",
+      '  if (!pr) fail(`no pull requests found for branch "${branch}"`);',
+      "  process.stdout.write(JSON.stringify(pr));",
+      '} else if (args[0] === "api" && args[1] === "graphql") {',
+      '  const mutation = /\\b(markFileAsViewed|unmarkFileAsViewed)\\b/.exec(field("query"))?.[1];',
+      "  if (mutation) {",
+      '    if (state.failMutations) fail("GraphQL: Something went wrong");',
+      '    state.files[field("path")] = mutation === "markFileAsViewed" ? "VIEWED" : "UNVIEWED";',
+      "    fs.writeFileSync(STATE, JSON.stringify(state));",
+      '    process.stdout.write("{}");',
+      "  } else {",
+      '    process.stdout.write(Object.entries(state.files).map(([p, s]) => `${s}\\t${p}\\n`).join(""));',
+      "  }",
+      "} else {",
+      '  fail("fake gh: unknown command " + args.join(" "));',
+      "}",
+      "",
+    ].join("\n"),
+  );
+  chmodSync(fakeGh, 0o755);
+
   // orcaBuild.orcaPath is machine-scoped, so it goes in user settings.
   const userDataDir = join(sandbox, "user-data");
   mkdirSync(join(userDataDir, "User"), { recursive: true });
@@ -118,6 +164,9 @@ async function main(): Promise<void> {
       "orcaBuild.claudePath": fakeClaude,
       // Off at first so the first test sees conversation openings; a test turns it on.
       "orcaBuild.generateTitles": false,
+      // Viewed reads and writes GitHub through the fake gh only; diffbase's own `gh pr view` is not configurable.
+      "orcaBuild.ghPath": fakeGh,
+      "orcaBuild.viewed.refreshIntervalSeconds": 1,
     }),
   );
   // The open folder: a clone whose branch has one commit on top of origin/main, for the diff base selector.

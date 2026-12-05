@@ -92,14 +92,12 @@
       },
       {
         "command": "orcaBuild.viewed.mark",
-        "title": "Mark as Viewed",
-        "category": "Orca Build",
-        "icon": "$(circle-large-outline)"
+        "title": "Mark as Viewed (Orca Build)",
+        "icon": "$(pass)"
       },
       {
         "command": "orcaBuild.viewed.unmark",
-        "title": "Mark as Unviewed",
-        "category": "Orca Build",
+        "title": "Mark as Unviewed (Orca Build)",
         "icon": "$(pass-filled)"
       }
     ],
@@ -260,6 +258,18 @@
           "default": 5,
           "minimum": 0,
           "markdownDescription": "ビューが見えている間、何秒ごとに Orca を読み直すか。`0` で自動更新しない。"
+        },
+        "orcaBuild.viewed.refreshIntervalSeconds": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0,
+          "markdownDescription": "Viewed を GitHub の PR から何秒ごとに読み直すか。ほかに、ウィンドウに戻ったときとエディターを切り替えたときにも読み直す。`0` で一定間隔では読み直さない。"
+        },
+        "orcaBuild.ghPath": {
+          "type": "string",
+          "default": "gh",
+          "scope": "machine",
+          "markdownDescription": "Viewed を GitHub の PR と読み書きするときに使う `gh` コマンドの場所。PATH に無いときは絶対パスを指定する。`gh auth login` 済みであること。"
         },
         "orcaBuild.openIn": {
           "type": "string",

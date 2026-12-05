@@ -92,7 +92,7 @@ Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`�
 
 ## 制限モード（信頼していないフォルダ）でも動く
 
-セッションを開くと、まだ信頼していないフォルダは VS Code の制限モード（Restricted Mode）で開く。この拡張機能は `capabilities.untrustedWorkspaces.supported: true` を宣言しているので、制限モードでも止められず、サイドバーに Orca Build が残る。開いたフォルダの中身は読まず、実行するのはマシン単位の設定（`orcaBuild.orcaPath`、`orcaBuild.wrappedRepos`、`orcaBuild.claudePath`。ワークスペースの設定では変えられない）で決まる `orca`・`git`・`claude` だけなので、制限モードで動かしても開いたフォルダからは何も実行されない。差分の比較先は開いたフォルダの git を読むので、信頼するまで動かない。
+セッションを開くと、まだ信頼していないフォルダは VS Code の制限モード（Restricted Mode）で開く。この拡張機能は `capabilities.untrustedWorkspaces.supported: true` を宣言しているので、制限モードでも止められず、サイドバーに Orca Build が残る。開いたフォルダの中身は読まず、実行するのはマシン単位の設定（`orcaBuild.orcaPath`、`orcaBuild.wrappedRepos`、`orcaBuild.claudePath`、`orcaBuild.ghPath`。ワークスペースの設定では変えられない）で決まる `orca`・`git`・`claude`・`gh` だけなので、制限モードで動かしても開いたフォルダからは何も実行されない。差分の比較先は開いたフォルダの git を読むので、信頼するまで動かない。
 
 ## 差分の比較先（ステータスバー）
 
@@ -135,25 +135,31 @@ ORCA BUILD
 ```
 
 - 比較先は欄では選ばない。下のステータスバーの `Diff: …`（上の「差分の比較先」）で選び、欄はその起点からの差分を出す。
-- Viewed: 起点から変わったファイル（消えたファイルも数える）のうち、Viewed の印が付いた数（`3 / 11 viewed`）と棒。起点が取れないときはその理由（例 `This branch has no upstream branch.`）。読み込み中は出さない。
+- Viewed: このブランチの GitHub の PR のファイルのうち、GitHub で Viewed になっている数（`3 / 11 viewed`）と棒。比較先（PR changes / Unpushed）には左右されない。PR が無いときは `No pull request for this branch. Viewed follows the PR on GitHub.`、GitHub から読めないときは `Could not read Viewed from GitHub: <理由>`。読み込み中は出さない。
 - Search in Changes: 下の「Search in Changes」。
 - ステータスバーで比較先が Off のときは `Diff is off. Turn it on in the status bar to review changes.` とだけ出て、VIEWED と SEARCH IN CHANGES は見出しごと出ない。Off 以外に戻すと 2 つとも元に戻り、検索語と結果も残っている（戻した起点で検索し直す）。
 - 信頼したフォルダの git リポジトリが無いときは `Open a trusted git repository folder to compare changes.` とだけ出る。
 
-Viewed は GitHub の PR の「Viewed」と同じく、見終わったファイルに付ける印。
+Viewed は GitHub の PR の「Viewed」（ファイルごとの `viewerViewedState`）そのもの。Orca Build は手元に印を持たず、GitHub の状態を写して出す。ブラウザーや別のウィンドウで付け外ししても、こちらに追いつく。
 
-- 付け外し: 起点から変わったファイルにだけ出る。
-  - エクスプローラーのファイルの右クリック:「Mark as Viewed」／「Mark as Unviewed」
-  - ソース管理ビューの `Changes since …` の一覧: 行の右の丸（codicon `circle-large-outline`）／塗りのチェック（`pass-filled`）と、右クリック。差分で消えたファイルにも付けられる
+- 写すもの: `gh pr view` でブランチの PR を探し、`gh api graphql` でその PR の全ファイルの状態を読む。`VIEWED` のファイルにだけ `✓` を出す。`UNVIEWED` と、PR に新しいコミットが来て GitHub が外した `DISMISSED` は未読として数える。
+- PR が無いブランチ: `✓` も進み具合も出ず、上の一文だけが出る。付け外しのボタンも出ない。
+- 付け外し: PR のファイルにだけ出る（手元だけで変えた、PR に無いファイルには出ない）。
+  - エクスプローラーのファイルの右クリック:「Mark as Viewed (Orca Build)」／「Mark as Unviewed (Orca Build)」
+  - ソース管理ビューの `Changes since …` の一覧: 行の右のチェック（codicon `pass`）／塗りのチェック（`pass-filled`）と、右クリック。差分で消えたファイルにも付けられる
   - エディターの右上（タイトルバー）の同じアイコン
-  - コマンドパレット「Orca Build: Mark as Viewed」／「Mark as Unviewed」（アクティブなエディターのファイル）
+  - コマンドパレット「Mark as Viewed (Orca Build)」／「Mark as Unviewed (Orca Build)」（アクティブなエディターのファイル）
   - キーボードショートカットは無い
+- 書き込み: 押すとすぐ `✓` を変え、それから GitHub に書く。拡張機能 GitHub Pull Requests が入っていればその `pr.markFileAsViewed` / `pr.unmarkFileAsViewed` で書き、GitHub を読み直して変わったか確かめる。入っていない、その PR を知らない、変わらなかったときは `gh api graphql` の `markFileAsViewed` / `unmarkFileAsViewed` で書く。どちらで書いたかは出力パネルの「Orca Build」に出る。書けなかったときは `✓` を元に戻し、理由を通知で出す。
+- 追いつく: `orcaBuild.viewed.refreshIntervalSeconds` 秒（既定 5 秒、`0` で止める）ごとと、エディターを切り替えたときに GitHub を読み直す。ウィンドウに戻ったときは PR も探し直す。それ以外は、ブランチが変わったときと 1 分ごとに PR を探し直す。読めなかったときは前の状態のまま出し続ける（一度も読めていなければ理由を出す）。
 - 印の見え方: エクスプローラーとソース管理ビューで `✓` のバッジ（`✓, M` のように git や差分の比較先のバッジと並ぶ。フォルダには伝わらない）。ソース管理ビューでは行が薄くなり、ツールチップに `Viewed`。
-- 中身が変わると外れる: 印を付けたときのファイルの中身の sha256 を覚え、今の中身と違えば自動で外す（AI の編集も手の編集も同じ）。同じ中身で保存し直しただけなら外れない。ファイルを消すと外れる。差分で消えたファイルの印は「無い」ことを覚え、ファイルが戻れば外れる。差分から外れた消えたファイルの印は捨てる。確かめるのは、差分を取り直すたび（保存・ファイルの変化・git の変化）と、フォルダを開いたとき（VS Code を閉じている間の編集も拾う）、Off から戻したとき。
-- 保存: ワークスペースのフォルダごと（`workspaceState`、リポジトリからの相対パスで識別）。リポジトリには何も書かない。PR changes と Unpushed で同じ印を使う（Unpushed で差分に出ないファイルの印も消えない）。Off の間はバッジもコマンドも出ない（印は残り、戻すと出る）。
-- ファイルの中身は保存されたディスク上のものを見る（未保存の編集は数えない）。
+- ステータスバーで比較先が Off の間は、バッジもボタンも出ず、GitHub も読まない。戻すと読み直して出す。
+- `gh` が要る（`gh auth login` 済み）。場所は `orcaBuild.ghPath`。
+- 以前の版が `workspaceState` に覚えていた印（中身のハッシュ）は、起動時に捨てる。
 
-`resourcePath in orcaBuild.viewed.unviewed` のように、変わったファイルのパスを入れたコンテキストキー（`setContext`）でメニューを出し分ける。ソース管理ビューは行の `contextValue`（`viewed` / `unviewed`）で出し分ける。VS Code 1.149 で、エクスプローラーの右クリック、ソース管理ビューの行のボタンと右クリック、エディターのタイトルバー、コマンドパレットのどれにも出ることを確かめた。
+GitHub Pull Requests を入れていると、エディターの右上にその拡張機能の「Mark as Viewed」のボタンも並ぶ。Orca Build のボタンだけにしたいときは、タイトルバーのそのボタンを右クリックして「非表示」（Hide）を選ぶ。
+
+`resourcePath in orcaBuild.viewed.unviewed` のように、PR のファイルのパスを入れたコンテキストキー（`setContext`）でメニューを出し分ける。ソース管理ビューは行の `contextValue`（`viewed` / `unviewed`。PR に無いファイルは無し）で出し分ける。
 
 ## Search in Changes
 
@@ -200,6 +206,8 @@ Viewed は GitHub の PR の「Viewed」と同じく、見終わったファイ�
 | `orcaBuild.titleModel` | `haiku` | 題名を作るモデル。`claude --model` にそのまま渡す（`haiku`・`sonnet` などの別名か正式名）。マシン単位の設定 |
 | `orcaBuild.titleEffort` | `low` | 題名を作るときの `claude --effort`。`low` / `medium` / `high` / `xhigh` / `max`。`default` なら渡さず claude に任せる。マシン単位の設定 |
 | `orcaBuild.refreshIntervalSeconds` | `5` | ビューが見えている間、何秒ごとに読み直すか。`0` で自動更新しない |
+| `orcaBuild.viewed.refreshIntervalSeconds` | `5` | Viewed を GitHub の PR から何秒ごとに読み直すか。`0` で一定間隔では読み直さない |
+| `orcaBuild.ghPath` | `gh` | Viewed を GitHub と読み書きする `gh` コマンドの場所。マシン単位の設定 |
 | `orcaBuild.openIn` | `sameWindow` | クリックで開くウィンドウ。`sameWindow` / `newWindow` |
 
 ## ゲーミング PC の VS Code サーバーに入れる

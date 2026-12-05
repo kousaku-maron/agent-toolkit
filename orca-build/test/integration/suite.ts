@@ -1,11 +1,13 @@
 import * as assert from "node:assert/strict";
-import { appendFileSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import Mocha from "mocha";
 import * as vscode from "vscode";
 import type { OrcaBuildApi } from "../../src/extension";
 import type { SearchQuery, SearchState, ViewedState } from "../../src/changes/protocol";
 import type { Row, RowContext } from "../../src/protocol";
+import { NO_PR } from "../../src/changes/state";
 
 async function activate(): Promise<OrcaBuildApi> {
   const ext = vscode.extensions.getExtension<OrcaBuildApi>("kousaku-maron.orca-build");
@@ -20,6 +22,28 @@ async function until<T>(get: () => T | undefined, what: string): Promise<T> {
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error(`timed out waiting for ${what}`);
+}
+
+/** The fake gh's "GitHub" (see runTest.ts). */
+interface FakeGitHub {
+  prs: Record<string, unknown>;
+  files: Record<string, string>;
+  failMutations: boolean;
+}
+const sandboxFile = (name: string) => join(process.env.ORCA_BUILD_SANDBOX ?? "", name);
+const gitHub = (): FakeGitHub => JSON.parse(readFileSync(sandboxFile("github.json"), "utf8"));
+function setGitHub(change: (state: FakeGitHub) => void): void {
+  const state = gitHub();
+  change(state);
+  writeFileSync(sandboxFile("github.json"), JSON.stringify(state));
+}
+/** The mutations the fake gh was asked for. */
+const mutations = () => readFileSync(sandboxFile("gh-calls"), "utf8").split("\n").filter((l) => /markFileAsViewed/.test(l));
+
+/** The Explorer section's Viewed line. */
+function progress(api: OrcaBuildApi): string | undefined {
+  const state = api.changes.lastState;
+  return state?.type === "state" && state.viewed.kind !== "hidden" ? state.viewed.text : undefined;
 }
 
 const summary = (rows: readonly Row[]) =>
@@ -211,63 +235,130 @@ function tests(): void {
           () => (api.changes.lastState?.type === "message" && api.changes.lastState.message.startsWith("Diff is off.") ? true : undefined),
           "Off in the pane",
         );
+        // Viewed follows the PR whatever the base; only the search needs a base.
         await api.diffBase.select(folder, { kind: "unpushed" });
-        await viewed((v) => v.kind === "note" && v.text === "This branch has no upstream branch.", "Unpushed error in the pane");
+        await until(() => {
+          const state = api.changes.lastState;
+          return state?.type === "state" && state.search.disabled === "No diff base to search against." ? true : undefined;
+        }, "Unpushed error in the search");
+        await viewed((v) => v.kind === "progress" && v.text === "0 / 2 viewed", "the PR's progress under Unpushed");
       } finally {
         await api.diffBase.select(folder, { kind: "pr" });
       }
       await viewed((v) => v.kind === "progress", "progress back in the pane");
     });
 
-    test("Viewed: a mark shows as a badge and in the progress, survives identical bytes, and drops on an edit", async () => {
+    test("Viewed: follows the PR on GitHub, writes with gh without GitHub Pull Requests, and catches up", async () => {
+      const api = await activate();
+      await api.diffBase.ready;
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      assert.ok(folder);
+      const pr = vscode.Uri.file(join(folder.uri.fsPath, "pr.txt"));
+      const badge = () => api.viewed.decoration(pr)?.badge;
+      await until(() => (progress(api) === "0 / 2 viewed" ? true : undefined), "the PR's files, none viewed");
+      const before = mutations().length;
+
+      try {
+        await vscode.commands.executeCommand("orcaBuild.viewed.mark", pr);
+        assert.equal(badge(), "✓");
+        assert.equal(progress(api), "1 / 2 viewed");
+        assert.equal(gitHub().files["pr.txt"], "VIEWED");
+        assert.equal(mutations().length, before + 1);
+
+        // Unmarked on GitHub (another window, the browser): the ✓ goes on the next read.
+        setGitHub((s) => (s.files["pr.txt"] = "UNVIEWED"));
+        await until(() => (badge() === undefined ? true : undefined), "the ✓ to follow GitHub");
+        assert.equal(progress(api), "0 / 2 viewed");
+
+        // Off hides badges; back on, they come back from GitHub.
+        setGitHub((s) => (s.files["pr.txt"] = "VIEWED"));
+        await until(() => badge(), "the ✓ from GitHub");
+        await api.diffBase.select(folder, { kind: "off" });
+        assert.equal(badge(), undefined);
+        await api.diffBase.select(folder, { kind: "pr" });
+        await until(() => badge(), "the ✓ after turning Diff back on");
+
+        // The SCM view passes resource states.
+        await vscode.commands.executeCommand("orcaBuild.viewed.unmark", { resourceUri: pr });
+        assert.equal(badge(), undefined);
+        assert.equal(gitHub().files["pr.txt"], "UNVIEWED");
+      } finally {
+        setGitHub((s) => (s.files["pr.txt"] = "UNVIEWED"));
+        await api.diffBase.select(folder, { kind: "pr" });
+      }
+    });
+
+    test("Viewed: writes through GitHub Pull Requests when it works, and with gh when it changes nothing", async () => {
+      const api = await activate();
+      await api.diffBase.ready;
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      assert.ok(folder);
+      const pr = vscode.Uri.file(join(folder.uri.fsPath, "pr.txt"));
+      await until(() => (progress(api) === "0 / 2 viewed" ? true : undefined), "nothing viewed");
+      const before = mutations().length;
+      const received: vscode.Uri[] = [];
+      // Stand-ins for GitHub Pull Requests: one that marks the file on "GitHub", one that does nothing.
+      const marks = vscode.commands.registerCommand("pr.markFileAsViewed", (uri: vscode.Uri) => {
+        received.push(uri);
+        setGitHub((s) => (s.files["pr.txt"] = "VIEWED"));
+      });
+      const unmarks = vscode.commands.registerCommand("pr.unmarkFileAsViewed", () => undefined);
+      try {
+        await vscode.commands.executeCommand("orcaBuild.viewed.mark", pr);
+        assert.equal(api.viewed.decoration(pr)?.badge, "✓");
+        assert.equal(mutations().length, before, "gh wrote nothing");
+        assert.equal(received[0]?.fsPath, pr.fsPath);
+        assert.equal(received[0]?.fragment, "orca-build");
+
+        await vscode.commands.executeCommand("orcaBuild.viewed.unmark", pr);
+        assert.equal(api.viewed.decoration(pr)?.badge, undefined);
+        assert.equal(gitHub().files["pr.txt"], "UNVIEWED");
+        assert.equal(mutations().length, before + 1, "gh wrote the unmark");
+      } finally {
+        marks.dispose();
+        unmarks.dispose();
+        setGitHub((s) => (s.files["pr.txt"] = "UNVIEWED"));
+      }
+    });
+
+    test("Viewed: a write GitHub refuses takes the ✓ back", async () => {
+      const api = await activate();
+      await api.diffBase.ready;
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      assert.ok(folder);
+      const pr = vscode.Uri.file(join(folder.uri.fsPath, "pr.txt"));
+      await until(() => (progress(api) === "0 / 2 viewed" ? true : undefined), "nothing viewed");
+      setGitHub((s) => (s.failMutations = true));
+      try {
+        await vscode.commands.executeCommand("orcaBuild.viewed.mark", pr);
+        assert.equal(api.viewed.decoration(pr)?.badge, undefined);
+        assert.equal(progress(api), "0 / 2 viewed");
+        assert.equal(gitHub().files["pr.txt"], "UNVIEWED");
+      } finally {
+        setGitHub((s) => (s.failMutations = false));
+      }
+    });
+
+    test("Viewed: a branch without a PR shows why, and no ✓", async () => {
       const api = await activate();
       await api.diffBase.ready;
       const folder = vscode.workspace.workspaceFolders?.[0];
       assert.ok(folder);
       const root = folder.uri.fsPath;
       const pr = vscode.Uri.file(join(root, "pr.txt"));
-      const notes = vscode.Uri.file(join(root, "notes.txt"));
-      const progress = () => {
-        const state = api.changes.lastState;
-        return state?.type === "state" && state.viewed.kind !== "hidden" ? state.viewed.text : undefined;
-      };
-      const badge = () => api.viewed.decoration(pr)?.badge;
-      const write = (uri: vscode.Uri, text: string) => vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(text));
-      await until(() => (progress() === "0 / 2 viewed" ? true : undefined), "nothing viewed");
-
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
+      setGitHub((s) => (s.files["pr.txt"] = "VIEWED"));
+      await until(() => api.viewed.decoration(pr), "the ✓ from GitHub");
       try {
-        await vscode.commands.executeCommand("orcaBuild.viewed.mark", pr);
-        assert.equal(badge(), "✓");
-        await until(() => (progress() === "1 / 2 viewed" ? true : undefined), "1 / 2 viewed");
-
-        // Same bytes written again (a save without changes): still Viewed once the diff has refreshed.
-        await write(pr, "added in the PR\n");
-        await write(notes, "draft\n");
-        await until(() => (progress() === "1 / 3 viewed" ? true : undefined), "the refresh that sees notes.txt");
-        await new Promise((r) => setTimeout(r, 500));
-        assert.equal(badge(), "✓");
-
-        // Different content: back to Unviewed.
-        await write(pr, "edited by the AI\n");
-        await until(() => (progress() === "0 / 3 viewed" ? true : undefined), "the mark to drop");
-        assert.equal(badge(), undefined);
-
-        // Off hides badges and keeps the mark for when it comes back on.
-        await vscode.commands.executeCommand("orcaBuild.viewed.mark", pr);
-        assert.equal(badge(), "✓");
-        await api.diffBase.select(folder, { kind: "off" });
-        assert.equal(badge(), undefined);
-        await api.diffBase.select(folder, { kind: "pr" });
-        assert.equal(badge(), "✓");
-
-        // The SCM view passes resource states.
-        await vscode.commands.executeCommand("orcaBuild.viewed.unmark", { resourceUri: pr });
-        assert.equal(badge(), undefined);
+        git("checkout", "-q", "-b", "no-pr");
+        await until(() => (progress(api) === NO_PR ? true : undefined), "the no-PR note");
+        assert.equal(api.viewed.decoration(pr), undefined);
       } finally {
-        await write(pr, "added in the PR\n");
-        await vscode.workspace.fs.delete(notes).then(undefined, () => undefined);
-        await api.diffBase.select(folder, { kind: "pr" });
+        git("checkout", "-q", "feature");
+        git("branch", "-q", "-D", "no-pr");
+        setGitHub((s) => (s.files["pr.txt"] = "UNVIEWED"));
       }
+      await until(() => (progress(api) === "0 / 2 viewed" ? true : undefined), "the PR again");
     });
 
     test("Search in Changes: finds changed lines only, deleted ones on request, and opens them", async () => {

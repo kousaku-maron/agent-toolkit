@@ -1,13 +1,11 @@
 // The "Orca Build" section in the Explorer: the Viewed progress of the folder the status bar speaks
-// for, and Search in Changes. A thin view over DiffBaseController,
-// ViewedController and SearchController.
+// for, and Search in Changes. A thin view over DiffBaseController, ViewedCache and SearchController.
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import type { DiffBaseController } from "../diffbase/controller";
 import { CHANGES_BODY, renderHtml } from "../html";
 import type { SearchController } from "../search/controller";
-import type { ViewedController } from "../viewed/controller";
-import type { ViewedMarks } from "../viewed/store";
+import type { ViewedCache } from "../viewed/cache";
 import type { FromChanges, OpenTarget, SearchQuery, ToChanges } from "./protocol";
 import { changesState } from "./state";
 
@@ -22,13 +20,12 @@ export class ChangesView implements vscode.WebviewViewProvider, vscode.Disposabl
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly diffBase: DiffBaseController,
-    private readonly viewed: ViewedController,
+    private readonly viewed: ViewedCache,
     private readonly search: SearchController,
-    marks: ViewedMarks,
   ) {
     this.disposables = [
       diffBase.onDidChange(() => this.post()),
-      marks.onChange(() => this.post()),
+      viewed.onChange(() => this.post()),
       search.onDidChange(() => this.post()),
     ];
     this.post();
@@ -63,7 +60,7 @@ export class ChangesView implements vscode.WebviewViewProvider, vscode.Disposabl
         choice: diff.choice,
         state: diff.state,
         folder: (vscode.workspace.workspaceFolders?.length ?? 0) > 1 ? diff.folder.name : undefined,
-        progress: this.viewed.progress(diff),
+        viewed: this.viewed.state(diff.key),
         search: { query: this.search.query, results: this.search.results },
       },
     );

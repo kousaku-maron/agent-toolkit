@@ -19,9 +19,10 @@ describe("package.json", () => {
     expect(props["orcaBuild.claudePath"].scope).toBe("machine");
     expect(props["orcaBuild.titleModel"].scope).toBe("machine");
     expect(props["orcaBuild.titleEffort"].scope).toBe("machine");
+    expect(props["orcaBuild.ghPath"].scope).toBe("machine");
   });
 
-  // The Viewed commands make sense only for files changed since the diff base; every menu must say so.
+  // The Viewed commands make sense only for the PR's files; every menu must say so.
   it("offers the Viewed commands only where the controller's context keys or SCM states allow", () => {
     const controller = readFileSync(join(__dirname, "..", "..", "src", "viewed", "controller.ts"), "utf8");
     const folder = readFileSync(join(__dirname, "..", "..", "src", "diffbase", "folder.ts"), "utf8");
@@ -35,7 +36,8 @@ describe("package.json", () => {
       const state = command === "orcaBuild.viewed.mark" ? "unviewed" : "viewed";
       if (menu === "scm/resourceState/context") {
         expect(when).toBe(`scmProvider == orcaBuild.diffBase && scmResourceState == ${state}`);
-        expect(folder).toContain(`contextValue: viewed ? "viewed" : "unviewed"`);
+        expect(folder).toContain("contextValue: viewed,");
+        expect(folder).toContain(`type FileViewed = "viewed" | "unviewed" | undefined;`);
       } else {
         expect(when).toContain(`resourcePath in orcaBuild.viewed.${state}`);
         expect(controller).toContain(`"orcaBuild.viewed.${state}"`);
