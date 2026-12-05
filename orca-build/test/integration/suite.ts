@@ -4,7 +4,7 @@ import { join } from "node:path";
 import Mocha from "mocha";
 import * as vscode from "vscode";
 import type { OrcaBuildApi } from "../../src/extension";
-import type { ViewedState } from "../../src/changes/protocol";
+import type { SearchQuery, SearchState, ViewedState } from "../../src/changes/protocol";
 import type { Row, RowContext } from "../../src/protocol";
 
 async function activate(): Promise<OrcaBuildApi> {
@@ -207,7 +207,10 @@ function tests(): void {
       try {
         // The status bar's picker ends in select().
         await api.diffBase.select(folder, { kind: "off" });
-        await until(() => (api.changes.lastState?.type === "message" && api.changes.lastState.message.startsWith("Diff is off.") ? true : undefined), "Off in the pane");
+        await until(
+          () => (api.changes.lastState?.type === "message" && api.changes.lastState.message.startsWith("Diff is off.") ? true : undefined),
+          "Off in the pane",
+        );
         await api.diffBase.select(folder, { kind: "unpushed" });
         await viewed((v) => v.kind === "note" && v.text === "This branch has no upstream branch.", "Unpushed error in the pane");
       } finally {
@@ -263,6 +266,84 @@ function tests(): void {
       } finally {
         await write(pr, "added in the PR\n");
         await vscode.workspace.fs.delete(notes).then(undefined, () => undefined);
+        await api.diffBase.select(folder, { kind: "pr" });
+      }
+    });
+
+    test("Search in Changes: finds changed lines only, deleted ones on request, and opens them", async () => {
+      const api = await activate();
+      await api.diffBase.ready;
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      assert.ok(folder);
+      const root = folder.uri.fsPath;
+      const notes = vscode.Uri.file(join(root, "notes.txt"));
+      const base = vscode.Uri.file(join(root, "base.txt"));
+      const searchState = () => {
+        const state = api.changes.lastState;
+        return state?.type === "state" ? state.search : undefined;
+      };
+      /** `path:side:line` of each match, once the pane shows results for this query. */
+      const find = async (query: string, options: Partial<SearchQuery> = {}) => {
+        const q = { query, regex: false, matchCase: true, includeDeleted: false, ...options };
+        await api.search.setQuery(q);
+        const results = await until(() => {
+          const s = searchState();
+          return s && s.query === q && s.results.kind === "results" ? s.results : undefined;
+        }, `results for ${query}`);
+        return results.files.flatMap((f) => f.matches.map((m) => `${f.repoPath}:${m.side}:${m.line}`));
+      };
+      const pane = (want: (s: SearchState) => boolean, what: string) => until(() => (searchState() && want(searchState()!) ? searchState() : undefined), what);
+
+      await vscode.workspace.fs.writeFile(notes, new TextEncoder().encode("first\nuntracked needle\n"));
+      try {
+        await until(() => (api.diffBase.snapshot.get(root)?.changes.includes("U notes.txt") ? true : undefined), "untracked file in the diff");
+        // An added line in a commit, in an untracked file, and nothing from unchanged lines.
+        assert.deepEqual(await find("added in the PR"), ["pr.txt:added:1"]);
+        assert.deepEqual(await find("needle"), ["notes.txt:added:2"]);
+        assert.deepEqual(await find("one"), []);
+        // base.txt went from "two" to "TWO": the old line only with Include deleted lines.
+        assert.deepEqual(await find("two"), []);
+        assert.deepEqual(await find("two", { includeDeleted: true }), ["base.txt:deleted:2"]);
+        assert.deepEqual(await find("t.o", { regex: true, matchCase: false, includeDeleted: true }), ["base.txt:deleted:2", "base.txt:added:2"]);
+
+        // An added line opens the working file with the match selected.
+        await api.search.open({ repoPath: "pr.txt", side: "added", line: 1, column: [9, 11] });
+        const editor = vscode.window.activeTextEditor;
+        assert.equal(editor?.document.uri.fsPath, join(root, "pr.txt"));
+        assert.deepEqual([editor?.selection.start.line, editor?.selection.start.character, editor?.selection.end.character], [0, 9, 11]);
+
+        // A deleted line opens the diff, with the line selected on the base side.
+        await api.search.open({ repoPath: "base.txt", side: "deleted", line: 2, column: [0, 3] });
+        const original = vscode.window.visibleTextEditors.find((e) => e.document.uri.scheme === "orcabuild-base");
+        assert.equal(original?.document.uri.fsPath, base.fsPath);
+        assert.deepEqual([original?.selection.start.line, original?.selection.end.character], [1, 3]);
+        assert.ok(vscode.window.visibleTextEditors.some((e) => e.document.uri.toString() === base.toString()));
+
+        // A file deleted entirely: its lines are deleted lines, opened in the base version.
+        await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+        await vscode.workspace.fs.delete(base);
+        await until(() => (api.diffBase.snapshot.get(root)?.changes.includes("D base.txt") ? true : undefined), "deleted file in the diff");
+        assert.deepEqual(await find("one", { includeDeleted: true }), ["base.txt:deleted:1"]);
+        await api.search.open({ repoPath: "base.txt", side: "deleted", line: 1, column: [0, 3] });
+        const deleted = vscode.window.activeTextEditor;
+        assert.equal(deleted?.document.uri.toString(), base.with({ scheme: "orcabuild-base" }).toString());
+        assert.equal(deleted?.selection.start.line, 0);
+
+        // The query stays and re-runs when the diff refreshes.
+        await vscode.workspace.fs.writeFile(notes, new TextEncoder().encode("one more\n"));
+        await pane((s) => s.results.kind === "results" && s.results.files.some((f) => f.repoPath === "notes.txt"), "the re-run that sees notes.txt");
+
+        // Off: the section shows only a sentence; back on, the query and its results return.
+        await api.diffBase.select(folder, { kind: "off" });
+        await until(() => (api.changes.lastState?.type === "message" ? true : undefined), "only a sentence while Off");
+        await api.diffBase.select(folder, { kind: "pr" });
+        const back = await pane((s) => s.results.kind === "results", "results after turning Diff back on");
+        assert.equal(back.query.query, "one");
+      } finally {
+        await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+        await vscode.workspace.fs.writeFile(base, new TextEncoder().encode("one\nTWO\n"));
+        await vscode.workspace.fs.delete(notes).then(undefined, () => undefined);
+        await api.search.setQuery({ query: "", regex: false, matchCase: false, includeDeleted: false });
         await api.diffBase.select(folder, { kind: "pr" });
       }
     });

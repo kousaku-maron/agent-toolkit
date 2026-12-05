@@ -64,3 +64,166 @@ h2 .folder {
   height: 100%;
   background: var(--vscode-progressBar-background);
 }
+
+.error {
+  color: var(--vscode-errorForeground);
+}
+
+button {
+  font: inherit;
+  border: none;
+  cursor: pointer;
+}
+
+button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 1px 2px 1px 0;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 2px;
+}
+
+.search-box:focus-within {
+  border-color: var(--vscode-focusBorder);
+}
+
+.search-input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 4px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  outline: none;
+}
+
+.search-input::placeholder {
+  color: var(--vscode-input-placeholderForeground);
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 3px;
+}
+
+.toggle:hover:not(:disabled) {
+  background: var(--vscode-inputOption-hoverBackground, var(--vscode-toolbar-hoverBackground));
+}
+
+.toggle[aria-pressed="true"] {
+  color: var(--vscode-inputOption-activeForeground);
+  background: var(--vscode-inputOption-activeBackground);
+  border-color: var(--vscode-inputOption-activeBorder, transparent);
+}
+
+.toggle .codicon {
+  font-size: 16px;
+}
+
+.notes:empty,
+.results:empty {
+  display: none;
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -20px;
+}
+
+.file {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 20px 2px;
+  white-space: nowrap;
+}
+
+.file .name {
+  font-weight: 600;
+}
+
+.file .dir {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.9em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.file .count {
+  padding: 0 5px;
+  font-size: 11px;
+  border-radius: 8px;
+  color: var(--vscode-badge-foreground);
+  background: var(--vscode-badge-background);
+}
+
+.match {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  padding: 1px 20px 1px 28px;
+  text-align: left;
+  color: var(--vscode-foreground);
+  background: transparent;
+  border-radius: 0;
+}
+
+.match:hover:not(:disabled) {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.match:focus-visible {
+  background: var(--vscode-list-focusBackground, var(--vscode-list-hoverBackground));
+}
+
+.match .num {
+  flex: none;
+  min-width: 3ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--vscode-editorLineNumber-foreground, var(--vscode-descriptionForeground));
+}
+
+.match.deleted .num,
+.match.deleted .text {
+  color: var(--vscode-gitDecoration-deletedResourceForeground);
+}
+
+.match .text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--vscode-editor-font-family);
+  font-size: var(--vscode-editor-font-size);
+  white-space: pre;
+}
+
+.match mark {
+  color: inherit;
+  background: var(--vscode-editor-findMatchHighlightBackground);
+  outline: 1px solid var(--vscode-editor-findMatchHighlightBorder, transparent);
+}

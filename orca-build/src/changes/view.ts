@@ -1,12 +1,14 @@
 // The "Orca Build" section in the Explorer: the Viewed progress of the folder the status bar speaks
-// for. A thin view over DiffBaseController and ViewedController.
+// for, and Search in Changes. A thin view over DiffBaseController,
+// ViewedController and SearchController.
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import type { DiffBaseController } from "../diffbase/controller";
 import { CHANGES_BODY, renderHtml } from "../html";
+import type { SearchController } from "../search/controller";
 import type { ViewedController } from "../viewed/controller";
 import type { ViewedMarks } from "../viewed/store";
-import type { FromChanges, ToChanges } from "./protocol";
+import type { FromChanges, OpenTarget, SearchQuery, ToChanges } from "./protocol";
 import { changesState } from "./state";
 
 export class ChangesView implements vscode.WebviewViewProvider, vscode.Disposable {
@@ -21,9 +23,14 @@ export class ChangesView implements vscode.WebviewViewProvider, vscode.Disposabl
     private readonly extensionUri: vscode.Uri,
     private readonly diffBase: DiffBaseController,
     private readonly viewed: ViewedController,
+    private readonly search: SearchController,
     marks: ViewedMarks,
   ) {
-    this.disposables = [diffBase.onDidChange(() => this.post()), marks.onChange(() => this.post())];
+    this.disposables = [
+      diffBase.onDidChange(() => this.post()),
+      marks.onChange(() => this.post()),
+      search.onDidChange(() => this.post()),
+    ];
     this.post();
   }
 
@@ -42,6 +49,8 @@ export class ChangesView implements vscode.WebviewViewProvider, vscode.Disposabl
     });
     view.webview.onDidReceiveMessage((message: FromChanges) => {
       if (message.type === "ready") this.post();
+      else if (message.type === "search" && isQuery(message.query)) void this.search.setQuery(message.query);
+      else if (message.type === "open" && isTarget(message)) void this.search.open(message);
     });
     view.onDidDispose(() => (this.view = undefined));
   }
@@ -55,6 +64,7 @@ export class ChangesView implements vscode.WebviewViewProvider, vscode.Disposabl
         state: diff.state,
         folder: (vscode.workspace.workspaceFolders?.length ?? 0) > 1 ? diff.folder.name : undefined,
         progress: this.viewed.progress(diff),
+        search: { query: this.search.query, results: this.search.results },
       },
     );
     void this.view?.webview.postMessage(this.lastState);
@@ -63,4 +73,19 @@ export class ChangesView implements vscode.WebviewViewProvider, vscode.Disposabl
   dispose(): void {
     for (const d of this.disposables) d.dispose();
   }
+}
+
+function isQuery(q: SearchQuery): boolean {
+  return typeof q?.query === "string" && [q.regex, q.matchCase, q.includeDeleted].every((b) => typeof b === "boolean");
+}
+
+function isTarget(t: OpenTarget): boolean {
+  return (
+    typeof t.repoPath === "string" &&
+    (t.side === "added" || t.side === "deleted") &&
+    Number.isInteger(t.line) &&
+    t.line > 0 &&
+    Array.isArray(t.column) &&
+    t.column.every(Number.isInteger)
+  );
 }

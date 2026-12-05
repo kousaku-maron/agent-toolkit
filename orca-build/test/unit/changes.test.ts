@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import { changesState, DIFF_OFF, NO_REPOSITORY, type ChangesInput } from "../../src/changes/state";
 
 const ready = { state: "ready", base: { sha: "abc", ref: "origin/main", source: "PR base" }, changedFiles: 11 } as const;
+const query = { query: "foo", regex: false, matchCase: false, includeDeleted: false };
+const found = { kind: "results", files: [], total: 0, truncated: false, notes: [] } as const;
 const input = (over: Partial<ChangesInput> = {}): ChangesInput => ({
   choice: { kind: "pr" },
   state: ready,
   folder: undefined,
   progress: { viewed: 3, total: 11 },
+  search: { query, results: found },
   ...over,
 });
 
@@ -16,6 +19,7 @@ describe("changesState", () => {
       type: "state",
       folder: undefined,
       viewed: { kind: "progress", viewed: 3, total: 11, text: "3 / 11 viewed" },
+      search: { query, disabled: undefined, results: found },
     });
   });
 
@@ -39,6 +43,16 @@ describe("changesState", () => {
   it("names the folder it speaks for", () => {
     const state = changesState(input({ folder: "app" }));
     expect(state.type === "state" && state.folder).toBe("app");
+  });
+
+  it("disables the search with a reason while loading or failing, keeping the query", () => {
+    const search = (over: Partial<ChangesInput>) => {
+      const state = changesState(input(over));
+      return state.type === "state" ? state.search : state;
+    };
+    const disabled = (reason: string) => ({ query, disabled: reason, results: { kind: "idle" } });
+    expect(search({ state: { state: "loading" } })).toEqual(disabled("Waiting for the diff base…"));
+    expect(search({ state: { state: "error", message: "x" } })).toEqual(disabled("No diff base to search against."));
   });
 
   it("asks for a trusted git folder when there is none", () => {

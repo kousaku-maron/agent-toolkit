@@ -125,11 +125,19 @@ ORCA BUILD
  VIEWED
  ━━━━━━━━━━━━──────────
  3 / 11 viewed
+ SEARCH IN CHANGES
+ [needle            Aa .* ⊟]
+ 2 results in 2 files
+ pr.txt                    1
+   62 the needle sits on line 62
+ base.txt                  1
+   −2 old needle                     ← 消えた行（Include Deleted Lines のときだけ）
 ```
 
 - 比較先は欄では選ばない。下のステータスバーの `Diff: …`（上の「差分の比較先」）で選び、欄はその起点からの差分を出す。
 - Viewed: 起点から変わったファイル（消えたファイルも数える）のうち、Viewed の印が付いた数（`3 / 11 viewed`）と棒。起点が取れないときはその理由（例 `This branch has no upstream branch.`）。読み込み中は出さない。
-- ステータスバーで比較先が Off のときは `Diff is off. Turn it on in the status bar to review changes.` とだけ出て、VIEWED の見出しも出ない。Off 以外に戻すと元に戻る。
+- Search in Changes: 下の「Search in Changes」。
+- ステータスバーで比較先が Off のときは `Diff is off. Turn it on in the status bar to review changes.` とだけ出て、VIEWED と SEARCH IN CHANGES は見出しごと出ない。Off 以外に戻すと 2 つとも元に戻り、検索語と結果も残っている（戻した起点で検索し直す）。
 - 信頼したフォルダの git リポジトリが無いときは `Open a trusted git repository folder to compare changes.` とだけ出る。
 
 Viewed は GitHub の PR の「Viewed」と同じく、見終わったファイルに付ける印。
@@ -146,6 +154,28 @@ Viewed は GitHub の PR の「Viewed」と同じく、見終わったファイ�
 - ファイルの中身は保存されたディスク上のものを見る（未保存の編集は数えない）。
 
 `resourcePath in orcaBuild.viewed.unviewed` のように、変わったファイルのパスを入れたコンテキストキー（`setContext`）でメニューを出し分ける。ソース管理ビューは行の `contextValue`（`viewed` / `unviewed`）で出し分ける。VS Code 1.149 で、エクスプローラーの右クリック、ソース管理ビューの行のボタンと右クリック、エディターのタイトルバー、コマンドパレットのどれにも出ることを確かめた。
+
+## Search in Changes
+
+エクスプローラーの「Orca Build」の欄の3つ目の段。起点から変わった行だけを、全ファイルにわたって検索する。AI が書いた変更の中から、特定の名前や書き方を探すためのもの。
+
+- 対象: 起点 → 今の作業ツリーの差分（エクスプローラーの色と同じ。コミット済み・未コミット・追跡外のファイル）の、足された行・書き換えた後の行。`git diff -U0 -M <起点>` の `+` の行と、追跡外のファイルの全行。変わっていない行は出ない。
+- 入力欄の右のボタン（VS Code の検索と同じ codicon）:
+  - `Aa`（Match Case）: 大文字と小文字を区別する。既定は区別しない。
+  - `.*`（Use Regular Expression）: JavaScript の正規表現として読む。書き方が誤っていると、その理由を赤字で出す。
+  - `⊟`（Include Deleted Lines、codicon `diff-removed`）: 消えた行（書き換える前の行、消えたファイルの行）も探す。行番号の前に `−` が付き、起点のファイルの行番号を出す。
+- 結果: ファイルごとにまとめ（ファイル名、フォルダ、件数）、各行は行番号と行の中身で、当たったところを塗る。長い行は当たったところの前後だけを出す。
+- 行を押す（Enter でもよい。↑↓ で行を移る）:
+  - 足された行: 今のファイルをその行で開き、当たったところを選ぶ。
+  - 消えた行: `<ファイル名> (origin/main ↔ Working Tree)` の差分を開き、左（起点）の側のその行を選んで見える所まで送る。ファイルごと消えたときは起点のファイルをその行で開く。
+- 打ち終わって 250ms で検索する（Enter ですぐ）。検索語・ボタン・結果は欄を閉じても開き直しても残り、差分を取り直したとき（保存、ファイルの変化、git の変化）に同じ検索をやり直す。
+- 使えないとき: 起点の読み込み中は `Waiting for the diff base…`、起点が取れないときは `No diff base to search against.` と出て、入力欄は押せない。
+- 大きな差分で固まらないように:
+  - 結果は 1000 行まで（`Showing first 1000 results.`）。
+  - 差分は約 32 MB まで読み、それを超えたら残りを読まずに `Diff too large: searched the first N files.` と出す。
+  - 1 MB を超える追跡外のファイルは読まず `Skipped N untracked files over 1 MB.` と出す。NUL を含むファイル（バイナリ）は git と同じく飛ばす。
+  - 変わった行は差分を取り直すたびに 1 回だけ読み、打つたびの検索は読んだ行の中を探す。5000 行ごとに拡張機能ホストに順番を返し、新しい検索が来たら古い検索はやめる。
+  - 5 万行を書き換えた差分（変わった行は 10 万行）で、差分を読むのに約 75ms、検索は 2〜18ms だった（WSL2 で測った）。
 
 ## 操作
 
@@ -228,6 +258,9 @@ npm run package            # orca-build.vsix を作る
 - `src/collapsed.ts` — 閉じたリポジトリの記憶（`vscode` に依存しない）
 - `src/view.ts` — WebviewViewProvider
 - `src/webview/main.ts` — Webview の中で行を描き、マウス・キーボードを扱う（`media/sidebar.css` と合わせて dist に入る）
+- `src/search/diff.ts` — `git diff -U0` と追跡外のファイルから、変わった行を読む（`vscode` に依存しない）
+- `src/search/search.ts` — 変わった行の検索（`vscode` に依存しない）
+- `src/search/controller.ts` — Search in Changes の検索語と結果、差分の取り直しでのやり直し、エディターで開く
 - `src/extension.ts` — 起動、定期更新、コマンド
 
 Webview は CSP で `default-src 'none'`、スクリプトは nonce 付きの `dist/webview.js` だけ、スタイルとフォントは拡張機能の中のもの（同梱した `@vscode/codicons`）だけを読む。外部の CDN は使わない。

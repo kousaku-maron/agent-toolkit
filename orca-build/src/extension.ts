@@ -11,6 +11,7 @@ import { applyTitles, TitleGenerator, titleRequests, withAgentTitles } from "./t
 import { folderUriParts } from "./uri";
 import { SessionsView } from "./view";
 import { ConversationIndex } from "./transcripts";
+import { SearchController } from "./search/controller";
 import { ViewedController } from "./viewed/controller";
 import { ViewedMarks } from "./viewed/store";
 import { WrappedWorktrees } from "./wrapper";
@@ -74,6 +75,7 @@ export interface OrcaBuildApi {
   readonly titles: TitleGenerator;
   readonly diffBase: DiffBaseController;
   readonly viewed: ViewedController;
+  readonly search: SearchController;
   readonly changes: ChangesView;
 }
 
@@ -166,11 +168,12 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
   const marks = new ViewedMarks(context.workspaceState);
   const diffBase = new DiffBaseController(context.workspaceState, marks);
   const viewed = new ViewedController(marks, diffBase);
-  const changes = new ChangesView(context.extensionUri, diffBase, viewed, marks);
-  context.subscriptions.push(diffBase, viewed, changes, vscode.window.registerWebviewViewProvider(ChangesView.id, changes));
+  const search = new SearchController(diffBase);
+  const changes = new ChangesView(context.extensionUri, diffBase, viewed, search, marks);
+  context.subscriptions.push(diffBase, viewed, search, changes, vscode.window.registerWebviewViewProvider(ChangesView.id, changes));
 
   schedule();
-  return { store, view, titles, diffBase, viewed, changes };
+  return { store, view, titles, diffBase, viewed, search, changes };
 }
 
 export function deactivate(): void {}

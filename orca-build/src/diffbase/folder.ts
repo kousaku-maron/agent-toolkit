@@ -21,6 +21,11 @@ import { diffTitle, type DiffState } from "./present";
 export const BASE_SCHEME = "orcabuild-base";
 const REFRESH_DELAY_MS = 400;
 
+/** The diff editor's title, as the SCM view's list opens it. */
+export function changesTitle(uri: vscode.Uri, baseRef: string): string {
+  return `${uri.path.slice(uri.path.lastIndexOf("/") + 1)} (${baseRef} ↔ Working Tree)`;
+}
+
 /** The base's copy of a file. It keeps its URI when the base moves; the content provider fires a change instead. */
 export function originalUri(uri: vscode.Uri): vscode.Uri {
   return uri.with({ scheme: BASE_SCHEME });
@@ -277,11 +282,10 @@ class ActiveDiff implements vscode.Disposable {
 }
 
 function resourceState(uri: vscode.Uri, change: Change, baseRef: string, viewed: boolean): vscode.SourceControlResourceState {
-  const name = uri.path.slice(uri.path.lastIndexOf("/") + 1);
   const command: vscode.Command =
     change.kind === "deleted"
       ? { title: "Open Base Version", command: "vscode.open", arguments: [originalUri(uri)] }
-      : { title: "Open Changes", command: "vscode.diff", arguments: [originalUri(uri), uri, `${name} (${baseRef} ↔ Working Tree)`] };
+      : { title: "Open Changes", command: "vscode.diff", arguments: [originalUri(uri), uri, changesTitle(uri, baseRef)] };
   return {
     resourceUri: uri,
     command,
