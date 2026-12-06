@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -62,6 +63,17 @@ describe("package.json", () => {
     for (const p of paths) {
       expect(p.startsWith("resources/"), p).toBe(true);
       expect(existsSync(join(root, p)), p).toBe(true);
+    }
+  });
+
+  // VS Code caches extension files for a year by path, so an icon whose content changes must change its path.
+  it("names every SVG icon after a hash of its content", () => {
+    const root = join(__dirname, "..", "..");
+    const paths = new Set(JSON.stringify(manifest).match(/resources\/[\w.-]+\.svg/g));
+    expect(paths.size).toBeGreaterThan(0);
+    for (const p of paths) {
+      const hash = createHash("sha256").update(readFileSync(join(root, p))).digest("hex").slice(0, 8);
+      expect(p, `${p}: run \`node scripts/hash-icons.mjs\` after editing an icon`).toMatch(new RegExp(`-${hash}\\.svg$`));
     }
   });
 

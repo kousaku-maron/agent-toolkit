@@ -37,7 +37,7 @@
         {
           "id": "orcaBuild",
           "title": "Orca Build",
-          "icon": "resources/orca.svg"
+          "icon": "resources/orca-707b3002.svg"
         }
       ]
     },
@@ -47,7 +47,7 @@
           "type": "webview",
           "id": "orcaBuild.sessions",
           "name": "Repositories",
-          "icon": "resources/orca.svg"
+          "icon": "resources/orca-707b3002.svg"
         }
       ],
       "explorer": [
@@ -95,16 +95,16 @@
         "command": "orcaBuild.viewed.mark",
         "title": "Mark as Viewed (Orca Build)",
         "icon": {
-          "light": "resources/viewed-off-light.svg",
-          "dark": "resources/viewed-off-dark.svg"
+          "light": "resources/viewed-off-light-846afdc8.svg",
+          "dark": "resources/viewed-off-dark-ae3a6fff.svg"
         }
       },
       {
         "command": "orcaBuild.viewed.unmark",
         "title": "Mark as Unviewed (Orca Build)",
         "icon": {
-          "light": "resources/viewed-on-light.svg",
-          "dark": "resources/viewed-on-dark.svg"
+          "light": "resources/viewed-on-light-048d191a.svg",
+          "dark": "resources/viewed-on-dark-1e843b8b.svg"
         }
       },
       {
@@ -415,8 +415,8 @@
         "id": "orcaBuild.comments.menu",
         "label": "Comments for AI (Orca Build)",
         "icon": {
-          "light": "resources/comment-light.svg",
-          "dark": "resources/comment-dark.svg"
+          "light": "resources/comment-light-f115869c.svg",
+          "dark": "resources/comment-dark-3ccf74dd.svg"
         }
       }
     ]
