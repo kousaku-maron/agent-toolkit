@@ -421,7 +421,7 @@ function tests(): void {
 
         await vscode.commands.executeCommand("orcaBuild.comments.copyAll");
         const all = await vscode.env.clipboard.readText();
-        assert.match(all, /^# Comments for AI\n\nRepository: .+\nBranch: feature\nDiff base: origin\/main/);
+        assert.match(all, /^Repository: .+\nBranch: feature\nDiff base: origin\/main/);
         assert.match(all, /### ai\.ts:4-5 \(Outdated\)\n\nThis code changed after the comment was added; below is the code as it was then\.\n\n```ts\nb\nc\n```\n\nExplain b and c, briefly\./);
         assert.match(all, /### ai\.ts:6\n\n```ts\nd\n```\n\nKeep d\.\n$/);
 

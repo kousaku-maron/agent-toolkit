@@ -6,8 +6,12 @@ import type { FolderDiff } from "../diffbase/folder";
 import type { Change } from "../diffbase/git";
 import type { ViewedMarks } from "./store";
 
-/** `resourcePath in <key>` in the menus' when clauses: changed files' paths, as object keys. */
-const UNVIEWED_KEY = "orcaBuild.viewed.unviewed";
+/**
+ * `resourcePath in <key>` in the menus' when clauses: paths, as object keys. Mark shows for a changed path
+ * not in VIEWED_KEY and Unmark for one in it, so marking or unmarking changes one key and the two buttons
+ * swap in one update; two keys set one after the other would hide both in between.
+ */
+const CHANGED_KEY = "orcaBuild.viewed.changed";
 const VIEWED_KEY = "orcaBuild.viewed.viewed";
 
 export class ViewedController implements vscode.Disposable {
@@ -15,6 +19,8 @@ export class ViewedController implements vscode.Disposable {
   private shown = new Set<string>();
   /** The changes each folder's marks were last verified against; a refresh makes a new map. */
   private readonly verified = new WeakMap<FolderDiff, ReadonlyMap<string, Change>>();
+  /** The paths last sent for each context key. */
+  private readonly contexts = new Map<string, string>();
   private readonly decorationsChanged = new vscode.EventEmitter<vscode.Uri[]>();
   private readonly disposables: vscode.Disposable[] = [];
 
@@ -77,7 +83,7 @@ export class ViewedController implements vscode.Disposable {
 
   private sync(): void {
     const next = new Set<string>();
-    const unviewed: Record<string, true> = {};
+    const changed: Record<string, true> = {};
     const viewed: Record<string, true> = {};
     for (const diff of this.diffBase.diffs) {
       if (this.verified.get(diff) !== diff.changes) {
@@ -87,19 +93,26 @@ export class ViewedController implements vscode.Disposable {
       const records = this.marks.records(diff.key);
       for (const [key, change] of diff.changes) {
         const path = vscode.Uri.parse(key).fsPath;
+        changed[path] = true;
         if (change.repoPath in records) {
           next.add(key);
           viewed[path] = true;
-        } else {
-          unviewed[path] = true;
         }
       }
     }
-    void vscode.commands.executeCommand("setContext", UNVIEWED_KEY, unviewed);
-    void vscode.commands.executeCommand("setContext", VIEWED_KEY, viewed);
+    this.setContext(CHANGED_KEY, changed);
+    this.setContext(VIEWED_KEY, viewed);
     const flipped = [...next].filter((k) => !this.shown.has(k)).concat([...this.shown].filter((k) => !next.has(k)));
     this.shown = next;
     if (flipped.length) this.decorationsChanged.fire(flipped.map((k) => vscode.Uri.parse(k)));
+  }
+
+  /** Sends a key only when its paths changed, so a mark touches only VIEWED_KEY. */
+  private setContext(key: string, paths: Record<string, true>): void {
+    const text = JSON.stringify(Object.keys(paths).sort());
+    if (this.contexts.get(key) === text) return;
+    this.contexts.set(key, text);
+    void vscode.commands.executeCommand("setContext", key, paths);
   }
 
   private async verify(diff: FolderDiff): Promise<void> {

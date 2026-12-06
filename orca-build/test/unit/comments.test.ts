@@ -140,8 +140,6 @@ describe("formatComments", () => {
       count: 3,
       outdated: 0,
       markdown: [
-        "# Comments for AI",
-        "",
         "Repository: acme/app",
         "Branch: feature/x",
         "Diff base: origin/main (PR base)",

@@ -38,8 +38,14 @@ describe("package.json", () => {
         expect(folder).toContain("contextValue: viewed,");
         expect(folder).toContain(`type FileViewed = "viewed" | "unviewed" | undefined;`);
       } else {
-        expect(when).toContain(`resourcePath in orcaBuild.viewed.${state}`);
-        expect(controller).toContain(`"orcaBuild.viewed.${state}"`);
+        // Mark and Unmark hang on the same VIEWED key, so one setContext swaps them and one always shows.
+        expect(when).toContain(
+          state === "viewed"
+            ? "resourcePath in orcaBuild.viewed.viewed"
+            : "resourcePath in orcaBuild.viewed.changed && resourcePath not in orcaBuild.viewed.viewed",
+        );
+        expect(controller).toContain(`"orcaBuild.viewed.changed"`);
+        expect(controller).toContain(`"orcaBuild.viewed.viewed"`);
       }
     }
   });

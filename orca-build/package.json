@@ -165,7 +165,7 @@
       "explorer/context": [
         {
           "command": "orcaBuild.viewed.mark",
-          "when": "!explorerResourceIsFolder && resourcePath in orcaBuild.viewed.unviewed",
+          "when": "!explorerResourceIsFolder && resourcePath in orcaBuild.viewed.changed && resourcePath not in orcaBuild.viewed.viewed",
           "group": "3_compare@10"
         },
         {
@@ -177,7 +177,7 @@
       "editor/title": [
         {
           "command": "orcaBuild.viewed.mark",
-          "when": "resourcePath in orcaBuild.viewed.unviewed",
+          "when": "resourcePath in orcaBuild.viewed.changed && resourcePath not in orcaBuild.viewed.viewed",
           "group": "navigation"
         },
         {
@@ -228,7 +228,7 @@
         },
         {
           "command": "orcaBuild.viewed.mark",
-          "when": "resourcePath in orcaBuild.viewed.unviewed"
+          "when": "resourcePath in orcaBuild.viewed.changed && resourcePath not in orcaBuild.viewed.viewed"
         },
         {
           "command": "orcaBuild.viewed.unmark",

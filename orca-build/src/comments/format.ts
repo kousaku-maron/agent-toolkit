@@ -57,8 +57,6 @@ export function formatComments(context: CopyContext, records: readonly CommentRe
     .filter((r) => includeOutdated || !r.outdated)
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.start - b.start || a.end - b.end));
   const header = [
-    "# Comments for AI",
-    "",
     `Repository: ${context.repository}`,
     `Branch: ${context.branch}`,
     ...(context.base ? [`Diff base: ${context.base}`] : []),
