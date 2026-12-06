@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -42,6 +42,21 @@ describe("package.json", () => {
         expect(when).toContain(`resourcePath in orcaBuild.viewed.${state}`);
         expect(controller).toContain(`"orcaBuild.viewed.${state}"`);
       }
+    }
+  });
+
+  // Every icon the manifest names ships in the .vsix, and the gallery icon is a PNG (vsce rejects SVG).
+  it("names icon files that exist", () => {
+    const root = join(__dirname, "..", "..");
+    expect(manifest.icon).toMatch(/\.png$/);
+    const paths: string[] = [manifest.icon];
+    for (const c of manifest.contributes.viewsContainers.activitybar) paths.push(c.icon);
+    for (const c of manifest.contributes.commands) {
+      if (typeof c.icon === "object") paths.push(c.icon.light, c.icon.dark);
+    }
+    for (const p of paths) {
+      expect(p.startsWith("resources/"), p).toBe(true);
+      expect(existsSync(join(root, p)), p).toBe(true);
     }
   });
 });

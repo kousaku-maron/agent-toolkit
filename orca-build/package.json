@@ -4,6 +4,7 @@
   "description": "Orca のリポジトリと AI セッションを VS Code のサイドバーに並べる",
   "version": "0.1.0",
   "publisher": "kousaku-maron",
+  "icon": "resources/icon.png",
   "private": true,
   "license": "UNLICENSED",
   "repository": {
@@ -93,12 +94,18 @@
       {
         "command": "orcaBuild.viewed.mark",
         "title": "Mark as Viewed (Orca Build)",
-        "icon": "$(pass)"
+        "icon": {
+          "light": "resources/viewed-off-light.svg",
+          "dark": "resources/viewed-off-dark.svg"
+        }
       },
       {
         "command": "orcaBuild.viewed.unmark",
         "title": "Mark as Unviewed (Orca Build)",
-        "icon": "$(pass-filled)"
+        "icon": {
+          "light": "resources/viewed-on-light.svg",
+          "dark": "resources/viewed-on-dark.svg"
+        }
       }
     ],
     "menus": {
