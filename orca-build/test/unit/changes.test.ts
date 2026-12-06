@@ -1,27 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { changesState, DIFF_OFF, NO_PR, NO_REPOSITORY, type ChangesInput } from "../../src/changes/state";
-import type { FolderViewed } from "../../src/viewed/cache";
-import type { FileViewedState } from "../../src/viewed/github";
+import { changesState, DIFF_OFF, NO_REPOSITORY, type ChangesInput } from "../../src/changes/state";
 
 const ready = { state: "ready", base: { sha: "abc", ref: "origin/main", source: "PR base" }, changedFiles: 11 } as const;
 const query = { query: "foo", regex: false, matchCase: false, includeDeleted: false };
 const found = { kind: "results", files: [], total: 0, truncated: false, notes: [] } as const;
-const pr = (states: FileViewedState[]): FolderViewed => ({
-  kind: "pr",
-  pr: { id: "PR_1", host: "github.com", owner: "o", repo: "r", number: 1 },
-  files: new Map(states.map((s, i) => [`f${i}.ts`, s])),
-});
 const input = (over: Partial<ChangesInput> = {}): ChangesInput => ({
   choice: { kind: "pr" },
   state: ready,
   folder: undefined,
-  viewed: pr(["VIEWED", "VIEWED", "VIEWED", "DISMISSED", ...Array<FileViewedState>(7).fill("UNVIEWED")]),
+  progress: { viewed: 3, total: 11 },
   search: { query, results: found },
   ...over,
 });
 
 describe("changesState", () => {
-  it("counts the PR's files that are VIEWED on GitHub", () => {
+  it("counts viewed files", () => {
     expect(changesState(input())).toEqual({
       type: "state",
       folder: undefined,
@@ -34,23 +27,17 @@ describe("changesState", () => {
     expect(changesState(input({ choice: { kind: "off" }, state: undefined }))).toEqual({ type: "message", message: DIFF_OFF });
   });
 
-  it("hides progress while GitHub is read, explains no PR or a failed read, and says when the PR has no files", () => {
+  it("explains a failing base, hides progress while loading, and says when nothing changed", () => {
     const viewed = (over: Partial<ChangesInput>) => {
       const state = changesState(input(over));
       return state.type === "state" ? state.viewed : state;
     };
-    expect(viewed({ viewed: { kind: "loading" } })).toEqual({ kind: "hidden" });
-    expect(viewed({ viewed: { kind: "no-pr" } })).toEqual({ kind: "note", text: NO_PR });
-    expect(viewed({ viewed: { kind: "error", message: "gh not found" } })).toEqual({
+    expect(viewed({ state: { state: "loading" } })).toEqual({ kind: "hidden" });
+    expect(viewed({ choice: { kind: "unpushed" }, state: { state: "error", message: "This branch has no upstream branch" } })).toEqual({
       kind: "note",
-      text: "Could not read Viewed from GitHub: gh not found",
+      text: "This branch has no upstream branch.",
     });
-    expect(viewed({ viewed: pr([]) })).toEqual({ kind: "note", text: "No changed files." });
-  });
-
-  it("shows the PR's progress whatever the diff base says", () => {
-    const state = changesState(input({ choice: { kind: "unpushed" }, state: { state: "error", message: "This branch has no upstream branch" } }));
-    expect(state.type === "state" && state.viewed).toEqual({ kind: "progress", viewed: 3, total: 11, text: "3 / 11 viewed" });
+    expect(viewed({ progress: { viewed: 0, total: 0 } })).toEqual({ kind: "note", text: "No changed files." });
   });
 
   it("names the folder it speaks for", () => {

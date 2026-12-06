@@ -21,7 +21,7 @@ import { diffTitle, type DiffState } from "./present";
 export const BASE_SCHEME = "orcabuild-base";
 const REFRESH_DELAY_MS = 400;
 
-/** A file's Viewed on the PR; undefined when the file is not in the PR. */
+/** A file's Viewed; undefined when the file has not changed since the diff base. */
 export type FileViewed = "viewed" | "unviewed" | undefined;
 
 /** The diff editor's title, as the SCM view's list opens it. */
@@ -58,7 +58,7 @@ export class FolderDiff implements vscode.Disposable {
     private chosen: BaseChoice,
     private readonly save: (choice: BaseChoice) => Thenable<void>,
     private readonly changed: (uris: vscode.Uri[]) => void,
-    /** A file's (by repo path) Viewed on the PR, for the SCM view's list. */
+    /** A file's (by repo path) Viewed, for the SCM view's list. */
     readonly viewed: (repoPath: string) => FileViewed,
   ) {
     const repo = repoAt(paths.root);
@@ -292,7 +292,7 @@ function resourceState(uri: vscode.Uri, change: Change, baseRef: string, viewed:
   return {
     resourceUri: uri,
     command,
-    // `scmResourceState` in the Viewed menus' when clauses; files outside the PR get no Viewed button.
+    // `scmResourceState` in the Viewed menus' when clauses.
     contextValue: viewed,
     decorations: { strikeThrough: change.kind === "deleted", faded: viewed === "viewed", tooltip: viewed === "viewed" ? "Viewed" : undefined },
   };

@@ -1,18 +1,13 @@
 // The diff base selector in the status bar: explorer colors (FileDecorationProvider) and gutter bars
 // (a Quick Diff source per folder, see folder.ts) against a base chosen per workspace folder.
 import * as vscode from "vscode";
-import { BASE_SCHEME, FolderDiff, type FileViewed } from "./folder";
+import { BASE_SCHEME, FolderDiff } from "./folder";
 import { parseChoice, upstreamOf, type BaseChoice } from "./git";
 import { baseName, CHANGE_LOOK, choiceLabel, statusBar, type DiffState } from "./present";
+import type { ViewedMarks } from "../viewed/store";
 
 const STATE_KEY = "orcaBuild.diffBase";
 const FETCH_TIMEOUT_MS = 5 * 60_000;
-
-/** Each file's Viewed, for the SCM view's list (the Viewed cache). */
-export interface ViewedStates {
-  fileState(folder: string, repoPath: string): FileViewed;
-  onChange(listener: () => void): { dispose(): void };
-}
 
 export class DiffBaseController implements vscode.Disposable {
   private readonly folders = new Map<string, FolderDiff>();
@@ -30,7 +25,7 @@ export class DiffBaseController implements vscode.Disposable {
 
   constructor(
     private readonly memento: vscode.Memento,
-    private readonly viewed: ViewedStates,
+    private readonly marks: ViewedMarks,
   ) {
     this.status.name = "Orca Build: Diff Base";
     this.status.command = "orcaBuild.diffBase.pick";
@@ -39,7 +34,7 @@ export class DiffBaseController implements vscode.Disposable {
       this.decorationsChanged,
       this.originalsChanged,
       this.didChange,
-      viewed.onChange(() => {
+      marks.onChange(() => {
         for (const diff of this.folders.values()) diff.restyle();
       }),
       vscode.window.registerFileDecorationProvider({
@@ -117,7 +112,7 @@ export class DiffBaseController implements vscode.Disposable {
         choice,
         save,
         (uris) => this.changed(diff, uris),
-        (repoPath) => this.viewed.fileState(key, repoPath),
+        (repoPath) => (this.marks.isViewed(key, repoPath) ? "viewed" : "unviewed"),
       );
       if (!diff) return;
       // The folder may have left the workspace, or the extension stopped, while git answered.

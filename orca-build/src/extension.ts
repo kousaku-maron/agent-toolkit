@@ -12,9 +12,8 @@ import { folderUriParts } from "./uri";
 import { SessionsView } from "./view";
 import { ConversationIndex } from "./transcripts";
 import { SearchController } from "./search/controller";
-import { ViewedCache } from "./viewed/cache";
-import { ViewedController, viewedWriter } from "./viewed/controller";
-import { ghGitHub } from "./viewed/github";
+import { ViewedController } from "./viewed/controller";
+import { ViewedMarks } from "./viewed/store";
 import { WrappedWorktrees } from "./wrapper";
 
 type OpenMode = "sameWindow" | "newWindow" | "addToWorkspace";
@@ -29,7 +28,6 @@ function config() {
     titleEffort: c.get<string>("titleEffort", "low"),
     generateTitles: c.get<boolean>("generateTitles", true),
     refreshIntervalSeconds: c.get<number>("refreshIntervalSeconds", 5),
-    ghPath: c.get<string>("ghPath", "gh"),
     openIn: c.get<OpenMode>("openIn", "sameWindow"),
   };
 }
@@ -167,14 +165,11 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
     ),
   );
 
-  // Viewed used to be kept here as content hashes; it now follows GitHub.
-  void context.workspaceState.update("orcaBuild.viewed", undefined);
-  const github = ghGitHub(() => expandHome(config().ghPath));
-  const cache = new ViewedCache(github, viewedWriter(github, log));
-  const diffBase = new DiffBaseController(context.workspaceState, cache);
-  const viewed = new ViewedController(cache, diffBase, log);
+  const marks = new ViewedMarks(context.workspaceState);
+  const diffBase = new DiffBaseController(context.workspaceState, marks);
+  const viewed = new ViewedController(marks, diffBase);
   const search = new SearchController(diffBase);
-  const changes = new ChangesView(context.extensionUri, diffBase, cache, search);
+  const changes = new ChangesView(context.extensionUri, diffBase, viewed, search, marks);
   context.subscriptions.push(diffBase, viewed, search, changes, vscode.window.registerWebviewViewProvider(ChangesView.id, changes));
 
   schedule();
