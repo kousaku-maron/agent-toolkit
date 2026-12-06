@@ -61,14 +61,26 @@ results.setAttribute("aria-label", "Changed lines");
 search.append(searchHeading, searchBox, searchLine, notes, results);
 
 const message = el("p", "line muted");
+const comments = el("p", "line comments");
+const commentsIcon = el("span", "codicon codicon-comment");
+commentsIcon.setAttribute("aria-hidden", "true");
+const commentsText = el("span");
+comments.append(commentsIcon, commentsText);
+
+function renderComments(text: string | undefined): void {
+  comments.hidden = !text;
+  commentsText.textContent = text ?? "";
+}
 
 function render(next: ToChanges): void {
   if (next.type === "message") {
     message.textContent = next.message;
-    root.replaceChildren(message);
+    root.replaceChildren(message, comments);
+    renderComments(next.comments);
     return;
   }
-  if (root.firstChild !== viewed) root.replaceChildren(viewed, search);
+  if (root.firstChild !== viewed) root.replaceChildren(viewed, comments, search);
+  renderComments(next.comments);
   const v = next.viewed;
   viewedFolder.textContent = next.folder ? ` · ${next.folder}` : "";
   viewed.hidden = v.kind === "hidden";

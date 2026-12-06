@@ -25,8 +25,8 @@ describe("package.json", () => {
   it("offers the Viewed commands only where the controller's context keys or SCM states allow", () => {
     const controller = readFileSync(join(__dirname, "..", "..", "src", "viewed", "controller.ts"), "utf8");
     const folder = readFileSync(join(__dirname, "..", "..", "src", "diffbase", "folder.ts"), "utf8");
-    const entries = Object.entries(manifest.contributes.menus as Record<string, { command: string; when?: string }[]>).flatMap(
-      ([menu, items]) => items.filter((i) => i.command.startsWith("orcaBuild.viewed.")).map((i) => ({ menu, ...i })),
+    const entries = Object.entries(manifest.contributes.menus as Record<string, { command?: string; when?: string }[]>).flatMap(
+      ([menu, items]) => items.filter((i) => i.command?.startsWith("orcaBuild.viewed.")).map((i) => ({ menu, ...i })),
     );
     expect(new Set(entries.map((e) => e.menu))).toEqual(
       new Set(["explorer/context", "editor/title", "scm/resourceState/context", "commandPalette"]),
@@ -50,12 +50,20 @@ describe("package.json", () => {
     expect(manifest.icon).toMatch(/\.png$/);
     const paths: string[] = [manifest.icon];
     for (const c of manifest.contributes.viewsContainers.activitybar) paths.push(c.icon);
-    for (const c of manifest.contributes.commands) {
+    for (const c of [...manifest.contributes.commands, ...manifest.contributes.submenus]) {
       if (typeof c.icon === "object") paths.push(c.icon.light, c.icon.dark);
     }
     for (const p of paths) {
       expect(p.startsWith("resources/"), p).toBe(true);
       expect(existsSync(join(root, p)), p).toBe(true);
     }
+  });
+
+  // The owner chose these words for the editor title's comment menu.
+  it("names the comment menu's items as agreed", () => {
+    const title = (id: string) => manifest.contributes.commands.find((c: { command: string }) => c.command === id)?.title;
+    const items = (manifest.contributes.menus[manifest.contributes.submenus[0].id] as { command: string }[]).map((i) => title(i.command));
+    expect(manifest.contributes.submenus[0].label).toBe("Comments for AI (Orca Build)");
+    expect(items).toEqual(["Copy All Comments for AI", "Copy All Comments for AI (Excluding Outdated)", "Delete Outdated Comments", "Delete All Comments"]);
   });
 });

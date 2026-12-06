@@ -179,6 +179,59 @@ GitHub Pull Requests を入れていると、エディターの右上にその�
   - 変わった行は差分を取り直すたびに 1 回だけ読み、打つたびの検索は読んだ行の中を探す。5000 行ごとに拡張機能ホストに順番を返し、新しい検索が来たら古い検索はやめる。
   - 5 万行を書き換えた差分（変わった行は 10 万行）で、差分を読むのに約 75ms、検索は 2〜18ms だった（WSL2 で測った）。
 
+## Comments for AI
+
+エディターの行にメモを付け、まとめて Markdown でコピーして AI エージェントに貼るためのもの。GitHub のレビューコメントとは別物で、どこにも送らない。表示は英語だけ。
+
+- 付ける: 信頼したフォルダの git リポジトリのファイルなら、どの行でもガター（行番号の横）の＋から付けられる（CommentController `orcaBuild.comments`、名前は「Comments for AI (Orca Build)」）。複数行を選んでから＋を押すと、その範囲に付く。入力欄の「Add Comment」で付け、「Cancel」でやめる。ステータスバーの `Diff: …` が Off でも使える。
+- 1 つのスレッドにコメントは 1 つで、返信は無い。コメントの右上の鉛筆で編集（「Save」／「Cancel」）、ごみ箱で消す。
+- しまう場所: VS Code の `workspaceState` に、ワークスペースフォルダ（worktree）ごとに持つ。リポジトリにも GitHub にも書かない。パス（リポジトリの根元からの相対）、本文、作った時刻、行、書いたときのその行の中身と前後 3 行を覚える。
+- 行を追う（GitHub と同じ考え）: ディスク上のファイルを読み、覚えた行と同じ中身の箇所のうち、前後の行がいちばん合うところ（同じなら元の位置に近いほう）に動かす。`}` のような短い行は何度も出てくるので、元の位置にも同じ中身があるだけでは留まらない。見つからない（その行が書き換わった）、前後の行がひとつも合わない（まわりごと書き換わった）、ファイルが消えたときは Outdated になる。Outdated は元に戻らない。
+- 読み直すとき: 起動時、保存したとき、コメントのあるファイルがディスク上で変わったとき（AI エージェントはディスクを直接書くので、フォルダごとに FileSystemWatcher を置く）、コピーする直前。エディターに保存していない変更がある間は、そのファイルのコメントを Outdated にしない。
+- Outdated の見え方: 最後に分かっていた行のそば（ファイルが短くなっていれば最後の行）に、畳んだまま残る。スレッドとコメントに `Outdated` と付き、本文の下に `This code changed after the comment was added; below is the code as it was then.` と書いたときのコードが出る。消えたファイルのコメントも残り、コピーにも入る。
+- エディターの右上（タイトルバー）に吹き出しのアイコン（ツールチップは「Comments for AI (Orca Build)」）。押すとメニューが出る。対象はアクティブなエディターのフォルダ。コマンドパレットにも「Orca Build: …」で出る。
+  - 「Copy All Comments for AI」: Outdated も含めてコピーする。
+  - 「Copy All Comments for AI (Excluding Outdated)」: Outdated を除いてコピーする。
+  - 「Delete Outdated Comments」: Outdated の件数を出して確かめてから、Outdated のコメントだけを消す。Outdated が無ければそう知らせる。元に戻せない。
+  - 「Delete All Comments」: 件数と Outdated の数を出して確かめてから、Outdated も含めてすべて消す。元に戻せない。
+- コピーした後に `Copied 3 comments for AI (1 outdated).` と出る。無いときは `No comments for AI to copy.`。
+- エクスプローラーの「Orca Build」の欄に `3 comments for AI · 1 outdated` のように件数が出る（0 件なら出ない。Diff が Off でも出る）。
+
+コピーする Markdown（パス → 行の順。行番号は 1 から、今の作業ツリーの行。Outdated は最後に分かっていた行）:
+
+````markdown
+# Comments for AI
+
+Repository: acme/app
+Branch: feature/x
+Diff base: origin/main (PR base)
+
+Line numbers are 1-based and refer to the working tree.
+
+### src/a.ts:12-14
+
+```ts
+（書いたときのコード）
+```
+
+（本文）
+
+### src/b.ts:3 (Outdated)
+
+This code changed after the comment was added; below is the code as it was then.
+
+```ts
+（書いたときのコード）
+```
+
+（本文）
+````
+
+- `Repository` は `git remote get-url origin` の `owner/repo`（無ければフォルダ名）。`Branch` はブランチ名（detached ならコミットの短い SHA）。`Diff base` は Diff が Off でなく起点が取れているときだけ。
+- コードのフェンスは、中に含まれるバッククォートの並びより長くする。言語はファイルの拡張子。
+
+GitHub Pull Requests を入れていて、そのファイルにもあちらのコメントが付けられるときの＋の出方（どちらのコメントにするかを VS Code が聞くはず）は、まだ実際の画面で確かめていない。
+
 ## 操作
 
 - セッションをクリック: その worktree を開く。既定は今のウィンドウで開き直す（設定 `orcaBuild.openIn`）。

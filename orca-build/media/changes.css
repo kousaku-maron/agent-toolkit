@@ -227,3 +227,9 @@ button:disabled {
   background: var(--vscode-editor-findMatchHighlightBackground);
   outline: 1px solid var(--vscode-editor-findMatchHighlightBorder, transparent);
 }
+
+.comments {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

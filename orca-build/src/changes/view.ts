@@ -3,6 +3,7 @@
 // ViewedController and SearchController.
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
+import type { CommentsController } from "../comments/controller";
 import type { DiffBaseController } from "../diffbase/controller";
 import { CHANGES_BODY, renderHtml } from "../html";
 import type { SearchController } from "../search/controller";
@@ -25,11 +26,13 @@ export class ChangesView implements vscode.WebviewViewProvider, vscode.Disposabl
     private readonly viewed: ViewedController,
     private readonly search: SearchController,
     marks: ViewedMarks,
+    private readonly comments: CommentsController,
   ) {
     this.disposables = [
       diffBase.onDidChange(() => this.post()),
       marks.onChange(() => this.post()),
       search.onDidChange(() => this.post()),
+      comments.onDidChange(() => this.post()),
     ];
     this.post();
   }
@@ -65,6 +68,7 @@ export class ChangesView implements vscode.WebviewViewProvider, vscode.Disposabl
         folder: (vscode.workspace.workspaceFolders?.length ?? 0) > 1 ? diff.folder.name : undefined,
         progress: this.viewed.progress(diff),
         search: { query: this.search.query, results: this.search.results },
+        comments: this.comments.counts(diff.key),
       },
     );
     void this.view?.webview.postMessage(this.lastState);

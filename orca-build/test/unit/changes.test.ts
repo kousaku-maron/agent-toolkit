@@ -10,6 +10,7 @@ const input = (over: Partial<ChangesInput> = {}): ChangesInput => ({
   folder: undefined,
   progress: { viewed: 3, total: 11 },
   search: { query, results: found },
+  comments: { total: 0, outdated: 0 },
   ...over,
 });
 
@@ -53,6 +54,17 @@ describe("changesState", () => {
     const disabled = (reason: string) => ({ query, disabled: reason, results: { kind: "idle" } });
     expect(search({ state: { state: "loading" } })).toEqual(disabled("Waiting for the diff base…"));
     expect(search({ state: { state: "error", message: "x" } })).toEqual(disabled("No diff base to search against."));
+  });
+
+  it("counts comments for AI, also while Diff is off, and says nothing when there are none", () => {
+    const comments = { total: 3, outdated: 1 };
+    expect(changesState(input({ comments }))).toMatchObject({ type: "state", comments: "3 comments for AI · 1 outdated" });
+    expect(changesState(input({ comments, choice: { kind: "off" }, state: undefined }))).toEqual({
+      type: "message",
+      message: DIFF_OFF,
+      comments: "3 comments for AI · 1 outdated",
+    });
+    expect(changesState(input())).toMatchObject({ comments: undefined });
   });
 
   it("asks for a trusted git folder when there is none", () => {

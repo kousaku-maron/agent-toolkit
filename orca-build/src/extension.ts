@@ -5,6 +5,7 @@ import { expandHome, OrcaCli } from "./orca";
 import { parseEffort, runClaude } from "./claude";
 import { CollapsedRepos } from "./collapsed";
 import { ChangesView } from "./changes/view";
+import { CommentsController } from "./comments/controller";
 import { DiffBaseController } from "./diffbase/controller";
 import { SessionsStore, type TreeSource } from "./store";
 import { applyTitles, TitleGenerator, titleRequests, withAgentTitles } from "./titles";
@@ -77,6 +78,7 @@ export interface OrcaBuildApi {
   readonly viewed: ViewedController;
   readonly search: SearchController;
   readonly changes: ChangesView;
+  readonly comments: CommentsController;
 }
 
 export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
@@ -169,11 +171,12 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
   const diffBase = new DiffBaseController(context.workspaceState, marks);
   const viewed = new ViewedController(marks, diffBase);
   const search = new SearchController(diffBase);
-  const changes = new ChangesView(context.extensionUri, diffBase, viewed, search, marks);
-  context.subscriptions.push(diffBase, viewed, search, changes, vscode.window.registerWebviewViewProvider(ChangesView.id, changes));
+  const comments = new CommentsController(context.workspaceState, diffBase);
+  const changes = new ChangesView(context.extensionUri, diffBase, viewed, search, marks, comments);
+  context.subscriptions.push(diffBase, viewed, search, comments, changes, vscode.window.registerWebviewViewProvider(ChangesView.id, changes));
 
   schedule();
-  return { store, view, titles, diffBase, viewed, search, changes };
+  return { store, view, titles, diffBase, viewed, search, changes, comments };
 }
 
 export function deactivate(): void {}

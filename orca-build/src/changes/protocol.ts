@@ -71,9 +71,11 @@ export type ToChanges =
       readonly folder: string | undefined;
       readonly viewed: ViewedState;
       readonly search: SearchState;
+      /** `3 comments for AI · 1 outdated`, or undefined when there are none. */
+      readonly comments?: string;
     }
-  /** No trusted git folder, or Diff is off in the status bar: only this message is shown. */
-  | { readonly type: "message"; readonly message: string };
+  /** No trusted git folder, or Diff is off in the status bar: only this message (and the comments) is shown. */
+  | { readonly type: "message"; readonly message: string; readonly comments?: string };
 
 export type FromChanges =
   | { readonly type: "ready" }

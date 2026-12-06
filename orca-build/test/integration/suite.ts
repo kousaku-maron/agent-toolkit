@@ -354,6 +354,122 @@ function tests(): void {
         await api.diffBase.select(folder, { kind: "pr" });
       }
     });
+
+    test("Comments for AI: added from the gutter, follow their code on disk, turn outdated, copy and delete", async () => {
+      const api = await activate();
+      await api.diffBase.ready;
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      assert.ok(folder);
+      const file = vscode.Uri.file(join(folder.uri.fsPath, "ai.ts"));
+      const write = (...lines: string[]) => vscode.workspace.fs.writeFile(file, new TextEncoder().encode(`${lines.join("\n")}\n`));
+      const records = () => api.comments.list(folder.uri.toString());
+      const explorerCount = () => api.changes.lastState?.comments;
+      let emptyThreadsClosed = 0;
+      /** What the gutter's + hands the create command: the empty thread over the chosen lines, and the text. */
+      const reply = (range: vscode.Range, text: string) => ({ thread: { uri: file, range, dispose: () => emptyThreadsClosed++ }, text });
+      const confirm = api.comments.confirm;
+      // Written long before it is commented, as an agent's edit would be: a create and a change that follow
+      // each other closely reach the watcher as one create.
+      const route = vscode.Uri.file(join(folder.uri.fsPath, "app", "[id]", "page.ts"));
+      const writeRoute = (...lines: string[]) => vscode.workspace.fs.writeFile(route, new TextEncoder().encode(`${lines.join("\n")}\n`));
+      await writeRoute("p", "q", "r");
+      await write("a", "b", "c", "d");
+      try {
+        // Lines 2-3 selected down to the start of line 4, which is not part of the comment.
+        await vscode.commands.executeCommand("orcaBuild.comments.create", reply(new vscode.Range(1, 0, 3, 0), "Explain b and c."));
+        const [moved] = records();
+        assert.ok(moved);
+        assert.deepEqual([moved.path, moved.start, moved.end, moved.code, moved.outdated], ["ai.ts", 1, 2, ["b", "c"], false]);
+        assert.equal(emptyThreadsClosed, 1);
+        const thread = api.comments.thread(moved.id);
+        assert.ok(thread);
+        assert.deepEqual([thread.range.start.line, thread.range.end.line, thread.canReply], [1, 2, false]);
+        assert.equal(explorerCount(), "1 comment for AI");
+
+        // Edit and save through the comment's own buttons.
+        const shown = thread.comments[0];
+        assert.ok(shown);
+        await vscode.commands.executeCommand("orcaBuild.comments.edit", shown);
+        assert.equal(thread.comments[0]?.mode, vscode.CommentMode.Editing);
+        shown.body = "Explain b and c, briefly.";
+        await vscode.commands.executeCommand("orcaBuild.comments.save", shown);
+        assert.equal(records()[0]?.body, "Explain b and c, briefly.");
+        assert.equal(thread.comments[0]?.mode, vscode.CommentMode.Preview);
+
+        // An agent adds two lines above on disk: the thread follows its code.
+        await write("x", "y", "a", "b", "c", "d");
+        await until(() => (records()[0]?.start === 3 ? true : undefined), "the comment to follow its code");
+        assert.deepEqual([thread.range.start.line, thread.range.end.line], [3, 4]);
+
+        // The + is pressed on what the editor shows: wait until the open document has the lines written to disk.
+        await until(() => (vscode.workspace.textDocuments.find((d) => d.uri.toString() === file.toString())?.lineCount === 7 ? true : undefined), "the editor to show the new lines");
+        await vscode.commands.executeCommand("orcaBuild.comments.create", reply(new vscode.Range(5, 0, 5, 0), "Keep d."));
+        assert.equal(records().length, 2);
+
+        // A commented line changes: outdated, collapsed, labeled, and it stays so when the line comes back.
+        await write("x", "y", "a", "B", "c", "d");
+        await until(() => (records()[0]?.outdated ? true : undefined), "the comment to turn outdated");
+        // Made anew, so the editor places it where it was rather than where its range drifted.
+        const outdated = api.comments.thread(moved.id)!;
+        assert.notEqual(outdated, thread);
+        assert.deepEqual([outdated.range.start.line, outdated.range.end.line], [3, 3]);
+        assert.equal(outdated.label, "Outdated");
+        assert.equal(outdated.collapsibleState, vscode.CommentThreadCollapsibleState.Collapsed);
+        assert.equal(outdated.comments[0]?.label, "Outdated");
+        assert.equal(explorerCount(), "2 comments for AI · 1 outdated");
+        await write("x", "y", "a", "b", "c", "d");
+
+        await vscode.commands.executeCommand("orcaBuild.comments.copyAll");
+        const all = await vscode.env.clipboard.readText();
+        assert.match(all, /^# Comments for AI\n\nRepository: .+\nBranch: feature\nDiff base: origin\/main/);
+        assert.match(all, /### ai\.ts:4-5 \(Outdated\)\n\nThis code changed after the comment was added; below is the code as it was then\.\n\n```ts\nb\nc\n```\n\nExplain b and c, briefly\./);
+        assert.match(all, /### ai\.ts:6\n\n```ts\nd\n```\n\nKeep d\.\n$/);
+
+        await vscode.commands.executeCommand("orcaBuild.comments.copyCurrent");
+        const current = await vscode.env.clipboard.readText();
+        assert.doesNotMatch(current, /Outdated|Explain b/);
+        assert.match(current, /### ai\.ts:6\n/);
+
+        // Delete Outdated asks with the count, then deletes only the outdated one.
+        const asked: string[] = [];
+        api.comments.confirm = async (message, detail) => (asked.push(`${message} ${detail}`), false);
+        await vscode.commands.executeCommand("orcaBuild.comments.deleteOutdated");
+        assert.equal(records().length, 2);
+        assert.deepEqual(asked.splice(0), [`Delete 1 outdated comment for AI in ${folder.name}? This cannot be undone.`]);
+        const outdatedId = records().find((r) => r.outdated)!.id;
+        api.comments.confirm = async () => true;
+        await vscode.commands.executeCommand("orcaBuild.comments.deleteOutdated");
+        assert.deepEqual(records().map((r) => r.body), ["Keep d."]);
+        assert.equal(api.comments.thread(outdatedId), undefined);
+        assert.equal(explorerCount(), "1 comment for AI");
+        await vscode.commands.executeCommand("orcaBuild.comments.create", reply(new vscode.Range(2, 0, 2, 0), "Explain a."));
+        await write("x", "y", "A", "b", "c", "d");
+        await until(() => (records().some((r) => r.outdated) ? true : undefined), "the new comment to turn outdated");
+
+        // Delete All asks first, naming how many and how many are outdated.
+        api.comments.confirm = async (message, detail) => (asked.push(`${message} ${detail}`), false);
+        await vscode.commands.executeCommand("orcaBuild.comments.deleteAll");
+        assert.equal(records().length, 2);
+        assert.deepEqual(asked, [`Delete all comments for AI in ${folder.name}? 2 comments for AI · 1 outdated. This cannot be undone.`]);
+        api.comments.confirm = async () => true;
+        await vscode.commands.executeCommand("orcaBuild.comments.deleteAll");
+        assert.deepEqual(records(), []);
+        assert.equal(api.comments.thread(moved.id), undefined);
+        assert.equal(explorerCount(), undefined);
+
+        // A path with glob characters, like a Next.js route, is still followed on disk.
+        await vscode.commands.executeCommand("orcaBuild.comments.create", { thread: { uri: route, range: new vscode.Range(1, 0, 1, 0), dispose: () => undefined }, text: "Why q?" });
+        assert.equal(records()[0]?.path, "app/[id]/page.ts");
+        await writeRoute("new", "p", "q", "r");
+        await until(() => (records()[0]?.start === 2 ? true : undefined), "the comment in app/[id]/page.ts to follow its code");
+      } finally {
+        await vscode.workspace.fs.delete(vscode.Uri.file(join(folder.uri.fsPath, "app")), { recursive: true }).then(undefined, () => undefined);
+        api.comments.confirm = async () => true;
+        await vscode.commands.executeCommand("orcaBuild.comments.deleteAll");
+        api.comments.confirm = confirm;
+        await vscode.workspace.fs.delete(file).then(undefined, () => undefined);
+      }
+    });
   });
 }
 
