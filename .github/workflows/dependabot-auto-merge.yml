@@ -1,0 +1,70 @@
+name: dependabot-auto-merge
+
+on:
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  auto-merge:
+    name: Dependabot auto-merge
+    # A Dependabot pull_request run gets a write token only through this
+    # job's permissions block. Every other author, and every fork, skips it.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      checks: read # to read the check runs on the head commit
+      contents: write # to merge the pull request
+      pull-requests: write # to merge the pull request
+    steps:
+      # Fails unless the author and every commit are verified Dependabot ones.
+      - id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      # The repository has no branch protection, so this job is the gate.
+      # It waits for every other check run on the head commit, merges only
+      # when all of them succeeded, and --match-head-commit refuses the merge
+      # if Dependabot pushed a newer commit meanwhile.
+      - name: Merge a patch or minor update once every check passes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          REPO: ${{ github.repository }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SELF: Dependabot auto-merge
+          REQUIRED: |-
+            check-repo (macos-latest)
+            check-repo (ubuntu-latest)
+            Workflow audit (zizmor)
+            Secret scan (gitleaks)
+        run: |
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch | version-update:semver-minor) ;;
+            *)
+              echo "::notice::$UPDATE_TYPE is left for a person to merge."
+              exit 0
+              ;;
+          esac
+          while :; do
+            runs=$(gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" \
+              --jq '.check_runs[] | select(.name != env.SELF) | [.name, .status, .conclusion // ""] | @tsv')
+            missing=$(printf '%s\n' "$REQUIRED" | while IFS= read -r name; do
+              printf '%s\n' "$runs" | cut -f1 | grep -qxF "$name" || printf '%s\n' "$name"
+            done)
+            pending=$(printf '%s\n' "$runs" | awk -F'\t' 'NF && $2 != "completed"')
+            [ -z "$missing" ] && [ -z "$pending" ] && break
+            sleep 20
+          done
+          failed=$(printf '%s\n' "$runs" | awk -F'\t' 'NF && $3 != "success"')
+          if [ -n "$failed" ]; then
+            printf '::error::Not merging. These checks did not succeed:\n%s\n' "$failed"
+            exit 1
+          fi
+          gh pr merge "$PR_URL" --merge --match-head-commit "$HEAD_SHA"

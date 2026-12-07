@@ -103,6 +103,10 @@ New wrappers get one disabled example of each, `guardrails/scope1-diff/example-n
 
 [`recipes/`](./recipes/) holds optional guardrails for conventions only some teams have, such as opening pull requests as drafts ([`recipes/draft-pr/`](./recipes/draft-pr/)). They are not common wrapper rules, so `install.sh` never installs them: copy one into a wrapper as its README says, and it belongs to that wrapper from then on.
 
+## This Repository's CI
+
+`.github/workflows/dependabot-auto-merge.yml` merges Dependabot's patch and minor updates to this repository's own actions once every other check on the pull request has passed, and leaves major updates for a person. It runs only in this repository and does nothing for wrappers.
+
 ## Upgrading `pstack-claude`
 
 ```bash
