@@ -103,6 +103,10 @@ wrapper の `./guardrails/scope{1..4}*/` に実行可能なチェックを置き
 
 [`recipes/`](./recipes/README.ja.md) には、一部のチームにだけある決まり（例：PR を draft で作る、[`recipes/draft-pr/`](./recipes/draft-pr/README.ja.md)）を守らせる任意のガードレールを置いています。全 wrapper 共通のルールではないので、`install.sh` は入れません。使う wrapper に README の手順でコピーすると、それ以降はその wrapper のものになります。
 
+## このリポジトリ自身の CI
+
+`.github/workflows/dependabot-auto-merge.yml` は、このリポジトリ自身の actions に対する Dependabot の patch・minor 更新を、PR のほかのチェックがすべて通ったあとにマージします。major 更新は人がマージします。このリポジトリの中だけで動き、wrapper には関係しません。
+
 ## `pstack-claude` のアップデート手順
 
 ```bash
