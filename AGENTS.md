@@ -12,4 +12,16 @@ This repository is the `pstack-out-of-tree` framework itself (NOT a wrapped team
 6. **Tests never touch the developer's real `~/.claude/`, `~/.config/`, or `~/.agents/`.** Run them in `mktemp -d` with an isolated `HOME`, as `dev/test-install-wrapper.sh` does. The check only sees whether a test sets that up.
 7. **Public OSS hygiene.** No company, client, or product names anywhere in this repository. Checks catch home paths, tokens, and repository URLs, not names.
 
-When a correction repeats a rule that no check enforces, add a check to `dev/check-repo.sh` or a `dev/test-*.sh` in the same change.
+## Rule Enforcement
+
+| Rule | Enforced by |
+|------|-------------|
+| 1. No `playbooks/` links | `dev/check-repo.sh` |
+| 2. `CLAUDE.md` is `@AGENTS.md` | `dev/check-repo.sh` |
+| 3. No `pstack-models.md` but the root sheet | `dev/check-repo.sh` |
+| 4. Bash 3.2 portability | `dev/check-repo.sh` (`bash -n`, GNU-only flags, `lib/system-bash.sh` in tests) |
+| 5. Playbook anchors | `./scripts/install.sh --check-only`, local only |
+| 6. Sandbox all tests | `dev/check-repo.sh` (a test that runs `scripts/` sets up `mktemp -d` and `export HOME=`) |
+| 7. Public OSS hygiene | `dev/check-repo.sh` (home paths, tokens, GitHub owners outside `PUBLIC_OWNERS`); names: Text only |
+
+`dev/test-check-repo.sh` proves each `dev/check-repo.sh` row fails on a real violation. When a correction repeats a Text only rule, add a check in the same change and update its row.
