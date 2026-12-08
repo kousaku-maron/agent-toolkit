@@ -204,6 +204,16 @@ PRIVATE_RE='/[U]sers/[A-Za-z0-9_]|(^|[^[:alnum:]_}.~-])/[h]ome/[a-z_][a-z0-9_-]*
 check_hits private-ref "looks like a personal path or a credential" "Replace it with a placeholder such as ~/, <you> or <token>, and rotate the credential if it was real" 7 \
   < <(grep -HnIE "$PRIVATE_RE" "${FILES[@]}" 2>/dev/null || true)
 
+# Rule 7: repository URLs name only the public upstreams this repository cites.
+# Each line drops its allowed github.com URLs first, so a private URL beside a
+# public one still fails. A <placeholder> owner passes. The brackets keep this
+# file from matching itself.
+PUBLIC_OWNERS='michael-denyer|gitleaks|google'
+check_hits private-ref "names a repository outside the public owner list" "Replace the owner with a placeholder such as <org>, or, for a public upstream, add it to PUBLIC_OWNERS in dev/check-repo.sh" 7 \
+  < <(grep -HnIE '[g]it@|[g]ithub\.com[/:]' "${FILES[@]}" 2>/dev/null \
+    | sed -E "s#[g]ithub\\.com[/:]($PUBLIC_OWNERS)([/\"' )>]|\$)#ALLOWED\\2#g" \
+    | grep -E '[g]it@[A-Za-z0-9.-]+:[^<]|[g]ithub\.com[/:][A-Za-z0-9_.-]' || true)
+
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "check-repo: $FAILURES failure(s)." >&2
   exit 1

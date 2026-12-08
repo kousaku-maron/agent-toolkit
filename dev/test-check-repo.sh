@@ -152,6 +152,10 @@ expect fail "rule 7: a path in an untracked, unignored file" put notes/todo.md "
 expect pass "rule 7: a path in an ignored file" put .env "/""Users/alice/x"
 expect pass "rule 7: a path with a complete exception" add README.md "/""Users/alice/x  <!-- check-repo: allow-private-ref ($OK_EXCEPTION) -->"
 expect pass "rule 7: a home directory inside a test sandbox" add dev/test-install-wrapper.sh 'mkdir -p "$SANDBOX/home/alice" "${S}/home/bob"'
+expect fail "rule 7: a private repository URL" add README.md "Clone https://git""hub.com/acme-internal/app first."
+expect fail "rule 7: an SSH remote with a real owner" add recipes/README.md "git clone git@""git""hub.com:acme-internal/app.git"
+expect fail "rule 7: a private repository URL beside a public one" add README.md "Fork https://git""hub.com/michael-denyer/pstack-claude into https://git""hub.com/acme-internal/pstack."
+expect pass "rule 7: a public owner and a placeholder owner" add README.md "See https://git""hub.com/michael-denyer/pstack-claude and git@""git""hub.com:<org>/app.git"
 expect pass "rule 7: placeholders and look-alikes" add README.md "Paths like /""Users/... or ~/x; task-slug-with-many-words-and-more."
 
 if [[ "$FAILURES" -gt 0 ]]; then
