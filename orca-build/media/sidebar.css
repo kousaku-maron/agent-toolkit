@@ -121,8 +121,10 @@ body {
   font-size: 12px;
 }
 
+/* Dimmed rather than descriptionForeground, which is the same color as the label in Light Modern. */
 .pr-title {
   min-width: 0;
+  opacity: 0.75;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -40,19 +40,24 @@ function drawStatus(el: HTMLElement, status: SessionStatus): void {
 
 const STATUS_TEXT = { running: "動作中", unread: "未読", done: "終了" } as const;
 
-const PR_STATE_TEXT: Record<PrState, string> = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed" };
+const PR_STATE: Record<PrState, { text: string; icon: string }> = {
+  open: { text: "Open", icon: "codicon-git-pull-request" },
+  draft: { text: "Draft", icon: "codicon-git-pull-request-draft" },
+  merged: { text: "Merged", icon: "codicon-git-merge" },
+  closed: { text: "Closed", icon: "codicon-git-pull-request-closed" },
+};
 
 function prElement(pr: PullRequest): HTMLElement {
   const el = document.createElement("span");
-  el.className = `pr pr-${pr.state}`;
-  const mark = document.createElement("span");
-  mark.className = "codicon codicon-github";
-  mark.setAttribute("aria-hidden", "true");
+  el.className = "pr";
+  const icon = document.createElement("span");
+  icon.className = `codicon ${PR_STATE[pr.state].icon} pr-${pr.state}`;
+  icon.setAttribute("aria-hidden", "true");
   const title = document.createElement("span");
   title.className = "pr-title";
   title.textContent = pr.title;
-  el.append(mark, title);
-  el.title = `#${pr.number} ${pr.title} (${PR_STATE_TEXT[pr.state]})`;
+  el.append(icon, title);
+  el.title = `#${pr.number} ${pr.title} (${PR_STATE[pr.state].text})`;
   el.addEventListener("click", (event) => {
     event.stopPropagation();
     vscode.postMessage({ type: "openPr", url: pr.url });
@@ -80,7 +85,7 @@ function rowElement(row: Row, index: number): HTMLElement {
         : `${row.label}、${STATUS_TEXT[row.status]}`
       : row.summary
         ? `${row.label}、中に${STATUS_TEXT[row.summary]}あり`
-        : row.label) + (pr ? `, PR #${pr.number} ${PR_STATE_TEXT[pr.state]}` : ""),
+        : row.label) + (pr ? `, PR #${pr.number} ${PR_STATE[pr.state].text}` : ""),
   );
 
   const label = document.createElement("span");
