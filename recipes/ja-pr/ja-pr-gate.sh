@@ -3,8 +3,8 @@
 # guardrails/hooks/ja-pr-gate.sh. PreToolUse hook for Claude Code, Codex and
 # Antigravity: blocks a pull request title, description or comment that is not
 # written in Japanese, because this wrapper's team reviews in Japanese.
-#   Shell: `gh ... pr create|edit|comment|review` and its --title, --body and
-#          --body-file (a file, or `-` with a here-doc).
+#   Shell: `gh pr create|edit|comment|review`, and `gh api` writes to a pull
+#          request, its comments and its reviews.
 #   MCP:   pull-request create/update tools (title, body) and PR comment tools
 #          (body).
 # Text counts as Japanese when it holds hiragana, katakana, 々 or a kanji.
@@ -40,7 +40,7 @@ decide() {
 }
 
 case "$payload" in
-  *gh* | *mcp__*) ;;
+  *gh[!A-Za-z0-9_-]* | *mcp__*) ;;
   *) decide ;;
 esac
 
@@ -123,90 +123,27 @@ function comment_verdict(b,   p, n, ln, k) {
   return ""
 }
 
-function check_segment(s, cwd,   g, y, sc, t, title, body, bf, hast, hasb, hasf, v) {
-  g = 0
-  for (y = 1; y <= NT[s]; y++) if (T[s, y] ~ GH) { g = y; break }
-  if (!g) return ""
-  for (y = g + 1; y <= NT[s] && T[s, y] != "pr"; y++) ;
-  sc = T[s, y + 1]
-  if (y > NT[s] || (sc != "create" && sc != "edit" && sc != "comment" && sc != "review")) return ""
-  hast = hasb = hasf = 0
-  for (y += 2; y <= NT[s]; y++) {
-    t = T[s, y]
-    if (t == "--title" || t == "-t") { title = T[s, ++y]; hast = 1 }
-    else if (substr(t, 1, 8) == "--title=") { title = substr(t, 9); hast = 1 }
-    else if (t == "--body" || t == "-b") { body = T[s, ++y]; hasb = 1; hasf = 0 }
-    else if (substr(t, 1, 7) == "--body=") { body = substr(t, 8); hasb = 1; hasf = 0 }
-    else if (t == "--body-file" || t == "-F") { bf = T[s, ++y]; hasf = 1; hasb = 0 }
-    else if (substr(t, 1, 12) == "--body-file=") { bf = substr(t, 13); hasf = 1; hasb = 0 }
-  }
-  if (sc == "create" && (!hast || !(hasb || hasf))) return "create"
-  if (hast && (v = title_verdict(title)) != "") return v
-  if (hasf) {
-    if (bf == "-") {
-      if (HD[s] == "") return "file"
-      body = HD[s]
-    } else {
-      body = read_file(resolve(cwd, bf))
-      if (!READ_OK) return "file"
-    }
-    hasb = 1
-  }
-  if (!hasb) return ""
-  if (sc == "create" || sc == "edit") return body_verdict(body)
-  return comment_verdict(body)
-}
-
-function check_command(cmd, cwd,   s, d, v) {
-  tokenize(cmd)
-  for (s = 1; s <= NSEG; s++) {
-    if (T[s, 1] == "cd") {
-      d = NT[s] >= 2 ? T[s, 2] : "~"
-      if (d != "-") cwd = resolve(cwd, d)
-      continue
-    }
-    if ((v = check_segment(s, cwd)) != "") return v
+# "" when write w is fine, else the name of the reason below. A plain issue is
+# not a pull request. The common pre-tool-use hook reports atfile.
+function write_verdict(w,   k, v, op, via) {
+  op = W[w, "op"]; via = W[w, "via"]
+  if (W[w, "on"] == "issue" || W[w, "atfile"] != "") return ""
+  if (op == "create" && via == "gh" && (!W[w, "has_title"] || !(W[w, "nb"] || W[w, "unread"]))) return "create"
+  if (op == "create" && via == "mcp" && !W[w, "has_title"]) return "title"
+  if (W[w, "has_title"] && (v = title_verdict(W[w, "title"])) != "") return v
+  if (W[w, "unread"]) return "file"
+  for (k = 1; k <= W[w, "nb"]; k++) {
+    v = op == "comment" ? comment_verdict(W[w, "body", k]) : body_verdict(W[w, "body", k])
+    if (v != "") return v
   }
   return ""
 }
 
-function check_mcp(tool, input,   name, title, body, hast, v) {
-  name = tool
-  sub(/.*__/, "", name)
-  if (name == "create_pull_request" || name == "update_pull_request" || name == "pull_request_create" || name == "pull_request_update") {
-    title = jstr(input, "title"); hast = FOUND
-    if (!hast && index(name, "create")) return "title"
-    if (hast && (v = title_verdict(title)) != "") return v
-    body = jstr(input, "body")
-    return FOUND ? body_verdict(body) : ""
-  }
-  if (name == "add_issue_comment" || name == "update_issue_comment" || name == "add_comment_to_pending_review" || name == "add_reply_to_pull_request_comment" || name == "pull_request_review_write") {
-    body = jstr(input, "body")
-    return FOUND ? comment_verdict(body) : ""
-  }
-  return ""
-}
-
-BEGIN {
-  GH = "^([^\"" SQ "]*/)?gh$"
-}
 { s = s $0 "\n" }
 END {
-  if (harness == "antigravity") {
-    if (jstr(s, "name") != "run_command") { print "ok"; exit }
-    cmd = jstr(s, "CommandLine")
-    if (!FOUND) { print "ok"; exit }
-    cwd = jstr(s, "Cwd")
-  } else {
-    tool = jstr(s, "tool_name")
-    input = substr(s, index(s, "\"tool_input\""))
-    if (tool != "Bash") { v = check_mcp(tool, input); print (v == "" ? "ok" : v); exit }
-    cmd = jstr(input, "command")
-    if (!FOUND) { print "ok"; exit }
-    cwd = jstr(s, "cwd")
-  }
-  if (cwd == "") cwd = ENVIRON["PWD"]
-  v = check_command(cmd, cwd)
+  n = collect_writes(s, harness)
+  v = ""
+  for (w = 1; w <= n && v == ""; w++) v = write_verdict(w)
   print (v == "" ? "ok" : v)
 }
 AWK
@@ -231,7 +168,7 @@ case "$verdict" in
   create) reason="gh pr create には日本語の --title と、日本語の --body または --body-file を渡してください。--fill は英語のコミットメッセージをそのまま使うので使えません。" ;;
   body) reason="PR の説明に日本語がありません。## Why から ## Verification までの見出しは英語のまま残し、各見出しの下の本文を日本語で書いてください。" ;;
   comment) reason="PR コメントに日本語がありません。コメントは日本語で書いてください。" ;;
-  file) reason="--body-file の本文を読めませんでした。本文のファイルは前の別のコマンドで書いておき、そのあとで --body-file にそのファイルを渡してください。" ;;
+  file) reason="PR の文を渡すファイルか標準入力を読めませんでした。ファイルは前の別のコマンドで書いておき、そのあとで --body-file、-F body=@、--input に、変数を使わないパスで渡してください。" ;;
   ok) reason="" ;;
   *) reason="ja-pr-gate.sh が判定できませんでした。この hook と pstack-out-of-tree の版が合っていない可能性があります。pstack-out-of-tree を最新にし、recipes/ja-pr/ja-pr-gate.sh をこの wrapper にコピーし直してください。" ;;
 esac

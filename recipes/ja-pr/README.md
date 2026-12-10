@@ -18,10 +18,11 @@ It checks these calls:
 | `gh pr create` | Title and body. Both are required, so `--fill`, which copies English commit messages, is blocked |
 | `gh pr edit` | The title and body you pass. `gh pr edit 3 --add-label x` passes |
 | `gh pr comment`, `gh pr review` | The comment you pass |
+| `gh api` writes to `repos/<owner>/<repo>/pulls`, `pulls/<n>`, `issues/<n>`, and their comments and reviews | `title`, `body` and each comment's `body`, from `-f`, `-F` or `--input`. A read, a label and a state change pass |
 | MCP `create_pull_request`, `update_pull_request` (also `pull_request_create`, `pull_request_update`) | `title` and `body` |
 | MCP `add_issue_comment`, `update_issue_comment`, `add_comment_to_pending_review`, `add_reply_to_pull_request_comment`, `pull_request_review_write` | `body` |
 
-`gh` takes the text from `--title`/`-t`, `--body`/`-b` and `--body-file`/`-F`, anywhere in a chain such as `make verify && gh pr create ...`. With `--body-file <path>`, the hook reads the file, relative to the directory the command runs in. With `--body-file -`, it reads the here-document in the same command. `add_issue_comment` also covers comments on issues, because GitHub posts pull request conversation comments through the issues API.
+`gh` takes the text from `--title`/`-t`, `--body`/`-b` and `--body-file`/`-F`, anywhere in a chain such as `make verify && gh pr create ...`. With `--body-file <path>`, the hook reads the file, relative to the directory the command runs in. With `--body-file -`, it reads the here-document in the same command, or the file in `cat <path> | gh ...`. `gh api -F body=@<path>` and `--input <path>` work the same way. Commands inside `$( ... )` are checked too. `add_issue_comment` and `gh api` on `issues/<n>` also cover issues, because GitHub edits pull requests and posts their conversation comments through the issues API. `gh issue` and new issues are not checked.
 
 Japanese means hiragana, katakana or kanji. The hook applies these rules:
 
@@ -87,7 +88,7 @@ The copy holds the rules for the text, and those are yours to change. The code t
 
 ## Limits
 
-- **All:** it reads the command as text. A script that calls `gh pr create` inside it, an alias, or a `gh api` call gets past it. It checks that the text contains Japanese, not that all of it is Japanese, so an English description with one Japanese sentence passes; the playbook is what makes the agent write all of it in Japanese.
-- **`--body-file`:** a file the same command writes, as in `cat > body.md <<EOF ... && gh pr create --body-file body.md`, does not exist yet when the hook runs, so the hook blocks it and asks you to write the file in an earlier command.
+- **All:** it reads the command as text. A script that calls `gh pr create` inside it, an alias, `gh api graphql`, a `gh api` endpoint that is one shell variable as a whole, or `gh pr close --comment` gets past it. So does `gh api -f body=@notes.md`, which posts the file name as the text: the common pstack-out-of-tree hook blocks that one. It checks that the text contains Japanese, not that all of it is Japanese, so an English description with one Japanese sentence passes; the playbook is what makes the agent write all of it in Japanese.
+- **Text in a file:** the hook follows a variable that the same command sets, as in `d=/tmp/x; gh pr edit 3 --body-file $d/body.md`. It cannot read a path that holds any other variable, such as one set in a loop, or text piped from a command other than `cat`, `echo` and `printf` (`jq ... | gh api ... --input -`), so it blocks them. A file the same command writes, as in `cat > body.md <<EOF ... && gh pr create --body-file body.md`, does not exist yet when the hook runs, so the hook blocks it and asks you to write the file in an earlier command. If the file is already there, the hook judges its old text.
 - **Codex:** project hooks run only in a trusted project, after the hook is trusted in `/hooks`. Codex's docs say PreToolUse does not cover every tool path, and that a hook error lets the tool run. The command finds the hook through `git rev-parse --show-toplevel`, so launch Codex from the wrapper root, not from inside `./<repo>/`.
 - **Antigravity:** PreToolUse hooks are reported not to run at all under `--dangerously-skip-permissions`. Antigravity has no pull-request MCP tool to check. Antigravity's terms limit driving it from other tools, so `dev/test-recipes.sh` covers it only with the JSON from its hook docs.
