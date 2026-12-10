@@ -1,5 +1,5 @@
 // Messages and rows shared by the extension and the sidebar webview. Types only.
-import type { SessionStatus } from "./model";
+import type { PullRequest, SessionStatus } from "./model";
 
 export interface RepoRow {
   readonly kind: "repo";
@@ -26,6 +26,8 @@ export interface SessionRow {
   readonly current: boolean;
   /** Key of the repo row it sits under. */
   readonly parentKey: string;
+  /** Shown as a second line under the label. */
+  readonly pr?: PullRequest;
 }
 
 export type Row = RepoRow | SessionRow;
@@ -36,7 +38,9 @@ export type FromWebview =
   | { readonly type: "ready" }
   | { readonly type: "open"; readonly path: string }
   /** Collapse or expand the repo at `path`. */
-  | { readonly type: "toggle"; readonly path: string };
+  | { readonly type: "toggle"; readonly path: string }
+  /** Open a session's PR in the browser. */
+  | { readonly type: "openPr"; readonly url: string };
 
 /** `data-vscode-context` on a row; VS Code passes it to the right-click menu commands. */
 export interface RowContext {

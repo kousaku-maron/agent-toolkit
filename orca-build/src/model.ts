@@ -46,6 +46,18 @@ export interface TitleRequest {
   readonly lastReply: string | undefined;
 }
 
+export type PrState = "open" | "draft" | "merged" | "closed";
+
+export const PR_STATES: readonly PrState[] = ["open", "draft", "merged", "closed"];
+
+/** The pull request a session's branch belongs to. */
+export interface PullRequest {
+  readonly number: number;
+  readonly title: string;
+  readonly url: string;
+  readonly state: PrState;
+}
+
 export interface Session {
   readonly worktreeId: string;
   readonly repoId: string;
@@ -74,6 +86,8 @@ export interface Session {
   readonly lastMessage: string | undefined;
   /** Extra tooltip line (e.g. how the status was estimated). */
   readonly note?: string;
+  /** The session's PR: Orca's linkedPR, else found with gh (pr.ts). */
+  readonly pr?: PullRequest;
 }
 
 export interface RepoNode {
@@ -210,6 +224,18 @@ export function titleInputs(
   };
 }
 
+/** Orca's `linkedPR` ({ number, state, title, url, … }); anything malformed is no PR. */
+export function parseLinkedPr(value: unknown): PullRequest | undefined {
+  if (!isObject(value)) return undefined;
+  const { number } = value;
+  const title = str(value, "title");
+  const url = str(value, "url");
+  const state = PR_STATES.find((s) => s === str(value, "state")?.toLowerCase());
+  if (typeof number !== "number" || !Number.isInteger(number) || number <= 0) return undefined;
+  if (title === undefined || !url || !state) return undefined;
+  return { number, title, url, state };
+}
+
 /**
  * Parses `orca worktree ps --json` into AI sessions.
  *
@@ -235,6 +261,7 @@ export function parseSessions(text: string): Session[] {
 
     const branch = shortBranch(str(raw, "branch") ?? "");
     const firstAgent = agents[0];
+    const pr = parseLinkedPr(raw.linkedPR);
     sessions.push({
       worktreeId,
       repoId,
@@ -246,6 +273,7 @@ export function parseSessions(text: string): Session[] {
       lastActivityAt: typeof raw.lastActivityAt === "number" ? raw.lastActivityAt : 0,
       lastPrompt: firstAgent ? oneLine(requestText(str(firstAgent, "prompt") ?? "")) : undefined,
       lastMessage: firstAgent ? oneLine(str(firstAgent, "lastAssistantMessage")) : undefined,
+      ...(pr && { pr }),
     });
   }
   return sessions;

@@ -48,6 +48,12 @@ function tests(): void {
         "WORKTREE-TASK: 決済のテストを準備する (none)",
       ]);
       const running = state.rows.find((r) => r.label === "Claude が付けた題名");
+      assert.deepEqual(running?.kind === "session" ? running.pr : undefined, {
+        number: 18,
+        title: "機能 X を追加する",
+        url: "https://github.com/me/alpha/pull/18",
+        state: "merged",
+      });
       assert.match(running?.tooltip ?? "", /題名は Claude Code が会話に付けたもの[\s\S]*作業名: 機能 X の実装/);
       const wrapped = state.rows.at(-1);
       assert.match(wrapped?.tooltip ?? "", /作った会話: Claude Code の会話 0f1e2d3c[\s\S]*worktree: feature-x[\s\S]*ブランチ: feature\/x[\s\S]*依頼: WORKTREE-TASK[\s\S]*印は出さない/);

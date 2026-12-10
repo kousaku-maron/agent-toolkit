@@ -37,6 +37,13 @@
         "isArchived": false,
         "isMainWorktree": false,
         "displayName": "Feature X",
+        "linkedPR": {
+          "number": 18,
+          "state": "merged",
+          "title": "機能 X を追加する",
+          "url": "https://github.com/me/alpha/pull/18",
+          "checksStatus": "success"
+        },
         "lastActivityAt": 3000,
         "unread": true,
         "status": "inactive",

@@ -1,5 +1,5 @@
 // Runs inside the sidebar webview. Draws the rows and handles mouse/keyboard.
-import type { SessionStatus } from "../model";
+import type { PrState, PullRequest, SessionStatus } from "../model";
 import type { FromWebview, Row, RowContext, ToWebview } from "../protocol";
 
 declare function acquireVsCodeApi(): {
@@ -40,6 +40,26 @@ function drawStatus(el: HTMLElement, status: SessionStatus): void {
 
 const STATUS_TEXT = { running: "動作中", unread: "未読", done: "終了" } as const;
 
+const PR_STATE_TEXT: Record<PrState, string> = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed" };
+
+function prElement(pr: PullRequest): HTMLElement {
+  const el = document.createElement("span");
+  el.className = `pr pr-${pr.state}`;
+  const mark = document.createElement("span");
+  mark.className = "codicon codicon-github";
+  mark.setAttribute("aria-hidden", "true");
+  const title = document.createElement("span");
+  title.className = "pr-title";
+  title.textContent = pr.title;
+  el.append(mark, title);
+  el.title = `#${pr.number} ${pr.title} (${PR_STATE_TEXT[pr.state]})`;
+  el.addEventListener("click", (event) => {
+    event.stopPropagation();
+    vscode.postMessage({ type: "openPr", url: pr.url });
+  });
+  return el;
+}
+
 function rowElement(row: Row, index: number): HTMLElement {
   const el = document.createElement("div");
   el.id = `row-${index}`;
@@ -51,21 +71,30 @@ function rowElement(row: Row, index: number): HTMLElement {
   el.title = row.tooltip;
   const context: RowContext = { webviewSection: row.kind, path: row.path, preventDefaultContextMenuItems: true };
   el.dataset.vscodeContext = JSON.stringify(context);
+  const pr = row.kind === "session" ? row.pr : undefined;
   el.setAttribute(
     "aria-label",
-    row.kind === "session"
+    (row.kind === "session"
       ? row.status === "none"
         ? row.label
         : `${row.label}、${STATUS_TEXT[row.status]}`
       : row.summary
         ? `${row.label}、中に${STATUS_TEXT[row.summary]}あり`
-        : row.label,
+        : row.label) + (pr ? `, PR #${pr.number} ${PR_STATE_TEXT[pr.state]}` : ""),
   );
 
   const label = document.createElement("span");
   label.className = "label";
   label.textContent = row.label;
-  el.append(icon(row), label);
+  if (pr) {
+    const text = document.createElement("span");
+    text.className = "text";
+    text.append(label, prElement(pr));
+    el.classList.add("has-pr");
+    el.append(icon(row), text);
+  } else {
+    el.append(icon(row), label);
+  }
   if (row.kind === "session" && row.age) {
     const age = document.createElement("span");
     age.className = "age";

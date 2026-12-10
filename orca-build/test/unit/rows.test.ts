@@ -21,7 +21,14 @@ const nodes: RepoNode[] = [
   {
     repo: { id: "r1", name: "web", path: "/repos/web" },
     sessions: [
-      session({ worktreeId: "a", name: "Usage dashboard", path: "/w/a", status: "running", lastActivityAt: now }),
+      session({
+        worktreeId: "a",
+        name: "Usage dashboard",
+        path: "/w/a",
+        status: "running",
+        lastActivityAt: now,
+        pr: { number: 18, title: "Add usage dashboard", url: "https://github.com/o/web/pull/18", state: "draft" },
+      }),
       session({ worktreeId: "b", name: "Invite by email", path: "/w/b", lastPrompt: "招待を作って", lastMessage: "作りました" }),
     ],
   },
@@ -43,6 +50,11 @@ describe("buildRows", () => {
   it("gives sessions a status, a short age, and marks the open worktree", () => {
     expect(rows[1]).toMatchObject({ status: "running", age: "now", current: true, path: "/w/a" });
     expect(rows[2]).toMatchObject({ status: "done", age: "3h", current: false });
+  });
+
+  it("carries a session's PR, and none on rows without one", () => {
+    expect(rows[1]).toMatchObject({ pr: { number: 18, title: "Add usage dashboard", url: "https://github.com/o/web/pull/18", state: "draft" } });
+    expect(rows[2]).not.toHaveProperty("pr");
   });
 
   it("moves the branch and conversation into the tooltip", () => {

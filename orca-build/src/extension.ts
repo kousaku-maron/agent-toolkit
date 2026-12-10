@@ -7,6 +7,7 @@ import { CollapsedRepos } from "./collapsed";
 import { ChangesView } from "./changes/view";
 import { CommentsController } from "./comments/controller";
 import { DiffBaseController } from "./diffbase/controller";
+import { applyPrs, PrLookup, prTargets } from "./pr";
 import { SessionsStore, type TreeSource } from "./store";
 import { applyTitles, TitleGenerator, titleRequests, withAgentTitles } from "./titles";
 import { folderUriParts } from "./uri";
@@ -119,15 +120,20 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
     titles.request(titleRequests(store.current.nodes));
   };
 
+  // PRs Orca has not linked: looked up with gh when the rows reload, each at most every PR_REFETCH_MS.
+  const prs = new PrLookup();
+
   const view = new SessionsView(
     context.extensionUri,
     store,
     new CollapsedRepos(context.globalState),
     (path) => void openFolder(path, config().openIn),
-    (nodes) => applyTitles(nodes, (key) => titles.title(key)),
+    (nodes) => applyPrs(applyTitles(nodes, (key) => titles.title(key)), (path, branch) => prs.pr(path, branch)),
   );
   store.onChange(requestTitles);
+  store.onChange(() => prs.request(prTargets(store.current.nodes)));
   titles.onChange(() => view.post());
+  prs.onChange(() => view.post());
 
   let timer: NodeJS.Timeout | undefined;
   const schedule = () => {

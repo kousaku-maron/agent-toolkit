@@ -5,6 +5,8 @@ import {
   buildTree,
   formatAge,
   OrcaOutputError,
+  parseLinkedPr,
+  PR_STATES,
   parseRepoList,
   parseSessions,
   requestText,
@@ -82,6 +84,25 @@ describe("parseSessions", () => {
       logRef: { agent: "claude", orcaSessionId: "s-unread" },
       titleRequest: { key: "s-unread", firstPrompt: "ログイン画面の不具合を直して", lastReply: "直しました" },
     });
+  });
+});
+
+describe("linkedPR", () => {
+  it("gives a session Orca's linked PR, and none to the others", () => {
+    const sessions = parseSessions(fixture("worktree-ps.json"));
+    expect(sessions[0]?.pr).toEqual({ number: 18, title: "機能 X を追加する", url: "https://github.com/me/alpha/pull/18", state: "merged" });
+    expect(sessions.slice(1).map((s) => s.pr)).toEqual(sessions.slice(1).map(() => undefined));
+  });
+
+  it("accepts the four states in any case and drops malformed values", () => {
+    const pr = { number: 7, title: "T", url: "https://github.com/o/r/pull/7" };
+    expect(PR_STATES.map((state) => parseLinkedPr({ ...pr, state: state.toUpperCase() })?.state)).toEqual(PR_STATES);
+    expect(parseLinkedPr({ ...pr, state: "Open" })?.state).toBe("open");
+    expect(parseLinkedPr(null)).toBeUndefined();
+    expect(parseLinkedPr({ ...pr, state: "unknown" })).toBeUndefined();
+    expect(parseLinkedPr({ ...pr, state: "open", number: "7" })).toBeUndefined();
+    expect(parseLinkedPr({ ...pr, state: "open", url: "" })).toBeUndefined();
+    expect(parseLinkedPr({ number: 7, url: pr.url, state: "open" })).toBeUndefined();
   });
 });
 

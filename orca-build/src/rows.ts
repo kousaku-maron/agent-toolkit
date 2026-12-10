@@ -92,6 +92,7 @@ export function buildRows(
         tooltip: sessionTooltip(s),
         current: s.path === currentPath,
         parentKey: key,
+        ...(s.pr && { pr: s.pr }),
       });
     }
   }

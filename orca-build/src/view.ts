@@ -7,6 +7,15 @@ import type { CollapsedRepos } from "./collapsed";
 import type { RepoNode } from "./model";
 import type { SessionsStore } from "./store";
 
+function isHttpsUrl(url: unknown): url is string {
+  if (typeof url !== "string") return false;
+  try {
+    return new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export class SessionsView implements vscode.WebviewViewProvider {
   static readonly id = "orcaBuild.sessions";
 
@@ -46,6 +55,7 @@ export class SessionsView implements vscode.WebviewViewProvider {
       if (message.type === "ready") this.post();
       else if (message.type === "open" && typeof message.path === "string") this.onOpen(message.path);
       else if (message.type === "toggle" && typeof message.path === "string") void this.toggle(message.path);
+      else if (message.type === "openPr" && isHttpsUrl(message.url)) void vscode.env.openExternal(vscode.Uri.parse(message.url));
     });
     view.onDidChangeVisibility(() => {
       if (view.visible) void this.store.refresh();
