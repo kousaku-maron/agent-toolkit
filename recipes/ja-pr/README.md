@@ -83,6 +83,8 @@ From the wrapper root:
 
 The hook needs only `bash` and `awk`, and always exits 0: the decision travels on stdout. On Codex, which has no "ask" decision, it denies.
 
+The copy holds the rules for the text, and those are yours to change. The code that reads commands stays in pstack-out-of-tree (`scripts/lib/gh-text.awk`), so `git pull` there updates it for every copy. When that file is missing or does not match the copy, the hook blocks every command that contains `gh` and says how to fix it. A copy made before this split carries its own reader and keeps working. Copy the file again to get reader fixes.
+
 ## Limits
 
 - **All:** it reads the command as text. A script that calls `gh pr create` inside it, an alias, or a `gh api` call gets past it. It checks that the text contains Japanese, not that all of it is Japanese, so an English description with one Japanese sentence passes; the playbook is what makes the agent write all of it in Japanese.

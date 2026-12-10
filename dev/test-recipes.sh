@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Tests the hooks under recipes/ with the JSON each harness sends them. They
-# read stdin and, for ja-pr's --body-file cases, files under a mktemp -d dir.
+# read stdin and files under a mktemp -d dir, with an isolated HOME.
 #
 #   ./dev/test-recipes.sh
 
@@ -12,6 +12,9 @@ ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 FAILURES=0
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+export HOME="$TMP/home"
+mkdir -p "$HOME"
+unset PSTACK_OUT_OF_TREE_DIR XDG_CONFIG_HOME
 
 expect() {
   # expect <deny|allow> <description> <hook input>, run through $GATE
@@ -153,6 +156,26 @@ for readme in "$ROOT/recipes/ja-pr/README.md" "$ROOT/recipes/ja-pr/README.ja.md"
 done
 out="$(agy_input 'gh pr view 3' | "$GATE")"
 if [[ "$out" == '{"decision":"allow"}' ]]; then echo "ok   - ja-pr: Antigravity: an allowed call prints an explicit allow"; else echo "FAIL - ja-pr: Antigravity: an allowed call prints an explicit allow (got '$out')"; FAILURES=$((FAILURES + 1)); fi
+
+# A copy in a wrapper reads commands with the installed pstack-out-of-tree.
+GATE="$TMP/wrapper/guardrails/hooks/ja-pr-gate.sh"
+mkdir -p "${GATE%/*}" "$TMP/old-install/scripts/lib"
+cp "$ROOT/recipes/ja-pr/ja-pr-gate.sh" "$GATE"
+EN_PR="$(shell_input 'gh pr create --title \"Fix login\" --body \"本文\"')"
+JA_PR="$(shell_input 'gh pr create --title \"ログインを直す\" --body \"本文\"')"
+expect_reason "gh-text.awk" "ja-pr: a copy without pstack-out-of-tree blocks and names the missing file" "$JA_PR"
+expect deny "ja-pr: Antigravity: a copy without pstack-out-of-tree blocks" "$(agy_input 'gh pr view 3')"
+expect allow "ja-pr: a copy without pstack-out-of-tree still passes commands without gh" "$(shell_input 'git status')"
+: >"$TMP/old-install/scripts/lib/gh-text.awk"
+export PSTACK_OUT_OF_TREE_DIR="$TMP/old-install"
+expect_reason "判定できませんでした" "ja-pr: a copy that does not match pstack-out-of-tree blocks" "$JA_PR"
+export PSTACK_OUT_OF_TREE_DIR="$ROOT"
+expect_reason "タイトルに日本語がありません" "ja-pr: a copy finds pstack-out-of-tree through PSTACK_OUT_OF_TREE_DIR" "$EN_PR"
+expect allow "ja-pr: a copy passes a Japanese pull request" "$JA_PR"
+unset PSTACK_OUT_OF_TREE_DIR
+mkdir -p "$HOME/.config"
+ln -s "$ROOT" "$HOME/.config/pstack-out-of-tree"
+expect_reason "タイトルに日本語がありません" "ja-pr: a copy finds pstack-out-of-tree under ~/.config" "$EN_PR"
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-recipes: $FAILURES failure(s)." >&2

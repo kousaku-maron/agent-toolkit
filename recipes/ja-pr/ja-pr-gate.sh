@@ -14,6 +14,9 @@
 # Claude Code and Codex send {"tool_name", "tool_input", "cwd"} and take
 # hookSpecificOutput.permissionDecision. Antigravity sends
 # {"toolCall": {"name", "args": {"CommandLine", "Cwd"}}} and takes {"decision"}.
+# The command is read by scripts/lib/gh-text.awk of the installed
+# pstack-out-of-tree, so fixes to the reader reach this copy. The rules below
+# are this wrapper's own.
 # Needs only bash and awk. Every path exits 0: the decision travels on stdout.
 
 payload="$(cat)"
@@ -22,6 +25,29 @@ case "$payload" in
   *) harness="claude-codex" ;;
 esac
 
+decide() {
+  # decide [<reason>]: denies with <reason>, or allows
+  if [[ "$harness" == "antigravity" ]]; then
+    if [[ -n "${1:-}" ]]; then
+      printf '{"decision":"deny","reason":"BLOCKED: %s"}\n' "$1"
+    else
+      printf '{"decision":"allow"}\n'
+    fi
+  elif [[ -n "${1:-}" ]]; then
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"BLOCKED: %s"}}\n' "$1"
+  fi
+  exit 0
+}
+
+case "$payload" in
+  *gh* | *mcp__*) ;;
+  *) decide ;;
+esac
+
+reader="$(dirname -- "$0")/../../scripts/lib/gh-text.awk"
+[[ -f "$reader" ]] || reader="${PSTACK_OUT_OF_TREE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pstack-out-of-tree}/scripts/lib/gh-text.awk"
+[[ -r "$reader" ]] || decide "ja-pr-gate.sh が使う pstack-out-of-tree の scripts/lib/gh-text.awk が見つからず、PR の文を調べられません。pstack-out-of-tree を最新にし（git -C ~/.config/pstack-out-of-tree pull）、その scripts/install.sh を実行してください。"
+
 read -r -d '' program <<'AWK'
 # Japanese is detected on bytes (LC_ALL=C): E3 81, E3 82, E3 83 (hiragana and
 # katakana), E3 80 85 (々), or a lead byte E4-E9 (kanji).
@@ -29,191 +55,6 @@ function has_ja(t,   k) {
   if (index(t, JH1) || index(t, JH2) || index(t, JH3) || index(t, JNOMA)) return 1
   for (k = 1; k <= 6; k++) if (index(t, substr(JKANJI, k, 1))) return 1
   return 0
-}
-
-function hexval(h,   k, v, d) {
-  v = 0
-  for (k = 1; k <= length(h); k++) {
-    d = index("0123456789abcdef", tolower(substr(h, k, 1)))
-    if (d == 0) return -1
-    v = v * 16 + d - 1
-  }
-  return v
-}
-
-# Decoded value of the first "key": "..." in t. FOUND says whether there was one.
-function jstr(t, key,   k, c, n, out, cp, rest) {
-  FOUND = 0
-  if (!match(t, "\"" key "\"[[:space:]]*:[[:space:]]*\"")) return ""
-  FOUND = 1
-  rest = substr(t, RSTART + RLENGTH)
-  out = ""
-  while (match(rest, /["\\]/)) {
-    out = out substr(rest, 1, RSTART - 1)
-    c = substr(rest, RSTART, 1)
-    if (c == "\"") return out
-    n = substr(rest, RSTART + 1, 1)
-    k = RSTART + 2
-    if (n == "n") out = out "\n"
-    else if (n == "t") out = out "\t"
-    else if (n == "r") ;
-    else if (n == "b" || n == "f") out = out " "
-    else if (n == "u") {
-      cp = hexval(substr(rest, RSTART + 2, 4))
-      if ((cp >= 12352 && cp <= 12543) || (cp >= 13312 && cp <= 40959) || cp == 12293) out = out JA
-      else out = out "?"
-      k = RSTART + 6
-    } else out = out n
-    rest = substr(rest, k)
-  }
-  return out rest
-}
-
-# ---- shell tokenizer ---------------------------------------------------------
-# Splits CMD into segments S[1..NSEG] of tokens T[s, 1..NT[s]], with quotes and
-# escapes removed, and here-doc text in HD[s].
-
-function end_tok() {
-  if (INTOK) { NT[NSEG]++; T[NSEG, NT[NSEG]] = TOK }
-  TOK = ""; INTOK = 0
-}
-
-function new_seg() {
-  end_tok()
-  if (NT[NSEG] > 0) { NSEG++; NT[NSEG] = 0; HD[NSEG] = "" }
-}
-
-# Reads a here-doc word after `<<`. Sets DW (the word, quotes removed) and DS
-# (1 for `<<-`); returns the index after the word.
-function heredoc_word(i,   c, j) {
-  DS = 0; DW = ""
-  if (substr(CMD, i, 1) == "-") { DS = 1; i++ }
-  while (substr(CMD, i, 1) == " " || substr(CMD, i, 1) == "\t") i++
-  while (i <= CLEN) {
-    c = substr(CMD, i, 1)
-    if (c == SQ || c == "\"") {
-      j = index(substr(CMD, i + 1), c)
-      if (j == 0) { DW = DW substr(CMD, i + 1); return CLEN + 1 }
-      DW = DW substr(CMD, i + 1, j - 1); i += j + 1
-    } else if (c == "\\") { DW = DW substr(CMD, i + 1, 1); i += 2 }
-    else if (index(" \t\n;&|()<>", c)) break
-    else { DW = DW c; i++ }
-  }
-  return i
-}
-
-# Skips the here-doc lines from i up to the line equal to word. Sets HDTEXT to
-# the lines before it; returns the index after the closing line.
-function heredoc_body(i, word, strip,   e, line) {
-  HDTEXT = ""
-  while (i <= CLEN) {
-    e = index(substr(CMD, i), "\n")
-    line = e ? substr(CMD, i, e - 1) : substr(CMD, i)
-    i = e ? i + e : CLEN + 1
-    if (strip) sub(/^\t+/, "", line)
-    if (line == word) return i
-    HDTEXT = HDTEXT line "\n"
-  }
-  return i
-}
-
-# From just after `"`, returns the index of the closing `"`, stepping over
-# escapes and $( ... ).
-function dquote_end(i,   c) {
-  while (i <= CLEN) {
-    c = substr(CMD, i, 1)
-    if (c == "\"") return i
-    if (c == "\\") i += 2
-    else if (c == "$" && substr(CMD, i + 1, 1) == "(") i = subst_end(i + 2) + 1
-    else i++
-  }
-  return CLEN
-}
-
-# From just after `$(`, returns the index of the matching `)`, stepping over
-# quotes, nested parentheses and here-docs.
-function subst_end(i,   c, depth, words, strips, np, k, wl, sl) {
-  depth = 1; np = 0; words = ""; strips = ""
-  while (i <= CLEN) {
-    c = substr(CMD, i, 1)
-    if (c == SQ) {
-      k = index(substr(CMD, i + 1), SQ)
-      if (k == 0) return CLEN
-      i += k + 1
-    } else if (c == "\"") i = dquote_end(i + 1) + 1
-    else if (c == "\\") i += 2
-    else if (c == "(") { depth++; i++ }
-    else if (c == ")") { if (--depth == 0) return i; i++ }
-    else if (substr(CMD, i, 3) == "<<<") i += 3
-    else if (substr(CMD, i, 2) == "<<") {
-      i = heredoc_word(i + 2)
-      words = words DW "\n"; strips = strips DS; np++
-    } else if (c == "\n" && np > 0) {
-      i++
-      split(words, wl, "\n")
-      for (k = 1; k <= np; k++) i = heredoc_body(i, wl[k], substr(strips, k, 1) == "1")
-      np = 0; words = ""; strips = ""
-    } else i++
-  }
-  return CLEN
-}
-
-function tokenize(cmd,   i, c, n, j, e, k, np) {
-  CMD = cmd; CLEN = length(cmd)
-  NSEG = 1; NT[1] = 0; HD[1] = ""; TOK = ""; INTOK = 0; np = 0
-  i = 1
-  while (i <= CLEN) {
-    c = substr(CMD, i, 1)
-    if (c == SQ) {
-      j = index(substr(CMD, i + 1), SQ)
-      if (j == 0) { TOK = TOK substr(CMD, i + 1); i = CLEN + 1 }
-      else { TOK = TOK substr(CMD, i + 1, j - 1); i += j + 1 }
-      INTOK = 1
-    } else if (c == "\"") {
-      i++
-      while (i <= CLEN && (c = substr(CMD, i, 1)) != "\"") {
-        if (c == "\\") {
-          n = substr(CMD, i + 1, 1)
-          if (n == "\"" || n == "\\" || n == "$" || n == "`") TOK = TOK n
-          else if (n != "\n") TOK = TOK c n
-          i += 2
-        } else if (c == "$" && substr(CMD, i + 1, 1) == "(") {
-          e = subst_end(i + 2)
-          TOK = TOK substr(CMD, i, e - i + 1); i = e + 1
-        } else { TOK = TOK c; i++ }
-      }
-      i++; INTOK = 1
-    } else if (c == "\\") {
-      n = substr(CMD, i + 1, 1)
-      if (n != "\n") { TOK = TOK n; INTOK = 1 }
-      i += 2
-    } else if (c == "$" && substr(CMD, i + 1, 1) == "(") {
-      e = subst_end(i + 2)
-      TOK = TOK substr(CMD, i, e - i + 1); i = e + 1; INTOK = 1
-    } else if (c == " " || c == "\t") { end_tok(); i++ }
-    else if (c == "#" && !INTOK) {
-      e = index(substr(CMD, i), "\n")
-      i = e ? i + e - 1 : CLEN + 1
-    } else if (substr(CMD, i, 3) == "<<<") { TOK = TOK "<<<"; INTOK = 1; i += 3 }
-    else if (substr(CMD, i, 2) == "<<") {
-      end_tok()
-      i = heredoc_word(i + 2)
-      np++; PW[np] = DW; PS[np] = DS; PG[np] = NSEG
-    } else if (c == "\n") {
-      new_seg(); i++
-      for (k = 1; k <= np; k++) {
-        i = heredoc_body(i, PW[k], PS[k])
-        HD[PG[k]] = HD[PG[k]] HDTEXT
-      }
-      np = 0
-    } else if (c == ";" || c == "|" || c == "(" || c == ")") { new_seg(); i++ }
-    else if (c == "&") {
-      if (TOK ~ /[<>]$/ || substr(CMD, i + 1, 1) == ">") { TOK = TOK c; INTOK = 1 }
-      else new_seg()
-      i++
-    } else { TOK = TOK c; INTOK = 1; i++ }
-  }
-  end_tok()
 }
 
 # ---- judgment ----------------------------------------------------------------
@@ -282,22 +123,6 @@ function comment_verdict(b,   p, n, ln, k) {
   return ""
 }
 
-function resolve(base, p) {
-  if (p == "~") return HOME
-  if (substr(p, 1, 2) == "~/") return HOME substr(p, 2)
-  if (substr(p, 1, 1) == "/") return p
-  return base "/" p
-}
-
-# Contents of file p. READ_OK says whether it could be read.
-function read_file(p,   r, line, out) {
-  out = ""
-  while ((r = (getline line < p)) > 0) out = out line "\n"
-  READ_OK = (r == 0)
-  close(p)
-  return out
-}
-
 function check_segment(s, cwd,   g, y, sc, t, title, body, bf, hast, hasb, hasf, v) {
   g = 0
   for (y = 1; y <= NT[s]; y++) if (T[s, y] ~ GH) { g = y; break }
@@ -363,9 +188,7 @@ function check_mcp(tool, input,   name, title, body, hast, v) {
 }
 
 BEGIN {
-  SQ = "'"
   GH = "^([^\"" SQ "]*/)?gh$"
-  HOME = ENVIRON["HOME"]
 }
 { s = s $0 "\n" }
 END {
@@ -388,12 +211,19 @@ END {
 }
 AWK
 
+# One printf format: the bytes 0x80 to 0xF4.
+U8="$(printf '\200\201\202\203\204\205\206\207\210\211\212\213\214\215\216\217\220\221\222\223\224\225\226\227\230\231\232\233\234\235\236\237\240\241\242\243'\
+'\244\245\246\247\250\251\252\253\254\255\256\257\260\261\262\263\264\265\266\267\270\271\272\273\274\275\276\277\300\301\302\303\304\305\306\307'\
+'\310\311\312\313\314\315\316\317\320\321\322\323\324\325\326\327\330\331\332\333\334\335\336\337\340\341\342\343\344\345\346\347\350\351\352\353'\
+'\354\355\356\357\360\361\362\363\364')"
+
 verdict="$(printf '%s' "$payload" | LC_ALL=C awk -v harness="$harness" \
-  -v JA="$(printf '\343\201\202')" \
+  -v U8="$U8" \
   -v JH1="$(printf '\343\201')" -v JH2="$(printf '\343\202')" -v JH3="$(printf '\343\203')" \
   -v JNOMA="$(printf '\343\200\205')" \
   -v JKANJI="$(printf '\344\345\346\347\350\351')" \
-  "$program")"
+  "$(cat "$reader")
+$program")"
 
 case "$verdict" in
   title) reason="タイトルに日本語がありません。タイトルを日本語で書いてください（例: ログイン失敗時のエラー表示を直す）。" ;;
@@ -402,16 +232,7 @@ case "$verdict" in
   body) reason="PR の説明に日本語がありません。## Why から ## Verification までの見出しは英語のまま残し、各見出しの下の本文を日本語で書いてください。" ;;
   comment) reason="PR コメントに日本語がありません。コメントは日本語で書いてください。" ;;
   file) reason="--body-file の本文を読めませんでした。本文のファイルは前の別のコマンドで書いておき、そのあとで --body-file にそのファイルを渡してください。" ;;
-  *) reason="" ;;
+  ok) reason="" ;;
+  *) reason="ja-pr-gate.sh が判定できませんでした。この hook と pstack-out-of-tree の版が合っていない可能性があります。pstack-out-of-tree を最新にし、recipes/ja-pr/ja-pr-gate.sh をこの wrapper にコピーし直してください。" ;;
 esac
-
-if [[ "$harness" == "antigravity" ]]; then
-  if [[ -n "$reason" ]]; then
-    printf '{"decision":"deny","reason":"BLOCKED: %s"}\n' "$reason"
-  else
-    printf '{"decision":"allow"}\n'
-  fi
-elif [[ -n "$reason" ]]; then
-  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"BLOCKED: %s"}}\n' "$reason"
-fi
-exit 0
+decide "$reason"
