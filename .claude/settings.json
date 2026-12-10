@@ -9,5 +9,18 @@
   },
   "enabledPlugins": {
     "pstack@pstack-claude": true
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|mcp__.*(create_pull_request|update_pull_request|pull_request_create|pull_request_update|add_issue_comment|update_issue_comment|add_comment_to_pending_review|add_reply_to_pull_request_comment|pull_request_review_write)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/recipes/ja-pr/ja-pr-gate.sh"
+          }
+        ]
+      }
+    ]
   }
 }

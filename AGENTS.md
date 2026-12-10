@@ -11,6 +11,7 @@ This repository is the `pstack-out-of-tree` framework itself (NOT a wrapped team
 5. **Playbooks anchor to pstack's bundled playbooks.** CI does not check this. After any change under `playbooks/`, run `./scripts/install.sh --check-only` (needs the pstack-claude plugin) and confirm `Every project playbook matches this pstack's playbooks.`.
 6. **Tests never touch the developer's real `~/.claude/`, `~/.config/`, or `~/.agents/`.** Run them in `mktemp -d` with an isolated `HOME`, as `dev/test-install-wrapper.sh` does. The check only sees whether a test sets that up.
 7. **Public OSS hygiene.** No company, client, or product names anywhere in this repository. Checks catch home paths, tokens, and repository URLs, not names.
+8. **Write PR titles, descriptions, and comments in Japanese.** Use no `feat(scope):`-style title prefix. Keep headings such as `## Why`, and commit messages, in English.
 
 ## Rule Enforcement
 
@@ -23,5 +24,6 @@ This repository is the `pstack-out-of-tree` framework itself (NOT a wrapped team
 | 5. Playbook anchors | `./scripts/install.sh --check-only`, local only |
 | 6. Sandbox all tests | `dev/check-repo.sh` (a test that runs `scripts/` sets up `mktemp -d` and `export HOME=`) |
 | 7. Public OSS hygiene | `dev/check-repo.sh` (home paths, tokens, GitHub owners outside `PUBLIC_OWNERS`); names: Text only |
+| 8. Japanese PRs | `recipes/ja-pr/ja-pr-gate.sh` (PreToolUse hook in `.claude/settings.json`), Claude Code only; Codex, Antigravity, heading language, and commit messages: Text only |
 
 `dev/test-check-repo.sh` proves each `dev/check-repo.sh` row fails on a real violation. When a correction repeats a Text only rule, add a check in the same change and update its row.

@@ -83,7 +83,7 @@ expect pass "current repository, with its ./.claude/pstack-models.md"
 # Rule 1: playbooks/ never reaches this repository's .agents/playbooks/.
 expect fail "rule 1: a playbook linked into .agents/playbooks" sh -c 'mkdir -p .agents/playbooks && ln -s ../../playbooks/wrapper-pr.md .agents/playbooks/wrapper-pr.md'
 expect fail "rule 1: a playbook copied into .agents/playbooks" sh -c 'mkdir -p .agents/playbooks && cp playbooks/wrapper-pr.md .agents/playbooks/'
-expect fail "rule 1: .agents/playbooks linked to playbooks/" sh -c 'mkdir -p .agents && ln -s ../playbooks .agents/playbooks'
+expect fail "rule 1: .agents/playbooks linked to playbooks/" sh -c 'rm -rf .agents && mkdir .agents && ln -s ../playbooks .agents/playbooks'
 expect pass "rule 1: a project playbook of this repository's own" put .agents/playbooks/release.md '---' 'extends: shipping' '---'
 
 # Rule 2: CLAUDE.md is exactly the @AGENTS.md bridge.
