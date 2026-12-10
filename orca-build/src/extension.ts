@@ -75,6 +75,7 @@ export interface OrcaBuildApi {
   readonly store: SessionsStore;
   readonly view: SessionsView;
   readonly titles: TitleGenerator;
+  readonly prs: PrLookup;
   readonly diffBase: DiffBaseController;
   readonly viewed: ViewedController;
   readonly search: SearchController;
@@ -120,7 +121,6 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
     titles.request(titleRequests(store.current.nodes));
   };
 
-  // PRs Orca has not linked: looked up with gh when the rows reload, each at most every PR_REFETCH_MS.
   const prs = new PrLookup();
 
   const view = new SessionsView(
@@ -129,9 +129,9 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
     new CollapsedRepos(context.globalState),
     (path) => void openFolder(path, config().openIn),
     (nodes) => applyPrs(applyTitles(nodes, (key) => titles.title(key)), (path, branch) => prs.pr(path, branch)),
+    (nodes, visible, collapsed) => prs.request(prTargets(nodes, visible, collapsed)),
   );
   store.onChange(requestTitles);
-  store.onChange(() => prs.request(prTargets(store.current.nodes)));
   titles.onChange(() => view.post());
   prs.onChange(() => view.post());
 
@@ -182,7 +182,7 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
   context.subscriptions.push(diffBase, viewed, search, comments, changes, vscode.window.registerWebviewViewProvider(ChangesView.id, changes));
 
   schedule();
-  return { store, view, titles, diffBase, viewed, search, changes, comments };
+  return { store, view, titles, prs, diffBase, viewed, search, changes, comments };
 }
 
 export function deactivate(): void {}

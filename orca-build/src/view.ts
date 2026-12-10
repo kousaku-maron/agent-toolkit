@@ -30,6 +30,8 @@ export class SessionsView implements vscode.WebviewViewProvider {
     private readonly onOpen: (path: string) => void,
     /** Last touches before drawing, e.g. generated titles over conversation names. */
     private readonly decorate: (nodes: readonly RepoNode[]) => readonly RepoNode[] = (n) => n,
+    /** Called on every draw: new rows, a repo collapsed or expanded, and the view shown again (its webview reloads). */
+    private readonly onDraw: (nodes: readonly RepoNode[], visible: boolean, collapsed: ReadonlySet<string>) => void = () => {},
   ) {
     store.onChange(() => this.post());
   }
@@ -77,5 +79,6 @@ export class SessionsView implements vscode.WebviewViewProvider {
     const currentPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     this.lastState = { type: "state", rows: buildRows(nodes, Date.now(), currentPath, this.collapsed.paths), message };
     void this.view?.webview.postMessage(this.lastState);
+    this.onDraw(this.store.current.nodes, this.visible, this.collapsed.paths);
   }
 }

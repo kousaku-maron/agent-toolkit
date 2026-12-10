@@ -79,6 +79,63 @@ function tests(): void {
       assert.equal(api.view.lastState?.rows[1]?.label, "ログイン画面の不具合を直して");
     });
 
+    test("looks PRs up with gh only for the sessions on screen", async () => {
+      const api = await activate();
+      const sandbox = process.env.ORCA_BUILD_SANDBOX ?? "";
+      const queries = () => readFileSync(join(sandbox, "gh-queries"), "utf8").trim().split("\n");
+      const prTitle = (path: string) => {
+        const row = api.view.lastState?.rows.find((r) => r.kind === "session" && r.path === path);
+        return row?.kind === "session" ? row.pr?.title : undefined;
+      };
+      const focus = () => vscode.commands.executeCommand("orcaBuild.sessions.focus");
+      const hide = async () => {
+        await vscode.commands.executeCommand("workbench.view.explorer");
+        await until(() => (api.view.visible ? undefined : true), "the sidebar to hide");
+      };
+      const list = join(sandbox, "worktree-ps.json");
+      const before = readFileSync(list, "utf8");
+      const feature = join(sandbox, "wrapped", "worktrees", "feature-x");
+      const onBranch = async (branch: string) => {
+        const json = JSON.parse(before);
+        json.result.worktrees.push({ workspaceKind: "git", worktreeId: "wt-x", repoId: "repo-wrapped", hostId: "local", path: feature, branch });
+        writeFileSync(list, JSON.stringify(json));
+        await vscode.commands.executeCommand("orcaBuild.refresh");
+      };
+      // VS Code echoes a globalState write back up to about 300 ms late, and until then an earlier
+      // echo can undo it. Toggling in that time starts from the old value.
+      const settle = () => new Promise((r) => setTimeout(r, 1000));
+      const toggleWrapped = async () => {
+        await settle();
+        await api.view.toggle(join(sandbox, "wrapped"));
+      };
+
+      await focus();
+      await until(() => (prTitle(feature) === "PR of feature/x" ? true : undefined), "the PR row");
+      assert.deepEqual(queries(), ["feature/x"]);
+      try {
+        await toggleWrapped();
+        await onBranch("collapsed");
+        await api.prs.idle();
+        assert.deepEqual(queries(), ["feature/x"]);
+        await toggleWrapped();
+        await until(() => (prTitle(feature) === "PR of collapsed" ? true : undefined), "the PR after expanding");
+        assert.deepEqual(queries(), ["feature/x", "collapsed"]);
+
+        await hide();
+        await onBranch("hidden");
+        await api.prs.idle();
+        assert.deepEqual(queries(), ["feature/x", "collapsed"]);
+        await focus();
+        await until(() => (prTitle(feature) === "PR of hidden" ? true : undefined), "the PR after showing the sidebar");
+        assert.deepEqual(queries(), ["feature/x", "collapsed", "hidden"]);
+      } finally {
+        writeFileSync(list, before);
+        await settle();
+        await focus();
+        await vscode.commands.executeCommand("orcaBuild.refresh");
+      }
+    });
+
     test("generates a title once for rows the agent has not titled, and prefers an agent title that arrives later", async () => {
       const api = await activate();
       await vscode.commands.executeCommand("orcaBuild.sessions.focus");

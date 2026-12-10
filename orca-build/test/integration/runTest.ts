@@ -107,6 +107,27 @@ async function main(): Promise<void> {
   );
   chmodSync(fakeClaude, 0o755);
 
+  git("remote", "add", "origin", "https://github.com/me/wrapped.git");
+  const bin = join(sandbox, "bin");
+  mkdirSync(bin);
+  const fakeGh = join(bin, "gh");
+  writeFileSync(
+    fakeGh,
+    `#!${process.execPath}
+const { appendFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "repo") {
+  console.log(JSON.stringify({ name: "wrapped", owner: { login: "me" }, url: "https://github.com/me/wrapped" }));
+} else if (args[0] === "api") {
+  const branches = args.flatMap((a) => /^b\\d+=(.*)$/.exec(a)?.[1] ?? []);
+  appendFileSync(${JSON.stringify(join(sandbox, "gh-queries"))}, branches.join(" ") + "\\n");
+  const pr = (branch) => ({ number: 1, title: "PR of " + branch, url: "https://github.com/me/wrapped/pull/1", state: "OPEN", isDraft: false });
+  console.log(JSON.stringify({ data: { repository: Object.fromEntries(branches.map((b, i) => ["b" + i, { nodes: [pr(b)] }])) } }));
+} else process.exit(1);
+`,
+  );
+  chmodSync(fakeGh, 0o755);
+
   // orcaBuild.orcaPath is machine-scoped, so it goes in user settings.
   const userDataDir = join(sandbox, "user-data");
   mkdirSync(join(userDataDir, "User"), { recursive: true });
@@ -147,6 +168,7 @@ async function main(): Promise<void> {
     extensionTestsPath: join(__dirname, "suite"),
     launchArgs: [workspace, "--disable-extensions", `--user-data-dir=${userDataDir}`, "--disable-gpu"],
     extensionTestsEnv: {
+      PATH: `${bin}:${process.env.PATH}`,
       ORCA_BUILD_FAKE_ORCA: fakeOrca,
       ORCA_BUILD_SANDBOX: sandbox,
       // Conversation logs are read from the sandbox, never from the real ~/.claude or ~/.codex.
