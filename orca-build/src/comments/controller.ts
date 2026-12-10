@@ -1,6 +1,7 @@
 // Comments for AI: line comments in the editor (a CommentController of its own, apart from GitHub),
 // kept on this machine, moved with their code as files change on disk, and copied as Markdown.
 import { randomUUID } from "node:crypto";
+import { unwatchFile, watchFile } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as vscode from "vscode";
@@ -16,8 +17,10 @@ import { CommentStore, type CommentRecord } from "./store";
  * active editor, which is undefined while the comment box has focus and would hide the menu.
  */
 const ENABLED_KEY = "orcaBuild.comments.enabled";
-/** How long a file must go without changing on disk before its comments are checked against it. */
-const SETTLE_MS = 300;
+/** How often a commented file is polled. */
+const POLL_MS = 250;
+/** How long a file must go without changing before its comments are checked: past the next poll, so ongoing writes are waited out. */
+const SETTLE_MS = POLL_MS + 50;
 
 /** One thread's only comment. VS Code hands it back to the comment commands, with the edited text in `body`. */
 class AiComment implements vscode.Comment {
@@ -59,7 +62,7 @@ export class CommentsController implements vscode.Disposable {
   private readonly threads = new Map<string, vscode.CommentThread>();
   /** Files waiting for their writes to settle, by `<folder key>\n<path>`. */
   private readonly settling = new Map<string, NodeJS.Timeout>();
-  /** A watcher per loaded folder, by key. */
+  /** A watcher per commented file, by `<folder key>\n<path>`. */
   private readonly watchers = new Map<string, vscode.Disposable>();
   /** Each file's line count when last read, to keep outdated threads inside it. */
   private readonly lineCounts = new Map<string, number>();
@@ -95,6 +98,7 @@ export class CommentsController implements vscode.Disposable {
       { dispose: () => this.watchers.forEach((w) => w.dispose()) },
       { dispose: () => this.settling.forEach((t) => clearTimeout(t)) },
       diffBase.onDidChange(() => this.syncFolders()),
+      this.onDidChange(() => this.syncWatchers()),
       vscode.workspace.onDidSaveTextDocument((doc) => {
         const folder = this.diffBase.folderOf(doc.uri);
         if (folder && this.loaded.get(folder.key) === folder) void this.reconcile(folder, folder.repoPath(doc.uri));
@@ -144,7 +148,6 @@ export class CommentsController implements vscode.Disposable {
       for (const record of this.store.list(key)) this.show(folder, record);
       void this.reconcileFolder(folder);
     }
-    this.syncWatchers();
     this.syncContext();
     this.didChange.fire();
   }
@@ -154,35 +157,46 @@ export class CommentsController implements vscode.Disposable {
   }
 
   /**
-   * AI agents edit files on disk, so each loaded folder is watched as a whole, not file by file: a repo path
-   * used as a glob pattern would misread `[id]` or `{a,b}` in it.
+   * AI agents edit files on disk. Commented files are polled rather than watched through VS Code, which on Linux
+   * can miss a folder made inside a new folder and then reports no change in it.
    */
   private syncWatchers(): void {
-    for (const [key, watcher] of this.watchers) {
-      if (this.loaded.has(key)) continue;
-      watcher.dispose();
-      this.watchers.delete(key);
-    }
+    const commented = new Set<string>();
     for (const [key, folder] of this.loaded) {
-      if (this.watchers.has(key)) continue;
-      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(folder.paths.root), "**/*"));
-      const check = (uri: vscode.Uri) => {
-        const path = folder.repoPath(uri);
-        if (!this.store.list(key).some((r) => r.path === path)) return;
-        // A write truncates the file before filling it, and an outdated comment never comes back, so the file
-        // is read once its writes have settled rather than on the first event.
-        const settle = `${key}\n${path}`;
-        clearTimeout(this.settling.get(settle));
-        this.settling.set(
-          settle,
-          setTimeout(() => {
-            this.settling.delete(settle);
-            if (this.loaded.get(key) === folder) void this.reconcile(folder, path);
-          }, SETTLE_MS),
-        );
-      };
-      this.watchers.set(key, vscode.Disposable.from(watcher, watcher.onDidChange(check), watcher.onDidCreate(check), watcher.onDidDelete(check)));
+      for (const { path } of this.store.list(key)) {
+        const id = `${key}\n${path}`;
+        commented.add(id);
+        if (this.watchers.has(id)) continue;
+        const file = this.fileUri(folder, path).fsPath;
+        const check = () => this.reconcileSettled(key, path);
+        watchFile(file, { interval: POLL_MS }, check);
+        this.watchers.set(id, { dispose: () => unwatchFile(file, check) });
+        // A change made before the first poll is not reported.
+        check();
+      }
     }
+    for (const [id, watcher] of this.watchers) {
+      if (commented.has(id)) continue;
+      watcher.dispose();
+      this.watchers.delete(id);
+    }
+  }
+
+  /**
+   * A write truncates the file before filling it, and an outdated comment never comes back, so the file
+   * is read once its writes have settled rather than on the first change.
+   */
+  private reconcileSettled(key: string, path: string): void {
+    const id = `${key}\n${path}`;
+    clearTimeout(this.settling.get(id));
+    this.settling.set(
+      id,
+      setTimeout(() => {
+        this.settling.delete(id);
+        const folder = this.loaded.get(key);
+        if (folder) void this.reconcile(folder, path);
+      }, SETTLE_MS),
+    );
   }
 
   private async reconcileFolder(folder: FolderDiff): Promise<void> {

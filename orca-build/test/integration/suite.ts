@@ -374,8 +374,6 @@ function tests(): void {
       /** What the gutter's + hands the create command: the empty thread over the chosen lines, and the text. */
       const reply = (range: vscode.Range, text: string) => ({ thread: { uri: file, range, dispose: () => emptyThreadsClosed++ }, text });
       const confirm = api.comments.confirm;
-      // Written long before it is commented, as an agent's edit would be: a create and a change that follow
-      // each other closely reach the watcher as one create.
       const route = vscode.Uri.file(join(folder.uri.fsPath, "app", "[id]", "page.ts"));
       const writeRoute = (...lines: string[]) => vscode.workspace.fs.writeFile(route, new TextEncoder().encode(`${lines.join("\n")}\n`));
       await writeRoute("p", "q", "r");
@@ -463,7 +461,7 @@ function tests(): void {
         assert.equal(api.comments.thread(moved.id), undefined);
         assert.equal(explorerCount(), undefined);
 
-        // A path with glob characters, like a Next.js route, is still followed on disk.
+        // A file in a folder that VS Code's watcher does not report (see files.watcherExclude in runTest.ts) is still followed.
         await vscode.commands.executeCommand("orcaBuild.comments.create", { thread: { uri: route, range: new vscode.Range(1, 0, 1, 0), dispose: () => undefined }, text: "Why q?" });
         assert.equal(records()[0]?.path, "app/[id]/page.ts");
         await writeRoute("new", "p", "q", "r");

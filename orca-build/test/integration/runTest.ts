@@ -118,6 +118,9 @@ async function main(): Promise<void> {
       "orcaBuild.claudePath": fakeClaude,
       // Off at first so the first test sees conversation openings; a test turns it on.
       "orcaBuild.generateTitles": false,
+      // On Linux, VS Code's file watcher sometimes misses a folder created inside a new folder, and then reports
+      // nothing in it. Excluding the folder makes that happen on every run of the comments test.
+      "files.watcherExclude": { "**/app/**": true },
     }),
   );
   // The open folder: a clone whose branch has one commit on top of origin/main, for the diff base selector.
