@@ -101,13 +101,7 @@ function tests(): void {
         writeFileSync(list, JSON.stringify(json));
         await vscode.commands.executeCommand("orcaBuild.refresh");
       };
-      // VS Code echoes a globalState write back up to about 300 ms late, and until then an earlier
-      // echo can undo it. Toggling in that time starts from the old value.
-      const settle = () => new Promise((r) => setTimeout(r, 1000));
-      const toggleWrapped = async () => {
-        await settle();
-        await api.view.toggle(join(sandbox, "wrapped"));
-      };
+      const toggleWrapped = () => api.view.toggle(join(sandbox, "wrapped"));
 
       await focus();
       await until(() => (prTitle(feature) === "PR of feature/x" ? true : undefined), "the PR row");
@@ -130,10 +124,30 @@ function tests(): void {
         assert.deepEqual(queries(), ["feature/x", "collapsed", "hidden"]);
       } finally {
         writeFileSync(list, before);
-        await settle();
         await focus();
         await vscode.commands.executeCommand("orcaBuild.refresh");
       }
+    });
+
+    test("a repo collapsed and expanded again within 0.2 seconds stays expanded", async () => {
+      const api = await activate();
+      const alpha = await until(
+        () => api.view.lastState?.rows.find((r) => r.kind === "repo" && r.label === "alpha"),
+        "alpha row",
+      );
+      // Past the saves of earlier tests.
+      await new Promise((r) => setTimeout(r, 500));
+      await api.view.toggle(alpha.path);
+      await new Promise((r) => setTimeout(r, 150));
+      await api.view.toggle(alpha.path);
+      const seen = new Set<boolean>();
+      for (let i = 0; i < 40; i++) {
+        api.view.post();
+        const row = api.view.lastState?.rows.find((r) => r.path === alpha.path);
+        if (row?.kind === "repo") seen.add(row.expanded !== false);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.deepEqual([...seen], [true]);
     });
 
     test("generates a title once for rows the agent has not titled, and prefers an agent title that arrives later", async () => {
@@ -141,8 +155,26 @@ function tests(): void {
       await vscode.commands.executeCommand("orcaBuild.sessions.focus");
       await until(() => api.view.lastState?.rows.length || undefined, "rows");
       const config = vscode.workspace.getConfiguration("orcaBuild");
+      // The user collapses and expands a repo while titles are made. Those saves share globalState with the titles,
+      // and VS Code hands a window its own older save back some 200 ms later (see src/globalrecords.ts).
+      const alpha = api.view.lastState?.rows.find((r) => r.kind === "repo" && r.label === "alpha");
+      assert.ok(alpha);
+      const seen: (string | undefined)[] = [];
+      const watch = setInterval(() => {
+        const title = api.titles.title("s-unread");
+        if (title !== seen.at(-1)) seen.push(title);
+      }, 5);
+      const toggles = (async () => {
+        for (let i = 0; i < 20; i++) {
+          await api.view.toggle(alpha.path);
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      })();
       await config.update("generateTitles", true, vscode.ConfigurationTarget.Global);
       try {
+        await toggles;
+        await api.titles.idle();
+        assert.deepEqual(seen, ["生成した題名"], "a title that was made never goes away");
         const row = await until(
           () => api.view.lastState?.rows.find((r) => r.kind === "session" && r.label === "生成した題名"),
           "generated title",
@@ -180,6 +212,8 @@ function tests(): void {
         assert.equal(api.titles.title("s-unread"), "生成した題名");
         assert.equal(readFileSync(join(process.env.ORCA_BUILD_SANDBOX ?? "", "claude-args"), "utf8"), args);
       } finally {
+        clearInterval(watch);
+        await toggles;
         await config.update("generateTitles", false, vscode.ConfigurationTarget.Global);
         await config.update("titleModel", undefined, vscode.ConfigurationTarget.Global);
         await config.update("titleEffort", undefined, vscode.ConfigurationTarget.Global);

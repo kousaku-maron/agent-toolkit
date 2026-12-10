@@ -1,6 +1,6 @@
 // Titles Orca Build generates with claude for conversations the agent has not
 // titled: one at a time in the background, stored once and then kept. No `vscode` import.
-import type { Memento } from "./collapsed";
+import { entriesOf, type GlobalRecords, type GlobalStore } from "./globalrecords";
 import type { AgentTitle, LogRef, RepoNode, TitleRequest } from "./model";
 
 export type StoredTitle =
@@ -8,6 +8,18 @@ export type StoredTitle =
   | { readonly failedAt: number; readonly error: string };
 
 const KEY = "orcaBuild.generatedTitles";
+
+const parseTitles = (stored: unknown): [string, StoredTitle][] =>
+  entriesOf(stored).filter((e): e is [string, StoredTitle] => {
+    const v = e[1] as { title?: unknown; at?: unknown; failedAt?: unknown } | null;
+    return (typeof v?.title === "string" && typeof v.at === "number") || typeof v?.failedAt === "number";
+  });
+
+/** Which to keep: a title over a failure, then the title made first, or the last failure. */
+function compareTitles(a: StoredTitle, b: StoredTitle): number {
+  if ("title" in a) return "title" in b ? b.at - a.at : 1;
+  return "title" in b ? -1 : a.failedAt - b.failedAt;
+}
 
 /** After a failure, the same session is not tried again for this long. */
 export const RETRY_AFTER_MS = 60 * 60_000;
@@ -95,20 +107,19 @@ export class TitleGenerator {
   private current: string | undefined;
   private readonly listeners = new Set<() => void>();
 
+  private readonly stored: GlobalRecords<StoredTitle>;
+
   constructor(
-    private readonly memento: Memento,
+    store: GlobalStore,
     private readonly generate: Generate,
     private readonly now: () => number = Date.now,
-  ) {}
-
-  private get stored(): Record<string, StoredTitle> {
-    const v = this.memento.get<unknown>(KEY, {});
-    return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, StoredTitle>) : {};
+  ) {
+    this.stored = store.open(KEY, parseTitles, compareTitles);
   }
 
   /** The generated title for a session key, if one was made. */
   title(key: string): string | undefined {
-    const entry = this.stored[key];
+    const entry = this.stored.read().get(key);
     return entry && "title" in entry ? entry.title : undefined;
   }
 
@@ -123,9 +134,9 @@ export class TitleGenerator {
    * queued or being made, or that failed within RETRY_AFTER_MS are skipped.
    */
   request(requests: readonly TitleRequest[]): void {
-    const stored = this.stored;
+    const stored = this.stored.read();
     for (const r of requests) {
-      const entry = stored[r.key];
+      const entry = stored.get(r.key);
       if (entry && ("title" in entry || this.now() - entry.failedAt < RETRY_AFTER_MS)) continue;
       if (r.key === this.current || this.queue.some((q) => q.key === r.key)) continue;
       this.queue.push(r);
@@ -152,7 +163,7 @@ export class TitleGenerator {
         } catch (error) {
           entry = { failedAt: this.now(), error: error instanceof Error ? error.message : String(error) };
         }
-        await this.memento.update(KEY, { ...this.stored, [r.key]: entry });
+        await this.stored.set(r.key, entry);
         this.notify();
       }
     } finally {

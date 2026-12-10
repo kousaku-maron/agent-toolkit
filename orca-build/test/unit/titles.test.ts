@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Memento } from "../../src/collapsed";
+import { GlobalStore } from "../../src/globalrecords";
 import type { LogRef, RepoNode, Session, TitleRequest } from "../../src/model";
 import { applyTitles, cleanTitle, titleRequests, withAgentTitles, RETRY_AFTER_MS, TITLE_MAX, TitleGenerator } from "../../src/titles";
 
@@ -35,7 +36,7 @@ describe("cleanTitle", () => {
 describe("TitleGenerator", () => {
   it("stores a title once and never asks again", async () => {
     const calls: string[] = [];
-    const titles = new TitleGenerator(memento(), async (r) => (calls.push(r.key), `題名 ${r.key}`));
+    const titles = new TitleGenerator(new GlobalStore(memento()), async (r) => (calls.push(r.key), `題名 ${r.key}`));
     titles.request([req("a")]);
     await titles.idle();
     titles.request([req("a")]);
@@ -46,11 +47,11 @@ describe("TitleGenerator", () => {
 
   it("keeps titles across instances on the same storage (a window reload)", async () => {
     const m = memento();
-    const first = new TitleGenerator(m, async () => "保存された題名");
+    const first = new TitleGenerator(new GlobalStore(m), async () => "保存された題名");
     first.request([req("a")]);
     await first.idle();
     let called = false;
-    const second = new TitleGenerator(m, async () => ((called = true), "別の題名"));
+    const second = new TitleGenerator(new GlobalStore(m), async () => ((called = true), "別の題名"));
     second.request([req("a")]);
     await second.idle();
     expect(second.title("a")).toBe("保存された題名");
@@ -62,7 +63,7 @@ describe("TitleGenerator", () => {
     let calls = 0;
     const m = memento();
     const titles = new TitleGenerator(
-      m,
+      new GlobalStore(m),
       async () => {
         calls++;
         throw new Error("not logged in");
@@ -90,7 +91,7 @@ describe("TitleGenerator", () => {
     // Stands in for the extension, which reads orcaBuild.titleModel / titleEffort on every call.
     let model = "haiku";
     const calls: string[] = [];
-    const titles = new TitleGenerator(memento(), async (r) => (calls.push(`${r.key}:${model}`), `${r.key} by ${model}`));
+    const titles = new TitleGenerator(new GlobalStore(memento()), async (r) => (calls.push(`${r.key}:${model}`), `${r.key} by ${model}`));
     titles.request([req("a")]);
     await titles.idle();
     model = "sonnet";
@@ -102,7 +103,7 @@ describe("TitleGenerator", () => {
   });
 
   it("treats empty output as a failure", async () => {
-    const titles = new TitleGenerator(memento(), async () => "\n\n");
+    const titles = new TitleGenerator(new GlobalStore(memento()), async () => "\n\n");
     titles.request([req("a")]);
     await titles.idle();
     expect(titles.title("a")).toBeUndefined();
@@ -112,7 +113,7 @@ describe("TitleGenerator", () => {
     let running = 0;
     let maxRunning = 0;
     const order: string[] = [];
-    const titles = new TitleGenerator(memento(), async (r) => {
+    const titles = new TitleGenerator(new GlobalStore(memento()), async (r) => {
       running++;
       maxRunning = Math.max(maxRunning, running);
       order.push(r.key);
@@ -129,7 +130,7 @@ describe("TitleGenerator", () => {
   });
 
   it("tells listeners when a title arrives", async () => {
-    const titles = new TitleGenerator(memento(), async () => "題名");
+    const titles = new TitleGenerator(new GlobalStore(memento()), async () => "題名");
     let changes = 0;
     titles.onChange(() => changes++);
     titles.request([req("a")]);

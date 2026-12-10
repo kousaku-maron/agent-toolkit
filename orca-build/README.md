@@ -311,6 +311,7 @@ npm run package            # orca-build.vsix を作る
 - `src/claude.ts` — `claude` CLI を 1 回だけ動かす（`vscode` に依存しない）
 - `prompts/session-title.md` — 題名を作るプロンプト
 - `src/collapsed.ts` — 閉じたリポジトリの記憶（`vscode` に依存しない）
+- `src/globalrecords.ts` — 題名と閉じたリポジトリを `globalState` に項目ごとに保存し、VS Code があとから古い値に戻しても失わない（`vscode` に依存しない）
 - `src/view.ts` — WebviewViewProvider
 - `src/webview/main.ts` — Webview の中で行を描き、マウス・キーボードを扱う（`media/sidebar.css` と合わせて dist に入る）
 - `src/search/diff.ts` — `git diff -U0` と追跡外のファイルから、変わった行を読む（`vscode` に依存しない）

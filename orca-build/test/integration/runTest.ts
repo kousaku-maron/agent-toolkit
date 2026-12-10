@@ -169,6 +169,9 @@ if (args[0] === "repo") {
     launchArgs: [workspace, "--disable-extensions", `--user-data-dir=${userDataDir}`, "--disable-gpu"],
     extensionTestsEnv: {
       PATH: `${bin}:${process.env.PATH}`,
+      // VS Code runs `code-tunnel tunnel kill` as it starts. Without its own CLI folder that reaches the tunnel of
+      // whoever runs the tests (~/.vscode/cli) and disconnects them.
+      VSCODE_CLI_DATA_DIR: join(sandbox, "vscode-cli"),
       ORCA_BUILD_FAKE_ORCA: fakeOrca,
       ORCA_BUILD_SANDBOX: sandbox,
       // Conversation logs are read from the sandbox, never from the real ~/.claude or ~/.codex.

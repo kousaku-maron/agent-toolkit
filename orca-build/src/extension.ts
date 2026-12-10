@@ -7,6 +7,7 @@ import { CollapsedRepos } from "./collapsed";
 import { ChangesView } from "./changes/view";
 import { CommentsController } from "./comments/controller";
 import { DiffBaseController } from "./diffbase/controller";
+import { GlobalStore } from "./globalrecords";
 import { applyPrs, PrLookup, prTargets } from "./pr";
 import { SessionsStore, type TreeSource } from "./store";
 import { applyTitles, TitleGenerator, titleRequests, withAgentTitles } from "./titles";
@@ -102,7 +103,8 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
   const promptPath = vscode.Uri.joinPath(context.extensionUri, "prompts", "session-title.md").fsPath;
   const log = vscode.window.createOutputChannel("Orca Build", { log: true });
   context.subscriptions.push(log);
-  const titles = new TitleGenerator(context.globalState, async (request) => {
+  const globalStore = new GlobalStore(context.globalState);
+  const titles = new TitleGenerator(globalStore, async (request) => {
     const started = Date.now();
     try {
       // Read per call: a changed model or effort applies to titles not made yet, never to stored ones.
@@ -126,7 +128,7 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
   const view = new SessionsView(
     context.extensionUri,
     store,
-    new CollapsedRepos(context.globalState),
+    new CollapsedRepos(globalStore),
     (path) => void openFolder(path, config().openIn),
     (nodes) => applyPrs(applyTitles(nodes, (key) => titles.title(key)), (path, branch) => prs.pr(path, branch)),
     (nodes, visible, collapsed) => prs.request(prTargets(nodes, visible, collapsed)),
