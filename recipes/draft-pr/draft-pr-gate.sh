@@ -30,7 +30,7 @@ verdict="$(printf '%s' "$payload" | awk -v harness="$harness" '
         sub(/"$/, "", tool)
       }
       if (tool != "Bash") {
-        if (s ~ /"draft"[[:space:]]*:[[:space:]]*true/) print "ok"; else print "mcp"
+        if (tool ~ /(create_pull_request|pull_request_create)$/ && s !~ /"draft"[[:space:]]*:[[:space:]]*true/) print "mcp"; else print "ok"
         exit
       }
     }
