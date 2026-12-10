@@ -8,9 +8,12 @@ on:
 permissions:
   contents: read
 
+# Each push to main gets a group of its own, because GitHub keeps only one
+# pending run per group and would drop a waiting one even with
+# cancel-in-progress: false.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check-repo:
@@ -24,4 +27,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Pinned so a new release cannot add warnings that fail this check.
+      - name: Install shellcheck 0.11.0
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) platform=linux.x86_64 sha256=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6 ;;
+            macOS-ARM64) platform=darwin.aarch64 sha256=339b930feb1ea764467013cc1f72d09cd6b869ebf1013296ba9055ab2ffbd26f ;;
+            *) echo "::error::No pinned shellcheck for $RUNNER_OS-$RUNNER_ARCH."; exit 1 ;;
+          esac
+          archive="$RUNNER_TEMP/shellcheck.tar.gz"
+          curl --fail --no-progress-meter --show-error --location \
+            "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.$platform.tar.gz" \
+            --output "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/shellcheck-v0.11.0" >> "$GITHUB_PATH"
+      - run: shellcheck --version
       - run: ./dev/run-all.sh

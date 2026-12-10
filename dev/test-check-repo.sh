@@ -12,6 +12,11 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
+# A version manager's shellcheck shim finds the tool through the real HOME.
+mkdir "$SANDBOX/bin"
+printf '#!/bin/bash\nHOME=%q exec %q "$@"\n' "$HOME" "$(command -v shellcheck)" > "$SANDBOX/bin/shellcheck"
+chmod +x "$SANDBOX/bin/shellcheck"
+PATH="$SANDBOX/bin:$PATH"
 export HOME="$SANDBOX/home"
 export GIT_CONFIG_NOSYSTEM=1
 mkdir -p "$HOME"
@@ -34,7 +39,7 @@ git -C "$BASE" init -q
 
 # expect <pass|fail> <case name> [<command> [args...]]: runs <command> inside a
 # fresh copy of the tree, then check-repo on it. A failing "rule N: ..." case
-# must fail on rule N.
+# must fail on rule N, and one that names a shellcheck code must report it.
 expect() {
   local want="$1" name="$2" got rule
   shift 2
@@ -46,6 +51,9 @@ expect() {
   rule="${rule%%:*}"
   if [[ "$got" == fail && "$name" == rule* ]] && ! grep -q "(AGENTS.md rule $rule)" "$SANDBOX/out.txt"; then
     got="fail on another rule"
+  fi
+  if [[ "$got" == fail && "$name" =~ SC[0-9]+ ]] && ! grep -qF "[${BASH_REMATCH[0]}]" "$SANDBOX/out.txt"; then
+    got="fail without ${BASH_REMATCH[0]}"
   fi
   if [[ "$got" == "$want" ]]; then
     echo "ok   - $name"
@@ -79,6 +87,22 @@ script() { put "$1" '#!/usr/bin/env bash' "$2"; }
 
 [[ -f "$REPO_ROOT/.claude/pstack-models.md" ]] || { echo "FAIL - ./.claude/pstack-models.md is missing" >&2; exit 1; }
 expect pass "current repository, with its ./.claude/pstack-models.md"
+
+# Rule 4: shellcheck reports no warning.
+unused='main() { local unused=1; }'
+expect fail "rule 4: shellcheck SC2034 in a .sh file" script scripts/newdir/tool.sh "$unused"
+expect fail "rule 4: shellcheck SC2034 in a script without .sh" add scripts/agent-hooks/pre-tool-use "$unused"
+expect fail "rule 4: shellcheck SC2034 hidden by .shellcheckrc" sh -c 'echo disable=all > .shellcheckrc; echo "$1" >> scripts/install.sh' sh "$unused"
+export SHELLCHECK_OPTS="-e SC2034"
+expect fail "rule 4: shellcheck SC2034 hidden by SHELLCHECK_OPTS" script scripts/newdir/tool.sh "$unused"
+unset SHELLCHECK_OPTS
+expect pass "rule 4: shellcheck SC2034 with a disable directive" put scripts/newdir/tool.sh '#!/usr/bin/env bash' \
+  '# shellcheck disable=SC2034 # test' "$unused"
+# The stub replaces shellcheck from here on, so a case below fails only on the
+# check it names.
+put "$SANDBOX/bin/shellcheck" '#!/bin/sh' 'exit 127'
+expect fail "rule 4: shellcheck that cannot run"
+put "$SANDBOX/bin/shellcheck" '#!/bin/sh' 'exit 0'
 
 # Rule 1: playbooks/ never reaches this repository's .agents/playbooks/.
 expect fail "rule 1: a playbook linked into .agents/playbooks" sh -c 'mkdir -p .agents/playbooks && ln -s ../../playbooks/wrapper-pr.md .agents/playbooks/wrapper-pr.md'

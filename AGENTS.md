@@ -20,7 +20,7 @@ This repository is the `pstack-out-of-tree` framework itself (NOT a wrapped team
 | 1. No `playbooks/` links | `dev/check-repo.sh` |
 | 2. `CLAUDE.md` is `@AGENTS.md` | `dev/check-repo.sh` |
 | 3. No `pstack-models.md` but the root sheet | `dev/check-repo.sh` |
-| 4. Bash 3.2 portability | `dev/check-repo.sh` (`bash -n`, GNU-only flags, `lib/system-bash.sh` in tests) |
+| 4. Bash 3.2 portability | `dev/check-repo.sh` (`bash -n`, `shellcheck`, GNU-only flags, `lib/system-bash.sh` in tests) |
 | 5. Playbook anchors | `./scripts/install.sh --check-only`, local only |
 | 6. Sandbox all tests | `dev/check-repo.sh` (a test that runs `scripts/` sets up `mktemp -d` and `export HOME=`) |
 | 7. Public OSS hygiene | `dev/check-repo.sh` (home paths, tokens, GitHub owners outside `PUBLIC_OWNERS`); names: Text only |

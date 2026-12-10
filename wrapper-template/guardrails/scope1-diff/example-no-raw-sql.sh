@@ -5,6 +5,7 @@
 # unexpired entry with rule "no-raw-sql" and that exact path covers it: the
 # whole file, or with match and max only the lines whose text contains match.
 set -euo pipefail
+# shellcheck disable=SC1090 # guardrail-runner.sh sets this path at run time
 . "$GUARDRAIL_HELPERS"
 
 RULE="no-raw-sql"
