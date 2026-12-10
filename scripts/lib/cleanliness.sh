@@ -6,6 +6,21 @@
 
 CLEANLINESS_FORBIDDEN_REGEX='^(\.pstack-wrapper|\.pstack-out-of-tree|\.my_pstack_wrapped_repo|guardrails/|artifacts/|decisions?\.tsv$|todo\.md$|\.github/skills/)|(^|/)(\.agents/|\.audit/|\.claude/skills/|\.claude/pstack-models\.md$|cleanliness-gate\.sh$|guardrail-runner(\.sh)?$)'  # check-repo: allow-sheet-ref (reason: blocks the sheet from entering the team repo, never writes it; approved: PR #5; expires: 2027-11-23)
 
+# pstack's log.sh adds each decision log to info/exclude as "/<path>", so git
+# status omits a log left in the team checkout. Prints the untracked ones that
+# exist, in git status format. Linked worktrees share the file, so a line may
+# name a log of another checkout.
+hidden_decision_logs() {
+  local target="$1" exclude line
+  exclude="$(cd "$target" && git rev-parse --git-path info/exclude)"
+  [[ "$exclude" == /* ]] || exclude="$target/$exclude"
+  [[ -f "$exclude" ]] || return 0
+  while IFS= read -r line; do
+    [[ "$line" == /*.tsv && -f "$target$line" ]] || continue
+    git -C "$target" ls-files --error-unmatch -- "${line#/}" >/dev/null 2>&1 || echo "!! ${line#/}"
+  done < <(sort -u "$exclude")
+}
+
 run_cleanliness_check() {
   local target="$1" base_sha="$2" line path
   local violations=() excepted=()
@@ -22,7 +37,7 @@ run_cleanliness_check() {
     if [[ "$path" =~ $CLEANLINESS_FORBIDDEN_REGEX ]]; then
       if exception_active cleanliness-gate "$path"; then excepted+=("working-tree: $path"); else violations+=("working-tree: $path"); fi
     fi
-  done < <(git -C "$target" status --porcelain --untracked-files=all)
+  done < <(git -C "$target" status --porcelain --untracked-files=all; hidden_decision_logs "$target")
 
   if [[ "$base_sha" != "unborn" ]]; then
     while IFS= read -r path; do

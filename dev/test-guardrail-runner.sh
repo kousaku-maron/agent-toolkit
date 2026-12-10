@@ -136,6 +136,45 @@ reset_case
 echo "change" >> "$WRAPPER/app/.agents/skill.md"
 expect fail "cleanliness check runs even with --scope 3" --scope 3
 
+# pstack's log.sh adds each decision log to info/exclude, so git status omits it.
+APP_EXCLUDE="$WRAPPER/app/.git/info/exclude"
+cp "$APP_EXCLUDE" "$SANDBOX/exclude.orig"
+for log in decisions.tsv .audit/task.tsv; do
+  reset_case
+  mkdir -p "$(dirname "$WRAPPER/app/$log")"
+  echo "row" > "$WRAPPER/app/$log"
+  printf '/%s\n' "$log" >> "$APP_EXCLUDE"
+  expect fail "decision log hidden by info/exclude: $log"
+  expect_output "the hidden decision log is named: $log" "working-tree: $log"
+  write_exception "$log" "$FUTURE"
+  expect pass "approved exception covers the hidden decision log: $log"
+  rm "$WRAPPER/app/$log"
+  printf 'exceptions: []\n' > "$WRAPPER/guardrails/exceptions.yaml"
+  expect pass "a leftover info/exclude line without its log passes: $log"
+done
+
+reset_case
+git -C "$WRAPPER/app" worktree add -q "$WRAPPER/worktrees/log" -b log
+echo "row" > "$WRAPPER/worktrees/log/decisions.tsv"
+expect fail "decision log hidden by info/exclude in a task worktree" --target ./worktrees/log
+expect pass "a log in one worktree does not fail another checkout"
+git -C "$WRAPPER/app" worktree remove --force "$WRAPPER/worktrees/log"
+
+reset_case
+echo "row" > "$WRAPPER/app/decisions.tsv"
+git -C "$WRAPPER/app" add -f decisions.tsv
+git -C "$WRAPPER/app" commit -qm "team keeps its decision log"
+expect pass "decision log already committed at the base passes" --base HEAD
+
+reset_case
+printf '/.claude/skills/\n/data/local.tsv\n' >> "$APP_EXCLUDE"
+mkdir -p "$WRAPPER/app/.claude/skills" "$WRAPPER/app/data"
+echo "mine" > "$WRAPPER/app/.claude/skills/own.md"
+echo "row" > "$WRAPPER/app/data/local.tsv"
+expect pass "other files a person hides through info/exclude pass"
+rm -r "$WRAPPER/app/.claude" "$WRAPPER/app/data"
+cp "$SANDBOX/exclude.orig" "$APP_EXCLUDE"
+
 reset_case
 cat > "$WRAPPER/guardrails/exceptions.yaml" <<EOF
 exceptions:
