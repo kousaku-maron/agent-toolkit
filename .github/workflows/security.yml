@@ -8,9 +8,12 @@ on:
 permissions:
   contents: read
 
+# Each push to main gets a group of its own, because GitHub keeps only one
+# pending run per group and would drop a waiting one even with
+# cancel-in-progress: false.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   zizmor:
