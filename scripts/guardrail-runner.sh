@@ -15,7 +15,8 @@ Usage: guardrail-runner.sh [options]
 
 Options:
   --target <path>       Path to target repo or worktree (default: ./<target_repo> from ./.pstack-wrapper)
-  --base <ref>          Base git ref for diff/merge-base (default: auto-detect origin/HEAD, main, master)
+  --base <ref>          Base git ref for diff/merge-base (default: auto-detect origin/HEAD, main, master);
+                        an uncommitted merge is judged as if it were committed
   --scope <1|2|3|4|all> Wrapper check scope to execute (default: all); the
                         built-in cleanliness check always runs
   --impact-out <path>   File for Scope 3 unchanged impact candidates (default: ./artifacts/impact-candidates.txt)
@@ -176,8 +177,19 @@ if [[ -z "$BASE_REF" ]]; then
 fi
 
 BASE_SHA=""
+# During a merge, merge-base with HEAD and every MERGE_HEAD is the merge base
+# the merge commit will have, so committing changes no result.
+BASE_TIPS=(HEAD)
+MERGING="0"
 if git -C "$TARGET_DIR" rev-parse --verify HEAD >/dev/null 2>&1 && git -C "$TARGET_DIR" rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
-  BASE_SHA="$(git -C "$TARGET_DIR" merge-base "$BASE_REF" HEAD 2>/dev/null || git -C "$TARGET_DIR" rev-parse HEAD)"
+  MERGE_HEAD_FILE="$(git -C "$TARGET_DIR" rev-parse --absolute-git-dir)/MERGE_HEAD"
+  if [[ -f "$MERGE_HEAD_FILE" ]]; then
+    MERGING="1"
+    while IFS= read -r merge_head; do
+      BASE_TIPS+=("$merge_head")
+    done < "$MERGE_HEAD_FILE"
+  fi
+  BASE_SHA="$(git -C "$TARGET_DIR" merge-base "$BASE_REF" "${BASE_TIPS[@]}" 2>/dev/null || git -C "$TARGET_DIR" rev-parse HEAD)"
 else
   BASE_SHA="unborn"
 fi
@@ -327,7 +339,7 @@ if [[ ${#REQUIRES_ERRORS[@]} -gt 0 ]]; then
 fi
 
 EXECUTED=$((EXECUTED + 1))
-if ! run_cleanliness_check "$TARGET_DIR" "$BASE_SHA"; then
+if ! run_cleanliness_check "$TARGET_DIR" "$BASE_SHA" "$MERGING"; then
   FAILURES=$((FAILURES + 1))
 fi
 
