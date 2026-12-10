@@ -801,6 +801,119 @@ else
 fi
 diff_matches 0 "sigpipe: guardrail_diff_matches finds the same match" 'sigpipe_marker'
 
+# --- A merge not yet committed is judged like the merge commit it becomes.
+# upstream is in BASE_REF (origin/HEAD); side is a branch BASE_REF lacks.
+APP="$WRAPPER/app"
+reset_case
+mkdir -p "$WRAPPER/guardrails/scope1-diff"
+cat > "$WRAPPER/guardrails/scope1-diff/no-marker.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+. "$GUARDRAIL_HELPERS"
+echo "changed: $(tr '\n' ' ' < "$CHANGED_FILES_FILE")"
+rc=0
+guardrail_diff_matches --added 'banned_marker' || rc=$?
+[[ "$rc" == "1" ]]
+EOF
+chmod +x "$WRAPPER/guardrails/scope1-diff/no-marker.sh"
+
+commit_files() {
+  # commit_files <branch> <start> <path>...: each path gets a banned_marker line
+  local branch="$1" f
+  git -C "$APP" checkout -q -B "$branch" "$2"
+  shift 2
+  for f in "$@"; do
+    mkdir -p "$APP/$(dirname "$f")"
+    echo "banned_marker" >> "$APP/$f"
+  done
+  git -C "$APP" add -A
+  git -C "$APP" commit -qm "$branch"
+}
+MERGE_OLD="$(git -C "$APP" rev-parse HEAD)"
+commit_files upstream "$MERGE_OLD" src/upstream.ts .agents/skill.md
+commit_files side "$MERGE_OLD" src/side.ts .agents/side.md
+git -C "$APP" update-ref refs/remotes/origin/HEAD upstream
+git -C "$APP" checkout -q -B mine "$MERGE_OLD"
+echo "mine" > "$APP/src/mine.ts"
+git -C "$APP" add -A
+git -C "$APP" commit -qm mine
+MERGE_MINE="$(git -C "$APP" rev-parse HEAD)"
+
+start_merge() {
+  # start_merge <checkout> <commit>...: merge into mine and stop before the commit
+  local dir="$1"
+  shift
+  git -C "$dir" reset -q --hard "$MERGE_MINE"
+  git -C "$dir" clean -qfd
+  git -C "$dir" merge -q --no-commit --no-ff "$@" >/dev/null 2>&1
+}
+
+expect_same_after_commit() {
+  # expect_same_after_commit <case name> <checkout>: committing the merge
+  # changes neither the base nor the changed files of the last expect run
+  grep -E '^(guardrail-runner: target|changed: )' "$SANDBOX/out.txt" > "$SANDBOX/during.txt"
+  git -C "$2" commit -qm merge
+  (cd "$WRAPPER" && "$RUNNER" --target "$2" >"$SANDBOX/out.txt" 2>&1) || true
+  grep -E '^(guardrail-runner: target|changed: )' "$SANDBOX/out.txt" > "$SANDBOX/after.txt"
+  if diff "$SANDBOX/during.txt" "$SANDBOX/after.txt" > "$SANDBOX/same.txt"; then
+    echo "ok   - $1"
+  else
+    echo "FAIL - $1"; sed 's/^/       /' "$SANDBOX/same.txt"; FAILURES=$((FAILURES + 1))
+  fi
+}
+
+start_merge "$APP" upstream
+expect pass "merge in progress: violations already in BASE_REF are not this branch's"
+expect_output "merge in progress: only this branch's file is changed" "changed: src/mine.ts "
+expect_same_after_commit "merge in progress: same base and files after the commit" "$APP"
+
+start_merge "$APP" upstream
+echo "banned_marker" >> "$APP/src/mine.ts"
+git -C "$APP" add -A
+expect fail "merge in progress: this branch's own violation is found"
+expect_output "merge in progress: the check is what failed" "no-marker.sh exited non-zero"
+
+start_merge "$APP" upstream
+echo "bot rule" > "$APP/.agents/bot.md"
+git -C "$APP" add -A
+expect fail "merge in progress: a staged bot file is found"
+expect_output "merge in progress: the staged bot file is named" ": .agents/bot.md"
+
+start_merge "$APP" upstream
+echo "bot rule" >> "$APP/.agents/skill.md"
+expect fail "merge in progress: an unstaged edit of a file upstream also changed is found"
+expect_output "merge in progress: the unstaged edit is named" "working-tree: .agents/skill.md"
+
+start_merge "$APP" upstream
+echo "bot rule" > "$APP/.agents/bot.md"
+git -C "$APP" add -A
+expect fail "merge in progress: a staged bot file is found when BASE_REF does not resolve" --base no-such-ref
+expect_output "merge in progress: that bot file is named" "working-tree: .agents/bot.md"
+
+start_merge "$APP" side
+expect fail "merge in progress: violations BASE_REF lacks still count"
+expect_output "merge in progress: the side branch's bot file is named" ": .agents/side.md"
+expect_same_after_commit "merge in progress: a side branch counts the same after the commit" "$APP"
+expect_output "merge committed: the side branch's bot file is named" ": .agents/side.md"
+
+# Octopus: upstream is the second line of MERGE_HEAD.
+start_merge "$APP" side upstream
+expect fail "octopus merge in progress: the side branch's violations count"
+expect_output "octopus merge in progress: upstream's files do not" "changed: .agents/side.md src/mine.ts src/side.ts "
+expect_same_after_commit "octopus merge in progress: same base and files after the commit" "$APP"
+
+# In a linked worktree .git is a file, and MERGE_HEAD is in its own git dir.
+git -C "$APP" worktree add -q --detach "$SANDBOX/app-wt" "$MERGE_MINE"
+start_merge "$SANDBOX/app-wt" upstream
+expect pass "linked worktree, merge in progress: violations in BASE_REF are not this branch's" --target "$SANDBOX/app-wt"
+expect_same_after_commit "linked worktree, merge in progress: same base and files after the commit" "$SANDBOX/app-wt"
+start_merge "$SANDBOX/app-wt" upstream
+git -C "$APP" reset -q --hard "$MERGE_MINE"
+expect pass "main checkout: a merge in a linked worktree does not move its base"
+expect_output "main checkout: its base is still the old one" "($MERGE_OLD)"
+git -C "$APP" worktree remove --force "$SANDBOX/app-wt"
+rm -rf "$WRAPPER/guardrails/scope1-diff"
+
 reset_case
 git -C "$WRAPPER" init -q
 expect pass "wrapper repository without linked worktrees"
