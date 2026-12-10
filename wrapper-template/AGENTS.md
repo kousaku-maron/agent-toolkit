@@ -14,7 +14,7 @@ This directory is a pstack-out-of-tree wrapper. The team-owned product repositor
 |------|-------------|
 | 1. Worktrees come from the team repository | Claude Code `WorktreeCreate` hook in `.claude/settings.json` (Agent isolation), git hook (`git worktree add`), both installed by `install.sh --wrapper`, and the runner's `[wrapper-worktrees]` check. Antigravity's workspace modes: text only |
 | 2. Which repository a skill means | PreToolUse gate\*: denies `gh pr ...` without `-R` whose repository is the wrapper, and asks before `git push` of the wrapper repository. Reading the wrapper's branch or diff by mistake: text only |
-| 3. Agent files stay in the wrapper | The runner's `[cleanliness]` check (forbidden paths) |
+| 3. Agent files stay in the wrapper | The runner's `[cleanliness]` check (forbidden paths). PreToolUse gate\*: denies pull request and issue text for the team's repository that mentions this wrapper's `artifacts/` files or `guardrail-runner` |
 | 4. Guardrails stay in the wrapper | Text only (an edit to a team file cannot be told apart from product work) |
 | 5. Run the runner | PreToolUse gate\*: runs the runner on the repository before every `git push` and `gh pr create`, and denies the command if it fails. Before a commit: text only |
 | 6. Ask a human first | PreToolUse gate\*: asks before `gh pr merge`, an MCP merge tool, and a force push (`--force`, `-f`, `--force-with-lease`, `+<ref>`); Codex cannot ask, so there it denies. The other changes: text only |

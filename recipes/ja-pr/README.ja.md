@@ -54,7 +54,7 @@ wrapper のルートで実行します。
    | Codex | `.codex/hooks.json` | [`codex-hooks.json`](./codex-hooks.json) の項目を `hooks.PreToolUse` の配列に足す。そのあと Codex で一度 `/hooks` を開いて信頼する。Codex は新しい hook や変更された hook を信頼されるまで飛ばし、プロジェクトの hook は信頼済みのプロジェクトでしか読まない |
    | Antigravity | `.agents/hooks.json` | [`antigravity-hooks.json`](./antigravity-hooks.json) の `ja-pr` の項目を、`pstack-out-of-tree` の項目の隣に足す。Antigravity で `/hooks` を実行し、読み込まれたことを確かめる |
 
-   これらのファイルを書き換えると、`install.sh --wrapper` はそのファイルを上書きしなくなります。pstack-out-of-tree の hook がまだ登録されているかどうかだけを確かめます。
+   これらのファイルを書き換えると、`install.sh --wrapper` はそのファイルを上書きしなくなります。pstack-out-of-tree の hook がまだ登録されていて、その matcher が PR と issue の MCP ツールを含むかどうかだけを確かめます。
 
 3. playbook がインストール済みの pstack と合っているかを確かめます。
 

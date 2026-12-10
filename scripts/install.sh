@@ -258,7 +258,68 @@ sync_wrapper_claude_bridge() {
   echo "Backed up ${file}.bak, made $file import @AGENTS.md, and kept its old text under Legacy Notes in $agents"
 }
 
-OLD_HOOK_FILES=".claude/settings.json=3753776269"
+OLD_HOOK_FILES=".claude/settings.json=3753776269 .claude/settings.json=3985399252 .codex/hooks.json=3963871103"
+
+# The matcher of each entry in hook file $1 that registers the pre-tool-use
+# gate, one per line; "*" for an entry that has none.
+gate_matchers() {
+  awk '
+    { s = s $0 "\n" }
+    END {
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\"") {
+          v = ""
+          for (i++; i <= length(s) && (c = substr(s, i, 1)) != "\""; i++) {
+            if (c == "\\") c = substr(s, ++i, 1)
+            v = v c
+          }
+          rest = substr(s, i + 1)
+          if (rest ~ /^[ \t\r\n]*:/) { key = v; if (v == "hooks") entry[d] = 1; continue }
+          if (key == "matcher") matcher[d] = v
+          if (key == "command" && index(v, "scripts/agent-hooks/pre-tool-use")) gate[d] = 1
+        } else if (c == "{") { d++; matcher[d] = ""; entry[d] = gate[d] = 0 }
+        else if (c == "}") {
+          if (gate[d] && entry[d]) print (matcher[d] == "" ? "*" : matcher[d])
+          else if (gate[d]) gate[d - 1] = 1
+          d--
+        }
+      }
+    }' "$1"
+}
+
+# Whether a matcher on stdin covers tool $1. A matcher made only of names and
+# separators is compared exactly, any other one is a regular expression. grep
+# cannot run the ones that use \w or (?:, so those only have to name the kind.
+matcher_covers() {
+  local m names='^[A-Za-z0-9_|, -]+$'
+  while IFS= read -r m; do
+    [[ "$m" != "*" ]] || return 0
+    case "$m" in
+      *\\* | *'(?'*)
+        case "$1:$m" in *pull_request*:*pull_request* | *issue*:*issue* | *pending_review:*pending_review*) return 0 ;; esac
+        continue
+        ;;
+    esac
+    [[ ! "$m" =~ $names ]] || m="^($(printf '%s' "$m" | tr -s ', ' '||'))\$"
+    ! printf '%s\n' "$1" | grep -Eq -- "$m" 2>/dev/null || return 0
+  done
+  return 1
+}
+
+check_gate_matcher() {
+  local file="$1" src="$2" have tool
+  gate_matchers "$src" | matcher_covers mcp__github__create_pull_request || return 0
+  have="$(gate_matchers "$file")"
+  [[ -n "$have" ]] || return 0
+  for tool in create_pull_request update_pull_request pull_request_review_write issue_write add_issue_comment add_comment_to_pending_review; do
+    if ! printf '%s\n' "$have" | matcher_covers "mcp__github__$tool"; then
+      echo "SKIP: $file runs scripts/agent-hooks/pre-tool-use only for \"$(printf '%s' "$have" | tr '\n' ' ')\", so the gate never sees pull request and issue text sent through MCP tools. Set that entry's matcher to \"$(gate_matchers "$src")\" by hand." >&2
+      SYNC_SKIPPED="1"
+      return 0
+    fi
+  done
+}
 
 sync_wrapper_hook_file() {
   local rel="$1" file="$WRAPPER_DIR/$1" src="$REPO_ROOT/wrapper-template/$1" sum missing="" h
@@ -275,13 +336,17 @@ sync_wrapper_hook_file() {
     *" $rel=$sum "*)
       cp "$src" "$file"
       echo "Updated $file to the current wrapper-template/$rel"
+      [[ "$rel" != .codex/* ]] || echo "NOTE: Codex skips a changed hook until you trust it again in /hooks."
       return 0
       ;;
   esac
   for h in "$@"; do
     grep -q "scripts/$h" "$file" || missing="$missing scripts/$h"
   done
-  [[ -z "$missing" ]] && return 0
+  if [[ -z "$missing" ]]; then
+    check_gate_matcher "$file" "$src"
+    return 0
+  fi
   echo "SKIP: $file does not register$missing, so the wrapper rules those hooks enforce are not enforced for this harness. Add the matching entries from wrapper-template/$rel by hand." >&2
   SYNC_SKIPPED="1"
 }

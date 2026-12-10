@@ -54,7 +54,7 @@ From the wrapper root:
    | Codex | `.codex/hooks.json` | The entry from [`codex-hooks.json`](./codex-hooks.json), added to the `hooks.PreToolUse` array. Then open `/hooks` in Codex once and trust it: Codex skips a new or changed hook until you do, and loads project hooks only in a trusted project |
    | Antigravity | `.agents/hooks.json` | The `ja-pr` entry from [`antigravity-hooks.json`](./antigravity-hooks.json), next to the `pstack-out-of-tree` entry. Run `/hooks` in Antigravity to confirm it loaded |
 
-   After you edit these files, `install.sh --wrapper` no longer replaces them. It only checks that they still register the pstack-out-of-tree hooks.
+   After you edit these files, `install.sh --wrapper` no longer replaces them. It only checks that they still register the pstack-out-of-tree hooks, with a matcher that covers the MCP pull request and issue tools.
 
 3. Check the playbook against the installed pstack:
 

@@ -295,6 +295,49 @@ printf '{\n  "mine": {},\n  "pstack-out-of-tree": { "command": "scripts/agent-ho
 "$INSTALL" --wrapper "$U" >"$SANDBOX/out27.txt" 2>&1 && rc=0 || rc=$?
 check "an .agents/hooks.json that merged the gate by hand is accepted" sh -c "test $rc -eq 0 && grep -q mine '$U/.agents/hooks.json'"
 
+# 14. The gate also reads pull request and issue text sent through MCP tools.
+M="$SANDBOX/matcher-wrapper"
+cp -R "$SANDBOX/fresh" "$M"
+CLAUDE_MATCHER='Bash|mcp__.*(pull_request|issue|pending_review)'
+CODEX_MATCHER='^Bash$|^mcp__.*(pull_request|issue|pending_review)'
+# with_matcher <file> <matcher>: the template's <file> with the gate's matcher set
+# to <matcher>, or removed for "".
+with_matcher() {
+  awk -v m="$2" '/"matcher":/ { if (m != "") print "        \"matcher\": \"" m "\","; next } { print }' "$REPO_ROOT/wrapper-template/$1"
+}
+with_matcher .claude/settings.json 'Bash|mcp__.*merge_pull_request' > "$M/.claude/settings.json"
+with_matcher .codex/hooks.json '^Bash$|^mcp__.*merge_pull_request$' > "$M/.codex/hooks.json"
+"$INSTALL" --wrapper "$M" >"$SANDBOX/out28.txt" 2>&1 && rc=0 || rc=$?
+check "rerun on a wrapper with the merge-only templates exits 0" test "$rc" -eq 0
+for f in .claude/settings.json .codex/hooks.json; do
+  check "the merge-only $f template is updated in place" cmp -s "$REPO_ROOT/wrapper-template/$f" "$M/$f"
+done
+check "the templates match an MCP pull request" sh -c "grep -Fq '$CLAUDE_MATCHER' '$M/.claude/settings.json' && grep -Fq '$CODEX_MATCHER' '$M/.codex/hooks.json'"
+
+# matcher_case <exit code> <description> <file> <matcher>: installs over a <file>
+# edited by hand, which holds a recipe's entry with its own matcher first.
+matcher_case() {
+  with_matcher "$3" "$4" | awk '{ print } /"PreToolUse": \[/ { print "      { \"matcher\": \"Bash|mcp__.*(create_pull_request|add_issue_comment)\", \"hooks\": [{ \"type\": \"command\", \"command\": \"ja-pr-gate.sh\" }] }," }' > "$M/$3"
+  cp "$M/$3" "$SANDBOX/own-hooks.json"
+  "$INSTALL" --wrapper "$M" >"$SANDBOX/out29.txt" 2>&1 && rc=0 || rc=$?
+  check "$2" test "$rc" -eq "$1"
+  check "$2: the file is kept" cmp -s "$SANDBOX/own-hooks.json" "$M/$3"
+  cp "$REPO_ROOT/wrapper-template/$3" "$M/$3"
+}
+matcher_case 1 "a hand-edited settings.json whose gate sees only merges fails" .claude/settings.json 'Bash|mcp__.*merge_pull_request'
+check "the report names the file, its matcher and the one to set" sh -c "grep 'SKIP: $M/.claude/settings.json' '$SANDBOX/out29.txt' | grep -F '\"Bash|mcp__.*merge_pull_request\"' | grep -Fq '\"$CLAUDE_MATCHER\"'"
+matcher_case 1 "a hand-edited hooks.json whose gate sees only merges fails" .codex/hooks.json '^Bash$|^mcp__.*merge_pull_request$'
+matcher_case 1 "a gate that sees pull requests but no issue comments fails" .claude/settings.json 'Bash|mcp__.*pull_request'
+matcher_case 1 "a gate that sees only some of the tools fails" .claude/settings.json 'Bash|mcp__.*(create_pull_request|add_issue_comment)'
+matcher_case 1 "a matcher that names only a server fails" .claude/settings.json 'Bash|mcp__github'
+matcher_case 0 "a hand-edited settings.json with the template's matcher passes" .claude/settings.json "$CLAUDE_MATCHER"
+matcher_case 0 "a hand-edited hooks.json with the template's matcher passes" .codex/hooks.json "$CODEX_MATCHER"
+matcher_case 0 "a gate with no matcher passes" .claude/settings.json ''
+matcher_case 0 "a gate with the matcher * passes" .claude/settings.json '*'
+matcher_case 0 "a gate that lists the MCP tools by name passes" .claude/settings.json 'Bash|mcp__github__create_pull_request|mcp__github__update_pull_request|mcp__github__pull_request_review_write|mcp__github__issue_write|mcp__github__add_issue_comment|mcp__github__add_comment_to_pending_review'
+matcher_case 0 "a comma-separated list of the MCP tools passes" .claude/settings.json 'Bash, mcp__github__create_pull_request, mcp__github__update_pull_request, mcp__github__pull_request_review_write, mcp__github__issue_write, mcp__github__add_issue_comment, mcp__github__add_comment_to_pending_review'
+matcher_case 0 "a matcher with JavaScript-only syntax passes" .claude/settings.json 'Bash|mcp__[\\\\w-]+__.*(?:pull_request|issue|pending_review)'
+
 if [[ "$FAILURES" -gt 0 ]]; then
   for f in "$SANDBOX"/out*.txt; do echo "--- ${f##*/}"; cat "$f"; done
   echo "test-install-wrapper: $FAILURES failure(s)." >&2

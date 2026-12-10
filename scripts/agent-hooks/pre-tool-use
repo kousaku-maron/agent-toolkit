@@ -107,10 +107,58 @@ actions="$(printf '%s' "$payload" | awk -v harness="$harness" -v pwd="$(pwd)" -v
   }
 ')"
 
-[[ -n "$actions" ]] || decide allow
+# What the pull request and issue text in this call mentions that only a wrapper
+# holds, one finding per line: word|artifact|atfile <repo> <dir> <cwd> <what>.
+texts=""
+case "$payload" in
+  *mcp__* | *gh[!A-Za-z0-9_-]*create* | *gh[!A-Za-z0-9_-]*new* | *gh[!A-Za-z0-9_-]*edit* | *gh[!A-Za-z0-9_-]*comment* | *gh[!A-Za-z0-9_-]*review* | *gh[!A-Za-z0-9_-]*api*)
+    # One printf format: the bytes 0x80 to 0xF4.
+    U8="$(printf '\200\201\202\203\204\205\206\207\210\211\212\213\214\215\216\217\220\221\222\223\224\225\226\227\230\231\232\233\234\235\236\237\240\241\242\243'\
+'\244\245\246\247\250\251\252\253\254\255\256\257\260\261\262\263\264\265\266\267\270\271\272\273\274\275\276\277\300\301\302\303\304\305\306\307'\
+'\310\311\312\313\314\315\316\317\320\321\322\323\324\325\326\327\330\331\332\333\334\335\336\337\340\341\342\343\344\345\346\347\350\351\352\353'\
+'\354\355\356\357\360\361\362\363\364')"
+    texts="$(printf '%s' "$payload" | LC_ALL=C awk -v harness="$harness" -v READ_WRITTEN=1 -v U8="$U8" \
+      -v NO="の" -v WIDE_SPACE="　" "$(cat "$ENGINE_DIR/scripts/lib/gh-text.awk")"'
+  function found(kind, w, what) {
+    printf "%s\t%s\t%s\t%s\t%s\n", kind, (W[w, "repo"] == "" ? "-" : W[w, "repo"]), W[w, "dir"], CWD, what
+  }
+  function judge(w, t,    rest, gap, name) {
+    if (index(t, "guardrail-runner")) found("word", w, "guardrail-runner")
+    for (rest = t; match(rest, /(^|[^A-Za-z0-9_.-])[Ww]rapper/); ) {
+      rest = substr(rest, RSTART + RLENGTH); gap = ""
+      while (rest ~ /^[ `]/ || index(rest, WIDE_SPACE) == 1) {
+        name = rest ~ /^[ `]/ ? substr(rest, 1, 1) : WIDE_SPACE
+        gap = gap name; rest = substr(rest, length(name) + 1)
+      }
+      if (index(rest, NO) == 1) found("word", w, "wrapper" gap NO)
+      else if (index(rest, "artifacts/") == 1) found("word", w, "wrapper" gap "artifacts/")
+    }
+    for (rest = t; match(rest, /(^|[^A-Za-z])artifacts\//); ) {
+      rest = substr(rest, RSTART + RLENGTH)
+      if (match(rest, /^[A-Za-z0-9_.-]+/)) {
+        name = substr(rest, 1, RLENGTH); sub(/\.+$/, "", name)
+        if (name != "") found("artifact", w, name)
+      }
+      if (match(rest, /^[^][ \t\n\/`"()<>|,;:*$]+/) && substr(rest, 1, RLENGTH) != name) found("artifact", w, substr(rest, 1, RLENGTH))
+    }
+  }
+  { s = s $0 "\n" }
+  END {
+    n = collect_writes(s, harness)
+    for (w = 1; w <= n; w++) {
+      if (W[w, "atfile"] != "") found("atfile", w, W[w, "atfile"])
+      if (W[w, "repo"] == "") continue
+      judge(w, W[w, "title"])
+      for (k = 1; k <= W[w, "nb"]; k++) judge(w, W[w, "body", k])
+    }
+  }' | awk '!seen[$0]++')"
+    ;;
+esac
+[[ -n "$actions$texts" ]] || decide allow
 
+field() { printf '%s\n' "$1" | awk -F'\t' -v n="$2" '{ print (n ? $n : $NF); exit }'; }
 wrapper=""
-for start in "${CLAUDE_PROJECT_DIR:-}" "$(printf '%s\n' "$actions" | awk -F'\t' '{ print $NF; exit }')" "$(pwd)"; do
+for start in "${CLAUDE_PROJECT_DIR:-}" "$(field "$actions" 0)" "$(field "$texts" 3)" "$(field "$texts" 4)" "$(pwd)"; do
   [[ -n "$start" ]] || continue
   d="$(CDPATH='' cd -- "$start" 2>/dev/null && pwd -P)" || continue
   while [[ -n "$d" && "$d" != "/" ]]; do
@@ -125,6 +173,46 @@ in_repo="git -C ./${target_repo:-<repo>}"
 denies=""
 asks=""
 targets=""
+
+git_root() { local top; top="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" && (CDPATH='' cd -- "$top" && pwd -P); }
+git_common() { (CDPATH='' cd -- "$1" && CDPATH='' cd -- "$(git rev-parse --git-common-dir)" && pwd -P) 2>/dev/null; }
+
+# The owner/repo of every remote of the repository whose root is $1, lowercase.
+remotes() {
+  [[ "$(git_root "$1")" == "$(CDPATH='' cd -- "$1" 2>/dev/null && pwd -P)" ]] || return 0
+  git -C "$1" remote -v 2>/dev/null | awk '
+    $2 ~ /^file:/ || $2 !~ /^([a-z+]+:\/\/|[^\/]+:)/ { next }
+    { sub(/\/+$/, "", $2); sub(/\.git$/, "", $2); n = split($2, p, /[\/:]/); print tolower(p[n - 1] "/" p[n]) }'
+}
+
+# destination <repo> <dir>: whether text for <repo>, sent from <dir>, reaches the
+# team repository: yes, no or unknown.
+destination() {
+  local team="$wrapper/$target_repo" team_remotes="" slug top
+  [[ -z "$target_repo" ]] || team_remotes="$(remotes "$team")"
+  if [[ "$1" == "?" ]]; then
+    echo unknown
+  elif [[ "$1" != "." ]]; then
+    slug="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+    if [[ -n "$team_remotes" ]]; then
+      if printf '%s\n' "$team_remotes" | grep -Fqx -- "$slug"; then echo yes; else echo no; fi
+    elif remotes "$wrapper" | grep -Fqx -- "$slug"; then
+      echo no
+    else
+      echo yes
+    fi
+  elif ! top="$(git_root "$2")"; then
+    echo unknown
+  elif [[ "$top" == "$wrapper" ]]; then
+    echo no
+  elif [[ -n "$target_repo" && "$(git_common "$top")" == "$(git_common "$team")" ]]; then
+    echo yes
+  elif [[ -n "$team_remotes" ]] && remotes "$top" | grep -Fqx -- "$team_remotes"; then
+    echo yes
+  else
+    echo no
+  fi
+}
 add_target() { printf '%s\n' "$targets" | grep -Fqx -- "$1" || targets="$targets$1
 "; }
 
@@ -159,6 +247,37 @@ while IFS="$(printf '\t')" read -r kind a b c; do
 done <<EOF
 $actions
 EOF
+
+mentions=""
+unsure=""
+while IFS="$(printf '\t')" read -r kind repo dir _ what; do
+  case "$kind" in
+    atfile)
+      part="body"
+      [[ "${what%%=*}" != "title" ]] || part="title"
+      denies="${denies}-f $what posts the literal text \"${what#*=}\" as the $part. Use -F $what to send the file's content. "
+      continue
+      ;;
+    artifact)
+      [[ -e "$wrapper/artifacts/$what" ]] || continue
+      [[ -z "$target_repo" || ! -e "$wrapper/$target_repo/artifacts/$what" ]] || continue
+      what="artifacts/$what"
+      ;;
+    word) ;;
+    *) continue ;;
+  esac
+  case "$(destination "$repo" "$dir")" in
+    no) continue ;;
+    unknown) unsure=" (if it goes to another repository, write its owner/name literally)" ;;
+  esac
+  case "$mentions, " in
+    *", \"$what\", "*) ;;
+    *) mentions="$mentions, \"$what\"" ;;
+  esac
+done <<EOF
+$texts
+EOF
+[[ -z "$mentions" ]] || denies="${denies}This text goes to the team's repository but mentions ${mentions#, }, which teammates cannot open. Delete those lines or state only the result in words the team understands$unsure. "
 
 [[ -z "$denies" ]] || decide deny "$denies"
 
