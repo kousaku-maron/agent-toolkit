@@ -4,6 +4,7 @@
 # fails when the count rises above the baseline for this merge base. Record
 # the baseline once per merge base: ./scripts/guardrail-runner.sh --scope 4 --update-baseline
 set -euo pipefail
+# shellcheck disable=SC1090 # guardrail-runner.sh sets this path at run time
 . "$GUARDRAIL_HELPERS"
 
 list="$(mktemp)"

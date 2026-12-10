@@ -792,6 +792,7 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) printf "line %d of a large generated c
 git -C "$WRAPPER/app" add -A
 DIFF_BASE="$(git -C "$WRAPPER/app" rev-parse HEAD)"
 old_rc=0
+# shellcheck disable=SC2337 # this case reproduces that race
 (set -o pipefail; git -C "$WRAPPER/app" diff "$DIFF_BASE" | grep -q sigpipe_marker) || old_rc=$?
 if [[ "$old_rc" != "0" ]]; then
   echo "ok   - sigpipe: 'git diff | grep -q' misses a match near the top of a large diff (exit $old_rc)"

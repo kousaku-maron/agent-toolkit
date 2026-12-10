@@ -16,6 +16,7 @@ set -euo pipefail
 # requires, it ends with a reason, a human's approval, and an expiry date:
 #   # check-repo: allow-<kind> (reason: <why>; approved: PR #<n>; expires: YYYY-MM-DD)
 # In Markdown, wrap it in <!-- ... -->.
+# A shellcheck warning takes shellcheck's own directive with a reason instead.
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$(CDPATH='' cd -- "${1:-$SCRIPT_DIR/..}" && pwd)"
@@ -99,7 +100,7 @@ SHELL_FILES=()
 for f in "${FILES[@]}"; do
   case "$f" in
     *.sh) SHELL_FILES+=("$f") ;;
-    *) if head -n 1 "$f" | grep -qE '^#!.*[/ ](ba)?sh([[:space:]]|$)'; then SHELL_FILES+=("$f"); fi ;;
+    *) if grep -qE '^#!.*[/ ](ba)?sh([[:space:]]|$)' < <(head -n 1 "$f"); then SHELL_FILES+=("$f"); fi ;;
   esac
 done
 
@@ -147,6 +148,19 @@ for s in ${SHELL_FILES[@]+"${SHELL_FILES[@]}"}; do
     fail "$s does not parse with $BASH_BIN -n. Keep scripts Bash 3.2 compatible (AGENTS.md rule 4)."
   fi
 done
+
+# Rule 4: shellcheck reports no warning. A missing or broken shellcheck fails
+# too, so a pass always means it ran. --norc and the empty SHELLCHECK_OPTS keep
+# a .shellcheckrc or a personal setting from hiding a warning.
+if [[ ${#SHELL_FILES[@]} -gt 0 ]]; then
+  status=0
+  report="$(SHELLCHECK_OPTS="" shellcheck --norc --severity=warning --external-sources --source-path=SCRIPTDIR \
+    --format=gcc "${SHELL_FILES[@]}" 2>&1)" || status=$?
+  if [[ "$status" -ne 0 ]]; then
+    printf '%s\n' "$report" >&2
+    fail "shellcheck exited $status with the output above. Fix each warning, or, if the code is right, put '# shellcheck disable=SC<n> # <why>' on the line above it. If shellcheck did not run, install it; CI uses the version pinned in .github/workflows/check.yml (AGENTS.md rule 4)."
+  fi
+fi
 
 # Rule 4: no GNU-only flags or Bash 4+ syntax. bash -n accepts most of these
 # and they fail only when run on macOS. Comment lines are skipped. The bracket
@@ -208,7 +222,7 @@ check_hits private-ref "looks like a personal path or a credential" "Replace it 
 # Each line drops its allowed github.com URLs first, so a private URL beside a
 # public one still fails. A <placeholder> owner passes. The brackets keep this
 # file from matching itself.
-PUBLIC_OWNERS='michael-denyer|gitleaks|google'
+PUBLIC_OWNERS='michael-denyer|gitleaks|google|koalaman'
 check_hits private-ref "names a repository outside the public owner list" "Replace the owner with a placeholder such as <org>, or, for a public upstream, add it to PUBLIC_OWNERS in dev/check-repo.sh" 7 \
   < <(grep -HnIE '[g]it@|[g]ithub\.com[/:]' "${FILES[@]}" 2>/dev/null \
     | sed -E "s#[g]ithub\\.com[/:]($PUBLIC_OWNERS)([/\"' )>]|\$)#ALLOWED\\2#g" \

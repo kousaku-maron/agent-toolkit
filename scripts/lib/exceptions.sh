@@ -153,8 +153,8 @@ load_exceptions() {
 }
 
 exception_active() {
-  local rule path match max ln
-  while IFS="$EXC_SEP" read -r rule path match max ln; do
+  local rule path match
+  while IFS="$EXC_SEP" read -r rule path match _; do
     [[ -n "$rule" && "$rule" == "$1" && "$path" == "$2" && -z "$match" ]] && return 0
   done <<< "$ACTIVE_EXCEPTIONS"
   return 1

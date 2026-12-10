@@ -382,7 +382,7 @@ while IFS="$EXC_SEP" read -r e_rule e_path e_match e_max e_line; do
 done <<< "$ACTIVE_EXCEPTIONS"
 
 if [[ "$SCOPE" == "all" ]]; then
-  while IFS="$EXC_SEP" read -r r_rule r_line r_rest; do
+  while IFS="$EXC_SEP" read -r r_rule r_line _; do
     [[ -n "$r_rule" && "$SEEN_RULES" != *" $r_rule "* ]] || continue
     SEEN_RULES="$SEEN_RULES$r_rule "
     echo "WARN: [requires] exceptions.yaml:$r_line (rule=$r_rule) names no executable check under ./guardrails/scope*/ (a check's rule is its file name without the extension)." >&2
