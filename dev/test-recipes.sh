@@ -59,6 +59,15 @@ expect allow "gh pr create inside a quoted string passes" "$(shell_input 'echo \
 expect deny "MCP create without draft is blocked" '{"tool_name":"mcp__github__create_pull_request","tool_input":{"title":"x"}}'
 expect deny "MCP create with draft false is blocked" '{"tool_name":"mcp__github__create_pull_request","tool_input":{"title":"x","draft":false}}'
 expect allow "MCP create with draft true passes" '{"tool_name":"mcp__github__create_pull_request","tool_input":{"title":"x","draft": true}}'
+expect deny "MCP pull_request_create without draft is blocked" '{"tool_name":"mcp__git__pull_request_create","tool_input":{"title":"x"}}'
+expect allow "MCP pull_request_create with draft true passes" '{"tool_name":"mcp__git__pull_request_create","tool_input":{"title":"x","draft":true}}'
+
+# Claude Code / Codex: tools that open no pull request pass
+expect allow "TaskStop passes" '{"tool_name":"TaskStop","tool_input":{"task_id":"x"}}'
+expect allow "Read passes" '{"tool_name":"Read","tool_input":{"file_path":"/w/a.md"}}'
+expect allow "MCP list_issues passes" '{"tool_name":"mcp__github__list_issues","tool_input":{"owner":"o","repo":"r"}}'
+expect allow "MCP create_pull_request_review passes" '{"tool_name":"mcp__github__create_pull_request_review","tool_input":{"event":"APPROVE"}}'
+expect allow "a payload with no tool_name passes" '{"tool_input":{"task_id":"x"}}'
 
 # Antigravity: run_command with CommandLine, decision on stdout
 expect deny "Antigravity: gh pr create without --draft is blocked" "$(agy_input 'make verify && gh pr create --fill')"
