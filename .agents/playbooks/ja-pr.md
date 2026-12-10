@@ -1,0 +1,1 @@
+../../recipes/ja-pr/ja-pr.md
