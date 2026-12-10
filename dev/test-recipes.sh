@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Tests the hooks under recipes/ with the JSON each harness sends them. They
-# read stdin and, for ja-pr's --body-file cases, files under a mktemp -d dir.
+# read stdin and files under a mktemp -d dir, with an isolated HOME.
 #
 #   ./dev/test-recipes.sh
 
@@ -12,6 +12,9 @@ ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 FAILURES=0
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+export HOME="$TMP/home"
+mkdir -p "$HOME"
+unset PSTACK_OUT_OF_TREE_DIR XDG_CONFIG_HOME
 
 expect() {
   # expect <deny|allow> <description> <hook input>, run through $GATE
@@ -104,7 +107,7 @@ expect deny "ja-pr: gh pr create later in a chain is blocked" "$(shell_input 'gi
 expect deny "ja-pr: a \\u-escaped English title is blocked" "$(shell_input 'gh pr create --title \"\u0046ix login\" --body \"本文\"')"
 expect_reason "タイトルに日本語がありません" "ja-pr: an English title gets the no-Japanese reason" "$(shell_input 'gh pr edit 3 --title \"Fix login\"')"
 expect_reason "英語の接頭辞" "ja-pr: a prefixed title gets the prefix reason" "$(shell_input 'gh pr edit 3 --title \"FIX(auth)!: ログインを直す\"')"
-expect_reason "--body-file の本文を読めませんでした" "ja-pr: a missing --body-file gets the unreadable reason" "$(shell_input 'gh pr create --title \"ログインを直す\" --body-file missing.md' "$TMP")"
+expect_reason "読めませんでした" "ja-pr: a missing --body-file gets the unreadable reason" "$(shell_input 'gh pr create --title \"ログインを直す\" --body-file missing.md' "$TMP")"
 expect allow "ja-pr: a Japanese title and body under English headings pass" "$(shell_input "gh pr create --title \\\"ログインを直す\\\" --body \\\"$JA_BODY\\\"")"
 expect allow "ja-pr: the Claude Code here-doc body form passes" "$(shell_input 'gh pr create --title \"ログインを直す\" --body \"$(cat <<'"'EOF'"'\n## Why\n日本語の説明 (it'"'"'s fine)\nEOF\n)\"')"
 expect allow "ja-pr: --body-file - with a Japanese here-doc passes" "$(shell_input 'gh pr create --title \"ログインを直す\" --body-file - <<'"'EOF'"'\n## Why\n日本語の説明\nEOF')"
@@ -118,6 +121,65 @@ expect allow "ja-pr: gh pr review --approve passes" "$(shell_input 'gh pr review
 expect allow "ja-pr: gh pr edit --add-label passes" "$(shell_input 'gh pr edit 3 --add-label x')"
 expect allow "ja-pr: a \\u-escaped Japanese title passes" "$(shell_input 'gh pr create --title \"\u30ed\u30b0\u30a4\u30f3\u4fee\u6b63\" --body \"\u3042\"')"
 expect allow "ja-pr: non-PR commands pass" "$(shell_input 'git status; gh pr view 3; echo \"gh pr create --title x\"')"
+
+# gh api writes the same text, so it gets the same check.
+json() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'; }
+ja() {
+  # ja <deny|allow> <description> <command> [<cwd>]: the same decision in each harness
+  expect "$1" "ja-pr: $2" "$(shell_input "$(json "$3")" "${4:-$TMP}")"
+  expect "$1" "ja-pr: Antigravity: $2" "$(agy_input "$(json "$3")" "${4:-$TMP}")"
+}
+printf '{"title":"ログインを直す","body":"## Why\\n本文"}\n' >"$TMP/ja.json"
+printf '{"body":"確認しました","comments":[{"path":"a.ts","body":"Please add a test"}]}\n' >"$TMP/en-review.json"
+ja deny "gh api: an English body from a file is blocked" 'gh api -X PATCH repos/o/team/pulls/3 -F body=@en.md'
+ja deny "gh api: an English title is blocked" 'gh api repos/o/team/pulls/3 --method PATCH -f title="Fix login"'
+ja deny "gh api: a prefixed title is blocked" 'gh api repos/o/team/pulls/3 -XPATCH -f title="fix: ログインを直す"'
+ja deny "gh api: a new pull request in English is blocked" 'gh api repos/{owner}/{repo}/pulls -f head=x -f base=main -f title="ログインを直す" -f body="Fixes login"'
+ja deny "gh api: an English conversation comment is blocked" 'gh api repos/o/team/issues/3/comments -f body="Thanks, this looks good"'
+ja deny "gh api: an English comment edit is blocked" 'gh api "repos/$REPO/issues/comments/$ID" -X PATCH -f body="Thanks, this looks good"'
+ja deny "gh api: an English review reply is blocked" 'gh api repos/o/team/pulls/3/comments/5/replies -f body="Fixed in the last commit"'
+ja deny "gh api: an English comment nested in a review is blocked" 'gh api repos/o/team/pulls/3/reviews --input en-review.json'
+ja deny "gh api: --input - with English JSON in a here-doc is blocked" 'gh api repos/o/team/pulls/3 -X PATCH --input - <<EOF
+{"body": "This fixes login."}
+EOF'
+ja deny "gh api: a body piped from a file is checked" 'cat en.md | gh api repos/o/team/pulls/3 -X PATCH -F body=@-'
+ja deny "gh api: JSON built by another command is blocked" 'jq -n --rawfile b en.md "{body: \$b}" | gh api repos/o/team/pulls/3 -X PATCH --input -'
+ja deny "gh api: JSON a script pipes to a pull request is blocked" 'python3 gen.py | gh api -X PATCH repos/o/team/pulls/3 --input -'
+ja deny "gh api: JSON a script pipes to an issue is blocked" 'python3 gen.py | gh api -X PATCH repos/o/team/issues/3 --input -'
+ja deny "gh api: JSON a script pipes to a comment is blocked" 'python3 gen.py | gh api repos/o/team/issues/3/comments --input -'
+ja deny "gh api: JSON a script pipes to a review is blocked" './review.sh | gh api repos/o/team/pulls/3/reviews --input -'
+ja deny "gh api: JSON that jq copies from a file is blocked" 'jq . en-review.json | gh api repos/o/team/pulls/3 -X PATCH --input -'
+ja deny "gh api: JSON from an unknown variable is blocked" 'printf "%s" "$JSON" | gh api repos/o/team/pulls/3 -X PATCH --input -'
+ja deny "gh api: an unreadable body file is blocked" 'gh api repos/o/team/pulls/3 -X PATCH -F body=@"$F"'
+ja deny "gh api: an English file named through a variable is blocked" "d=$TMP; gh api repos/o/team/pulls/3 -X PATCH -F body=@\"\$d/en.md\""
+ja allow "gh api: a Japanese file named through a variable passes" "d=$TMP; gh api repos/o/team/pulls/3 -X PATCH -F body=@\"\$d/ja.md\""
+ja allow "gh api: a Japanese \$(cat FILE) passes" 'gh api repos/o/team/pulls/3 -X PATCH -f body="$(cat ja.md)"'
+ja deny "gh api: an English \$(cat FILE) is blocked" 'gh api repos/o/team/pulls/3 -X PATCH -f body="$(cat en.md)"'
+ja allow "a Japanese body in a variable passes" 'b="確認しました"; gh pr comment 3 --body "$b"'
+ja deny "an English body in a variable is blocked" 'b="Thanks, this looks good"; gh pr comment 3 --body "$b"'
+ja deny "gh api inside \$( ... ) is checked" 'url=$(gh api repos/o/team/pulls/3 -X PATCH -F body=@en.md --jq .html_url)'
+ja deny "gh pr create inside \$( ... ) is checked" 'url=$(gh pr create --title "Fix login" --body "本文")'
+ja deny "gh pr new, the alias of create, is checked" 'gh pr new --title "Fix login" --body "本文"'
+ja deny "an attached -t is checked" 'gh pr edit 3 -t"Fix login"'
+ja allow "gh api: a Japanese body from a file passes" 'gh api -X PATCH repos/o/team/pulls/3 -F body=@ja.md'
+ja allow "gh api: Japanese JSON from a file passes" 'gh api -X PATCH repos/o/team/pulls/3 --input ja.json'
+ja allow "gh api: a Japanese comment passes" 'gh api repos/o/team/issues/3/comments -f body="@alice 確認しました"'
+ja allow "gh api: LGTM passes" 'gh api repos/o/team/issues/3/comments -f body=LGTM'
+ja allow "gh api: a read passes" 'gh api repos/o/team/pulls/3 --jq .title'
+ja allow "gh api: a read with -X GET and -f passes" 'gh api -X GET repos/o/team/pulls -f title="Fix login"'
+ja allow "gh api: labels pass" 'gh api repos/o/team/issues/3/labels --input - <<<"{\"labels\":[\"bug\"]}"'
+ja allow "gh api: a state change passes" 'gh api repos/o/team/pulls/3 -X PATCH -f state=closed'
+ja allow "gh api: JSON with neither title nor body passes" 'jq -n "{state: \"closed\"}" | gh api repos/o/team/pulls/3 -X PATCH --input -'
+ja allow "gh api: a state in a jq variable passes" 'jq -n --arg s "$STATE" "{state: \$s}" | gh api repos/o/team/issues/3 -X PATCH --input -'
+ja allow "gh api: a state from echo passes" "echo '{\"state\":\"closed\"}' | gh api repos/o/team/pulls/3 -X PATCH --input -"
+ja allow "gh api: a state through printf passes" "printf '%s' '{\"state\":\"closed\"}' | gh api repos/o/team/pulls/3 -X PATCH --input -"
+ja allow "gh api: labels from a script pass" 'python3 gen.py | gh api repos/o/team/issues/3/labels --input -'
+ja allow "gh api: a read that gets its query from a script passes" 'python3 gen.py | gh api -X GET repos/o/team/pulls/3 --input -'
+ja allow "gh api: a new issue is not a pull request" 'gh api repos/o/team/issues -f title="Login fails" -f body="Login fails on Safari"'
+ja allow "gh issue create is not a pull request" 'gh issue create --title "Login fails" --body "Login fails on Safari"'
+ja allow "a --body-file piped from a Japanese file passes" 'cat ja.md | gh pr comment 3 --body-file -'
+ja allow "a file reference given to -f is left to the common hook" 'gh api repos/o/team/pulls/3 -X PATCH -f body=@en.md'
+expect_reason "--input" "ja-pr: an unreadable --input gets the unreadable reason" "$(shell_input 'gh api repos/o/team/pulls/3 -X PATCH --input missing.json' "$TMP")"
 
 # Claude Code / Codex: MCP pull-request and comment tools
 expect deny "ja-pr: MCP create with an English title is blocked" '{"tool_name":"mcp__github__create_pull_request","tool_input":{"title":"Fix login","body":"本文"}}'
@@ -153,6 +215,26 @@ for readme in "$ROOT/recipes/ja-pr/README.md" "$ROOT/recipes/ja-pr/README.ja.md"
 done
 out="$(agy_input 'gh pr view 3' | "$GATE")"
 if [[ "$out" == '{"decision":"allow"}' ]]; then echo "ok   - ja-pr: Antigravity: an allowed call prints an explicit allow"; else echo "FAIL - ja-pr: Antigravity: an allowed call prints an explicit allow (got '$out')"; FAILURES=$((FAILURES + 1)); fi
+
+# A copy in a wrapper reads commands with the installed pstack-out-of-tree.
+GATE="$TMP/wrapper/guardrails/hooks/ja-pr-gate.sh"
+mkdir -p "${GATE%/*}" "$TMP/old-install/scripts/lib"
+cp "$ROOT/recipes/ja-pr/ja-pr-gate.sh" "$GATE"
+EN_PR="$(shell_input 'gh pr create --title \"Fix login\" --body \"本文\"')"
+JA_PR="$(shell_input 'gh pr create --title \"ログインを直す\" --body \"本文\"')"
+expect_reason "gh-text.awk" "ja-pr: a copy without pstack-out-of-tree blocks and names the missing file" "$JA_PR"
+expect deny "ja-pr: Antigravity: a copy without pstack-out-of-tree blocks" "$(agy_input 'gh pr view 3')"
+expect allow "ja-pr: a copy without pstack-out-of-tree still passes commands without gh" "$(shell_input 'npm run lighthouse')"
+: >"$TMP/old-install/scripts/lib/gh-text.awk"
+export PSTACK_OUT_OF_TREE_DIR="$TMP/old-install"
+expect_reason "判定できませんでした" "ja-pr: a copy that does not match pstack-out-of-tree blocks" "$JA_PR"
+export PSTACK_OUT_OF_TREE_DIR="$ROOT"
+expect_reason "タイトルに日本語がありません" "ja-pr: a copy finds pstack-out-of-tree through PSTACK_OUT_OF_TREE_DIR" "$EN_PR"
+expect allow "ja-pr: a copy passes a Japanese pull request" "$JA_PR"
+unset PSTACK_OUT_OF_TREE_DIR
+mkdir -p "$HOME/.config"
+ln -s "$ROOT" "$HOME/.config/pstack-out-of-tree"
+expect_reason "タイトルに日本語がありません" "ja-pr: a copy finds pstack-out-of-tree under ~/.config" "$EN_PR"
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-recipes: $FAILURES failure(s)." >&2

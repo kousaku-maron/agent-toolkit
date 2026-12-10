@@ -118,6 +118,150 @@ expect ask antigravity "Antigravity: gh pr merge force-asks" 'gh pr merge 3' "$W
 expect ask antigravity "Antigravity: git push of the wrapper force-asks" 'git push' "$W"
 expect deny antigravity "Antigravity: gh pr view at the wrapper root is denied" 'gh pr view' "$W"
 
+# Rule 3: text for the team's repository leaves out what only the wrapper holds.
+GH=github.com
+git -C "$W/app" remote set-url origin "git@$GH:o/team.git"
+git -C "$W" remote add origin "https://$GH/o/wrapper.git"
+git init -q "$SANDBOX/fork"
+git -C "$SANDBOX/fork" remote add upstream "https://$GH/O/Team"
+git init -q "$SANDBOX/other"
+git -C "$SANDBOX/other" remote add origin "https://$GH/o/other.git"
+mkdir -p "$W/artifacts/ログイン修正" "$W/artifacts/login-fix" "$W/artifacts/shared" "$W/app/artifacts/shared" "$SANDBOX/notes"
+printf 'guardrail-runner passed\n' > "$SANDBOX/notes/bad.md"
+printf 'Tests pass\n' > "$SANDBOX/notes/good.md"
+printf '{"event":"COMMENT","comments":[{"path":"a","body":"see artifacts/login-fix/"}]}\n' > "$SANDBOX/notes/bad.json"
+BAD='Checked with guardrail-runner'
+json() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'; }
+text() {
+  # text <want> <description> <command> [<cwd>]: the same decision in each harness
+  local h
+  for h in claude codex antigravity; do expect "$1" "$h" "text: $h: $2" "$(json "$3")" "${4:-$W/app}"; done
+}
+mcp() {
+  # mcp <want> <description> <tool> <tool_input>
+  local got h
+  for h in claude codex; do
+    got="$(decision "$h" '{"tool_name":"'"$3"'","tool_input":'"$4"',"cwd":"'"$W"'"}')"
+    if [[ "$got" == "$1" ]]; then pass "text: $h: $2"; else fail "text: $h: $2 (got $got, want $1)"; fi
+  done
+}
+
+text deny "a gh pr create body that names the runner" "gh pr create --title x --body '$BAD'"
+text deny "gh pr new, the alias of create" "gh pr new --title x --body '$BAD'"
+text deny "a gh pr edit title" "gh pr edit 3 --title 'Fix guardrail-runner finding'"
+text deny "an attached -b" "gh pr comment 3 -b'$BAD'"
+text deny "a gh pr review body" "gh pr review 3 --comment -b '$BAD'"
+text deny "a gh issue comment" "gh issue comment 3 --body '$BAD'"
+text deny "the wrapper in Japanese prose" "gh pr comment 3 --body 'wrapper の検査は通過'"
+text deny "the wrapper after a wide space and a backtick" 'gh pr comment 3 --body "Wrapper　\`artifacts/ を参照"'
+text deny "a path that only the wrapper's artifacts/ has" "gh pr comment 3 --body 'See \`artifacts/login-fix/report.md\`.'"
+text deny "a here-doc body" "gh pr create --title x --body \"\$(cat <<'EOF'
+## Why
+It's checked by guardrail-runner.
+EOF
+)\""
+text deny "a --body-file" "cd $SANDBOX/notes && gh pr create -R o/team --title x --body-file ./bad.md"
+text deny "--body-file - with a here-doc" "gh pr comment 3 --body-file - <<'EOF'
+$BAD
+EOF"
+text deny "a body file through cat in a pipe" "cat $SANDBOX/notes/bad.md | gh pr comment 3 -F -"
+text deny "a body that is \$(cat FILE)" "gh pr comment 3 --body \"\$(cat $SANDBOX/notes/bad.md)\""
+text deny "a body file whose path holds a variable set before" "S=$SANDBOX F=\$S/notes; gh pr comment 3 --body-file \"\${F}/bad.md\""
+text deny "such a variable inside \$( ... )" "S=$SANDBOX/notes; url=\$(gh pr comment 3 --body-file \$S/bad.md)"
+text allow "a repository in a variable set to another one" "R=o/other; gh api repos/\$R/issues/3/comments -f body='$BAD'"
+text deny "a variable a loop may change stays unknown" "R=o/other; for R in \$LIST; do gh pr comment 3 -R \$R --body '$BAD'; done"
+text deny "a variable a branch may change stays unknown" "R=o/other; if true; then R=\$X; fi; gh pr comment 3 -R \$R --body '$BAD'"
+text deny "a path with a non-ASCII name" "gh pr comment 3 --body '詳細は artifacts/ログイン修正/report.md を参照'"
+text deny "a path right before Japanese text" "gh pr comment 3 --body '詳細はartifacts/login-fixを参照'"
+text deny "a body in a variable" "BODY=\$(cat <<'EOF'
+It's checked by guardrail-runner.
+EOF
+)
+gh pr comment 3 --body \"\$BODY\""
+text deny "a body in a variable through printf" "b='$BAD'; printf '%s' \"\$b\" | gh pr comment 3 -F -"
+text deny "\$(cat FILE) with a variable path" "d=$SANDBOX/notes; gh api repos/o/team/pulls/3 -X PATCH -f body=\"\$(cat \$d/bad.md)\""
+text deny "\$(cat FILE) inside other text" "gh pr comment 3 --body \"Result: \$(cat $SANDBOX/notes/bad.md)\""
+text allow "a path read by a command in the body is not text" "gh pr comment 3 --body \"\$(sed -n 1,5p $W/artifacts/login-fix/body.md)\""
+text deny "a cd in ( ... ) ends with it: team" "(cd $W && ls) && gh issue comment 3 --body '$BAD'"
+text allow "a cd in ( ... ) ends with it: wrapper" "(cd app && git log -1); gh issue create --title x --body '$BAD'" "$W"
+text allow "a body file the same command edits in place" "perl -i.bak -ne 'print unless /runner/' $SANDBOX/notes/bad.md && gh pr edit 3 --body-file $SANDBOX/notes/bad.md"
+text allow "a body file the same command overwrites" "printf 'Tests pass' > $SANDBOX/notes/bad.md && gh pr edit 3 --body-file $SANDBOX/notes/bad.md"
+text allow "a body file a script in the same command edits" "python3 - <<'EOF'
+open('$SANDBOX/notes/bad.md', 'w').write('Tests pass')
+EOF
+gh pr edit 3 --body-file $SANDBOX/notes/bad.md"
+text deny "a body file the same command only reads" "cat $SANDBOX/notes/bad.md && sed -n 1p $SANDBOX/notes/bad.md && gh pr edit 3 --body-file $SANDBOX/notes/bad.md"
+text deny "echo into a body file" "echo '$BAD' > $SANDBOX/new.md; gh pr edit 3 --body-file $SANDBOX/new.md"
+text allow "gh api: Japanese right after a mention is text" 'gh api repos/o/team/issues/3/comments -f body=@aliceさん、v1.2で直しました'
+text deny "a body file that the same command writes" "S=$SANDBOX/new; cat > \"\$S/body.md\" <<'EOF'
+$BAD
+EOF
+gh pr create --title x --body-file \$S/body.md"
+text allow "a body file that the same command rewrites without the words" "cat > $SANDBOX/notes/bad.md <<'EOF'
+Tests pass
+EOF
+gh pr edit 3 --body-file $SANDBOX/notes/bad.md"
+text deny "a gh pr create inside \$( ... )" "url=\$(gh pr create --title x --body '$BAD')"
+text deny "gh api: a PATCH of the body from a file" "gh api -X PATCH repos/o/team/pulls/3 -F body=@$SANDBOX/notes/bad.md" "$W"
+text deny "gh api: {owner}/{repo} and -f" "gh api repos/{owner}/{repo}/issues/3/comments -f body='$BAD'"
+text deny "gh api: a full URL and --method=" "gh api https://api.$GH/repos/o/team/issues/comments/9?x=1 --method=PATCH --raw-field 'body=$BAD'"
+text deny "gh api: a review reply" "gh api repos/o/team/pulls/3/comments/5/replies -f body='$BAD'"
+text deny "gh api: --input with nested comments" "gh api repos/o/team/pulls/3/reviews --input $SANDBOX/notes/bad.json"
+text deny "gh api: --input - with a here-doc" "gh api repos/o/team/pulls/3 -XPATCH --input - <<'EOF'
+{\"body\": \"$BAD\"}
+EOF"
+text deny "gh api: PR number and id in variables" "gh api \"repos/o/team/pulls/\$PR\" -iXPATCH -f body='$BAD'"
+text deny "gh api inside \$( ... )" "x=\$(gh api repos/o/team/pulls/3 -X PATCH -f body='$BAD' --jq .html_url)"
+text deny "-R with the team's repository" "gh pr comment 3 -R O/Team --body '$BAD'" "$W"
+text deny "a pull request URL of the team's repository" "cd $SANDBOX/other && gh pr comment https://$GH/o/team/pull/3 --body '$BAD'"
+text deny "GH_REPO with the team's repository" "cd $SANDBOX/other; export GH_REPO=o/team; gh api repos/{owner}/{repo}/issues -f title=x -f body='$BAD'"
+text deny "the task worktree" "gh pr comment 3 --body '$BAD'" "$W/worktrees/task"
+text deny "another clone with a remote in common" "cd $SANDBOX/fork && gh pr comment 3 --body '$BAD'" "$W"
+mcp deny "an MCP pull request" mcp__github__create_pull_request '{"owner":"o","repo":"team","title":"x","body":"'"$BAD"'"}'
+mcp deny "an MCP comment with \\u escapes" mcp__github__add_issue_comment '{"owner":"o","repo":"team","body":"wrapper \u306e\u691c\u67fb"}'
+mcp deny "an MCP review comment" mcp__github__add_comment_to_pending_review '{"owner":"o","repo":"team","body":"see artifacts/login-fix/"}'
+mcp deny "an MCP tool that takes repository_full_name" mcp__github__update_pull_request '{"repository_full_name":"o/team","body":"'"$BAD"'"}'
+reason() {
+  # reason <description> <text in the deny reason> <command> [<cwd>]
+  local out
+  out="$(bash_input "$(json "$3")" "${4:-$W/app}" | "$GATE" claude)"
+  case "$out" in *"$2"*) pass "text: $1" ;; *) fail "text: $1 (got $out)" ;; esac
+}
+reason "the reason quotes each match once" 'mentions \"guardrail-runner\", \"artifacts/login-fix\", which teammates cannot open' "gh pr comment 3 --body 'guardrail-runner, guardrail-runner, artifacts/login-fix'"
+text deny "a repository in a shell variable" "gh pr comment 3 -R \"\$REPO\" --body '$BAD'"
+text deny "gh api: owner and repo in one variable" "gh api repos/\$REPO/pulls/3 -X PATCH -f body='$BAD'"
+reason "a repository in a shell variable says how to name another one" 'write its owner/name literally' "gh pr comment 3 -R \"\$REPO\" --body '$BAD'"
+text deny "gh api: -f body=@file posts the file name" 'gh api repos/o/other/issues/3/comments -f body=@notes.md'
+text deny "gh api: -f body=@ with a variable" 'gh api repos/o/team/pulls/3 -X PATCH -f "body=@$F"'
+reason "-f body=@file names -F" 'Use -F body=@notes.md to send' 'gh api repos/o/team/pulls/3 -X PATCH -f body=@notes.md'
+
+text allow "ordinary text passes" "gh pr comment 3 --body 'Tests pass. The wrapper class and src/wrapper/index.ts stay.'"
+text allow "an artifacts/ path the wrapper lacks" "gh pr comment 3 --body 'CI uploads artifacts/coverage/'"
+text allow "an artifacts/ path the team's repository has" "gh pr comment 3 --body 'see artifacts/shared/'"
+text allow "a good --body-file" "cd $SANDBOX/notes && gh pr comment 3 -R o/team --body-file good.md"
+text allow "a body file that cannot be read" "gh pr comment 3 --body-file missing.md"
+text allow "a pull request of the wrapper itself" "gh pr comment 3 -R o/wrapper --body '$BAD'" "$W"
+text allow "gh api on the wrapper's repository" "gh api repos/{owner}/{repo}/issues/3/comments -f body='$BAD'" "$W"
+text allow "another repository by name" "gh issue create -R o/other --title x --body '$BAD'"
+text allow "another repository by directory" "cd $SANDBOX/other && gh pr comment 3 --body '$BAD'"
+text allow "gh api: a read" "gh api repos/o/team/pulls/3 --jq .body"
+text allow "gh api: a read with -X GET and -f" "gh api -X GET repos/o/team/issues -f title='$BAD' -f per_page=1"
+text allow "gh api: labels" "gh api repos/o/team/issues/3/labels -f 'labels[]=guardrail-runner'"
+text allow "gh api: a state change" "gh api repos/o/team/pulls/3 -X PATCH -f state=closed"
+text allow "a label" "gh pr edit 3 --add-label guardrail-runner"
+text allow "gh api: a mention is text" 'gh api repos/o/team/issues/3/comments -f body="@alice please look"'
+text allow "gh api: a team mention is text" 'gh api repos/o/team/issues/3/comments -f body=@o/reviewers'
+text allow "a here-doc that only quotes a gh command" "cat > notes.md <<'EOF'
+gh pr comment 3 --body '$BAD'
+EOF"
+text allow "outside a wrapper" "gh pr comment 3 --body '$BAD'; gh api repos/o/team/pulls/3 -X PATCH -f body=@x.md" "$SANDBOX/other"
+mcp allow "an MCP issue tool of another service" mcp__tracker__create_issue '{"title":"'"$BAD"'"}'
+mcp allow "an MCP read" mcp__github__pull_request_read '{"owner":"o","repo":"team","pullNumber":3}'
+mcp allow "an MCP comment on another repository" mcp__github__add_issue_comment '{"owner":"o","repo":"other","body":"'"$BAD"'"}'
+git -C "$W/app" remote remove origin
+text deny "a team repository with no remote: any name but the wrapper's" "gh pr comment 3 -R o/team --body '$BAD'"
+text allow "a team repository with no remote: the wrapper's own name" "gh pr comment 3 -R o/wrapper --body '$BAD'"
+
 # Everything else passes.
 expect allow claude "git status passes" 'git status && git log -1' "$W"
 expect allow claude "git push in a quoted string passes" 'echo \"git push --force\"' "$W/app"

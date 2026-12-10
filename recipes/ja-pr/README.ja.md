@@ -18,10 +18,11 @@ PR のタイトル・本文（description）・コメントを日本語で書く
 | `gh pr create` | タイトルと本文。どちらも必須なので、英語のコミットメッセージをそのまま使う `--fill` は止まる |
 | `gh pr edit` | 渡したタイトルと本文。`gh pr edit 3 --add-label x` は通る |
 | `gh pr comment`、`gh pr review` | 渡したコメント |
+| `gh api` による `repos/<owner>/<repo>/pulls`・`pulls/<n>`・`issues/<n>` と、そのコメント・レビューへの書き込み | `-f`・`-F`・`--input` で渡した `title`・`body` と、各コメントの `body`。読み取り・ラベル・状態の変更は通る |
 | MCP の `create_pull_request`、`update_pull_request`（`pull_request_create`、`pull_request_update` も） | `title` と `body` |
 | MCP の `add_issue_comment`、`update_issue_comment`、`add_comment_to_pending_review`、`add_reply_to_pull_request_comment`、`pull_request_review_write` | `body` |
 
-`gh` の文は `--title`/`-t`、`--body`/`-b`、`--body-file`/`-F` から取ります。`make verify && gh pr create ...` のように、つないだコマンドの途中にあっても調べます。`--body-file <パス>` はファイルを読みます。パスは、そのコマンドが動くディレクトリからの相対パスとして解決します。`--body-file -` は、同じコマンドのヒアドキュメントを読みます。GitHub は PR の会話欄のコメントを issue の API で投稿するので、`add_issue_comment` は issue へのコメントも対象になります。
+`gh` の文は `--title`/`-t`、`--body`/`-b`、`--body-file`/`-F` から取ります。`make verify && gh pr create ...` のように、つないだコマンドの途中にあっても調べます。`--body-file <パス>` はファイルを読みます。パスは、そのコマンドが動くディレクトリからの相対パスとして解決します。`--body-file -` は、同じコマンドのヒアドキュメントか、`cat <パス> | gh ...` のファイルを読みます。`gh api` の `-F body=@<パス>` と `--input <パス>` も同じです。`$( ... )` の中のコマンドも調べます。GitHub は PR の編集も会話欄のコメントも issue の API で受け付けるので、`add_issue_comment` と、`gh api` による `issues/<n>` への書き込みは、issue も対象になります。`gh issue` と、新しい issue は調べません。
 
 ここでの日本語は、ひらがな・カタカナ・漢字のことです。hook は次の基準で判定します。
 
@@ -54,7 +55,7 @@ wrapper のルートで実行します。
    | Codex | `.codex/hooks.json` | [`codex-hooks.json`](./codex-hooks.json) の項目を `hooks.PreToolUse` の配列に足す。そのあと Codex で一度 `/hooks` を開いて信頼する。Codex は新しい hook や変更された hook を信頼されるまで飛ばし、プロジェクトの hook は信頼済みのプロジェクトでしか読まない |
    | Antigravity | `.agents/hooks.json` | [`antigravity-hooks.json`](./antigravity-hooks.json) の `ja-pr` の項目を、`pstack-out-of-tree` の項目の隣に足す。Antigravity で `/hooks` を実行し、読み込まれたことを確かめる |
 
-   これらのファイルを書き換えると、`install.sh --wrapper` はそのファイルを上書きしなくなります。pstack-out-of-tree の hook がまだ登録されているかどうかだけを確かめます。
+   これらのファイルを書き換えると、`install.sh --wrapper` はそのファイルを上書きしなくなります。pstack-out-of-tree の hook がまだ登録されていて、その matcher が PR と issue の MCP ツールを含むかどうかだけを確かめます。
 
 3. playbook がインストール済みの pstack と合っているかを確かめます。
 
@@ -83,9 +84,11 @@ wrapper のルートで実行します。
 
 hook に必要なのは `bash` と `awk` だけです。終了コードは常に 0 で、判定は標準出力で伝えます。Codex には「確認（ask）」の判定が無いので、拒否（deny）で返します。
 
+コピーした hook に入っているのは文の判定基準で、自由に書き換えてかまいません。コマンドを読み取る部分は pstack-out-of-tree の `scripts/lib/gh-text.awk` にあり、そこで `git pull` すれば、どのコピーも新しくなります。このファイルが無いときや、コピーと版が合わないとき、hook は `gh` を含むコマンドをすべて止め、直し方を伝えます。この分割より前にコピーした hook は、読み取る部分も自分で持っているのでそのまま動きます。読み取りの修正を取り込むには、ファイルをコピーし直してください。
+
 ## 制限
 
-- **共通：** コマンドを文字列として読んでいるだけです。スクリプトの中で `gh pr create` を呼ぶ場合、エイリアスを使う場合、`gh api` を使う場合はすり抜けます。また、文に日本語が含まれるかを見ているだけで、全部が日本語かは見ていません。英語の本文に日本語が1文あれば通ります。全部を日本語で書かせるのは playbook の役目です。
-- **`--body-file`：** `cat > body.md <<EOF ... && gh pr create --body-file body.md` のように同じコマンドの中で書くファイルは、hook が動く時点ではまだありません。そのため hook は止め、ファイルを前のコマンドで書くよう求めます。
+- **共通：** コマンドを文字列として読んでいるだけです。スクリプトの中で `gh pr create` を呼ぶ場合、エイリアスを使う場合、`gh api graphql` を使う場合、`gh api` のエンドポイント全体が1つのシェル変数になっている場合、`gh pr close --comment` はすり抜けます。ファイル名がそのまま本文になる `gh api -f body=@notes.md` も通しますが、これは pstack-out-of-tree 共通の hook が止めます。また、文に日本語が含まれるかを見ているだけで、全部が日本語かは見ていません。英語の本文に日本語が1文あれば通ります。全部を日本語で書かせるのは playbook の役目です。
+- **ファイルで渡す文：** `d=/tmp/x; gh pr edit 3 --body-file $d/body.md` のように、同じコマンドで入れた変数は読み取ります。ループの中で決まるなど、ほかの変数が入ったパスと、`cat`・`echo`・`printf` 以外のコマンドからパイプで渡す文（`python3 gen.py | gh api ... --input -`）は読めないので、hook は止めます。`jq -n '{state: "closed"}' | gh api ... --input -` のように、`jq` がコマンドの中で組み立て、title も body も無いと分かる JSON は通します。`cat > body.md <<EOF ... && gh pr create --body-file body.md` のように同じコマンドの中で書くファイルは、hook が動く時点ではまだありません。そのため hook は止め、ファイルを前のコマンドで書くよう求めます。すでにあるファイルなら、書き換える前の文で判定します。
 - **Codex：** プロジェクトの hook は、信頼済みのプロジェクトで、かつ `/hooks` で hook を信頼したあとでしか動きません。Codex のドキュメントによると、PreToolUse はすべてのツールの経路を拾うわけではなく、hook がエラーになるとツールはそのまま実行されます。また、hook の場所を `git rev-parse --show-toplevel` で探すので、Codex は `./<repo>/` の中ではなく wrapper のルートから起動してください。
 - **Antigravity：** `--dangerously-skip-permissions` を付けると、PreToolUse の hook はまったく動かないと報告されています。また、チェックすべき PR 用の MCP ツールはありません。Antigravity は規約で他のツールから動かすことを制限しているため、`dev/test-recipes.sh` では hook のドキュメントにある JSON でしかテストしていません。
