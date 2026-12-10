@@ -879,6 +879,14 @@ git -C "$APP" add -A
 expect fail "merge in progress: a staged bot file is found"
 expect_output "merge in progress: the staged bot file is named" ": .agents/bot.md"
 
+# git quotes a path that is not plain ASCII.
+start_merge "$APP" upstream
+echo "bot rule" > "$APP/.agents/規約.md"
+git -C "$APP" add -A
+expect fail "merge in progress: a staged bot file with a non-ASCII name is found"
+git -C "$APP" commit -qm merge
+expect fail "merge committed: a bot file with a non-ASCII name is found"
+
 start_merge "$APP" upstream
 echo "bot rule" >> "$APP/.agents/skill.md"
 expect fail "merge in progress: an unstaged edit of a file upstream also changed is found"

@@ -49,6 +49,8 @@ run_cleanliness_check() {
   if [[ "$base_sha" != "unborn" ]]; then
     while IFS= read -r path; do
       [[ -z "$path" ]] && continue
+      path="${path%\"}"
+      path="${path#\"}"
       if [[ "$path" =~ $CLEANLINESS_FORBIDDEN_REGEX ]]; then
         if exception_active cleanliness-gate "$path"; then excepted+=("$label: $path"); else violations+=("$label: $path"); fi
       fi

@@ -177,8 +177,9 @@ if [[ -z "$BASE_REF" ]]; then
 fi
 
 BASE_SHA=""
-# During a merge, merge-base with HEAD and every MERGE_HEAD is the merge base
-# the merge commit will have, so committing changes no result.
+# During a merge, merge-base with HEAD and every MERGE_HEAD gives a merge base
+# of the commit the merge will create, so the commit does not move BASE_SHA
+# unless the history has several best merge bases.
 BASE_TIPS=(HEAD)
 MERGING="0"
 if git -C "$TARGET_DIR" rev-parse --verify HEAD >/dev/null 2>&1 && git -C "$TARGET_DIR" rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
