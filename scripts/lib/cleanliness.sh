@@ -21,12 +21,19 @@ hidden_decision_logs() {
   done < <(sort -u "$exclude")
 }
 
+# With merging=1 the index stands in for the merge commit: git status compares
+# it with the old HEAD, which lists what the merge brings in as staged changes.
 run_cleanliness_check() {
-  local target="$1" base_sha="$2" line path
-  local violations=() excepted=()
+  local target="$1" base_sha="$2" merging="$3" line path
+  local violations=() excepted=() committed=("$base_sha" HEAD) label="committed ($base_sha..HEAD)"
+  if [[ "$merging" == "1" ]]; then
+    committed=(--cached "$base_sha")
+    label="merge in progress ($base_sha..index)"
+  fi
 
   while IFS= read -r line; do
     [[ -z "$line" ]] && continue
+    [[ "$merging" == "1" && "${line:1:1}" == " " ]] && continue
     # Strip 2-char status + space; handle renames ("old -> new")
     path="${line:3}"
     if [[ "$path" == *" -> "* ]]; then
@@ -42,10 +49,12 @@ run_cleanliness_check() {
   if [[ "$base_sha" != "unborn" ]]; then
     while IFS= read -r path; do
       [[ -z "$path" ]] && continue
+      path="${path%\"}"
+      path="${path#\"}"
       if [[ "$path" =~ $CLEANLINESS_FORBIDDEN_REGEX ]]; then
-        if exception_active cleanliness-gate "$path"; then excepted+=("committed ($base_sha..HEAD): $path"); else violations+=("committed ($base_sha..HEAD): $path"); fi
+        if exception_active cleanliness-gate "$path"; then excepted+=("$label: $path"); else violations+=("$label: $path"); fi
       fi
-    done < <(git -C "$target" diff --name-only "$base_sha" HEAD)
+    done < <(git -C "$target" diff --name-only "${committed[@]}")
   fi
 
   if [[ ${#excepted[@]} -gt 0 ]]; then
