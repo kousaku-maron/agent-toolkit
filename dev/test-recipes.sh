@@ -144,6 +144,12 @@ ja deny "gh api: --input - with English JSON in a here-doc is blocked" 'gh api r
 EOF'
 ja deny "gh api: a body piped from a file is checked" 'cat en.md | gh api repos/o/team/pulls/3 -X PATCH -F body=@-'
 ja deny "gh api: JSON built by another command is blocked" 'jq -n --rawfile b en.md "{body: \$b}" | gh api repos/o/team/pulls/3 -X PATCH --input -'
+ja deny "gh api: JSON a script pipes to a pull request is blocked" 'python3 gen.py | gh api -X PATCH repos/o/team/pulls/3 --input -'
+ja deny "gh api: JSON a script pipes to an issue is blocked" 'python3 gen.py | gh api -X PATCH repos/o/team/issues/3 --input -'
+ja deny "gh api: JSON a script pipes to a comment is blocked" 'python3 gen.py | gh api repos/o/team/issues/3/comments --input -'
+ja deny "gh api: JSON a script pipes to a review is blocked" './review.sh | gh api repos/o/team/pulls/3/reviews --input -'
+ja deny "gh api: JSON that jq copies from a file is blocked" 'jq . en-review.json | gh api repos/o/team/pulls/3 -X PATCH --input -'
+ja deny "gh api: JSON from an unknown variable is blocked" 'printf "%s" "$JSON" | gh api repos/o/team/pulls/3 -X PATCH --input -'
 ja deny "gh api: an unreadable body file is blocked" 'gh api repos/o/team/pulls/3 -X PATCH -F body=@"$F"'
 ja deny "gh api: an English file named through a variable is blocked" "d=$TMP; gh api repos/o/team/pulls/3 -X PATCH -F body=@\"\$d/en.md\""
 ja allow "gh api: a Japanese file named through a variable passes" "d=$TMP; gh api repos/o/team/pulls/3 -X PATCH -F body=@\"\$d/ja.md\""
@@ -164,6 +170,11 @@ ja allow "gh api: a read with -X GET and -f passes" 'gh api -X GET repos/o/team/
 ja allow "gh api: labels pass" 'gh api repos/o/team/issues/3/labels --input - <<<"{\"labels\":[\"bug\"]}"'
 ja allow "gh api: a state change passes" 'gh api repos/o/team/pulls/3 -X PATCH -f state=closed'
 ja allow "gh api: JSON with neither title nor body passes" 'jq -n "{state: \"closed\"}" | gh api repos/o/team/pulls/3 -X PATCH --input -'
+ja allow "gh api: a state in a jq variable passes" 'jq -n --arg s "$STATE" "{state: \$s}" | gh api repos/o/team/issues/3 -X PATCH --input -'
+ja allow "gh api: a state from echo passes" "echo '{\"state\":\"closed\"}' | gh api repos/o/team/pulls/3 -X PATCH --input -"
+ja allow "gh api: a state through printf passes" "printf '%s' '{\"state\":\"closed\"}' | gh api repos/o/team/pulls/3 -X PATCH --input -"
+ja allow "gh api: labels from a script pass" 'python3 gen.py | gh api repos/o/team/issues/3/labels --input -'
+ja allow "gh api: a read that gets its query from a script passes" 'python3 gen.py | gh api -X GET repos/o/team/pulls/3 --input -'
 ja allow "gh api: a new issue is not a pull request" 'gh api repos/o/team/issues -f title="Login fails" -f body="Login fails on Safari"'
 ja allow "gh issue create is not a pull request" 'gh issue create --title "Login fails" --body "Login fails on Safari"'
 ja allow "a --body-file piped from a Japanese file passes" 'cat ja.md | gh pr comment 3 --body-file -'

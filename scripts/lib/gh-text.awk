@@ -415,15 +415,13 @@ function stdin_text(s, cwd,   p, c, y, n, out) {
   return out
 }
 
-# Whether the commands that feed segment s mention a title or a body.
-function upstream_has_text(s,   k, y, all) {
-  all = PAREN[s]
-  for (k = s; k > 1 && (PIPE[k] || all); ) {
-    k--
-    if (index(" } done fi esac ", " " T[k, 1] " ")) all = 1
-    if (HD[k] ~ /title|body/) return 1
-    for (y = 1; y <= NT[k]; y++) if (T[k, y] ~ /title|body/) return 1
-  }
+# Whether segment s reads JSON from a jq program that builds one object, as in
+# `jq -n '{state: "closed"}'`, whose keys show that it holds no title or body.
+function piped_without_text(s,   p, y) {
+  p = s - 1
+  if (!PIPE[s] || PAREN[s] || tok(p, 1) != "jq") return 0
+  for (y = 2; y <= NT[p]; y++)
+    if (T[p, y] ~ /^[ \t\n]*\{[^(+*|]*\}[ \t\n]*$/) return T[p, y] !~ /title|body/
   return 0
 }
 
@@ -581,11 +579,11 @@ function read_api(s, y, cwd, repo,   n, t, e, method, input, nf, key, val, raw, 
   add_write("api", ON, OP, REPO, cwd)
   if (input != "") {
     text = input == "-" ? stdin_text(s, cwd) : slurp(resolve(cwd, input))
-    if (READ_OK && text !~ /^[ \t\n]*[$`]/) {
+    if (READ_OK && text ~ /^[ \t\n]*(%[sb](\\n)*[ \t]+)?\{/) {
       t = jstr(text, "title"); if (FOUND) add_title(t)
       add_json_bodies(text)
       if (text ~ /"(title|body)"[ \t\n]*:[ \t\n]*[$`]/) W[NW, "unread"] = 1
-    } else W[NW, "unread"] = (input != "-" || !PIPE[s] || upstream_has_text(s))
+    } else W[NW, "unread"] = (input != "-" || !piped_without_text(s))
   } else for (k = 1; k <= nf; k++) {
     if (key[k] != "title" && key[k] != "body" && key[k] !~ /^comments\[.*\]\[body\]$/) continue
     t = val[k]
