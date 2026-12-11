@@ -88,11 +88,14 @@ Rerunning `install.sh --wrapper` syncs the wrapper's `scripts/` shims, removes r
 
 The gate denies a pull request or issue title, description or comment that goes to the team's repository and mentions what only the wrapper holds: `guardrail-runner`, `wrapper の ...`, `wrapper artifacts/`, or an `artifacts/<name>` that exists in the wrapper and not in the team's repository. Teammates cannot open any of it. It reads `gh pr` and `gh issue` (`create`, `edit`, `comment`), `gh pr review`, `gh api` writes to the pull request, issue, comment and review endpoints, and MCP tools whose names contain `pull_request`, `issue` or `pending_review`. Text for the wrapper's own repository or another one passes. When the repository is in a shell variable, the gate takes it for the team's repository, and its message asks for a literal `owner/name` if it is another one. It also denies `gh api -f body=@notes.md`, which posts the file name as the text: `-F` reads the file.
 
+When the team's repository turns Claude's attribution off in its `.claude/settings.json` (`attribution`, or the older `includeCoAuthoredBy: false`), the gate enforces that, because Claude Code reads only the settings of the wrapper it starts in. It denies a `git commit` message and a pull request description that hold a `Co-Authored-By: Claude ... <noreply@anthropic.com>` or `Generated with Claude Code` line, and a `git push` of such commits that no remote has yet. `commit`, `pr` and `sessionUrl` (the `Claude-Session:` link) count separately. It reads the file of the repository or worktree the command works on, every time. A missing key, a custom text and a file that is not valid JSON change nothing, as in Claude Code.
+
 Limits: the gate reads the command as text before it runs.
 
 - It does not see text sent by a script or an alias, through `gh api graphql`, or to a `gh api` endpoint that is one shell variable as a whole.
 - It does not check `gh pr close --comment`, `gh issue close --comment` or `gh pr merge --body`.
 - It passes text it cannot read: a body file that a script or an in-place edit in the same command changes, a path or body in a variable set in a loop or a branch, and text piped from a command other than `cat`, `echo` and `printf`. It follows variables the same command sets and files it writes with a here-document, `echo` or `printf`.
+- It sees a signed commit message from an editor, a script or a heredoc it cannot follow only at `git push`. A push is judged by the commits as they are before the whole command runs, so a script that commits followed by `&& git push` can slip through, and `git commit --amend && git push` is denied until the push runs as a command of its own. It does not read `.claude/settings.local.json`, the commit messages that `gh pr create --fill` copies, or commits that MCP tools make.
 - `wrapper の` also catches prose about a UI wrapper. Name the component instead, as in `` `CardWrapper` の``.
 
 ## Writing Wrapper Checks

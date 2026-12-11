@@ -88,11 +88,14 @@ git -C ~/.config/pstack-out-of-tree pull
 
 ゲートは、チームの repo に送る PR や issue のタイトル・本文・コメントが、wrapper にしか無いものに触れていると止めます。対象は `guardrail-runner`、`wrapper の ...`、`wrapper artifacts/`、そして wrapper にあってチームの repo には無い `artifacts/<名前>` です。どれもチームの人は開けません。調べるのは `gh pr` と `gh issue` の `create`・`edit`・`comment`、`gh pr review`、`gh api` による PR・issue・コメント・レビューへの書き込み、名前に `pull_request`・`issue`・`pending_review` を含む MCP ツールです。wrapper 自身の repo や別の repo に送る文は通します。宛先の repo がシェル変数に入っているときは、チームの repo 宛てとみなして止め、別の repo なら `owner/name` をそのまま書くよう伝えます。また、`gh api -f body=@notes.md` はファイル名がそのまま本文になるので止めます。ファイルを読むのは `-F` です。
 
+チームの repo が `.claude/settings.json` で Claude の署名を切っているとき（`attribution`、または古い `includeCoAuthoredBy: false`）は、ゲートがそれを守らせます。Claude Code は起動した wrapper の設定しか読まないためです。`Co-Authored-By: Claude ... <noreply@anthropic.com>` や `Generated with Claude Code` の行がある `git commit` のメッセージと PR の説明文、そしてその行が残ったままリモートにまだ無い commit の `git push` を止めます。`commit`・`pr`・`sessionUrl`（`Claude-Session:` のリンク）は別々に判定します。設定は、操作する repo か worktree のファイルを毎回読みます。設定が無いとき、独自の文を指定しているとき、JSON として壊れているときは、Claude Code と同じく何も変えません。
+
 制限：ゲートは、実行前のコマンドを文字列として読んでいるだけです。
 
 - スクリプトやエイリアスの中から送る文、`gh api graphql` で送る文、エンドポイント全体が1つのシェル変数になっている `gh api` は見えません。
 - `gh pr close --comment`、`gh issue close --comment`、`gh pr merge --body` は調べません。
 - 読めない文は通します。同じコマンドの中でスクリプトや上書き編集が書き換える本文ファイル、ループや条件分岐の中で決まる変数に入ったパスや本文、`cat`・`echo`・`printf` 以外のコマンドからパイプで渡す文です。同じコマンドで入れた変数と、ヒアドキュメント・`echo`・`printf` で書いたファイルは読みます。
+- エディタやスクリプトなど、ゲートが読めない方法で書いた commit の署名は、`git push` のときにだけ見つかります。push はコマンド全体が動く前の commit で判定します。そのため、同じコマンドの中で署名付きの commit を作って push すると見つからず、`git commit --amend && git push` は push を別のコマンドに分けるまで止まります。`.claude/settings.local.json`、`gh pr create --fill` が写す commit メッセージ、MCP ツールが作る commit は見ません。
 - 画面部品の wrapper について書いた文も `wrapper の` に当たります。`` `CardWrapper` の`` のように部品の名前で書いてください。
 
 ## wrapper のチェックを書く

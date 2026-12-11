@@ -21,14 +21,22 @@
 # A call that only reads, or changes neither title nor body, is no write.
 # -v READ_WRITTEN=1 also reads a file that a here-doc in the same command writes,
 # which does not exist, or is out of date, when the hook runs.
+# -v READ_GIT=1 also returns each `git commit` and `git push`, with via "git", on
+# "commit" | "push" and, for a push that does not only delete:
+#   W[w,"remote"]  the remote, or "-" when the command names none
+#   W[w,"refs"]    what it sends, as git log arguments
 
 BEGIN {
   SQ = "'"
   GH = "^([^\"" SQ "]*/)?gh$"
+  GIT = "^([^\"" SQ "]*/)?git$"
   HOME = ENVIRON["HOME"]
   # Flags that take a value, as " <short>:<long> ".
   TEXT_FLAGS = " t:title b:body F:body-file R:repo a:assignee B:base H:head l:label m:milestone p:project r:reviewer T:template "
   REVIEW_FLAGS = " b:body F:body-file R:repo "
+  GIT_FLAGS = " C:cd c:config -:git-dir -:work-tree -:namespace "
+  COMMIT_FLAGS = " m:message F:file -:trailer "
+  PUSH_FLAGS = " o:push-option -:receive-pack -:exec -:repo "
   API_FLAGS = " X:method f:raw-field F:field H:header q:jq t:template p:preview -:input -:cache -:hostname "
 }
 
@@ -599,8 +607,68 @@ function read_api(s, y, cwd, repo,   n, t, e, method, input, nf, key, val, raw, 
   if (!W[NW, "has_title"] && !W[NW, "nb"] && !W[NW, "unread"]) NW--
 }
 
+# `git commit` and `git push`, from the git token at y.
+function read_git(s, y, cwd,   n) {
+  for (y++; tok(s, y) ~ /^-/; y += n) {
+    n = flag(s, y, GIT_FLAGS)
+    if (OPT == "cd") cwd = resolve(cwd, OVAL)
+  }
+  if (tok(s, y) == "commit") read_commit(s, y + 1, cwd)
+  else if (tok(s, y) == "push") read_push(s, y + 1, cwd)
+}
+
+# A message that cannot be read, such as the editor's, adds no body.
+function read_commit(s, y, cwd,   n, t, file) {
+  add_write("git", "commit", "create", ".", cwd)
+  SIN = file = ""
+  for (; y <= NT[s] && T[s, y] != "--"; y += n) {
+    if ((n = redirection(s, y))) continue
+    n = 1
+    if (T[s, y] !~ /^-./) continue
+    n = flag(s, y, COMMIT_FLAGS)
+    if (OPT == "file") file = OVAL
+    else if (OPT == "message" || OPT == "trailer") {
+      t = text_of(OVAL, cwd)
+      if (OPT == "trailer" && t ~ /^[A-Za-z0-9-]+=/) sub(/=/, ": ", t)
+      add_body(t)
+    }
+  }
+  if (file == "") return
+  t = file == "-" ? stdin_text(s, cwd) : slurp(resolve(cwd, file))
+  if (READ_OK) add_body(t)
+}
+
+function read_push(s, y, cwd,   n, t, remote, refs, args) {
+  remote = refs = ""; args = 0
+  for (; y <= NT[s]; y += n) {
+    if ((n = redirection(s, y))) continue
+    t = expand(T[s, y]); n = 1
+    if (t ~ /^-./) {
+      n = flag(s, y, PUSH_FLAGS)
+      if (t == "-d" || t == "--delete") return
+      if (t ~ /^--(all|branches|mirror)$/) refs = refs " --branches"
+      else if (t == "--tags") refs = refs " --tags"
+      else if (OPT == "repo") remote = OVAL
+    } else if (++args == 1) remote = t
+    else if (t != "tag") {
+      sub(/^\+/, "", t)
+      if (t ~ /^:./) continue
+      sub(/:.*/, "", t)
+      refs = refs " " (t ~ /\*/ ? "--branches" : t ~ /[ \t\n$`]/ || t == "" ? "HEAD" : t)
+    }
+  }
+  if (refs == "" && args > 1) return
+  add_write("git", "push", "push", ".", cwd)
+  W[NW, "remote"] = remote == "" || remote ~ /[ \t\n$`]/ ? "-" : remote
+  W[NW, "refs"] = refs == "" ? "HEAD" : substr(refs, 2)
+}
+
 # Reads segment s. Returns GH_REPO for the segments after it.
 function read_segment(s, cwd, repo,   g, y, n, r, cmd, flagged) {
+  if (READ_GIT) {
+    for (g = 1; g <= NT[s] && T[s, g] !~ GIT; g++) ;
+    if (g <= NT[s]) read_git(s, g, cwd)
+  }
   for (g = 1; g <= NT[s] && T[s, g] !~ GH; g++) ;
   r = repo
   for (y = 1; y < g; y++) if (substr(T[s, y], 1, 8) == "GH_REPO=") r = slug(substr(T[s, y], 9))
