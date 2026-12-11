@@ -1,8 +1,6 @@
-# agent-toolkit
+# pstack-out-of-tree
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
-
-A toolkit for coding agents. It holds two components: the `pstack-out-of-tree` framework, and self-written agent skills under [`skills/`](./skills/).
 
 `pstack-out-of-tree` is an out-of-tree wrapper and overlay framework for running [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against team-managed repositories with **zero team-repo pollution**.
 
@@ -34,18 +32,22 @@ In Claude Code:
 
 ### 2. Install this overlay (macOS / Linux / Windows (WSL2))
 
+From the root of your `agent-toolkit` checkout, run:
+
 ```bash
-./scripts/install.sh
+./pstack-out-of-tree/scripts/install.sh
 ```
 
 This does only two things (it never modifies `~/.claude/pstack-models.md` or other runtime configs):
-- Links `~/.config/pstack-out-of-tree` → this checkout
+- Links `~/.config/pstack-out-of-tree` → the `pstack-out-of-tree/` folder of this checkout
 - Runs `pstack-claude`'s `check-playbooks.mjs` (when installed as a Claude Code plugin or through `npx open-pstack`) to verify every `playbooks/wrapper-*.md` anchor matches upstream.
 
 ### 3. Wrap a team repository
 
+From the same folder, run:
+
 ```bash
-./scripts/init-wrapper.sh ~/Workspace/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
+./pstack-out-of-tree/scripts/init-wrapper.sh ~/Workspace/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
 cd ~/Workspace/wrap-my-app
 claude   # or codex / your preferred AGENTS.md-compatible harness
 ```
@@ -119,19 +121,13 @@ New wrappers get one disabled example of each, `guardrails/scope1-diff/example-n
 
 [`recipes/`](./recipes/) holds optional guardrails for conventions only some teams have, such as opening pull requests as drafts ([`recipes/draft-pr/`](./recipes/draft-pr/)). They are not common wrapper rules, so `install.sh` never installs them: copy one into a wrapper as its README says, and it belongs to that wrapper from then on.
 
-## Skills
-
-[`skills/`](./skills/) holds personal skills that work from any repository, such as `/capture`. They install from this repository's Claude Code marketplace, separately from `pstack-out-of-tree`. [`skills/README.md`](./skills/README.md) has the commands.
-
-## This Repository's CI
-
-`.github/workflows/dependabot-auto-merge.yml` merges Dependabot's patch and minor updates to this repository's own actions once every other check on the pull request has passed, and leaves major updates for a person. It runs only in this repository and does nothing for wrappers.
-
 ## Upgrading `pstack-claude`
+
+From the root of your `agent-toolkit` checkout, run:
 
 ```bash
 claude plugin update pstack@pstack-claude
-./scripts/install.sh --check-only
+./pstack-out-of-tree/scripts/install.sh --check-only
 ```
 
 If an upstream playbook wording changes, `check-playbooks.mjs` fails loudly with the exact unanchored line so you can update the matching `playbooks/wrapper-*.md` file without guessing.

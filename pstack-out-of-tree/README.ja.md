@@ -1,8 +1,6 @@
-# agent-toolkit
+# pstack-out-of-tree
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
-
-コーディングエージェント用の道具をまとめるリポジトリです。入っている部品は2つです。フレームワークの `pstack-out-of-tree` と、[`skills/`](./skills/) の自作スキルです。
 
 `pstack-out-of-tree` は、[michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) を**チーム管理リポジトリを一切汚さず（out-of-tree）**に運用するための、ラッパー＆オーバーレイ基盤です。
 
@@ -34,18 +32,22 @@ Claude Code の場合：
 
 ### 2. このオーバーレイをセットアップ（macOS / Linux / Windows (WSL2) 共通）
 
+`agent-toolkit` の checkout の直下で実行します。
+
 ```bash
-./scripts/install.sh
+./pstack-out-of-tree/scripts/install.sh
 ```
 
 行うのは次の2点だけです（`~/.claude/pstack-models.md` 等のランタイム設定は一切変更しません）：
-- `~/.config/pstack-out-of-tree` → このリポジトリへのシンボリックリンクを作成
+- `~/.config/pstack-out-of-tree` → この checkout の `pstack-out-of-tree/` へのシンボリックリンクを作成
 - `pstack-claude` が導入済み（Claude Code のプラグイン、または `npx open-pstack`）なら `check-playbooks.mjs` を実行し、`playbooks/wrapper-*.md` の全アンカー文言が上流と一致しているか検証
 
 ### 3. チームリポジトリをラップして使い始める
 
+同じ場所で実行します。
+
 ```bash
-./scripts/init-wrapper.sh ~/Workspace/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
+./pstack-out-of-tree/scripts/init-wrapper.sh ~/Workspace/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
 cd ~/Workspace/wrap-my-app
 claude   # または codex など AGENTS.md 対応ハーネス
 ```
@@ -119,19 +121,13 @@ wrapper の `./guardrails/scope{1..4}*/` に実行可能なチェックを置き
 
 [`recipes/`](./recipes/README.ja.md) には、一部のチームにだけある決まり（例：PR を draft で作る、[`recipes/draft-pr/`](./recipes/draft-pr/README.ja.md)）を守らせる任意のガードレールを置いています。全 wrapper 共通のルールではないので、`install.sh` は入れません。使う wrapper に README の手順でコピーすると、それ以降はその wrapper のものになります。
 
-## スキル
-
-[`skills/`](./skills/) には、`/capture` など、どのリポジトリからも使える個人用スキルがあります。このリポジトリの Claude Code 用 marketplace から、`pstack-out-of-tree` とは別に入れます。入れ方は [`skills/README.ja.md`](./skills/README.ja.md) にあります。
-
-## このリポジトリ自身の CI
-
-`.github/workflows/dependabot-auto-merge.yml` は、このリポジトリ自身の actions に対する Dependabot の patch・minor 更新を、PR のほかのチェックがすべて通ったあとにマージします。major 更新は人がマージします。このリポジトリの中だけで動き、wrapper には関係しません。
-
 ## `pstack-claude` のアップデート手順
+
+`agent-toolkit` の checkout の直下で実行します。
 
 ```bash
 claude plugin update pstack@pstack-claude
-./scripts/install.sh --check-only
+./pstack-out-of-tree/scripts/install.sh --check-only
 ```
 
 上流の playbook 文言が変わっていた場合、`check-playbooks.mjs` がアンカー不一致の行を明示してエラー終了するので、該当する `playbooks/wrapper-*.md` だけ修正すれば安全に追従できます。
