@@ -477,7 +477,7 @@ Install it in your runtime (e.g. Claude Code / Codex / Antigravity):
   Claude Code:
     /plugin marketplace add michael-denyer/pstack-claude
     /plugin install pstack@pstack-claude
-Then rerun: ./scripts/install.sh --check-only
+Then rerun: ./pstack-out-of-tree/scripts/install.sh --check-only
 EOF
 fi
 

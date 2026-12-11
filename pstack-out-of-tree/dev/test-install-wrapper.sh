@@ -5,10 +5,10 @@ set -euo pipefail
 # bring an existing wrapper's shims up to date. Runs under mktemp -d with an
 # isolated HOME, so it never touches the developer's real configuration.
 #
-#   ./dev/test-install-wrapper.sh
+#   ./pstack-out-of-tree/dev/test-install-wrapper.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
-. "$SCRIPT_DIR/lib/system-bash.sh"
+. "$SCRIPT_DIR/../../dev/lib/system-bash.sh"
 REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 INSTALL="$REPO_ROOT/scripts/install.sh"
 SANDBOX="$(mktemp -d)"

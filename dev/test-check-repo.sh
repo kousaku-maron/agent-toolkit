@@ -23,7 +23,7 @@ mkdir -p "$HOME"
 
 BASE="$SANDBOX/base"
 T="$SANDBOX/tree"
-GATE_REL="scripts/lib/cleanliness.sh"
+GATE_REL="pstack-out-of-tree/scripts/lib/cleanliness.sh"
 OK_EXCEPTION="reason: test; approved: PR #1; expires: 2999-12-31"
 FAILURES=0
 
@@ -90,13 +90,13 @@ expect pass "current repository, with its ./.claude/pstack-models.md"
 
 # Rule 4: shellcheck reports no warning.
 unused='main() { local unused=1; }'
-expect fail "rule 4: shellcheck SC2034 in a .sh file" script scripts/newdir/tool.sh "$unused"
-expect fail "rule 4: shellcheck SC2034 in a script without .sh" add scripts/agent-hooks/pre-tool-use "$unused"
-expect fail "rule 4: shellcheck SC2034 hidden by .shellcheckrc" sh -c 'echo disable=all > .shellcheckrc; echo "$1" >> scripts/install.sh' sh "$unused"
+expect fail "rule 4: shellcheck SC2034 in a .sh file" script pstack-out-of-tree/scripts/newdir/tool.sh "$unused"
+expect fail "rule 4: shellcheck SC2034 in a script without .sh" add pstack-out-of-tree/scripts/agent-hooks/pre-tool-use "$unused"
+expect fail "rule 4: shellcheck SC2034 hidden by .shellcheckrc" sh -c 'echo disable=all > .shellcheckrc; echo "$1" >> pstack-out-of-tree/scripts/install.sh' sh "$unused"
 export SHELLCHECK_OPTS="-e SC2034"
-expect fail "rule 4: shellcheck SC2034 hidden by SHELLCHECK_OPTS" script scripts/newdir/tool.sh "$unused"
+expect fail "rule 4: shellcheck SC2034 hidden by SHELLCHECK_OPTS" script pstack-out-of-tree/scripts/newdir/tool.sh "$unused"
 unset SHELLCHECK_OPTS
-expect pass "rule 4: shellcheck SC2034 with a disable directive" put scripts/newdir/tool.sh '#!/usr/bin/env bash' \
+expect pass "rule 4: shellcheck SC2034 with a disable directive" put pstack-out-of-tree/scripts/newdir/tool.sh '#!/usr/bin/env bash' \
   '# shellcheck disable=SC2034 # test' "$unused"
 # The stub replaces shellcheck from here on, so a case below fails only on the
 # check it names.
@@ -104,15 +104,15 @@ put "$SANDBOX/bin/shellcheck" '#!/bin/sh' 'exit 127'
 expect fail "rule 4: shellcheck that cannot run"
 put "$SANDBOX/bin/shellcheck" '#!/bin/sh' 'exit 0'
 
-# Rule 1: playbooks/ never reaches this repository's .agents/playbooks/.
-expect fail "rule 1: a playbook linked into .agents/playbooks" sh -c 'mkdir -p .agents/playbooks && ln -s ../../playbooks/wrapper-pr.md .agents/playbooks/wrapper-pr.md'
-expect fail "rule 1: a playbook copied into .agents/playbooks" sh -c 'mkdir -p .agents/playbooks && cp playbooks/wrapper-pr.md .agents/playbooks/'
-expect fail "rule 1: .agents/playbooks linked to playbooks/" sh -c 'rm -rf .agents && mkdir .agents && ln -s ../playbooks .agents/playbooks'
+# Rule 1: pstack-out-of-tree/playbooks/ never reaches this repository's .agents/playbooks/.
+expect fail "rule 1: a playbook linked into .agents/playbooks" sh -c 'mkdir -p .agents/playbooks && ln -s ../../pstack-out-of-tree/playbooks/wrapper-pr.md .agents/playbooks/wrapper-pr.md'
+expect fail "rule 1: a playbook copied into .agents/playbooks" sh -c 'mkdir -p .agents/playbooks && cp pstack-out-of-tree/playbooks/wrapper-pr.md .agents/playbooks/'
+expect fail "rule 1: .agents/playbooks linked to pstack-out-of-tree/playbooks/" sh -c 'rm -rf .agents && mkdir .agents && ln -s ../pstack-out-of-tree/playbooks .agents/playbooks'
 expect pass "rule 1: a project playbook of this repository's own" put .agents/playbooks/release.md '---' 'extends: shipping' '---'
 
 # Rule 2: CLAUDE.md is exactly the @AGENTS.md bridge.
 expect fail "rule 2: CLAUDE.md with a rule of its own" add CLAUDE.md "- Run tests before pushing."
-expect fail "rule 2: wrapper-template/CLAUDE.md drift" add wrapper-template/CLAUDE.md "@.claude/pstack-models.md"
+expect fail "rule 2: pstack-out-of-tree/wrapper-template/CLAUDE.md drift" add pstack-out-of-tree/wrapper-template/CLAUDE.md "@.claude/pstack-models.md"
 expect fail "rule 2: CLAUDE.md missing" rm CLAUDE.md
 
 # Rule 3: an allow-sheet-ref exception needs a reason, an approval and an
@@ -124,15 +124,15 @@ expect fail "rule 3: missing approved" gate_marker "reason: blocks only; expires
 expect fail "rule 3: missing expires" gate_marker "reason: blocks only; approved: PR #1"
 expect fail "rule 3: missing reason" gate_marker "approved: PR #1; expires: 2999-12-31"
 expect fail "rule 3: expired exception" gate_marker "reason: blocks only; approved: PR #1; expires: 2000-01-01"
-expect fail "rule 3: sheet in the wrapper template" put wrapper-template/.claude/pstack-models.md "session hook: on"
-expect fail "rule 3: nested .claude sheet" put docs/.claude/pstack-models.md "session hook: on"
+expect fail "rule 3: sheet in the wrapper template" put pstack-out-of-tree/wrapper-template/.claude/pstack-models.md "session hook: on"
+expect fail "rule 3: nested .claude sheet" put pstack-out-of-tree/docs/.claude/pstack-models.md "session hook: on"
 expect fail "rule 3: sheet at the repository root" put pstack-models.md "session hook: on"
 
 # Rule 4: every shell script parses, wherever it lives.
-expect fail "rule 4: syntax error in recipes/" add recipes/draft-pr/draft-pr-gate.sh "if then"
-expect fail "rule 4: syntax error in a new scripts/ subdirectory" script scripts/newdir/tool.sh "if then"
-expect fail "rule 4: syntax error in dev/" add dev/test-recipes.sh "if then"
-expect fail "rule 4: syntax error in a bash script without .sh" script scripts/newdir/tool "if then"
+expect fail "rule 4: syntax error in pstack-out-of-tree/recipes/" add pstack-out-of-tree/recipes/draft-pr/draft-pr-gate.sh "if then"
+expect fail "rule 4: syntax error in a new scripts/ subdirectory" script pstack-out-of-tree/scripts/newdir/tool.sh "if then"
+expect fail "rule 4: syntax error in dev/" add dev/test-marketplace.sh "if then"
+expect fail "rule 4: syntax error in a bash script without .sh" script pstack-out-of-tree/scripts/newdir/tool "if then"
 
 # Rule 4: GNU-only flags and Bash 4+ syntax fail; a comment or a complete
 # exception passes. The probes are assembled so this file does not match.
@@ -142,42 +142,45 @@ for probe in "s""ed -i 's/a/b/' f" "s""ed -i.bak 's/a/b/' f" "declare -""A map" 
   "g""rep -P '\\d' f" "g""rep -oP 'x' f" "read""link -f \"${d}0\"" "d""ate -d tomorrow" \
   "[[ -""v name ]]" "s""tat -c %s f" "s""ed -E -i.bak 's/a/b/' f" "s""ed -e s/a/b/ -i f" \
   "g""rep -o -P x f" "read""link -n -f x" "d""ate -u -d tomorrow" "echo ${d}{1,,}"; do
-  expect fail "rule 4: nonportable: $probe" script recipes/draft-pr/probe.sh "$probe"
+  expect fail "rule 4: nonportable: $probe" script pstack-out-of-tree/recipes/draft-pr/probe.sh "$probe"
 done
-expect pass "rule 4: nonportable construct in a comment" script recipes/draft-pr/probe.sh "# never declare -""A here"
-expect pass "rule 4: nonportable construct with a complete exception" script recipes/draft-pr/probe.sh "declare -""A map  # check-repo: allow-nonportable ($OK_EXCEPTION)"
-expect fail "rule 4: nonportable construct with an impossible expiry date" script recipes/draft-pr/probe.sh "declare -""A map  # check-repo: allow-nonportable (reason: x; approved: PR #1; expires: 9999-99-99)"
-expect fail "rule 4: nonportable construct approved by no PR" script recipes/draft-pr/probe.sh "declare -""A map  # check-repo: allow-nonportable (reason: x; approved: me; expires: 2999-12-31)"
-expect fail "rule 4: nonportable construct with an expired exception" script recipes/draft-pr/probe.sh "declare -""A map  # check-repo: allow-nonportable (reason: x; approved: PR #1; expires: 2000-01-01)"
-expect pass "rule 4: portable look-alikes" script recipes/draft-pr/probe.sh "s""ed -n 's/i/j/p' f; d""ate +%Y-%m-%d; g""rep -E 'P' f; echo ${d}{name:-x}" \
+expect pass "rule 4: nonportable construct in a comment" script pstack-out-of-tree/recipes/draft-pr/probe.sh "# never declare -""A here"
+expect pass "rule 4: nonportable construct with a complete exception" script pstack-out-of-tree/recipes/draft-pr/probe.sh "declare -""A map  # check-repo: allow-nonportable ($OK_EXCEPTION)"
+expect fail "rule 4: nonportable construct with an impossible expiry date" script pstack-out-of-tree/recipes/draft-pr/probe.sh "declare -""A map  # check-repo: allow-nonportable (reason: x; approved: PR #1; expires: 9999-99-99)"
+expect fail "rule 4: nonportable construct approved by no PR" script pstack-out-of-tree/recipes/draft-pr/probe.sh "declare -""A map  # check-repo: allow-nonportable (reason: x; approved: me; expires: 2999-12-31)"
+expect fail "rule 4: nonportable construct with an expired exception" script pstack-out-of-tree/recipes/draft-pr/probe.sh "declare -""A map  # check-repo: allow-nonportable (reason: x; approved: PR #1; expires: 2000-01-01)"
+expect pass "rule 4: portable look-alikes" script pstack-out-of-tree/recipes/draft-pr/probe.sh "s""ed -n 's/i/j/p' f; d""ate +%Y-%m-%d; g""rep -E 'P' f; echo ${d}{name:-x}" \
   "s""ed -n p f | tr -d x; g""rep -q x f && ls -P"
-expect fail "rule 4: syntax error in a file with a non-ASCII name" script "recipes/draft-pr/caf$(printf '\303\251').sh" "if then"
+expect fail "rule 4: syntax error in a file with a non-ASCII name" script "pstack-out-of-tree/recipes/draft-pr/caf$(printf '\303\251').sh" "if then"
 
 # Rule 4: every dev/test-*.sh runs under /bin/bash.
 expect fail "rule 4: a dev test that skips lib/system-bash.sh" script dev/test-new.sh "echo hi"
+expect fail "rule 4: a framework test that skips lib/system-bash.sh" script pstack-out-of-tree/dev/test-new.sh "echo hi"
 
 # Rule 6: a dev test that runs scripts/ has a mktemp -d sandbox and its own HOME.
 expect fail "rule 6: a dev test that runs scripts/ with the real HOME" put dev/test-new.sh '#!/usr/bin/env bash' \
-  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'SANDBOX="$(mktemp -d)"' '"$SCRIPT_DIR/../scripts/install.sh"'
+  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'SANDBOX="$(mktemp -d)"' '"$SCRIPT_DIR/../pstack-out-of-tree/scripts/install.sh"'
+expect fail "rule 6: a framework test that runs scripts/ with the real HOME" put pstack-out-of-tree/dev/test-new.sh '#!/usr/bin/env bash' \
+  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/../../dev/lib/system-bash.sh"' 'SANDBOX="$(mktemp -d)"' '"$SCRIPT_DIR/../scripts/install.sh"'
 expect pass "rule 6: the same test with an isolated HOME" put dev/test-new.sh '#!/usr/bin/env bash' \
-  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'SANDBOX="$(mktemp -d)"' 'export HOME="$SANDBOX/home"' '"$SCRIPT_DIR/../scripts/install.sh"'
+  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'SANDBOX="$(mktemp -d)"' 'export HOME="$SANDBOX/home"' '"$SCRIPT_DIR/../pstack-out-of-tree/scripts/install.sh"'
 expect pass "rule 6: the same test with a complete exception" put dev/test-new.sh '#!/usr/bin/env bash' \
-  "# check-repo: allow-unsandboxed-test ($OK_EXCEPTION)" 'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' '"$SCRIPT_DIR/../scripts/install.sh" --help'
+  "# check-repo: allow-unsandboxed-test ($OK_EXCEPTION)" 'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' '"$SCRIPT_DIR/../pstack-out-of-tree/scripts/install.sh" --help'
 expect fail "rule 6: the same test with an exception missing approved" put dev/test-new.sh '#!/usr/bin/env bash' \
-  "# check-repo: allow-unsandboxed-test (reason: x; expires: 2999-12-31)" 'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' '"$SCRIPT_DIR/../scripts/install.sh" --help'
+  "# check-repo: allow-unsandboxed-test (reason: x; expires: 2999-12-31)" 'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' '"$SCRIPT_DIR/../pstack-out-of-tree/scripts/install.sh" --help'
 
 # Rule 7: no personal paths or credentials in any file a commit carries.
 fake36="$(printf 'a%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36)"
 expect fail "rule 7: a macOS home path in a README" add README.md "See /""Users/alice/src/app."
-expect fail "rule 7: a Linux home path in a script" add scripts/install.sh "# cache: /""home/alice/.cache"
+expect fail "rule 7: a Linux home path in a script" add pstack-out-of-tree/scripts/install.sh "# cache: /""home/alice/.cache"
 expect fail "rule 7: a GitHub token" add AGENTS.md "token: gh""p_$fake36"
-expect fail "rule 7: an API key" add recipes/README.md "key: s""k-$fake36"
+expect fail "rule 7: an API key" add pstack-out-of-tree/recipes/README.md "key: s""k-$fake36"
 expect fail "rule 7: a path in an untracked, unignored file" put notes/todo.md "/""Users/alice/x"
 expect pass "rule 7: a path in an ignored file" put .env "/""Users/alice/x"
 expect pass "rule 7: a path with a complete exception" add README.md "/""Users/alice/x  <!-- check-repo: allow-private-ref ($OK_EXCEPTION) -->"
-expect pass "rule 7: a home directory inside a test sandbox" add dev/test-install-wrapper.sh 'mkdir -p "$SANDBOX/home/alice" "${S}/home/bob"'
+expect pass "rule 7: a home directory inside a test sandbox" add pstack-out-of-tree/dev/test-install-wrapper.sh 'mkdir -p "$SANDBOX/home/alice" "${S}/home/bob"'
 expect fail "rule 7: a private repository URL" add README.md "Clone https://git""hub.com/acme-internal/app first."
-expect fail "rule 7: an SSH remote with a real owner" add recipes/README.md "git clone git@""git""hub.com:acme-internal/app.git"
+expect fail "rule 7: an SSH remote with a real owner" add pstack-out-of-tree/recipes/README.md "git clone git@""git""hub.com:acme-internal/app.git"
 expect fail "rule 7: a private repository URL beside a public one" add README.md "Fork https://git""hub.com/michael-denyer/pstack-claude into https://git""hub.com/acme-internal/pstack."
 expect pass "rule 7: a public owner and a placeholder owner" add README.md "See https://git""hub.com/michael-denyer/pstack-claude and git@""git""hub.com:<org>/app.git"
 expect pass "rule 7: placeholders and look-alikes" add README.md "Paths like /""Users/... or ~/x; task-slug-with-many-words-and-more."

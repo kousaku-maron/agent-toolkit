@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Development-only static checks that enforce the AGENTS.md Non-Negotiables
-# for this repository. Lives in dev/, not scripts/: scripts/ is what installed
-# machines and wrappers run through ~/.config/pstack-out-of-tree.
+# for this repository. Lives in dev/, not pstack-out-of-tree/scripts/, which
+# installed machines and wrappers run through ~/.config/pstack-out-of-tree.
 # Reads files only: it never runs install.sh or init-wrapper.sh and never
 # touches $HOME. Run it locally and in CI with the same command:
 #
@@ -104,24 +104,24 @@ for f in "${FILES[@]}"; do
   esac
 done
 
-# Rule 1: this repository never links or copies playbooks/ into its own
-# .agents/playbooks/.
-RULE1_FIX="Delete it: playbooks/wrapper-*.md are templates for wrapped repositories, and loading them here makes pstack require ./.pstack-wrapper (AGENTS.md rule 1)."
+# Rule 1: this repository never links or copies pstack-out-of-tree/playbooks/
+# into its own .agents/playbooks/.
+RULE1_FIX="Delete it: pstack-out-of-tree/playbooks/wrapper-*.md are templates for wrapped repositories, and loading them here makes pstack require ./.pstack-wrapper (AGENTS.md rule 1)."
 if [[ -L .agents/playbooks ]]; then
   fail ".agents/playbooks is a symlink. $RULE1_FIX"
 elif [[ -d .agents/playbooks ]]; then
   for e in .agents/playbooks/* .agents/playbooks/.[!.]*; do
     [[ -e "$e" || -L "$e" ]] || continue
     if [[ -L "$e" && "$(readlink "$e")" == *playbooks/* ]]; then
-      fail "$e links into playbooks/. $RULE1_FIX"
-    elif [[ -f "playbooks/${e##*/}" ]]; then
-      fail "$e copies playbooks/${e##*/}. $RULE1_FIX"
+      fail "$e links into pstack-out-of-tree/playbooks/. $RULE1_FIX"
+    elif [[ -f "pstack-out-of-tree/playbooks/${e##*/}" ]]; then
+      fail "$e copies pstack-out-of-tree/playbooks/${e##*/}. $RULE1_FIX"
     fi
   done
 fi
 
 # Rule 2: CLAUDE.md files are exactly the @AGENTS.md bridge.
-for f in CLAUDE.md wrapper-template/CLAUDE.md; do
+for f in CLAUDE.md pstack-out-of-tree/wrapper-template/CLAUDE.md; do
   if [[ ! -f "$f" ]]; then
     fail "$f is missing. It must contain exactly '@AGENTS.md' (AGENTS.md rule 2)."
   elif [[ "$(cat "$f")" != "@AGENTS.md" ]]; then
@@ -140,7 +140,7 @@ while IFS= read -r sheet; do
 done < <(find . -name .git -prune -o -name pstack-models.md -print)
 
 check_hits sheet-ref "references pstack-models.md" "Leave the sheet to /pstack:setup-pstack" 3 \
-  < <(grep -rn 'pstack-models' scripts wrapper-template 2>/dev/null || true)
+  < <(grep -rn 'pstack-models' pstack-out-of-tree/scripts pstack-out-of-tree/wrapper-template 2>/dev/null || true)
 
 # Rule 4: every shell script parses under the system bash (3.2 on macOS).
 for s in ${SHELL_FILES[@]+"${SHELL_FILES[@]}"}; do
@@ -184,19 +184,19 @@ nonportable "(^|[^[:alnum:]_])[d]ate$ARGS(-[a-zA-Z]*d|--date)" "BSD date cannot 
 nonportable '\[\[[[:space:]]+-[v][[:space:]]' "the -v test needs Bash 4.2; test \"\${name+set}\" instead"
 nonportable "(^|[^[:alnum:]_])[s]tat$ARGS-[a-zA-Z]*c" "BSD stat takes a different format flag than GNU stat; read a size with wc, or compare times with find -newer"
 
-# Rule 4: every dev/test-*.sh runs itself, and every script it starts through
-# `#!/usr/bin/env bash`, under /bin/bash (Bash 3.2 on macOS), even on CI
-# runners where a newer bash comes first on PATH.
-for t in dev/test-*.sh; do
+# Rule 4: every test-*.sh in dev/ and pstack-out-of-tree/dev/ runs itself, and
+# every script it starts through `#!/usr/bin/env bash`, under /bin/bash (Bash 3.2
+# on macOS), even on CI runners where a newer bash comes first on PATH.
+for t in dev/test-*.sh pstack-out-of-tree/dev/test-*.sh; do
   [[ -f "$t" ]] || continue
   grep -qE '^[[:space:]]*(\.|source)[[:space:]].*lib/system-bash\.sh' "$t" \
-    || fail "$t does not run under /bin/bash. Add '. \"\$SCRIPT_DIR/lib/system-bash.sh\"' right after it sets SCRIPT_DIR (AGENTS.md rule 4)."
+    || fail "$t does not run under /bin/bash. Source dev/lib/system-bash.sh through \$SCRIPT_DIR right after it sets SCRIPT_DIR (AGENTS.md rule 4)."
 done
 
-# Rule 6: a dev/test-*.sh that runs scripts/ works in a mktemp -d sandbox with
+# Rule 6: a test-*.sh that runs scripts/ works in a mktemp -d sandbox with
 # an isolated HOME. A test that cannot carries an allow-unsandboxed-test
 # exception on any line.
-for t in dev/test-*.sh; do
+for t in dev/test-*.sh pstack-out-of-tree/dev/test-*.sh; do
   [[ -f "$t" ]] || continue
   grep -q 'scripts/' "$t" || continue
   if grep -q 'mktemp -d' "$t" && grep -qE '^[[:space:]]*export HOME=' "$t"; then
@@ -204,7 +204,7 @@ for t in dev/test-*.sh; do
   fi
   marker="$(grep -n 'check-repo: allow-unsandboxed-test' "$t" | head -n 1 || true)"
   if [[ -z "$marker" ]]; then
-    fail "$t runs scripts/ without a sandbox. Create it with SANDBOX=\"\$(mktemp -d)\" and isolate HOME with export HOME=\"\$SANDBOX/home\" (copy the setup in dev/test-install-wrapper.sh), or, if it never writes outside its sandbox, $(exception_fix unsandboxed-test) (AGENTS.md rule 6)."
+    fail "$t runs scripts/ without a sandbox. Create it with SANDBOX=\"\$(mktemp -d)\" and isolate HOME with export HOME=\"\$SANDBOX/home\" (copy the setup in pstack-out-of-tree/dev/test-install-wrapper.sh), or, if it never writes outside its sandbox, $(exception_fix unsandboxed-test) (AGENTS.md rule 6)."
   else
     status="$(exception_status unsandboxed-test "${marker#*:}")"
     [[ "$status" != none ]] || status="has a malformed allow-unsandboxed-test exception"
