@@ -2,7 +2,7 @@
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-コーディングエージェント用の道具をまとめるリポジトリです。今入っている部品は、フレームワークの `pstack-out-of-tree` だけです。自作スキルも、別の部品として今後加えます。
+コーディングエージェント用の道具をまとめるリポジトリです。入っている部品は2つです。フレームワークの `pstack-out-of-tree` と、[`skills/`](./skills/) の自作スキルです。
 
 `pstack-out-of-tree` は、[michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) を**チーム管理リポジトリを一切汚さず（out-of-tree）**に運用するための、ラッパー＆オーバーレイ基盤です。
 
@@ -118,6 +118,10 @@ wrapper の `./guardrails/scope{1..4}*/` に実行可能なチェックを置き
 ## レシピ
 
 [`recipes/`](./recipes/README.ja.md) には、一部のチームにだけある決まり（例：PR を draft で作る、[`recipes/draft-pr/`](./recipes/draft-pr/README.ja.md)）を守らせる任意のガードレールを置いています。全 wrapper 共通のルールではないので、`install.sh` は入れません。使う wrapper に README の手順でコピーすると、それ以降はその wrapper のものになります。
+
+## スキル
+
+[`skills/`](./skills/) には、`/capture` など、どのリポジトリからも使える個人用スキルがあります。`pstack-out-of-tree` とは別に入れます。入れ方は [`skills/README.ja.md`](./skills/README.ja.md) にあります。
 
 ## このリポジトリ自身の CI
 
