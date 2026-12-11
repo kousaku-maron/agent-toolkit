@@ -31,7 +31,9 @@ check() {
   fi
 }
 # commands <readme> <heading>: prints the bash block under that heading.
-commands() { awk -v h="## $2" '$0 == h { on = 1 } on && /^```$/ { exit } on && code { print } on && /^```bash$/ { code = 1 }' "$1"; }
+# index(), not ==: macOS awk compares with the locale's collation, which takes
+# two different Japanese headings for equal.
+commands() { awk -v h="## $2" 'index($0, h) == 1 { on = 1 } on && /^```$/ { exit } on && code { print } on && /^```bash$/ { code = 1 }' "$1"; }
 home_entries() { (cd "$HOME" && find . ! -type d | LC_ALL=C sort); }
 
 for names in "README.md|Install|Uninstall" "README.ja.md|入れ方|外し方"; do
