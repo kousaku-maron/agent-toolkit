@@ -470,6 +470,9 @@ if [[ -n "$WRAPPER_DIR" ]]; then
   fi
 else
   if [[ "$CHECK_ONLY" == "0" ]]; then
+    # Run through $TOOL_LINK, the unresolved path would make the link point at
+    # itself. --wrapper keeps that path, so a wrapper outlives a moved checkout.
+    REPO_ROOT="$(CDPATH='' cd -- "$REPO_ROOT" && pwd -P)"
     note_moved_checkout
     link_safe "$REPO_ROOT" "$TOOL_LINK"
     cleanup_legacy_global_playbooks
