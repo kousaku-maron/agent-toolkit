@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Sourced by every dev/test-*.sh right after it sets SCRIPT_DIR (dev/check-repo.sh
+# Sourced by every test-*.sh right after it sets SCRIPT_DIR (dev/check-repo.sh
 # enforces it). Runs the test, and every `#!/usr/bin/env bash` script it starts,
 # under /bin/bash: Bash 3.2 on macOS, the bash users get, even where a newer
 # bash comes first on PATH (CI's macOS runners, Homebrew).

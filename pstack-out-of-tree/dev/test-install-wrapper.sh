@@ -5,10 +5,10 @@ set -euo pipefail
 # bring an existing wrapper's shims up to date. Runs under mktemp -d with an
 # isolated HOME, so it never touches the developer's real configuration.
 #
-#   ./dev/test-install-wrapper.sh
+#   ./pstack-out-of-tree/dev/test-install-wrapper.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
-. "$SCRIPT_DIR/lib/system-bash.sh"
+. "$SCRIPT_DIR/../../dev/lib/system-bash.sh"
 REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 INSTALL="$REPO_ROOT/scripts/install.sh"
 SANDBOX="$(mktemp -d)"
@@ -181,6 +181,24 @@ check "foreign core.hooksPath without --force fails" test "$rc" -ne 0
 check "foreign core.hooksPath without --force is kept" test "$(git -C "$W" config --local --get core.hooksPath)" = "$SANDBOX/my-hooks"
 "$INSTALL" --wrapper "$W" --force >"$SANDBOX/out12.txt" 2>&1 && rc=0 || rc=$?
 check "foreign core.hooksPath with --force is replaced" test "$(git -C "$W" config --local --get core.hooksPath)" = "$REPO_ROOT/scripts/git-hooks"
+
+# 7b. Links to the checkout root, from before this folder moved out of it, are
+# repaired without --force.
+OLD_ROOT="${REPO_ROOT%/*}"
+mkdir -p "$HOME/.config" "$HOME/.agents/playbooks"
+ln -sfn "$OLD_ROOT" "$HOME/.config/pstack-out-of-tree"
+ln -s "$OLD_ROOT/playbooks/wrapper-pr.md" "$HOME/.agents/playbooks/wrapper-pr.md"
+"$INSTALL" >"$SANDBOX/out12b.txt" 2>&1 && rc=0 || rc=$?
+check "install.sh repairs a link to the checkout root" test "$rc" -eq 0 -a "$(readlink "$HOME/.config/pstack-out-of-tree")" = "$REPO_ROOT"
+check "install.sh names the step for wrappers that link there too" grep -q 'install.sh --wrapper <wrapper-dir>' "$SANDBOX/out12b.txt"
+check "install.sh removes an old global playbook link" test ! -L "$HOME/.agents/playbooks/wrapper-pr.md"
+"$INSTALL" >"$SANDBOX/out12c.txt" 2>&1 && rc=0 || rc=$?
+check "a second install.sh changes nothing and gives no note" sh -c "test $rc -eq 0 && ! grep -q 'moved to' '$SANDBOX/out12c.txt'"
+git -C "$W" config --local core.hooksPath "$OLD_ROOT/scripts/git-hooks"
+ln -sfn "$OLD_ROOT/playbooks/wrapper-pr.md" "$W/.agents/playbooks/wrapper-pr.md"
+"$INSTALL" --wrapper "$W" >"$SANDBOX/out12d.txt" 2>&1 && rc=0 || rc=$?
+check "--wrapper repairs a core.hooksPath in the checkout root" test "$rc" -eq 0 -a "$(git -C "$W" config --local --get core.hooksPath)" = "$REPO_ROOT/scripts/git-hooks"
+check "--wrapper repairs a playbook link to the checkout root" test -f "$W/.agents/playbooks/wrapper-pr.md"
 
 # 8. The managed AGENTS.md block follows the template; Project Notes stay yours.
 git -C "$W" config --local core.hooksPath "$REPO_ROOT/scripts/git-hooks"

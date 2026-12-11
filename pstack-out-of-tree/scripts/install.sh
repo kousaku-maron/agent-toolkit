@@ -62,6 +62,15 @@ link_safe() {
   fi
 }
 
+# This folder used to be the checkout root, and init-wrapper.sh run from a
+# checkout links a wrapper's playbooks and core.hooksPath there by absolute
+# path. Git says nothing about a hooksPath that does not exist.
+note_moved_checkout() {
+  [[ -L "$TOOL_LINK" && "$TOOL_LINK" -ef "$REPO_ROOT/.." ]] || return 0
+  echo "NOTE: pstack-out-of-tree moved to $REPO_ROOT. A wrapper that links to its old place has no wrapper playbooks and no git hook until you run this once for it:"
+  echo "  $TOOL_LINK/scripts/install.sh --wrapper <wrapper-dir>"
+}
+
 cleanup_legacy_global_playbooks() {
   [[ -d "$LEGACY_AGENTS_PLAYBOOKS_DIR" ]] || return 0
   local dst target
@@ -70,7 +79,7 @@ cleanup_legacy_global_playbooks() {
     dst="$LEGACY_AGENTS_PLAYBOOKS_DIR/$(basename "$pb")"
     if [[ -L "$dst" ]]; then
       target="$(readlink "$dst")"
-      if [[ "$target" == "$pb" || "$target" == "$REPO_ROOT/playbooks/"* ]]; then
+      if [[ "$target" == "$REPO_ROOT/playbooks/"* || "$target" == "${REPO_ROOT%/*}/playbooks/"* ]]; then
         rm -f "$dst"
         echo "Removed legacy global link: $dst (playbooks now live per-wrapper in .agents/playbooks/)"
       fi
@@ -361,6 +370,8 @@ install_wrapper_git_hooks() {
   if [[ -n "$current" && "$current" != "$hooks_dir" ]]; then
     if [[ -d "$current" && "$(CDPATH='' cd -- "$current" && pwd -P)" == "$(CDPATH='' cd -- "$hooks_dir" && pwd -P)" ]]; then
       :
+    elif [[ ! -e "$current" && "${current%/scripts/git-hooks}/pstack-out-of-tree/scripts/git-hooks" -ef "$hooks_dir" ]]; then
+      : # this folder's place before it moved, see note_moved_checkout
     elif [[ "$FORCE" != "1" ]]; then
       echo "SKIP: $WRAPPER_DIR already sets core.hooksPath=$current (pass --force to point it at $hooks_dir)." >&2
       SYNC_SKIPPED="1"
@@ -459,6 +470,7 @@ if [[ -n "$WRAPPER_DIR" ]]; then
   fi
 else
   if [[ "$CHECK_ONLY" == "0" ]]; then
+    note_moved_checkout
     link_safe "$REPO_ROOT" "$TOOL_LINK"
     cleanup_legacy_global_playbooks
   fi
@@ -477,7 +489,7 @@ Install it in your runtime (e.g. Claude Code / Codex / Antigravity):
   Claude Code:
     /plugin marketplace add michael-denyer/pstack-claude
     /plugin install pstack@pstack-claude
-Then rerun: ./scripts/install.sh --check-only
+Then rerun: ./pstack-out-of-tree/scripts/install.sh --check-only
 EOF
 fi
 

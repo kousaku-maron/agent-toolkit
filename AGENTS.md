@@ -1,15 +1,15 @@
 # agent-toolkit Agent Rules
 
-This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework itself (NOT a wrapped team repository), and self-written agent skills under `skills/`, a separate component. Develop it directly with standard `pstack` workflows. Before you call a change done, run `./dev/run-all.sh` (the command CI runs). Each failure names the rule below and the fix.
+This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework itself under `pstack-out-of-tree/` (NOT a wrapped team repository), and self-written agent skills under `skills/`, a separate component. `dev/` holds the checks for the whole repository and the skills, and `pstack-out-of-tree/dev/` the framework's tests. Develop it directly with standard `pstack` workflows. Before you call a change done, run `./dev/run-all.sh` (the command CI runs). Each failure names the rule below and the fix.
 
 ## Non-Negotiables
 
-1. **No `playbooks/` links or copies in this repository's `.agents/playbooks/`.** `playbooks/wrapper-*.md` are templates for wrapped repositories.
-2. **`AGENTS.md` is the single source of truth; `CLAUDE.md` is exactly `@AGENTS.md`.** The same holds for `wrapper-template/`.
+1. **No `pstack-out-of-tree/playbooks/` links or copies in this repository's `.agents/playbooks/`.** `pstack-out-of-tree/playbooks/wrapper-*.md` are templates for wrapped repositories.
+2. **`AGENTS.md` is the single source of truth; `CLAUDE.md` is exactly `@AGENTS.md`.** The same holds for `pstack-out-of-tree/wrapper-template/`.
 3. **Leave every `pstack-models.md` to `pstack-claude`'s `/setup-pstack`.** The one sheet this repository ships is `./.claude/pstack-models.md` (`session hook: on`). Codex and Antigravity read only the global sheet, so invoke poteto-mode explicitly there.
 4. **Shell scripts run on macOS Bash 3.2 and Linux/WSL2.**
-5. **Playbooks anchor to pstack's bundled playbooks.** CI does not check this. After any change under `playbooks/`, run `./scripts/install.sh --check-only` (needs the pstack-claude plugin) and confirm `Every project playbook matches this pstack's playbooks.`.
-6. **Tests never touch the developer's real `~/.claude/`, `~/.config/`, or `~/.agents/`.** Run them in `mktemp -d` with an isolated `HOME`, as `dev/test-install-wrapper.sh` does. The check only sees whether a test sets that up.
+5. **Playbooks anchor to pstack's bundled playbooks.** CI does not check this. After any change under `pstack-out-of-tree/playbooks/`, run `./pstack-out-of-tree/scripts/install.sh --check-only` (needs the pstack-claude plugin) and confirm `Every project playbook matches this pstack's playbooks.`.
+6. **Tests never touch the developer's real `~/.claude/`, `~/.config/`, or `~/.agents/`.** Run them in `mktemp -d` with an isolated `HOME`, as `pstack-out-of-tree/dev/test-install-wrapper.sh` does. The check only sees whether a test sets that up.
 7. **Public OSS hygiene.** No company, client, or product names anywhere in this repository. Checks catch home paths, tokens, and repository URLs, not names.
 8. **Write PR titles, descriptions, and comments in Japanese.** Use no `feat(scope):`-style title prefix. Keep headings such as `## Why`, and commit messages, in English.
 
@@ -17,13 +17,13 @@ This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework 
 
 | Rule | Enforced by |
 |------|-------------|
-| 1. No `playbooks/` links | `dev/check-repo.sh` |
+| 1. No `pstack-out-of-tree/playbooks/` links | `dev/check-repo.sh` |
 | 2. `CLAUDE.md` is `@AGENTS.md` | `dev/check-repo.sh` |
 | 3. No `pstack-models.md` but the root sheet | `dev/check-repo.sh` |
 | 4. Bash 3.2 portability | `dev/check-repo.sh` (`bash -n`, `shellcheck`, GNU-only flags, `lib/system-bash.sh` in tests) |
-| 5. Playbook anchors | `./scripts/install.sh --check-only`, local only |
-| 6. Sandbox all tests | `dev/check-repo.sh` (a test that runs `scripts/` sets up `mktemp -d` and `export HOME=`) |
+| 5. Playbook anchors | `./pstack-out-of-tree/scripts/install.sh --check-only`, local only |
+| 6. Sandbox all tests | `dev/check-repo.sh` (a test in either `dev/` that runs `scripts/` sets up `mktemp -d` and `export HOME=`) |
 | 7. Public OSS hygiene | `dev/check-repo.sh` (home paths, tokens, GitHub owners outside `PUBLIC_OWNERS`); names: Text only |
-| 8. Japanese PRs | `recipes/ja-pr/ja-pr-gate.sh` (PreToolUse hook in `.claude/settings.json`), Claude Code only; Codex, Antigravity, heading language, and commit messages: Text only |
+| 8. Japanese PRs | `pstack-out-of-tree/recipes/ja-pr/ja-pr-gate.sh` (PreToolUse hook in `.claude/settings.json`), Claude Code only; Codex, Antigravity, heading language, and commit messages: Text only |
 
 `dev/test-check-repo.sh` proves each `dev/check-repo.sh` row fails on a real violation. When a correction repeats a Text only rule, add a check in the same change and update its row.

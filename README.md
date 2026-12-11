@@ -2,138 +2,23 @@
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-A toolkit for coding agents. It holds two components: the `pstack-out-of-tree` framework, and self-written agent skills under [`skills/`](./skills/).
+Tools for coding agents.
 
-`pstack-out-of-tree` is an out-of-tree wrapper and overlay framework for running [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against team-managed repositories with **zero team-repo pollution**.
+| Folder | What it holds | Start here |
+|--------|---------------|------------|
+| [`pstack-out-of-tree/`](./pstack-out-of-tree/) | A framework for running [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against a team's repository without adding files to it | [Quick Start](./pstack-out-of-tree/README.md#quick-start) |
+| [`skills/`](./skills/) | Agent skills that work from any repository, such as `/capture` | [Install](./skills/README.md#install) |
 
-Instead of forking `pstack` (550+ files), `pstack-out-of-tree` stays tiny and layers cleanly on top of `pstack-claude` using per-wrapper **Project Playbooks** (`<wrapped_target_repo>/.agents/playbooks/`) and a private **Wrapper Repository (`<wrapped_target_repo>`)** around each product repo. It works across **Claude Code**, **Codex**, **Antigravity (`agy`)**, and other `AGENTS.md`-compatible harnesses, and intentionally leaves `pstack-claude`'s own model and `session hook` configuration untouched.
+The two install separately, and neither needs the other.
 
----
+## Develop this repository
 
-## Architecture (3 Layers)
-
-| Layer | Repository / Location | Purpose |
-| :--- | :--- | :--- |
-| **1. Engine** | [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude) (installed directly as a plugin) | `poteto-mode`, 22 playbooks, 24 principles, `deslop`, `thermos`, `watch-pr`, `SessionStart` routing hook, `/setup-pstack` |
-| **2. Overlay & Framework** | **`pstack-out-of-tree`** (in this repo) | Cross-repo playbook extensions (`playbooks/`), wrapper scaffolding (`wrapper-template/`), and generic out-of-tree gates (`scripts/`) |
-| **3. Product Wrapper** | `<wrapped_target_repo>/` (one private repo per product) | Repo-specific `AGENTS.md` (+ 1-line `CLAUDE.md` bridge), `.agents/playbooks/` symlinks, `.claude/skills/verify/`, 4-scope `./guardrails/` rules & exceptions, `./worktrees/`, and gitignored `./<repo>/` |
-
----
-
-## Quick Start
-
-### 1. Install `pstack-claude` in your harness
-
-In Claude Code:
-```text
-/plugin marketplace add michael-denyer/pstack-claude
-/plugin install pstack@pstack-claude
-```
-
-*(For Codex, Antigravity, Pi, Copilot, etc., follow the install commands in [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude).)*
-
-### 2. Install this overlay (macOS / Linux / Windows (WSL2))
+[`AGENTS.md`](./AGENTS.md) holds the rules. Before you open a pull request, run every check and test with the command CI runs:
 
 ```bash
-./scripts/install.sh
+./dev/run-all.sh
 ```
 
-This does only two things (it never modifies `~/.claude/pstack-models.md` or other runtime configs):
-- Links `~/.config/pstack-out-of-tree` → this checkout
-- Runs `pstack-claude`'s `check-playbooks.mjs` (when installed as a Claude Code plugin or through `npx open-pstack`) to verify every `playbooks/wrapper-*.md` anchor matches upstream.
-
-### 3. Wrap a team repository
-
-```bash
-./scripts/init-wrapper.sh ~/Workspace/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
-cd ~/Workspace/wrap-my-app
-claude   # or codex / your preferred AGENTS.md-compatible harness
-```
-
-Each wrapper gets its own gitignored `.agents/playbooks/wrapper-*.md` symlinks, so non-wrapper repositories never see wrapper playbooks. When cloning an existing wrapper repo on another machine, re-link its playbooks once:
-
-```bash
-~/.config/pstack-out-of-tree/scripts/install.sh --wrapper .
-```
-
-Always launch your coding agent from `<wrapped_target_repo>/` (never from inside `./<repo>/` or `./worktrees/<task>`).
-
----
-
-## Recommended `session hook` Setup (Optional)
-
-`pstack-out-of-tree` does not override `pstack-claude`'s default `session hook` or model configuration—configure those with `pstack-claude`'s own `/setup-pstack` (or `$setup-pstack` on Codex).
-
-If you only want automatic `poteto-mode` routing in specific repositories while keeping ordinary repos as plain sessions:
-
-1. **Global sheet → `session hook: off`**
-   - Run `/pstack:setup-pstack` (user sheet) and turn the session hook **off** (`~/.claude/pstack-models.md`, `~/.codex/pstack-models.md`, or `~/.gemini/config/pstack-models.md`). Ordinary repos stay untouched unless you explicitly invoke `poteto-mode`.
-2. **Per-repository sheet → `session hook: on` (Claude Code / Pi)**
-   - In runtimes that support repository-level override sheets (Claude Code, Pi), run `/pstack:setup-pstack` → **project sheet** with `session hook: on` inside each `<wrapped_target_repo>` (and any repo you always develop with `pstack`).
-   - This repository (`agent-toolkit`) already commits this project sheet (`.claude/pstack-models.md`, `session hook: on`), so Claude Code sessions in it always run with poteto-mode. It is the only sheet this repository ships (AGENTS.md rule 3). Codex and Antigravity still read only their global sheet, so invoke poteto-mode explicitly when developing this repository there.
-   - Because `CLAUDE.md` already contains `@AGENTS.md`, `setup-pstack` safely appends `@.claude/pstack-models.md` without shadowing `AGENTS.md`.
-3. **Global-only runtimes (Codex / Antigravity)**
-   - These runtimes read only their global `pstack-models.md`. Keep `session hook: off` globally and invoke `$poteto-mode` / `/poteto-mode` explicitly when working in a wrapper (or leave it `on` globally—wrapper playbooks still stay isolated inside each wrapper's `.agents/playbooks/`).
-
----
-
-## Upgrading `pstack-out-of-tree`
-
-```bash
-git -C ~/.config/pstack-out-of-tree pull
-~/.config/pstack-out-of-tree/scripts/install.sh --wrapper <wrapped_target_repo>   # once per existing wrapper
-```
-
-Rerunning `install.sh --wrapper` syncs the wrapper's `scripts/` shims, removes replaced shims (`scripts/guardrail-runner` was renamed to `scripts/guardrail-runner.sh`, and `scripts/cleanliness-gate.sh` merged into it), rewrites the managed block at the top of the wrapper's `AGENTS.md` from `wrapper-template/AGENTS.md` (your `## Project Notes` below it are never touched; a wrapper created before the block existed needs one `--force` run, which keeps its old text under `## Legacy Notes`), makes the wrapper's `CLAUDE.md` import `@AGENTS.md` because Claude Code reads only `CLAUDE.md` (a `CLAUDE.md` that holds rules instead, from a wrapper created before `AGENTS.md`, needs one `--force` run, which keeps its other `@` imports and moves its text to `## Legacy Notes (from CLAUDE.md)` in `AGENTS.md`), prints any stale references left in the wrapper's `AGENTS.md` or `guardrails/` for you to fix, registers the harness hooks, and blocks worktrees of the wrapper repository itself (product worktrees come from `./<repo>/`). The hooks live in the wrapper's `.claude/settings.json` (a Claude Code `WorktreeCreate` hook that stops Agent worktree isolation, which runs `git worktree add` with git hooks disabled) and in `.claude/settings.json`, `.codex/hooks.json` and `.agents/hooks.json` (a PreToolUse gate for Claude Code, Codex and Antigravity that runs the guardrail runner before `git push` and `gh pr create`, stops `gh pr` commands aimed at the wrapper, and asks a human before merges and force-pushes). A hook file you already edited is reported, not rewritten: add the entries, or set the matcher, from the same file under `wrapper-template/` by hand. Codex runs the gate only after you trust it in `/hooks`, and again whenever the file changes. The wrapper's `core.hooksPath` points at `scripts/git-hooks/` to stop a plain `git worktree add`. A shim or managed block you edited locally is kept unless you pass `--force`, which backs it up as `*.bak`. Commit the resulting changes in each wrapper.
-
-### Pull request and issue text
-
-The gate denies a pull request or issue title, description or comment that goes to the team's repository and mentions what only the wrapper holds: `guardrail-runner`, `wrapper の ...`, `wrapper artifacts/`, or an `artifacts/<name>` that exists in the wrapper and not in the team's repository. Teammates cannot open any of it. It reads `gh pr` and `gh issue` (`create`, `edit`, `comment`), `gh pr review`, `gh api` writes to the pull request, issue, comment and review endpoints, and MCP tools whose names contain `pull_request`, `issue` or `pending_review`. Text for the wrapper's own repository or another one passes. When the repository is in a shell variable, the gate takes it for the team's repository, and its message asks for a literal `owner/name` if it is another one. It also denies `gh api -f body=@notes.md`, which posts the file name as the text: `-F` reads the file.
-
-When the team's repository turns Claude's attribution off in its `.claude/settings.json` (`attribution`, or the older `includeCoAuthoredBy: false`), the gate enforces that, because Claude Code reads only the settings of the wrapper it starts in. It denies a `git commit` message and a pull request description that hold a `Co-Authored-By: Claude ... <noreply@anthropic.com>` or `Generated with Claude Code` line, and a `git push` of such commits that no remote has yet. `commit`, `pr` and `sessionUrl` (the `Claude-Session:` link) count separately. It reads the file of the repository or worktree the command works on, every time. A missing key, a custom text and a file that is not valid JSON change nothing, as in Claude Code.
-
-Limits: the gate reads the command as text before it runs.
-
-- It does not see text sent by a script or an alias, through `gh api graphql`, or to a `gh api` endpoint that is one shell variable as a whole.
-- It does not check `gh pr close --comment`, `gh issue close --comment` or `gh pr merge --body`.
-- It passes text it cannot read: a body file that a script or an in-place edit in the same command changes, a path or body in a variable set in a loop or a branch, and text piped from a command other than `cat`, `echo` and `printf`. It follows variables the same command sets and files it writes with a here-document, `echo` or `printf`.
-- It sees a signed commit message from an editor, a script or a heredoc it cannot follow only at `git push`. A push is judged by the commits as they are before the whole command runs, so a script that commits followed by `&& git push` can slip through, and `git commit --amend && git push` is denied until the push runs as a command of its own. It does not read `.claude/settings.local.json`, the commit messages that `gh pr create --fill` copies, or commits that MCP tools make.
-- `wrapper の` also catches prose about a UI wrapper. Name the component instead, as in `` `CardWrapper` の``.
-
-## Writing Wrapper Checks
-
-Put executable checks under the wrapper's `./guardrails/scope{1..4}*/`; `./scripts/guardrail-runner.sh --help` lists the environment they get. A check can source `"$GUARDRAIL_HELPERS"` (shipped with this repository, so `git pull` updates it) for these helpers:
-
-- `guardrail_finding <rule> <path> <key> <message>`: reports one finding and returns 0 when an exception in `./guardrails/exceptions.yaml` covers it, 1 otherwise. On a violation it prints the message and the key. Build the key from the finding's content, not its line number (for example the offending line's text), so it stays the same when lines move. An exception covers the finding when its `rule` and `path` match exactly and it has `reason`, `approved_by`, and an unexpired `expires`. An entry without `match` covers the whole file. An entry with `match:` and `max:` (always together; `max` is an integer of 1 or more) covers only findings whose key contains `match` (case-sensitive plain text, no wildcards or regular expressions), and at most `max` of them; one more fails the runner. After all checks, the runner warns about an entry with `match` that covered nothing while its path is in the diff (with `--scope all` only), so a stale entry gets noticed without failing other branches that share `exceptions.yaml`.
-- `guardrail_excepted <rule> <path>`: succeeds for an exact entry without `match` in `./guardrails/exceptions.yaml` with `reason`, `approved_by`, and an unexpired `expires`, the same rules as the built-in `cleanliness-gate` exceptions.
-- `guardrail_ratchet <name> <count> [<violations-file>]`: the Scope 4 ratchet. It fails when the count exceeds the baseline for the merge base, and lists the new violations when you pass a file. A count of 0 always passes (Strict 0). With no baseline it fails until a human runs `--update-baseline`, which records the current count.
-- `guardrail_diff_matches [--added|--removed] [--path <pathspec>]... <ERE>`: returns 0 when a line of the diff from the merge base (untracked files included) matches the extended regular expression, 1 when none does, and 2 when `git` fails. Use it instead of `git diff | grep -q`, which under `set -o pipefail` turns a match into "no match" when `grep` exits early.
-
-A check exits 0 to pass and 75 when it could not run on this machine (no toolchain, no Docker). The runner counts 75 as `not checked`, apart from passes and requires skips, and prints a WARN with the check's last lines. `--fail-unchecked` or `GUARDRAIL_FAIL_UNCHECKED=1` makes it a failure. Any other exit code fails. The runner prints each check's duration and appends it to `./artifacts/guardrail-timings.tsv`. For checks on Go code, including wrapper tests run with `go test -overlay`, read [`docs/wrapper-checks-go.md`](./docs/wrapper-checks-go.md).
-
-A check that needs product code not yet on every branch (for example a test of a feature still on its branch) can wait for it. Add a `requires` entry to `exceptions.yaml` with the check's file name without the extension as `rule`, `- file: "<path>"` and `- grep: { path: "<path>", text: "<fixed text>" }` items (all must hold; both `grep` values double-quoted, no wildcards), and `reason`, `approved_by`, `expires`. Until the target holds every item, the runner skips the check and counts it in its summary (`N skipped by requires`). An item that the merge base has but the target lacks fails the check instead, since the branch deleted or renamed it. A malformed, incomplete, or expired entry fails the run. Once every item is present the check runs. When every item is in the merge base too, the feature has merged, so the runner warns that the entry is unused: remove it then. On the feature branch itself (and PRs stacked on it) the check runs without that warning, because branches cut from main still need the entry.
-
-New wrappers get one disabled example of each, `guardrails/scope1-diff/example-no-raw-sql.sh` and `guardrails/scope4-invariants/example-todo-ratchet.sh`: `chmod +x` one to turn it on. Copy the `match:` example in the template's `exceptions.yaml` to allow one finding instead of a whole file. Examples belong to the wrapper, so `install.sh --wrapper` does not sync them.
-
-## Recipes
-
-[`recipes/`](./recipes/) holds optional guardrails for conventions only some teams have, such as opening pull requests as drafts ([`recipes/draft-pr/`](./recipes/draft-pr/)). They are not common wrapper rules, so `install.sh` never installs them: copy one into a wrapper as its README says, and it belongs to that wrapper from then on.
-
-## Skills
-
-[`skills/`](./skills/) holds personal skills that work from any repository, such as `/capture`. They install from this repository's Claude Code marketplace, separately from `pstack-out-of-tree`. [`skills/README.md`](./skills/README.md) has the commands.
-
-## This Repository's CI
+It runs the checks for the whole repository and the skills in `dev/`, and the framework's tests in `pstack-out-of-tree/dev/`.
 
 `.github/workflows/dependabot-auto-merge.yml` merges Dependabot's patch and minor updates to this repository's own actions once every other check on the pull request has passed, and leaves major updates for a person. It runs only in this repository and does nothing for wrappers.
-
-## Upgrading `pstack-claude`
-
-```bash
-claude plugin update pstack@pstack-claude
-./scripts/install.sh --check-only
-```
-
-If an upstream playbook wording changes, `check-playbooks.mjs` fails loudly with the exact unanchored line so you can update the matching `playbooks/wrapper-*.md` file without guessing.
-
-See [`CUSTOMIZATION_POLICY.md`](./CUSTOMIZATION_POLICY.md) for the governing constraints (A–D) and parallel worktree rules.
