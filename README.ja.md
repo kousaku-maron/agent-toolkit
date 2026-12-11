@@ -121,7 +121,7 @@ wrapper の `./guardrails/scope{1..4}*/` に実行可能なチェックを置き
 
 ## スキル
 
-[`skills/`](./skills/) には、`/capture` など、どのリポジトリからも使える個人用スキルがあります。`pstack-out-of-tree` とは別に入れます。入れ方は [`skills/README.ja.md`](./skills/README.ja.md) にあります。
+[`skills/`](./skills/) には、`/capture` など、どのリポジトリからも使える個人用スキルがあります。このリポジトリの Claude Code 用 marketplace から、`pstack-out-of-tree` とは別に入れます。入れ方は [`skills/README.ja.md`](./skills/README.ja.md) にあります。
 
 ## このリポジトリ自身の CI
 

@@ -121,7 +121,7 @@ New wrappers get one disabled example of each, `guardrails/scope1-diff/example-n
 
 ## Skills
 
-[`skills/`](./skills/) holds personal skills that work from any repository, such as `/capture`. They install separately from `pstack-out-of-tree`, as [`skills/README.md`](./skills/README.md) says.
+[`skills/`](./skills/) holds personal skills that work from any repository, such as `/capture`. They install from this repository's Claude Code marketplace, separately from `pstack-out-of-tree`. [`skills/README.md`](./skills/README.md) has the commands.
 
 ## This Repository's CI
 

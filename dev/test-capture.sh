@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tests what skills/capture promises without a browser: the documented install
-# and uninstall commands, that only the user can start it, the clear error when
-# Playwright is missing, and how a comparison lines up its two takes. The
-# videos need a browser: skills/capture/example/ holds the page and scenarios.
+# Tests what skills/capture promises without a browser: that only the user can
+# start it, the clear error when Playwright is missing, and how the two takes of
+# a comparison and the fast-forwards are timed. dev/test-marketplace.sh covers
+# the install. The videos need a browser: skills/capture/example/ holds the page
+# and scenarios.
 #
 #   ./dev/test-capture.sh
 
@@ -15,7 +16,7 @@ SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 export HOME="$SANDBOX/home"
 mkdir -p "$HOME"
-unset XDG_CACHE_HOME CLAUDE_CONFIG_DIR
+unset XDG_CACHE_HOME
 cd "$ROOT"
 FAILURES=0
 
@@ -30,24 +31,6 @@ check() {
     FAILURES=$((FAILURES + 1))
   fi
 }
-# commands <readme> <heading>: prints the bash block under that heading.
-# index(), not ==: macOS awk compares with the locale's collation, which takes
-# two different Japanese headings for equal.
-commands() { awk -v h="## $2" 'index($0, h) == 1 { on = 1 } on && /^```$/ { exit } on && code { print } on && /^```bash$/ { code = 1 }' "$1"; }
-home_entries() { (cd "$HOME" && find . ! -type d | LC_ALL=C sort); }
-
-for names in "README.md|Install|Uninstall" "README.ja.md|入れ方|外し方"; do
-  IFS='|' read -r readme install uninstall <<<"$names"
-  commands "skills/$readme" "$install" >"$SANDBOX/install.sh"
-  commands "skills/$readme" "$uninstall" >"$SANDBOX/uninstall.sh"
-  /bin/bash -eu "$SANDBOX/install.sh"
-  /bin/bash -eu "$SANDBOX/install.sh"
-  check "$readme: installing twice adds only the skill link" test "$(home_entries)" = "./.claude/skills/capture"
-  check "$readme: the link reaches SKILL.md" test -f "$HOME/.claude/skills/capture/SKILL.md"
-  check "$readme: installing leaves the checkout alone" test ! -e skills/capture/capture
-  /bin/bash -eu "$SANDBOX/uninstall.sh"
-  check "$readme: uninstalling removes everything" test -z "$(home_entries)"
-done
 
 frontmatter="$(awk 'NR > 1 && /^---$/ { exit } NR > 1' skills/capture/SKILL.md)"
 check "the model cannot start /capture by itself" grep -qx 'disable-model-invocation: true' <<<"$frontmatter"
