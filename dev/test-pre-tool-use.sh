@@ -262,6 +262,215 @@ git -C "$W/app" remote remove origin
 text deny "a team repository with no remote: any name but the wrapper's" "gh pr comment 3 -R o/team --body '$BAD'"
 text allow "a team repository with no remote: the wrapper's own name" "gh pr comment 3 -R o/wrapper --body '$BAD'"
 
+# The team's attribution settings. Claude Code reads only the project settings of
+# the folder it starts in, the wrapper, so the gate applies the team's.
+git -C "$W/app" remote add origin "git@$GH:o/team.git"
+TRAILER='Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
+PRLINE='🤖 Generated with [Claude Code](https://claude.com/claude-code)'
+LINK='https://claude.ai/code/session_01AbCdEf'
+OFF='{"attribution":{"commit":"","pr":"","sessionUrl":false}}'
+settings() {
+  # settings <json> [<root>]: writes the settings file of a repository or worktree
+  mkdir -p "${2:-$W/app}/.claude"
+  printf '%s\n' "$1" > "${2:-$W/app}/.claude/settings.json"
+}
+SIGNED="git commit -m \"\$(cat <<'EOF'
+Fix login
+
+$TRAILER
+EOF
+)\""
+SIGNED_PR="gh pr create --title x --body \"\$(cat <<'EOF'
+## Why
+Login fails.
+
+$PRLINE
+EOF
+)\""
+LINKED="git commit -m 'Fix login' -m 'Claude-Session: $LINK'"
+LINKED_PR="gh pr create --title x --body 'Fix login
+
+$LINK'"
+matrix() {
+  # matrix <settings> <commit> <pr> <link in a commit> <link in a pr>
+  settings "$1"
+  text "$2" "attribution: a signed commit under $1" "$SIGNED"
+  text "$3" "attribution: a signed pull request under $1" "$SIGNED_PR"
+  text "$4" "attribution: a session link in a commit under $1" "$LINKED"
+  text "$5" "attribution: a session link in a pull request under $1" "$LINKED_PR"
+}
+rm -rf "$W/app/.claude"
+text allow "attribution: a signed commit without a settings file" "$SIGNED"
+text allow "attribution: a signed pull request without a settings file" "$SIGNED_PR"
+matrix "$OFF" deny deny deny deny
+matrix '{"attribution":false}' deny deny deny deny
+matrix '{"attribution":true}' allow allow allow allow
+matrix '{"permissions":{"allow":["Bash(ls)"]},"model":"x"}' allow allow allow allow
+matrix '{"attribution":{"commit":""}}' deny allow allow allow
+matrix '{"attribution":{"pr":""}}' allow deny allow allow
+matrix '{"attribution":{"sessionUrl":false}}' allow allow deny deny
+matrix '{"attribution":{"commit":"Made with AI\n\nCo-Authored-By: AI <ai@example.com>","pr":"","sessionUrl":true}}' allow deny allow allow
+matrix '{"includeCoAuthoredBy":false}' deny deny allow allow
+matrix '{"includeCoAuthoredBy":true}' allow allow allow allow
+matrix '{"includeCoAuthoredBy":false,"attribution":{"pr":""}}' allow deny allow allow
+matrix '{"includeCoAuthoredBy":false,"attribution":{"sessionUrl":false}}' deny deny deny deny
+matrix '{"env":{"attribution":false,"includeCoAuthoredBy":false},"x":[{"attribution":false}]}' allow allow allow allow
+matrix '{"attribution":{"commit":"","pr":"","sessionUrl":false},}' allow allow allow allow
+matrix '{"attribution":{"commit":"","pr":""' allow allow allow allow
+matrix '' allow allow allow allow
+matrix '{
+  "env": { "A": "a \"quoted\" } , \\" },
+  "n": [1, -2.5e3, null, [], {}],
+  "attribution" : {
+    "commit" : "" ,
+    "pr" : ""
+  }
+}' deny deny allow allow
+
+settings "$OFF"
+text deny "attribution: -am with a text of several lines" "git commit -am 'Fix login
+
+$TRAILER'"
+text deny "attribution: --message= and a lowercase trailer" "git commit --message='Fix login' --message='co-authored-by: Claude <noreply@anthropic.com>'"
+text deny "attribution: \$'...' with \\n" "git commit -m \$'Fix login\\n\\n$TRAILER'"
+text deny "attribution: --trailer" "git commit -m 'Fix login' --trailer '$TRAILER'"
+text deny "attribution: --trailer with =" "git commit -m 'Fix login' --trailer 'Co-Authored-By=Claude <noreply@anthropic.com>'"
+text deny "attribution: the Generated line in a commit" "git commit -m 'Fix login
+
+$PRLINE'"
+text deny "attribution: -F - with a here-doc" "git commit -F - <<'EOF'
+Fix login
+
+$TRAILER
+EOF"
+text deny "attribution: -F with a file the same command writes" "cat > $SANDBOX/msg <<'EOF'
+Fix login
+
+$TRAILER
+EOF
+git commit -F $SANDBOX/msg && git push"
+text deny "attribution: git -C from the wrapper root" "git -C app commit -m 'x
+
+$TRAILER'" "$W"
+text deny "attribution: cd from the wrapper root, after other commands" "cd app && git add -A && $SIGNED" "$W"
+text deny "attribution: a directory in an unknown variable counts as the team's" "cd \"\$REPO\" && $SIGNED" "$W"
+text deny "attribution: a worktree the same command creates" "git -C app worktree add ../worktrees/new && cd worktrees/new && $SIGNED" "$W"
+text deny "attribution: --amend" "git commit --amend -m 'x' -m '$TRAILER'"
+text allow "attribution: a person's Co-Authored-By" "git commit -m 'Fix login
+
+Co-Authored-By: Claude Monet <claude@example.com>
+Co-Authored-By: Someone <someone@anthropic.com>'"
+text allow "attribution: a commit that only mentions Claude" "git commit -m 'Drop the Co-Authored-By: Claude <noreply@anthropic.com> trailer
+
+Generated with Claude Code and then edited by hand. Claude-Session: links go too.
+See $LINK for the discussion.'"
+text allow "attribution: a fenced example of the trailer" "git commit -m 'Document the trailer
+
+\`\`\`
+$TRAILER
+\`\`\`'"
+text allow "attribution: an unsigned commit" "git commit -m 'Fix login'"
+text allow "attribution: the wrapper's own commit" "$SIGNED" "$W"
+text allow "attribution: another repository's commit" "$SIGNED" "$SANDBOX/other"
+text allow "attribution: a repository the command creates elsewhere" "git init $SANDBOX/fresh-repo && cd $SANDBOX/fresh-repo && $SIGNED"
+text allow "attribution: a here-doc that only quotes git commit" "cat > notes.md <<'END'
+$SIGNED
+END"
+
+# The settings of the repository or worktree the command works on count.
+text allow "attribution: a worktree without the setting" "$SIGNED" "$W/worktrees/task"
+text allow "attribution: a pull request from a worktree without the setting" "$SIGNED_PR" "$W/worktrees/task"
+settings "$OFF" "$W/worktrees/task"
+settings '{}'
+text deny "attribution: a worktree with the setting" "$SIGNED" "$W/worktrees/task"
+text deny "attribution: a pull request from a worktree with the setting" "gh pr edit 3 -R o/team --body '$PRLINE'" "$W/worktrees/task"
+text allow "attribution: the main checkout without the setting" "$SIGNED"
+rm -rf "$W/worktrees/task/.claude"
+settings "$OFF"
+text deny "attribution: gh pr edit -R from the wrapper root" "gh pr edit 3 -R o/team --body '$PRLINE'" "$W"
+text deny "attribution: a --body-file" "printf '%s\n' '$PRLINE' > $SANDBOX/body.md; gh pr edit 3 --body-file $SANDBOX/body.md"
+text deny "attribution: gh api on a pull request" "gh api -X PATCH repos/o/team/pulls/3 -f body='x
+
+$PRLINE'" "$W"
+text deny "attribution: the footer a cloud session adds" "gh pr edit 3 --body '_Generated by [Claude Code](https://claude.ai/code)_'"
+mcp deny "attribution: an MCP pull request" mcp__github__create_pull_request '{"owner":"o","repo":"team","title":"x","body":"Why\n\n'"$PRLINE"'"}'
+mcp deny "attribution: an MCP pull request with \\u escapes" mcp__github__update_pull_request '{"owner":"o","repo":"team","body":"Why\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)"}'
+mcp allow "attribution: an MCP pull request of another repository" mcp__github__create_pull_request '{"owner":"o","repo":"other","title":"x","body":"'"$PRLINE"'"}'
+text allow "attribution: a pull request of another repository" "gh pr edit 3 -R o/other --body '$PRLINE'"
+text allow "attribution: a pull request body that mentions Claude Code" "gh pr edit 3 --body 'Turns off the \"$PRLINE\" line and Claude Code trailers.'"
+text allow "attribution: an issue is no pull request" "gh issue create --title x --body '$PRLINE'"
+text allow "attribution: a pull request comment is no description" "gh pr comment 3 --body '$PRLINE'"
+reason "attribution: the commit reason names the line, the file and the fix" "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\\\", but app/.claude/settings.json turns commit attribution off. Remove that line and commit again" "$SIGNED"
+reason "attribution: the pull request reason names the fix" 'turns pull request attribution off. Remove that line and send the text again' "$SIGNED_PR"
+
+text allow "attribution: the top of another repository" "cd \"\$(git rev-parse --show-toplevel)\" && $SIGNED" "$SANDBOX/other"
+text allow "attribution: the top of the wrapper" "cd \"\$(git rev-parse --show-toplevel)\" && $SIGNED" "$W"
+text deny "attribution: the top of the team's repository" "cd \"\$(git rev-parse --show-toplevel)\" && $SIGNED"
+git init -q "$HOME/mine"
+text allow "attribution: a repository under \$HOME" "cd \"\$HOME/mine\" && $SIGNED" "$W"
+text allow "attribution: a repository under \${HOME}" "cd \${HOME}/mine && $SIGNED" "$W"
+text allow "attribution: prose that wraps before the words" "git commit -m 'Skip lint for the fixtures that were
+generated by Claude Code
+because they are snapshots'"
+
+# A push checks the commits that no remote has yet. No test reaches the network.
+export GIT_ALLOW_PROTOCOL=file
+commit_app() { git -C "$W/app" commit -q --allow-empty -F -; }
+on_remote() { git -C "$W/app" update-ref refs/remotes/origin/main HEAD; }
+push_under() {
+  # push_under <settings> <want> <description>
+  settings "$1"
+  text "$2" "attribution: push: $3" 'git push -u origin HEAD'
+}
+printf 'Old fix\n\n%s\nClaude-Session: %s\n' "$TRAILER" "$LINK" | commit_app
+on_remote
+push_under "$OFF" allow "a signed commit the remote has"
+printf 'New fix\n\nCo-Authored-By: A Person <person@example.com>\n' | commit_app
+push_under "$OFF" allow "a person's Co-Authored-By on top of it"
+printf 'Signed fix\n\n%s\n' "$TRAILER" > "$SANDBOX/msg"
+git -C "$W/app" commit -q --allow-empty -F "$SANDBOX/msg"
+printf 'Last fix\n' | commit_app
+push_under "$OFF" deny "a signed commit made with -F, below the last one"
+push_under '{"includeCoAuthoredBy":false}' deny "includeCoAuthoredBy false"
+push_under '{"attribution":{"commit":"x","pr":""}}' allow "the team's own commit line"
+push_under '{"attribution":{"sessionUrl":false}}' allow "only the session link off"
+push_under '{}' allow "no setting"
+push_under '{"attribution":false' allow "a broken settings file"
+settings "$OFF"
+reason "attribution: push: the reason lists that commit only" "turns off:\\n $(git -C "$W/app" rev-parse --short HEAD~1) Signed fix\\nRewrite" 'git push'
+text deny "attribution: push: from the wrapper root" 'git -C app push origin HEAD:refs/heads/x 2>&1' "$W"
+text deny "attribution: push: a branch by name" 'git push origin main'
+text deny "attribution: push: --all" 'git push --all origin'
+text deny "attribution: push: a branch in a variable" 'git push origin "$BRANCH"'
+text allow "attribution: push: another branch without the commit" 'git push origin task'
+text allow "attribution: push: a deleted branch" 'git push origin :old && git push origin --delete older'
+reason "attribution: push: the reason says to push alone" 'Then run git push as a command of its own' "git commit --amend -m 'Signed fix' && git push"
+text deny "attribution: push: a remote and a branch set in the command" 'R=origin B=main; git push $R $B'
+text allow "attribution: push: a clean branch set in the command" 'R=origin; B=task; git push $R $B'
+text deny "attribution: push: a directory set in the command" "D=$W/app; cd \"\$D\" && git push" "$W/worktrees/task"
+text allow "attribution: push: words in a here-doc" "cat > notes.md <<'EOF'
+Run git push after the deploy.
+EOF"
+# The remote has the commit under a tag or a branch that no tracking ref shows.
+git init -q --bare "$SANDBOX/fork.git"
+git -C "$W/app" push -q "$SANDBOX/fork.git" HEAD:refs/heads/feat
+text allow "attribution: push: a commit the remote has without a tracking branch" "git push $SANDBOX/fork.git HEAD"
+git -C "$W/app" remote add fork "$SANDBOX/fork.git"
+text allow "attribution: push: the same through a remote never fetched" 'git push fork HEAD'
+git -C "$W/app" config branch.main.remote fork
+text allow "attribution: push: the same through the branch's remote" 'git push'
+git -C "$W/app" config --unset branch.main.remote
+git -C "$W/app" remote remove fork
+text allow "attribution: push: a worktree without the setting" 'git push' "$W/worktrees/task"
+on_remote
+push_under "$OFF" allow "the same commits once the remote has them"
+printf 'Linked\n\nClaude-Session: %s\n' "$LINK" | commit_app
+push_under '{"attribution":{"sessionUrl":false}}' deny "a session link"
+push_under '{"attribution":{"commit":""}}' allow "a session link with only the commit line off"
+on_remote
+rm -rf "$W/app/.claude"
+if [[ -z "$(git -C "$W/app" status --porcelain)" ]]; then pass "attribution: the gate writes nothing to the team's repository"; else fail "attribution: the gate writes nothing to the team's repository"; fi
+
 # Everything else passes.
 expect allow claude "git status passes" 'git status && git log -1' "$W"
 expect allow claude "git push in a quoted string passes" 'echo \"git push --force\"' "$W/app"

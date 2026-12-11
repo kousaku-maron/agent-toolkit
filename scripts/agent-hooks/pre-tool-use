@@ -107,18 +107,21 @@ actions="$(printf '%s' "$payload" | awk -v harness="$harness" -v pwd="$(pwd)" -v
   }
 ')"
 
-# What the pull request and issue text in this call mentions that only a wrapper
-# holds, one finding per line: word|artifact|atfile <repo> <dir> <cwd> <what>.
+# What to judge in the text and the pushes of this call, one finding per line:
+#   word|artifact|atfile <repo> <dir> <cwd> <what>  a word or artifact is what
+#                                                   only a wrapper holds
+#   signed <repo> <dir> <cwd> commit|pr <setting: commit|pr|session> <line>
+#   push <repo> <dir> <cwd> <remote or -> <refs>
 texts=""
 case "$payload" in
-  *mcp__* | *gh[!A-Za-z0-9_-]*create* | *gh[!A-Za-z0-9_-]*new* | *gh[!A-Za-z0-9_-]*edit* | *gh[!A-Za-z0-9_-]*comment* | *gh[!A-Za-z0-9_-]*review* | *gh[!A-Za-z0-9_-]*api*)
+  *mcp__* | *gh[!A-Za-z0-9_-]*create* | *gh[!A-Za-z0-9_-]*new* | *gh[!A-Za-z0-9_-]*edit* | *gh[!A-Za-z0-9_-]*comment* | *gh[!A-Za-z0-9_-]*review* | *gh[!A-Za-z0-9_-]*api* | *git[!A-Za-z0-9_-]*commit* | *git[!A-Za-z0-9_-]*push*)
     # One printf format: the bytes 0x80 to 0xF4.
     U8="$(printf '\200\201\202\203\204\205\206\207\210\211\212\213\214\215\216\217\220\221\222\223\224\225\226\227\230\231\232\233\234\235\236\237\240\241\242\243'\
 '\244\245\246\247\250\251\252\253\254\255\256\257\260\261\262\263\264\265\266\267\270\271\272\273\274\275\276\277\300\301\302\303\304\305\306\307'\
 '\310\311\312\313\314\315\316\317\320\321\322\323\324\325\326\327\330\331\332\333\334\335\336\337\340\341\342\343\344\345\346\347\350\351\352\353'\
 '\354\355\356\357\360\361\362\363\364')"
-    texts="$(printf '%s' "$payload" | LC_ALL=C awk -v harness="$harness" -v READ_WRITTEN=1 -v U8="$U8" \
-      -v NO="の" -v WIDE_SPACE="　" "$(cat "$ENGINE_DIR/scripts/lib/gh-text.awk")"'
+    texts="$(printf '%s' "$payload" | LC_ALL=C awk -v harness="$harness" -v READ_WRITTEN=1 -v READ_GIT=1 -v U8="$U8" \
+      -v NO="の" -v WIDE_SPACE="　" "$(cat "$ENGINE_DIR/scripts/lib/gh-text.awk" "$ENGINE_DIR/scripts/lib/attribution.awk")"'
   function found(kind, w, what) {
     printf "%s\t%s\t%s\t%s\t%s\n", kind, (W[w, "repo"] == "" ? "-" : W[w, "repo"]), W[w, "dir"], CWD, what
   }
@@ -142,12 +145,23 @@ case "$payload" in
       if (match(rest, /^[^][ \t\n\/`"()<>|,;:*$]+/) && substr(rest, 1, RLENGTH) != name) found("artifact", w, substr(rest, 1, RLENGTH))
     }
   }
+  # attribution.pr is about descriptions, so comments and issues do not count.
+  function judge_signature(w, t) {
+    if (W[w, "on"] == "issue" || W[w, "op"] == "comment") return
+    claude_lines(t)
+    t = W[w, "on"] == "commit" ? "commit" : "pr"
+    if (SIGN["attribution"] != "") found("signed", w, t "\t" t "\t" SIGN["attribution"])
+    if (SIGN["session"] != "") found("signed", w, t "\tsession\t" SIGN["session"])
+  }
   { s = s $0 "\n" }
   END {
     n = collect_writes(s, harness)
     for (w = 1; w <= n; w++) {
       if (W[w, "atfile"] != "") found("atfile", w, W[w, "atfile"])
       if (W[w, "repo"] == "") continue
+      if (W[w, "on"] == "push") { found("push", w, W[w, "remote"] "\t" W[w, "refs"]); continue }
+      for (k = 1; k <= W[w, "nb"]; k++) judge_signature(w, W[w, "body", k])
+      if (W[w, "on"] == "commit") continue
       judge(w, W[w, "title"])
       for (k = 1; k <= W[w, "nb"]; k++) judge(w, W[w, "body", k])
     }
@@ -213,6 +227,71 @@ destination() {
     echo no
   fi
 }
+
+# settings_root <repo> <dir>: the root of the repository or worktree whose
+# settings cover text for <repo>, sent from <dir>. Like destination, it takes a
+# repository or directory that cannot be known for the team's. <dir> is what `cd`
+# got, so a value in it that holds a path follows the directory before it.
+settings_root() {
+  local top v ref dir="$2" team="$wrapper/$target_repo"
+  dir="${dir%/\$(git rev-parse --show-toplevel)}"
+  for v in HOME CLAUDE_PROJECT_DIR; do
+    for ref in "/\$$v" "/\${$v}"; do
+      case "$dir/" in *"$ref"/*) dir="${!v}${dir##*"$ref"}" ;; esac
+    done
+  done
+  top="$(git_root "$dir")" || top=""
+  case "$1" in
+    .) [[ -n "$top" ]] || case "$dir" in *[\$\`]* | "$wrapper"/*) top="$team" ;; esac ;;
+    "?") [[ -n "$top" && "$top" != "$wrapper" ]] || top="$team" ;;
+    *)
+      if [[ -z "$top" ]] || ! remotes "$top" | grep -Fiqx -- "$1"; then
+        if [[ "$(destination "$1" "$2")" == no ]]; then top=""; else top="$team"; fi
+      fi
+      ;;
+  esac
+  printf '%s\n' "$top"
+}
+
+# settings_off <root>: which of " commit pr session " its settings turn off.
+settings_off() {
+  [[ -r "$1/.claude/settings.json" ]] || return 0
+  LC_ALL=C awk "$(cat "$ENGINE_DIR/scripts/lib/attribution.awk")"'
+    { s = s $0 "\n" }
+    END { print attribution_off(s) }' "$1/.claude/settings.json"
+}
+settings_name() { printf '%s' "${1#"$wrapper"/}/.claude/settings.json"; }
+
+# unpushed_signed <root> <remote> <refs> <off>: the commits in <refs> that no
+# remote has and that hold a line <off> turns off, as " <hash> <subject>".
+unpushed_signed() {
+  local root="$1" remote="$2" off="$4" ref refs found
+  IFS=' ' read -r -a refs <<< "$3"
+  set --
+  for ref in "${refs[@]}"; do
+    [[ "$ref" == --* ]] || ref="$(git -C "$root" rev-parse --verify -q "$ref^{commit}" 2>/dev/null)" || ref=HEAD
+    set -- "$@" "$ref"
+  done
+  found="$(signed_commits "$@" </dev/null)"
+  [[ -n "$found" ]] || return 0
+  # Tags and forks without a tracking branch: ask the remote before denying.
+  [[ "$remote" != - ]] || remote="$(git -C "$root" for-each-ref --format='%(push:remotename)' "$(git -C "$root" symbolic-ref -q HEAD)")"
+  GIT_TERMINAL_PROMPT=0 git -C "$root" ls-remote "${remote:-origin}" 2>/dev/null </dev/null | cut -f1 |
+    git -C "$root" cat-file --batch-check='%(objecttype) ^%(objectname)' 2>/dev/null |
+    sed -n -e 's/^commit //p' -e 's/^tag //p' | signed_commits "$@"
+}
+# The log of "$@" less what stdin excludes; reads root and off of its caller.
+signed_commits() {
+  git -C "$root" log --no-show-signature --format='%x01%h %s%n%B' "$@" --stdin --not --remotes 2>/dev/null |
+    LC_ALL=C awk -v off="$off" "$(cat "$ENGINE_DIR/scripts/lib/attribution.awk")"'
+      function judge() {
+        claude_lines(body)
+        if ((SIGN["attribution"] != "" && index(off, " commit ")) || (SIGN["session"] != "" && index(off, " session "))) print " " name
+      }
+      /^\001/ { judge(); name = substr($0, 2); body = ""; next }
+      { body = body $0 "\n" }
+      END { judge() }'
+}
 add_target() { printf '%s\n' "$targets" | grep -Fqx -- "$1" || targets="$targets$1
 "; }
 
@@ -264,6 +343,27 @@ while IFS="$(printf '\t')" read -r kind repo dir _ what; do
       what="artifacts/$what"
       ;;
     word) ;;
+    signed)
+      IFS="$(printf '\t')" read -r on setting line <<< "$what"
+      root="$(settings_root "$repo" "$dir")"
+      [[ -n "$root" ]] || continue
+      case "$(settings_off "$root")" in *" $setting "*) ;; *) continue ;; esac
+      case "$setting" in commit) setting="commit attribution" ;; pr) setting="pull request attribution" ;; session) setting="session links" ;; esac
+      denies="${denies}This text holds \"$line\", but $(settings_name "$root") turns $setting off. Remove that line and $([[ "$on" == commit ]] && echo "commit again" || echo "send the text again"). "
+      continue
+      ;;
+    push)
+      IFS="$(printf '\t')" read -r remote refs <<< "$what"
+      root="$(settings_root "$repo" "$dir")"
+      [[ -n "$root" ]] || continue
+      off="$(settings_off "$root")"
+      case "$off" in *commit* | *session*) ;; *) continue ;; esac
+      signed="$(unpushed_signed "$root" "$remote" "$refs" "$off" | head -n 20)"
+      [[ -z "$signed" ]] || denies="${denies}These commits carry Claude attribution that $(settings_name "$root") turns off:
+$signed
+Rewrite their messages without the Co-Authored-By: Claude, Generated with Claude Code or Claude-Session line (git commit --amend for the last commit, git rebase for older ones). Then run git push as a command of its own: this check sees the commits as they are before the whole command runs. "
+      continue
+      ;;
     *) continue ;;
   esac
   case "$(destination "$repo" "$dir")" in
