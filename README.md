@@ -2,7 +2,7 @@
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-A toolkit for coding agents. It currently holds one component, the `pstack-out-of-tree` framework. Self-written agent skills will be added as another component.
+A toolkit for coding agents. It holds two components: the `pstack-out-of-tree` framework, and self-written agent skills under [`skills/`](./skills/).
 
 `pstack-out-of-tree` is an out-of-tree wrapper and overlay framework for running [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against team-managed repositories with **zero team-repo pollution**.
 
@@ -118,6 +118,10 @@ New wrappers get one disabled example of each, `guardrails/scope1-diff/example-n
 ## Recipes
 
 [`recipes/`](./recipes/) holds optional guardrails for conventions only some teams have, such as opening pull requests as drafts ([`recipes/draft-pr/`](./recipes/draft-pr/)). They are not common wrapper rules, so `install.sh` never installs them: copy one into a wrapper as its README says, and it belongs to that wrapper from then on.
+
+## Skills
+
+[`skills/`](./skills/) holds personal skills that work from any repository, such as `/capture`. They install from this repository's Claude Code marketplace, separately from `pstack-out-of-tree`. [`skills/README.md`](./skills/README.md) has the commands.
 
 ## This Repository's CI
 

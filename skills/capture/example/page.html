@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>予定の編集</title>
+<!-- 撮り方の確認用。#before を付けると、直す前の動き（ほかの文字まで変わる）になる。 -->
+<style>
+	body { margin: 0; font: 16px sans-serif; color: #222; background: #f5f6f8 }
+	main { max-width: 900px; margin: 24px auto }
+	section { background: #fff; border: 1px solid #ccd; border-radius: 8px; padding: 20px; margin-bottom: 20px }
+	input { width: 560px; font: 15px monospace; padding: 8px }
+	button { font: 15px sans-serif; padding: 8px 18px }
+	.row { height: 60px; border-bottom: 1px solid #dde }
+	#bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 24px; background: #fff; border-top: 1px solid #99a; text-align: right }
+	#user { float: left }
+	#confirm { position: fixed; inset: 0; background: rgba(0, 0, 0, .4); display: grid; place-items: center }
+	#confirm[hidden] { display: none }
+	#confirm > div, dialog { background: #fff; border: 0; border-radius: 8px; padding: 24px; width: 360px }
+</style>
+<main>
+	<section>
+		<h2>公開の開始時刻</h2>
+		<p><input id="link" aria-label="リンク" value="https://example.com/a?t=a%20b~c&amp;start=03:57" readonly></p>
+		<button id="plus">+1時間</button>
+	</section>
+	<section id="rows"></section>
+</main>
+<div id="bar"><span id="user">担当: 架空 花子 hanako@example.com</span> <span id="state">未保存</span> <button id="save">保存</button></div>
+<div id="confirm" hidden><div role="dialog" aria-label="確認"><p>この内容で保存しますか？</p><button id="yes">保存する</button></div></div>
+<dialog aria-label="完了"><p><span id="result">保存しています…</span></p><button id="close">閉じる</button></dialog>
+<script>
+	const $ = (s) => document.querySelector(s)
+	$("#rows").innerHTML = Array.from({ length: 30 }, (_, i) => `<div class="row">予定 ${i + 1}</div>`).join("")
+	$("#plus").onclick = () => {
+		const next = $("#link").value.replace("03:57", "04:57")
+		$("#link").value = location.hash === "#before" ? next.replace("%20", "+").replace("~", "%7E") : next
+	}
+	addEventListener("keydown", (e) => { if (e.ctrlKey && e.key === "s") { e.preventDefault(); $("#save").click() } })
+	$("#save").onclick = () => ($("#confirm").hidden = false)
+	$("#yes").onclick = () => { $("#confirm").hidden = true; $("#state").textContent = "保存済み"; $("#result").textContent = "保存しています…"; $("dialog").showModal(); setTimeout(() => ($("#result").textContent = "保存しました。"), 5000) }
+	$("#close").onclick = () => $("dialog").close()
+</script>
+</html>

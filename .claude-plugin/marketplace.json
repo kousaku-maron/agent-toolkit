@@ -1,0 +1,12 @@
+{
+  "name": "agent-toolkit",
+  "description": "Skills for coding agents",
+  "owner": { "name": "agent-toolkit" },
+  "plugins": [
+    {
+      "name": "capture",
+      "source": "./skills/capture",
+      "description": "Turn a running app into a screen recording, a screenshot, or a before/after comparison"
+    }
+  ]
+}
