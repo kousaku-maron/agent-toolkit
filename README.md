@@ -1,10 +1,12 @@
-# pstack-out-of-tree
+# agent-toolkit
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-Out-of-tree wrapper and overlay framework for running [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against team-managed repositories with **zero team-repo pollution**.
+A toolkit for coding agents. It currently holds one component, the `pstack-out-of-tree` framework. Self-written agent skills will be added as another component.
 
-Instead of forking `pstack` (550+ files), this repository stays tiny and layers cleanly on top of `pstack-claude` using per-wrapper **Project Playbooks** (`<wrapped_target_repo>/.agents/playbooks/`) and a private **Wrapper Repository (`<wrapped_target_repo>`)** around each product repo. It works across **Claude Code**, **Codex**, **Antigravity (`agy`)**, and other `AGENTS.md`-compatible harnesses, and intentionally leaves `pstack-claude`'s own model and `session hook` configuration untouched.
+`pstack-out-of-tree` is an out-of-tree wrapper and overlay framework for running [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against team-managed repositories with **zero team-repo pollution**.
+
+Instead of forking `pstack` (550+ files), `pstack-out-of-tree` stays tiny and layers cleanly on top of `pstack-claude` using per-wrapper **Project Playbooks** (`<wrapped_target_repo>/.agents/playbooks/`) and a private **Wrapper Repository (`<wrapped_target_repo>`)** around each product repo. It works across **Claude Code**, **Codex**, **Antigravity (`agy`)**, and other `AGENTS.md`-compatible harnesses, and intentionally leaves `pstack-claude`'s own model and `session hook` configuration untouched.
 
 ---
 
@@ -13,7 +15,7 @@ Instead of forking `pstack` (550+ files), this repository stays tiny and layers 
 | Layer | Repository / Location | Purpose |
 | :--- | :--- | :--- |
 | **1. Engine** | [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude) (installed directly as a plugin) | `poteto-mode`, 22 playbooks, 24 principles, `deslop`, `thermos`, `watch-pr`, `SessionStart` routing hook, `/setup-pstack` |
-| **2. Overlay & Framework** | **`pstack-out-of-tree`** (this repo) | Cross-repo playbook extensions (`playbooks/`), wrapper scaffolding (`wrapper-template/`), and generic out-of-tree gates (`scripts/`) |
+| **2. Overlay & Framework** | **`pstack-out-of-tree`** (in this repo) | Cross-repo playbook extensions (`playbooks/`), wrapper scaffolding (`wrapper-template/`), and generic out-of-tree gates (`scripts/`) |
 | **3. Product Wrapper** | `<wrapped_target_repo>/` (one private repo per product) | Repo-specific `AGENTS.md` (+ 1-line `CLAUDE.md` bridge), `.agents/playbooks/` symlinks, `.claude/skills/verify/`, 4-scope `./guardrails/` rules & exceptions, `./worktrees/`, and gitignored `./<repo>/` |
 
 ---
@@ -68,7 +70,7 @@ If you only want automatic `poteto-mode` routing in specific repositories while 
    - Run `/pstack:setup-pstack` (user sheet) and turn the session hook **off** (`~/.claude/pstack-models.md`, `~/.codex/pstack-models.md`, or `~/.gemini/config/pstack-models.md`). Ordinary repos stay untouched unless you explicitly invoke `poteto-mode`.
 2. **Per-repository sheet → `session hook: on` (Claude Code / Pi)**
    - In runtimes that support repository-level override sheets (Claude Code, Pi), run `/pstack:setup-pstack` → **project sheet** with `session hook: on` inside each `<wrapped_target_repo>` (and any repo you always develop with `pstack`).
-   - `pstack-out-of-tree` itself already commits this project sheet (`.claude/pstack-models.md`, `session hook: on`), so Claude Code sessions in this repository always run with poteto-mode. It is the only sheet the framework ships (AGENTS.md rule 3). Codex and Antigravity still read only their global sheet, so invoke poteto-mode explicitly when developing the framework there.
+   - This repository (`agent-toolkit`) already commits this project sheet (`.claude/pstack-models.md`, `session hook: on`), so Claude Code sessions in it always run with poteto-mode. It is the only sheet this repository ships (AGENTS.md rule 3). Codex and Antigravity still read only their global sheet, so invoke poteto-mode explicitly when developing this repository there.
    - Because `CLAUDE.md` already contains `@AGENTS.md`, `setup-pstack` safely appends `@.claude/pstack-models.md` without shadowing `AGENTS.md`.
 3. **Global-only runtimes (Codex / Antigravity)**
    - These runtimes read only their global `pstack-models.md`. Keep `session hook: off` globally and invoke `$poteto-mode` / `/poteto-mode` explicitly when working in a wrapper (or leave it `on` globally—wrapper playbooks still stay isolated inside each wrapper's `.agents/playbooks/`).
