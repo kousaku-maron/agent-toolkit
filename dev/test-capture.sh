@@ -72,6 +72,16 @@ assert.deepEqual(at(1900), [1500, 1300])
 assert.throws(() => alignScenes([[0, 10], [0]], [20, 20]), /say/)
 '
 
+check "a long wait is fast-forwarded and labelled, a short one is kept" node --input-type=module -e '
+import assert from "node:assert/strict"
+import { squeezeWaits, thinFrames } from "./skills/capture/scripts/timeline.mjs"
+const { now, spans } = squeezeWaits([{ from: 1000, to: 2000 }, { from: 5000, to: 11000 }])
+assert.deepEqual([0, 2000, 5000, 8000, 11000, 12000].map(now), [0, 2000, 5000, 5750, 6500, 7500])
+assert.deepEqual(spans, [{ t: 5000, ms: 1500, text: "6秒を早送り" }])
+// Frames packed together by the squeeze thin out, but the newest one stays.
+assert.deepEqual(thinFrames([0, 5, 10, 40, 41, 900].map((t) => ({ t }))).map((f) => f.t), [10, 41, 900])
+'
+
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-capture: $FAILURES failure(s)." >&2
   exit 1

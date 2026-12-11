@@ -1,14 +1,15 @@
 #!/usr/bin/env node
-// 撮影フォルダから動画を作る。1つなら操作の動画、2つなら左右の比較になる。
+// 撮影フォルダから動画か静止画を作る。1つなら操作だけ、2つなら左右の比較になる。
 //   node render.mjs <出力> <撮影フォルダ> [<もう1つの撮影フォルダ>]
 // 出力の拡張子は、ブラウザが書き出せる形式に合わせて付ける（H.264 の .mp4、だめなら VP9 の .webm）。
-import { createHash } from "node:crypto"
+// 出力を .png にすると、台本の cover() の場面を1枚の静止画にする。cover() がなければ最後の場面。
 import { readFile, writeFile } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 import { CaptureError, launch } from "./browser.mjs"
 import { alignScenes, takeTime, videoTime } from "./timeline.mjs"
 
-const MAX_BYTES = 10_000_000 // GitHub の無料プランで添付できる動画の上限
+const MAX_BYTES = 10_000_000 // GitHub の無料プランで添付できる動画と画像の上限
+const READ_PER_SECOND = 8 // 字幕を読める速さ（文字）。目安
 const ORIGIN = "http://capture.localhost"
 
 async function main() {
@@ -20,6 +21,11 @@ async function main() {
 	if (takes.length === 2 && JSON.stringify(takes[0].viewport) !== JSON.stringify(takes[1].viewport)) throw new CaptureError("修正前と修正後で画面の大きさが違う。台本の viewport をそろえて撮り直す")
 	const scenes = alignScenes(takes.map(sceneStarts), takes.map((t) => t.duration))
 	const duration = scenes.at(-1).start + scenes.at(-1).length
+	const still = out.endsWith(".png")
+	// 前後で進み方が少し違うので、比較では、それぞれの撮影の cover() の時刻を使う。
+	const covers = takes.map((t) => t.events.findLast((e) => e.type === "cover")?.t)
+	if (new Set(covers.map((t) => t === undefined)).size > 1) throw new CaptureError("cover() が、修正前と修正後の片方にしかない。両方で呼ぶ")
+	const cover = covers[0] !== undefined ? covers : still ? takes.map((t) => t.duration) : null
 
 	const browser = await launch()
 	try {
@@ -31,12 +37,18 @@ async function main() {
 		})
 		await page.goto(ORIGIN)
 		await page.addScriptTag({ content: `const takeTime = ${takeTime}` })
-		const { base64, type } = await page.evaluate(draw, { takes, scenes, duration, bits: Math.min(4e6, (MAX_BYTES * 0.8 * 8) / (duration / 1000)) })
+		const { base64, type } = await page.evaluate(draw, { takes, scenes, duration, cover, still, bits: Math.min(4e6, (MAX_BYTES * 0.8 * 8) / (duration / 1000)) })
 		const video = Buffer.from(base64, "base64")
-		if (video.length > MAX_BYTES) throw new CaptureError(`動画が ${mb(video.length)} で、上限の ${mb(MAX_BYTES)} を超えた。台本を短くする`)
-		const file = resolve(out.replace(/\.(mp4|webm)$/, "") + (type.startsWith("video/mp4") ? ".mp4" : ".webm"))
+		if (video.length > MAX_BYTES) throw new CaptureError(`出力が ${mb(video.length)} で、上限の ${mb(MAX_BYTES)} を超えた。台本を短くする`)
+		const file = resolve(out.replace(/\.(mp4|webm)$/, "") + (still ? "" : type.startsWith("video/mp4") ? ".mp4" : ".webm"))
 		await writeFile(file, video)
-		console.log(`動画: ${file}\n形式: ${type}\n長さ: ${(duration / 1000).toFixed(1)}秒\n容量: ${mb(video.length)}\nsha256: ${createHash("sha256").update(video).digest("hex")}`)
+		console.log(`ファイル: ${file}\n形式: ${type}\n容量: ${mb(video.length)}`)
+		if (still) return
+		console.log(`長さ: ${(duration / 1000).toFixed(1)}秒`)
+		scenes.forEach((scene, i) => {
+			const text = takes.map((t) => t.events.filter((e) => e.type === "say")[i].text).reduce((a, b) => (b.length > a.length ? b : a))
+			if (scene.length < (text.length / READ_PER_SECOND) * 1000) console.log(`注意: 字幕を読む時間が足りない（${(scene.length / 1000).toFixed(1)}秒）: ${text}`)
+		})
 		if (!type.startsWith("video/mp4")) console.log("注意: このブラウザは H.264 を書き出せない。webm は古い Safari で再生できないことがある")
 		console.log("動画の中の時刻(秒):")
 		takes.forEach((take, i) => {
@@ -52,7 +64,7 @@ const sceneStarts = (take) => take.events.filter((e) => e.type === "say").map((e
 const mb = (n) => `${(n / 1e6).toFixed(2)}MB`
 
 // ブラウザの中で動く。ここより外の変数は takeTime だけ使える。
-async function draw({ takes, scenes, duration, bits }) {
+async function draw({ takes, scenes, duration, cover, still, bits }) {
 	const compare = takes.length === 2
 	const pane = { w: compare ? 960 : 1280 }
 	pane.h = Math.round((pane.w * takes[0].viewport.height) / takes[0].viewport.width / 2) * 2
@@ -80,7 +92,7 @@ async function draw({ takes, scenes, duration, bits }) {
 			hand = { x: e.x, y: e.y }
 			return move
 		})
-		return { take, i, whole, crops, moves, says: of("say"), frames: of("frame"), presses: of("press"), images: new Map() }
+		return { take, i, whole, crops, moves, says: of("say"), frames: of("frame"), presses: of("press"), keys: of("key"), fasts: of("fast"), images: new Map() }
 	})
 
 	const load = async (p, n) => {
@@ -122,7 +134,11 @@ async function draw({ takes, scenes, duration, bits }) {
 		if (rect) {
 			g.strokeStyle = "#e74c3c"
 			g.lineWidth = 4
-			g.strokeRect(X(rect.x) - 4, Y(rect.y) - 4, rect.width * s + 8, rect.height * s + 8)
+			// 画面の端まである要素でも、枠の4辺を見せる。
+			const [left, top] = [Math.max(x0 + 2, X(rect.x) - 4), Math.max(head + 2, Y(rect.y) - 4)]
+			const right = Math.min(x0 + pane.w - 2, X(rect.x + rect.width) + 4)
+			const bottom = Math.min(head + pane.h - 2, Y(rect.y + rect.height) + 4)
+			g.strokeRect(left, top, right - left, bottom - top)
 		}
 		const move = last(p.moves, t)
 		if (move) {
@@ -159,24 +175,68 @@ async function draw({ takes, scenes, duration, bits }) {
 			g.fill()
 			write(p.take.side === "before" ? "修正前" : "修正後", x0 + pane.w / 2, 29, 30, "#fff")
 		}
-		const text = last(p.says, t)?.text
-		if (text) write(text, x0 + pane.w / 2, head + pane.h + foot / 2, captionSize, "#fff")
+		const text = (last(p.says, t) ?? p.says[0]).text
+		// 画面の下の端が暗くても、字幕の帯との境目が分かるようにする。
+		g.fillStyle = "#8a929e"
+		g.fillRect(x0, head + pane.h, pane.w, 2)
+		const line = head + pane.h + foot / 2
+		write(text, x0 + pane.w / 2, line, captionSize, "#fff")
+		// キー操作と早送りは画面を隠さないよう、字幕の左右に出す。
+		const note = (label, x, color) => {
+			g.fillStyle = color
+			g.beginPath()
+			g.roundRect(x, line - 20, NOTE, 40, 8)
+			g.fill()
+			g.font = font(22)
+			g.fillStyle = "#fff"
+			g.fillText(label, x + NOTE / 2, line, NOTE - 16)
+		}
+		const key = last(p.keys, t)
+		if (key && t - key.t < 1500) note(key.text, x0 + pane.w - NOTE - 12, "#5b6472")
+		const fast = last(p.fasts, t)
+		if (fast && t - fast.t < fast.ms) note(`▶▶ ${fast.text}`, x0 + 12, "#b9770e")
 	}
 
 	const captionSize = 32
+	const NOTE = 200
 	g.font = font(captionSize)
-	for (const { text } of players.flatMap((p) => p.says)) {
-		if (g.measureText(text).width > pane.w - 32) throw new Error(`字幕が長くて入らない: ${text}`)
-	}
 	for (const p of players) {
-		await Promise.all([0, 1, 2, 3].map((n) => load(p, n)))
+		const room = pane.w - 32 - (p.keys.length || p.fasts.length ? NOTE * 2 : 0)
+		const long = p.says.find(({ text }) => g.measureText(text).width > room)
+		if (long) throw new Error(`字幕が長くて入らない: ${long.text}`)
 	}
-	const render = (t) => {
+	// times は、撮影ごとの時刻。
+	const render = (times) => {
 		g.fillStyle = "#1f2329"
 		g.fillRect(0, 0, canvas.width, canvas.height)
-		for (const p of players) paint(p, takeTime(scenes, p.i, t))
+		for (const p of players) paint(p, times[p.i])
 	}
-	render(0)
+	const timesAt = (t) => takes.map((_, i) => takeTime(scenes, i, t))
+	const show = async (times) => {
+		for (const p of players) {
+			for (const image of p.images.values()) image?.close()
+			p.images.clear()
+			const n = frameAt(p, times[p.i])
+			await Promise.all([n, n + 1, n + 2, n + 3].map((k) => load(p, k)))
+		}
+		render(times)
+	}
+	const encode = async (blob, type) => {
+		const bytes = new Uint8Array(await blob.arrayBuffer())
+		let text = ""
+		for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768))
+		return { base64: btoa(text), type }
+	}
+
+	// 動画の一覧や再生前の表示には、最初のコマが使われる。見てほしい場面を1コマだけ先に出す。
+	let poster
+	if (cover !== null) {
+		await show(cover)
+		if (still) return encode(await new Promise((done) => canvas.toBlob(done, "image/png")), "image/png")
+		poster = await createImageBitmap(canvas)
+	}
+	await show(timesAt(0))
+	if (poster) g.drawImage(poster, 0, 0)
 
 	const type = ["video/mp4;codecs=avc1.640028", "video/webm;codecs=vp9"].find((m) => MediaRecorder.isTypeSupported(m))
 	const recorder = new MediaRecorder(canvas.captureStream(30), { mimeType: type, videoBitsPerSecond: bits })
@@ -184,11 +244,12 @@ async function draw({ takes, scenes, duration, bits }) {
 	recorder.ondataavailable = (e) => chunks.push(e.data)
 	const stopped = new Promise((done) => (recorder.onstop = done))
 	recorder.start()
+	if (poster) await new Promise((done) => setTimeout(done, 50))
 	const start = performance.now()
 	await new Promise((done) => {
 		const tick = () => {
 			const t = performance.now() - start
-			render(Math.min(t, duration))
+			render(timesAt(Math.min(t, duration)))
 			if (t < duration) requestAnimationFrame(tick)
 			else done()
 		}
@@ -196,10 +257,7 @@ async function draw({ takes, scenes, duration, bits }) {
 	})
 	recorder.stop()
 	await stopped
-	const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer())
-	let text = ""
-	for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768))
-	return { base64: btoa(text), type }
+	return encode(new Blob(chunks), type)
 }
 
 main().catch((e) => {

@@ -3,9 +3,10 @@ export default {
 	async open({ page, url }) {
 		await page.goto(url)
 	},
-	async run({ page, side, say, zoom, zoomOut, frame, click, wait }) {
+	async run({ page, side, say, zoom, zoomOut, frame, click, cover, wait }) {
 		const link = page.getByLabel("リンク")
 		await say("押す前のリンク")
+		await wait(1000)
 		await zoom(link)
 		await frame(link)
 		await wait(1800)
@@ -16,6 +17,9 @@ export default {
 
 		await say(side === "before" ? "時刻のほかに %20 と ~ も変わる" : "変わるのは時刻だけ")
 		await wait(2500)
+		const want = side === "before" ? "a+b%7Ec" : "a%20b~c"
+		if (!(await link.inputValue()).includes(want)) throw new Error("押した後のリンクが違う")
+		await cover()
 		await frame(null)
 		await zoomOut()
 		await wait(500)

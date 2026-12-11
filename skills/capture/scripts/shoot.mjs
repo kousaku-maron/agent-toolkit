@@ -1,22 +1,25 @@
 #!/usr/bin/env node
 // 台本を1回動かし、画面のコマと、字幕・拡大・カーソルの記録を <撮影フォルダ> に残す。
-// ページには何も書き足さない。見た目は render.mjs が後から付ける。
-//   node shoot.mjs <台本.mjs> <撮影フォルダ> --url <URL> [--side before|after]
+// 見た目は render.mjs が後から付ける。ページに書き足すのは、個人情報を隠す mask だけ。
+//   node shoot.mjs <台本.mjs> <撮影フォルダ> --url <URL> [--side before|after] [--test]
+// --test は、open だけを動かして最初の画面を撮る。
 import { mkdir, readdir, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { CaptureError, launch } from "./browser.mjs"
+import { squeezeWaits, thinFrames } from "./timeline.mjs"
 
 const SCALE = 2
 const ZOOM_MS = 700
 const MOVE_MS = 500
+const PAINT_MS = 200 // 画面の変化がコマに届くまで待つ時間
 
 async function main() {
-	const { values, positionals } = parseArgs({ allowPositionals: true, options: { url: { type: "string" }, side: { type: "string" } } })
+	const { values, positionals } = parseArgs({ allowPositionals: true, options: { url: { type: "string" }, side: { type: "string" }, test: { type: "boolean" } } })
 	const [scenarioPath, dir] = positionals
 	if (!scenarioPath || !dir || !values.url || ![undefined, "before", "after"].includes(values.side)) {
-		throw new CaptureError("使い方: node shoot.mjs <台本.mjs> <撮影フォルダ> --url <URL> [--side before|after]")
+		throw new CaptureError("使い方: node shoot.mjs <台本.mjs> <撮影フォルダ> --url <URL> [--side before|after] [--test]")
 	}
 	await mkdir(dir, { recursive: true })
 	if ((await readdir(dir)).length) throw new CaptureError(`${dir} が空でない。新しいフォルダを指定する`)
@@ -27,22 +30,35 @@ async function main() {
 	const browser = await launch([`--force-device-scale-factor=${SCALE}`])
 	try {
 		const context = await browser.newContext({ viewport, deviceScaleFactor: SCALE, locale: "ja-JP" })
+		const mask = scenario.mask ?? []
+		if (mask.length) await context.addInitScript(hideParts, mask)
 		const page = await context.newPage()
 		await scenario.open({ page, url: values.url, side: values.side })
 		checkViewport(page, viewport)
-		const take = await record(page, viewport, dir, (tools) => scenario.run({ page, side: values.side, ...tools }))
+		const masked = new Set()
+		const watch = async () => {
+			for (const part of await maskedParts(page, mask)) masked.add(part)
+		}
+		await watch()
+		const run = values.test ? (tools) => tools.say("試し撮り") : (tools) => scenario.run({ page, side: values.side, ...tools })
+		const take = await record(page, viewport, dir, watch, run)
 		checkViewport(page, viewport)
+		const missed = mask.filter((part) => !masked.has(part))
+		if (missed.length && !values.test) throw new CaptureError(`mask の要素が見つからず、隠せていない: ${missed.join(", ")}`)
 		await writeFile(join(dir, "take.json"), JSON.stringify({ side: values.side, viewport, ...take }, null, 1))
 		console.log(`撮影した: ${dir} (${(take.duration / 1000).toFixed(1)}秒, ${take.frames.length}コマ)`)
+		if (values.test) console.log(`最初の画面: ${resolve(dir, take.frames.at(-1).file)}`)
 	} finally {
 		await browser.close()
 	}
 }
 
-async function record(page, viewport, dir, run) {
+async function record(page, viewport, dir, watch, run) {
 	const frames = []
 	const writes = []
 	const events = []
+	const waits = []
+	let waiting = false // fast の中
 	const whole = { x: 0, y: 0, width: viewport.width, height: viewport.height }
 	let crop = whole // 動画に今映っている範囲
 	let framed
@@ -62,16 +78,18 @@ async function record(page, viewport, dir, run) {
 	const log = (type, data) => events.push({ t: Date.now() - t0, type, ...data })
 
 	// 記録した位置と実物がずれたまま進むと、違う場所を見せる動画になるので止める。
-	const checkFrame = async () => {
+	const check = async () => {
+		await watch()
 		if (left) throw new CaptureError("拡大したままページが移った。移る操作の前に zoomOut() で戻す")
 		if (!framed) return
 		const now = await visibleBox(framed.locator)
 		if (!now || moved(now, framed.rect)) throw new CaptureError(`赤枠を付けた要素が、枠を付けた後に動いたか消えた: ${framed.locator}。動かす操作の前に frame(null) で外す`)
 	}
 	const step = (fn) => async (...args) => {
-		await checkFrame()
+		if (waiting) throw new CaptureError("fast の中では、待つことだけをする。操作や字幕は外に書く")
+		await check()
 		const result = await fn(...args)
-		await checkFrame()
+		await check()
 		return result
 	}
 	const locate = async (locator) => {
@@ -124,6 +142,27 @@ async function record(page, viewport, dir, run) {
 			log("frame", { rect })
 		}),
 		hover: step(pointAt),
+		key: step(async (keys) => {
+			log("key", { text: keys.replace("ControlOrMeta", "Ctrl").replace("Control", "Ctrl").replace("Meta", "⌘").replaceAll("+", " + ") })
+			await page.waitForTimeout(200)
+			await page.keyboard.press(keys)
+		}),
+		fast: step(async (wait) => {
+			const from = Date.now() - t0
+			waiting = true
+			const checks = async () => {
+				while (waiting) {
+					await page.waitForTimeout(200)
+					await check()
+				}
+			}
+			await Promise.all([Promise.resolve(wait()).finally(() => (waiting = false)), checks()])
+			waits.push({ from, to: Date.now() - t0 })
+		}),
+		cover: step(async () => {
+			await page.waitForTimeout(PAINT_MS)
+			log("cover")
+		}),
 		click: step(async (locator) => {
 			const position = await pointAt(locator)
 			log("press")
@@ -139,16 +178,52 @@ async function record(page, viewport, dir, run) {
 			const end = Date.now() + ms
 			while (Date.now() < end) {
 				await page.waitForTimeout(Math.max(0, Math.min(200, end - Date.now())))
-				await checkFrame()
+				await check()
 			}
 		}),
 	})
-	await checkFrame()
+	await page.waitForTimeout(PAINT_MS)
+	await check()
 	const duration = Date.now() - t0
 	await page.screencast.stop()
 	await Promise.all(writes)
 	if (!events.some((e) => e.type === "say")) throw new CaptureError("台本に say がない。字幕を1つ以上付ける")
-	return { duration, frames: frames.map((f) => ({ ...f, t: Math.max(0, f.t - t0) })), events }
+	const { now, spans } = squeezeWaits(waits)
+	return {
+		duration: now(duration),
+		frames: thinFrames(frames.map((f) => ({ ...f, t: now(Math.max(0, f.t - t0)) }))),
+		events: [...events.map((e) => ({ ...e, t: now(e.t) })), ...spans.map((s) => ({ ...s, type: "fast" }))].sort((a, b) => a.t - b.t),
+	}
+}
+
+// ブラウザの中で動く。ページの表示より先に、隠す要素を灰色の箱にする。
+function hideParts(parts) {
+	const sheet = new CSSStyleSheet()
+	for (const part of parts) {
+		sheet.insertRule(`:is(${part}) { background: #9aa0a6 !important; color: transparent !important; -webkit-text-fill-color: transparent !important; fill: transparent !important; stroke: transparent !important; text-shadow: none !important; filter: contrast(0) !important }`)
+		sheet.insertRule(`:is(${part})::placeholder { color: transparent !important; -webkit-text-fill-color: transparent !important }`)
+		sheet.insertRule(`:is(${part}) *, :is(${part})::before, :is(${part})::after { visibility: hidden !important }`)
+	}
+	document.adoptedStyleSheets.push(sheet)
+}
+
+// mask のうち、今の画面で灰色の箱になっているもの。要素があるのに隠れていなければ止める。
+async function maskedParts(page, mask) {
+	const found = new Set()
+	for (const frame of page.frames()) {
+		const states = await frame
+			.evaluate((parts) => parts.map((part) => [...document.querySelectorAll(part)].map((el) => getComputedStyle(el).filter === "contrast(0)")), mask)
+			.catch((e) => {
+				// ページが移る途中。移った先は、次の確認で見る。
+				if (/detached|context was destroyed/i.test(e.message)) return []
+				throw e
+			})
+		states.forEach((state, i) => {
+			if (state.includes(false)) throw new CaptureError(`mask の要素を隠せていない: ${mask[i]}`)
+			if (state.length) found.add(mask[i])
+		})
+	}
+	return found
 }
 
 function checkViewport(page, viewport) {

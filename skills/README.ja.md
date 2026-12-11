@@ -2,15 +2,15 @@
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-どのリポジトリからも使える個人用スキルです。`pstack-out-of-tree` とは別物です。`scripts/install.sh` はスキルを入れません。スキルを入れても、hook、ルール、playbook は付いてきません。
+コーディングエージェント用のスキルです。一度入れれば、どのリポジトリでも使えます。
 
 | スキル | すること |
 |--------|----------|
-| [`capture/`](./capture/) | `/capture` で、画面の操作か、バグ修正の前後の比較を動画に撮ります。OK を出した動画だけを PR に付けます。打ったときだけ動きます。 |
+| [`capture/`](./capture/) | `/capture` で、動いているアプリの画面を、操作の動画、スクリーンショット、修正前後の比較にします。PR の作業中なら、自分で確かめてから、確認を待たずに PR の説明に付けます。「付けないで」と言えば、手元に残すだけにします。打ったときだけ動きます。 |
 
 ## 入れ方
 
-このリポジトリの直下で実行します。Claude Code 用のリンクを作るので、`git pull` で更新されます。
+このリポジトリの直下で実行します。Claude Code のスキルのフォルダにリンクを作るので、`git pull` で更新されます。ほかのエージェントでは、そのエージェントがスキルを読むフォルダにリンクを作ってください。エージェントが自分で起動しないようにする設定は、Claude Code で効きます。
 
 ```bash
 mkdir -p ~/.claude/skills
@@ -28,4 +28,4 @@ rm -rf ~/.cache/agent-toolkit/capture
 
 ## アプリごとの設定
 
-起動、ログインの代役、テスト用データは、そのアプリのリポジトリか wrapper の `.agents/capture.md` に書きます。[`capture/app-template.md`](./capture/app-template.md) を写して使います。
+アプリの起動、ログインの代役、テスト用データは、そのアプリのリポジトリの `.agents/capture.md` に書きます。[`capture/app-template.md`](./capture/app-template.md) を写して使います。

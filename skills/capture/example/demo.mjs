@@ -1,38 +1,40 @@
-// 新しい画面の台本。スクロールした状態の固定バーと、2種類のダイアログを拡大する。
+// 操作の台本。スクロールした状態の固定バー、2種類のダイアログ、キー操作、長い待ち、隠す要素を含む。
 export default {
+	mask: ["#user"],
 	async open({ page, url }) {
 		await page.goto(url)
+		await page.mouse.wheel(0, 900)
+		await page.waitForFunction(() => scrollY > 800)
 	},
-	async run({ page, say, zoom, zoomOut, frame, click, wait }) {
-		const save = page.getByRole("button", { name: "保存", exact: true })
+	async run({ page, say, zoom, zoomOut, frame, click, key, fast, cover, wait }) {
 		const confirm = page.getByRole("dialog", { name: "確認" })
 		const done = page.getByRole("dialog", { name: "完了" })
-		await say("下へスクロールしても、保存ボタンは見えている")
-		await page.mouse.wheel(0, 900)
-		await wait(700)
-		await zoom(page.locator("#bar").getByRole("button"))
-		await frame(save)
-		await wait(1200)
-		await frame(null)
+		const state = page.locator("#state")
+		await say("予定を直した。まだ保存していない")
+		await wait(1500)
+		await zoom(state)
+		await wait(1000)
 
-		await say("「保存」を押すと、確認が出る")
-		await click(save)
+		await say("キーで保存する")
+		await key("Control+s")
 		await zoom(confirm)
-		await frame(confirm)
 		await wait(1200)
-		await frame(null)
 
-		await say("「保存する」を押すと、完了を知らせる")
+		await say("「保存する」を押す")
 		await click(confirm.getByRole("button", { name: "保存する" }))
 		await zoom(done)
-		await frame(done)
-		await wait(1500)
-		await frame(null)
+		await fast(() => done.getByText("保存しました。").waitFor())
+		await wait(800)
 
 		await say("閉じると、保存済みになる")
 		await click(done.getByRole("button", { name: "閉じる" }))
+		await zoom(state)
+		await frame(state)
+		await wait(1800)
+		if ((await state.textContent()) !== "保存済み") throw new Error("保存済みになっていない")
+		await cover()
+		await frame(null)
 		await zoomOut()
-		await frame(page.locator("#state"))
-		await wait(1500)
+		await wait(500)
 	},
 }

@@ -2,15 +2,15 @@
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-Personal skills that work from any repository. They are separate from the `pstack-out-of-tree` framework: `scripts/install.sh` never installs them, and installing one adds no hook, rule, or playbook.
+Skills for coding agents. Install one once, and you can use it in any repository.
 
 | Skill | What it does |
 |-------|--------------|
-| [`capture/`](./capture/) | `/capture` records a screen walkthrough, or a before/after comparison of a bug fix, and attaches it to the pull request after you approve it. It runs only when you type it. Its instructions and captions are in Japanese. |
+| [`capture/`](./capture/) | `/capture` turns a running app into a screen recording, a screenshot, or a before/after comparison. When you are working on a pull request, it checks the result and attaches it to the description without asking first. Say "do not attach" to keep the file on your machine. It runs only when you type it. Its instructions and captions are in Japanese. |
 
 ## Install
 
-Run this from the root of this checkout. It links the skill for Claude Code, so `git pull` updates it.
+Run this from the root of this checkout. It links the skill into the Claude Code skills folder, so `git pull` updates it. For another agent, link it into the folder that agent reads skills from. The setting that keeps the agent from starting it by itself works in Claude Code.
 
 ```bash
 mkdir -p ~/.claude/skills
@@ -28,4 +28,4 @@ rm -rf ~/.cache/agent-toolkit/capture
 
 ## Set up an app
 
-How to start an app, sign in with a stand-in, and load test data belongs to that app's repository, or to its wrapper, in `.agents/capture.md`. Copy [`capture/app-template.md`](./capture/app-template.md).
+Write how to start the app, sign in with a stand-in, and load test data in `.agents/capture.md` in the app's repository. Copy [`capture/app-template.md`](./capture/app-template.md).
