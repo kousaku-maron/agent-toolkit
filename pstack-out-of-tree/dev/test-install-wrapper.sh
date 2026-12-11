@@ -9,7 +9,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/../../dev/lib/system-bash.sh"
-REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd -P)"
 INSTALL="$REPO_ROOT/scripts/install.sh"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
@@ -199,6 +199,34 @@ ln -sfn "$OLD_ROOT/playbooks/wrapper-pr.md" "$W/.agents/playbooks/wrapper-pr.md"
 "$INSTALL" --wrapper "$W" >"$SANDBOX/out12d.txt" 2>&1 && rc=0 || rc=$?
 check "--wrapper repairs a core.hooksPath in the checkout root" test "$rc" -eq 0 -a "$(git -C "$W" config --local --get core.hooksPath)" = "$REPO_ROOT/scripts/git-hooks"
 check "--wrapper repairs a playbook link to the checkout root" test -f "$W/.agents/playbooks/wrapper-pr.md"
+
+# 7c. install.sh run through ~/.config/pstack-out-of-tree gives the same result
+# as run from the checkout.
+TOOL_LINK="$HOME/.config/pstack-out-of-tree"
+# runs_through <root> <description>: <root> is the framework folder, reached
+# through TOOL_LINK.
+runs_through() {
+  ln -s "$REPO_ROOT/playbooks/wrapper-pr.md" "$HOME/.agents/playbooks/wrapper-pr.md"
+  "$1/scripts/install.sh" >>"$SANDBOX/out12e.txt" 2>&1 && rc=0 || rc=$?
+  check "$2 exits 0" test "$rc" -eq 0
+  check "$2 leaves the link on the checkout" test "$(readlink "$TOOL_LINK")" = "$REPO_ROOT"
+  check "$2 leaves the wrapper hook reachable" test -x "$TOOL_LINK/scripts/agent-hooks/pre-tool-use"
+  check "$2 removes an old global playbook link" test ! -L "$HOME/.agents/playbooks/wrapper-pr.md"
+  rm -f "$HOME/.agents/playbooks/wrapper-pr.md"
+}
+runs_through "$TOOL_LINK" "install.sh through its own link"
+ln -sfn "$OLD_ROOT" "$TOOL_LINK"
+runs_through "$TOOL_LINK/pstack-out-of-tree" "install.sh through a link to the checkout root"
+
+# A wrapper set up through the link keeps going through it, so moving the
+# checkout takes one install.sh, not one per wrapper.
+ln -sfn "$REPO_ROOT" "$TOOL_LINK"
+"$TOOL_LINK/scripts/init-wrapper.sh" "$SANDBOX/linked" app >"$SANDBOX/out12f.txt" 2>&1 && rc=0 || rc=$?
+check "init-wrapper.sh through the link exits 0" test "$rc" -eq 0
+"$TOOL_LINK/scripts/install.sh" --wrapper "$SANDBOX/linked" >"$SANDBOX/out12g.txt" 2>&1 && rc=0 || rc=$?
+check "install.sh --wrapper through the link exits 0" test "$rc" -eq 0
+check "core.hooksPath goes through the link" test "$(git -C "$SANDBOX/linked" config --local --get core.hooksPath)" = "$TOOL_LINK/scripts/git-hooks"
+check "wrapper playbooks go through the link" test "$(readlink "$SANDBOX/linked/.agents/playbooks/wrapper-pr.md")" = "$TOOL_LINK/playbooks/wrapper-pr.md"
 
 # 8. The managed AGENTS.md block follows the template; Project Notes stay yours.
 git -C "$W" config --local core.hooksPath "$REPO_ROOT/scripts/git-hooks"
