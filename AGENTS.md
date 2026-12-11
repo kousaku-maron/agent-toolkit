@@ -1,6 +1,6 @@
 # agent-toolkit Agent Rules
 
-This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework itself under `pstack-out-of-tree/` (NOT a wrapped team repository), self-written agent skills under `skills/`, a separate component, and a VS Code extension under `orca-build/`, with its own npm checks (see `orca-build/README.md`). `dev/` holds the checks for the whole repository and the skills, and `pstack-out-of-tree/dev/` the framework's tests. Develop it directly with standard `pstack` workflows. Before you call a change done, run `./dev/run-all.sh` (the command CI runs). Each failure names the rule below and the fix.
+This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework itself under `pstack-out-of-tree/` (NOT a wrapped team repository), self-written agent skills under `skills/`, a separate component, and a VS Code extension under `orca-build/` (commands in its `README.md`). `dev/` holds the checks for the whole repository and the skills, and `pstack-out-of-tree/dev/` the framework's tests. Develop it directly with standard `pstack` workflows. Before you call a change done, run `./dev/run-all.sh` (the command CI runs), and for a change under `orca-build/` its npm checks too. Each failure names the rule below and the fix.
 
 ## Non-Negotiables
 
@@ -23,7 +23,7 @@ This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework 
 | 4. Bash 3.2 portability | `dev/check-repo.sh` (`bash -n`, `shellcheck`, GNU-only flags, `lib/system-bash.sh` in tests) |
 | 5. Playbook anchors | `./pstack-out-of-tree/scripts/install.sh --check-only`, local only |
 | 6. Sandbox all tests | `dev/check-repo.sh` (a test in either `dev/` that runs `scripts/` sets up `mktemp -d` and `export HOME=`) |
-| 7. Public OSS hygiene | `dev/check-repo.sh` (home paths, tokens, GitHub owners outside `PUBLIC_OWNERS`); names: Text only |
+| 7. Public OSS hygiene | `dev/check-repo.sh` (home paths, tokens, GitHub repositories outside the lists in the script); names: Text only |
 | 8. Japanese PRs | `pstack-out-of-tree/recipes/ja-pr/ja-pr-gate.sh` (PreToolUse hook in `.claude/settings.json`), Claude Code only; Codex, Antigravity, heading language, and commit messages: Text only |
 
 `dev/test-check-repo.sh` proves each `dev/check-repo.sh` row fails on a real violation. When a correction repeats a Text only rule, add a check in the same change and update its row.

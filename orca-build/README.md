@@ -267,7 +267,7 @@ GitHub Pull Requests を入れていて、そのファイルにもあちらの�
    npm run package   # → orca-build.vsix
    ```
 
-   GitHub Actions の `orca-build` ワークフローの成果物（`orca-build-vsix`）からも取れる。
+   GitHub Actions の `orca-build` ワークフローの成果物（`orca-build-vsix`）からも取れる。Dependabot の自動マージでは main のワークフローが動かないので、その更新が入ったものは PR のほうの成果物から取る。
 
 2. 入れる。どちらか:
    - MacBook の VS Code でトンネルにつないだ状態で、拡張機能ビューの「…」→「Install from VSIX...」→ WSL 上の `orca-build.vsix` を選ぶ。リモート側（`SSH/Tunnel: …` の欄）に入る。

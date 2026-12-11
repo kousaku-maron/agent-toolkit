@@ -30,7 +30,7 @@ updates:
     ignore:
       # Must not be newer than engines.vscode in orca-build/package.json.
       - dependency-name: "@types/vscode"
-      # Must match the Node.js version the extension runs on.
+      # Updated by hand, together with node-version in orca-build.yml.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
     commit-message:
