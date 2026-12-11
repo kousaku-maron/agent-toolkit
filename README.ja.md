@@ -1,10 +1,12 @@
-# pstack-out-of-tree
+# agent-toolkit
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-[michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) を**チーム管理リポジトリを一切汚さず（out-of-tree）**に運用するための、ラッパー＆オーバーレイ基盤です。
+コーディングエージェント用の道具をまとめるリポジトリです。今入っている部品は、フレームワークの `pstack-out-of-tree` だけです。自作スキルも、別の部品として今後加えます。
 
-`pstack` 本体（550ファイル超）を fork する代わりに、このリポジトリは最小限の構成に留め、案件ラッパー内限定の **Project Playbooks**（`<wrapped_target_repo>/.agents/playbooks/`）と個人用 **Wrapper Repository（`<wrapped_target_repo>`）** でチームリポジトリの外側から制御します。**Claude Code / Codex / Antigravity (`agy`)** など `AGENTS.md` 対応ハーネスで共通運用でき、`pstack-claude` 本体のモデル設定や `session hook` 初期設定は意図的に書き換えません。
+`pstack-out-of-tree` は、[michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) を**チーム管理リポジトリを一切汚さず（out-of-tree）**に運用するための、ラッパー＆オーバーレイ基盤です。
+
+`pstack` 本体（550ファイル超）を fork する代わりに、`pstack-out-of-tree` は最小限の構成に留め、案件ラッパー内限定の **Project Playbooks**（`<wrapped_target_repo>/.agents/playbooks/`）と個人用 **Wrapper Repository（`<wrapped_target_repo>`）** でチームリポジトリの外側から制御します。**Claude Code / Codex / Antigravity (`agy`)** など `AGENTS.md` 対応ハーネスで共通運用でき、`pstack-claude` 本体のモデル設定や `session hook` 初期設定は意図的に書き換えません。
 
 ---
 
@@ -13,7 +15,7 @@
 | 層 | リポジトリ / 配置場所 | 役割 |
 | :--- | :--- | :--- |
 | **1. エンジン本体** | [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude)（プラグインとして直接導入） | `poteto-mode`、22 playbooks、24 principles、`deslop`、`thermos`、`watch-pr`、`SessionStart` ルーティング hook、`/setup-pstack` |
-| **2. オーバーレイ＆共通基盤** | **`pstack-out-of-tree`**（このリポジトリ） | 全案件共通の playbook 拡張（`playbooks/`）、ラッパー雛形（`wrapper-template/`）、汎用 out-of-tree ゲート（`scripts/`） |
+| **2. オーバーレイ＆共通基盤** | **`pstack-out-of-tree`**（このリポジトリの中） | 全案件共通の playbook 拡張（`playbooks/`）、ラッパー雛形（`wrapper-template/`）、汎用 out-of-tree ゲート（`scripts/`） |
 | **3. 案件別ラッパー** | `<wrapped_target_repo>/`（案件ごとの個人 Private repo） | 案件固有の `AGENTS.md`（＋1行の `CLAUDE.md` ブリッジ）、`.agents/playbooks/` リンク、`.claude/skills/verify/`、4スコープ `./guardrails/` ルール＆例外、`./worktrees/`、および gitignore された `./<repo>/` |
 
 ---
@@ -68,7 +70,7 @@ claude   # または codex など AGENTS.md 対応ハーネス
    - `/pstack:setup-pstack`（ユーザー設定）等でグローバルの `session hook` を **`off`** にします（Claude Code: `~/.claude/pstack-models.md`、Codex: `~/.codex/pstack-models.md`、Antigravity: `~/.gemini/config/pstack-models.md`）。普段の repo では自動発動せず、使いたいときだけ手動で `poteto-mode` を呼べます。
 2. **リポジトリ単位の設定に対応したランタイム（Claude Code / Pi）では、対象ディレクトリだけ `session hook: on` にする**
    - `<wrapped_target_repo>` や `pstack` で常時開発したいリポジトリの中で `/pstack:setup-pstack` を実行し、**project sheet（`.claude/pstack-models.md`）に `session hook: on`** を設定します。
-   - `pstack-out-of-tree` 本体はこの project sheet（`.claude/pstack-models.md`、`session hook: on`）をコミット済みなので、このリポジトリの Claude Code セッションでは常に poteto-mode が効きます。フレームワークが同梱するシートはこれだけです（AGENTS.md ルール3）。Codex / Antigravity はグローバルのシートしか読まないため、本体開発でも poteto-mode を明示的に呼んでください。
+   - このリポジトリ（`agent-toolkit`）はこの project sheet（`.claude/pstack-models.md`、`session hook: on`）をコミット済みなので、ここでの Claude Code セッションでは常に poteto-mode が効きます。このリポジトリが同梱するシートはこれだけです（AGENTS.md ルール3）。Codex / Antigravity はグローバルのシートしか読まないため、このリポジトリの開発でも poteto-mode を明示的に呼んでください。
    - `CLAUDE.md` にあらかじめ `@AGENTS.md` が入っているため、`setup-pstack` が `@.claude/pstack-models.md` を追記しても `AGENTS.md` が無視されることなく安全に併用できます。
 3. **グローバル設定のみのランタイム（Codex / Antigravity）の場合**
    - リポジトリ単位の `pstack-models.md` が仕様上無いため、グローバルを `off` にしてラッパー作業時だけ `$poteto-mode` / `/poteto-mode` を明示呼び出しするか、グローバルを `on` にして運用します（`wrapper-*.md` は各ラッパー内 `.agents/playbooks/` に隔離されているので、グローバル `on` でも非ラッパー repo にラッパールールは漏れません）。

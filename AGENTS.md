@@ -1,6 +1,6 @@
-# pstack-out-of-tree Agent Rules
+# agent-toolkit Agent Rules
 
-This repository is the `pstack-out-of-tree` framework itself (NOT a wrapped team repository). Develop it directly with standard `pstack` workflows. Before you call a change done, run `./dev/run-all.sh` (the command CI runs). Each failure names the rule below and the fix.
+This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework itself (NOT a wrapped team repository), and self-written agent skills will be added as another component. Develop it directly with standard `pstack` workflows. Before you call a change done, run `./dev/run-all.sh` (the command CI runs). Each failure names the rule below and the fix.
 
 ## Non-Negotiables
 
