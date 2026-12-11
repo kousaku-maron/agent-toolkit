@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "vscode", "mocha"],
+    "outDir": "../../out",
+    "rootDir": "../..",
+    "sourceMap": true
+  },
+  "include": ["."]
+}

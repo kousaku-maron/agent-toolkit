@@ -11,3 +11,27 @@ updates:
       default-days: 7
     commit-message:
       prefix: ci
+
+  # The orca-build extension's npm packages: at most one pull request for minor
+  # and patch updates and one for major updates.
+  - package-ecosystem: npm
+    directory: /orca-build
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      orca-build-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      orca-build-major:
+        patterns: ["*"]
+        update-types: [major]
+    ignore:
+      # Must not be newer than engines.vscode in orca-build/package.json.
+      - dependency-name: "@types/vscode"
+      # Updated by hand, together with node-version in orca-build.yml.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+    commit-message:
+      prefix: orca-build

@@ -36,6 +36,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
           REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SELF: Dependabot auto-merge
@@ -44,6 +45,11 @@ jobs:
             check-repo (ubuntu-latest)
             Workflow audit (zizmor)
             Secret scan (gitleaks)
+          # orca-build.yml runs only when one of its paths changes, so its check
+          # is required exactly then. Without this, a run that never started
+          # would look the same as one that was not needed.
+          ORCA_BUILD_PATHS: ^(orca-build/|\.github/workflows/orca-build\.yml$)
+          ORCA_BUILD_CHECK: Extension (orca-build)
         run: |
           case "$UPDATE_TYPE" in
             version-update:semver-patch | version-update:semver-minor) ;;
@@ -52,6 +58,14 @@ jobs:
               exit 0
               ;;
           esac
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --jq '.[].filename')
+          if [ -z "$files" ]; then
+            echo "::error::Not merging. GitHub listed no changed files."
+            exit 1
+          fi
+          if printf '%s\n' "$files" | grep -qE "$ORCA_BUILD_PATHS"; then
+            REQUIRED=$(printf '%s\n%s' "$REQUIRED" "$ORCA_BUILD_CHECK")
+          fi
           while :; do
             runs=$(gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" \
               --jq '.check_runs[] | select(.name != env.SELF) | [.name, .status, .conclusion // ""] | @tsv')

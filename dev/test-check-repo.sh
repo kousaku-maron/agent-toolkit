@@ -183,6 +183,15 @@ expect fail "rule 7: a private repository URL" add README.md "Clone https://git"
 expect fail "rule 7: an SSH remote with a real owner" add pstack-out-of-tree/recipes/README.md "git clone git@""git""hub.com:acme-internal/app.git"
 expect fail "rule 7: a private repository URL beside a public one" add README.md "Fork https://git""hub.com/michael-denyer/pstack-claude into https://git""hub.com/acme-internal/pstack."
 expect pass "rule 7: a public owner and a placeholder owner" add README.md "See https://git""hub.com/michael-denyer/pstack-claude and git@""git""hub.com:<org>/app.git"
+expect fail "rule 7: another repository of this repository's owner" add README.md "See https://git""hub.com/kousaku-maron/acme-internal."
+expect fail "rule 7: a private source in a package-lock.json" put orca-build/package-lock.json '"resolved": "git+ssh://git@''git''hub.com/acme-internal/app.git#1"'
+expect pass "rule 7: a funding link in a package-lock.json" put orca-build/package-lock.json '"url": "https://git''hub.com/sponsors/someone"'
+expect pass "rule 7: this repository and a made-up repository" add README.md "See https://git""hub.com/kousaku-maron/agent-toolkit.git and git@""git""hub.com:acme/app.git"
+expect fail "rule 7: a home path that starts like the made-up one" add README.md "See /""home/meredith/x."
+expect fail "rule 7: a dotted home path that starts like the made-up one" add README.md "See /""home/me.smith/x."
+expect fail "rule 7: another repository of a made-up owner" add README.md "See https://git""hub.com/acme/real-app."
+expect fail "rule 7: a private dependency in a package-lock.json" put orca-build/package-lock.json '"app": "git+ssh://git@''git''hub.com/acme-internal/app.git#1"'
+expect pass "rule 7: the made-up home path" add README.md "See /""home/me/x and /""home/me"
 expect pass "rule 7: placeholders and look-alikes" add README.md "Paths like /""Users/... or ~/x; task-slug-with-many-words-and-more."
 
 if [[ "$FAILURES" -gt 0 ]]; then
