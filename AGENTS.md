@@ -1,6 +1,6 @@
 # agent-toolkit Agent Rules
 
-This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework itself under `pstack-out-of-tree/` (NOT a wrapped team repository), and self-written agent skills under `skills/`, a separate component. `dev/` holds the checks for the whole repository and the skills, and `pstack-out-of-tree/dev/` the framework's tests. Develop it directly with standard `pstack` workflows. Before you call a change done, run `./dev/run-all.sh` (the command CI runs). Each failure names the rule below and the fix.
+This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework itself under `pstack-out-of-tree/` (NOT a wrapped team repository), self-written agent skills under `skills/`, a separate component, and a VS Code extension under `orca-build/`, with its own npm checks (see `orca-build/README.md`). `dev/` holds the checks for the whole repository and the skills, and `pstack-out-of-tree/dev/` the framework's tests. Develop it directly with standard `pstack` workflows. Before you call a change done, run `./dev/run-all.sh` (the command CI runs). Each failure names the rule below and the fix.
 
 ## Non-Negotiables
 

@@ -262,11 +262,12 @@ GitHub Pull Requests を入れていて、そのファイルにもあちらの�
 1. `.vsix` を作る（WSL 上で）:
 
    ```sh
+   cd orca-build
    npm ci
    npm run package   # → orca-build.vsix
    ```
 
-   GitHub Actions の CI の成果物（`orca-build-vsix`）からも取れる。
+   GitHub Actions の `orca-build` ワークフローの成果物（`orca-build-vsix`）からも取れる。
 
 2. 入れる。どちらか:
    - MacBook の VS Code でトンネルにつないだ状態で、拡張機能ビューの「…」→「Install from VSIX...」→ WSL 上の `orca-build.vsix` を選ぶ。リモート側（`SSH/Tunnel: …` の欄）に入る。
@@ -287,6 +288,7 @@ GitHub Pull Requests を入れていて、そのファイルにもあちらの�
 ## 開発
 
 ```sh
+cd orca-build              # agent-toolkit の根元から
 npm ci
 npm run typecheck          # 型チェック（src・単体テスト・統合テスト）
 npm run lint               # ESLint

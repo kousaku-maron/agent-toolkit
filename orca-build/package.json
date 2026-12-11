@@ -9,7 +9,8 @@
   "license": "UNLICENSED",
   "repository": {
     "type": "git",
-    "url": "https://github.com/kousaku-maron/orca-build.git"
+    "url": "https://github.com/kousaku-maron/agent-toolkit.git",
+    "directory": "orca-build"
   },
   "engines": {
     "vscode": "^1.90.0"
@@ -428,7 +429,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:integration": "npm run build && tsc -p test/integration && node out/test/integration/runTest.js",
-    "package": "vsce package --no-dependencies --skip-license --out orca-build.vsix",
+    "package": "vsce package --no-dependencies --skip-license --baseContentUrl https://github.com/kousaku-maron/agent-toolkit/blob/HEAD/orca-build --out orca-build.vsix",
     "vscode:prepublish": "node scripts/build.mjs --production"
   },
   "devDependencies": {
