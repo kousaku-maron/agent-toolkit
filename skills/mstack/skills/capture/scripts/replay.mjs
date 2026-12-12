@@ -93,7 +93,6 @@ async function replay({ file, name, form }, out, urls) {
 	}
 }
 
-// 子の出力はそのまま見せる。止まったら、エラーの最初の行を返す。
 function run(script, args) {
 	return new Promise((done, fail) => {
 		const child = spawn(process.execPath, [join(HERE, script), ...args], { stdio: ["ignore", "inherit", "pipe"] })

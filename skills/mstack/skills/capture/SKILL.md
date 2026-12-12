@@ -45,7 +45,7 @@ node <skill>/scripts/preflight.mjs
 
 - `.agents/capture.md` があれば、起動、ログイン、データはそれに従う。なければ README などから調べて撮り、`<skill>/app-template.md` の形で `.agents/capture.md` を書く。コミットするかは「6. 渡す」に従う。
 - 架空のデータを使う。本番の環境、実在の人の情報、鍵は映さない。
-- 比較では、base との分岐点（`git merge-base`）を一時的な worktree に出して「修正前」にする。前後で変えてよいのは、アプリの版と、`side` で分ける字幕だけ。台本とデータは同じものを使う。
+- 比較では、`.agents/capture.md` に修正前の出し方があればそれに従う。なければ、base との分岐点（`git merge-base`）を一時的な worktree に出して「修正前」にする。前後で変えてよいのは、アプリの版と、`side` で分ける字幕だけ。台本とデータは同じものを使う。
 
 ## 3. 残っている台本で撮り直す
 

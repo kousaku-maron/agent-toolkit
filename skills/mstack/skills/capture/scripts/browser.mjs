@@ -12,7 +12,6 @@ export async function launch(args = []) {
 	return (await start(args)).browser
 }
 
-// 撮れるかだけを確かめる。動いたブラウザの種類を返す。
 export async function checkBrowser() {
 	const { browser, channel } = await start()
 	await browser.close()
