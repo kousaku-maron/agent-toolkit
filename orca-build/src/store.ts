@@ -20,12 +20,19 @@ export interface Snapshot {
 }
 
 export class SessionsStore {
-  private snapshot: Snapshot = { nodes: [], message: undefined, loading: true };
+  private snapshot: Snapshot;
   private signature = "";
   private inFlight: Promise<void> | undefined;
   private readonly listeners = new Set<(s: Snapshot) => void>();
 
-  constructor(private source: TreeSource) {}
+  /** `saved` is shown (still `loading`) until the first load settles; `onLoaded` gets the nodes of each successful load. */
+  constructor(
+    private source: TreeSource,
+    saved: readonly RepoNode[] = [],
+    private readonly onLoaded: (nodes: readonly RepoNode[]) => void = () => {},
+  ) {
+    this.snapshot = { nodes: saved, message: undefined, loading: true };
+  }
 
   get current(): Snapshot {
     return this.snapshot;
@@ -50,6 +57,7 @@ export class SessionsStore {
     let next: Snapshot;
     try {
       const nodes = await this.source.loadTree();
+      this.onLoaded(nodes);
       next = {
         nodes,
         message: nodes.length === 0 ? { kind: "empty", text: "Orca にリポジトリがありません。Orca でリポジトリを追加してください。" } : undefined,
