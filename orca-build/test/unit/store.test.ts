@@ -50,4 +50,25 @@ describe("SessionsStore", () => {
     expect(store.current.loading).toBe(false);
     expect(seen).toEqual([false]);
   });
+
+  it("starts with the saved nodes while loading, then replaces them with the fresh ones", async () => {
+    const fresh: RepoNode[] = [{ repo: { id: "q", name: "api", path: "/q" }, sessions: [] }];
+    const store = new SessionsStore(cli(async () => fresh), tree);
+    expect(store.current).toEqual({ nodes: tree, message: undefined, loading: true });
+    await store.refresh();
+    expect(store.current).toEqual({ nodes: fresh, message: undefined, loading: false });
+  });
+
+  it("reports loaded nodes only for a successful load", async () => {
+    const loaded: (readonly RepoNode[])[] = [];
+    const ok = new SessionsStore(cli(async () => tree), [], (nodes) => loaded.push(nodes));
+    await ok.refresh();
+    expect(loaded).toEqual([tree]);
+
+    const failing = new SessionsStore(cli(() => Promise.reject(new Error("boom"))), tree, (nodes) => loaded.push(nodes));
+    await failing.refresh();
+    expect(loaded).toEqual([tree]);
+    expect(failing.current.nodes).toEqual([]);
+    expect(failing.current.message?.kind).toBe("error");
+  });
 });

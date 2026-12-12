@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import * as vscode from "vscode";
 import { expandHome, OrcaCli } from "./orca";
@@ -9,6 +10,7 @@ import { CommentsController } from "./comments/controller";
 import { DiffBaseController } from "./diffbase/controller";
 import { GlobalStore } from "./globalrecords";
 import { applyPrs, PrLookup, prTargets } from "./pr";
+import { readSavedTree, SavedTree } from "./savedtree";
 import { SessionsStore, type TreeSource } from "./store";
 import { applyTitles, TitleGenerator, titleRequests, withAgentTitles } from "./titles";
 import { folderUriParts } from "./uri";
@@ -50,10 +52,12 @@ function contextPath(arg: unknown): string | undefined {
   return typeof path === "string" ? path : undefined;
 }
 
-async function openFolder(path: string | undefined, mode: OpenMode): Promise<void> {
+async function openFolder(path: string | undefined, mode: OpenMode, onMissing: () => void): Promise<void> {
   if (!path) return;
   if (!existsSync(path)) {
     void vscode.window.showErrorMessage(`フォルダがありません（worktree が消された可能性があります）: ${path}`);
+    // The row may come from the saved list; the fresh list drops it.
+    onMissing();
     return;
   }
   // file://<path>; in a tunnel window VS Code turns it into vscode-remote://<authority><path> (see uri.ts).
@@ -97,7 +101,10 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
         ),
     };
   };
-  const store = new SessionsStore(source());
+  const savedFile = join(context.globalStorageUri.fsPath, "last-tree.json");
+  const savedTree = new SavedTree(savedFile);
+  const store = new SessionsStore(source(), readSavedTree(savedFile), (nodes) => savedTree.save(nodes));
+  const open = (path: string | undefined, mode: OpenMode) => openFolder(path, mode, () => void store.refresh());
 
   // Titles for conversations the agent has not titled, made by claude one at a time.
   const promptPath = vscode.Uri.joinPath(context.extensionUri, "prompts", "session-title.md").fsPath;
@@ -129,7 +136,7 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
     context.extensionUri,
     store,
     new CollapsedRepos(globalStore),
-    (path) => void openFolder(path, config().openIn),
+    (path) => void open(path, config().openIn),
     (nodes) => applyPrs(applyTitles(nodes, (key) => titles.title(key)), (path, branch) => prs.pr(path, branch)),
     (nodes, visible, collapsed) => prs.request(prTargets(nodes, visible, collapsed)),
   );
@@ -165,13 +172,13 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
     }),
     vscode.commands.registerCommand("orcaBuild.refresh", () => view.refreshWithProgress()),
     vscode.commands.registerCommand("orcaBuild.openSessionInSameWindow", (arg: unknown) =>
-      openFolder(contextPath(arg), "sameWindow"),
+      open(contextPath(arg), "sameWindow"),
     ),
     vscode.commands.registerCommand("orcaBuild.openSessionInNewWindow", (arg: unknown) =>
-      openFolder(contextPath(arg), "newWindow"),
+      open(contextPath(arg), "newWindow"),
     ),
     vscode.commands.registerCommand("orcaBuild.addSessionToWorkspace", (arg: unknown) =>
-      openFolder(contextPath(arg), "addToWorkspace"),
+      open(contextPath(arg), "addToWorkspace"),
     ),
   );
 
