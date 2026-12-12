@@ -4,8 +4,16 @@
 ## 起動
 
 - 修正後: `npm ci && npm run build && PORT=3000 npm start`。`http://127.0.0.1:3000/healthz` が 200 を返すまで待つ。
-- 修正前: 分岐点の worktree で、同じコマンドを使う。
+- 修正前: 分岐点の worktree で、同じコマンドを `PORT=3001` で使う。
 - 止め方: 起動したプロセスを止める。
+
+## 撮り直す
+
+修正後と修正前を両方起動してから、残っている台本で撮り直す。`--url` が修正後、`--before-url` が修正前の URL。
+
+```bash
+node <skill>/scripts/replay.mjs "$(mktemp -d /var/tmp/capture.XXXXXX)" --url http://127.0.0.1:3000/ --before-url http://127.0.0.1:3001/
+```
 
 ## ログイン
 

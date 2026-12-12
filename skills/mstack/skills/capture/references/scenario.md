@@ -2,10 +2,16 @@
 
 `<skill>/example/demo.mjs`（操作）と `<skill>/example/compare.mjs`（前後の比較）にならう。静止画も同じ台本で撮る。
 
+台本は、対象のリポジトリの `.agents/capture/<名前>.mjs` に、画面か機能ごとに1つ書く。次からは `replay.mjs` が AI なしで撮り直す。
+
+- 1行目は、何を見せる台本かを1文で書いたコメントにする。次に撮るとき、この行で台本を選ぶ。
+- URL は `open` に渡る `url` だけを使う。別の画面へは `new URL("/settings", url)` で移る。`http://` から始まる URL を書くと、別の環境で撮れない。
+
 ## 台本の項目
 
 | 項目 | 中身 |
 |---|---|
+| `form` | 形。`video`（操作の動画）、`still`（静止画1枚）、`compare`（前後を並べた動画）、`compare-still`（前後を並べた静止画）のどれか。必須 |
 | `open({ page, url, side })` | 撮り始める前に動く。ログインし、始まりの画面まで進める |
 | `run({ page, side, ... })` | 撮る操作。結果が期待と違えば例外を投げる |
 | `viewport` | 画面の大きさ。省くと 1280×720。`setViewportSize` は使わない |
