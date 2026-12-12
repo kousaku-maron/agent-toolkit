@@ -181,6 +181,63 @@ if [ "$POLLS" = 2 ]; then echo "ok   - it waited for the extension check"; else 
 MOVED=1 expect refused "a push during the wait stops the merge" "$OWNER" "$(f modified README.md)" "$PENDING" "$GREEN_RUNS"
 expect refused "Dependabot: no changed files refuses" "$GREEN" "" "$GREEN_RUNS"
 
+# The workflow runs the scripts of the base commit, never the pull request's.
+WF="$ROOT/.github/workflows/auto-merge.yml"
+checkouts=$(grep -c 'uses: actions/checkout@' "$WF")
+base_refs=$(grep -cx '          ref: ${{ github.event.pull_request.base.sha }}' "$WF")
+if [ "$checkouts" -eq 2 ] && [ "$base_refs" -eq "$checkouts" ]; then
+  echo "ok   - every checkout in auto-merge.yml takes the base commit"
+else
+  echo "FAIL - every checkout in auto-merge.yml takes the base commit ($base_refs of $checkouts)"
+  FAILURES=$((FAILURES + 1))
+fi
+
+# step <job> <base dir>: runs the run: block of <job>'s last step in
+# auto-merge.yml inside <base dir>, which stands for the base checkout.
+step() {
+  local block
+  block=$(awk -v job="  $1:" '
+    $0 == job { in_job = 1; next }
+    in_job && /^  [a-z]/ { in_job = 0 }
+    in_job && /^        run: \|$/ { grab = 1; out = ""; next }
+    grab && /^          / { out = out substr($0, 11) "\n"; next }
+    grab { grab = 0 }
+    END { printf "%s", out }' "$WF")
+  (cd "$2" && bash -e -c "$block")
+}
+step_case() {
+  # step_case <merged|skipped|refused> <description> <job> <base dir> <files>
+  local want="$1" name="$2" job="$3" base="$4" got
+  rm -rf "$FAKE"
+  mkdir -p "$FAKE"
+  printf '%s\n' "$5" | sed '/^$/d' > "$FAKE/files"
+  echo 0 > "$FAKE/polls"
+  printf '%s\n' "$ALL_GREEN" > "$FAKE/runs.1"
+  OUT="$(step "$job" "$base" 2>&1)" && RC=0 || RC=$?
+  MERGED="$(cat "$FAKE/merged" 2>/dev/null || true)"
+  if [ -n "$MERGED" ] && [ "$RC" -eq 0 ]; then got=merged
+  elif [ -z "$MERGED" ] && [ "$RC" -eq 0 ]; then got=skipped
+  else got=refused
+  fi
+  if [ "$got" = "$want" ]; then
+    echo "ok   - $name"
+  else
+    echo "FAIL - $name (want $want, got $got)"
+    printf '%s\n' "$OUT" | sed 's/^/       /'
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+NO_SCRIPTS="$SANDBOX/base-without-scripts"
+WITH_SCRIPTS="$SANDBOX/base-with-scripts"
+mkdir -p "$NO_SCRIPTS" "$WITH_SCRIPTS/.github"
+cp -R "$ROOT/.github/scripts" "$WITH_SCRIPTS/.github/scripts"
+step_case skipped "owner job: a base without the scripts leaves the pull request alone" owner "$NO_SCRIPTS" "$(f modified README.md)"
+UPDATE_TYPE=version-update:semver-patch step_case skipped "Dependabot job: a base without the scripts leaves the pull request alone" dependabot "$NO_SCRIPTS" "$(f modified orca-build/src/a.ts)"
+step_case merged "owner job: the base scripts merge an allowed change" owner "$WITH_SCRIPTS" "$(f modified README.md)"
+step_case skipped "owner job: a pull request that rewrites the base's allowlist is left for a person" owner "$WITH_SCRIPTS" "$(f modified .github/scripts/merge-owner-pr.sh; f modified README.md)"
+UPDATE_TYPE=version-update:semver-patch step_case merged "Dependabot job: the base scripts merge a patch update" dependabot "$WITH_SCRIPTS" "$(f modified .github/workflows/check.yml)"
+UPDATE_TYPE=version-update:semver-major step_case skipped "Dependabot job: a major update is left for a person" dependabot "$WITH_SCRIPTS" "$(f modified .github/workflows/check.yml)"
+
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-auto-merge: $FAILURES failure(s)." >&2
   exit 1

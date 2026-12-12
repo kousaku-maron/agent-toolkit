@@ -4,7 +4,8 @@ name: auto-merge
 # Dependabot's patch and minor updates, and the owner's small changes to the
 # files .github/scripts/merge-owner-pr.sh allows.
 # Both jobs wait and merge through .github/scripts/merge-when-green.sh, which
-# ignores every check run named "Auto-merge (...)".
+# ignores every check run named "Auto-merge (...)". A base without the scripts
+# leaves the pull request for a person.
 on:
   pull_request:
     # labeled and unlabeled: on an owner pull request, adding needs-review
@@ -35,9 +36,12 @@ jobs:
       # Fails unless the author and every commit are verified Dependabot ones.
       - id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      # The scripts come from the base commit, never from the pull request, so
+      # a pull request cannot loosen the rules it is judged by.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: .github/scripts
       - name: Merge a patch or minor update once every check passes
         env:
@@ -54,6 +58,10 @@ jobs:
               exit 0
               ;;
           esac
+          if [ ! -f .github/scripts/merge-when-green.sh ]; then
+            echo "::notice::The base commit has no .github/scripts/merge-when-green.sh. Left for a person."
+            exit 0
+          fi
           .github/scripts/merge-when-green.sh
 
   owner:
@@ -74,9 +82,12 @@ jobs:
       contents: write # to merge the pull request
       pull-requests: write # to list the changed files and merge the pull request
     steps:
+      # The scripts come from the base commit, never from the pull request, so
+      # a pull request cannot loosen the rules it is judged by.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: .github/scripts
       - name: Merge an allowed change once every check passes
         env:
@@ -84,4 +95,9 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: .github/scripts/merge-owner-pr.sh
+        run: |
+          if [ ! -f .github/scripts/merge-owner-pr.sh ]; then
+            echo "::notice::The base commit has no .github/scripts/merge-owner-pr.sh. Left for a person."
+            exit 0
+          fi
+          .github/scripts/merge-owner-pr.sh
