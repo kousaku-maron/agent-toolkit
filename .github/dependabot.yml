@@ -33,5 +33,9 @@ updates:
       # Updated by hand, together with node-version in orca-build.yml.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # typescript-eslint's peer range does not accept typescript 7 yet. Remove
+      # once it does.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: orca-build
