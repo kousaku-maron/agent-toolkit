@@ -1,7 +1,7 @@
 name: orca-build
 
-# Keep both lists equal to ORCA_BUILD_PATHS in dependabot-auto-merge.yml, which
-# waits for this workflow when a pull request touches one of these paths.
+# Keep both lists equal to ORCA_BUILD_PATHS in .github/scripts/merge-when-green.sh,
+# which waits for this workflow when a pull request touches one of these paths.
 on:
   push:
     branches: [main]

@@ -22,4 +22,7 @@ Each installs separately, and none needs the others.
 
 It runs the checks for the whole repository and the skills in `dev/`, and the framework's tests in `pstack-out-of-tree/dev/`. It does not build or test `orca-build/`, which has [npm commands of its own](./orca-build/README.md#開発). `.github/workflows/orca-build.yml` runs them when that folder changes and keeps the `.vsix` as an artifact.
 
-`.github/workflows/dependabot-auto-merge.yml` merges Dependabot's patch and minor updates to this repository's own actions and to the npm packages of `orca-build/` once every other check on the pull request has passed, and leaves major updates for a person. It runs only in this repository and does nothing for wrappers.
+`.github/workflows/auto-merge.yml` merges two kinds of pull request once every other check on the pull request has passed. It runs only in this repository and does nothing for wrappers.
+
+- Dependabot's patch and minor updates to this repository's own actions and to the npm packages of `orca-build/`. Major updates are left for a person.
+- The owner's ready pull requests to `main` that change at most 300 lines and only add or edit files that reach no one but the owner: files under `orca-build/` and `skills/mstack/`, and a `README.md` or `README.ja.md` written for people. Dependency lists and lockfiles, dot folders such as `.github/` and `.claude-plugin/`, `AGENTS.md`, `CLAUDE.md`, and all of `pstack-out-of-tree/` stay with a person. `auto_mergeable` in `.github/scripts/merge-owner-pr.sh` holds the list. To stop one from merging, add the `needs-review` label.

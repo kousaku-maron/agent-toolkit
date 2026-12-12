@@ -1,0 +1,87 @@
+name: auto-merge
+
+# Merges a pull request with no person once every other check passed:
+# Dependabot's patch and minor updates, and the owner's small changes to the
+# files .github/scripts/merge-owner-pr.sh allows.
+# Both jobs wait and merge through .github/scripts/merge-when-green.sh, which
+# ignores every check run named "Auto-merge (...)".
+on:
+  pull_request:
+    # labeled and unlabeled: on an owner pull request, adding needs-review
+    # cancels a waiting run, and removing it starts a new one.
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dependabot:
+    name: Auto-merge (Dependabot)
+    # A Dependabot pull_request run gets a write token only through this
+    # job's permissions block. Every other author, and every fork, skips it.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      checks: read # to read the check runs on the head commit
+      contents: write # to merge the pull request
+      pull-requests: write # to merge the pull request
+    steps:
+      # Fails unless the author and every commit are verified Dependabot ones.
+      - id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Merge a patch or minor update once every check passes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch | version-update:semver-minor) ;;
+            *)
+              echo "::notice::$UPDATE_TYPE is left for a person to merge."
+              exit 0
+              ;;
+          esac
+          .github/scripts/merge-when-green.sh
+
+  owner:
+    name: Auto-merge (owner)
+    # Only the owner's own ready branches, without needs-review. The files and
+    # line count are checked in .github/scripts/merge-owner-pr.sh.
+    if: >-
+      github.event.pull_request.user.login == github.repository_owner
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.base.ref == 'main'
+      && github.event.pull_request.state == 'open'
+      && !github.event.pull_request.draft
+      && !contains(github.event.pull_request.labels.*.name, 'needs-review')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      checks: read # to read the check runs on the head commit
+      contents: write # to merge the pull request
+      pull-requests: write # to list the changed files and merge the pull request
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Merge an allowed change once every check passes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: .github/scripts/merge-owner-pr.sh
