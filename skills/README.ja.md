@@ -7,6 +7,7 @@
 | プラグイン | スキル | すること |
 |------------|--------|----------|
 | `mstack` | [`capture`](./mstack/skills/capture/) | `/mstack:capture` で、動いているアプリの画面を、操作の動画、スクリーンショット、修正前後の比較にします。PR の作業中なら、自分で確かめてから、確認を待たずに PR の説明に付けます。「付けないで」と言えば、手元に残すだけにします。打ったときだけ動きます。 |
+| `mstack` | [`pr-summary`](./mstack/skills/pr-summary/) | `/mstack:pr-summary` で、自分が出した open の PR を全部、何を待っているかで分け、積み上げは下から順に、1本ずつ1行の状況つきで並べます。今いるリポジトリか、`--repo OWNER/NAME` で指定したリポジトリを読み、GitHub には書きません。打ったときだけ動きます。 |
 
 ## 入れ方
 
@@ -17,7 +18,7 @@ claude plugin marketplace add <owner>/agent-toolkit --scope user
 claude plugin install mstack@agent-toolkit --scope user
 ```
 
-新しいセッションを開き、`/mstack:capture` と打ちます。
+新しいセッションを開き、`/mstack:capture` か `/mstack:pr-summary` と打ちます。
 
 使う人に合わせて範囲を選び、2つのコマンドに同じ `--scope` を付けます。
 
@@ -32,6 +33,8 @@ claude plugin install mstack@agent-toolkit --scope user
 このリポジトリが private の間は、読む権限がある GitHub のログインが要ります。`gh auth login` のあと、`gh auth setup-git` を実行します。
 
 `/mstack:capture` には、Node.js 18 以上と、Google Chrome か Playwright の Chromium が要ります。Playwright がなければ、最初の実行で `~/.cache/agent-toolkit/capture` に入れるコマンドを表示します。動画を PR に付けるには `gh` 2.99.0 以上が要ります。
+
+`/mstack:pr-summary` には、Node.js 18.11 以上と、そのリポジトリを読めるアカウントで `gh auth login` した `gh` が要ります。
 
 ほかのエージェントでは、`mstack/skills/capture/` などのスキルのフォルダを、そのエージェントがスキルを読むフォルダにコピーします。エージェントが自分で起動しないようにする設定は、Claude Code で効きます。
 

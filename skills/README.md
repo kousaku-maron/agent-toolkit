@@ -7,6 +7,7 @@ Skills for coding agents, grouped into plugins in this repository's Claude Code 
 | Plugin | Skill | What it does |
 |--------|-------|--------------|
 | `mstack` | [`capture`](./mstack/skills/capture/) | `/mstack:capture` turns a running app into a screen recording, a screenshot, or a before/after comparison. When you are working on a pull request, it checks the result and attaches it to the description without asking first. Say "do not attach" to keep the file on your machine. It runs only when you type it. Its instructions and captions are in Japanese. |
+| `mstack` | [`pr-summary`](./mstack/skills/pr-summary/) | `/mstack:pr-summary` lists every open pull request you authored, grouped by what each one waits on, with stacks in order from the bottom and a one-line status under each. It reads the repository you are in, or each `--repo OWNER/NAME` you pass, and never writes to GitHub. It runs only when you type it. Its output is in Japanese. |
 
 ## Install
 
@@ -17,7 +18,7 @@ claude plugin marketplace add <owner>/agent-toolkit --scope user
 claude plugin install mstack@agent-toolkit --scope user
 ```
 
-Start a new session and type `/mstack:capture`.
+Start a new session and type `/mstack:capture` or `/mstack:pr-summary`.
 
 Pick the scope by who needs the skill, and give both commands the same one:
 
@@ -32,6 +33,8 @@ For `project` and `local`, run the commands from the root of that repository. Wi
 While this repository is private, you need a GitHub login that can read it: run `gh auth login`, then `gh auth setup-git`.
 
 `/mstack:capture` needs Node.js 18 or later, and Google Chrome or Playwright's Chromium. On the first run it prints the command that installs Playwright under `~/.cache/agent-toolkit/capture`. Attaching a video needs `gh` 2.99.0 or later.
+
+`/mstack:pr-summary` needs Node.js 18.11 or later and `gh`, signed in with `gh auth login` to an account that can read the repositories.
 
 For another agent, copy the skill's folder, such as `mstack/skills/capture/`, into the folder that agent reads skills from. The setting that keeps the agent from starting it by itself works in Claude Code.
 
