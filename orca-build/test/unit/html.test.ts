@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHANGES_BODY, renderHtml, SESSIONS_BODY } from "../../src/html";
+import { CHANGES_BODY, LOADING_TEXT, renderHtml, SESSIONS_BODY } from "../../src/html";
 
 const RES = "https://file+.vscode-resource.vscode-cdn.net";
 
@@ -35,5 +35,13 @@ describe.each([
   it("has the view's body and language", () => {
     expect(html).toContain(body);
     expect(html).toContain(`<html lang="${lang}">`);
+  });
+});
+
+describe("SESSIONS_BODY", () => {
+  it("shows the loading line before any script runs", () => {
+    expect(SESSIONS_BODY).toContain("Orca を読み込んでいます…");
+    expect(SESSIONS_BODY).toContain(LOADING_TEXT);
+    expect(SESSIONS_BODY).toMatch(/<p id="message">[^]*codicon-loading spin/);
   });
 });

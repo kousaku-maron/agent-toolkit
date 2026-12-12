@@ -187,3 +187,11 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) .pr-closed {
   color: var(--vscode-descriptionForeground);
   line-height: 1.5;
 }
+
+#message.error {
+  color: var(--vscode-errorForeground);
+}
+
+#message .hint {
+  color: var(--vscode-descriptionForeground);
+}

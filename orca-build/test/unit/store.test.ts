@@ -13,7 +13,7 @@ describe("SessionsStore", () => {
     store.onChange((s) => seen.push(s));
     await store.refresh();
     await store.refresh();
-    expect(seen).toEqual([{ nodes: tree, message: undefined }]);
+    expect(seen).toEqual([{ nodes: tree, message: undefined, loading: false }]);
   });
 
   it("shares one orca run between concurrent refreshes", async () => {
@@ -26,10 +26,28 @@ describe("SessionsStore", () => {
   it("turns failures into a message for the view", async () => {
     const missing = new SessionsStore(cli(() => Promise.reject(new OrcaNotFoundError("orca"))));
     await missing.refresh();
-    expect(missing.current.message).toMatch(/orca コマンドが見つかりません（orca）.*orcaBuild\.orcaPath/);
+    expect(missing.current.message?.kind).toBe("error");
+    expect(missing.current.message?.text).toMatch(/orca コマンドが見つかりません（orca）.*orcaBuild\.orcaPath/);
 
     const empty = new SessionsStore(cli(async () => []));
     await empty.refresh();
-    expect(empty.current.message).toMatch(/リポジトリがありません/);
+    expect(empty.current.message?.kind).toBe("empty");
+    expect(empty.current.message?.text).toMatch(/リポジトリがありません/);
+  });
+
+  it("is loading until the first load succeeds", async () => {
+    const store = new SessionsStore(cli(async () => tree));
+    expect(store.current.loading).toBe(true);
+    await store.refresh();
+    expect(store.current.loading).toBe(false);
+  });
+
+  it("stops loading when the first load fails, and tells listeners", async () => {
+    const store = new SessionsStore(cli(() => Promise.reject(new Error("boom"))));
+    const seen: boolean[] = [];
+    store.onChange((s) => seen.push(s.loading));
+    await store.refresh();
+    expect(store.current.loading).toBe(false);
+    expect(seen).toEqual([false]);
   });
 });
