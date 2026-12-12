@@ -7,7 +7,7 @@ Tools for coding agents.
 | Folder | What it holds | Start here |
 |--------|---------------|------------|
 | [`pstack-out-of-tree/`](./pstack-out-of-tree/) | A framework for running [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against a team's repository without adding files to it | [Quick Start](./pstack-out-of-tree/README.md#quick-start) |
-| [`skills/`](./skills/) | Agent skills that work from any repository, such as `/capture` | [Install](./skills/README.md#install) |
+| [`skills/`](./skills/) | Agent skills that work from any repository, such as `/mstack:capture` | [Install](./skills/README.md#install) |
 | [`orca-build/`](./orca-build/) | A VS Code extension that lists Orca's repositories and AI sessions in the sidebar | [README (Japanese)](./orca-build/README.md) |
 
 Each installs separately, and none needs the others.
