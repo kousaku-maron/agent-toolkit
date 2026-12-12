@@ -2,11 +2,11 @@
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-コーディングエージェント用のスキルです。1つずつが、このリポジトリの Claude Code 用 marketplace `agent-toolkit` に載ったプラグインです。
+コーディングエージェント用のスキルです。このリポジトリの Claude Code 用 marketplace `agent-toolkit` に、プラグインにまとめて載せています。ここのフォルダ1つが1つのプラグインで、スキルは `skills/<プラグイン>/skills/<名前>/` にあります。開発用のスキルは、すべて `mstack` プラグインに入れます。ほかの用途のスキルは、隣に新しいプラグインのフォルダを作って入れます。
 
-| スキル | すること |
-|--------|----------|
-| [`capture/`](./capture/) | `/capture` で、動いているアプリの画面を、操作の動画、スクリーンショット、修正前後の比較にします。PR の作業中なら、自分で確かめてから、確認を待たずに PR の説明に付けます。「付けないで」と言えば、手元に残すだけにします。打ったときだけ動きます。 |
+| プラグイン | スキル | すること |
+|------------|--------|----------|
+| `mstack` | [`capture`](./mstack/skills/capture/) | `/mstack:capture` で、動いているアプリの画面を、操作の動画、スクリーンショット、修正前後の比較にします。PR の作業中なら、自分で確かめてから、確認を待たずに PR の説明に付けます。「付けないで」と言えば、手元に残すだけにします。打ったときだけ動きます。 |
 
 ## 入れ方
 
@@ -14,10 +14,10 @@
 
 ```bash
 claude plugin marketplace add <owner>/agent-toolkit --scope user
-claude plugin install capture@agent-toolkit --scope user
+claude plugin install mstack@agent-toolkit --scope user
 ```
 
-新しいセッションを開き、`/capture` と打ちます。同じ名前のスキルがほかにあるときは、`/capture:capture` と打ちます。
+新しいセッションを開き、`/mstack:capture` と打ちます。
 
 使う人に合わせて範囲を選び、2つのコマンドに同じ `--scope` を付けます。
 
@@ -31,9 +31,18 @@ claude plugin install capture@agent-toolkit --scope user
 
 このリポジトリが private の間は、読む権限がある GitHub のログインが要ります。`gh auth login` のあと、`gh auth setup-git` を実行します。
 
-`/capture` には、Node.js 18 以上と、Google Chrome か Playwright の Chromium が要ります。Playwright がなければ、最初の実行で `~/.cache/agent-toolkit/capture` に入れるコマンドを表示します。動画を PR に付けるには `gh` 2.99.0 以上が要ります。
+`/mstack:capture` には、Node.js 18 以上と、Google Chrome か Playwright の Chromium が要ります。Playwright がなければ、最初の実行で `~/.cache/agent-toolkit/capture` に入れるコマンドを表示します。動画を PR に付けるには `gh` 2.99.0 以上が要ります。
 
-ほかのエージェントでは、スキルのフォルダを、そのエージェントがスキルを読むフォルダにコピーします。エージェントが自分で起動しないようにする設定は、Claude Code で効きます。
+ほかのエージェントでは、`mstack/skills/capture/` などのスキルのフォルダを、そのエージェントがスキルを読むフォルダにコピーします。エージェントが自分で起動しないようにする設定は、Claude Code で効きます。
+
+### `capture` プラグインからの移り方
+
+このスキルは、前は単独の `capture` プラグインでした。入れたときと同じ範囲で外し、marketplace を更新してから、上の install を実行します。
+
+```bash
+claude plugin uninstall capture@agent-toolkit --scope user
+claude plugin marketplace update agent-toolkit
+```
 
 ## 更新のしかた
 
@@ -41,7 +50,7 @@ claude plugin install capture@agent-toolkit --scope user
 
 ```bash
 claude plugin marketplace update agent-toolkit
-claude plugin update capture@agent-toolkit --scope user
+claude plugin update mstack@agent-toolkit --scope user
 ```
 
 自動更新は、初めはオフです。オンにするには、`/plugin` を開き、**Marketplaces** から `agent-toolkit` を選び、自動更新（auto-update）を有効にします。
@@ -51,11 +60,11 @@ claude plugin update capture@agent-toolkit --scope user
 入れたときと同じ範囲で外します。`project` では `.claude/settings.json` から消えるので、それをコミットすると全員から外れます。
 
 ```bash
-claude plugin uninstall capture@agent-toolkit --scope user
+claude plugin uninstall mstack@agent-toolkit --scope user
 claude plugin marketplace remove agent-toolkit --scope user
 rm -rf ~/.cache/agent-toolkit/capture
 ```
 
 ## アプリごとの設定
 
-アプリの起動、ログインの代役、テスト用データは、そのアプリのリポジトリの `.agents/capture.md` に書きます。[`capture/app-template.md`](./capture/app-template.md) を写して使います。
+アプリの起動、ログインの代役、テスト用データは、そのアプリのリポジトリの `.agents/capture.md` に書きます。[`mstack/skills/capture/app-template.md`](./mstack/skills/capture/app-template.md) を写して使います。

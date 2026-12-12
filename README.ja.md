@@ -7,7 +7,7 @@
 | フォルダ | 中身 | 最初に読むところ |
 |----------|------|------------------|
 | [`pstack-out-of-tree/`](./pstack-out-of-tree/README.ja.md) | [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) を、チームのリポジトリにファイルを足さずに使うためのフレームワーク | [クイックスタート](./pstack-out-of-tree/README.ja.md#クイックスタート) |
-| [`skills/`](./skills/README.ja.md) | `/capture` など、どのリポジトリからも使えるスキル | [入れ方](./skills/README.ja.md#入れ方) |
+| [`skills/`](./skills/README.ja.md) | `/mstack:capture` など、どのリポジトリからも使えるスキル | [入れ方](./skills/README.ja.md#入れ方) |
 | [`orca-build/`](./orca-build/README.md) | Orca のリポジトリと AI セッションを VS Code のサイドバーに並べる拡張機能 | [入れ方](./orca-build/README.md#ゲーミング-pc-の-vs-code-サーバーに入れる) |
 
 それぞれ別々に入れます。1つだけでも使えます。
