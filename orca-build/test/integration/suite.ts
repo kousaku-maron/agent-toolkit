@@ -58,6 +58,7 @@ function tests(): void {
       const wrapped = state.rows.at(-1);
       assert.match(wrapped?.tooltip ?? "", /作った会話: Claude Code の会話 0f1e2d3c[\s\S]*worktree: feature-x[\s\S]*ブランチ: feature\/x[\s\S]*依頼: WORKTREE-TASK[\s\S]*印は出さない/);
       assert.equal(state.message, undefined);
+      assert.equal(state.loading, false);
     });
 
     test("collapses a repo, keeps it collapsed across refreshes, and expands it again", async () => {
@@ -226,7 +227,8 @@ function tests(): void {
       await config.update("orcaPath", "/nonexistent/orca", vscode.ConfigurationTarget.Global);
       try {
         await vscode.commands.executeCommand("orcaBuild.refresh");
-        assert.match(api.view.lastState?.message ?? "", /orca コマンドが見つかりません/);
+        assert.equal(api.view.lastState?.message?.kind, "error");
+        assert.match(api.view.lastState?.message?.text ?? "", /orca コマンドが見つかりません/);
         assert.deepEqual(api.view.lastState?.rows, []);
       } finally {
         await config.update("orcaPath", process.env.ORCA_BUILD_FAKE_ORCA, vscode.ConfigurationTarget.Global);

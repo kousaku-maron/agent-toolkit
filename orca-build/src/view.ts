@@ -63,7 +63,13 @@ export class SessionsView implements vscode.WebviewViewProvider {
       if (view.visible) void this.store.refresh();
     });
     view.onDidDispose(() => (this.view = undefined));
-    void this.store.refresh();
+    if (this.store.current.loading) void this.refreshWithProgress();
+    else void this.store.refresh();
+  }
+
+  /** Reloads with VS Code's progress bar over this view. Periodic and visibility refreshes stay silent. */
+  refreshWithProgress(): Promise<void> {
+    return Promise.resolve(vscode.window.withProgress({ location: { viewId: SessionsView.id } }, () => this.store.refresh()));
   }
 
   /** Collapses or expands a repo, remembers it, and redraws without reloading from orca. */
@@ -75,9 +81,9 @@ export class SessionsView implements vscode.WebviewViewProvider {
   /** Redraws from the last loaded data (no orca call). */
   post(): void {
     const nodes = this.decorate(this.store.current.nodes);
-    const { message } = this.store.current;
+    const { message, loading } = this.store.current;
     const currentPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    this.lastState = { type: "state", rows: buildRows(nodes, Date.now(), currentPath, this.collapsed.paths), message };
+    this.lastState = { type: "state", rows: buildRows(nodes, Date.now(), currentPath, this.collapsed.paths), message, loading };
     void this.view?.webview.postMessage(this.lastState);
     this.onDraw(this.store.current.nodes, this.visible, this.collapsed.paths);
   }

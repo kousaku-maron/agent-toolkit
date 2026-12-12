@@ -1,5 +1,6 @@
 // Runs inside the sidebar webview. Draws the rows and handles mouse/keyboard.
 import type { PrState, PullRequest, SessionStatus } from "../model";
+import { LOADING_TEXT } from "../html";
 import type { FromWebview, Row, RowContext, ToWebview } from "../protocol";
 
 declare function acquireVsCodeApi(): {
@@ -148,13 +149,38 @@ function activate(row: Row | undefined): void {
   else open(row);
 }
 
+function codicon(name: string, ...extra: string[]): HTMLElement {
+  const el = document.createElement("span");
+  el.className = ["codicon", `codicon-${name}`, ...extra].join(" ");
+  el.setAttribute("aria-hidden", "true");
+  return el;
+}
+
+/** Loading line before the first load settles, else the error or "no repositories" text. */
+function drawMessage(state: ToWebview): void {
+  message.className = "";
+  if (state.loading && state.rows.length === 0) {
+    message.replaceChildren(codicon("loading", "spin"), ` ${LOADING_TEXT}`);
+  } else if (state.message?.kind === "error") {
+    const hint = document.createElement("span");
+    hint.className = "hint";
+    hint.textContent = "右上の ⟳ で読み直せます。";
+    message.className = "error";
+    message.replaceChildren(codicon("error"), ` ${state.message.text}`, document.createElement("br"), hint);
+  } else if (state.message) {
+    message.replaceChildren(state.message.text);
+  } else {
+    message.replaceChildren();
+  }
+  message.hidden = message.childNodes.length === 0;
+}
+
 function render(state: ToWebview): void {
   // A selected session hidden by collapsing hands the selection to its repo.
   const before = rows.find((r) => r.key === selected);
   rows = state.rows;
   if (before?.kind === "session" && !rows.some((r) => r.key === before.key)) selected = before.parentKey;
-  message.hidden = !state.message;
-  message.textContent = state.message ?? "";
+  drawMessage(state);
   list.replaceChildren(...rows.map(rowElement));
   if (!rows.some((r) => r.key === selected)) {
     selected = rows.find((r) => r.kind === "session" && r.current)?.key;

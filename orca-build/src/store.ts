@@ -6,14 +6,21 @@ export interface TreeSource {
   loadTree(): Promise<RepoNode[]>;
 }
 
+/** Shown instead of rows: a failed load, or "no repositories". */
+export interface Message {
+  readonly kind: "error" | "empty";
+  readonly text: string;
+}
+
 export interface Snapshot {
   readonly nodes: readonly RepoNode[];
-  /** Shown instead of rows: an error, or "no repositories". */
-  readonly message: string | undefined;
+  readonly message: Message | undefined;
+  /** True from construction until the first load settles (success or failure). */
+  readonly loading: boolean;
 }
 
 export class SessionsStore {
-  private snapshot: Snapshot = { nodes: [], message: undefined };
+  private snapshot: Snapshot = { nodes: [], message: undefined, loading: true };
   private signature = "";
   private inFlight: Promise<void> | undefined;
   private readonly listeners = new Set<(s: Snapshot) => void>();
@@ -45,15 +52,20 @@ export class SessionsStore {
       const nodes = await this.source.loadTree();
       next = {
         nodes,
-        message: nodes.length === 0 ? "Orca にリポジトリがありません。Orca でリポジトリを追加してください。" : undefined,
+        message: nodes.length === 0 ? { kind: "empty", text: "Orca にリポジトリがありません。Orca でリポジトリを追加してください。" } : undefined,
+        loading: false,
       };
     } catch (error) {
       next = {
         nodes: [],
-        message:
-          error instanceof OrcaNotFoundError
-            ? `orca コマンドが見つかりません（${error.command}）。設定 orcaBuild.orcaPath に orca の絶対パスを入れてください。`
-            : `Orca を読めませんでした: ${error instanceof Error ? error.message : String(error)}`,
+        message: {
+          kind: "error",
+          text:
+            error instanceof OrcaNotFoundError
+              ? `orca コマンドが見つかりません（${error.command}）。設定 orcaBuild.orcaPath に orca の絶対パスを入れてください。`
+              : `Orca を読めませんでした: ${error instanceof Error ? error.message : String(error)}`,
+        },
+        loading: false,
       };
     }
     // Ages ("3m") change every minute, so the minute is part of the signature.

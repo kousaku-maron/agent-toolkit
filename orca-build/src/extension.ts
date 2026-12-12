@@ -163,7 +163,7 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
       if (e.affectsConfiguration("orcaBuild.refreshIntervalSeconds")) schedule();
       if (e.affectsConfiguration("orcaBuild.generateTitles")) requestTitles();
     }),
-    vscode.commands.registerCommand("orcaBuild.refresh", () => store.refresh()),
+    vscode.commands.registerCommand("orcaBuild.refresh", () => view.refreshWithProgress()),
     vscode.commands.registerCommand("orcaBuild.openSessionInSameWindow", (arg: unknown) =>
       openFolder(contextPath(arg), "sameWindow"),
     ),

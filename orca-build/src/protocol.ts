@@ -32,7 +32,13 @@ export interface SessionRow {
 
 export type Row = RepoRow | SessionRow;
 
-export type ToWebview = { readonly type: "state"; readonly rows: readonly Row[]; readonly message?: string };
+export type ToWebview = {
+  readonly type: "state";
+  readonly rows: readonly Row[];
+  readonly message?: { readonly kind: "error" | "empty"; readonly text: string };
+  /** The first load has not settled yet. */
+  readonly loading: boolean;
+};
 
 export type FromWebview =
   | { readonly type: "ready" }
