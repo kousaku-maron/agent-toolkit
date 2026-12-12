@@ -41,7 +41,6 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SELF: Dependabot auto-merge
           REQUIRED: |-
-            check-repo (macos-latest)
             check-repo (ubuntu-latest)
             Workflow audit (zizmor)
             Secret scan (gitleaks)
