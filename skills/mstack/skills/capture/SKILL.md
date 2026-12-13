@@ -1,112 +1,112 @@
 ---
 name: capture
 description: 動いているアプリの画面を、操作の動画、スクリーンショット、修正前後の比較にする。UI の変更や直した動きを見せたいとき、PR に画面の証拠を付けたいときに使う。
-argument-hint: "[見せたいこと（例: 保存ボタンを押した後の動き）]"
+argument-hint: "[what to show (e.g. what happens after pressing the Save button)]"
 disable-model-invocation: true
 ---
 
 # capture
 
-ユーザーの依頼: $ARGUMENTS
+User request: $ARGUMENTS
 
-依頼が空なら、会話と今の変更から見せることを決める。`<skill>` は、この SKILL.md があるフォルダの絶対パス。更新で場所が変わるので、その中にファイルを作らない。
+If the request is empty, decide what to show from the conversation and the current change. `<skill>` is the absolute path of the folder that holds this SKILL.md. Updates move it, so create no files inside it.
 
-PR の作業中なら、撮って確かめたものを PR の説明に付ける所までが依頼に含まれる。今のブランチに PR があるか、ユーザーが PR を指定したときが、PR の作業中にあたる。確認は待たない。それ以外のときと、「付けないで」「下書きだけ」「手元だけ」と言われたときは付けない。
+When you are working on a PR, the request includes attaching what you captured and checked to the PR description. You are working on a PR when the current branch has a PR or the user names one. Do not wait for confirmation. Otherwise, or when told "don't attach", "draft only", or "local only", do not attach.
 
-最初に、撮れるかを確かめる。
+First, check that capturing works.
 
 ```bash
 node <skill>/scripts/preflight.mjs
 ```
 
-`撮れる:` と出なければ、出たコマンドをそのままユーザーに見せ、入れてもらうよう頼んで止まる。自分では入れない。
+If it does not print `Ready:`, show the user the printed commands as they are, ask them to install, and stop. Do not install anything yourself.
 
-## 1. 見せることを決める
+## 1. Decide what to show
 
-1. 対象のリポジトリと、PR かブランチを確かめる。対象の外にいて、どれか決まらなければユーザーに聞く。決まったら、そのリポジトリで撮る。
-2. 変更を読む。画面に出ない変更なら、撮らずにそう伝える。
-3. 残っている台本を見る。`.agents/capture/*.mjs` の1行目に、それぞれが何を見せるかが書いてある。依頼に合うものを選ぶ。それだけで足りれば、ここで決め終わる。
-4. 足りない分は、台本の中身を先に文で決める。
-   - 最後の字幕: 何がどう変わったかを1文で書く。1文に収まらなければ、言うことを減らす。変更を読んでも書けなければ、ユーザーに聞く。
-   - 操作: 最後の字幕のとおりになるまでに要るものだけを並べる。
-   - 撮り始めの画面: 操作の直前の画面と、そこに出す架空のデータ。
-5. 形を選ぶ。ユーザーが形を指定したら、それに従う。台本の `form` に書く。
+1. Confirm the target repository and the PR or branch. If you are outside the target and cannot settle one of these, ask the user. Once settled, capture in that repository.
+2. Read the change. If it does not show on screen, say so and do not capture.
+3. Look at the saved scenarios. Line 1 of each `.agents/capture/*.mjs` says what it shows. Pick the ones that fit the request. If they are enough, you are done deciding.
+4. For what is missing, first decide the scenario's content in words.
+   - Last caption: one sentence on what changed and how. If it does not fit in one sentence, say less. If you cannot write it after reading the change, ask the user.
+   - Actions: list only what is needed to reach the last caption.
+   - Starting screen: the screen right before the actions, and the made-up data shown on it.
+5. Choose the form. If the user names one, use it. Write it in the scenario's `form`.
 
-   | 見せること | 形 | `form` |
+   | What shows it | Form | `form` |
    |---|---|---|
-   | 止まった画面で分かる | 静止画1枚 | `still` |
-   | 止まった画面の前後で分かる | 前後を並べた静止画 | `compare-still` |
-   | 操作、順番、時間で分かる | 操作の動画 | `video` |
-   | 直した動き | 前後を並べた動画 | `compare` |
+   | A still screen | One still image | `still` |
+   | A still screen, before and after | Before and after stills side by side | `compare-still` |
+   | Actions, order, or timing | A video of the actions | `video` |
+   | Behavior you fixed | Before and after videos side by side | `compare` |
 
-   比べる相手がない新しい機能では、修正前を作らず、結果だけを見せる。
+   For a new feature with nothing to compare against, do not make a before; show only the result.
 
-## 2. アプリを動かす
+## 2. Run the app
 
-- `.agents/capture.md` があれば、起動、ログイン、データはそれに従う。なければ README などから調べて撮り、`<skill>/app-template.md` の形で `.agents/capture.md` を書く。コミットするかは「6. 渡す」に従う。
-- 架空のデータを使う。本番の環境、実在の人の情報、鍵は映さない。
-- 比較では、`.agents/capture.md` に修正前の出し方があればそれに従う。なければ、base との分岐点（`git merge-base`）を一時的な worktree に出して「修正前」にする。前後で変えてよいのは、アプリの版と、`side` で分ける字幕だけ。台本とデータは同じものを使う。
+- If `.agents/capture.md` exists, follow it for startup, login, and data. If not, work these out from the README and similar files, capture, and write `.agents/capture.md` in the shape of `<skill>/app-template.md`. Whether to commit it follows "6. Hand over".
+- Use made-up data. Never show production environments, real people's information, or keys.
+- For a comparison, follow `.agents/capture.md` if it says how to bring up the before version. If not, check out the fork point with base (`git merge-base`) into a temporary worktree as "before". Between before and after, change only the app version and the captions you split by `side`. Use the same scenario and data.
 
-## 3. 残っている台本で撮り直す
+## 3. Recapture with saved scenarios
 
-1で選んだ台本があれば、まずそれで撮る。なければ4に進む。撮影、動画か静止画、確かめる画像までを1つのコマンドで作る。前の撮影は消さず、毎回新しいフォルダに撮る。
-
-```bash
-node <skill>/scripts/replay.mjs "$(mktemp -d /var/tmp/capture.XXXXXX)" --url <修正後の URL> --before-url <修正前の URL> .agents/capture/<名前>.mjs ...
-```
-
-`--before-url` は、`form` が `compare` か `compare-still` の台本があるときだけ要る。最後に台本ごとに `ok` か `FAIL` が出る。
-
-- 全部 `ok` なら、「5. 確かめる」に進む。
-- `FAIL` は、テストが落ちたのと同じに扱う。変更で画面が変わるはずだったなら、`<skill>/references/scenario.md` に従って、その台本の期待と字幕を今の画面に合わせ、その台本だけを撮り直す。変わるはずでなかったなら、壊れている。アプリが実際にどう動いたかをユーザーに伝える。
-
-うまくいったように見せる細工はしない。
-
-## 4. 新しい台本を書いて撮る
-
-`<skill>/references/scenario.md` を読み、対象のリポジトリの `.agents/capture/<名前>.mjs` に台本を書く。名前は、見せる画面か機能にする。試し撮りの撮影フォルダは、`mktemp -d /var/tmp/capture.XXXXXX` でリポジトリの外に作る。
-
-1. `--test` で最初の画面を撮り、画像を開いて見る。真っ白、読み込み中、ログイン画面、隠し忘れがあれば直す。
-2. 本番は、この台本だけを `replay.mjs` で撮る。
+If you picked a scenario in step 1, capture with it first. If not, go to step 4. One command produces the take, the video or still, and the check images. Do not delete earlier captures; capture into a new folder each time.
 
 ```bash
-# 試し撮り
-node <skill>/scripts/shoot.mjs .agents/capture/<名前>.mjs <撮影フォルダ> --url <URL> --test
-
-# 本番
-node <skill>/scripts/replay.mjs "$(mktemp -d /var/tmp/capture.XXXXXX)" --url <修正後の URL> [--before-url <修正前の URL>] .agents/capture/<名前>.mjs
+node <skill>/scripts/replay.mjs "$(mktemp -d /var/tmp/capture.XXXXXX)" --url <after URL> --before-url <before URL> .agents/capture/<name>.mjs ...
 ```
 
-台本が期待と違う結果で止まったら、アプリが実際にどう動いたかをユーザーに伝える。その失敗を見せるなら、台本の期待と字幕を実際の動きに合わせて撮り直す。
+`--before-url` is needed only when a scenario's `form` is `compare` or `compare-still`. At the end it prints `ok` or `FAIL` for each scenario.
 
-## 5. 確かめる
+- If all are `ok`, go to "5. Check".
+- Treat `FAIL` like a failing test. If the change was supposed to change the screen, follow `<skill>/references/scenario.md` to update that scenario's expectations and captions to the current screen, and recapture only that scenario. If it was not supposed to, something is broken. Tell the user how the app actually behaved.
 
-付ける前に必ず行う。`replay.mjs` が出した確かめる画像（動画の1秒ごとのコマを並べた `<名前>-check-*.png`）を全部開く。静止画はそのまま開く。
+Do not fake success.
 
-読みにくい所や、`render.mjs` が出した操作の時刻は、1コマずつ見る。
+## 4. Write and capture a new scenario
+
+Read `<skill>/references/scenario.md` and write the scenario at `.agents/capture/<name>.mjs` in the target repository. Name it after the screen or feature it shows. Create the trial capture folder outside the repository with `mktemp -d /var/tmp/capture.XXXXXX`.
+
+1. Capture the first screen with `--test`, then open and look at the image. Fix a blank page, a loading state, a login screen, or anything you forgot to hide.
+2. For the real capture, run only this scenario through `replay.mjs`.
 
 ```bash
-node <skill>/scripts/still.mjs <動画> <秒> frame.png
+# Trial capture
+node <skill>/scripts/shoot.mjs .agents/capture/<name>.mjs <capture folder> --url <URL> --test
+
+# Real capture
+node <skill>/scripts/replay.mjs "$(mktemp -d /var/tmp/capture.XXXXXX)" --url <after URL> [--before-url <before URL>] .agents/capture/<name>.mjs
 ```
 
-- 個人情報、鍵、本番のデータが、最初のコマ（0秒）からどこにも映っていない。ファイル名にも入っていない。
-- 見せたい所が読める。切れていない。赤枠や字幕が、ほかの部品の邪魔をしていない。
-- 字幕と、画面で起きたことが合っている。
+If the scenario stops on a result that differs from its expectation, tell the user how the app actually behaved. To show that failure, update the scenario's expectations and captions to the actual behavior and recapture.
 
-新しく書いた台本と、直した台本は、依頼を知らない目でも見る。別のエージェントを使えるなら、画像だけを渡して「どの画面で、何をして、どうなったか」を聞く。使えなければ、台本を見ずに自分で答える。答えが1で決めた中身と違えば、撮り直す。変えずに `ok` だった台本は、上の確認だけでよい。
+## 5. Check
 
-## 6. 渡す
+Always do this before attaching. Open every check image `replay.mjs` produced (`<name>-check-*.png`, the video's frames at each second laid out side by side). Open stills as they are.
 
-1. 自分で起動したサーバーを、起動したときに控えた PID で止める。一時的な worktree も消す。
-2. PR の作業中なら、台本と `.agents/capture.md` を同じ PR にコミットする。その前に、次のコマンドで探し、出たものを架空の値に替える。そのあと、ファイルを自分で読む。実在の人の名前などは、コマンドでは見つからない。コミットのメッセージは、そのリポジトリの決まりに従う。
+Look frame by frame at anything hard to read and at the action times `render.mjs` printed.
+
+```bash
+node <skill>/scripts/still.mjs <video> <seconds> frame.png
+```
+
+- No personal information, keys, or production data appear anywhere, from the first frame (0 seconds) on. None appear in file names either.
+- What you want to show is readable and not cut off. The red frame and captions do not get in the way of other parts.
+- The captions match what happened on screen.
+
+Also review new and updated scenarios with eyes that do not know the request. If you can use another agent, give it only the images and ask "which screen, what was done, and what happened". If you cannot, answer that yourself without looking at the scenario. If the answer differs from what you decided in step 1, recapture. Scenarios that were `ok` without changes need only the checks above.
+
+## 6. Hand over
+
+1. Stop servers you started, by the PIDs you noted when starting them. Remove temporary worktrees too.
+2. When working on a PR, commit the scenarios and `.agents/capture.md` to the same PR. Before that, search with the command below and replace what it finds with made-up values. Then read the files yourself. The command cannot find things like real people's names. Follow the repository's conventions for the commit message.
 
    ```bash
    node <skill>/scripts/scan.mjs .agents/capture.md .agents/capture/*.mjs
    ```
 
-   PR の作業中でなければ、コミットせず、ファイルの場所を伝える。
-3. PR の作業中なら、`<skill>/references/github.md` に従って付ける。次のどれかなら、付けずにユーザーに聞く。
-   - 映してはいけないものか、判断がつかない。
-   - 付ける先の PR か、見る人の範囲がはっきりしない。
-4. PR に付けたら、そのリンクを伝える。付けなければ、ファイルの絶対パスを伝え、出せるならチャットで見せる。PR がなくても、自分で作らない。
-5. どちらの場合も、見せた操作と結果、映せなかったものを伝える。
+   When not working on a PR, do not commit; tell the user where the files are.
+3. When working on a PR, attach following `<skill>/references/github.md`. In any of these cases, do not attach; ask the user.
+   - You cannot judge whether something must not be shown.
+   - The PR to attach to, or who can see it, is unclear.
+4. After attaching to the PR, give its link. If you did not attach, give the files' absolute paths and show them in the chat if you can. Even without a PR, do not create one yourself.
+5. Either way, report the actions and results you showed and anything you could not show.

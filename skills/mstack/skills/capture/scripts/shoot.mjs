@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// 台本を1回動かし、画面のコマと、字幕・拡大・カーソルの記録を <撮影フォルダ> に残す。
-// 見た目は render.mjs が後から付ける。ページに書き足すのは、個人情報を隠す mask だけ。
-//   node shoot.mjs <台本.mjs> <撮影フォルダ> --url <URL> [--side before|after] [--test]
-// --test は、open だけを動かして最初の画面を撮る。
+// Runs a scenario once and leaves the screen frames and a record of captions, zooms, and the cursor in <capture folder>.
+// render.mjs adds the visuals later. The only thing written into the page is the mask that hides personal information.
+//   node shoot.mjs <scenario.mjs> <capture folder> --url <URL> [--side before|after] [--test]
+// --test runs only open and captures the first screen.
 import { mkdir, readdir, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -13,20 +13,20 @@ import { squeezeWaits, thinFrames } from "./timeline.mjs"
 const SCALE = 2
 const ZOOM_MS = 700
 const MOVE_MS = 500
-const PAINT_MS = 200 // 画面の変化がコマに届くまで待つ時間
+const PAINT_MS = 200 // how long a screen change takes to reach the frames
 
 async function main() {
 	const { values, positionals } = parseArgs({ allowPositionals: true, options: { url: { type: "string" }, side: { type: "string" }, test: { type: "boolean" } } })
 	const [scenarioPath, dir] = positionals
 	if (!scenarioPath || !dir || !values.url || ![undefined, "before", "after"].includes(values.side)) {
-		throw new CaptureError("使い方: node shoot.mjs <台本.mjs> <撮影フォルダ> --url <URL> [--side before|after] [--test]")
+		throw new CaptureError("usage: node shoot.mjs <scenario.mjs> <capture folder> --url <URL> [--side before|after] [--test]")
 	}
 	await mkdir(dir, { recursive: true })
-	if ((await readdir(dir)).length) throw new CaptureError(`${dir} が空でない。新しいフォルダを指定する`)
+	if ((await readdir(dir)).length) throw new CaptureError(`${dir} is not empty. Give a new folder`)
 	const scenario = (await import(pathToFileURL(resolve(scenarioPath)))).default
 	const viewport = scenario.viewport ?? { width: 1280, height: 720 }
 
-	// headless の screencast は、起動時の倍率で撮る。deviceScaleFactor だけでは等倍のコマになる。
+	// The headless screencast captures at the launch scale. deviceScaleFactor alone gives 1x frames.
 	const browser = await launch([`--force-device-scale-factor=${SCALE}`])
 	try {
 		const context = await browser.newContext({ viewport, deviceScaleFactor: SCALE, locale: "ja-JP" })
@@ -44,10 +44,10 @@ async function main() {
 		const take = await record(page, viewport, dir, watch, run)
 		checkViewport(page, viewport)
 		const missed = mask.filter((part) => !masked.has(part))
-		if (missed.length && !values.test) throw new CaptureError(`mask の要素が見つからず、隠せていない: ${missed.join(", ")}`)
+		if (missed.length && !values.test) throw new CaptureError(`mask elements were not found, so they were not hidden: ${missed.join(", ")}`)
 		await writeFile(join(dir, "take.json"), JSON.stringify({ side: values.side, viewport, ...take }, null, 1))
-		console.log(`撮影した: ${dir} (${(take.duration / 1000).toFixed(1)}秒, ${take.frames.length}コマ)`)
-		if (values.test) console.log(`最初の画面: ${resolve(dir, take.frames.at(-1).file)}`)
+		console.log(`Captured: ${dir} (${(take.duration / 1000).toFixed(1)}s, ${take.frames.length} frames)`)
+		if (values.test) console.log(`First screen: ${resolve(dir, take.frames.at(-1).file)}`)
 	} finally {
 		await browser.close()
 	}
@@ -58,11 +58,11 @@ async function record(page, viewport, dir, watch, run) {
 	const writes = []
 	const events = []
 	const waits = []
-	let waiting = false // fast の中
+	let waiting = false // inside fast
 	const whole = { x: 0, y: 0, width: viewport.width, height: viewport.height }
-	let crop = whole // 動画に今映っている範囲
+	let crop = whole // the region the video shows now
 	let framed
-	let left = false // 拡大したまま、別のページに移った
+	let left = false // moved to another page while zoomed in
 	page.on("domcontentloaded", () => (left ||= crop !== whole))
 	await page.screencast.start({
 		size: { width: viewport.width * SCALE, height: viewport.height * SCALE },
@@ -77,16 +77,16 @@ async function record(page, viewport, dir, watch, run) {
 	const t0 = Date.now()
 	const log = (type, data) => events.push({ t: Date.now() - t0, type, ...data })
 
-	// 記録した位置と実物がずれたまま進むと、違う場所を見せる動画になるので止める。
+	// If the recorded position drifts from the real one, the video would show the wrong place, so stop.
 	const check = async () => {
 		await watch()
-		if (left) throw new CaptureError("拡大したままページが移った。移る操作の前に zoomOut() で戻す")
+		if (left) throw new CaptureError("the page navigated while zoomed in. Call zoomOut() before an action that navigates")
 		if (!framed) return
 		const now = await visibleBox(framed.locator)
-		if (!now || moved(now, framed.rect)) throw new CaptureError(`赤枠を付けた要素が、枠を付けた後に動いたか消えた: ${framed.locator}。動かす操作の前に frame(null) で外す`)
+		if (!now || moved(now, framed.rect)) throw new CaptureError(`the framed element moved or disappeared after it was framed: ${framed.locator}. Call frame(null) before an action that moves it`)
 	}
 	const step = (fn) => async (...args) => {
-		if (waiting) throw new CaptureError("fast の中では、待つことだけをする。操作や字幕は外に書く")
+		if (waiting) throw new CaptureError("inside fast, only wait. Put actions and captions outside it")
 		await check()
 		const result = await fn(...args)
 		await check()
@@ -98,20 +98,20 @@ async function record(page, viewport, dir, watch, run) {
 	}
 	const checkInCrop = (rect, locator) => {
 		const inside = rect.x >= crop.x - 2 && rect.y >= crop.y - 2 && rect.x + rect.width <= crop.x + crop.width + 2 && rect.y + rect.height <= crop.y + crop.height + 2
-		if (!inside) throw new CaptureError(`要素が、拡大して映している範囲の外にある: ${locator}。先に zoomOut() で戻すか、その要素へ zoom する`)
+		if (!inside) throw new CaptureError(`the element is outside the zoomed region: ${locator}. Call zoomOut() first, or zoom to that element`)
 	}
 	const pointAt = async (locator) => {
-		// 文字にカーソルが重ならないよう、右下寄りを指す。
+		// Point toward the lower right so the cursor does not cover text.
 		const rect = await locate(locator)
 		const point = { x: rect.x + rect.width * 0.86, y: rect.y + rect.height * 0.8, width: 0, height: 0 }
 		checkInCrop(point, locator)
 		const position = { x: point.x - rect.left, y: point.y - rect.top }
-		if (await locator.evaluate(hitsInnerControl, position)) throw new CaptureError(`指す位置に、別のボタンやリンクがある: ${locator}。押したい部品そのものを指定する`)
+		if (await locator.evaluate(hitsInnerControl, position)) throw new CaptureError(`another button or link sits at the pointed spot: ${locator}. Target the exact part you want to press`)
 		log("move", { x: point.x, y: point.y, ms: MOVE_MS })
 		await locator.hover({ position })
 		await page.waitForTimeout(MOVE_MS)
 		const now = await visibleBox(locator)
-		if (!now || moved(now, rect, 10)) throw new CaptureError(`カーソルを動かしている間に要素が動いた: ${locator}。動きが終わるのを待つ`)
+		if (!now || moved(now, rect, 10)) throw new CaptureError(`the element moved while the cursor was moving: ${locator}. Wait for the movement to finish`)
 		return position
 	}
 
@@ -119,7 +119,7 @@ async function record(page, viewport, dir, watch, run) {
 		say: step(async (text) => log("say", { text })),
 		zoom: step(async (locator, scale = SCALE) => {
 			const rect = await locate(locator)
-			// 大きい要素は、端が切れない倍率に下げる。
+			// For a large element, lower the scale so its edges are not cut off.
 			const fit = Math.min(scale, (viewport.width * 0.95) / rect.width, (viewport.height * 0.95) / rect.height)
 			const width = viewport.width / Math.max(1, fit)
 			const height = viewport.height / Math.max(1, fit)
@@ -128,7 +128,7 @@ async function record(page, viewport, dir, watch, run) {
 			log("zoom", { crop, ms: ZOOM_MS })
 			await page.waitForTimeout(ZOOM_MS)
 			const now = await visibleBox(locator)
-			if (!now || moved(now, rect)) throw new CaptureError(`拡大している間に要素が動いた: ${locator}。動きが終わるのを待ってから zoom する`)
+			if (!now || moved(now, rect)) throw new CaptureError(`the element moved while zooming: ${locator}. Wait for the movement to finish before zooming`)
 		}),
 		zoomOut: step(async () => {
 			crop = whole
@@ -166,7 +166,7 @@ async function record(page, viewport, dir, watch, run) {
 		click: step(async (locator) => {
 			const position = await pointAt(locator)
 			log("press")
-			await page.waitForTimeout(200) // 押した部品が消える前に、赤い丸を見せる
+			await page.waitForTimeout(200) // show the red circle before the pressed part disappears
 			await locator.click({ position })
 		}),
 		type: step(async (locator, text) => {
@@ -187,7 +187,7 @@ async function record(page, viewport, dir, watch, run) {
 	const duration = Date.now() - t0
 	await page.screencast.stop()
 	await Promise.all(writes)
-	if (!events.some((e) => e.type === "say")) throw new CaptureError("台本に say がない。字幕を1つ以上付ける")
+	if (!events.some((e) => e.type === "say")) throw new CaptureError("the scenario has no say. Add at least one caption")
 	const { now, spans } = squeezeWaits(waits)
 	return {
 		duration: now(duration),
@@ -196,7 +196,7 @@ async function record(page, viewport, dir, watch, run) {
 	}
 }
 
-// ブラウザの中で動く。ページの表示より先に、隠す要素を灰色の箱にする。
+// Runs in the browser. Turns hidden elements into gray boxes before the page shows.
 function hideParts(parts) {
 	const sheet = new CSSStyleSheet()
 	for (const part of parts) {
@@ -207,19 +207,19 @@ function hideParts(parts) {
 	document.adoptedStyleSheets.push(sheet)
 }
 
-// mask のうち、今の画面で灰色の箱になっているもの。要素があるのに隠れていなければ止める。
+// The mask selectors that are gray boxes on the current screen. Stops when an element exists but is not hidden.
 async function maskedParts(page, mask) {
 	const found = new Set()
 	for (const frame of page.frames()) {
 		const states = await frame
 			.evaluate((parts) => parts.map((part) => [...document.querySelectorAll(part)].map((el) => getComputedStyle(el).filter === "contrast(0)")), mask)
 			.catch((e) => {
-				// ページが移る途中。移った先は、次の確認で見る。
+				// The page is navigating. The next check looks at the new page.
 				if (/detached|context was destroyed/i.test(e.message)) return []
 				throw e
 			})
 		states.forEach((state, i) => {
-			if (state.includes(false)) throw new CaptureError(`mask の要素を隠せていない: ${mask[i]}`)
+			if (state.includes(false)) throw new CaptureError(`a mask element is not hidden: ${mask[i]}`)
 			if (state.length) found.add(mask[i])
 		})
 	}
@@ -228,13 +228,13 @@ async function maskedParts(page, mask) {
 
 function checkViewport(page, viewport) {
 	const now = page.viewportSize()
-	if (now.width !== viewport.width || now.height !== viewport.height) throw new CaptureError("画面の大きさが途中で変わった。大きさは setViewportSize でなく、台本の viewport に書く")
+	if (now.width !== viewport.width || now.height !== viewport.height) throw new CaptureError("the screen size changed mid-capture. Set the size in the scenario's viewport, not with setViewportSize")
 }
 
 const moved = (a, b, limit = 2) => ["x", "y", "width", "height"].some((k) => Math.abs(a[k] - b[k]) > limit)
 
-// 要素のうち、画面に見えている部分。スクロール領域などで隠れた部分は除く。left と top は要素全体の左上。
-// boundingBox() は、別サイトの iframe の枠線と余白の分だけずれるので使わない。
+// The part of the element visible on screen, excluding parts hidden by scroll areas and the like. left and top are the whole element's top left.
+// boundingBox() is off by a cross-site iframe's border and padding, so it is not used.
 async function visibleBox(locator) {
 	if (!(await locator.count())) return null
 	try {
@@ -262,13 +262,13 @@ async function visibleBox(locator) {
 		}
 		return { x: origin.x + seen.x, y: origin.y + seen.y, width: seen.width, height: seen.height, left: origin.x + all.x, top: origin.y + all.y }
 	} catch (e) {
-		// 調べている間に要素が消えたときも、見えないものとして扱う。
+		// An element that disappears while being checked also counts as not visible.
 		if (e.name === "TimeoutError" || /not attached|detached|context was destroyed/i.test(e.message)) return null
 		throw e
 	}
 }
 
-// ブラウザの中で動く。
+// Runs in the browser.
 function hitsInnerControl(el, { x, y }) {
 	const box = el.getBoundingClientRect()
 	const control = el.getRootNode().elementFromPoint(box.x + x, box.y + y)?.closest("a, button, input, select, textarea, [role=button], [role=link]")
@@ -283,7 +283,7 @@ async function settledBox(page, locator) {
 		if (last && now && !moved(last, now)) return now
 		last = now
 	}
-	throw new CaptureError(`要素が画面に見えないか、動き続けている: ${locator}`)
+	throw new CaptureError(`the element is not visible on screen or keeps moving: ${locator}`)
 }
 
 main().catch((e) => {

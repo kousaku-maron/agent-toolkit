@@ -1,5 +1,6 @@
 // Pure logic: parse `orca … --json` output and build the sidebar tree.
 // Nothing here imports `vscode`, so it runs under plain unit tests.
+import { UI } from "./ui-text";
 
 export interface Repo {
   readonly id: string;
@@ -114,20 +115,20 @@ function unwrapList(text: string, key: string): unknown[] {
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new OrcaOutputError("orca の出力が JSON ではありません");
+    throw new OrcaOutputError(UI.orcaNotJson);
   }
   if (!isObject(parsed)) {
-    throw new OrcaOutputError("orca の出力の形が想定と違います");
+    throw new OrcaOutputError(UI.orcaBadShape);
   }
   if (parsed.ok === false) {
     const err = parsed.error;
     const message = isObject(err) ? str(err, "message") : typeof err === "string" ? err : undefined;
-    throw new OrcaOutputError(`orca がエラーを返しました: ${message ?? "不明なエラー"}`);
+    throw new OrcaOutputError(UI.orcaError(message));
   }
   const result = parsed.result;
   const list = isObject(result) ? result[key] : undefined;
   if (!Array.isArray(list)) {
-    throw new OrcaOutputError(`orca の出力に result.${key} がありません`);
+    throw new OrcaOutputError(UI.orcaMissingKey(key));
   }
   return list;
 }

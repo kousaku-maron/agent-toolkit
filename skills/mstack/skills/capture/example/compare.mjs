@@ -1,26 +1,26 @@
-// 「+1時間」を押すと、リンクの時刻のほかに %20 と ~ まで変わっていたのを直した前後。
-// バグ修正の台本の例。修正前と修正後で同じ手順を撮る。say の回数は前後でそろえる。
+// Before and after the fix: pressing "+1 hour" changed %20 and ~ in the link, not just the time.
+// An example bug-fix scenario. It captures the same steps before and after the fix. Keep the number of say calls the same on both sides.
 export default {
 	form: "compare",
 	async open({ page, url }) {
 		await page.goto(url)
 	},
 	async run({ page, side, say, zoom, zoomOut, frame, click, cover, wait }) {
-		const link = page.getByLabel("リンク")
-		await say("押す前のリンク")
+		const link = page.getByLabel("Link")
+		await say("The link before pressing")
 		await wait(1000)
 		await zoom(link)
 		await frame(link)
 		await wait(1800)
 
-		await say("「+1時間」を押す")
-		await click(page.getByRole("button", { name: "+1時間" }))
+		await say('Press "+1 hour"')
+		await click(page.getByRole("button", { name: "+1 hour" }))
 		await wait(800)
 
-		await say(side === "before" ? "時刻のほかに %20 と ~ も変わる" : "変わるのは時刻だけ")
+		await say(side === "before" ? "%20 and ~ change along with the time" : "Only the time changes")
 		await wait(2500)
 		const want = side === "before" ? "a+b%7Ec" : "a%20b~c"
-		if (!(await link.inputValue()).includes(want)) throw new Error("押した後のリンクが違う")
+		if (!(await link.inputValue()).includes(want)) throw new Error("the link after pressing is wrong")
 		await cover()
 		await frame(null)
 		await zoomOut()

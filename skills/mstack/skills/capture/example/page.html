@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="ja">
+<html lang="en">
 <meta charset="utf-8">
-<title>予定の編集</title>
-<!-- 撮り方の確認用。#before を付けると、直す前の動き（ほかの文字まで変わる）になる。 -->
+<title>Edit events</title>
+<!-- For trying out capture. With #before, it behaves as before the fix (other characters change too). -->
 <style>
 	body { margin: 0; font: 16px sans-serif; color: #222; background: #f5f6f8 }
 	main { max-width: 900px; margin: 24px auto }
@@ -18,25 +18,25 @@
 </style>
 <main>
 	<section>
-		<h2>公開の開始時刻</h2>
-		<p><input id="link" aria-label="リンク" value="https://example.com/a?t=a%20b~c&amp;start=03:57" readonly></p>
-		<button id="plus">+1時間</button>
+		<h2>Publish start time</h2>
+		<p><input id="link" aria-label="Link" value="https://example.com/a?t=a%20b~c&amp;start=03:57" readonly></p>
+		<button id="plus">+1 hour</button>
 	</section>
 	<section id="rows"></section>
 </main>
-<div id="bar"><span id="user">担当: 架空 花子 hanako@example.com</span> <span id="state">未保存</span> <button id="save">保存</button></div>
-<div id="confirm" hidden><div role="dialog" aria-label="確認"><p>この内容で保存しますか？</p><button id="yes">保存する</button></div></div>
-<dialog aria-label="完了"><p><span id="result">保存しています…</span></p><button id="close">閉じる</button></dialog>
+<div id="bar"><span id="user">Owner: Alex Sample alex@example.com</span> <span id="state">Unsaved</span> <button id="save">Save</button></div>
+<div id="confirm" hidden><div role="dialog" aria-label="Confirm"><p>Save these changes?</p><button id="yes">Save changes</button></div></div>
+<dialog aria-label="Done"><p><span id="result">Saving…</span></p><button id="close">Close</button></dialog>
 <script>
 	const $ = (s) => document.querySelector(s)
-	$("#rows").innerHTML = Array.from({ length: 30 }, (_, i) => `<div class="row">予定 ${i + 1}</div>`).join("")
+	$("#rows").innerHTML = Array.from({ length: 30 }, (_, i) => `<div class="row">Event ${i + 1}</div>`).join("")
 	$("#plus").onclick = () => {
 		const next = $("#link").value.replace("03:57", "04:57")
 		$("#link").value = location.hash === "#before" ? next.replace("%20", "+").replace("~", "%7E") : next
 	}
 	addEventListener("keydown", (e) => { if (e.ctrlKey && e.key === "s") { e.preventDefault(); $("#save").click() } })
 	$("#save").onclick = () => ($("#confirm").hidden = false)
-	$("#yes").onclick = () => { $("#confirm").hidden = true; $("#state").textContent = "保存済み"; $("#result").textContent = "保存しています…"; $("dialog").showModal(); setTimeout(() => ($("#result").textContent = "保存しました。"), 5000) }
+	$("#yes").onclick = () => { $("#confirm").hidden = true; $("#state").textContent = "Saved"; $("#result").textContent = "Saving…"; $("dialog").showModal(); setTimeout(() => ($("#result").textContent = "Done saving."), 5000) }
 	$("#close").onclick = () => $("dialog").close()
 </script>
 </html>

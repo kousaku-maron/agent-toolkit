@@ -1,30 +1,30 @@
 #!/usr/bin/env node
-// 撮影フォルダから動画か静止画を作る。1つなら操作だけ、2つなら左右の比較になる。
-//   node render.mjs <出力> <撮影フォルダ> [<もう1つの撮影フォルダ>]
-// 出力の拡張子は、ブラウザが書き出せる形式に合わせて付ける（H.264 の .mp4、だめなら VP9 の .webm）。
-// 出力を .png にすると、台本の cover() の場面を1枚の静止画にする。cover() がなければ最後の場面。
+// Makes a video or still from capture folders. One folder gives the actions alone; two give a side-by-side comparison.
+//   node render.mjs <output> <capture folder> [<other capture folder>]
+// The output extension follows the format the browser can write (.mp4 with H.264, else .webm with VP9).
+// A .png output turns the scenario's cover() scene into one still. Without cover(), it uses the last scene.
 import { readFile, writeFile } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 import { CaptureError, launch } from "./browser.mjs"
 import { alignScenes, takeTime, videoTime } from "./timeline.mjs"
 
-const MAX_BYTES = 10_000_000 // GitHub の無料プランで添付できる動画と画像の上限
-const READ_PER_SECOND = 8 // 字幕を読める速さ（文字）。目安
+const MAX_BYTES = 10_000_000 // the largest video or image GitHub's free plan can attach
+const READ_PER_SECOND = 16 // caption reading speed in characters per second, counting full-width characters as two. A rough guide
 const ORIGIN = "http://capture.localhost"
 
 async function main() {
 	const [out, ...dirs] = process.argv.slice(2)
-	if (!out || dirs.length < 1 || dirs.length > 2) throw new CaptureError("使い方: node render.mjs <出力> <撮影フォルダ> [<もう1つの撮影フォルダ>]")
+	if (!out || dirs.length < 1 || dirs.length > 2) throw new CaptureError("usage: node render.mjs <output> <capture folder> [<other capture folder>]")
 	const takes = await Promise.all(dirs.map(async (d) => JSON.parse(await readFile(join(d, "take.json"), "utf8"))))
 	const sides = takes.map((t) => t.side)
-	if (takes.length === 2 && sides.join() !== "before,after") throw new CaptureError("比較は --side before の撮影、--side after の撮影の順に渡す")
-	if (takes.length === 2 && JSON.stringify(takes[0].viewport) !== JSON.stringify(takes[1].viewport)) throw new CaptureError("修正前と修正後で画面の大きさが違う。台本の viewport をそろえて撮り直す")
+	if (takes.length === 2 && sides.join() !== "before,after") throw new CaptureError("for a comparison, pass the --side before take, then the --side after take")
+	if (takes.length === 2 && JSON.stringify(takes[0].viewport) !== JSON.stringify(takes[1].viewport)) throw new CaptureError("the screen sizes differ before and after the fix. Use the same viewport in the scenario and recapture")
 	const scenes = alignScenes(takes.map(sceneStarts), takes.map((t) => t.duration))
 	const duration = scenes.at(-1).start + scenes.at(-1).length
 	const still = out.endsWith(".png")
-	// 前後で進み方が少し違うので、比較では、それぞれの撮影の cover() の時刻を使う。
+	// Before and after progress slightly differently, so a comparison uses each take's own cover() time.
 	const covers = takes.map((t) => t.events.findLast((e) => e.type === "cover")?.t)
-	if (new Set(covers.map((t) => t === undefined)).size > 1) throw new CaptureError("cover() が、修正前と修正後の片方にしかない。両方で呼ぶ")
+	if (new Set(covers.map((t) => t === undefined)).size > 1) throw new CaptureError("cover() is called on only one side of before and after. Call it on both")
 	const cover = covers[0] !== undefined ? covers : still ? takes.map((t) => t.duration) : null
 
 	const browser = await launch()
@@ -39,31 +39,32 @@ async function main() {
 		await page.addScriptTag({ content: `const takeTime = ${takeTime}` })
 		const { base64, type } = await page.evaluate(draw, { takes, scenes, duration, cover, still, bits: Math.min(4e6, (MAX_BYTES * 0.8 * 8) / (duration / 1000)) })
 		const video = Buffer.from(base64, "base64")
-		if (video.length > MAX_BYTES) throw new CaptureError(`出力が ${mb(video.length)} で、上限の ${mb(MAX_BYTES)} を超えた。台本を短くする`)
+		if (video.length > MAX_BYTES) throw new CaptureError(`the output is ${mb(video.length)}, over the ${mb(MAX_BYTES)} limit. Shorten the scenario`)
 		const file = resolve(out.replace(/\.(mp4|webm)$/, "") + (still ? "" : type.startsWith("video/mp4") ? ".mp4" : ".webm"))
 		await writeFile(file, video)
-		console.log(`ファイル: ${file}\n形式: ${type}\n容量: ${mb(video.length)}`)
+		console.log(`File: ${file}\nFormat: ${type}\nSize: ${mb(video.length)}`)
 		if (still) return
-		console.log(`長さ: ${(duration / 1000).toFixed(1)}秒`)
+		console.log(`Length: ${(duration / 1000).toFixed(1)}s`)
 		scenes.forEach((scene, i) => {
-			const text = takes.map((t) => t.events.filter((e) => e.type === "say")[i].text).reduce((a, b) => (b.length > a.length ? b : a))
-			if (scene.length < (text.length / READ_PER_SECOND) * 1000) console.log(`注意: 字幕を読む時間が足りない（${(scene.length / 1000).toFixed(1)}秒）: ${text}`)
+			const text = takes.map((t) => t.events.filter((e) => e.type === "say")[i].text).reduce((a, b) => (readLength(b) > readLength(a) ? b : a))
+			if (scene.length < (readLength(text) / READ_PER_SECOND) * 1000) console.log(`Warning: not enough time to read the caption (${(scene.length / 1000).toFixed(1)}s): ${text}`)
 		})
-		if (!type.startsWith("video/mp4")) console.log("注意: このブラウザは H.264 を書き出せない。webm は古い Safari で再生できないことがある")
-		console.log("動画の中の時刻(秒):")
+		if (!type.startsWith("video/mp4")) console.log("Warning: this browser cannot write H.264. Older Safari may not play webm")
+		console.log("Times in the video (s):")
 		takes.forEach((take, i) => {
-			for (const e of take.events) console.log(`  ${(videoTime(scenes, i, e.t) / 1000).toFixed(1)}\t${take.side ?? ""}\t${e.type}\t${e.text ?? (e.type === "frame" && !e.rect ? "外す" : "")}`)
+			for (const e of take.events) console.log(`  ${(videoTime(scenes, i, e.t) / 1000).toFixed(1)}\t${take.side ?? ""}\t${e.type}\t${e.text ?? (e.type === "frame" && !e.rect ? "off" : "")}`)
 		})
 	} finally {
 		await browser.close()
 	}
 }
 
-// 最初の say より前も、最初の場面に含める。
+// Time before the first say belongs to the first scene.
 const sceneStarts = (take) => take.events.filter((e) => e.type === "say").map((e, i) => (i === 0 ? 0 : e.t))
 const mb = (n) => `${(n / 1e6).toFixed(2)}MB`
+const readLength = (text) => [...text].reduce((n, c) => n + (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(c) ? 2 : 1), 0)
 
-// ブラウザの中で動く。ここより外の変数は takeTime だけ使える。
+// Runs in the browser. Of the variables outside it, only takeTime is available.
 async function draw({ takes, scenes, duration, cover, still, bits }) {
 	const compare = takes.length === 2
 	const pane = { w: compare ? 960 : 1280 }
@@ -80,7 +81,7 @@ async function draw({ takes, scenes, duration, cover, still, bits }) {
 	const mix = (a, b, p) => a + (b - a) * p
 	const last = (list, t) => list.findLast((e) => e.t <= t)
 
-	// 拡大は、撮った画面のどこを切り出すかで表す。ページの形には左右されない。
+	// A zoom is the region cut out of the captured screen, so the page layout does not affect it.
 	const players = takes.map((take, i) => {
 		const of = (type) => take.events.filter((e) => e.type === type)
 		const { width: W, height: H } = take.viewport
@@ -134,7 +135,7 @@ async function draw({ takes, scenes, duration, cover, still, bits }) {
 		if (rect) {
 			g.strokeStyle = "#e74c3c"
 			g.lineWidth = 4
-			// 画面の端まである要素でも、枠の4辺を見せる。
+			// Show all four sides of the frame, even for an element that reaches the screen edge.
 			const [left, top] = [Math.max(x0 + 2, X(rect.x) - 4), Math.max(head + 2, Y(rect.y) - 4)]
 			const right = Math.min(x0 + pane.w - 2, X(rect.x + rect.width) + 4)
 			const bottom = Math.min(head + pane.h - 2, Y(rect.y + rect.height) + 4)
@@ -176,12 +177,12 @@ async function draw({ takes, scenes, duration, cover, still, bits }) {
 			write(p.take.side === "before" ? "修正前" : "修正後", x0 + pane.w / 2, 29, 30, "#fff")
 		}
 		const text = (last(p.says, t) ?? p.says[0]).text
-		// 画面の下の端が暗くても、字幕の帯との境目が分かるようにする。
+		// Keep the border with the caption band visible even when the bottom of the screen is dark.
 		g.fillStyle = "#8a929e"
 		g.fillRect(x0, head + pane.h, pane.w, 2)
 		const line = head + pane.h + foot / 2
 		write(text, x0 + pane.w / 2, line, captionSize, "#fff")
-		// キー操作と早送りは画面を隠さないよう、字幕の左右に出す。
+		// Show key presses and fast-forwards beside the caption so they do not cover the screen.
 		const note = (label, x, color) => {
 			g.fillStyle = color
 			g.beginPath()
@@ -203,9 +204,9 @@ async function draw({ takes, scenes, duration, cover, still, bits }) {
 	for (const p of players) {
 		const room = pane.w - 32 - (p.keys.length || p.fasts.length ? NOTE * 2 : 0)
 		const long = p.says.find(({ text }) => g.measureText(text).width > room)
-		if (long) throw new Error(`字幕が長くて入らない: ${long.text}`)
+		if (long) throw new Error(`caption too long to fit: ${long.text}`)
 	}
-	// times は、撮影ごとの時刻。
+	// times holds each take's time.
 	const render = (times) => {
 		g.fillStyle = "#1f2329"
 		g.fillRect(0, 0, canvas.width, canvas.height)
@@ -228,7 +229,7 @@ async function draw({ takes, scenes, duration, cover, still, bits }) {
 		return { base64: btoa(text), type }
 	}
 
-	// 動画の一覧や再生前の表示には、最初のコマが使われる。見てほしい場面を1コマだけ先に出す。
+	// Video lists and the pre-play view use the first frame, so show the scene that matters for one frame first.
 	let poster
 	if (cover !== null) {
 		await show(cover)

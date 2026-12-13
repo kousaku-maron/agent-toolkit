@@ -1,76 +1,76 @@
-# 台本の書き方
+# Writing scenarios
 
-`<skill>/example/demo.mjs`（操作）と `<skill>/example/compare.mjs`（前後の比較）にならう。静止画も同じ台本で撮る。
+Follow `<skill>/example/demo.mjs` (actions) and `<skill>/example/compare.mjs` (before and after). Stills come from the same scenarios.
 
-台本は、対象のリポジトリの `.agents/capture/<名前>.mjs` に、画面か機能ごとに1つ書く。次からは `replay.mjs` が AI なしで撮り直す。
+Write one scenario per screen or feature at `.agents/capture/<name>.mjs` in the target repository. From then on, `replay.mjs` recaptures it without AI.
 
-- 1行目は、何を見せる台本かを1文で書いたコメントにする。次に撮るとき、この行で台本を選ぶ。
-- URL は `open` に渡る `url` だけを使う。別の画面へは `new URL("/settings", url)` で移る。`http://` から始まる URL を書くと、別の環境で撮れない。
+- Make line 1 a comment that says in one sentence what the scenario shows. The next capture picks scenarios by this line.
+- Use only the `url` passed to `open` for URLs. Move to other screens with `new URL("/settings", url)`. A URL starting with `http://` cannot be captured in another environment.
 
-## 台本の項目
+## Scenario fields
 
-| 項目 | 中身 |
+| Field | Content |
 |---|---|
-| `form` | 形。`video`（操作の動画）、`still`（静止画1枚）、`compare`（前後を並べた動画）、`compare-still`（前後を並べた静止画）のどれか。必須 |
-| `open({ page, url, side })` | 撮り始める前に動く。ログインし、始まりの画面まで進める |
-| `run({ page, side, ... })` | 撮る操作。結果が期待と違えば例外を投げる |
-| `viewport` | 画面の大きさ。省くと 1280×720。`setViewportSize` は使わない |
-| `mask` | 隠す要素の CSS セレクターの配列。全部のコマで灰色の箱になる |
+| `form` | The form. One of `video` (a video of the actions), `still` (one still image), `compare` (before and after videos side by side), or `compare-still` (before and after stills side by side). Required |
+| `open({ page, url, side })` | Runs before capturing starts. Logs in and goes to the starting screen |
+| `run({ page, side, ... })` | The actions to capture. Throws if a result differs from the expectation |
+| `viewport` | Screen size. Defaults to 1280×720. Do not use `setViewportSize` |
+| `mask` | An array of CSS selectors for elements to hide. They become gray boxes in every frame |
 
-## `run` で使えるもの
+## What `run` gets
 
-| 名前 | すること |
+| Name | What it does |
 |---|---|
-| `say(文)` | 字幕を変える。ここが場面の区切りになる |
-| `zoom(要素, 倍率)`、`zoomOut()` | 寄る、戻る。倍率は省くと 2。大きい要素は、収まる倍率に下がる |
-| `frame(要素)`、`frame(null)` | 赤枠を付ける、外す |
-| `click(要素)`、`type(要素, 文)`、`hover(要素)` | カーソルを動かして操作する |
-| `key("Control+s")` | キーを押し、押したキーを字幕の横に出す |
-| `fast(待つ関数)` | 2秒以上の待ちを1.5秒に縮め、縮めた秒数を字幕の横に出す |
-| `cover()` | 今の場面を、動画の最初のコマと静止画に使う |
-| `wait(ミリ秒)` | 待つ |
+| `say(text)` | Changes the caption. This marks a scene boundary |
+| `zoom(element, scale)`, `zoomOut()` | Zooms in, zooms back out. Scale defaults to 2. A large element lowers it to a scale that fits |
+| `frame(element)`, `frame(null)` | Adds or removes the red frame |
+| `click(element)`, `type(element, text)`, `hover(element)` | Moves the cursor and acts |
+| `key("Control+s")` | Presses keys and shows them beside the caption |
+| `fast(waitFunction)` | Shrinks a wait of 2 seconds or more to 1.5 seconds and shows the seconds cut beside the caption |
+| `cover()` | Uses the current scene for the video's first frame and for stills |
+| `wait(ms)` | Waits |
 
-位置がずれる、字幕が入らない、`mask` の要素が見つからないときは、エラーで止まる。メッセージに従って台本を直す。
+Capture stops with an error when a position shifts, a caption does not fit, or a `mask` element is not found. Fix the scenario as the message says.
 
-## 見せ方
+## Presentation
 
-- **始まり。** 拡大せずに1秒以上見せ、どの画面かを分からせる。30秒以内に収める。
-- **拡大。** 変化が小さいときだけ、操作する前に寄る。操作と結果が同じ画面に入る倍率にし、結果を見せ終えるまで動かさない。画面全体が変わるときは寄らない。
-- **赤枠。** 結果に1つ付ければ足りる。枠を付けた要素が動くか消えると撮影が止まるので、その前に `frame(null)` を呼ぶ。
-- **字幕。** 1つに1つのことだけを、短い文で書く。`render.mjs` が「読む時間が足りない」と言ったら、文を短くするか `wait` を足す。
-- **操作。** カーソルは押した部品に重なったまま残る。部品の色や印の変化を見せるなら、近くの要素へ `hover` する。キーは `key` で押す。
-- **待ち。** 読み込みなどの待ちは `fast` に入れる。結果は `fast` の外で、読める長さだけ見せる。
-- **最初のコマ。** 最後の字幕のとおりになった場面で `cover()` を呼ぶ。比較では、前後の両方で呼ぶ。
-- **個人情報。** `mask` は、架空のデータを用意できないときだけ使う。灰色の箱が、最後の字幕で言う変化に重なるなら使えない。
+- **Start.** Show the screen unzoomed for at least 1 second so viewers know which screen it is. Keep the whole thing under 30 seconds.
+- **Zoom.** Zoom in before acting, and only when the change is small. Use a scale that keeps the action and the result in one view, and do not move until the result has been shown. Do not zoom when the whole screen changes.
+- **Red frame.** One on the result is enough. Capture stops if a framed element moves or disappears, so call `frame(null)` first.
+- **Captions.** One thing per caption, in a short sentence. When `render.mjs` says there is not enough time to read, shorten the sentence or add a `wait`.
+- **Actions.** The cursor stays over the part it pressed. To show a part's color or marker change, `hover` a nearby element. Press keys with `key`.
+- **Waits.** Put waits such as loading inside `fast`. Show results outside `fast`, for long enough to read.
+- **First frame.** Call `cover()` in the scene where the last caption has come true. In a comparison, call it on both sides.
+- **Personal information.** Use `mask` only when you cannot prepare made-up data. Do not use it if the gray box would cover the change the last caption describes.
 
-## 比較
+## Comparisons
 
-前後で同じ台本を使い、`say` の回数をそろえる。場面の長さは自動でそろう。字幕や期待する結果だけを `side` で変える。速さの違いを見せる比較では `fast` を使わない。縮めた側が速く見える。
+Use the same scenario for before and after, with the same number of `say` calls. Scene lengths line up automatically. Vary only captions and expected results by `side`. In a comparison that shows a speed difference, do not use `fast`; the shrunk side would look faster.
 
-## 外のフォーム
+## External forms
 
-決済などの外のフォームは、入力のあと裏で書式を整え、住所を補い、金額を計算し直す。要素が見えて押せても、それが終わったとは限らない。終わる前に次を押すと、黙って止まるか失敗する。
+External forms such as payment forms reformat input, fill in addresses, and recompute amounts in the background after you type. An element being visible and clickable does not mean that work is done. Clicking the next thing before it finishes silently stalls or fails.
 
-- 入れるたびに、次の操作の前に、終わったと分かる印を待つ。整えた後の値、その入力が出した通信の応答、ボタンの状態、合計の表示などを使う。`wait` で決まった時間だけ待つのは、印がないときの最後の手段にする。
-- 待ちは `fast` に入れる。画面がほとんど動かない長い待ちも、これで縮まる。
-- `page.route` を張ったなら、外のサイトへ移る前に `page.unrouteAll()` で外す。外さないと、そのサイトの通信まで止まる。
+- After each input, before the next action, wait for a sign that it finished: the reformatted value, the response to the request that input sent, a button's state, the total display, and so on. Waiting a fixed time with `wait` is the last resort when there is no sign.
+- Put the waits inside `fast`. That also shrinks long waits where the screen barely moves.
+- If you set up `page.route`, remove it with `page.unrouteAll()` before moving to the external site. Otherwise it blocks that site's requests too.
 
 ```js
-const card = page.getByLabel("カード番号")
+const card = page.getByLabel("Card number")
 await type(card, "4242424242424242")
 await fast(() => page.waitForFunction(() => document.querySelector("#card").value === "4242 4242 4242 4242"))
 
-const address = page.waitForResponse((r) => r.url().includes("/address") && r.ok()) // 入れる前に待ち始める
-await type(page.getByLabel("郵便番号"), "1000001")
+const address = page.waitForResponse((r) => r.url().includes("/address") && r.ok()) // start waiting before typing
+await type(page.getByLabel("Postal code"), "1000001")
 await fast(async () => {
 	await address
-	await page.locator("#total").getByText("計算中").waitFor({ state: "hidden" })
+	await page.locator("#total").getByText("Calculating").waitFor({ state: "hidden" })
 })
-await click(page.getByRole("button", { name: "支払う" }))
+await click(page.getByRole("button", { name: "Pay" }))
 ```
 
-## 気をつけること
+## Watch out for
 
-- ページが移る操作の前には `zoomOut()` で戻す。
-- 別サイトの iframe の中を見せるときは、先に `<iframe>` そのものへスクロールする。
-- `window.confirm` などブラウザの確認画面、`<select>` を開いた一覧、別タブ、音は入らない。見せたい所がこれなら、そう伝える。
+- Call `zoomOut()` before any action that navigates to another page.
+- To show the inside of a cross-site iframe, first scroll to the `<iframe>` itself.
+- Browser dialogs such as `window.confirm`, an open `<select>` list, other tabs, and sound are not captured. If what you want to show is one of these, say so.

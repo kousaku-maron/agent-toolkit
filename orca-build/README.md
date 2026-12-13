@@ -1,14 +1,18 @@
 # orca-build
 
-Orca のリポジトリと AI セッションを VS Code のサイドバーに並べる拡張機能。
+> **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-Activity Bar の「Orca Build」を開くと、Orca に登録したリポジトリと、その下にワーカーの作業（worktree と会話）が並ぶ。セッションを押すと、その worktree のフォルダを VS Code で開く。
+An extension that lists Orca repositories and AI sessions in the VS Code sidebar.
 
-ゲーミング PC（WSL）で動く VS Code サーバーに入れて、MacBook から Remote Tunnels でつないで使う前提の workspace 拡張機能（`extensionKind: ["workspace"]`）。マーケットプレイスには出さない。
+Open "Orca Build" in the Activity Bar to see the repositories registered in Orca, with the workers' work (worktrees and conversations) under each. Click a session to open that worktree's folder in VS Code.
 
-## 画面
+The Repositories view, its notifications, and the settings descriptions are in Japanese (the text lives in `src/ui-text.ts` and `package.json`).
 
-Grok Build（旧 Cursor の Cloud Agent）の左サイドバーの Repositories をお手本にした、平らな一覧（WebviewView）。
+It is a workspace extension (`extensionKind: ["workspace"]`) meant to be installed on a VS Code server running on a gaming PC (WSL) and used from a MacBook over Remote Tunnels. It is not published to the Marketplace.
+
+## Screen
+
+A flat list (WebviewView) modeled on the Repositories list in the left sidebar of Grok Build (formerly Cursor's Cloud Agent).
 
 ```
 ORCA BUILD: REPOSITORIES                    ⟳
@@ -16,112 +20,112 @@ ORCA BUILD: REPOSITORIES                    ⟳
  •   Poteto mode task                      1d
  •   trial-linux-verify-pr30               1d
  🗀  orca-build
- ◌   Vscode extension orca sidebar        46m   ← 今のウィンドウで開いている worktree は塗られる
+ ◌   Vscode extension orca sidebar        46m   ← the worktree open in this window is highlighted
 ```
 
-- リポジトリ行: 線のフォルダアイコン（codicon `folder`）＋名前。`orca repo list --json` の順。
-- セッション行: 印＋題名、右端に最終活動からの経過（`now` / `5m` / `3h` / `2d`）。`orca worktree ps --json` のうち、そのリポジトリの AI セッションを新しく動いた順に、リポジトリ行の直後に並べる。開閉や字下げはなく、印はフォルダアイコンと同じ列に並ぶ。
-- 行の印:
+- Repository row: an outline folder icon (codicon `folder`) and the name, in the order of `orca repo list --json`.
+- Session row: a marker and the title, with the time since the last activity at the right edge (`now` / `5m` / `3h` / `2d`). The repository's AI sessions from `orca worktree ps --json` follow right after the repository row, most recently active first. There is no expanding or indenting; the markers line up in the same column as the folder icons.
+- Row markers:
 
-| 印 | 意味 | 判定（`orca worktree ps --json` の行） |
+| Marker | Meaning | Rule (row of `orca worktree ps --json`) |
 |---|---|---|
-| 回転するアイコン（codicon `loading`） | 動作中 | `status === "working"`、または `agents[].state` のどれかが `"working"` |
-| 青い点 | 未読 | 動作中でなく `unread === true` |
-| 灰色の点 | 終了 | それ以外（`status` が `inactive` / `done`、エージェントが `done` か無し） |
-| なし | — | pstack のラッパーの worktree。Orca からは状態が分からないので印を出さない（下の「pstack のラッパー」） |
+| Spinning icon (codicon `loading`) | Running | `status === "working"`, or any `agents[].state` is `"working"` |
+| Blue dot | Unread | Not running and `unread === true` |
+| Gray dot | Done | Anything else (`status` is `inactive` / `done`, and agents are `done` or absent) |
+| None | — | A worktree of a pstack wrapper. Orca cannot tell its state, so no marker is shown (see "pstack wrappers" below) |
 
-- 出さないもの: Bot のホーム（`botHome: true`。`~/.orca/bots` 配下の `folder-workspace`）、アーカイブ済み（`isArchived`）、別ホストのもの（`hostId` が `local` 以外）、エージェントのいない本体のチェックアウト（`isMainWorktree` で `agents` が空）。
-- 行にマウスを載せると、ブランチ・場所・最後の依頼・最後の返事がツールチップに出る。
-- 最初の読み込みが終わるまでは、回転するアイコンと「Orca を読み込んでいます…」を出し、ビューの上端に VS Code の進捗バーも出す。右上の ⟳ で読み直すときも進捗バーが出る（自動の読み直しでは出さない）。
-- 開いた直後は、前回うまく読めた一覧をすぐ出し、裏で読み直して新しい一覧に置き換える。置き換わるまでは進捗バーが出たままで、前回の一覧がまだ無いときだけ上の読み込み中の表示になる。前回の一覧は拡張の `globalStorage` のフォルダの `last-tree.json` に置く（`globalState` は保存のたびに全ウィンドウへ通知が飛び、同じ時間帯に保存した他のキーを巻き込むので使わない）。
-- 読み込みに失敗したら、エラーのアイコン付きの赤い文と、「右上の ⟳ で読み直せます。」を出す。
-- 色・フォント・大きさは VS Code のテーマ変数（`--vscode-*`）に従う。ライトテーマでも読める。
+- Not shown: bot homes (`botHome: true`; the `folder-workspace` under `~/.orca/bots`), archived ones (`isArchived`), ones on another host (`hostId` other than `local`), and main checkouts with no agent (`isMainWorktree` with empty `agents`).
+- Hovering a row shows the branch, path, last request, and last reply in a tooltip.
+- Until the first load finishes, a spinning icon and a loading message are shown, along with VS Code's progress bar at the top of the view. Reloading with ⟳ at the top right also shows the progress bar (automatic reloads do not).
+- Right after opening, the last list that loaded successfully appears at once, then is reloaded in the background and replaced with the new list. The progress bar stays until it is replaced, and the loading message above appears only when there is no previous list yet. The previous list is kept in `last-tree.json` in the extension's `globalStorage` folder (`globalState` is not used, because every save notifies all windows and drags in other keys saved around the same time).
+- If loading fails, a red message with an error icon is shown, along with a hint to reload with ⟳ at the top right.
+- Colors, fonts, and sizes follow VS Code's theme variables (`--vscode-*`). It is readable in light themes too.
 
-## セッションの題名
+## Session titles
 
-Orca のセッション行の題名は、その worktree でいちばん最近のエージェント（`agents[].updatedAt` が最大のもの、無ければ `stateStartedAt`）の会話から、次の順で決める。pstack のラッパーの worktree も、それを作った会話から同じ順で決める（下の「pstack のラッパー」）。
+An Orca session row's title comes from the conversation of the worktree's most recent agent (the one with the largest `agents[].updatedAt`, or `stateStartedAt` if absent), in the following order. A pstack wrapper's worktree also takes its title, in the same order, from the conversation that created it (see "pstack wrappers" below).
 
-1. **エージェントの題名**: Claude Code や Codex が会話に自動で付けた題名。会話が進むと変わることがあるので、読み直しのたびに最新を読む。
-   - Claude Code: 会話記録 `~/.claude/projects/<作業フォルダの英数字以外を - にしたもの>/<セッション ID>.jsonl`（`CLAUDE_CONFIG_DIR` があればそちら）の、最後の `{"type":"ai-title","aiTitle":…}`。Orca のエージェント（`agents[].orcaSessionId`）とは、会話の最初の依頼にある「Your Orca session ID is: orca_session_id:<id>」で結ぶ。同じ ID の記録が複数あれば新しいもの。
-   - Codex: `~/.codex/state_<n>.sqlite`（`CODEX_HOME` があればそちら）の `threads.title`。Orca のエージェントとは、`first_user_message` の中の同じ一文で結ぶ。VS Code の拡張ホストの `node:sqlite` で読む（読めなければ無いものとして扱う）。
-2. **Orca Build が作った題名**: 1 が無い会話は、バックグラウンドでログイン済みの `claude` CLI に短い題名を作らせる。モデルは既定で Haiku、effort は既定で `low`。設定 `orcaBuild.titleModel` と `orcaBuild.titleEffort` で変えられる。一度作ったら固定し、あとから 1 が付けば 1 を出す。
-3. **会話の冒頭**: 1 も 2 もまだ無い間（作っている最中、失敗、設定でオフ）は、会話名 `conversationName`、無ければ最初の依頼を 1 行・40 文字までに縮めたもの。
-4. **worktree 名**: 会話が見つからないとき（エージェントのいない worktree など）だけ、worktree の `displayName`。
+1. **Agent title**: the title Claude Code or Codex gave the conversation automatically. It can change as the conversation goes on, so the latest one is read on every reload.
+   - Claude Code: the last `{"type":"ai-title","aiTitle":…}` in the transcript `~/.claude/projects/<working folder with non-alphanumerics replaced by ->/<session ID>.jsonl` (under `CLAUDE_CONFIG_DIR` if set). It is matched to the Orca agent (`agents[].orcaSessionId`) by the line "Your Orca session ID is: orca_session_id:<id>" in the conversation's first request. If several transcripts have the same ID, the newest wins.
+   - Codex: `threads.title` in `~/.codex/state_<n>.sqlite` (under `CODEX_HOME` if set). It is matched to the Orca agent by the same line in `first_user_message`. It is read with `node:sqlite` in VS Code's extension host (if that fails, it is treated as absent).
+2. **Title made by Orca Build**: for a conversation without 1, the signed-in `claude` CLI is asked in the background to make a short title. The model defaults to Haiku and the effort to `low`; change them with the `orcaBuild.titleModel` and `orcaBuild.titleEffort` settings. Once made, the title is kept, and if 1 appears later, 1 is shown.
+3. **Opening of the conversation**: while there is neither 1 nor 2 yet (being made, failed, or turned off in settings), the conversation name `conversationName`, or else the first request shortened to one line of up to 40 characters.
+4. **Worktree name**: only when no conversation is found (such as a worktree with no agent), the worktree's `displayName`.
 
-Bot が付けた作業名（`taskTitle` / `displayName`）は題名には使わず、ツールチップに出す。
+The task name a bot gave (`taskTitle` / `displayName`) is not used as the title; it is shown in the tooltip.
 
-2 の作り方:
+How 2 is made:
 
-- 入力は最初の依頼（Orca の前置きの `=== TASK ===` より後）と、あれば最後の返事。どちらも 2000 文字で切る。プロンプトは [`prompts/session-title.md`](prompts/session-title.md)。
-- 作った題名は VS Code の `globalState` に、セッション（`agents[].orcaSessionId`、無ければ `address`。ラッパーの worktree は作った会話の `claude:<セッション ID>` / `codex:<スレッド ID>`）ごとに保存し、一度作ったら変えない。読み直しのたびに呼び直さない。モデルや effort の設定を変えても、作り済みの題名は作り直さず、変えた後の設定はまだ題名の無いセッションにだけ使う。
-- `claude` の出力は、最初の行から全体を囲む引用符と「題名:」を外し、40 文字で切って使う。題名の一部のかっこ（例「（WSL2移行後）」）は残す。
-- 失敗（ログインしていない、タイムアウト、空の出力など）も記録し、1 時間は同じセッションで再試行しない。
-- 同時に 1 本だけ、順番に作る。1 本 60 秒で打ち切る。終わったら（タイムアウトでも）`claude` のプロセスグループごと終わらせる。
-- `claude` は Orca や他のセッションと混ざらないように、次の形で動かす:
-  - 毎回作る空の一時フォルダで動かし、終わったら消す。
-  - 環境変数から `ORCA_*` と `CLAUDE*`（ログインの場所を示す `CLAUDE_CONFIG_DIR` は残す）を除く。VS Code が Orca の端末から起動されていても、その Orca や Claude Code のセッションにつながらない。
-  - `-p --no-session-persistence`: 会話を保存しないので、再開できるセッションとして残らない。
-  - `--restricted --tools ""`: ユーザー・プロジェクトの設定（フックやプラグイン）を読まず、道具も使わせない。
-  - `--strict-mcp-config --disable-slash-commands`: MCP サーバーもスキルも読まない。
-  - `--system-prompt`: 既定のプロンプトの代わりに上のプロンプトを使う。
-  - `--bare` はもっと絞れるが、API キーしか受け付けず、ログイン済みのアカウントでは動かないので使わない。
-- ツールチップには、題名の出どころ（エージェントの題名・Orca Build が作った題名・会話の冒頭）と、作業名・会話名・worktree 名・ブランチが出る。
-- 1 がある会話には作らない。Orca には何も書き戻さない。会話記録とデータベースは読むだけ。
-- 作った結果は「出力」パネルの「Orca Build」に出る（かかった秒数、失敗の理由）。
+- The input is the first request (after `=== TASK ===` in Orca's preamble) and, if present, the last reply, each cut to 2000 characters. The prompt is [`prompts/session-title.md`](prompts/session-title.md).
+- The title is saved in VS Code's `globalState` per session (`agents[].orcaSessionId`, or else `address`; for a wrapper's worktree, the creating conversation's `claude:<session ID>` / `codex:<thread ID>`) and never changed once made. It is not requested again on each reload. Changing the model or effort setting does not remake existing titles; the new setting applies only to sessions that have no title yet.
+- From the first line of `claude`'s output, quotes around the whole line and a leading title label (`Title:` or its Japanese forms) are removed, and the result is cut to 40 characters. Brackets that are part of the title (such as a trailing "(after the WSL2 move)") are kept.
+- Failures (not signed in, timeout, empty output, and so on) are recorded too, and the same session is not retried for an hour.
+- Titles are made one at a time, in order. Each run is cut off after 60 seconds. When it ends (timeout included), the whole `claude` process group is ended.
+- `claude` runs as follows so that it does not mix with Orca or other sessions:
+  - It runs in a fresh empty temporary folder each time, which is deleted afterwards.
+  - `ORCA_*` and `CLAUDE*` are removed from the environment (`CLAUDE_CONFIG_DIR`, which points to the sign-in location, is kept). Even if VS Code was started from an Orca terminal, it does not connect to that Orca or Claude Code session.
+  - `-p --no-session-persistence`: the conversation is not saved, so it does not remain as a resumable session.
+  - `--restricted --tools ""`: user and project settings (hooks and plugins) are not read, and no tools are allowed.
+  - `--strict-mcp-config --disable-slash-commands`: no MCP servers or skills are loaded.
+  - `--system-prompt`: the prompt above replaces the default prompt.
+  - `--bare` would restrict more, but it accepts only API keys and does not work with a signed-in account, so it is not used.
+- The tooltip shows where the title came from (agent title, title made by Orca Build, or opening of the conversation), plus the task name, conversation name, worktree name, and branch.
+- No title is made for a conversation that has 1. Nothing is written back to Orca. Transcripts and databases are only read.
+- Results appear in "Orca Build" in the Output panel (seconds taken, reasons for failure).
 
-## pstack のラッパー
+## pstack wrappers
 
-Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`）があると、`<リポジトリ>/<名前>` を本体のチェックアウトとみなし、その `git worktree list --porcelain` の worktree をリポジトリの下に AI セッションと同じ形で並べる。本体のチェックアウト自身、`prunable` のもの、Orca のセッションとして既に出ているパスは出さない。Orca には何も登録しない。
+When the root of an Orca repository has a `.pstack-wrapper` file (`target_repo=<name>`), `<repository>/<name>` is treated as the real checkout, and the worktrees from its `git worktree list --porcelain` are listed under the repository the same way as AI sessions. The real checkout itself, `prunable` ones, and paths already shown as Orca sessions are left out. Nothing is registered in Orca.
 
-- ラッパーのリポジトリ自身の本体（main / master）の行は、エージェントがいても出さない。そこで動くエージェントはラッパーの worktree で作業していて、その worktree の行が別にあるため。ラッパー以外のリポジトリの本体の行の扱いは上のとおり。
-- 題名は、その worktree を `git worktree add` で作った会話から、上の「セッションの題名」と同じ順（エージェントの題名 → Orca Build が作った題名 → 最初の依頼の冒頭）で決める。作った会話が見つからなければフォルダ名。ブランチやコミットからは作らない。
-- ツールチップには作った会話（例「Claude Code の会話 f2d7329f（2026-12-03）」）、元のフォルダ名、ブランチ（detached なら `detached HEAD (<短い SHA>)`）、パス、最初の依頼が出る。
-  - 読む記録: Claude Code はラッパーの根元で始めた会話（`~/.claude/projects/<根元のパスの英数字以外を - にしたもの>/*.jsonl`、`CLAUDE_CONFIG_DIR` があればそちら）、Codex は根元で始めたセッション（`~/.codex/sessions/` と `archived_sessions/`、`CODEX_HOME` があればそちら）。読むだけで書かない。
-  - コマンドは `cd`・`git -C`・`$HOME`・`~`（サブシェルや `{ }`、`if` / `for` の中も）だけを追って追加先を決める。ほかの変数で決まる場所は分からないものとして扱う。
-  - 同じパスに `git worktree add` した会話が複数あれば、今の worktree を作った会話（worktree の `.git` が書かれる前のいちばん新しい追加。分からなければいちばん早い追加）。消して同じパスに作り直した worktree に、前の会話の題名が付かない。
-  - 会話記録は追記しかされないので、ファイルごとに読んだ位置を覚え、大きくなった分だけを読む。Codex の記録は先頭行でラッパーで始めた会話か確かめてから読み、一覧は 30 秒使い回す。
-- クリック・右クリックは Orca のセッションと同じ。
-- 印は出さない。行は題名（またはフォルダ名）と経過時間だけ。閉じたリポジトリ行の右端の印にも数えない。
-- 経過時間は、最終更新時刻（worktree の git の index・HEAD・reflog と、ファイル・フォルダの mtime の新しいほう）から出す。
-- 重くしないため、ファイルの走査は `.git`・`node_modules`・`dist`・`build` などを飛ばし、1 回 4000 項目・深さ 8 まで。`git worktree list` と走査の結果は 30 秒使い回す（5 秒ごとの読み直しでは使い回した結果を出す）。
+- The row of the wrapper repository's own main checkout (main / master) is not shown even if it has agents. Agents running there work in the wrapper's worktrees, and those worktrees have their own rows. Main-checkout rows of other repositories are handled as described above.
+- The title comes from the conversation that created the worktree with `git worktree add`, in the same order as "Session titles" above (agent title → title made by Orca Build → opening of the first request). If the creating conversation is not found, the folder name is used. Titles are never made from branches or commits.
+- The tooltip shows the creating conversation (the agent, the first 8 characters of its ID, and the date), the original folder name, the branch (`detached HEAD (<short SHA>)` when detached), the path, and the first request.
+  - Transcripts read: for Claude Code, conversations started at the wrapper root (`~/.claude/projects/<root path with non-alphanumerics replaced by ->/*.jsonl`, under `CLAUDE_CONFIG_DIR` if set); for Codex, sessions started at the root (`~/.codex/sessions/` and `archived_sessions/`, under `CODEX_HOME` if set). They are only read, never written.
+  - To find where a worktree was added, only `cd`, `git -C`, `$HOME`, and `~` in commands are followed (including inside subshells, `{ }`, and `if` / `for`). A location set by any other variable is treated as unknown.
+  - If several conversations ran `git worktree add` on the same path, the one that created the current worktree wins (the newest add before the worktree's `.git` was written, or the earliest add if that is unknown). A worktree removed and recreated at the same path does not get the previous conversation's title.
+  - Transcripts are only appended to, so the read position is remembered per file and only the new part is read. A Codex transcript is read only after its first line confirms the conversation started in the wrapper, and the file list is reused for 30 seconds.
+- Clicking and right-clicking work the same as for Orca sessions.
+- No marker is shown. The row has only the title (or folder name) and the age. It is not counted in the marker at the right edge of a collapsed repository row either.
+- The age comes from the last modified time (the newer of the worktree's git index, HEAD, and reflog, and the mtime of its files and folders).
+- To stay light, the file scan skips `.git`, `node_modules`, `dist`, `build`, and the like, and stops at 4000 entries and depth 8 per run. The results of `git worktree list` and the scan are reused for 30 seconds (reloads every 5 seconds show the reused results).
 
-`.pstack-wrapper` が無いリポジトリは、設定 `orcaBuild.wrappedRepos` に「リポジトリのパス → 本体のフォルダ」を書く:
+For a repository without `.pstack-wrapper`, write "repository path → real checkout folder" in the `orcaBuild.wrappedRepos` setting:
 
 ```jsonc
 "orcaBuild.wrappedRepos": {
-  "~/workspace/kousaku-maron/foo-wrapped": "foo"   // 値は絶対パスか、リポジトリからの相対パス
+  "~/workspace/kousaku-maron/foo-wrapped": "foo"   // The value is an absolute path or a path relative to the repository
 }
 ```
 
-## 制限モード（信頼していないフォルダ）でも動く
+## Works in Restricted Mode (untrusted folders)
 
-セッションを開くと、まだ信頼していないフォルダは VS Code の制限モード（Restricted Mode）で開く。この拡張機能は `capabilities.untrustedWorkspaces.supported: true` を宣言しているので、制限モードでも止められず、サイドバーに Orca Build が残る。開いたフォルダの中身は読まず、実行するのはマシン単位の設定（`orcaBuild.orcaPath`、`orcaBuild.wrappedRepos`、`orcaBuild.claudePath`。ワークスペースの設定では変えられない）で決まる `orca`・`git`・`claude` だけなので、制限モードで動かしても開いたフォルダからは何も実行されない。差分の比較先は開いたフォルダの git を読むので、信頼するまで動かない。
+When you open a session, a folder you have not trusted yet opens in VS Code's Restricted Mode. This extension declares `capabilities.untrustedWorkspaces.supported: true`, so it is not disabled in Restricted Mode and Orca Build stays in the sidebar. It does not read the contents of the opened folder, and it runs only `orca`, `git`, and `claude` as set in machine settings (`orcaBuild.orcaPath`, `orcaBuild.wrappedRepos`, `orcaBuild.claudePath`; workspace settings cannot change them), so running in Restricted Mode executes nothing from the opened folder. The diff base reads the opened folder's git, so it does not run until you trust the folder.
 
-## 差分の比較先（ステータスバー）
+## Diff base (status bar)
 
-下のステータスバーの `Diff: PR` を押すと、エクスプローラーの色・バッジと、エディターの行の横の色帯を、どこからの差分で出すかを選べる（QuickPick の題は `Compare changes against`）。比較はいつも「起点 → 今の作業ツリー（未コミットの変更と追跡外のファイルも含む）」で、選ぶのは起点だけ。この機能の表示は英語だけ。
+Click `Diff: PR` in the status bar at the bottom to choose which diff drives the Explorer's colors and badges and the color bars next to editor lines (the QuickPick title is `Compare changes against`). The comparison is always "base → current working tree (including uncommitted changes and untracked files)"; you choose only the base. This feature's UI is English only.
 
-| 選択肢 | 起点 |
+| Choice | Base |
 |---|---|
-| Off | この機能の表示なし（VS Code 標準の git の表示だけ） |
-| PR changes（既定） | 比べるブランチと今の HEAD の分岐点（`git merge-base HEAD <ブランチ>`）。比べるブランチは次の順に決める: (1) ブランチに PR があれば、`gh pr view` の `baseRefName` の `origin/<マージ先>`（`PR base`）。(2) PR が無ければ、そのブランチの reflog の最初の項目「branch: Created from <ref>」の分岐元（`branched from`。`origin/main` やローカルのブランチ。worktree でも共通の `.git` の reflog を読む）。分岐元がローカルのブランチなら、upstream ではなくローカルのまま使う（親のブランチに未 push のコミットがあっても、分岐点がずれないため）。(3) 取れない（reflog が無い、HEAD や SHA から作った、分岐元のブランチが消えた）ときは `origin/HEAD`（無ければ `main`・`master`。`default branch`）。メニューに `vs origin/main (PR base)`、ツールチップに `Comparing with origin/main (PR base). Click to change.` のように出る |
-| Unpushed | upstream と HEAD の分岐点（`vs origin/<ブランチ>`）。upstream が無いブランチでは `No upstream branch` と出て選べない |
+| Off | Nothing from this feature (only VS Code's built-in git decorations) |
+| PR changes (default) | The fork point of the compared branch and the current HEAD (`git merge-base HEAD <branch>`). The compared branch is chosen in this order: (1) if the branch has a PR, `origin/<target>` from `baseRefName` of `gh pr view` (`PR base`). (2) Without a PR, the branch it was created from, from the first entry of the branch's reflog, "branch: Created from <ref>" (`branched from`; `origin/main` or a local branch; in a worktree, the shared `.git` reflog is read). If it was created from a local branch, the local branch is used, not its upstream (so the fork point does not shift when the parent branch has unpushed commits). (3) When that is unavailable (no reflog, created from HEAD or a SHA, or the source branch was deleted), `origin/HEAD` (or else `main` or `master`; `default branch`). The menu shows `vs origin/main (PR base)` and the tooltip `Comparing with origin/main (PR base). Click to change.` and the like |
+| Unpushed | The fork point of the upstream and HEAD (`vs origin/<branch>`). On a branch with no upstream it shows `No upstream branch` and cannot be chosen |
 
-- 選択は worktree（ワークスペースのフォルダ）ごとに `workspaceState` に覚える。以前の版で選んだ「このコミットから」は PR changes に戻る。マルチルートでは、アクティブなエディターのフォルダ（無ければ最初のフォルダ）の分を出す。エクスプローラーの「Orca Build」の欄（下の「エクスプローラーの Orca Build と Viewed」）も同じフォルダの分を出す。
-- エクスプローラー: 起点から変わったファイルを、標準の git と同じ配色テーマ色（`gitDecoration.modifiedResourceForeground` など）と `M`・`A`・`D`・`R`・`U`（追跡外）・`!`（競合）のバッジで塗る。フォルダにも伝わる。
-- 行の色帯: 起点の中身（`orcabuild-base:` で `git show <起点>:<パス>` を返す）を元にした Quick Diff。ソース管理ビューにも `Diff: PR` が出て、`Changes since origin/main` の一覧を押すと `<ファイル名> (origin/main ↔ Working Tree)` の差分を開く。
-- 更新: ファイルの保存・作成・削除と、git の HEAD・index・refs の変化で取り直す。自動では fetch しない。マージ先を最新にするときはメニューの `Fetch`（`git fetch`）。
-- 信頼したフォルダでだけ動く（リポジトリの設定で git がコマンドを実行しうるため。git 拡張機能と同じ）。
-- git 2.31 以上が要る（`git rev-parse --path-format` を使う）。それより古いと、この機能は出ない。
+- The choice is remembered per worktree (workspace folder) in `workspaceState`. A "from this commit" choice made in an earlier version reverts to PR changes. In a multi-root workspace, the active editor's folder (or else the first folder) is shown. The "Orca Build" section in the Explorer (see "Orca Build and Viewed in the Explorer" below) shows the same folder.
+- Explorer: files changed since the base are colored with the same theme colors as built-in git (`gitDecoration.modifiedResourceForeground` and so on) and badged `M`, `A`, `D`, `R`, `U` (untracked), or `!` (conflict). Folders inherit them.
+- Line color bars: a Quick Diff against the base's content (`orcabuild-base:` returns `git show <base>:<path>`). `Diff: PR` also appears in the Source Control view; clicking an item in the `Changes since origin/main` list opens the diff `<file name> (origin/main ↔ Working Tree)`.
+- Updates: it recomputes on file saves, creations, and deletions, and on changes to git's HEAD, index, and refs. It never fetches on its own; to bring the target up to date, use `Fetch` (`git fetch`) in the menu.
+- It runs only in trusted folders (a repository's config can make git run commands; same as the git extension).
+- It needs git 2.31 or later (it uses `git rev-parse --path-format`). With older git, this feature does not appear.
 
-標準の git の表示とは重ねて出す（ユーザー設定は書き換えない）。VS Code 1.149 で試した結果:
+It is shown on top of the built-in git decorations (user settings are not changed). Results tested on VS Code 1.149:
 
-- エクスプローラー: 両方に当たるファイルはバッジが `M, A` のように並ぶ（git が先、こちらが後）。色は git のほうが勝つ。未コミットの変更が無いファイルは、こちらの色とバッジだけ。標準側を消すには `git.decorations.enabled` を切るしかない。
-- 行の色帯: 両方の色帯が重なって出る。PR changes の差分は未コミットの変更をほぼ含むので、見た目はこちらだけのときとほぼ同じ。標準側は、行番号の右クリック →「Diff Decorations」で Quick Diff ごとに消せる（VS Code が覚える）。
+- Explorer: a file matched by both gets badges side by side like `M, A` (git first, this one second). Git's color wins. A file with no uncommitted changes gets only this feature's color and badge. The only way to hide the built-in side is to turn off `git.decorations.enabled`.
+- Line color bars: both sets of bars overlap. The PR changes diff contains almost all uncommitted changes, so it looks nearly the same as this feature alone. The built-in side can be hidden per Quick Diff by right-clicking the line numbers → "Diff Decorations" (VS Code remembers it).
 
-## エクスプローラーの Orca Build と Viewed
+## Orca Build and Viewed in the Explorer
 
-エクスプローラー（Outline・Timeline と同じ並び）に「Orca Build」の欄（WebviewView `orcaBuild.changes`）が出る。Activity Bar の Orca Build（Repositories）とは別。表示は英語だけ。
+An "Orca Build" section (WebviewView `orcaBuild.changes`) appears in the Explorer (alongside Outline and Timeline). It is separate from Orca Build (Repositories) in the Activity Bar. Its UI is English only.
 
 ```
 ORCA BUILD
@@ -134,73 +138,73 @@ ORCA BUILD
  pr.txt                    1
    62 the needle sits on line 62
  base.txt                  1
-   −2 old needle                     ← 消えた行（Include Deleted Lines のときだけ）
+   −2 old needle                     ← a deleted line (only with Include Deleted Lines)
 ```
 
-- 比較先は欄では選ばない。下のステータスバーの `Diff: …`（上の「差分の比較先」）で選び、欄はその起点からの差分を出す。
-- Viewed: 起点から変わったファイル（消えたファイルも数える）のうち、Viewed の印が付いた数（`3 / 11 viewed`）と棒。起点が取れないときはその理由（例 `This branch has no upstream branch.`）。読み込み中は出さない。
-- Search in Changes: 下の「Search in Changes」。
-- ステータスバーで比較先が Off のときは `Diff is off. Turn it on in the status bar to review changes.` とだけ出て、VIEWED と SEARCH IN CHANGES は見出しごと出ない。Off 以外に戻すと 2 つとも元に戻り、検索語と結果も残っている（戻した起点で検索し直す）。
-- 信頼したフォルダの git リポジトリが無いときは `Open a trusted git repository folder to compare changes.` とだけ出る。
+- The base is not chosen in this section. Choose it with `Diff: …` in the status bar at the bottom ("Diff base" above); the section shows the diff from that base.
+- Viewed: of the files changed since the base (deleted files included), the number marked Viewed (`3 / 11 viewed`) and a bar. When the base is unavailable, the reason (for example `This branch has no upstream branch.`). Not shown while loading.
+- Search in Changes: see "Search in Changes" below.
+- When the diff base in the status bar is Off, only `Diff is off. Turn it on in the status bar to review changes.` is shown, and VIEWED and SEARCH IN CHANGES disappear along with their headings. Switching back from Off restores both, and the search text and results remain (the search reruns against the restored base).
+- When there is no git repository in a trusted folder, only `Open a trusted git repository folder to compare changes.` is shown.
 
-Viewed は GitHub の PR の「Viewed」のように、見終わったファイルに付ける印。印は手元のワークツリーごとに持ち、GitHub とは読み書きしない。PR が無いブランチでも使える。
+Viewed is a mark you put on files you have finished looking at, like "Viewed" on a GitHub PR. Marks are kept per local worktree and never read from or written to GitHub. It works on branches without a PR too.
 
-- 付け外し: 起点から変わったファイルにだけ出る。
-  - エクスプローラーのファイルの右クリック:「Mark as Viewed (Orca Build)」／「Mark as Unviewed (Orca Build)」
-  - ソース管理ビューの `Changes since …` の一覧: 行の右の青い輪（未 Viewed）／塗った輪（Viewed 済み）と、右クリック。差分で消えたファイルにも付けられる
-  - エディターの右上（タイトルバー）の同じアイコン
-  - コマンドパレット「Mark as Viewed (Orca Build)」／「Mark as Unviewed (Orca Build)」（アクティブなエディターのファイル）
-  - キーボードショートカットは無い
-- 印の見え方: エクスプローラーとソース管理ビューで `✓` のバッジ（`✓, M` のように git や差分の比較先のバッジと並ぶ。フォルダには伝わらない）。ソース管理ビューでは行が薄くなり、ツールチップに `Viewed`。
-- 中身が変わると外れる: 印を付けたときのファイルの中身の sha256 を覚え、今の中身と違えば自動で外す（AI の編集も手の編集も同じ）。同じ中身で保存し直しただけなら外れない。ファイルを消すと外れる。差分で消えたファイルの印は「無い」ことを覚え、ファイルが戻れば外れる。差分から外れた消えたファイルの印は捨てる。確かめるのは、差分を取り直すたび（保存・ファイルの変化・git の変化）と、フォルダを開いたとき（VS Code を閉じている間の編集も拾う）、Off から戻したとき。
-- 保存: ワークスペースのフォルダごと（`workspaceState`、リポジトリからの相対パスで識別）。リポジトリには何も書かない。PR changes と Unpushed で同じ印を使う（Unpushed で差分に出ないファイルの印も消えない）。Off の間はバッジもコマンドも出ない（印は残り、戻すと出る）。
-- ファイルの中身は保存されたディスク上のものを見る（未保存の編集は数えない）。
+- Marking and unmarking: available only on files changed since the base.
+  - Right-click a file in the Explorer: "Mark as Viewed (Orca Build)" / "Mark as Unviewed (Orca Build)"
+  - The `Changes since …` list in the Source Control view: the blue ring (not viewed) / filled ring (viewed) at the right of the row, and the right-click menu. Files deleted in the diff can be marked too
+  - The same icon at the top right of the editor (title bar)
+  - Command Palette "Mark as Viewed (Orca Build)" / "Mark as Unviewed (Orca Build)" (for the active editor's file)
+  - There is no keyboard shortcut
+- How marks look: a `✓` badge in the Explorer and the Source Control view (side by side with git and diff-base badges, like `✓, M`; folders do not inherit it). In the Source Control view the row is dimmed and the tooltip says `Viewed`.
+- Marks clear when the content changes: the sha256 of the file's content at marking time is remembered, and the mark is cleared automatically when the current content differs (AI edits and hand edits alike). Saving the same content again does not clear it. Deleting the file clears it. For a file deleted in the diff, the mark remembers that the file is absent, and clears if the file comes back. Marks on deleted files that drop out of the diff are discarded. Marks are checked each time the diff is recomputed (saves, file changes, git changes), when the folder is opened (to catch edits made while VS Code was closed), and when switching back from Off.
+- Storage: per workspace folder (`workspaceState`, keyed by path relative to the repository). Nothing is written to the repository. PR changes and Unpushed share the same marks (marks on files not in the Unpushed diff are kept). While Off, no badges or commands appear (marks are kept and reappear when switched back).
+- File content is read from the saved file on disk (unsaved edits do not count).
 
-GitHub Pull Requests を入れていると、エディターの右上にその拡張機能の「Mark as Viewed」のボタンも並ぶ（こちらは GitHub の PR の Viewed で、Orca Build の印とは別）。Orca Build のボタンだけにしたいときは、タイトルバーのそのボタンを右クリックして「非表示」（Hide）を選ぶ。
+With GitHub Pull Requests installed, that extension's "Mark as Viewed" button also appears at the top right of the editor (that one is the GitHub PR's Viewed, separate from Orca Build's mark). To keep only Orca Build's button, right-click that button in the title bar and choose "Hide".
 
-`resourcePath in orcaBuild.viewed.unviewed` のように、変わったファイルのパスを入れたコンテキストキー（`setContext`）でメニューを出し分ける。ソース管理ビューは行の `contextValue`（`viewed` / `unviewed`）で出し分ける。VS Code 1.149 で、エクスプローラーの右クリック、ソース管理ビューの行のボタンと右クリック、エディターのタイトルバー、コマンドパレットのどれにも出ることを確かめた。
+Menus are shown or hidden with context keys (`setContext`) holding the paths of changed files, such as `resourcePath in orcaBuild.viewed.unviewed`. The Source Control view uses each row's `contextValue` (`viewed` / `unviewed`). Verified on VS Code 1.149 that they appear in the Explorer's right-click menu, the Source Control view's row buttons and right-click menu, the editor title bar, and the Command Palette.
 
 ## Search in Changes
 
-エクスプローラーの「Orca Build」の欄の3つ目の段。起点から変わった行だけを、全ファイルにわたって検索する。AI が書いた変更の中から、特定の名前や書き方を探すためのもの。
+The third part of the "Orca Build" section in the Explorer. It searches, across all files, only the lines changed since the base. It is for finding particular names or patterns among the changes an AI wrote.
 
-- 対象: 起点 → 今の作業ツリーの差分（エクスプローラーの色と同じ。コミット済み・未コミット・追跡外のファイル）の、足された行・書き換えた後の行。`git diff -U0 -M <起点>` の `+` の行と、追跡外のファイルの全行。変わっていない行は出ない。
-- 入力欄の右のボタン（VS Code の検索と同じ codicon）:
-  - `Aa`（Match Case）: 大文字と小文字を区別する。既定は区別しない。
-  - `.*`（Use Regular Expression）: JavaScript の正規表現として読む。書き方が誤っていると、その理由を赤字で出す。
-  - `⊟`（Include Deleted Lines、codicon `diff-removed`）: 消えた行（書き換える前の行、消えたファイルの行）も探す。行番号の前に `−` が付き、起点のファイルの行番号を出す。
-- 結果: ファイルごとにまとめ（ファイル名、フォルダ、件数）、各行は行番号と行の中身で、当たったところを塗る。長い行は当たったところの前後だけを出す。
-- 行を押す（Enter でもよい。↑↓ で行を移る）:
-  - 足された行: 今のファイルをその行で開き、当たったところを選ぶ。
-  - 消えた行: `<ファイル名> (origin/main ↔ Working Tree)` の差分を開き、左（起点）の側のその行を選んで見える所まで送る。ファイルごと消えたときは起点のファイルをその行で開く。
-- 打ち終わって 250ms で検索する（Enter ですぐ）。検索語・ボタン・結果は欄を閉じても開き直しても残り、差分を取り直したとき（保存、ファイルの変化、git の変化）に同じ検索をやり直す。
-- 使えないとき: 起点の読み込み中は `Waiting for the diff base…`、起点が取れないときは `No diff base to search against.` と出て、入力欄は押せない。
-- 大きな差分で固まらないように:
-  - 結果は 1000 行まで（`Showing first 1000 results.`）。
-  - 差分は約 32 MB まで読み、それを超えたら残りを読まずに `Diff too large: searched the first N files.` と出す。
-  - 1 MB を超える追跡外のファイルは読まず `Skipped N untracked files over 1 MB.` と出す。NUL を含むファイル（バイナリ）は git と同じく飛ばす。
-  - 変わった行は差分を取り直すたびに 1 回だけ読み、打つたびの検索は読んだ行の中を探す。5000 行ごとに拡張機能ホストに順番を返し、新しい検索が来たら古い検索はやめる。
-  - 5 万行を書き換えた差分（変わった行は 10 万行）で、差分を読むのに約 75ms、検索は 2〜18ms だった（WSL2 で測った）。
+- Scope: added lines and rewritten (after) lines in the diff from the base to the current working tree (same as the Explorer colors: committed, uncommitted, and untracked files). That is the `+` lines of `git diff -U0 -M <base>` and every line of untracked files. Unchanged lines never appear.
+- Buttons at the right of the input (the same codicons as VS Code's search):
+  - `Aa` (Match Case): case-sensitive. Case-insensitive by default.
+  - `.*` (Use Regular Expression): read as a JavaScript regular expression. If it is invalid, the reason is shown in red.
+  - `⊟` (Include Deleted Lines, codicon `diff-removed`): also search deleted lines (lines before a rewrite, and lines of deleted files). A `−` precedes the line number, which is the line number in the base's file.
+- Results: grouped by file (file name, folder, count). Each line shows the line number and the line, with matches highlighted. For long lines, only the text around the match is shown.
+- Click a line (or press Enter; ↑↓ moves between lines):
+  - Added line: opens the current file at that line and selects the match.
+  - Deleted line: opens the diff `<file name> (origin/main ↔ Working Tree)` and selects that line on the left (base) side, scrolling it into view. When the whole file was deleted, opens the base's file at that line.
+- It searches 250ms after you stop typing (Enter searches at once). The search text, buttons, and results remain when the section is closed and reopened, and the same search reruns when the diff is recomputed (saves, file changes, git changes).
+- When unavailable: while the base is loading, `Waiting for the diff base…`; when the base is unavailable, `No diff base to search against.`; the input is disabled.
+- To avoid freezing on large diffs:
+  - Results stop at 1000 lines (`Showing first 1000 results.`).
+  - The diff is read up to about 32 MB; beyond that, the rest is not read and `Diff too large: searched the first N files.` is shown.
+  - Untracked files over 1 MB are not read, and `Skipped N untracked files over 1 MB.` is shown. Files containing NUL (binary) are skipped, as git does.
+  - Changed lines are read only once per diff recomputation, and each keystroke's search runs over the lines already read. It yields to the extension host every 5000 lines, and a new search stops the old one.
+  - On a diff rewriting 50,000 lines (100,000 changed lines), reading the diff took about 75ms and searching 2 to 18ms (measured on WSL2).
 
 ## Comments for AI
 
-エディターの行にメモを付け、まとめて Markdown でコピーして AI エージェントに貼るためのもの。GitHub のレビューコメントとは別物で、どこにも送らない。表示は英語だけ。
+For attaching notes to editor lines and copying them all as Markdown to paste to an AI agent. This is separate from GitHub review comments and is never sent anywhere. Its UI is English only.
 
-- 付ける: 信頼したフォルダの git リポジトリのファイルなら、どの行でもガター（行番号の横）の＋から付けられる（CommentController `orcaBuild.comments`、名前は「Comments for AI (Orca Build)」）。複数行を選んでから＋を押すと、その範囲に付く。入力欄の「Add Comment」で付け、「Cancel」でやめる。ステータスバーの `Diff: …` が Off でも使える。
-- 1 つのスレッドにコメントは 1 つで、返信は無い。コメントの右上の鉛筆で編集（「Save」／「Cancel」）、ごみ箱で消す。
-- しまう場所: VS Code の `workspaceState` に、ワークスペースフォルダ（worktree）ごとに持つ。リポジトリにも GitHub にも書かない。パス（リポジトリの根元からの相対）、本文、作った時刻、行、書いたときのその行の中身と前後 3 行を覚える。
-- 行を追う（GitHub と同じ考え）: ディスク上のファイルを読み、覚えた行と同じ中身の箇所のうち、前後の行がいちばん合うところ（同じなら元の位置に近いほう）に動かす。`}` のような短い行は何度も出てくるので、元の位置にも同じ中身があるだけでは留まらない。見つからない（その行が書き換わった）、前後の行がひとつも合わない（まわりごと書き換わった）、ファイルが消えたときは Outdated になる。Outdated は元に戻らない。
-- 読み直すとき: 起動時、保存したとき、コメントのあるファイルがディスク上で変わったとき（AI エージェントはディスクを直接書くので、コメントのあるファイルだけを 250 ms ごとに確かめる。VS Code の FileSystemWatcher は、Linux では新しいフォルダの中に続けて作られたフォルダを見落とすことがある）、コピーする直前。エディターに保存していない変更がある間は、そのファイルのコメントを Outdated にしない。
-- Outdated の見え方: 最後に分かっていた行のそば（ファイルが短くなっていれば最後の行）に、畳んだまま残る。スレッドとコメントに `Outdated` と付き、本文の下に `This code changed after the comment was added; below is the code as it was then.` と書いたときのコードが出る。消えたファイルのコメントも残り、コピーにも入る。
-- エディターの右上（タイトルバー）に吹き出しのアイコン（ツールチップは「Comments for AI (Orca Build)」）。押すとメニューが出る。対象はアクティブなエディターのフォルダ。コマンドパレットにも「Orca Build: …」で出る。
-  - 「Copy All Comments for AI」: Outdated も含めてコピーする。
-  - 「Copy All Comments for AI (Excluding Outdated)」: Outdated を除いてコピーする。
-  - 「Delete Outdated Comments」: Outdated の件数を出して確かめてから、Outdated のコメントだけを消す。Outdated が無ければそう知らせる。元に戻せない。
-  - 「Delete All Comments」: 件数と Outdated の数を出して確かめてから、Outdated も含めてすべて消す。元に戻せない。
-- コピーした後に `Copied 3 comments for AI (1 outdated).` と出る。無いときは `No comments for AI to copy.`。
-- エクスプローラーの「Orca Build」の欄に `3 comments for AI · 1 outdated` のように件数が出る（0 件なら出ない。Diff が Off でも出る）。
+- Adding: on any line of a file in a git repository in a trusted folder, use the + in the gutter (next to the line numbers) (CommentController `orcaBuild.comments`, named "Comments for AI (Orca Build)"). Select several lines before pressing + to comment on that range. "Add Comment" in the input adds it, and "Cancel" cancels. It works even when `Diff: …` in the status bar is Off.
+- One comment per thread, with no replies. Edit with the pencil at the top right of the comment ("Save" / "Cancel"), and delete with the trash can.
+- Storage: in VS Code's `workspaceState`, per workspace folder (worktree). Nothing is written to the repository or GitHub. It remembers the path (relative to the repository root), body, creation time, line, and the content of that line and the 3 lines before and after at writing time.
+- Following lines (the same idea as GitHub): it reads the file on disk and moves the comment to the place with the same line content whose surrounding lines match best (on a tie, the one nearer the original position). Short lines like `}` appear many times, so the same content at the original position alone is not enough to stay. When no match is found (the line was rewritten), none of the surrounding lines match (the area around it was rewritten), or the file was deleted, the comment becomes Outdated. Outdated never reverts.
+- When it rereads: at startup, on save, when a file with comments changes on disk (AI agents write to disk directly, so only files with comments are checked every 250 ms; VS Code's FileSystemWatcher can miss folders created in quick succession inside a new folder on Linux), and right before copying. While the editor has unsaved changes, that file's comments are not made Outdated.
+- How Outdated looks: it stays collapsed near the last known line (the last line if the file got shorter). The thread and comment are labeled `Outdated`, and under the body `This code changed after the comment was added; below is the code as it was then.` is shown with the code as written. Comments on deleted files remain and are included in copies.
+- A speech-bubble icon at the top right of the editor (title bar) (tooltip "Comments for AI (Orca Build)"). Clicking it opens a menu. It acts on the active editor's folder. The commands also appear in the Command Palette as "Orca Build: …".
+  - "Copy All Comments for AI": copies everything, Outdated included.
+  - "Copy All Comments for AI (Excluding Outdated)": copies everything except Outdated.
+  - "Delete Outdated Comments": shows the number of Outdated comments, confirms, then deletes only the Outdated comments. If there are none, it says so. Cannot be undone.
+  - "Delete All Comments": shows the total and Outdated counts, confirms, then deletes everything, Outdated included. Cannot be undone.
+- After copying, `Copied 3 comments for AI (1 outdated).` is shown, or `No comments for AI to copy.` when there are none.
+- The "Orca Build" section in the Explorer shows the count, like `3 comments for AI · 1 outdated` (hidden at 0; shown even when Diff is Off).
 
-コピーする Markdown（パス → 行の順。行番号は 1 から、今の作業ツリーの行。Outdated は最後に分かっていた行）:
+The copied Markdown (ordered by path, then line; line numbers are 1-based lines in the current working tree; for Outdated, the last known line):
 
 ````markdown
 # Comments for AI
@@ -214,56 +218,56 @@ Line numbers are 1-based and refer to the working tree.
 ### src/a.ts:12-14
 
 ```ts
-（書いたときのコード）
+(code as written)
 ```
 
-（本文）
+(body)
 
 ### src/b.ts:3 (Outdated)
 
 This code changed after the comment was added; below is the code as it was then.
 
 ```ts
-（書いたときのコード）
+(code as written)
 ```
 
-（本文）
+(body)
 ````
 
-- `Repository` は `git remote get-url origin` の `owner/repo`（無ければフォルダ名）。`Branch` はブランチ名（detached ならコミットの短い SHA）。`Diff base` は Diff が Off でなく起点が取れているときだけ。
-- コードのフェンスは、中に含まれるバッククォートの並びより長くする。言語はファイルの拡張子。
+- `Repository` is the `owner/repo` of `git remote get-url origin` (or else the folder name). `Branch` is the branch name (the short commit SHA when detached). `Diff base` appears only when Diff is not Off and the base is available.
+- Code fences are longer than any run of backticks inside them. The language is the file extension.
 
-GitHub Pull Requests を入れていて、そのファイルにもあちらのコメントが付けられるときの＋の出方（どちらのコメントにするかを VS Code が聞くはず）は、まだ実際の画面で確かめていない。
+How the + appears when GitHub Pull Requests is installed and that file can also take its comments (VS Code should ask which kind of comment to add) has not been checked on a real screen yet.
 
-## 操作
+## Actions
 
-- セッションをクリック: その worktree を開く。既定は今のウィンドウで開き直す（設定 `orcaBuild.openIn`）。
-  - 前回の一覧に残っていて、もう無い worktree をクリックしたときは、フォルダが無いというエラーを出し、あわせて読み直す。新しい一覧が届けばその行は消える。
-- リポジトリ（フォルダ）の行をクリック: その下のセッション（pstack のラッパーの worktree も含む）を隠す／出す。行のどこを押してもよい。開いているときは開いたフォルダ（codicon `folder-opened`）、閉じているときは閉じたフォルダ（codicon `folder`）。矢印は出さない。
-  - 閉じたリポジトリは覚えていて、読み直しでも、ウィンドウの開き直し（worktree を開いたときの再読み込みを含む）でも閉じたまま。VS Code の `globalState`（リポジトリのパスで識別）に保存するので、ウィンドウをまたいで同じ。最初はすべて開いている。
-  - 閉じていても、中に動作中・未読のセッションがあれば、フォルダの行の右端に小さな印（回転・青い点のうち強いほう）が出る。pstack のラッパーの worktree は数えない。
-- キーボード: ↑↓ で行を移動、Home / End で先頭・末尾。リポジトリ行では ← で閉じる、→ で開く（開いていれば最初のセッションへ）、Enter / Space で切り替え。セッション行では Enter / Space で開く、← で親のリポジトリ行へ。
-- 右クリック: 「Open in This Window」「Open in New Window」「Add Folder to Workspace」（マルチルートに足す）。リポジトリの行でも使え、本体のチェックアウトを開く。
-- 右上の ⟳: 今すぐ読み直す。
+- Click a session: opens that worktree. By default it reopens in the current window (setting `orcaBuild.openIn`).
+  - Clicking a worktree that is still in the previous list but no longer exists shows an error that the folder is missing and reloads. The row disappears once the new list arrives.
+- Click a repository (folder) row: hides / shows the sessions under it (including pstack wrapper worktrees). Clicking anywhere on the row works. An open folder (codicon `folder-opened`) when expanded, a closed folder (codicon `folder`) when collapsed. No arrow is shown.
+  - Collapsed repositories are remembered and stay collapsed across reloads and window reopens (including the reload when opening a worktree). They are saved in VS Code's `globalState` (keyed by repository path), so they are the same across windows. Everything starts expanded.
+  - Even when collapsed, if there is a running or unread session inside, a small marker (the stronger of spinning or blue dot) appears at the right edge of the folder row. pstack wrapper worktrees are not counted.
+- Keyboard: ↑↓ moves between rows, Home / End to the first / last. On a repository row, ← collapses, → expands (or moves to the first session if already expanded), and Enter / Space toggles. On a session row, Enter / Space opens, and ← moves to the parent repository row.
+- Right-click: "Open in This Window", "Open in New Window", "Add Folder to Workspace" (adds it to a multi-root workspace). Works on repository rows too, opening the main checkout.
+- ⟳ at the top right: reloads now.
 
-開く URI: 拡張機能は `file://<worktree のパス>` を `vscode.openFolder` に渡す。トンネル接続中、この拡張機能はリモートの拡張機能ホスト（`--transformURIs` 付きで起動される）で動き、VS Code が外へ出す `file://` を今の接続先の `vscode-remote://<authority><パス>`（例: `vscode-remote://tunnel+gaming-pc/home/...`）に書き換える。逆に入ってくる `vscode-remote://` は `file://` に書き換えられるので、拡張機能からは authority が見えない。結果として、ウィンドウには今の接続先を引き継いだ `vscode-remote://` の URI が届き、ローカルでは `file://` のまま開く。
+URI to open: the extension passes `file://<worktree path>` to `vscode.openFolder`. While connected over a tunnel, the extension runs in the remote extension host (started with `--transformURIs`), and VS Code rewrites outgoing `file://` URIs to `vscode-remote://<authority><path>` for the current connection (for example `vscode-remote://tunnel+gaming-pc/home/...`). Incoming `vscode-remote://` URIs are rewritten to `file://`, so the extension never sees the authority. As a result, the window receives a `vscode-remote://` URI that carries over the current connection, and locally it opens as `file://`.
 
-## 設定
+## Settings
 
-| 設定 | 既定 | 説明 |
+| Setting | Default | Description |
 |---|---|---|
-| `orcaBuild.orcaPath` | `orca` | `orca` コマンドの場所。既定のまま PATH に無いときは `~/.config/orca/cli/bin/orca` も試す。見つからないときはビューに案内が出る。マシン単位の設定（リモートでは「Remote」タブで設定する） |
-| `orcaBuild.wrappedRepos` | `{}` | pstack のラッパーのように、リポジトリの中に本体のチェックアウトがあるときの「リポジトリのパス → 本体のフォルダ」。`.pstack-wrapper` があれば不要。マシン単位の設定 |
-| `orcaBuild.generateTitles` | `true` | Claude Code や Codex の題名が無い会話に、`claude` で短い題名を作る。オフの間は会話の冒頭を出す。マシン単位の設定 |
-| `orcaBuild.claudePath` | `claude` | 題名を作る `claude` コマンドの場所。既定のまま PATH に無いときは `~/.local/bin/claude` も試す。マシン単位の設定 |
-| `orcaBuild.titleModel` | `haiku` | 題名を作るモデル。`claude --model` にそのまま渡す（`haiku`・`sonnet` などの別名か正式名）。マシン単位の設定 |
-| `orcaBuild.titleEffort` | `low` | 題名を作るときの `claude --effort`。`low` / `medium` / `high` / `xhigh` / `max`。`default` なら渡さず claude に任せる。マシン単位の設定 |
-| `orcaBuild.refreshIntervalSeconds` | `5` | ビューが見えている間、何秒ごとに読み直すか。`0` で自動更新しない |
-| `orcaBuild.openIn` | `sameWindow` | クリックで開くウィンドウ。`sameWindow` / `newWindow` |
+| `orcaBuild.orcaPath` | `orca` | Path to the `orca` command. If left at the default and it is not on PATH, `~/.config/orca/cli/bin/orca` is tried too. If not found, the view shows guidance. Machine setting (set it in the "Remote" tab when remote) |
+| `orcaBuild.wrappedRepos` | `{}` | "Repository path → real checkout folder" for repositories that hold the real checkout inside them, like a pstack wrapper. Not needed with `.pstack-wrapper`. Machine setting |
+| `orcaBuild.generateTitles` | `true` | Make a short title with `claude` for conversations without a Claude Code or Codex title. While off, the opening of the conversation is shown. Machine setting |
+| `orcaBuild.claudePath` | `claude` | Path to the `claude` command that makes titles. If left at the default and it is not on PATH, `~/.local/bin/claude` is tried too. Machine setting |
+| `orcaBuild.titleModel` | `haiku` | Model that makes titles, passed as is to `claude --model` (an alias such as `haiku` or `sonnet`, or a full name). Machine setting |
+| `orcaBuild.titleEffort` | `low` | `claude --effort` used to make titles: `low` / `medium` / `high` / `xhigh` / `max`. `default` passes none and lets claude decide. Machine setting |
+| `orcaBuild.refreshIntervalSeconds` | `5` | How often, in seconds, to reload while the view is visible. `0` turns off auto-refresh |
+| `orcaBuild.openIn` | `sameWindow` | Which window a click opens in: `sameWindow` / `newWindow` |
 
-## ゲーミング PC の VS Code サーバーに入れる
+## Install on the gaming PC's VS Code server
 
-1. `.vsix` を作る（WSL 上で）:
+1. Build the `.vsix` (on WSL):
 
    ```sh
    cd orca-build
@@ -271,58 +275,58 @@ GitHub Pull Requests を入れていて、そのファイルにもあちらの�
    npm run package   # → orca-build.vsix
    ```
 
-   GitHub Actions の `orca-build` ワークフローの成果物（`orca-build-vsix`）からも取れる。Dependabot の自動マージでは main のワークフローが動かないので、その更新が入ったものは PR のほうの成果物から取る。
+   You can also get it from the artifact (`orca-build-vsix`) of the `orca-build` GitHub Actions workflow. Dependabot auto-merges do not run the workflow on main, so for builds that include those updates, take the artifact from the PR.
 
-2. 入れる。どちらか:
-   - MacBook の VS Code でトンネルにつないだ状態で、拡張機能ビューの「…」→「Install from VSIX...」→ WSL 上の `orca-build.vsix` を選ぶ。リモート側（`SSH/Tunnel: …` の欄）に入る。
-   - WSL のターミナル（トンネルにつないだ VS Code の統合ターミナルなど）で:
+2. Install it, either way:
+   - In the MacBook's VS Code connected to the tunnel, go to the Extensions view's "…" → "Install from VSIX..." → choose `orca-build.vsix` on WSL. It installs on the remote side (the `SSH/Tunnel: …` section).
+   - In a WSL terminal (such as the integrated terminal of VS Code connected to the tunnel):
 
      ```sh
      code --install-extension ./orca-build.vsix
      ```
 
-     リモートの統合ターミナルでは `code` がリモートの VS Code サーバーを指すので、そのサーバーに入る。
+     In a remote integrated terminal, `code` points to the remote VS Code server, so it installs there.
 
-3. ウィンドウを再読み込み（「Developer: Reload Window」）。Activity Bar に Orca Build が出る。
+3. Reload the window ("Developer: Reload Window"). Orca Build appears in the Activity Bar.
 
-更新は同じ手順で上書きする。消すときは拡張機能ビューから Uninstall。
+To update, repeat the same steps to overwrite. To remove, Uninstall from the Extensions view.
 
-`orca` が見つからないと出たら、WSL で `which orca` の結果を `orcaBuild.orcaPath` に入れる。
+If it says `orca` was not found, put the output of `which orca` on WSL in `orcaBuild.orcaPath`.
 
-## 開発
+## Development
 
 ```sh
-cd orca-build              # agent-toolkit の根元から
+cd orca-build              # from the agent-toolkit root
 npm ci
-npm run typecheck          # 型チェック（src・単体テスト・統合テスト）
+npm run typecheck          # Type check (src, unit tests, integration tests)
 npm run lint               # ESLint
-npm test                   # 単体テスト（JSON のパース、行の組み立て、読み直し、HTML の CSP、URI、CLI 呼び出し）
-npm run test:integration   # VS Code を落として拡張機能ホストで動かす（画面が無い環境では xvfb-run -a を前に付ける）
-npm run package            # orca-build.vsix を作る
+npm test                   # Unit tests (JSON parsing, row building, reloading, HTML CSP, URIs, CLI calls)
+npm run test:integration   # Downloads VS Code and runs in the extension host (prefix with xvfb-run -a where there is no display)
+npm run package            # Builds orca-build.vsix
 ```
 
-統合テストは `test/fixtures` の JSON を出す偽の `orca` を使い、本物の Orca には触らない。
+The integration tests use a fake `orca` that outputs the JSON in `test/fixtures`, and never touch the real Orca.
 
-構成:
+Layout:
 
-- `src/model.ts` — `orca` の JSON のパース、印の判定、ツリーの組み立て（`vscode` に依存しない）
-- `src/rows.ts` — サイドバーに出す平らな行の組み立て（`vscode` に依存しない）
-- `src/store.ts` — `orca` を読み直し、変わったときだけ知らせる（`vscode` に依存しない）
-- `src/html.ts` — Webview の HTML（CSP と nonce）
-- `src/uri.ts` — 開くフォルダの URI の組み立て（`vscode` に依存しない）
-- `src/orca.ts` — `orca` コマンドの実行
-- `src/wrapper.ts` — pstack のラッパーの worktree の一覧（`vscode` に依存しない）
-- `src/transcripts.ts` — Claude Code・Codex の会話記録から、worktree を作った会話と最初の依頼を探す（`vscode` に依存しない）
-- `src/titles.ts` — 作った題名の保存と、1 本ずつの生成の順番待ち（`vscode` に依存しない）
-- `src/claude.ts` — `claude` CLI を 1 回だけ動かす（`vscode` に依存しない）
-- `prompts/session-title.md` — 題名を作るプロンプト
-- `src/collapsed.ts` — 閉じたリポジトリの記憶（`vscode` に依存しない）
-- `src/globalrecords.ts` — 題名と閉じたリポジトリを `globalState` に項目ごとに保存し、VS Code があとから古い値に戻しても失わない（`vscode` に依存しない）
+- `src/model.ts` — parses `orca`'s JSON, decides markers, builds the tree (no `vscode` dependency)
+- `src/rows.ts` — builds the flat rows shown in the sidebar (no `vscode` dependency)
+- `src/store.ts` — reloads `orca` and notifies only on change (no `vscode` dependency)
+- `src/html.ts` — the webview HTML (CSP and nonce)
+- `src/uri.ts` — builds the URI of the folder to open (no `vscode` dependency)
+- `src/orca.ts` — runs the `orca` command
+- `src/wrapper.ts` — lists pstack wrapper worktrees (no `vscode` dependency)
+- `src/transcripts.ts` — finds, in Claude Code and Codex transcripts, the conversation that created a worktree and its first request (no `vscode` dependency)
+- `src/titles.ts` — saves generated titles and queues their generation one at a time (no `vscode` dependency)
+- `src/claude.ts` — runs the `claude` CLI once (no `vscode` dependency)
+- `prompts/session-title.md` — the prompt that makes titles
+- `src/collapsed.ts` — remembers collapsed repositories (no `vscode` dependency)
+- `src/globalrecords.ts` — saves titles and collapsed repositories in `globalState` one entry per item, so nothing is lost if VS Code later restores an old value (no `vscode` dependency)
 - `src/view.ts` — WebviewViewProvider
-- `src/webview/main.ts` — Webview の中で行を描き、マウス・キーボードを扱う（`media/sidebar.css` と合わせて dist に入る）
-- `src/search/diff.ts` — `git diff -U0` と追跡外のファイルから、変わった行を読む（`vscode` に依存しない）
-- `src/search/search.ts` — 変わった行の検索（`vscode` に依存しない）
-- `src/search/controller.ts` — Search in Changes の検索語と結果、差分の取り直しでのやり直し、エディターで開く
-- `src/extension.ts` — 起動、定期更新、コマンド
+- `src/webview/main.ts` — draws rows inside the webview and handles mouse and keyboard (goes into dist together with `media/sidebar.css`)
+- `src/search/diff.ts` — reads changed lines from `git diff -U0` and untracked files (no `vscode` dependency)
+- `src/search/search.ts` — searches changed lines (no `vscode` dependency)
+- `src/search/controller.ts` — Search in Changes' search text and results, rerunning on diff recomputation, opening in the editor
+- `src/extension.ts` — activation, periodic refresh, commands
 
-Webview は CSP で `default-src 'none'`、スクリプトは nonce 付きの `dist/webview.js` だけ、スタイルとフォントは拡張機能の中のもの（同梱した `@vscode/codicons`）だけを読む。外部の CDN は使わない。
+The webview uses a CSP of `default-src 'none'`, loads only the nonce-tagged `dist/webview.js` as script, and loads only styles and fonts from inside the extension (the bundled `@vscode/codicons`). No external CDN is used.

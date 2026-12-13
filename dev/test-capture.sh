@@ -59,7 +59,7 @@ mkdir -p "$repo"
 cd "$repo"
 out="$(node "$CAPTURE/scripts/replay.mjs" "$SANDBOX/out-none" --url http://127.0.0.1:3000 2>&1)" && rc=0 || rc=$?
 check "replay with no scenarios fails" test "$rc" -ne 0
-check "replay with no scenarios says so" grep -q '台本がない' <<<"$out"
+check "replay with no scenarios says so" grep -q 'no scenarios' <<<"$out"
 
 out="$(node "$CAPTURE/scripts/replay.mjs" "$SANDBOX/out-pair" --url http://127.0.0.1:3000 "$CAPTURE/example/demo.mjs" "$CAPTURE/example/compare.mjs" 2>&1)" && rc=0 || rc=$?
 check "a comparison without --before-url fails" test "$rc" -ne 0

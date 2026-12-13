@@ -1,13 +1,7 @@
 // Pure: turns the repo/session tree into the flat rows the sidebar shows.
-import { formatAge, type RepoNode, type Session, type SessionStatus } from "./model";
+import { formatAge, type RepoNode, type Session } from "./model";
 import type { RepoRow, Row } from "./protocol";
-
-const STATUS_LABEL: Record<SessionStatus, string> = {
-  running: "動作中",
-  unread: "未読",
-  done: "終了",
-  none: "",
-};
+import { UI } from "./ui-text";
 
 function clip(text: string, max = 200): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
@@ -17,14 +11,14 @@ const AGENT_NAME = { claude: "Claude Code", codex: "Codex" } as const;
 
 /** Where the title came from, in words. */
 function titleNote(s: Session): string | undefined {
-  const of = s.titleOrigin ? "この worktree を作った会話" : "会話";
+  const of = UI.conversation(s.titleOrigin !== undefined);
   switch (s.titleSource) {
     case "agent":
-      return s.agentTitle && `題名は ${AGENT_NAME[s.agentTitle.by]} が${of}に付けたもの`;
+      return s.agentTitle && UI.titleByAgent(AGENT_NAME[s.agentTitle.by], of);
     case "generated":
-      return `題名は、${of}の最初の依頼と最後の返事から Orca Build が claude で作ったもの`;
+      return UI.titleGenerated(of);
     case "conversation":
-      return `題名は${of}の冒頭（エージェントの題名も生成した題名もまだ無い）`;
+      return UI.titleOpening(of);
     case "worktree":
       return undefined;
   }
@@ -32,16 +26,16 @@ function titleNote(s: Session): string | undefined {
 
 function sessionTooltip(s: Session): string {
   return [
-    s.status === "none" ? s.name : `${s.name}（${STATUS_LABEL[s.status]}）`,
+    s.status === "none" ? s.name : UI.nameWithStatus(s.name, s.status),
     titleNote(s),
-    s.titleOrigin && `作った会話: ${s.titleOrigin}`,
-    s.taskName && s.taskName !== s.name && `作業名: ${clip(s.taskName)}`,
-    s.conversationName && s.conversationName !== s.name && s.conversationName !== s.taskName && `会話名: ${clip(s.conversationName)}`,
+    s.titleOrigin && UI.createdBy(s.titleOrigin),
+    s.taskName && s.taskName !== s.name && UI.task(clip(s.taskName)),
+    s.conversationName && s.conversationName !== s.name && s.conversationName !== s.taskName && UI.conversationName(clip(s.conversationName)),
     s.worktreeName !== s.name && `worktree: ${s.worktreeName}`,
-    s.branch && `ブランチ: ${s.branch}`,
-    `場所: ${s.path}`,
-    s.lastPrompt && `依頼: ${clip(s.lastPrompt)}`,
-    s.lastMessage && `最後の返事: ${clip(s.lastMessage)}`,
+    s.branch && UI.branch(s.branch),
+    UI.path(s.path),
+    s.lastPrompt && UI.request(clip(s.lastPrompt)),
+    s.lastMessage && UI.lastReply(clip(s.lastMessage)),
     s.note,
   ]
     .filter(Boolean)

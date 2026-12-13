@@ -1,5 +1,5 @@
-// 予定をキーで保存し、確認と完了のダイアログを経て「保存済み」になるまで。
-// 操作の台本の例。スクロールした状態の固定バー、2種類のダイアログ、キー操作、長い待ち、隠す要素を含む。
+// Saves an event with a key, through the confirm and done dialogs, until it shows "Saved".
+// An example action scenario. It has a fixed bar on a scrolled page, two kinds of dialogs, a key press, a long wait, and a hidden element.
 export default {
 	form: "video",
 	mask: ["#user"],
@@ -9,31 +9,31 @@ export default {
 		await page.waitForFunction(() => scrollY > 800)
 	},
 	async run({ page, say, zoom, zoomOut, frame, click, key, fast, cover, wait }) {
-		const confirm = page.getByRole("dialog", { name: "確認" })
-		const done = page.getByRole("dialog", { name: "完了" })
+		const confirm = page.getByRole("dialog", { name: "Confirm" })
+		const done = page.getByRole("dialog", { name: "Done" })
 		const state = page.locator("#state")
-		await say("予定を直した。まだ保存していない")
+		await say("The event is edited but not saved yet")
 		await wait(1500)
 		await zoom(state)
 		await wait(1000)
 
-		await say("キーで保存する")
+		await say("Save with a key")
 		await key("Control+s")
 		await zoom(confirm)
 		await wait(1200)
 
-		await say("「保存する」を押す")
-		await click(confirm.getByRole("button", { name: "保存する" }))
+		await say('Press "Save changes"')
+		await click(confirm.getByRole("button", { name: "Save changes" }))
 		await zoom(done)
-		await fast(() => done.getByText("保存しました。").waitFor())
+		await fast(() => done.getByText("Done saving.").waitFor())
 		await wait(800)
 
-		await say("閉じると、保存済みになる")
-		await click(done.getByRole("button", { name: "閉じる" }))
+		await say("Closing the dialog shows Saved")
+		await click(done.getByRole("button", { name: "Close" }))
 		await zoom(state)
 		await frame(state)
 		await wait(1800)
-		if ((await state.textContent()) !== "保存済み") throw new Error("保存済みになっていない")
+		if ((await state.textContent()) !== "Saved") throw new Error("the state is not Saved")
 		await cover()
 		await frame(null)
 		await zoomOut()

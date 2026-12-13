@@ -8,7 +8,7 @@ Tools for coding agents.
 |--------|---------------|------------|
 | [`pstack-out-of-tree/`](./pstack-out-of-tree/) | A framework for running [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against a team's repository without adding files to it | [Quick Start](./pstack-out-of-tree/README.md#quick-start) |
 | [`skills/`](./skills/) | Agent skills that work from any repository, such as `/mstack:capture` | [Install](./skills/README.md#install) |
-| [`orca-build/`](./orca-build/) | A VS Code extension that lists Orca's repositories and AI sessions in the sidebar | [README (Japanese)](./orca-build/README.md) |
+| [`orca-build/`](./orca-build/) | A VS Code extension that lists Orca's repositories and AI sessions in the sidebar | [Install](./orca-build/README.md#install-on-the-gaming-pcs-vs-code-server) |
 
 Each installs separately, and none needs the others.
 
@@ -20,7 +20,7 @@ Each installs separately, and none needs the others.
 ./dev/run-all.sh
 ```
 
-It runs the checks for the whole repository and the skills in `dev/`, and the framework's tests in `pstack-out-of-tree/dev/`. It does not build or test `orca-build/`, which has [npm commands of its own](./orca-build/README.md#開発). `.github/workflows/orca-build.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
+It runs the checks for the whole repository and the skills in `dev/`, and the framework's tests in `pstack-out-of-tree/dev/`. It does not build or test `orca-build/`, which has [npm commands of its own](./orca-build/README.md#development). `.github/workflows/orca-build.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
 
 `.github/workflows/auto-merge.yml` turns on GitHub's Auto-merge for two kinds of pull request and labels them `auto-merge`. GitHub then merges once the checks that the `main` ruleset (`.github/rulesets/main.json`) requires have passed. On any other pull request, and after a push that takes one out of these kinds, it turns Auto-merge off. It runs only in this repository and does nothing for wrappers.
 

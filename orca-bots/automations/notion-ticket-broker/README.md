@@ -1,147 +1,149 @@
 # notion-ticket-broker
 
-Notion のカンバンで自分に割り当てられたチケットを、Orca Bot が受け取って進める Automation。
+> **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-- precheck（LLM を使わない）が定期的にカンバンを見て、新しいチケットと、作業中のチケットの変化を探す。新しいチケットには、ラベルを1つ付ける（[ラベル](#ラベル)）。
-- やることがあるときだけ Automation のエージェントが起き、`skills/notion-ticket-broker/SKILL.md` に従って、ラベルの動きどおりに再現、修正、draft PR まで進める。
-- 再現・修正の worker は同時に `max_parallel_workers` 個（既定 2）まで動かす。worker ごとに `/capture` がブラウザを立ち上げるので、マシンが重くならないように抑える。あふれたチケットは「再現待ち」になり、worker が空いたら古い順に始める。
-- Orca の item は、worker を始めるチケットにだけ作る。オーナーには分類を聞かない。
-- worker の作業ごとに、チケットの本文の最後に見出しを1つ足し、再現・修正前後の画像や動画、PR のリンクを書く。元の本文は変えない。
+An Automation in which an Orca Bot takes the tickets assigned to you on a Notion kanban board and works them.
 
-Notion には Codex の Notion 連携で、モデルを動かさずに接続する（`../../lib/codex_connector`）。呼べるのは `notion.fetch`、`notion.query-data-sources`、`notion.notion-get-version-changes`、`notion.notion-update-page`、`notion.notion-create-file-upload` だけ。書き込みは、worker が動いている処理中のチケット1件の本文の最後への追記（`insert_content`）だけで、worker 1回につき1回まで。画像と動画（1つ 20 MiB まで、それ以外のファイルは断る）は `notion-create-file-upload` で Notion に上げて、追記の中に置く。ページやデータベースを動かすタグ（`<page>` など）を含む追記も断る。
+- A precheck (no LLM) looks at the board on a schedule for new tickets and for changes to tickets in progress. It gives each new ticket one label ([Labels](#labels)).
+- The Automation's agent wakes only when there is work to do. It follows `skills/notion-ticket-broker/SKILL.md` and, as the label's behavior says, reproduces, fixes, and opens a draft PR.
+- At most `max_parallel_workers` reproduce-and-fix workers (default 2) run at once. Each worker's `/capture` starts a browser, so the limit keeps the machine responsive. Tickets over the limit wait as "queued for reproduction" and start oldest first when a worker frees up.
+- An Orca item is created only for a ticket whose worker starts. The agent never asks the owner how to classify a ticket.
+- For each piece of worker output, the agent adds one heading at the end of the ticket body, with before-and-after images or videos of the reproduction and fix, and the PR link. It never changes the original body.
 
-## ラベル
+The bot connects to Notion through Codex's Notion connector, without running a model (`../../lib/codex_connector`). It can call only `notion.fetch`, `notion.query-data-sources`, `notion.notion-get-version-changes`, `notion.notion-update-page`, and `notion.notion-create-file-upload`. The only write is an append (`insert_content`) to the end of the body of the one in-progress ticket whose worker is running, at most once per worker run. Images and videos (20 MiB each at most; any other file is refused) are uploaded to Notion with `notion-create-file-upload` and placed in the append. An append that contains tags that move pages or databases (such as `<page>`) is also refused.
 
-新しいチケットには、設定の `labels` のどれか1つを付け、そのラベルの `action` で動きを決める。既定のラベルは4つ。
+## Labels
 
-| ラベル | 意味 | action | 動き |
+Each new ticket gets one of the `labels` in the config, and that label's `action` decides what happens. There are four default labels.
+
+| Label | Meaning | action | Behavior |
 |---|---|---|---|
-| `bug` | 不具合 | `fix` | 再現待ちに並べ、worker が `/capture` で2回再現し、直し、直ったことを確かめて PR を開く |
-| `improvement` | 改善 | `improve` | 再現待ちに並べ、worker が今の動きを撮り、直し、直した後を撮って PR を開く |
-| `feature` | 新機能 | `skip` | 記録だけ残す。item も Notion への書き込みも作らない |
-| `verification` | 検証（コードを変えることが目的でないもの） | `skip` | 同上 |
+| `bug` | Defect | `fix` | Queue for reproduction; a worker reproduces it twice with `/capture`, fixes it, confirms the fix, and opens a PR |
+| `improvement` | Improvement | `improve` | Queue for reproduction; a worker records the current behavior, changes it, records the result, and opens a PR |
+| `feature` | New feature | `skip` | Record only. No item and no write to Notion |
+| `verification` | Verification (work whose goal is not a code change) | `skip` | Same as above |
 
-ラベルの名前、説明、`action` は設定で変えられる。書き方は `config.example.yaml` のコメントにある。
+You can change the label names, descriptions, and `action`s in the config. The comments in `config.example.yaml` show how.
 
-`jev.enabled` を `true` にすると、precheck が Jev（typesafe の判定モデル）にラベルを選ばせる。`skip` のラベルのチケットは precheck が記録して終わるので、エージェントは起きない。Jev がエラーか時間切れのとき、または設定にないラベルを答えたときは、そのチケットとその回の残りのチケットを未分類のまま渡し、エージェントが同じラベルの中から1つ選ぶ。`jev.enabled` が `false`（既定）なら、エージェントがすべてのチケットのラベルを選ぶ。
+With `jev.enabled` set to `true`, the precheck has Jev (typesafe's judging model) pick the label. The precheck records a ticket with a `skip` label and stops there, so the agent does not wake. When Jev returns an error, times out, or answers with a label the config does not have, the precheck passes that ticket and the rest of that run's tickets on unclassified, and the agent picks one of the same labels. With `jev.enabled` set to `false` (the default), the agent picks the label for every ticket.
 
-Jev を有効にすると、チケットのタイトルと本文が typesafe に送られる。
+With Jev on, each ticket's title and body are sent to typesafe.
 
-API キーは `jev.api_key_file`（既定 `~/.config/typesafe/api-key`）に置く。有効なのにキーがなければ、precheck は終了コード 15 で止まる。
+Put the API key in `jev.api_key_file` (default `~/.config/typesafe/api-key`). If Jev is on and the key is missing, the precheck stops with exit code 15.
 
-## 必要なもの
+## Requirements
 
-- Python 3（標準ライブラリだけを使う）
-- Codex CLI。ボットが使う `CODEX_HOME` でログインし、Notion を連携しておく。
-- Orca の CLI（`orca`）と、GitHub の CLI（`gh`）
+- Python 3 (standard library only)
+- Codex CLI, logged in under the `CODEX_HOME` the bot uses, with Notion connected.
+- The Orca CLI (`orca`) and the GitHub CLI (`gh`)
 
-## インストール
+## Install
 
-ボットのホームを渡して実行する。
+Run it with the bot's home.
 
 ```bash
 orca-bots/automations/notion-ticket-broker/install.sh ~/.orca/bots/<bot>
 ```
 
-- `<bot home>/skills/notion-ticket-broker` と `<bot home>/scripts/notion-ticket-broker` に、このフォルダへのリンクを作る。
-- `<bot home>/config/notion-ticket-broker.yaml` がなければ、`config.example.yaml` をコピーする。
-- 何度実行しても同じ結果になる。リンク以外のファイルがすでにある場所には書かない。
+- Creates links to this folder at `<bot home>/skills/notion-ticket-broker` and `<bot home>/scripts/notion-ticket-broker`.
+- Copies `config.example.yaml` to `<bot home>/config/notion-ticket-broker.yaml` if that file does not exist.
+- Gives the same result however many times it runs. It never writes where a file other than its link already exists.
 
-## 設定
+## Configuration
 
-`<bot home>/config/notion-ticket-broker.yaml` を書き換える。項目の意味は `config.example.yaml` のコメントにある。
+Edit `<bot home>/config/notion-ticket-broker.yaml`. The comments in `config.example.yaml` explain each key.
 
-Codex の連携の名前とワークスペースは、次のコマンドで確かめる。
+Check the Codex connector's name and workspace with this command.
 
 ```bash
 cd ~/.orca/bots/<bot>
 python3 scripts/notion-ticket-broker/notion_codex_adapter.py --home . raw links notion
 ```
 
-確かめたら、基準線を記録する。
+After you check them, record the baseline.
 
 ```bash
 python3 scripts/notion-ticket-broker/precheck.py --home . --baseline
 ```
 
-基準線は、今オーナーに割り当てられている対象チケットを全部「処理しないチケット」として記録する。ボットが拾うのは、このあとに現れたチケットだけになる。
+The baseline records every matching ticket assigned to the owner now as "do not process". The bot then picks up only tickets that appear after it.
 
-- 基準線のチケットは、あとで担当やステータスが変わっても、新しいチケットとしては扱わない。
-- `include` と `exclude` で外れていたチケットは基準線に入らない。あとで絞り込みに当たるようになったら、新しいチケットとして拾う。
-- 何度実行してもよい。実行するたびに、まだ記録していない対象チケットを基準線に足す。記録済みのチケットは変えない。まとめて割り当てられたチケットを処理しないと決めたときにも使える。
+- A baseline ticket is never treated as new, even if its assignee or status changes later.
+- A ticket that `include` and `exclude` filtered out does not go into the baseline. If it matches the filters later, the bot picks it up as new.
+- You can run it any number of times. Each run adds matching tickets not yet recorded to the baseline and leaves recorded tickets alone. Use it also when you decide not to process a batch of tickets assigned at once.
 
-基準線がなく、記録したチケットもないうちは、precheck は何も拾わずに終了コード 14 で止まる。
+While there is no baseline and no recorded ticket, the precheck picks up nothing and stops with exit code 14.
 
-基準線を記録したら、precheck を手で実行する。
+After you record the baseline, run the precheck by hand.
 
 ```bash
 python3 scripts/notion-ticket-broker/precheck.py --home .
 ```
 
-| 終了コード | 意味 |
+| Exit code | Meaning |
 |---|---|
-| 0 | `state/notion-ticket-broker/pending.json` を書いた |
-| 1 | やることがない、または実行中 |
-| 10 | 設定の誤り |
-| 11 | Codex の Notion 連携がない、名前かワークスペースが違う |
-| 12 | データソースにプロパティがない、または型が違う |
-| 13 | adapter か Codex の失敗 |
-| 14 | 基準線がまだない（先に `--baseline` を実行する） |
-| 15 | `jev.enabled` が `true` なのに、`jev.api_key_file` に API キーが登録されていない |
+| 0 | Wrote `state/notion-ticket-broker/pending.json` |
+| 1 | Nothing to do, or a run is in progress |
+| 10 | Config error |
+| 11 | Codex has no Notion connector, or its name or workspace differs |
+| 12 | The data source lacks a property, or a property has the wrong type |
+| 13 | The adapter or Codex failed |
+| 14 | No baseline yet (run `--baseline` first) |
+| 15 | `jev.enabled` is `true` but `jev.api_key_file` holds no API key |
 
-10 以上で止まったときは、理由が `state/notion-ticket-broker/stop.json` に残る。
+When it stops with 10 or above, the reason stays in `state/notion-ticket-broker/stop.json`.
 
-### 件数を抑える設定
+### Settings that limit volume
 
-| 設定 | 既定 | 意味 |
+| Setting | Default | Meaning |
 |---|---|---|
-| `max_parallel_workers` | 2 | 同時に動かす再現・修正の worker の数。上限に達しているときの `fix` と `improve` のチケットは「再現待ち」として記録し、worker が終わったら次の回に古い順に始める。`pending.json` の `workers` に、動いている数、待っている数、今始められる数が出る |
-| `notion.include` | なし | プロパティ名ごとの値の一覧。書いたプロパティすべてで、一覧のどれかの値を持つチケットだけを拾う |
-| `notion.exclude` | なし | プロパティ名ごとの値の一覧。どれかのプロパティで、一覧のどれかの値を持つチケットは拾わない |
+| `max_parallel_workers` | 2 | How many reproduce-and-fix workers run at once. While the limit is reached, `fix` and `improve` tickets are recorded as "queued for reproduction" and start oldest first on the next run after a worker finishes. `workers` in `pending.json` shows how many are running, how many are waiting, and how many can start now |
+| `notion.include` | none | A list of values per property name. Picks up only tickets that have one of the listed values in every property given |
+| `notion.exclude` | none | A list of values per property name. Never picks up a ticket that has one of the listed values in any property given |
 
-`include` と `exclude` の値の `""` は空を表す。たとえば `exclude` に `Priority: [""]` を書くと、優先度が空のチケットを拾わない。プロパティ名がデータソースにないときは、precheck は終了コード 12 で止まる。
+In `include` and `exclude`, the value `""` means empty. For example, `Priority: [""]` under `exclude` skips tickets with no priority. When a property name is not in the data source, the precheck stops with exit code 12.
 
-worker が終わらないまま止まったときは、`state.py mark <id> stopped` でそのチケットを止めると枠が空く。
+When a worker stops without finishing, stop its ticket with `state.py mark <id> stopped` to free its slot.
 
-エージェントが受け取ったのに、item も再現待ちもないまま作業中で残ったチケットは、終わらなかったものとして次の回にもう一度拾う。
+A ticket the agent took but left in progress with no item and not queued counts as unfinished, and the next run picks it up again.
 
-ステータスが開発中やレビュー中で PR が付いているチケットは、ほかの人が直している、または既存の PR がある、という止める条件で扱う。
+A ticket whose status is in development or in review and that has a PR falls under the stop conditions "someone else is already fixing it" or "an existing PR may fix it".
 
-## Automation に登録する
+## Register the Automation
 
-ボットのチャットで動く Automation を作る。precheck は Codex を数回起動するので、時間の上限を 120 秒にする。
+Create an Automation that runs in the bot's chat. The precheck starts Codex several times, so set its time limit to 120 seconds.
 
 ```bash
-orca automations create --bot <bot> --name "Notion のチケットを進める" \
+orca automations create --bot <bot> --name "Work Notion tickets" \
   --trigger "*/30 * * * *" \
   --precheck "$HOME/.orca/bots/<bot>/scripts/notion-ticket-broker/automation-precheck.sh $HOME/.orca/bots/<bot>" \
   --precheck-timeout 120 \
   --prompt "/notion-ticket-broker"
 ```
 
-`automation-precheck.sh` は、やることがあるときと、新しく止まったときだけエージェントを起こす。止まった理由はエージェントが1回だけオーナーに伝える。同じ理由で止まっている間は起こさない。
+`automation-precheck.sh` wakes the agent only when there is work to do or when it has newly stopped. The agent tells the owner the stop reason once. While it stays stopped for the same reason, it does not wake the agent.
 
-## adapter を差し替える
+## Replace the adapter
 
-`adapter` に実行ファイルのパス（ボットのホームからの相対パスでもよい）を書くと、同梱の Codex 版の代わりに使う。`<adapter> --home DIR <op>` の形で呼び、入力は標準入力の JSON、結果は標準出力の JSON。
+Set `adapter` to an executable's path (relative to the bot's home is fine) to use it instead of the bundled Codex adapter. It is called as `<adapter> --home DIR <op>`, with JSON input on stdin and JSON output on stdout.
 
-| op | 入力 | 結果 |
+| op | Input | Output |
 |---|---|---|
-| `accounts` | なし | `{"accounts": [{"name", "workspace"}]}` |
-| `schema` | なし | `{"properties": {名前: 型}}` |
-| `query` | なし | `{"tickets": [チケット]}`（担当がオーナーで、除外しない状態のもの。`include` と `exclude` は precheck が見る） |
-| `get` | `{"ids": [...]}` | `{"tickets": [チケット + "in_data_source"]}`、ないページは `{"id", "missing": true}` |
-| `fetch` | `{"id"}` | `{"text"}`（ページ全体） |
-| `bodies` | `{"ids": [...]}` | `{"bodies": {id: 本文}}`（Jev に送る本文。`jev.enabled` のときだけ呼ぶ） |
-| `history` | `{"id", "since"?}` | `{"text"}`（変更履歴） |
-| `append` | `{"id", "heading", "text", "files"?}` | `{"ok": true, "files": 上げた数}`（本文の最後に見出しと文と画像・動画を足す） |
+| `accounts` | none | `{"accounts": [{"name", "workspace"}]}` |
+| `schema` | none | `{"properties": {name: type}}` |
+| `query` | none | `{"tickets": [ticket]}` (assigned to the owner and not in an excluded status; the precheck applies `include` and `exclude`) |
+| `get` | `{"ids": [...]}` | `{"tickets": [ticket + "in_data_source"]}`; a missing page is `{"id", "missing": true}` |
+| `fetch` | `{"id"}` | `{"text"}` (the whole page) |
+| `bodies` | `{"ids": [...]}` | `{"bodies": {id: body}}` (the body sent to Jev; called only when `jev.enabled`) |
+| `history` | `{"id", "since"?}` | `{"text"}` (change history) |
+| `append` | `{"id", "heading", "text", "files"?}` | `{"ok": true, "files": number uploaded}` (adds a heading, text, and images or videos at the end of the body) |
 
-チケットは `{"id", "url", "title", "status", "assignees", "properties"}`。`id` は32桁の16進数、`assignees` はユーザーの UUID の配列。`properties` は `include` と `exclude` に書いたプロパティの値で、`{名前: [値]}`（空なら `[]`）。失敗は終了コード 1 と `{"error": {"kind", "message"}}`、断ったときは終了コード 3 と `kind: "refused"`。`kind: "account"` は precheck の 11、それ以外は 13 になる。
+A ticket is `{"id", "url", "title", "status", "assignees", "properties"}`. `id` is 32 hex digits, and `assignees` is an array of user UUIDs. `properties` holds the values of the properties named in `include` and `exclude`, as `{name: [values]}` (`[]` when empty). A failure is exit code 1 with `{"error": {"kind", "message"}}`, and a refusal is exit code 3 with `kind: "refused"`. `kind: "account"` becomes precheck exit code 11, and any other kind becomes 13.
 
-## テスト
+## Tests
 
 ```bash
 ./dev/test-notion-ticket-broker.sh
 ```
 
-本物の Codex、Notion、Jev は使わない。`tests/fake_codex.py` が Codex の app-server の代わりをし、テストの中の小さな HTTP サーバーが Jev と Notion のアップロード先の代わりをする。
+They use no real Codex, Notion, or Jev. `tests/fake_codex.py` stands in for Codex's app-server, and a small HTTP server inside the tests stands in for Jev and for Notion's upload endpoint.

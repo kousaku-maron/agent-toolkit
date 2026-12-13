@@ -7,6 +7,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TitleRequest } from "./model";
 import { expandHome } from "./orca";
+import { UI } from "./ui-text";
 
 /** A title call that takes longer than this is killed. */
 export const CLAUDE_TIMEOUT_MS = 60_000;
@@ -122,7 +123,7 @@ export async function runClaude(
       let stderr = "";
       const timer = setTimeout(() => {
         killGroup();
-        reject(new Error(`claude が ${timeoutMs / 1000} 秒で終わらなかった`));
+        reject(new Error(UI.claudeTimeout(timeoutMs / 1000)));
       }, timeoutMs);
       child.stdout.on("data", (d) => (stdout += d));
       child.stderr.on("data", (d) => (stderr += d));
@@ -134,7 +135,7 @@ export async function runClaude(
         clearTimeout(timer);
         killGroup();
         if (code === 0) resolve(stdout);
-        else reject(new Error(`claude が終了コード ${code} で終わった: ${stderr.trim().slice(0, 300)}`));
+        else reject(new Error(UI.claudeExit(code, stderr.trim().slice(0, 300))));
       });
       // A claude that exits without reading stdin (e.g. not logged in) must not crash the host; the exit code reports it.
       child.stdin.on("error", () => undefined);
