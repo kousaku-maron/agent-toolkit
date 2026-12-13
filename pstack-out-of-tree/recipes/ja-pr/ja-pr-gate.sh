@@ -40,7 +40,7 @@ decide() {
 }
 
 case "$payload" in
-  *gh[!A-Za-z0-9_-]* | *mcp_*) ;;
+  *gh[!A-Za-z0-9_-]* | *mcp_* | *pull_request* | *issue_comment* | *pending_review*) ;;
   *) decide ;;
 esac
 
