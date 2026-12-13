@@ -1,0 +1,21 @@
+{
+  "name": "agent-toolkit",
+  "interface": {
+    "displayName": "agent-toolkit"
+  },
+  "plugins": [
+    {
+      "name": "mstack",
+      "source": {
+        "source": "local",
+        "path": "./skills/mstack"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL",
+        "products": ["CODEX"]
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

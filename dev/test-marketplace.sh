@@ -3,9 +3,12 @@ set -euo pipefail
 
 # Tests that .claude-plugin/marketplace.json lists every plugin under skills/
 # and nothing else, and that each skill sits at skills/<plugin>/skills/<name>/,
-# so a new skill cannot ship without a way to install it. CI has no claude, so
-# this reads only the files; `claude plugin validate .` checks the manifest
-# against Claude Code's own schema.
+# so a new skill cannot ship without a way to install it. Each plugin also needs
+# its Codex marketplace entry and its Codex, Grok Build, Antigravity, and
+# OpenCode manifests, and each skill with disable-model-invocation: true needs
+# agents/openai.yaml, which keeps Codex from starting it on its own. CI has no
+# claude, so this reads only the files; `claude plugin validate .` checks the
+# manifest against Claude Code's own schema.
 #
 #   ./dev/test-marketplace.sh
 
@@ -34,6 +37,14 @@ try {
 if (market.name !== "agent-toolkit") say(`${file}: name must be "agent-toolkit", which the install commands in skills/README.md use.`)
 if (!market.owner?.name) say(`${file}: owner.name is missing.`)
 const plugins = Array.isArray(market.plugins) ? market.plugins : []
+const codexFile = ".agents/plugins/marketplace.json"
+let codex
+try {
+  codex = JSON.parse(readFileSync(join(root, codexFile), "utf8"))
+  if (codex.name !== "agent-toolkit") say(`${codexFile}: name must be "agent-toolkit", which the Codex install commands in skills/README.md use.`)
+} catch (e) {
+  say(`${codexFile} cannot be read as JSON: ${e.message}`)
+}
 const folders = readdirSync(join(root, "skills"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
 const skillsOf = {}
 for (const name of readdirSync(join(root, "skills"), { recursive: true })) {
@@ -47,7 +58,24 @@ for (const plugin of folders) {
   if (listed.length !== 1 || listed[0].source !== `./skills/${plugin}`) say(`skills/${plugin} is not listed exactly once. Add { "name": "${plugin}", "source": "./skills/${plugin}", "description": ... } to plugins in ${file}.`)
   if (!skillsOf[plugin]) say(`skills/${plugin} has no skill. Add skills/${plugin}/skills/<name>/SKILL.md or remove the folder.`)
   for (const name of skillsOf[plugin] ?? []) {
-    if (!readFileSync(join(root, "skills", plugin, "skills", name, "SKILL.md"), "utf8").split("\n").includes(`name: ${name}`)) say(`skills/${plugin}/skills/${name}/SKILL.md: name must match its folder, so that /${plugin}:${name} starts it.`)
+    const lines = readFileSync(join(root, "skills", plugin, "skills", name, "SKILL.md"), "utf8").split("\n")
+    if (!lines.includes(`name: ${name}`)) say(`skills/${plugin}/skills/${name}/SKILL.md: name must match its folder, so that /${plugin}:${name} starts it.`)
+    const policy = join("skills", plugin, "skills", name, "agents/openai.yaml")
+    if (lines.includes("disable-model-invocation: true") && !(existsSync(join(root, policy)) && readFileSync(join(root, policy), "utf8").split("\n").some((l) => l.trim() === "allow_implicit_invocation: false"))) say(`skills/${plugin}/skills/${name}: disable-model-invocation is true, but ${policy} does not set allow_implicit_invocation: false. Copy agents/openai.yaml from another skill, so that Codex starts it only from $${plugin}:${name}.`)
+  }
+  const codexPlugins = Array.isArray(codex?.plugins) ? codex.plugins : []
+  if (codex && codexPlugins.filter((p) => p.name === plugin && p.source?.path === `./skills/${plugin}`).length !== 1) say(`skills/${plugin} is not listed exactly once in ${codexFile}. Copy the mstack entry and change the name and path.`)
+  for (const manifest of [".codex-plugin/plugin.json", ".grok-plugin/plugin.json", ".antigravity-plugin/plugin.json", "package.json"]) {
+    const where = join("skills", plugin, manifest)
+    let json
+    try {
+      json = JSON.parse(readFileSync(join(root, where), "utf8"))
+    } catch (e) {
+      say(`${where} is missing or not JSON (${e.message}). Copy it from skills/mstack/ and change the name, so that Codex, Grok Build, Antigravity, and OpenCode can install ${plugin}.`)
+      continue
+    }
+    if (json.name !== plugin) say(`${where}: name must be "${plugin}", the folder name the install commands in skills/README.md use.`)
+    if ("version" in json) say(`${where}: sets version. Remove it: a fixed version stops updates from reaching users.`)
   }
 }
 for (const p of plugins) {
@@ -76,7 +104,7 @@ check() {
 # copy <name>: a fresh copy of the marketplace and skills to break.
 copy() {
   mkdir -p "$SANDBOX/$1"
-  cp -R "$ROOT/.claude-plugin" "$ROOT/skills" "$SANDBOX/$1/"
+  cp -R "$ROOT/.claude-plugin" "$ROOT/.agents" "$ROOT/skills" "$SANDBOX/$1/"
 }
 
 check "marketplace.json lists every plugin" "" "$ROOT"
@@ -120,6 +148,22 @@ check "a plugin listed twice fails" "skills/mstack is not listed exactly once" "
 copy broken
 echo '{' >"$SANDBOX/broken/.claude-plugin/marketplace.json"
 check "broken JSON fails" "cannot be read as JSON" "$SANDBOX/broken"
+
+copy implicit
+rm "$SANDBOX/implicit/skills/mstack/skills/capture/agents/openai.yaml"
+check "a manual-only skill without the Codex policy fails" "does not set allow_implicit_invocation: false" "$SANDBOX/implicit"
+
+copy nocodex
+sed 's|"path": "./skills/mstack"|"path": "./skills/other"|' "$ROOT/.agents/plugins/marketplace.json" >"$SANDBOX/nocodex/.agents/plugins/marketplace.json"
+check "a plugin missing from the Codex marketplace fails" "is not listed exactly once in .agents/plugins/marketplace.json" "$SANDBOX/nocodex"
+
+copy nogrok
+rm -r "$SANDBOX/nogrok/skills/mstack/.grok-plugin"
+check "a plugin without a Grok Build manifest fails" "skills/mstack/.grok-plugin/plugin.json is missing" "$SANDBOX/nogrok"
+
+copy codexversion
+sed 's|"name": "mstack",|"name": "mstack", "version": "1.0.0",|' "$ROOT/skills/mstack/.codex-plugin/plugin.json" >"$SANDBOX/codexversion/skills/mstack/.codex-plugin/plugin.json"
+check "a fixed version in the Codex manifest fails" ".codex-plugin/plugin.json: sets version" "$SANDBOX/codexversion"
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-marketplace: $FAILURES failure(s)." >&2
