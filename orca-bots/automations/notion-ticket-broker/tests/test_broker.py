@@ -21,6 +21,7 @@ DS = "00000000-0000-0000-0000-000000000000"
 OWNER = "00000000-0000-0000-0000-000000000001"
 OTHER = "00000000-0000-0000-0000-000000000002"
 A, B, C, D, E = ("a" * 32, "b" * 32, "c" * 32, "d" * 32, "e" * 32)
+F, G, H = ("f" * 32, "1" * 32, "2" * 32)
 
 
 def base_config():
@@ -52,16 +53,17 @@ def to_yaml(value, indent=0):
     return "\n".join(lines)
 
 
-def row(rid, status="Todo", assignees=(OWNER,), title=None, inside=True):
+def row(rid, status="Todo", assignees=(OWNER,), title=None, inside=True, props=None):
     return {"id": rid, "title": title or f"ticket {rid[0]}", "status": status, "assignees": list(assignees),
-            "in_data_source": inside}
+            "in_data_source": inside, "props": props or {}}
 
 
 def base_fixture():
     return {
         "links": [{"link_id": "link-1", "link_name": "Example", "profile_workspace_name": "Example Inc."}],
         "data_source_id": DS,
-        "schema": {"Name": "title", "Status": "status", "Assignee": "person", "Due": "date"},
+        "schema": {"Name": "title", "Status": "status", "Assignee": "person", "Due": "date",
+                   "Priority": "select", "Tags": "multi_select"},
         "rows": [row(A), row(B, status="Done"), row(C, assignees=(OTHER,)), row(D, status="In progress"), row(E)],
         "history": "Status: Todo -> In progress",
     }
@@ -75,7 +77,14 @@ class BotHome(unittest.TestCase):
         self.fixture = os.path.join(self.home, "fixture.json")
         self.log = os.path.join(self.home, "calls.jsonl")
         self.write_config(base_config())
+        self.write_fixture(dict(base_fixture(), rows=[]))
+        self.baseline()
         self.write_fixture(base_fixture())
+
+    def baseline(self):
+        r = self.run_script("precheck.py", "--baseline")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r
 
     def write_config(self, cfg):
         os.makedirs(os.path.join(self.home, "config"), exist_ok=True)
@@ -213,6 +222,193 @@ class Picking(BotHome):
         self.assertEqual(self.state_file("processed.json")[A]["status"], "In review")
         self.assertEqual(self.state_file("processed.json")[A]["item"], 1)
         self.assertEqual(self.precheck().returncode, 1)
+
+
+class Baseline(BotHome):
+    def setUp(self):
+        super().setUp()
+        shutil.rmtree(self.state)
+
+    def test_stops_until_the_baseline_is_recorded(self):
+        r = self.precheck()
+        self.assertEqual(r.returncode, 14, r.stdout + r.stderr)
+        self.assertIn("stopped (14 baseline):", r.stdout)
+        self.assertIn("--baseline", r.stdout)
+        self.assertIsNone(self.state_file("pending.json"))
+        self.assertEqual(self.state_file("stop.json")["kind"], "baseline")
+        self.assertEqual(self.run_script("automation-precheck.sh", self.home).returncode, 0,
+                         "wakes the agent once to tell the owner")
+
+    def test_after_the_baseline_only_new_tickets_are_picked(self):
+        r = self.baseline()
+        self.assertIn("recorded 3 tickets", r.stdout)
+        self.assertEqual(self.state_file("processed.json")[A]["outcome"], "baseline")
+        self.assertIsNone(self.state_file("stop.json"))
+        self.assertEqual(self.precheck().returncode, 1)
+        self.fx["rows"].append(row(F))
+        self.write_fixture(self.fx)
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([t["id"] for t in self.state_file("pending.json")["new"]], [F])
+
+    def test_changes_of_baseline_tickets_are_not_picked(self):
+        self.baseline()
+        self.edit_rows(**{A: {"status": "In review"}, D: {"assignees": [OWNER, OTHER]},
+                          E: {"assignees": [OTHER]}})
+        self.assertEqual(self.precheck().returncode, 1)
+        self.edit_rows(**{E: {"assignees": [OWNER]}})
+        self.assertEqual(self.precheck().returncode, 1, "reassigned back: still a baseline ticket")
+
+    def test_running_the_baseline_again_keeps_the_records_it_has(self):
+        self.baseline()
+        self.precheck()
+        self.fx["rows"].append(row(F))
+        self.write_fixture(self.fx)
+        self.assertEqual(self.precheck().returncode, 0)
+        self.take_all()
+        self.fx["rows"].append(row(G))
+        self.write_fixture(self.fx)
+        self.assertIn("recorded 1 tickets", self.baseline().stdout)
+        processed = self.state_file("processed.json")
+        self.assertEqual((processed[F]["outcome"], processed[G]["outcome"]), ("in_progress", "baseline"))
+
+
+class Limits(BotHome):
+    def test_new_tickets_over_the_limit_wait_for_later_runs(self):
+        cfg = base_config()
+        cfg["max_new_per_run"] = "2"
+        self.write_config(cfg)
+        self.assertEqual(self.precheck().returncode, 0)
+        pending = self.state_file("pending.json")
+        self.assertEqual([t["id"] for t in pending["new"]], [A, D])
+        self.assertEqual(pending["remaining"], 1)
+        self.take_all()
+        self.assertNotIn(E, self.state_file("processed.json"))
+        self.assertEqual(self.precheck().returncode, 0)
+        pending = self.state_file("pending.json")
+        self.assertEqual([t["id"] for t in pending["new"]], [E])
+        self.assertEqual(pending["remaining"], 0)
+
+    def test_the_default_limit_is_three(self):
+        self.fx["rows"] += [row(F), row(G)]
+        self.write_fixture(self.fx)
+        self.assertEqual(self.precheck().returncode, 0)
+        pending = self.state_file("pending.json")
+        self.assertEqual((len(pending["new"]), pending["remaining"]), (3, 2))
+
+    def test_changes_are_not_limited(self):
+        cfg = base_config()
+        cfg["max_new_per_run"] = "1"
+        self.write_config(cfg)
+        for _ in range(3):
+            self.precheck()
+            self.take_all()
+        self.edit_rows(**{A: {"status": "In review"}, D: {"status": "In review"}, E: {"status": "In review"}})
+        self.fx["rows"] += [row(F), row(G)]
+        self.write_fixture(self.fx)
+        self.assertEqual(self.precheck().returncode, 0)
+        pending = self.state_file("pending.json")
+        self.assertEqual((len(pending["new"]), len(pending["changed"]), pending["remaining"]), (1, 3, 1))
+
+    def test_a_bad_limit_stops(self):
+        cfg = base_config()
+        cfg["max_new_per_run"] = "0"
+        self.write_config(cfg)
+        r = self.precheck()
+        self.assertEqual(r.returncode, 10)
+        self.assertIn("max_new_per_run: must be a whole number of 1 or more", r.stdout)
+
+
+class PropertyFilters(BotHome):
+    def setUp(self):
+        super().setUp()
+        self.fx["rows"] = [row(A, props={"Priority": "High"}), row(D, props={"Priority": ""}),
+                           row(E, props={"Priority": "Low", "Tags": json.dumps(["ops", "ui"])}),
+                           row(F, props={"Priority": "High", "Tags": json.dumps(["ops"])})]
+        self.write_fixture(self.fx)
+
+    def picked(self, **notion):
+        cfg = base_config()
+        cfg["notion"].update(notion)
+        self.write_config(cfg)
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return [t["id"] for t in self.state_file("pending.json")["new"]]
+
+    def test_exclude_empty_values(self):
+        self.assertEqual(self.picked(exclude={"Priority": ['""']}), [A, E, F])
+
+    def test_include_only_some_values(self):
+        self.assertEqual(self.picked(include={"Priority": ["High"]}), [A, F])
+
+    def test_include_and_exclude_on_a_multi_value_property(self):
+        self.assertEqual(self.picked(include={"Priority": ["High", "Low"]}, exclude={"Tags": ["ui"]}), [A, F])
+
+    def test_the_baseline_records_only_filtered_tickets_and_a_ticket_that_starts_matching_is_new(self):
+        shutil.rmtree(self.state)
+        cfg = base_config()
+        cfg["notion"]["exclude"] = {"Priority": ['""']}
+        self.write_config(cfg)
+        self.assertIn("recorded 3 tickets", self.baseline().stdout)
+        self.edit_rows(**{D: {"props": {"Priority": "Low"}}})
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([t["id"] for t in self.state_file("pending.json")["new"]], [D])
+
+    def test_an_unknown_filter_property_stops(self):
+        cfg = base_config()
+        cfg["notion"]["include"] = {"Severity": ["High"]}
+        self.write_config(cfg)
+        r = self.precheck()
+        self.assertEqual(r.returncode, 12, r.stdout)
+        self.assertIn("'Severity' is not a property", r.stdout)
+
+    def test_a_filter_must_be_a_list(self):
+        cfg = base_config()
+        cfg["notion"]["include"] = {"Priority": "High"}
+        self.write_config(cfg)
+        r = self.precheck()
+        self.assertEqual(r.returncode, 10, r.stdout)
+        self.assertIn("notion.include.Priority: must be a non-empty list", r.stdout)
+
+
+class Asks(BotHome):
+    def test_ask_modes_default_to_digest(self):
+        cfg = base_config()
+        cfg["ask"]["feature_request"]["mode"] = "each"
+        self.write_config(cfg)
+        self.precheck()
+        self.take_all()
+        self.assertEqual(self.run_script("state.py", "ask", A, "feature_request", "Build it?", "--item", "9").returncode, 0)
+        self.assertEqual(self.run_script("state.py", "ask", D, "unclear_category", "Bug or request?").returncode, 0)
+        r = self.run_script("state.py", "asks")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        asks = {a["id"]: a for a in json.loads(r.stdout)}
+        self.assertEqual((asks[A]["mode"], asks[A]["item"], asks[A]["question"]), ("each", 9, "Build it?"))
+        self.assertEqual((asks[D]["mode"], asks[D]["scene"]), ("digest", "unclear_category"))
+
+    def test_answered_and_finished_tickets_leave_the_open_questions(self):
+        self.precheck()
+        self.take_all()
+        for t in (A, D, E):
+            self.run_script("state.py", "ask", t, "feature_request", "Build it?")
+        self.assertEqual(self.run_script("state.py", "answered", A).returncode, 0)
+        self.run_script("state.py", "mark", D, "stopped")
+        self.assertEqual([a["id"] for a in json.loads(self.run_script("state.py", "asks").stdout)], [E])
+
+    def test_only_an_in_progress_ticket_can_ask(self):
+        self.precheck()
+        self.take_all(outcome="done")
+        r = self.run_script("state.py", "ask", A, "feature_request", "Build it?")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not an in_progress ticket", r.stderr)
+        self.assertEqual(self.run_script("state.py", "ask", A, "other_scene", "?").returncode, 2)
+
+    def test_a_bad_mode_stops(self):
+        cfg = base_config()
+        cfg["ask"]["unclear_category"]["mode"] = "batch"
+        self.write_config(cfg)
+        r = self.precheck()
+        self.assertEqual(r.returncode, 10, r.stdout)
+        self.assertIn("ask.unclear_category.mode: batch is not one of digest, each", r.stdout)
 
 
 class Busy(BotHome):

@@ -4,7 +4,7 @@
     FAKE_CODEX_FIXTURE=fixture.json FAKE_CODEX_LOG=calls.jsonl fake_codex.py app-server
 
 The fixture holds "links", "data_source_id", "schema" {name: type}, "rows" [{id, title, status, assignees,
-in_data_source}], and "history". Each tool call is appended to the log as one JSON line.
+in_data_source, props?: {name: value}}], and "history". Each tool call is appended to the log as one JSON line.
 """
 import json
 import os
@@ -44,8 +44,8 @@ def dashed(hex32):
 
 def props_of(fx, row):
     s = fx["schema_names"]
-    return {s["title"]: row["title"], s["status"]: row["status"],
-            s["person"]: json.dumps([f"user://{a}" for a in row["assignees"]])}
+    return dict(row.get("props", {}), **{s["title"]: row["title"], s["status"]: row["status"],
+                                         s["person"]: json.dumps([f"user://{a}" for a in row["assignees"]])})
 
 
 def call(fx, tool, args):

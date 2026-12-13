@@ -3,6 +3,10 @@
 
     state.py [--home DIR] claim                                   pending.json -> processing.json, printed
     state.py [--home DIR] mark <id> in_progress|done|stopped [--item N]
+    state.py [--home DIR] ask <id> unclear_category|feature_request <question> [--item N]
+                                                                  the ticket waits for the owner's answer
+    state.py [--home DIR] answered <id>                           the owner answered; the wait is over
+    state.py [--home DIR] asks                                    open questions, with each scene's mode
     state.py [--home DIR] release                                 deletes processing.json
     state.py [--home DIR] ack-stop                                the owner has been told about stop.json
     state.py [--home DIR] unreported-stop                         exit 0 when stop.json is not reported yet
@@ -39,15 +43,19 @@ def snapshot(state, ticket_id):
     return None
 
 
+def split_item(args):
+    """(item or None, the other args), or raises SystemExit on a bad --item."""
+    if "--item" not in args:
+        return None, args
+    i = args.index("--item")
+    value = args[i + 1] if i + 1 < len(args) else ""
+    if not value.isdigit():
+        raise SystemExit(ntb.usage_exit("--item needs a number"))
+    return int(value), args[:i] + args[i + 2:]
+
+
 def mark(state, args):
-    item = None
-    if "--item" in args:
-        i = args.index("--item")
-        value = args[i + 1] if i + 1 < len(args) else ""
-        if not value.isdigit():
-            return ntb.usage_exit("--item needs a number")
-        item = int(value)
-        args = args[:i] + args[i + 2:]
+    item, args = split_item(args)
     if len(args) != 2 or args[1] not in ntb.OUTCOMES:
         return ntb.usage_exit(USAGE)
     ticket_id, outcome = ntb.normalize_id(args[0]), args[1]
@@ -63,9 +71,62 @@ def mark(state, args):
         record = dict(record, **{k: snap[k] for k in ("title", "url", "status", "assignees")})
     record.update(outcome=outcome, item=item if item is not None else record.get("item"),
                   commented=bool(record.get("commented")), updated=ntb.now_iso())
+    if outcome != ntb.IN_PROGRESS:
+        record.pop("ask", None)
     processed[ticket_id] = record
     ntb.write_json(state.processed, processed)
     print(f"{ticket_id}: {outcome}")
+    return 0
+
+
+def in_progress_record(processed, raw_id):
+    """(id, record) of an in_progress ticket, or raises SystemExit."""
+    ticket_id = ntb.normalize_id(raw_id)
+    record = processed.get(ticket_id) if ticket_id else None
+    if not record or record.get("outcome") != ntb.IN_PROGRESS:
+        print(f"{raw_id} is not an in_progress ticket (state.py mark <id> in_progress first)", file=sys.stderr)
+        raise SystemExit(1)
+    return ticket_id, record
+
+
+def ask(state, args):
+    item, args = split_item(args)
+    if len(args) != 3 or args[1] not in ntb.ASK_SCENES or not args[2].strip():
+        return ntb.usage_exit(USAGE)
+    processed = ntb.read_json(state.processed, {}) or {}
+    ticket_id, record = in_progress_record(processed, args[0])
+    record.update(ask={"scene": args[1], "question": args[2], "since": ntb.now_iso()},
+                  item=item if item is not None else record.get("item"), updated=ntb.now_iso())
+    ntb.write_json(state.processed, processed)
+    print(f"{ticket_id}: waits for the owner ({args[1]})")
+    return 0
+
+
+def answered(state, args):
+    if len(args) != 1:
+        return ntb.usage_exit(USAGE)
+    processed = ntb.read_json(state.processed, {}) or {}
+    ticket_id, record = in_progress_record(processed, args[0])
+    record.pop("ask", None)
+    record["updated"] = ntb.now_iso()
+    ntb.write_json(state.processed, processed)
+    print(f"{ticket_id}: answered")
+    return 0
+
+
+def asks(home, state):
+    try:
+        modes = {scene: a.mode for scene, a in ntb.load_config(home).ask.items()}
+    except ntb.ConfigError as e:
+        print(e, file=sys.stderr)
+        return 10
+    processed = ntb.read_json(state.processed, {}) or {}
+    out = [{"id": tid, "title": r.get("title", ""), "url": r.get("url", ""), "item": r.get("item"),
+            "scene": r["ask"]["scene"], "mode": modes[r["ask"]["scene"]], "question": r["ask"]["question"],
+            "since": r["ask"]["since"]}
+           for tid, r in sorted(processed.items(), key=lambda kv: kv[1].get("ask", {}).get("since", ""))
+           if r.get("ask") and r.get("outcome") == ntb.IN_PROGRESS]
+    print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -89,6 +150,12 @@ def main(argv):
         return claim(state)
     if cmd == "mark":
         return mark(state, args)
+    if cmd == "ask":
+        return ask(state, args)
+    if cmd == "answered":
+        return answered(state, args)
+    if cmd == "asks" and not args:
+        return asks(home, state)
     if cmd == "release" and not args:
         ntb.remove(state.processing)
         return 0
@@ -99,7 +166,7 @@ def main(argv):
         return 0 if stop and not stop.get("reported") else 1
     if cmd == "show" and not args:
         print(json.dumps({name: ntb.read_json(getattr(state, name))
-                          for name in ("processed", "pending", "processing", "stop")},
+                          for name in ("baseline", "processed", "pending", "processing", "stop")},
                          ensure_ascii=False, indent=2))
         return 0
     return ntb.usage_exit(USAGE)
