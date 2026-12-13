@@ -1,0 +1,131 @@
+# hitman-github-pr
+
+> **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
+
+An Automation in which an Orca Bot watches your own open PRs and has workers handle what comes up on them.
+
+- A precheck (no LLM) makes one GitHub GraphQL call on a schedule. It looks at the open PRs you authored in the configured repositories for three kinds of change: a new merge conflict, a CI failure not reported yet for the head commit, and a new or edited comment.
+- The Automation's agent wakes only when there is a change. It follows `skills/hitman-github-pr/SKILL.md` and gives each change to the PR's worker, one worker per PR.
+- At most `max_parallel_workers` workers (default 2) run at once. PRs over the limit wait and start oldest first when a worker frees up. A change on a PR whose worker is running goes to that worker.
+- Workers push only to the PR's own head branch, never force-push, and write replies as drafts in your pending review. You submit the review. They never open, merge, or close a PR.
+
+## Actions
+
+Each kind of change has an action, set under `actions` in the config.
+
+| Kind | Default action | What happens |
+|---|---|---|
+| `conflict` | `merge_base` | A worker merges the base branch into the PR (merge, not rebase), runs the checks, and pushes. If resolving needs a design decision, it aborts the merge and reports |
+| `ci_failed` | `fix_ci` | A worker reads the failed logs, fixes the cause, and pushes. A failure the PR did not cause (an outage or a flaky test) is only reported |
+| `comment` | `triage_comments` | A worker fixes the small, clear requests, and drafts a reply to every thread in your pending review. A comment that only agrees gets a thumbs-up reaction |
+
+Any of `merge_base`, `fix_ci`, and `triage_comments` works for any kind. Two more values:
+
+- `notify`: the agent tells you about the change and starts no worker.
+- `ignore`: the precheck records the change and wakes nobody.
+
+For behavior specific to your project, such as handling an AI reviewer's comments, rerunning CI, or assigning reviewers, write a project skill and set the action to `skill:<name>`. The worker then runs that skill on the change, under the same rules. Nothing project-specific is built in.
+
+## Requirements
+
+- Python 3 (standard library only)
+- The GitHub CLI (`gh`), logged in with `gh auth login` as you
+- The Orca CLI (`orca`)
+
+## Install
+
+Run it with the bot's home.
+
+```bash
+orca-bots/automations/hitman-github-pr/install.sh ~/.orca/bots/<bot>
+```
+
+- Creates links to this folder at `<bot home>/skills/hitman-github-pr` and `<bot home>/scripts/hitman-github-pr`.
+- Copies `config.example.yaml` to `<bot home>/config/hitman-github-pr.yaml` if that file does not exist.
+- Gives the same result however many times it runs. It never writes where a file other than its link already exists.
+
+## Configuration
+
+Edit `<bot home>/config/hitman-github-pr.yaml`. The comments in `config.example.yaml` explain each key.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `repositories` | none (required) | Watch your open PRs in these repositories (`OWNER/REPO`). A repository that does not exist or that you cannot read stops the precheck with exit code 10 |
+| `exclude.labels` | none | PRs with one of these labels wake nobody |
+| `exclude.branches` | none | PRs whose head branch matches one of these globs (such as `release/*`) wake nobody |
+| `exclude.drafts` | `"false"` | `"true"` makes draft PRs wake nobody |
+| `comment_authors` | everyone but you | Only comments from these logins count. `name[bot]` matches `name`, case does not matter, and your own comments never count |
+| `actions` | as in [Actions](#actions) | The action for each kind of change |
+| `max_parallel_workers` | 2 | Workers running at once |
+| `state_dir` | `state/hitman-github-pr` | Where the state files go, relative to the bot's home |
+
+An excluded PR is still tracked: its changes are recorded and wake nobody, so removing an exclusion later does not replay them.
+
+Then run the precheck by hand once.
+
+```bash
+cd ~/.orca/bots/<bot>
+python3 scripts/hitman-github-pr/precheck.py --home .
+```
+
+The first run records what is on your PRs now (conflicts, failing checks, comments) as the baseline and wakes nobody. Only changes after it wake the agent.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Wrote `state/hitman-github-pr/pending.json` |
+| 1 | Nothing to do, a run is in progress, or the baseline was recorded |
+| 2 | Usage error |
+| 10 | Config error, or a configured repository does not exist or is not readable |
+| 11 | `gh` is not logged in |
+| 12 | `gh` is missing or failed, or GitHub returned an error |
+
+When it stops with 10 or above, the reason stays in `state/hitman-github-pr/stop.json`.
+
+## What one call reads
+
+Each run is one GraphQL call that costs about 7 rate-limit points, so a run every minute uses about 420 of the 5000 points an hour. A PR that the search no longer returns costs one more small call on that run, to confirm whether it closed. A closed or merged PR is dropped from the state and wakes nobody.
+
+| What | Cap |
+|---|---|
+| Open PRs | the 20 most recently updated (the precheck prints a warning when you have more) |
+| Check runs and statuses on the head commit | 100 |
+| PR comments | the newest 30 |
+| Reviews | the newest 30 |
+| Review threads | the newest 30, with the newest 10 comments each |
+
+A new comment is always among the newest, so the caps miss one only when more than the cap arrive between two runs. A cancelled check is not a failure. A review counts as a comment only when it has a body.
+
+## Register the Automation
+
+Create an Automation that runs in the bot's chat.
+
+```bash
+orca automations create --bot <bot> --name "Watch my PRs" \
+  --trigger "*/5 * * * *" \
+  --precheck "$HOME/.orca/bots/<bot>/scripts/hitman-github-pr/automation-precheck.sh $HOME/.orca/bots/<bot>" \
+  --prompt "/hitman-github-pr"
+```
+
+`automation-precheck.sh` wakes the agent only when there is a change, when a worker slot frees up for a waiting PR, or when the precheck has newly stopped. The agent tells you the stop reason once. While it stays stopped for the same reason, it does not wake the agent.
+
+## State files
+
+All in `state/hitman-github-pr/`.
+
+| File | Written by | Holds |
+|---|---|---|
+| `seen.json` | the precheck only | Each open PR's last mergeable state, reported CI failures for its head commit, and the comments seen |
+| `workers.json` | `state.py` only | One record per PR with a worker: `queued` or `running`, its events, its item, and its dispatch |
+| `pending.json` | the precheck | The events of one run, waiting for the agent |
+| `processing.json` | `state.py claim` | The events the agent is working on |
+| `stop.json` | the precheck | Why it stopped, and whether the agent told you |
+
+When a worker stops without finishing, run `python3 scripts/hitman-github-pr/state.py --home . done <OWNER/REPO#N>` to free its slot.
+
+## Tests
+
+```bash
+./dev/test-hitman-github-pr.sh
+```
+
+They never call GitHub. `tests/fake_gh.py` stands in for `gh`, first on `PATH`.
