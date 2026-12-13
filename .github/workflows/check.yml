@@ -4,15 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  # macOS minutes count ten times against the Actions quota, so push and
-  # pull_request run Linux only. Run this by hand to check on macOS.
-  workflow_dispatch:
-    inputs:
-      os:
-        description: Runner to check on
-        type: choice
-        options: [ubuntu-latest, macos-latest]
-        default: ubuntu-latest
 
 permissions:
   contents: read
@@ -29,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ["${{ inputs.os || 'ubuntu-latest' }}"]
+        os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:

@@ -56,7 +56,8 @@ esac
 GH
 chmod +x "$SANDBOX/bin/gh"
 
-GREEN_RUNS="check-repo (ubuntu-latest)${TAB}completed${TAB}success
+GREEN_RUNS="check-repo (macos-latest)${TAB}completed${TAB}success
+check-repo (ubuntu-latest)${TAB}completed${TAB}success
 Workflow audit (zizmor)${TAB}completed${TAB}success
 Secret scan (gitleaks)${TAB}completed${TAB}success
 Auto-merge (owner)${TAB}in_progress${TAB}

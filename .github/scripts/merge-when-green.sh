@@ -14,7 +14,8 @@ set -euo pipefail
 
 : "${REPO:?}" "${PR_NUMBER:?}" "${HEAD_SHA:?}"
 POLL_SECONDS="${POLL_SECONDS:-20}"
-REQUIRED='check-repo (ubuntu-latest)
+REQUIRED='check-repo (macos-latest)
+check-repo (ubuntu-latest)
 Workflow audit (zizmor)
 Secret scan (gitleaks)'
 # orca-build.yml runs only when one of its paths changes, so its check is
