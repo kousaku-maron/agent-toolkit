@@ -778,7 +778,11 @@ function read_mcp(tool, input,   name, on, op, repo, r, title, hast) {
 #   CALL_TOOL  "shell" for a shell command, whose text is CALL_CMD; the
 #              Claude-style "mcp__<server>__<tool>" for an MCP tool, whose JSON
 #              arguments are CALL_INPUT; "" or another name for any other tool
-# claude-codex (Claude Code, Codex): {"tool_name", "tool_input", "cwd"}.
+# claude-codex (Claude Code, Codex, Grok Build): {"tool_name", "tool_input",
+#   "cwd"}. Grok Build sends its own names in the same fields: the shell tool is
+#   run_terminal_command (terminal UI) or Shell (desktop app), with
+#   tool_input.working_directory, and an MCP tool is <server>__<tool> with its
+#   arguments in tool_input.tool_input.
 # antigravity: {"toolCall": {"name", "args"}, "cwd"}. A shell command is
 #   run_command with args CommandLine and Cwd. An MCP tool is call_mcp_tool with
 #   args ServerName, ToolName and Arguments (an object, or JSON in a string), or
@@ -804,8 +808,14 @@ function read_call(payload, harness,   call, args, name, v) {
     CWD = jstr(payload, "cwd")
     name = jstr(payload, "tool_name")
     CALL_INPUT = substr(payload, index(payload, "\"tool_input\""))
-    if (name == "Bash") { CALL_TOOL = "shell"; CALL_CMD = jstr(CALL_INPUT, "command") }
-    else CALL_TOOL = name
+    if (name == "Bash" || name == "run_terminal_command" || name == "Shell") {
+      CALL_TOOL = "shell"; CALL_CMD = jstr(CALL_INPUT, "command")
+      if ((v = jtopstr(jtop(payload, "tool_input"), "working_directory")) != "") CWD = v
+    } else if (name !~ /^mcp__/ && name ~ /.__./) {
+      CALL_TOOL = "mcp__" name
+      v = jtop(payload, "tool_input")
+      CALL_INPUT = jtop(v, "tool_input") != "" ? jtop(v, "tool_input") : v
+    } else CALL_TOOL = name
   }
   if (CWD == "") CWD = ENVIRON["PWD"]
 }

@@ -201,6 +201,12 @@ expect deny "ja-pr: Antigravity call_mcp_tool comment in English, Arguments in a
 expect deny "ja-pr: Antigravity eager MCP update with an English body is blocked" '{"toolCall":{"name":"mcp_github_update_pull_request","args":{"pullNumber":3,"body":"## Why\nThis fixes login."}},"cwd":"/w"}'
 expect allow "ja-pr: Antigravity call_mcp_tool create in Japanese passes" '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"create_pull_request","Arguments":{"title":"ログインを直す","body":"## Why\nログインに失敗する。"}}},"cwd":"/w"}'
 expect allow "ja-pr: Antigravity call_mcp_tool of another tool passes" '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"context7","ToolName":"resolve_library_id","Arguments":{"libraryName":"Fix login now please"}}},"cwd":"/w"}'
+# Grok Build runs the .claude/settings.json entry with its own names in
+# tool_name and tool_input: run_terminal_command, and <server>__<tool> with the
+# arguments in tool_input.tool_input (recorded from Grok Build 2.0.21).
+expect deny "ja-pr: Grok: an English title is blocked" '{"hookEventName":"pre_tool_use","cwd":"/w","toolName":"run_terminal_command","toolInput":{"command":"gh pr create --title \"Fix login\" --body \"本文\""},"hook_event_name":"PreToolUse","tool_name":"run_terminal_command","tool_input":{"command":"gh pr create --title \"Fix login\" --body \"本文\"","description":"d"}}'
+expect deny "ja-pr: Grok: an MCP comment in English is blocked" '{"hookEventName":"pre_tool_use","cwd":"/w","toolName":"github__add_issue_comment","toolInput":{"tool_name":"github__add_issue_comment","tool_input":{"issue_number":3,"body":"Thanks, this looks good"}},"tool_name":"github__add_issue_comment","tool_input":{"tool_name":"github__add_issue_comment","tool_input":{"issue_number":3,"body":"Thanks, this looks good"}}}'
+expect allow "ja-pr: Grok: an MCP pull request in Japanese passes" '{"hookEventName":"pre_tool_use","cwd":"/w","toolName":"github__create_pull_request","toolInput":{"tool_name":"github__create_pull_request","tool_input":{"title":"ログインを直す","body":"## Why\nログインに失敗する。"}},"tool_name":"github__create_pull_request","tool_input":{"tool_name":"github__create_pull_request","tool_input":{"title":"ログインを直す","body":"## Why\nログインに失敗する。"}}}'
 
 # Antigravity: run_command with CommandLine and Cwd
 expect deny "ja-pr: Antigravity: an English title is blocked" "$(agy_input 'gh pr create --title \"Fix login\" --body \"本文\"')"

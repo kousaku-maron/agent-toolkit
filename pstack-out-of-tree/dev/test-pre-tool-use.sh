@@ -73,6 +73,20 @@ agy_mcp() {
   esac
 }
 
+# grok_input <command> <working_directory or ""> <cwd>: the PreToolUse input
+# Grok Build 2.0.21 sends for its shell tool, recorded live; it holds both the
+# camelCase and the snake_case fields. grok_mcp <tool mcp__<server>__<name>>
+# <arguments JSON> <cwd>: the same for an MCP tool, named <server>__<name>.
+grok_input() {
+  local ti
+  ti='{"command":"'"$1"'"'"${2:+,\"working_directory\":\"$2\"}"',"description":"d"}'
+  printf '{"hookEventName":"pre_tool_use","sessionId":"s","cwd":"%s","workspaceRoot":"%s","permissionMode":"default","toolName":"run_terminal_command","toolUseId":"call_1","toolInput":%s,"toolInputTruncated":false,"hook_event_name":"PreToolUse","session_id":"s","permission_mode":"default","tool_name":"run_terminal_command","tool_input":%s,"tool_use_id":"call_1"}' "$3" "$3" "$ti" "$ti"
+}
+grok_mcp() {
+  local name="${1#mcp__}" ti
+  ti='{"tool_name":"'"$name"'","tool_input":'"$2"'}'
+  printf '{"hookEventName":"pre_tool_use","sessionId":"s","cwd":"%s","workspaceRoot":"%s","permissionMode":"default","toolName":"%s","toolUseId":"call_1","toolInput":%s,"toolInputTruncated":false,"hook_event_name":"PreToolUse","session_id":"s","permission_mode":"default","tool_name":"%s","tool_input":%s,"tool_use_id":"call_1"}' "$3" "$3" "$name" "$ti" "$name" "$ti"
+}
 expect() {
   # expect <want> <harness> <description> <command> <cwd>
   local input got
@@ -137,6 +151,24 @@ for form in lazy lazy-string eager; do
   got="$(decision antigravity "$(agy_mcp "$form" mcp__context7__resolve_library_id '{"libraryName":"react"}' "$W")")"
   if [[ "$got" == allow ]]; then pass "Antigravity $form: another MCP tool passes"; else fail "Antigravity $form: another MCP tool passes (got $got)"; fi
 done
+# Grok Build runs the .claude/settings.json entry (harness claude) with its own
+# tool names, and honors the Claude Code decision, ask included.
+grok() {
+  # grok <want> <description> <input>
+  local got
+  got="$(decision claude "$3")"
+  if [[ "$got" == "$1" ]]; then pass "Grok: $2"; else fail "Grok: $2 (got $got, want $1)"; fi
+}
+grok deny "gh pr view at the wrapper root is denied" "$(grok_input 'gh pr view' '' "$W")"
+grok deny "gh pr view with working_directory at the wrapper root is denied" "$(grok_input 'gh pr view' "$W" "$W/app")"
+grok allow "gh pr view with working_directory in the team repo passes" "$(grok_input 'gh pr view' "$W/app" "$W")"
+grok ask "gh pr merge asks" "$(grok_input 'gh pr merge 3' "$W/app" "$W")"
+grok ask "git push --force asks" "$(grok_input 'git push --force' '' "$W/app")"
+grok allow "git status passes" "$(grok_input 'git status' '' "$W")"
+grok ask "an MCP merge tool asks" "$(grok_mcp mcp__gh__merge_pull_request '{"owner":"o","repo":"team","pullNumber":3}' "$W")"
+grok allow "an MCP read passes" "$(grok_mcp mcp__gh__pull_request_read '{"owner":"o","repo":"team","pullNumber":3}' "$W")"
+grok allow "another tool passes" '{"hookEventName":"pre_tool_use","cwd":"'"$W"'","toolName":"read_file","toolInput":{"path":"a"},"tool_name":"read_file","tool_input":{"path":"a"}}'
+grok deny "the desktop app's Shell tool is read too" '{"conversation_id":"c","hook_event_name":"preToolUse","workspace_roots":["'"$W"'"],"tool_name":"Shell","tool_input":{"command":"gh pr view","working_directory":"'"$W"'"},"tool_use_id":"t","cwd":"'"$W"'"}'
 # The working directory is the top-level cwd: an MCP argument named cwd or Cwd
 # does not move it out of the wrapper.
 got="$(decision antigravity '{"toolCall":{"id":"t1","name":"mcp_github_merge_pull_request","args":{"owner":"o","repo":"r","pullNumber":3,"cwd":"/tmp"}},"stepIdx":3,"cwd":"'"$W"'"}')"
@@ -177,6 +209,8 @@ mcp() {
     got="$(decision antigravity "$(agy_mcp "$form" "$3" "$4" "$W")")"
     if [[ "$got" == "$1" ]]; then pass "text: antigravity $form: $2"; else fail "text: antigravity $form: $2 (got $got, want $1)"; fi
   done
+  got="$(decision claude "$(grok_mcp "$3" "$4" "$W")")"
+  if [[ "$got" == "$1" ]]; then pass "text: grok: $2"; else fail "text: grok: $2 (got $got, want $1)"; fi
 }
 
 text deny "a gh pr create body that names the runner" "gh pr create --title x --body '$BAD'"
