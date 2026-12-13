@@ -1,149 +1,190 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tests .github/scripts/merge-owner-pr.sh and merge-when-green.sh against a fake
-# gh: which file lists the allowlist accepts, and when the scripts wait,
-# merge, or leave the pull request alone.
+# Tests .github/scripts/auto-merge-gate.sh and .github/workflows/auto-merge.yml
+# against a fake gh that keeps the pull request's Auto-merge and label state:
+# which pull requests get Auto-merge turned on, which get it turned off, and
+# when the gate changes nothing.
 #
 #   ./dev/test-auto-merge.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/lib/system-bash.sh"
 ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
-OWNER="$ROOT/.github/scripts/merge-owner-pr.sh"
-GREEN="$ROOT/.github/scripts/merge-when-green.sh"
+GATE="$ROOT/.github/scripts/auto-merge-gate.sh"
+WF="$ROOT/.github/workflows/auto-merge.yml"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 export HOME="$SANDBOX/home"
 mkdir -p "$HOME" "$SANDBOX/bin"
-export PATH="$SANDBOX/bin:$PATH" REPO=o/r PR_NUMBER=7 HEAD_SHA=abc123 POLL_SECONDS=0
+export PATH="$SANDBOX/bin:$PATH" REPO=o/r PR_NUMBER=7 HEAD_SHA=abc123 OWNER=o
 FAILURES=0
-TAB="$(printf '\t')"
 
-# The fake gh prints what the real one prints after --jq. FAKE/files holds
-# "<status>\t<changed lines>\t<path>" lines, whose line counts add up to the
-# pull request's total. FAKE/runs.<n> holds the check runs for the n-th poll
-# (the last one repeats), and every merge call is appended to FAKE/merged.
+# The fake gh prints what the real one prints after --jq. The pull request is
+# FAKE/<field> files: head_sha, author, head_repo, base, draft, needs_review, count
+# (overrides the file count), other_commits (the commits that are not verified
+# Dependabot ones), and files ("<status>\t<lines>\t<path>" lines).
+# FAKE/auto and FAKE/labeled exist while Auto-merge is on and the auto-merge
+# label is set; the fake's merge and label calls change them. FAKE/rules holds
+# the number of required checks in main's rules. Every write is appended to
+# FAKE/calls.
 FAKE="$SANDBOX/fake"
 export FAKE
 cat > "$SANDBOX/bin/gh" <<'GH'
 #!/usr/bin/env bash
 set -euo pipefail
+get() { cat "$FAKE/$1" 2>/dev/null || echo "$2"; }
+has() { if [ -f "$FAKE/$1" ]; then echo true; else echo false; fi; }
 case "$*" in
-  "api repos/o/r/pulls/7 "*)
-    # changed_files and additions + deletions; FAKE/count overrides the count.
+  "api repos/o/r/pulls/7 --jq "*)
     if [ -f "$FAKE/api-down" ]; then echo "fake gh: HTTP 502" >&2; exit 1; fi
-    count=$(cat "$FAKE/count" 2>/dev/null || grep -c . "$FAKE/files" || true)
-    printf '%s\t%s\n' "$count" "$(awk -F'\t' '{ n += $2 } END { print n + 0 }' "$FAKE/files")"
+    count=$(get count "$(grep -c . "$FAKE/files" || true)")
+    lines=$(awk -F'\t' '{ n += $2 } END { print n + 0 }' "$FAKE/files")
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(get head_sha abc123)" "$(get author o)" "$(get head_repo o/r)" \
+      "$(get base main)" "$(get draft false)" "$(get needs_review false)" \
+      "$(has labeled)" "$(has auto)" "$count" "$lines"
     ;;
-  "api --paginate repos/o/r/pulls/7/files?per_page=100 --jq .[].filename") cut -f3 "$FAKE/files" ;;
-  "api --paginate repos/o/r/pulls/7/files?per_page=100 "*) cut -f1,3 "$FAKE/files" ;;
-  "api --paginate repos/o/r/commits/abc123/check-runs?per_page=100 "*)
-    n=$(($(cat "$FAKE/polls") + 1))
-    echo "$n" > "$FAKE/polls"
-    # A script that would wait forever fails the test instead of hanging it.
-    if [ "$n" -gt 20 ]; then echo "fake gh: still polling" >&2; exit 3; fi
-    while [ ! -f "$FAKE/runs.$n" ]; do n=$((n - 1)); done
-    cat "$FAKE/runs.$n"
-    ;;
-  "pr merge "*)
-    # Stands in for a push during the wait: --match-head-commit no longer matches.
-    if [ -f "$FAKE/moved" ]; then echo "head moved" >&2; exit 1; fi
-    echo "$*" >> "$FAKE/merged"
-    ;;
+  "api --paginate repos/o/r/pulls/7/files?per_page=100 --jq "*)
+    if [ -f "$FAKE/lists-down" ]; then echo "fake gh: HTTP 502" >&2; exit 1; fi
+    cut -f1,3 "$FAKE/files" ;;
+  # The commits that are not verified Dependabot ones.
+  "api --paginate repos/o/r/pulls/7/commits?per_page=100 --jq "*)
+    if [ -f "$FAKE/lists-down" ]; then echo "fake gh: HTTP 502" >&2; exit 1; fi
+    get other_commits "" ;;
+  "api repos/o/r/rules/branches/main --jq "*) get rules 5 ;;
+  "pr merge 7 --repo o/r --auto "*) echo "$*" >> "$FAKE/calls"; touch "$FAKE/auto" ;;
+  "pr merge 7 --repo o/r --disable-auto") echo "$*" >> "$FAKE/calls"; rm -f "$FAKE/auto" ;;
+  "api --method POST repos/o/r/issues/7/labels -f labels[]=auto-merge --silent")
+    echo "label +" >> "$FAKE/calls"; touch "$FAKE/labeled" ;;
+  "api --method DELETE repos/o/r/issues/7/labels/auto-merge --silent")
+    echo "label -" >> "$FAKE/calls"; rm -f "$FAKE/labeled" ;;
   *) echo "fake gh: unexpected: $*" >&2; exit 2 ;;
 esac
 GH
 chmod +x "$SANDBOX/bin/gh"
 
-GREEN_RUNS="check-repo (macos-latest)${TAB}completed${TAB}success
-check-repo (ubuntu-latest)${TAB}completed${TAB}success
-Workflow audit (zizmor)${TAB}completed${TAB}success
-Secret scan (gitleaks)${TAB}completed${TAB}success
-Auto-merge (owner)${TAB}in_progress${TAB}
-Auto-merge (Dependabot)${TAB}completed${TAB}skipped"
+# f <status> <path> [<lines>]: one line of the fake file list.
+f() { printf '%s\t%s\t%s\n' "$1" "${3:-1}" "$2"; }
 
-# scenario <script> <files> <runs.1> [<runs.2> ...]: runs <script> against a
-# fresh fake and sets RC, OUT, MERGED and POLLS.
-scenario() {
-  local script="$1" files="$2" n=1
-  shift 2
+# fresh <files>: a new fake pull request. Each VAR=value in the environment
+# named after a FAKE field (HEAD_SHA_NOW, AUTHOR, OTHER_COMMITS, HEAD_REPO, BASE, DRAFT, NEEDS_REVIEW, COUNT,
+# RULES) sets that field; AUTO=1 starts with Auto-merge on and the label set.
+fresh() {
   rm -rf "$FAKE"
   mkdir -p "$FAKE"
-  printf '%s\n' "$files" | sed '/^$/d' > "$FAKE/files"
-  echo 0 > "$FAKE/polls"
-  for runs in "$@"; do
-    printf '%s\n' "$runs" > "$FAKE/runs.$n"
-    n=$((n + 1))
-  done
-  [ -z "${MOVED:-}" ] || touch "$FAKE/moved"
+  printf '%s\n' "$1" | sed '/^$/d' > "$FAKE/files"
+  [ -z "${HEAD_SHA_NOW:-}" ] || echo "$HEAD_SHA_NOW" > "$FAKE/head_sha"
+  [ -z "${AUTHOR:-}" ] || echo "$AUTHOR" > "$FAKE/author"
+  [ -z "${OTHER_COMMITS:-}" ] || echo "$OTHER_COMMITS" > "$FAKE/other_commits"
+  [ -z "${HEAD_REPO:-}" ] || echo "$HEAD_REPO" > "$FAKE/head_repo"
+  [ -z "${BASE:-}" ] || echo "$BASE" > "$FAKE/base"
+  [ -z "${DRAFT:-}" ] || echo "$DRAFT" > "$FAKE/draft"
+  [ -z "${NEEDS_REVIEW:-}" ] || echo "$NEEDS_REVIEW" > "$FAKE/needs_review"
   [ -z "${COUNT:-}" ] || echo "$COUNT" > "$FAKE/count"
+  [ -z "${RULES:-}" ] || echo "$RULES" > "$FAKE/rules"
   [ -z "${API_DOWN:-}" ] || touch "$FAKE/api-down"
-  OUT="$("$script" 2>&1)" && RC=0 || RC=$?
-  MERGED="$(cat "$FAKE/merged" 2>/dev/null || true)"
-  POLLS="$(cat "$FAKE/polls")"
+  [ -z "${LISTS_DOWN:-}" ] || touch "$FAKE/lists-down"
+  [ -z "${AUTO:-}" ] || touch "$FAKE/auto" "$FAKE/labeled"
 }
 
-expect() {
-  # expect <merged|skipped|refused> <description> <script> <files> <runs...>
-  local want="$1" name="$2" got
-  shift 2
-  scenario "$@"
-  if [ -n "$MERGED" ] && [ "$RC" -eq 0 ]; then got=merged
-  elif [ -z "$MERGED" ] && [ "$RC" -eq 0 ]; then got=skipped
-  elif [ -z "$MERGED" ]; then got=refused
-  else got="merged but exited $RC"
+# run_cmd <command...>: runs it against the current fake, setting RC, OUT, GOT.
+# GOT is what the run did: on (turned Auto-merge on and set the label), off
+# (turned it off and removed the label), none (no write), or refused (exited
+# non-zero without a write). Anything else is spelled out.
+run_cmd() {
+  rm -f "$FAKE/calls"
+  OUT="$("$@" 2>&1)" && RC=0 || RC=$?
+  CALLS="$(cat "$FAKE/calls" 2>/dev/null || true)"
+  if [ "$RC" -eq 0 ] && [ "$CALLS" = "pr merge 7 --repo o/r --auto --merge --match-head-commit abc123
+label +" ]; then GOT=on
+  elif [ "$RC" -eq 0 ] && [ "$CALLS" = "pr merge 7 --repo o/r --disable-auto
+label -" ]; then GOT=off
+  elif [ "$RC" -eq 0 ] && [ -z "$CALLS" ]; then GOT=none
+  elif [ -z "$CALLS" ]; then GOT=refused
+  else GOT="exit $RC with calls: $(printf '%s' "$CALLS" | tr '\n' ';')"
   fi
-  if [ "$got" = "$want" ]; then
-    echo "ok   - $name"
+}
+
+report() {
+  # report <want> <description>
+  if [ "$GOT" = "$1" ]; then
+    echo "ok   - $2"
   else
-    echo "FAIL - $name (want $want, got $got)"
+    echo "FAIL - $2 (want $1, got $GOT)"
     printf '%s\n' "$OUT" | sed 's/^/       /'
     FAILURES=$((FAILURES + 1))
   fi
 }
 
-# f <status> <path> [<lines>]: one line of the fake file list.
-f() { printf '%s\t%s\t%s\n' "$1" "${3:-1}" "$2"; }
-# An orca-build/ change also waits for the extension check, so these runs have it.
-ALL_GREEN="$GREEN_RUNS
-Extension (orca-build)${TAB}completed${TAB}success"
-allow() { expect "$1" "allowlist: $2" "$OWNER" "$3" "$ALL_GREEN"; }
+# expect <on|off|none|refused> <description> <files>: the gate on a fresh fake.
+expect() {
+  fresh "$3"
+  run_cmd "$GATE"
+  report "$1" "$2"
+}
 
-# The allowlist.
-allow merged "the root README" "$(f modified README.md)"
-allow merged "READMEs in several folders" "$(f modified README.ja.md; f added skills/README.md)"
-allow merged "orca-build/ source and its README" "$(f modified orca-build/src/extension.ts; f modified orca-build/README.md)"
-allow merged "a skill in skills/mstack/" "$(f modified skills/mstack/skills/capture/SKILL.md; f added skills/mstack/skills/capture/scripts/new.mjs)"
-allow skipped "a README and another file" "$(f modified README.md; f modified dev/run-all.sh)"
-allow skipped "AGENTS.md" "$(f modified AGENTS.md)"
-allow skipped "CLAUDE.md beside a README" "$(f modified README.md; f modified CLAUDE.md)"
-allow skipped "AGENTS.md in skills/mstack/" "$(f added skills/mstack/AGENTS.md)"
-allow skipped "orca-build/package.json" "$(f modified orca-build/src/extension.ts; f modified orca-build/package.json)"
-allow skipped "orca-build/package-lock.json" "$(f modified orca-build/package-lock.json)"
-allow skipped "a lockfile in skills/mstack/" "$(f added skills/mstack/skills/capture/pnpm-lock.yaml)"
-allow skipped "a dot file in orca-build/" "$(f modified orca-build/.vscodeignore)"
-allow skipped "the plugin manifest" "$(f modified skills/mstack/.claude-plugin/plugin.json)"
-allow skipped "the marketplace" "$(f modified .claude-plugin/marketplace.json)"
-allow skipped "a workflow" "$(f modified .github/workflows/check.yml)"
-allow skipped "a README in .github/" "$(f added .github/README.md)"
-allow skipped "a SKILL.md in another plugin" "$(f modified skills/other/skills/x/SKILL.md)"
-allow skipped "a README in another plugin" "$(f modified skills/other/README.md)"
-allow skipped "a removed README" "$(f removed skills/README.md)"
-allow skipped "a removed orca-build/ file" "$(f removed orca-build/src/old.ts)"
-allow skipped "a renamed skills/mstack/ file" "$(f renamed skills/mstack/skills/capture/scripts/b.mjs)"
-allow skipped "a mode-only change" "$(f changed README.md)"
-allow skipped "another Markdown file at the root" "$(f added NOTES.md)"
-allow skipped "a file only named like a README" "$(f added README.md.sh)"
-allow skipped "the framework README" "$(f modified pstack-out-of-tree/README.md)"
-allow skipped "a recipe README" "$(f modified pstack-out-of-tree/recipes/ja-pr/README.md)"
-allow skipped "a README in playbooks/" "$(f added pstack-out-of-tree/playbooks/README.md)"
-allow skipped "no files" ""
-allow merged "300 changed lines" "$(f modified README.md 120; f modified orca-build/src/a.ts 180)"
-allow skipped "301 changed lines" "$(f modified README.md 121; f modified orca-build/src/a.ts 180)"
-COUNT=3001 allow skipped "a file list cut short by GitHub" "$(f modified README.md)"
-API_DOWN=1 allow refused "no counts from GitHub" "$(f modified README.md)"
-scenario "$OWNER" "$(f modified README.md; f modified AGENTS.md; f modified CLAUDE.md)" "$ALL_GREEN"
+# The allowlist. Every pull request starts with Auto-merge on, so a rejected
+# file list shows that the gate turns it off.
+allow() { AUTO=1 expect "$1" "allowlist: $2" "$3"; }
+allow on "the root README" "$(f modified README.md)"
+allow on "READMEs in several folders" "$(f modified README.ja.md; f added skills/README.md)"
+allow on "orca-build/ source and its README" "$(f modified orca-build/src/extension.ts; f modified orca-build/README.md)"
+allow on "a skill in skills/mstack/" "$(f modified skills/mstack/skills/capture/SKILL.md; f added skills/mstack/skills/capture/scripts/new.mjs)"
+allow off "a README and another file" "$(f modified README.md; f modified dev/run-all.sh)"
+allow off "AGENTS.md" "$(f modified AGENTS.md)"
+allow off "CLAUDE.md beside a README" "$(f modified README.md; f modified CLAUDE.md)"
+allow off "AGENTS.md in skills/mstack/" "$(f added skills/mstack/AGENTS.md)"
+allow off "orca-build/package.json" "$(f modified orca-build/src/extension.ts; f modified orca-build/package.json)"
+allow off "orca-build/package-lock.json" "$(f modified orca-build/package-lock.json)"
+allow off "a lockfile in skills/mstack/" "$(f added skills/mstack/skills/capture/pnpm-lock.yaml)"
+allow off "a dot file in orca-build/" "$(f modified orca-build/.vscodeignore)"
+allow off "the plugin manifest" "$(f modified skills/mstack/.claude-plugin/plugin.json)"
+allow off "the marketplace" "$(f modified .claude-plugin/marketplace.json)"
+allow off "a workflow" "$(f modified .github/workflows/check.yml)"
+allow off "the ruleset" "$(f modified .github/rulesets/main.json)"
+allow off "a README in .github/" "$(f added .github/README.md)"
+allow off "a SKILL.md in another plugin" "$(f modified skills/other/skills/x/SKILL.md)"
+allow off "a README in another plugin" "$(f modified skills/other/README.md)"
+allow off "a removed README" "$(f removed skills/README.md)"
+allow off "a removed orca-build/ file" "$(f removed orca-build/src/old.ts)"
+allow off "a renamed skills/mstack/ file" "$(f renamed skills/mstack/skills/capture/scripts/b.mjs)"
+allow off "a mode-only change" "$(f changed README.md)"
+allow off "another Markdown file at the root" "$(f added NOTES.md)"
+allow off "a file only named like a README" "$(f added README.md.sh)"
+allow off "the framework README" "$(f modified pstack-out-of-tree/README.md)"
+allow off "a recipe README" "$(f modified pstack-out-of-tree/recipes/ja-pr/README.md)"
+allow off "a README in playbooks/" "$(f added pstack-out-of-tree/playbooks/README.md)"
+allow off "no files" ""
+allow on "300 changed lines" "$(f modified README.md 120; f modified orca-build/src/a.ts 180)"
+allow off "301 changed lines" "$(f modified README.md 121; f modified orca-build/src/a.ts 180)"
+COUNT=3001 allow off "a file list cut short by GitHub" "$(f modified README.md)"
+
+# The pull request itself. Each starts with Auto-merge on and an allowed file.
+README="$(f modified README.md)"
+AUTO=1 HEAD_SHA_NOW=def456 expect off "a head that moved after the event" "$README"
+AUTO=1 HEAD_REPO=fork/r expect off "a branch from a fork" "$README"
+AUTO=1 BASE=release expect off "a base other than main" "$README"
+AUTO=1 DRAFT=true expect off "a draft" "$README"
+AUTO=1 NEEDS_REVIEW=true expect off "the needs-review label" "$README"
+AUTO=1 AUTHOR=someone expect off "an author who is neither the owner nor Dependabot" "$README"
+AUTO=1 AUTHOR=o-impostor expect off "an author whose name only starts like the owner's" "$README"
+WORKFLOW="$(f modified .github/workflows/check.yml)"
+AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch expect on "Dependabot: a patch update" "$WORKFLOW"
+AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-minor expect on "Dependabot: a minor update" "$(f modified orca-build/package.json)"
+AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-major expect off "Dependabot: a major update" "$WORKFLOW"
+AUTO=1 AUTHOR='dependabot[bot]' expect off "Dependabot: an update fetch-metadata could not verify" "$WORKFLOW"
+AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch OTHER_COMMITS=def456 expect off "Dependabot: a later commit by someone else" "$WORKFLOW"
+AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch NEEDS_REVIEW=true expect off "Dependabot: the needs-review label" "$WORKFLOW"
+AUTO=1 UPDATE_TYPE=version-update:semver-patch expect off "the owner: an update type does not widen the allowlist" "$WORKFLOW"
+
+# What the gate writes.
+expect none "a rejected pull request with Auto-merge off is left alone" "$(f modified AGENTS.md)"
+RULES=0 expect none "no required check on main: nothing is turned on" "$README"
+AUTO=1 LISTS_DOWN=1 expect off "no file list from GitHub: Auto-merge goes off" "$README"
+AUTO=1 LISTS_DOWN=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch expect off "Dependabot: no commit list from GitHub: Auto-merge goes off" "$WORKFLOW"
+API_DOWN=1 AUTO=1 expect refused "no pull request from GitHub: the run fails before any change" "$README"
+fresh "$(f modified README.md; f modified AGENTS.md; f modified CLAUDE.md)"
+run_cmd "$GATE"
 if printf '%s\n' "$OUT" | grep -qx 'modified CLAUDE.md'; then
   echo "ok   - the notice lists each file outside the allowlist on its own line"
 else
@@ -151,93 +192,89 @@ else
   printf '%s\n' "$OUT" | sed 's/^/       /'
   FAILURES=$((FAILURES + 1))
 fi
-check_merge_call() {
-  if [ "$MERGED" = "pr merge 7 --repo o/r --merge --match-head-commit abc123" ]; then
-    echo "ok   - a merge names the head commit it checked"
-  else
-    echo "FAIL - a merge names the head commit it checked (got '$MERGED')"
-    FAILURES=$((FAILURES + 1))
-  fi
-}
-scenario "$OWNER" "$(f modified README.md)" "$GREEN_RUNS"
-check_merge_call
 
-# Waiting and merging.
-PENDING="$(printf '%s\n' "$GREEN_RUNS" | sed "s/^Secret scan (gitleaks)${TAB}completed${TAB}success\$/Secret scan (gitleaks)${TAB}in_progress${TAB}/")"
-MISSING="$(printf '%s\n' "$GREEN_RUNS" | grep -v '^Workflow audit')"
-FAILED="$(printf '%s\n' "$GREEN_RUNS" | sed "s/^\(check-repo (ubuntu-latest)${TAB}completed${TAB}\)success\$/\1failure/")"
-SKIPPED="$(printf '%s\n' "$GREEN_RUNS" | sed "s/^\(Secret scan (gitleaks)${TAB}completed${TAB}\)success\$/\1skipped/")"
-EXTRA_FAILED="$GREEN_RUNS
-Other check${TAB}completed${TAB}failure"
-
-expect merged "waits for a running check, then merges" "$OWNER" "$(f modified README.md)" "$PENDING" "$PENDING" "$GREEN_RUNS"
-if [ "$POLLS" = 3 ]; then echo "ok   - it polled until the check finished"; else echo "FAIL - it polled until the check finished (polls: $POLLS)"; FAILURES=$((FAILURES + 1)); fi
-expect merged "waits for a required check that has not started" "$OWNER" "$(f modified README.md)" "$MISSING" "$GREEN_RUNS"
-expect refused "a failed check stops the merge" "$OWNER" "$(f modified README.md)" "$FAILED"
-expect refused "a skipped check stops the merge" "$OWNER" "$(f modified README.md)" "$SKIPPED"
-expect refused "a failed check outside the required list stops the merge" "$OWNER" "$(f modified README.md)" "$EXTRA_FAILED"
-expect merged "Dependabot: an update outside orca-build/ merges" "$GREEN" "$(f modified .github/workflows/check.yml)" "$GREEN_RUNS"
-expect merged "Dependabot: an orca-build/ update waits for its extension check" "$GREEN" "$(f modified orca-build/package.json)" "$GREEN_RUNS" "$ALL_GREEN"
-if [ "$POLLS" = 2 ]; then echo "ok   - it waited for the extension check"; else echo "FAIL - it waited for the extension check (polls: $POLLS)"; FAILURES=$((FAILURES + 1)); fi
-MOVED=1 expect refused "a push during the wait stops the merge" "$OWNER" "$(f modified README.md)" "$PENDING" "$GREEN_RUNS"
-expect refused "Dependabot: no changed files refuses" "$GREEN" "" "$GREEN_RUNS"
-
-# The workflow runs the scripts of the base commit, never the pull request's.
-WF="$ROOT/.github/workflows/auto-merge.yml"
-checkouts=$(grep -c 'uses: actions/checkout@' "$WF")
-base_refs=$(grep -cx '          ref: ${{ github.event.pull_request.base.sha }}' "$WF")
-if [ "$checkouts" -eq 2 ] && [ "$base_refs" -eq "$checkouts" ]; then
-  echo "ok   - every checkout in auto-merge.yml takes the base commit"
+# A later push: the same pull request, decided again after a push adds a file
+# outside the allowlist.
+fresh "$README"
+run_cmd "$GATE"
+report on "a later push: the first event turns Auto-merge on"
+printf '%s\n' "$(f modified AGENTS.md)" >> "$FAKE/files"
+run_cmd "$GATE"
+report off "a later push: adding AGENTS.md turns Auto-merge off"
+if [ ! -f "$FAKE/auto" ] && [ ! -f "$FAKE/labeled" ]; then
+  echo "ok   - a later push: Auto-merge and the label end up off"
 else
-  echo "FAIL - every checkout in auto-merge.yml takes the base commit ($base_refs of $checkouts)"
+  echo "FAIL - a later push: Auto-merge and the label end up off"
   FAILURES=$((FAILURES + 1))
 fi
 
-# step <job> <base dir>: runs the run: block of <job>'s last step in
-# auto-merge.yml inside <base dir>, which stands for the base checkout.
+# The workflow runs the script of the base commit, never the pull request's.
+checkouts=$(grep -c 'uses: actions/checkout@' "$WF" || true)
+base_refs=$(grep -cx '          ref: ${{ github.event.pull_request.base.sha }}' "$WF" || true)
+if [ "$checkouts" -eq 1 ] && [ "$base_refs" -eq "$checkouts" ]; then
+  echo "ok   - the checkout in auto-merge.yml takes the base commit"
+else
+  echo "FAIL - the checkout in auto-merge.yml takes the base commit ($base_refs of $checkouts)"
+  FAILURES=$((FAILURES + 1))
+fi
+
+# step <base dir>: runs the run: block of the gate job's last step inside
+# <base dir>, which stands for the base checkout.
 step() {
   local block
-  block=$(awk -v job="  $1:" '
-    $0 == job { in_job = 1; next }
-    in_job && /^  [a-z]/ { in_job = 0 }
-    in_job && /^        run: \|$/ { grab = 1; out = ""; next }
+  block=$(awk '
+    /^        run: \|$/ { grab = 1; out = ""; next }
     grab && /^          / { out = out substr($0, 11) "\n"; next }
     grab { grab = 0 }
     END { printf "%s", out }' "$WF")
-  (cd "$2" && bash -e -c "$block")
+  (cd "$1" && bash -e -c "$block")
 }
-step_case() {
-  # step_case <merged|skipped|refused> <description> <job> <base dir> <files>
-  local want="$1" name="$2" job="$3" base="$4" got
-  rm -rf "$FAKE"
-  mkdir -p "$FAKE"
-  printf '%s\n' "$5" | sed '/^$/d' > "$FAKE/files"
-  echo 0 > "$FAKE/polls"
-  printf '%s\n' "$ALL_GREEN" > "$FAKE/runs.1"
-  OUT="$(step "$job" "$base" 2>&1)" && RC=0 || RC=$?
-  MERGED="$(cat "$FAKE/merged" 2>/dev/null || true)"
-  if [ -n "$MERGED" ] && [ "$RC" -eq 0 ]; then got=merged
-  elif [ -z "$MERGED" ] && [ "$RC" -eq 0 ]; then got=skipped
-  else got=refused
-  fi
-  if [ "$got" = "$want" ]; then
-    echo "ok   - $name"
-  else
-    echo "FAIL - $name (want $want, got $got)"
-    printf '%s\n' "$OUT" | sed 's/^/       /'
-    FAILURES=$((FAILURES + 1))
-  fi
-}
-NO_SCRIPTS="$SANDBOX/base-without-scripts"
-WITH_SCRIPTS="$SANDBOX/base-with-scripts"
-mkdir -p "$NO_SCRIPTS" "$WITH_SCRIPTS/.github"
-cp -R "$ROOT/.github/scripts" "$WITH_SCRIPTS/.github/scripts"
-step_case skipped "owner job: a base without the scripts leaves the pull request alone" owner "$NO_SCRIPTS" "$(f modified README.md)"
-UPDATE_TYPE=version-update:semver-patch step_case skipped "Dependabot job: a base without the scripts leaves the pull request alone" dependabot "$NO_SCRIPTS" "$(f modified orca-build/src/a.ts)"
-step_case merged "owner job: the base scripts merge an allowed change" owner "$WITH_SCRIPTS" "$(f modified README.md)"
-step_case skipped "owner job: a pull request that rewrites the base's allowlist is left for a person" owner "$WITH_SCRIPTS" "$(f modified .github/scripts/merge-owner-pr.sh; f modified README.md)"
-UPDATE_TYPE=version-update:semver-patch step_case merged "Dependabot job: the base scripts merge a patch update" dependabot "$WITH_SCRIPTS" "$(f modified .github/workflows/check.yml)"
-UPDATE_TYPE=version-update:semver-major step_case skipped "Dependabot job: a major update is left for a person" dependabot "$WITH_SCRIPTS" "$(f modified .github/workflows/check.yml)"
+NO_SCRIPT="$SANDBOX/base-without-script"
+WITH_SCRIPT="$SANDBOX/base-with-script"
+mkdir -p "$NO_SCRIPT" "$WITH_SCRIPT/.github"
+cp -R "$ROOT/.github/scripts" "$WITH_SCRIPT/.github/scripts"
+AUTO=1 fresh "$README"
+run_cmd step "$NO_SCRIPT"
+report none "workflow: a base without the script changes nothing"
+fresh "$README"
+run_cmd step "$WITH_SCRIPT"
+report on "workflow: the base script turns Auto-merge on for an allowed change"
+AUTO=1 fresh "$(f modified .github/scripts/auto-merge-gate.sh; f modified README.md)"
+run_cmd step "$WITH_SCRIPT"
+report off "workflow: a pull request that rewrites the base's allowlist is turned off"
+
+# The ruleset requires only checks some workflow job reports, by name.
+RULESET="$ROOT/.github/rulesets/main.json"
+contexts=$(grep -o '"context": "[^"]*"' "$RULESET" | sed 's/^"context": "//; s/"$//')
+missing=""
+while IFS= read -r ctx; do
+  case "$ctx" in
+    "check-repo ("*")")
+      os="${ctx#check-repo (}"
+      os="${os%)}"
+      grep -E '^ +os: \[' "$ROOT/.github/workflows/check.yml" | grep -qF "$os" || missing="$missing $ctx;"
+      ;;
+    *) grep -qxF "    name: $ctx" "$ROOT"/.github/workflows/*.yml || missing="$missing $ctx;" ;;
+  esac
+done <<EOT
+$contexts
+EOT
+if [ -n "$contexts" ] && [ -z "$missing" ]; then
+  echo "ok   - every required check in main.json is a job a workflow runs"
+else
+  echo "FAIL - every required check in main.json is a job a workflow runs (missing:$missing)"
+  FAILURES=$((FAILURES + 1))
+fi
+
+# A gate run that failed, or that has not yet turned Auto-merge off after a
+# push, stops the merge only while the ruleset requires the gate job.
+gate_name=$(sed -n 's/^    name: //p' "$WF")
+if [ -n "$gate_name" ] && printf '%s\n' "$contexts" | grep -qxF "$gate_name"; then
+  echo "ok   - main.json requires the gate job ($gate_name)"
+else
+  echo "FAIL - main.json requires the gate job ('$gate_name')"
+  FAILURES=$((FAILURES + 1))
+fi
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-auto-merge: $FAILURES failure(s)." >&2
