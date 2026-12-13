@@ -22,4 +22,7 @@
 
 `dev/` にあるリポジトリ全体とスキルの検査と、`pstack-out-of-tree/dev/` にあるフレームワークのテストが動きます。`orca-build/` のビルドとテストは含みません。[そちらの npm のコマンド](./orca-build/README.md#開発)を使ってください。CI では、`orca-build/` が変わったときに `.github/workflows/orca-build.yml` が実行し、`.vsix` を成果物として残します。
 
-`.github/workflows/dependabot-auto-merge.yml` は、このリポジトリ自身の actions と `orca-build/` の npm パッケージに対する Dependabot の patch・minor 更新を、PR のほかのチェックがすべて通ったあとにマージします。major 更新は人がマージします。このリポジトリの中だけで動き、wrapper には関係しません。
+`.github/workflows/auto-merge.yml` は、次の 2 種類の PR を、PR のほかのチェックがすべて通ったあとにマージします。このリポジトリの中だけで動き、wrapper には関係しません。
+
+- このリポジトリ自身の actions と `orca-build/` の npm パッケージに対する Dependabot の patch・minor 更新。major 更新は人がマージします。
+- オーナーが `main` に出した、ドラフトでない PR のうち、差分が 300 行以内で、オーナーにしか届かないファイルの追加・変更だけのもの。対象は `orca-build/` と `skills/mstack/` の下のファイルと、人向けの `README.md`・`README.ja.md` です。依存の一覧とロックファイル、`.github/` や `.claude-plugin/` などのドットフォルダ、`AGENTS.md`、`CLAUDE.md`、`pstack-out-of-tree/` の下はすべて人がマージします。一覧は `.github/scripts/merge-owner-pr.sh` の `auto_mergeable` にあります。止めたいときは `needs-review` ラベルを付けます。
