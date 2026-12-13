@@ -29,6 +29,10 @@ class ConnectorError(Exception):
     """Codex could not be started or answered with an error."""
 
 
+class ToolError(ConnectorError):
+    """The tool ran and reported an error, such as a page that does not exist."""
+
+
 class AppServer:
     def __init__(self, codex_home=None, codex_bin=None, client_name="codex-connector", timeout=90):
         env = dict(os.environ)
@@ -111,7 +115,7 @@ class AppServer:
         return []
 
     def call_tool(self, tool, args):
-        """Calls a codex_apps tool and returns its text content; a tool error raises ConnectorError."""
+        """Calls a codex_apps tool and returns its text content; a tool error raises ToolError."""
         if self._thread is None:
             started = self._request("thread/start", {"ephemeral": True, "cwd": tempfile.gettempdir()})
             self._thread = started["thread"]["id"]
@@ -119,7 +123,7 @@ class AppServer:
                                                    "tool": tool, "arguments": args})
         text = "".join(c.get("text", "") for c in r.get("content", []))
         if r.get("isError"):
-            raise ConnectorError(f"{tool}: {text[:500]}")
+            raise ToolError(f"{tool}: {text[:500]}")
         return text
 
     def close(self):
