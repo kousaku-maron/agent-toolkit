@@ -491,6 +491,7 @@ if [[ -n "$WRAPPER_DIR" ]]; then
     sync_wrapper_hook_file .claude/settings.json claude-hooks/worktree-create agent-hooks/pre-tool-use
     sync_wrapper_hook_file .codex/hooks.json agent-hooks/pre-tool-use
     sync_wrapper_hook_file .agents/hooks.json agent-hooks/pre-tool-use
+    sync_wrapper_hook_file .opencode/plugins/pstack-out-of-tree.js opencode/pre-tool-use.mjs
     warn_stale_shim_references
     install_wrapper_git_hooks
     mkdir -p "$WRAPPER_DIR/.agents/playbooks"

@@ -19,7 +19,7 @@ This directory is a pstack-out-of-tree wrapper. The team-owned product repositor
 | 5. Run the runner | PreToolUse gate\*: runs the runner on the repository before every `git push` and `gh pr create`, and denies the command if it fails. Before a commit: text only |
 | 6. Ask a human first | PreToolUse gate\*: asks before `gh pr merge`, an MCP merge tool, and a force push (`--force`, `-f`, `--force-with-lease`, `+<ref>`); Codex cannot ask, so there it denies. The other changes: text only |
 
-\* `scripts/agent-hooks/pre-tool-use` in pstack-out-of-tree, registered in `.claude/settings.json`, `.codex/hooks.json` (trust it once in Codex's `/hooks`) and `.agents/hooks.json` by `install.sh --wrapper`. It reads shell commands as text, so a script or alias that runs `git push` or `gh` gets past it.
+\* `scripts/agent-hooks/pre-tool-use` in pstack-out-of-tree, registered in `.claude/settings.json`, `.codex/hooks.json` (trust it once in Codex's `/hooks`), `.agents/hooks.json` and `.opencode/plugins/pstack-out-of-tree.js` by `install.sh --wrapper`. It reads shell commands as text, so a script or alias that runs `git push` or `gh` gets past it.
 <!-- pstack-out-of-tree:end -->
 
 ## Project Notes
