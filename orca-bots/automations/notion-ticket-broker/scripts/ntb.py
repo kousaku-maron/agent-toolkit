@@ -1,0 +1,395 @@
+"""Shared parts of notion-ticket-broker: config, tickets, state files, and the adapter runner.
+
+Python standard library only. Every script takes --home DIR (the bot home, default: the current
+directory) and reads <home>/config/notion-ticket-broker.yaml.
+"""
+import dataclasses
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+
+SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
+LIB_DIR = os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib"))
+CONFIG_REL = os.path.join("config", "notion-ticket-broker.yaml")
+DEFAULT_STATE_DIR = os.path.join("state", "notion-ticket-broker")
+BUNDLED_ADAPTER = os.path.join(SCRIPTS_DIR, "notion_codex_adapter.py")
+
+IN_PROGRESS, DONE, STOPPED = "in_progress", "done", "stopped"
+OUTCOMES = (IN_PROGRESS, DONE, STOPPED)
+
+ASK_SCENES = ("unclear_category", "feature_request")
+ASK_VIA_IMPLEMENTED = ("orca",)
+ASK_VIA_PLANNED = ("slack", "notion")
+
+
+# ---------------------------------------------------------------- YAML subset
+
+class YamlError(Exception):
+    pass
+
+
+def _strip_comment(text, lineno):
+    """Drops an unquoted `#` comment that starts the line or follows whitespace."""
+    quote = None
+    for i, c in enumerate(text):
+        if quote:
+            if c == quote:
+                quote = None
+        elif c in "\"'" and (i == 0 or text[i - 1] in " \t:-"):
+            quote = c
+        elif c == "#" and (i == 0 or text[i - 1] in " \t"):
+            return text[:i].rstrip()
+    if quote:
+        raise YamlError(f"line {lineno}: unclosed quote")
+    return text.rstrip()
+
+
+def _scalar(text, lineno):
+    if not text:
+        return None
+    if text[0] == '"':
+        if len(text) < 2 or text[-1] != '"':
+            raise YamlError(f"line {lineno}: text after a closing quote")
+        try:
+            return json.loads(text)
+        except ValueError:
+            raise YamlError(f"line {lineno}: bad double-quoted string") from None
+    if text[0] == "'":
+        if len(text) < 2 or text[-1] != "'":
+            raise YamlError(f"line {lineno}: text after a closing quote")
+        return text[1:-1].replace("''", "'")
+    return text
+
+
+def parse_yaml(text):
+    """Parses nested mappings, `- scalar` lists, quoted and bare scalars (all strings), and comments."""
+    lines = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        body = _strip_comment(raw, n)
+        if not body.strip():
+            continue
+        indent = len(body) - len(body.lstrip(" "))
+        if body[indent] == "\t":
+            raise YamlError(f"line {n}: indent with spaces, not tabs")
+        lines.append((n, indent, body[indent:]))
+
+    def is_item(content):
+        return content == "-" or content.startswith("- ")
+
+    def block(i, indent):
+        n, _, content = lines[i]
+        if is_item(content):
+            items = []
+            while i < len(lines) and lines[i][1] == indent and is_item(lines[i][2]):
+                n, _, content = lines[i]
+                value = content[1:].strip()
+                if value.endswith(":") or re.match(r"^[^\"'][^:]*:\s", value):
+                    raise YamlError(f"line {n}: list items must be scalars")
+                items.append(_scalar(value, n))
+                i += 1
+            return items, i
+        mapping = {}
+        while i < len(lines) and lines[i][1] == indent:
+            n, _, content = lines[i]
+            if is_item(content):
+                raise YamlError(f"line {n}: a list item where a key was expected")
+            m = re.match(r"^([^\"'#:][^:]*):(?:\s+(.*))?$", content)
+            if not m:
+                raise YamlError(f"line {n}: expected 'key: value'")
+            key, rest = m.group(1).strip(), (m.group(2) or "").strip()
+            if key in mapping:
+                raise YamlError(f"line {n}: duplicate key {key!r}")
+            i += 1
+            if rest:
+                mapping[key] = _scalar(rest, n)
+            elif i < len(lines) and lines[i][1] > indent:
+                mapping[key], i = block(i, lines[i][1])
+            else:
+                mapping[key] = None
+        if i < len(lines) and lines[i][1] > indent:
+            raise YamlError(f"line {lines[i][0]}: unexpected indentation")
+        return mapping, i
+
+    if not lines:
+        return {}
+    if lines[0][1] != 0:
+        raise YamlError(f"line {lines[0][0]}: unexpected indentation")
+    value, i = block(0, 0)
+    if i < len(lines):
+        raise YamlError(f"line {lines[i][0]}: unexpected indentation")
+    if not isinstance(value, dict):
+        raise YamlError("the top level must be a mapping")
+    return value
+
+
+# ---------------------------------------------------------------- config
+
+class ConfigError(Exception):
+    pass
+
+
+@dataclasses.dataclass(frozen=True)
+class Ask:
+    via: str
+    to: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Config:
+    codex_home: str
+    link_name: str
+    workspace_name: str
+    data_source_id: str
+    title_property: str
+    status_property: str
+    assignee_property: str
+    assignee_user_id: str
+    exclude_statuses: tuple
+    repository: str
+    state_dir: str
+    ask: dict
+    adapter: str
+
+
+_KNOWN = {
+    "": {"codex", "notion", "repository", "state_dir", "ask", "adapter"},
+    "codex": {"home", "link_name", "workspace_name"},
+    "notion": {"data_source_id", "title_property", "status_property", "assignee_property",
+               "assignee_user_id", "exclude_statuses"},
+}
+
+
+def config_path(home):
+    return os.path.join(home, CONFIG_REL)
+
+
+def parse_config(data, home):
+    """Builds a Config from parsed YAML, or raises ConfigError naming every problem."""
+    problems = []
+
+    def section(name):
+        value = data.get(name)
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            problems.append(f"{name}: must be a mapping")
+            return {}
+        return value
+
+    sections = {"": data, "codex": section("codex"), "notion": section("notion")}
+    for name, keys in _KNOWN.items():
+        for key in sections[name]:
+            if key not in keys:
+                problems.append(f"{name + '.' if name else ''}{key}: unknown key")
+
+    def text(name, key, required=True, default=""):
+        value = sections[name].get(key)
+        dotted = f"{name + '.' if name else ''}{key}"
+        if value is None or value == "":
+            if required:
+                problems.append(f"{dotted}: missing")
+            return default
+        if not isinstance(value, str):
+            problems.append(f"{dotted}: must be a string")
+            return default
+        return value
+
+    def uuid(name, key):
+        value = text(name, key)
+        if value and not re.fullmatch(r"[0-9a-f]{32}", value.replace("-", "").lower()):
+            problems.append(f"{name}.{key}: not a UUID: {value}")
+        return value.lower()
+
+    excluded = sections["notion"].get("exclude_statuses") or []
+    if not isinstance(excluded, list):
+        problems.append("notion.exclude_statuses: must be a list")
+        excluded = []
+
+    ask = {}
+    raw_ask = data.get("ask") or {}
+    if not isinstance(raw_ask, dict):
+        problems.append("ask: must be a mapping")
+        raw_ask = {}
+    for scene in raw_ask:
+        if scene not in ASK_SCENES:
+            problems.append(f"ask.{scene}: unknown scene (known: {', '.join(ASK_SCENES)})")
+    for scene in ASK_SCENES:
+        entry = raw_ask.get(scene) or {}
+        if not isinstance(entry, dict):
+            problems.append(f"ask.{scene}: must be a mapping")
+            entry = {}
+        via, to = entry.get("via") or "orca", entry.get("to") or "owner"
+        if via in ASK_VIA_PLANNED:
+            problems.append(f"ask.{scene}.via: {via} is not supported yet (only orca)")
+        elif via not in ASK_VIA_IMPLEMENTED:
+            problems.append(f"ask.{scene}.via: {via} is not one of orca, slack, notion")
+        ask[scene] = Ask(via=via, to=to)
+
+    cfg = Config(
+        codex_home=text("codex", "home", required=False),
+        link_name=text("codex", "link_name"),
+        workspace_name=text("codex", "workspace_name", required=False),
+        data_source_id=uuid("notion", "data_source_id"),
+        title_property=text("notion", "title_property"),
+        status_property=text("notion", "status_property"),
+        assignee_property=text("notion", "assignee_property"),
+        assignee_user_id=uuid("notion", "assignee_user_id"),
+        exclude_statuses=tuple(str(s) for s in excluded),
+        repository=text("", "repository"),
+        state_dir=os.path.join(home, text("", "state_dir", required=False, default=DEFAULT_STATE_DIR)),
+        ask=ask,
+        adapter=text("", "adapter", required=False),
+    )
+    if problems:
+        raise ConfigError("; ".join(problems))
+    return cfg
+
+
+def load_config(home):
+    path = config_path(home)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = parse_yaml(f.read())
+    except FileNotFoundError:
+        raise ConfigError(f"{path} is missing; copy config.example.yaml there") from None
+    except YamlError as e:
+        raise ConfigError(f"{path}: {e}") from None
+    try:
+        return parse_config(data, home)
+    except ConfigError as e:
+        raise ConfigError(f"{path}: {e}") from None
+
+
+def resolve_state_dir(home):
+    """The configured state dir, or the default one when the config cannot be read."""
+    try:
+        return load_config(home).state_dir
+    except ConfigError:
+        return os.path.join(home, DEFAULT_STATE_DIR)
+
+
+# ---------------------------------------------------------------- tickets
+
+def normalize_id(value):
+    """The 32-hex page id in a Notion URL or id, lowercased, or None."""
+    runs = re.findall(r"[0-9a-f]{32}", str(value).replace("-", "").lower())
+    return runs[-1] if runs else None
+
+
+def normalize_user(value):
+    return str(value).replace("user://", "").lower()
+
+
+@dataclasses.dataclass(frozen=True)
+class Ticket:
+    id: str
+    url: str
+    title: str
+    status: str
+    assignees: tuple
+
+    def to_dict(self):
+        return {"id": self.id, "url": self.url, "title": self.title, "status": self.status,
+                "assignees": list(self.assignees)}
+
+    @classmethod
+    def from_dict(cls, d):
+        return cls(id=normalize_id(d["id"]), url=d.get("url", ""), title=d.get("title", ""),
+                   status=d.get("status", ""),
+                   assignees=tuple(sorted(normalize_user(a) for a in d.get("assignees", []))))
+
+
+# ---------------------------------------------------------------- state files
+
+class State:
+    def __init__(self, state_dir):
+        self.dir = state_dir
+        self.processed = os.path.join(state_dir, "processed.json")
+        self.pending = os.path.join(state_dir, "pending.json")
+        self.processing = os.path.join(state_dir, "processing.json")
+        self.stop = os.path.join(state_dir, "stop.json")
+
+
+def read_json(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+
+
+def write_json(path, data):
+    """Writes atomically: a temp file in the same folder, then os.replace."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def remove(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
+
+
+# ---------------------------------------------------------------- adapter
+
+class AdapterError(Exception):
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+
+
+def adapter_command(home, cfg):
+    if not cfg.adapter:
+        return [sys.executable, BUNDLED_ADAPTER]
+    return [os.path.join(home, os.path.expanduser(cfg.adapter))]
+
+
+def run_adapter(home, cfg, op, payload=None):
+    """Runs `<adapter> --home DIR <op>` with JSON on stdin; returns its JSON or raises AdapterError."""
+    cmd = adapter_command(home, cfg) + ["--home", home, op]
+    try:
+        p = subprocess.run(cmd, input=json.dumps(payload or {}), capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise AdapterError("adapter", f"cannot run {cmd[0]}: {e}") from None
+    try:
+        out = json.loads(p.stdout or "null")
+    except ValueError:
+        out = None
+    if p.returncode == 0 and isinstance(out, dict) and "error" not in out:
+        return out
+    err = out.get("error") if isinstance(out, dict) else None
+    if isinstance(err, dict):
+        raise AdapterError(err.get("kind", "adapter"), err.get("message", ""))
+    detail = (p.stderr or p.stdout or "").strip().splitlines()
+    raise AdapterError("adapter", f"{op} exited {p.returncode}: {detail[-1] if detail else 'no output'}")
+
+
+def home_arg(argv):
+    """Splits --home DIR out of argv; returns (home, rest)."""
+    home, rest, it = os.getcwd(), [], iter(argv)
+    for a in it:
+        if a == "--home":
+            home = next(it, None)
+            if not home:
+                raise SystemExit(usage_exit("--home needs a directory"))
+        else:
+            rest.append(a)
+    return os.path.abspath(home), rest
+
+
+def usage_exit(message):
+    print(message, file=sys.stderr)
+    return 2

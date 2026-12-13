@@ -40,7 +40,7 @@ Claude Code の場合：
 
 行うのは次の2点だけです（`~/.claude/pstack-models.md` 等のランタイム設定は一切変更しません）：
 - `~/.config/pstack-out-of-tree` → この checkout の `pstack-out-of-tree/` へのシンボリックリンクを作成
-- `pstack-claude` が導入済み（Claude Code のプラグイン、または `npx open-pstack`）なら `check-playbooks.mjs` を実行し、`playbooks/wrapper-*.md` の全アンカー文言が上流と一致しているか検証
+- `pstack-claude` が導入済み（Claude Code・Codex・OpenCode のプラグイン、または `npx open-pstack`）なら `check-playbooks.mjs` を実行し、`playbooks/wrapper-*.md` の全アンカー文言が上流と一致しているか検証
 
 ### 3. チームリポジトリをラップして使い始める
 
@@ -74,18 +74,14 @@ claude   # または codex など AGENTS.md 対応ハーネス
 | ハーネス | `pstack-claude` の入れ方 | PreToolUse ゲート | `install.sh` の playbook 検証 |
 | :--- | :--- | :--- | :--- |
 | Claude Code | `/plugin install pstack@pstack-claude` | 効く。`WorktreeCreate` も効く | 効く |
-| Codex | `codex plugin marketplace add michael-denyer/pstack-claude` のあと `codex plugin add pstack@pstack-claude` | `/hooks` で `.codex/hooks.json` を信頼すると効く。Codex の hook は人に聞けないので、マージと force push は拒否する | 効かない。手で実行する（下記） |
+| Codex | `codex plugin marketplace add michael-denyer/pstack-claude` のあと `codex plugin add pstack@pstack-claude` | `/hooks` で `.codex/hooks.json` を信頼すると効く。Codex の hook は人に聞けないので、マージと force push は拒否する | 効く |
 | Antigravity (`agy`) | `npx open-pstack --only agy` | 効く。シェルコマンドと MCP ツールの両方。`.agents/hooks.json` は `run_command`、`call_mcp_tool`（Antigravity が既定で MCP ツールを呼ぶ形）、名前に `pull_request`・`issue`・`pending_review` を含む eager な MCP ツールに一致する | 効く |
 | Grok Build（旧 Cursor） | ターミナル UI: `npx open-pstack --only grok`。デスクトップアプリ: `npx open-pstack --only skills`（`~/.agents/skills` にリンク） | 効かない。Grok Build は `.claude/settings.json` の hook を読むが、ツール名と項目名が違うのでゲートは何もしない | 効く |
-| OpenCode 2 | `opencode plugin add 'github:michael-denyer/pstack-claude#main'` | 効かない。OpenCode には hook ファイルがなく、`pstack-out-of-tree` は OpenCode のプラグインを持たない | 効かない。手で実行する（下記） |
+| OpenCode 2 | `opencode plugin add 'github:michael-denyer/pstack-claude#main'` | 効かない。OpenCode には hook ファイルがなく、`pstack-out-of-tree` は OpenCode のプラグインを持たない | 効く |
 
 ゲートが効かないハーネスでは、ガードレールランナーを代わりに走らせるものも、マージや force push の前に聞くものもありません。`AGENTS.md` のとおり、コミットの前に毎回 `./scripts/guardrail-runner.sh --target <repo-or-worktree>` を実行してください。「人に先に聞く」のルールは文章だけになります。`poteto-mode` の自動起動もハーネスごとに違うので、[おすすめの `session hook` 設定](#おすすめの-session-hook-設定任意) を見て、自動で起動しないハーネスでは名前で呼んでください。
 
-`install.sh` が検証スクリプトを見つけられないときは、入れた pstack の中のものを各ラッパーに対して実行します。Codex の場合:
-
-```bash
-node ~/.codex/plugins/cache/pstack-claude/pstack/<version>/skills/poteto-mode/scripts/check-playbooks.mjs <wrapped_target_repo>
-```
+`install.sh` は検証スクリプトを、Claude Code のプラグイン、Codex のプラグインキャッシュ（`$CODEX_HOME/plugins/cache/`）、OpenCode のパッケージキャッシュ（`~/.cache/opencode/npm/`）、open-pstack のコピーの順に探します。
 
 Claude Code 以外での pstack の更新は、Codex が `codex plugin marketplace upgrade pstack-claude`（Codex のドキュメントにある更新コマンドはこれだけ）、OpenCode が `opencode plugin update 'github:michael-denyer/pstack-claude#main'`、ほかは `npm update -g open-pstack` のあと `open-pstack` をもう一度実行します。そのあと playbook をもう一度検証します。
 
