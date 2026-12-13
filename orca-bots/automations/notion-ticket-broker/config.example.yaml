@@ -30,14 +30,28 @@ repository: "example-org/example-app"   # 直すリポジトリ（gh の OWNER/R
 state_dir: "state/notion-ticket-broker"  # ボットのホームからの相対パス
 max_parallel_workers: 2         # 同時に動かす再現・修正の worker の数。超えた分は「再現待ち」になり、空いたら古い順に始める
 
-ask:
-  unclear_category:             # バグか要望か決められないとき
-    via: orca                   # orca だけ使える（slack と notion はまだない）
-    to: owner
-    mode: digest                # digest: 1つの「確認待ち」item にまとめて聞く。each: チケットごとに item を作って聞く
-  feature_request:              # 要望だったとき
-    via: orca
-    to: owner
-    mode: skip                  # skip: 聞かずに記録だけ残す（item もコメントも作らない）。digest と each も選べる
+# チケットに付けるラベルと、ラベルごとの動き。書かなければ、下の4つが既定になる。書くと、書いたラベルだけになる。
+# description は Jev とエージェントがラベルを選ぶときに読む説明。action は次のどれか。
+#   fix:     再現待ちに並べ、worker が /capture で2回再現し、直し、直ったことを確かめて PR を開く
+#   improve: 再現待ちに並べ、worker が今の動きを撮り、直し、直した後を撮って PR を開く
+#   skip:    記録だけ残す（item も Notion への書き込みも作らない）
+# labels:
+#   bug:
+#     description: "意図どおりに動かない: エラー、誤った表示や結果、クラッシュ、フリーズ、以前は動いていたのに壊れた（デグレ）、性能が壊れている"
+#     action: fix
+#   improvement:
+#     description: "コードを変更して既存の動作をよくする。速く・軽くすることも含む"
+#     action: improve
+#   feature:
+#     description: "まだない機能を新しく追加する"
+#     action: skip
+#   verification:
+#     description: "コードを変えることが目的でないもの: 検証、計測、調査、手作業や運用の作業、設定や構成の変更、データの修正、調整・連絡"
+#     action: skip
+
+jev:                            # precheck で Jev（typesafe の判定モデル）にラベルを付けさせる
+  enabled: false                # true にすると、新しいチケットのタイトルと本文が typesafe に送られる
+  api_key_file: "~/.config/typesafe/api-key"   # API キーを置くファイル。true でここにキーがなければ precheck は止まる
+  timeout_seconds: 15           # これを超えたら、そのチケットは未分類にしてエージェントが選ぶ
 
 adapter: ""                     # 空なら同梱の Codex 版。差し替えるときは実行ファイルのパス

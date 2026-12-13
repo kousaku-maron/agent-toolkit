@@ -4,20 +4,27 @@
     precheck.py [--home DIR]              pick new tickets, changes, and free worker slots for queued tickets
     precheck.py [--home DIR] --baseline   record every ticket there now as baseline, never to be picked
 
+With jev.enabled, each new ticket's title and body go to Jev for one of the configured labels. A ticket
+whose label's action is skip is recorded as skipped here and never reaches the agent; the others go to
+pending.json with their label and action. When Jev fails or times out, that ticket and the rest of the
+run go unlabeled ("label": null) and the agent picks a label.
+
 Exit codes: 0 wrote pending.json (or recorded the baseline); 1 nothing to do or busy; 2 usage;
-10 config, 11 account, 12 schema, 13 adapter or connector, 14 no baseline yet. A stop (10 and up)
-is printed as `stopped (<code> <kind>): <message>` and written to <state>/stop.json.
+10 config, 11 account, 12 schema, 13 adapter or connector, 14 no baseline yet, 15 Jev enabled with no
+API key. A stop (10 and up) is printed as `stopped (<code> <kind>): <message>` and written to
+<state>/stop.json.
 """
 import os
 import sys
 import time
 
+import jev
 import ntb
 
 BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
 
-STOP_CODES = {"config": 10, "account": 11, "schema": 12, "baseline": 14}
+STOP_CODES = {"config": 10, "account": 11, "schema": 12, "baseline": 14, "jev_key": 15}
 ADAPTER_CODE = 13
 REQUIRED_TYPES = (("title_property", "title"), ("status_property", "status"), ("assignee_property", "person"))
 
@@ -73,9 +80,8 @@ def is_assigned(cfg, ticket):
 
 
 def unfinished(record):
-    """An in_progress ticket that a run claimed but left with neither an item nor an open question."""
-    return (record.get("outcome") == ntb.IN_PROGRESS and not record.get("item") and not record.get("ask")
-            and not record.get("worker"))
+    """An in_progress ticket that a run claimed but left with neither an item nor a worker."""
+    return record.get("outcome") == ntb.IN_PROGRESS and not record.get("item") and not record.get("worker")
 
 
 def plan(cfg, processed, queried, fetched):
@@ -138,8 +144,7 @@ def baseline(cfg, state, processed, queried):
     added = 0
     for t in queried:
         if ntb.is_wanted(cfg, t) and t.id not in processed:
-            processed[t.id] = dict(t.to_dict(), outcome=ntb.BASELINE, item=None, commented=False,
-                                   updated=ntb.now_iso())
+            processed[t.id] = dict(t.to_dict(), outcome=ntb.BASELINE, item=None, updated=ntb.now_iso())
             added += 1
     ntb.write_json(state.processed, processed)
     ntb.write_json(state.baseline, {"at": ntb.now_iso(), "added": added})
@@ -147,8 +152,43 @@ def baseline(cfg, state, processed, queried):
     return 0
 
 
+def label_tickets(home, cfg, key, new):
+    """[(ticket, label name or None)]. None for every ticket when Jev is off, and from Jev's first error or
+    timeout on, so one outage costs one timeout per run."""
+    if not cfg.jev.enabled or not new:
+        return [(t, None) for t in new]
+    bodies = adapter(home, cfg, "bodies", {"ids": [t.id for t in new]}).get("bodies", {})
+    out, failed = [], False
+    for t in new:
+        label = None
+        if not failed:
+            try:
+                label = jev.classify(cfg, key, t.title, bodies.get(t.id, ""))
+            except jev.JevError as e:
+                failed = True
+                print(f"jev: {e}; the agent labels the {len(new) - len(out)} unlabeled tickets")
+        out.append((t, label))
+    return out
+
+
+def record_skipped(state, skipped):
+    """Records tickets whose label's action is skip, re-reading processed.json just before the write."""
+    processed = ntb.read_json(state.processed, {}) or {}
+    for t, label in skipped:
+        processed[t.id] = dict(t.to_dict(), outcome=ntb.SKIPPED, label=label, action=ntb.SKIP, item=None,
+                               updated=ntb.now_iso())
+        print(f"skipped: {t.id} ({label})")
+    ntb.write_json(state.processed, processed)
+
+
 def run(home, cfg, state, take_baseline=False):
     """Returns 0 or 1, or raises Stop."""
+    key = None
+    if cfg.jev.enabled and not take_baseline:
+        try:
+            key = jev.read_key(cfg.jev.api_key_file)
+        except jev.MissingKey as e:
+            raise Stop("jev_key", str(e)) from None
     check_account(cfg, adapter(home, cfg, "accounts").get("accounts", []))
     check_schema(cfg, adapter(home, cfg, "schema").get("properties", {}))
     processed = ntb.read_json(state.processed, {}) or {}
@@ -165,6 +205,12 @@ def run(home, cfg, state, take_baseline=False):
     gone = [tid for tid, r in processed.items() if r.get("outcome") == ntb.IN_PROGRESS and tid not in seen]
     fetched = adapter(home, cfg, "get", {"ids": gone}).get("tickets", []) if gone else []
     new, changed = plan(cfg, processed, queried, fetched)
+    labeled = label_tickets(home, cfg, key, new)
+    skipped = [(t, label) for t, label in labeled if label and cfg.label(label).action == ntb.SKIP]
+    if skipped:
+        record_skipped(state, skipped)
+    new = [dict(t.to_dict(), label=label, action=cfg.label(label).action if label else None)
+           for t, label in labeled if (t, label) not in skipped]
     running, queued = len(ntb.workers(processed, ntb.RUNNING)), len(ntb.workers(processed, ntb.QUEUED))
     startable = min(queued, max(0, cfg.max_parallel_workers - running))
     if not new and not changed and not startable:
@@ -172,8 +218,9 @@ def run(home, cfg, state, take_baseline=False):
         print("nothing to do")
         return 1
     workers = {"running": running, "queued": queued, "max": cfg.max_parallel_workers, "startable": startable}
-    ntb.write_json(state.pending, {"generated_at": ntb.now_iso(), "new": [t.to_dict() for t in new],
-                                   "changed": changed, "workers": workers})
+    labels = [{"name": lab.name, "description": lab.description, "action": lab.action} for lab in cfg.labels]
+    ntb.write_json(state.pending, {"generated_at": ntb.now_iso(), "new": new, "changed": changed,
+                                   "workers": workers, "labels": labels})
     print(f"pending: {len(new)} new, {len(changed)} changed, {startable} queued to start -> {state.pending}")
     return 0
 

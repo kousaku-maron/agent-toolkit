@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """The notion-ticket-broker adapter, implemented with Codex's Notion connector.
 
-    notion_codex_adapter.py --home DIR accounts|schema|query|get|fetch|history|comment   (JSON in, JSON out)
-    notion_codex_adapter.py --home DIR raw links|tools|call ...                          (codex_connector CLI)
+    notion_codex_adapter.py --home DIR accounts|schema|query|get|fetch|bodies|history|append   (JSON in, out)
+    notion_codex_adapter.py --home DIR raw links|tools|call ...                    (codex_connector CLI)
 
 Exit 0 with the result; exit 1 with {"error": {"kind", "message"}}; exit 3 when a guard refuses.
-Only the four tools in ALLOWED_TOOLS are ever called, and a comment goes only to the ticket being
-processed, once (comment_refusal).
+Only the tools in ALLOWED_TOOLS are ever called. The one write is `append`: one heading and what follows
+it, added at the end of the body of the ticket being processed while its worker runs, once per worker
+run (append_refusal). The ticket's existing content is never edited.
 """
 import json
+import mimetypes
 import os
 import re
 import sys
+import urllib.parse
+import urllib.request
+import uuid
 
 import ntb
 
@@ -22,10 +27,16 @@ from codex_connector import AppServer, ConnectorError, ToolError, resolve_link  
 FETCH = "notion.fetch"
 QUERY = "notion.query-data-sources"
 HISTORY = "notion.notion-get-version-changes"
-COMMENT = "notion.notion-create-comment"
-ALLOWED_TOOLS = frozenset({FETCH, QUERY, HISTORY, COMMENT})
-# A top-level comment on the page only: no replies into other discussions, no inline anchors.
-COMMENT_ARGS = frozenset({"page_id", "markdown", "link_id"})
+UPDATE_PAGE = "notion.notion-update-page"
+FILE_UPLOAD = "notion.notion-create-file-upload"
+ALLOWED_TOOLS = frozenset({FETCH, QUERY, HISTORY, UPDATE_PAGE, FILE_UPLOAD})
+# notion-update-page may only insert blocks at the end of the page: no property, title, icon, or
+# template change, and no edit or replacement of the content already there.
+APPEND_ARGS = frozenset({"page_id", "command", "content", "position", "link_id"})
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # notion-create-file-upload's single-part limit
+# Notion-flavored Markdown tags that name an existing page, database, or data source; placing one in
+# the content would move it under the ticket.
+OBJECT_TAG = re.compile(r"<\s*(page|database|data-source)\b", re.I)
 
 
 class Refused(Exception):
@@ -62,6 +73,48 @@ def page_url(page_id):
     return f"https://app.notion.com/p/{page_id}"
 
 
+def page_content(text):
+    """The body of a fetched page: the <content> block when there is one, else the text without the
+    ancestor path and properties."""
+    m = re.search(r"<content>\s*(.*?)\s*</content>", text, re.S)
+    if m:
+        return m.group(1)
+    return re.sub(r"<(ancestor-path|properties)>.*?</\1>", "", text, flags=re.S).strip()
+
+
+def append_markdown(heading, text, media):
+    """One `##` heading, the text under it, then each uploaded file on its own line."""
+    heading = " ".join(heading.split())
+    return "\n\n".join([f"## {heading}", text.strip()] + media) + "\n"
+
+
+def media_type(name):
+    """image/* or video/* for a picture or a video, so Notion shows it inline (an .mp4 it infers itself
+    becomes application/mp4, a plain file block); None for anything else, which Notion infers."""
+    ctype = mimetypes.guess_type(name)[0] or ""
+    return ctype if ctype.split("/")[0] in ("image", "video") else None
+
+
+def multipart(path, field, ctype):
+    """(body, content type) of a multipart/form-data POST with the file in `field`. `ctype` must be the
+    type Notion recorded for the upload; a different one is refused with HTTP 400."""
+    boundary = uuid.uuid4().hex
+    name = os.path.basename(path)
+    with open(path, "rb") as f:
+        data = f.read()
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\n"
+            f"Content-Type: {ctype}\r\n\r\n").encode()
+    return head + data + f"\r\n--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
+
+
+def upload_target(url):
+    """The upload URL when it is https (or http to this machine, for the tests), else raises Refused."""
+    u = urllib.parse.urlparse(url or "")
+    if u.scheme == "https" or (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost")):
+        return url
+    raise Refused(f"notion-create-file-upload returned an upload URL that is not https: {url!r}")
+
+
 class Notion:
     """One Codex app-server session bound to the configured link."""
 
@@ -77,6 +130,8 @@ class Notion:
         return self._link
 
     def call(self, tool, args):
+        if tool not in ALLOWED_TOOLS:
+            raise Refused(f"{tool} is not allowed")
         return self.server.call_tool(tool, dict(args, link_id=self.link_id()))
 
     def fetch_json(self, ref):
@@ -132,8 +187,7 @@ class Notion:
         except ToolError:
             return None
         text = page.get("text", "")
-        ancestors = re.search(r"<ancestor-path>(.*?)</ancestor-path>", text, re.S)
-        inside = bool(ancestors) and self.cfg.data_source_id.replace("-", "") in ancestors.group(1).replace("-", "")
+        inside = self.in_data_source(text)
         props = tagged_json(text, "properties") or {}
         c = self.cfg
         ticket = ntb.Ticket(id=page_id, url=page_url(page_id), title=str(props.get(c.title_property, page.get("title", ""))),
@@ -141,6 +195,10 @@ class Notion:
                             assignees=person_list(props.get(c.assignee_property)),
                             properties=self.filter_values(props))
         return ticket, inside
+
+    def in_data_source(self, text):
+        ancestors = re.search(r"<ancestor-path>(.*?)</ancestor-path>", text, re.S)
+        return bool(ancestors) and self.cfg.data_source_id.replace("-", "") in ancestors.group(1).replace("-", "")
 
     def get(self, ids):
         out = []
@@ -173,26 +231,84 @@ class Notion:
             args["start_time"] = since
         return {"text": self.call(HISTORY, args)}
 
-    def comment(self, raw, text):
-        refusal = comment_refusal(self, raw) if text.strip() else "the comment text is empty"
+    def bodies(self, ids):
+        out = {}
+        for raw_id in ids:
+            page_id = ntb.normalize_id(raw_id)
+            text = self.fetch_json(page_id).get("text", "") if page_id else ""
+            if not self.in_data_source(text):
+                raise Refused(f"{raw_id} is not a row of the configured data source")
+            out[page_id] = page_content(text)
+        return {"bodies": out}
+
+    def upload(self, path):
+        """Uploads a local file to Notion; returns the Markdown that places it on a page."""
+        name = os.path.basename(path)
+        args = {"filename": name}
+        if media_type(name):
+            args["content_type"] = media_type(name)
+        created = json.loads(self.call(FILE_UPLOAD, args))
+        body, ctype = multipart(path, created.get("upload_form_field") or "file",
+                                created.get("content_type") or "application/octet-stream")
+        req = urllib.request.Request(upload_target(created.get("upload_url")), data=body, method="POST",
+                                     headers=dict(created.get("upload_headers") or {}, **{"Content-Type": ctype}))
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                sent = json.loads(r.read() or b"{}")
+        except (OSError, ValueError) as e:
+            raise Failure("upload", f"uploading {name} failed: {e}") from None
+        if not sent.get("suggested_markdown"):
+            raise Failure("upload", f"Notion returned no markdown for {name}")
+        return sent["suggested_markdown"]
+
+    def append(self, raw_id, heading, text, files):
+        """Adds one heading, the text, and the files at the end of the ticket's body."""
+        refusal = append_refusal(self, raw_id) or files_refusal(files) or content_refusal(f"{heading}\n{text}")
+        if not heading.strip() or not text.strip():
+            refusal = refusal or "append needs a heading and a text"
         if refusal:
             raise Refused(refusal)
-        page_id = ntb.normalize_id(raw)
-        self.call(COMMENT, {"page_id": page_id, "markdown": text})
-        mark_commented(self.cfg, page_id)
-        return {"ok": True}
+        page_id = ntb.normalize_id(raw_id)
+        media = [self.upload(path) for path in files]
+        self.call(UPDATE_PAGE, {"page_id": page_id, "command": "insert_content",
+                                "content": append_markdown(heading, text, media), "position": {"type": "end"}})
+        mark_appended(self.cfg, page_id)
+        return {"ok": True, "files": len(media)}
 
 
-def comment_refusal(notion, raw_page):
-    """Why a comment on this page is refused, or None. Both the comment op and `raw call` use it."""
+def content_refusal(content):
+    if OBJECT_TAG.search(content):
+        return "the text names a Notion page, database, or data source tag, which would move it; write a link"
+    return None
+
+
+def files_refusal(files):
+    """Only pictures and videos go up, so a path from ticket text cannot send a key or a config to Notion."""
+    if not isinstance(files, list):
+        return "files must be a list of local paths"
+    for path in files:
+        if not isinstance(path, str) or not os.path.isfile(path):
+            return f"{path}: not a file"
+        if not media_type(path):
+            return f"{path} is not an image or a video"
+        if os.path.getsize(path) > MAX_UPLOAD_BYTES:
+            return f"{path} is over 20 MiB; link it from the PR instead"
+    return None
+
+
+def append_refusal(notion, raw_page):
+    """Why appending to this page is refused, or None. Both the append op and `raw call` use it."""
     page_id = ntb.normalize_id(raw_page or "")
     if not page_id:
-        return "the comment names no page_id"
+        return "the append names no page_id"
     record = (ntb.read_json(ntb.State(notion.cfg.state_dir).processed, {}) or {}).get(page_id)
     if not record or record.get("outcome") != ntb.IN_PROGRESS:
         return f"{page_id} is not the ticket being processed (state.py mark <id> in_progress first)"
-    if record.get("commented"):
-        return f"{page_id} already has its one comment"
+    worker = record.get("worker") or {}
+    if worker.get("state") != ntb.RUNNING:
+        return f"{page_id} has no running worker; only a worker's work is written to the ticket"
+    if record.get("appended_for") == worker.get("seq"):
+        return f"{page_id} already has this worker's section"
     try:
         notion.require_in_data_source(page_id)
     except Refused as e:
@@ -200,37 +316,47 @@ def comment_refusal(notion, raw_page):
     return None
 
 
-def mark_commented(cfg, page_id):
+def mark_appended(cfg, page_id):
     path = ntb.State(cfg.state_dir).processed
     processed = ntb.read_json(path, {}) or {}
-    processed[page_id] = dict(processed[page_id], commented=True, updated=ntb.now_iso())
+    record = processed[page_id]
+    processed[page_id] = dict(record, appended_for=record["worker"]["seq"], updated=ntb.now_iso())
     ntb.write_json(path, processed)
 
 
 def raw(home, cfg, argv):
-    """The codex_connector CLI with this adapter's allowlist and comment guard."""
+    """The codex_connector CLI with this adapter's allowlist and append guard."""
     argv = list(argv)
     if cfg.codex_home and "--codex-home" not in argv:
         argv += ["--codex-home", cfg.codex_home]
     if argv[:1] == ["call"] and "--link" not in argv:
         argv += ["--link", cfg.link_name]
-    commented = []
+    appended = []
 
     def guard(server, tool, args):
-        if tool != COMMENT:
+        if tool == FILE_UPLOAD:
+            return "upload files with the append op, which places them on the ticket"
+        if tool != UPDATE_PAGE:
             return None
-        extra = sorted(set(args) - COMMENT_ARGS)
+        extra = sorted(set(args) - APPEND_ARGS)
         if extra:
-            return f"a comment takes only page_id and markdown (not {', '.join(extra)})"
-        refusal = comment_refusal(Notion(home, cfg, server), args.get("page_id"))
+            return f"an append takes only page_id, command, content, and position (not {', '.join(extra)})"
+        if args.get("command") != "insert_content" or args.get("position", {"type": "end"}) != {"type": "end"}:
+            return 'only command "insert_content" at position {"type": "end"} is allowed'
+        if not str(args.get("content", "")).lstrip().startswith("## "):
+            return "an append starts with one ## heading"
+        page_id = str(args.get("page_id", ""))
+        if not re.fullmatch(r"[0-9a-fA-F]{32}", page_id.replace("-", "")):
+            return "page_id must be the ticket's 32-hex page id, not a URL"
+        refusal = append_refusal(Notion(home, cfg, server), page_id) or content_refusal(str(args["content"]))
         if refusal is None:
-            commented.append(ntb.normalize_id(args["page_id"]))
+            appended.append(ntb.normalize_id(page_id))
         return refusal
 
     code = codex_connector.main(argv, allowed_tools=ALLOWED_TOOLS, guard=guard,
                                 prog="notion_codex_adapter.py raw")
-    if code == 0 and commented:
-        mark_commented(cfg, commented[0])
+    if code == 0 and appended:
+        mark_appended(cfg, appended[0])
     return code
 
 
@@ -241,7 +367,7 @@ def emit_error(kind, message, code):
 
 def main(argv):
     home, rest = ntb.home_arg(argv)
-    ops = ("accounts", "schema", "query", "get", "fetch", "history", "comment", "raw")
+    ops = ("accounts", "schema", "query", "get", "fetch", "bodies", "history", "append", "raw")
     if not rest or rest[0] not in ops:
         return ntb.usage_exit(f"usage: notion_codex_adapter.py --home DIR {'|'.join(ops)}")
     try:
@@ -252,7 +378,7 @@ def main(argv):
     if op == "raw":
         return raw(home, cfg, rest[1:])
     try:
-        payload = json.loads(sys.stdin.read() or "{}") if op in ("get", "fetch", "history", "comment") else {}
+        payload = json.loads(sys.stdin.read() or "{}") if op in ("get", "fetch", "bodies", "history", "append") else {}
     except ValueError as e:
         return emit_error("usage", f"stdin is not JSON: {e}", 2)
     try:
@@ -268,10 +394,13 @@ def main(argv):
                 result = n.get(payload.get("ids", []))
             elif op == "fetch":
                 result = n.fetch(payload.get("id", ""))
+            elif op == "bodies":
+                result = n.bodies(payload.get("ids", []))
             elif op == "history":
                 result = n.history(payload.get("id", ""), payload.get("since"))
             else:
-                result = n.comment(payload.get("id", ""), payload.get("text", ""))
+                result = n.append(payload.get("id", ""), str(payload.get("heading", "")), str(payload.get("text", "")),
+                                  payload.get("files") or [])
     except Refused as e:
         return emit_error("refused", str(e), 3)
     except Failure as e:

@@ -2,13 +2,32 @@
 
 Notion のカンバンで自分に割り当てられたチケットを、Orca Bot が受け取って進める Automation。
 
-- precheck（AI を使わない）が定期的にカンバンを見て、新しいチケットと、作業中のチケットの変化を探す。新しいチケットは全部拾って分類し、記録する。
-- 見つかったときだけ Automation のエージェントが起き、`skills/notion-ticket-broker/SKILL.md` に従って、分類、確認、再現、修正、draft PR まで進める。
-- 再現・修正の worker は同時に `max_parallel_workers` 個（既定 2）まで動かす。worker ごとに `/capture` がブラウザを立ち上げるので、マシンが重くならないように抑える。あふれたバグ・性能のチケットは「再現待ち」になり、worker が空いたら古い順に始める。
-- Orca の item は、作業するチケットにだけ作る。要望は既定では聞かずに記録だけ残し、分類に迷うチケットの確認は1つの「確認待ち」item にまとめる。
-- 結論はチケットに1回だけコメントする。
+- precheck（LLM を使わない）が定期的にカンバンを見て、新しいチケットと、作業中のチケットの変化を探す。新しいチケットには、ラベルを1つ付ける（[ラベル](#ラベル)）。
+- やることがあるときだけ Automation のエージェントが起き、`skills/notion-ticket-broker/SKILL.md` に従って、ラベルの動きどおりに再現、修正、draft PR まで進める。
+- 再現・修正の worker は同時に `max_parallel_workers` 個（既定 2）まで動かす。worker ごとに `/capture` がブラウザを立ち上げるので、マシンが重くならないように抑える。あふれたチケットは「再現待ち」になり、worker が空いたら古い順に始める。
+- Orca の item は、worker を始めるチケットにだけ作る。オーナーには分類を聞かない。
+- worker の作業ごとに、チケットの本文の最後に見出しを1つ足し、再現・修正前後の画像や動画、PR のリンクを書く。元の本文は変えない。
 
-Notion には Codex の Notion 連携で、モデルを動かさずに接続する（`../../lib/codex_connector`）。呼べるのは `notion.fetch`、`notion.query-data-sources`、`notion.notion-get-version-changes`、`notion.notion-create-comment` だけ。コメントは処理中のチケットに1回だけ書ける。
+Notion には Codex の Notion 連携で、モデルを動かさずに接続する（`../../lib/codex_connector`）。呼べるのは `notion.fetch`、`notion.query-data-sources`、`notion.notion-get-version-changes`、`notion.notion-update-page`、`notion.notion-create-file-upload` だけ。書き込みは、worker が動いている処理中のチケット1件の本文の最後への追記（`insert_content`）だけで、worker 1回につき1回まで。画像と動画（1つ 20 MiB まで、それ以外のファイルは断る）は `notion-create-file-upload` で Notion に上げて、追記の中に置く。ページやデータベースを動かすタグ（`<page>` など）を含む追記も断る。
+
+## ラベル
+
+新しいチケットには、設定の `labels` のどれか1つを付け、そのラベルの `action` で動きを決める。既定のラベルは4つ。
+
+| ラベル | 意味 | action | 動き |
+|---|---|---|---|
+| `bug` | 不具合 | `fix` | 再現待ちに並べ、worker が `/capture` で2回再現し、直し、直ったことを確かめて PR を開く |
+| `improvement` | 改善 | `improve` | 再現待ちに並べ、worker が今の動きを撮り、直し、直した後を撮って PR を開く |
+| `feature` | 新機能 | `skip` | 記録だけ残す。item も Notion への書き込みも作らない |
+| `verification` | 検証（コードを変えることが目的でないもの） | `skip` | 同上 |
+
+ラベルの名前、説明、`action` は設定で変えられる。書き方は `config.example.yaml` のコメントにある。
+
+`jev.enabled` を `true` にすると、precheck が Jev（typesafe の判定モデル）にラベルを選ばせる。`skip` のラベルのチケットは precheck が記録して終わるので、エージェントは起きない。Jev がエラーか時間切れのとき、または設定にないラベルを答えたときは、そのチケットとその回の残りのチケットを未分類のまま渡し、エージェントが同じラベルの中から1つ選ぶ。`jev.enabled` が `false`（既定）なら、エージェントがすべてのチケットのラベルを選ぶ。
+
+Jev を有効にすると、チケットのタイトルと本文が typesafe に送られる。
+
+API キーは `jev.api_key_file`（既定 `~/.config/typesafe/api-key`）に置く。有効なのにキーがなければ、precheck は終了コード 15 で止まる。
 
 ## 必要なもの
 
@@ -68,6 +87,7 @@ python3 scripts/notion-ticket-broker/precheck.py --home .
 | 12 | データソースにプロパティがない、または型が違う |
 | 13 | adapter か Codex の失敗 |
 | 14 | 基準線がまだない（先に `--baseline` を実行する） |
+| 15 | `jev.enabled` が `true` なのに、`jev.api_key_file` に API キーが登録されていない |
 
 10 以上で止まったときは、理由が `state/notion-ticket-broker/stop.json` に残る。
 
@@ -75,9 +95,7 @@ python3 scripts/notion-ticket-broker/precheck.py --home .
 
 | 設定 | 既定 | 意味 |
 |---|---|---|
-| `max_parallel_workers` | 2 | 同時に動かす再現・修正の worker の数。上限に達しているときのバグ・性能のチケットは「再現待ち」として記録し、worker が終わったら次の回に古い順に始める。`pending.json` の `workers` に、動いている数、待っている数、今始められる数が出る |
-| `ask.feature_request.mode` | `skip` | `skip` は、要望と分類したチケットを `skipped` として記録するだけで、item も確認も Notion へのコメントも作らない。`digest` と `each` も選べる |
-| `ask.unclear_category.mode` | `digest` | `digest` は、確認待ちのチケットに個別の item を作らず、1つの「確認待ち」item にまとめて聞く。`each` は、チケットごとに item を作って needs-you にする |
+| `max_parallel_workers` | 2 | 同時に動かす再現・修正の worker の数。上限に達しているときの `fix` と `improve` のチケットは「再現待ち」として記録し、worker が終わったら次の回に古い順に始める。`pending.json` の `workers` に、動いている数、待っている数、今始められる数が出る |
 | `notion.include` | なし | プロパティ名ごとの値の一覧。書いたプロパティすべてで、一覧のどれかの値を持つチケットだけを拾う |
 | `notion.exclude` | なし | プロパティ名ごとの値の一覧。どれかのプロパティで、一覧のどれかの値を持つチケットは拾わない |
 
@@ -85,9 +103,9 @@ python3 scripts/notion-ticket-broker/precheck.py --home .
 
 worker が終わらないまま止まったときは、`state.py mark <id> stopped` でそのチケットを止めると枠が空く。
 
-エージェントが受け取ったのに、item も確認待ちも再現待ちもないまま作業中で残ったチケットは、終わらなかったものとして次の回にもう一度拾う。
+エージェントが受け取ったのに、item も再現待ちもないまま作業中で残ったチケットは、終わらなかったものとして次の回にもう一度拾う。
 
-ステータスが開発中やレビュー中で PR が付いているチケットは、オーナーに確認しない。ほかの人が直している、または既存の PR がある、という止める条件で扱う。
+ステータスが開発中やレビュー中で PR が付いているチケットは、ほかの人が直している、または既存の PR がある、という止める条件で扱う。
 
 ## Automation に登録する
 
@@ -113,9 +131,10 @@ orca automations create --bot <bot> --name "Notion のチケットを進める" 
 | `schema` | なし | `{"properties": {名前: 型}}` |
 | `query` | なし | `{"tickets": [チケット]}`（担当がオーナーで、除外しない状態のもの。`include` と `exclude` は precheck が見る） |
 | `get` | `{"ids": [...]}` | `{"tickets": [チケット + "in_data_source"]}`、ないページは `{"id", "missing": true}` |
-| `fetch` | `{"id"}` | `{"text"}`（本文） |
+| `fetch` | `{"id"}` | `{"text"}`（ページ全体） |
+| `bodies` | `{"ids": [...]}` | `{"bodies": {id: 本文}}`（Jev に送る本文。`jev.enabled` のときだけ呼ぶ） |
 | `history` | `{"id", "since"?}` | `{"text"}`（変更履歴） |
-| `comment` | `{"id", "text"}` | `{"ok": true}` |
+| `append` | `{"id", "heading", "text", "files"?}` | `{"ok": true, "files": 上げた数}`（本文の最後に見出しと文と画像・動画を足す） |
 
 チケットは `{"id", "url", "title", "status", "assignees", "properties"}`。`id` は32桁の16進数、`assignees` はユーザーの UUID の配列。`properties` は `include` と `exclude` に書いたプロパティの値で、`{名前: [値]}`（空なら `[]`）。失敗は終了コード 1 と `{"error": {"kind", "message"}}`、断ったときは終了コード 3 と `kind: "refused"`。`kind: "account"` は precheck の 11、それ以外は 13 になる。
 
@@ -125,4 +144,4 @@ orca automations create --bot <bot> --name "Notion のチケットを進める" 
 ./dev/test-notion-ticket-broker.sh
 ```
 
-本物の Codex と Notion は使わない。`tests/fake_codex.py` が Codex の app-server の代わりをする。
+本物の Codex、Notion、Jev は使わない。`tests/fake_codex.py` が Codex の app-server の代わりをし、テストの中の小さな HTTP サーバーが Jev と Notion のアップロード先の代わりをする。
