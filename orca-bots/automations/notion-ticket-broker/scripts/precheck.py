@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Finds tickets to work on without running a model, and writes <state>/pending.json.
 
-    precheck.py [--home DIR]
+    precheck.py [--home DIR]              pick new tickets, changes, and free worker slots for queued tickets
+    precheck.py [--home DIR] --baseline   record every ticket there now as baseline, never to be picked
 
-Exit codes: 0 wrote pending.json; 1 nothing to do or busy; 2 usage;
-10 config, 11 account, 12 schema, 13 adapter or connector. A stop (10 and up) is printed as
-`stopped (<code> <kind>): <message>` and written to <state>/stop.json.
+Exit codes: 0 wrote pending.json (or recorded the baseline); 1 nothing to do or busy; 2 usage;
+10 config, 11 account, 12 schema, 13 adapter or connector, 14 no baseline yet. A stop (10 and up)
+is printed as `stopped (<code> <kind>): <message>` and written to <state>/stop.json.
 """
 import os
 import sys
@@ -16,7 +17,7 @@ import ntb
 BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
 
-STOP_CODES = {"config": 10, "account": 11, "schema": 12}
+STOP_CODES = {"config": 10, "account": 11, "schema": 12, "baseline": 14}
 ADAPTER_CODE = 13
 REQUIRED_TYPES = (("title_property", "title"), ("status_property", "status"), ("assignee_property", "person"))
 
@@ -60,6 +61,9 @@ def check_schema(cfg, properties):
                             f"(has: {', '.join(sorted(properties))})")
         elif got != want:
             problems.append(f"notion.{key} {name!r} is a {got} property, not {want}")
+    for name in ntb.filter_properties(cfg):
+        if name not in properties:
+            problems.append(f"notion.include/exclude {name!r} is not a property of the data source")
     if problems:
         raise Stop("schema", "; ".join(problems))
 
@@ -68,18 +72,24 @@ def is_assigned(cfg, ticket):
     return cfg.assignee_user_id.replace("-", "") in {a.replace("-", "") for a in ticket.assignees}
 
 
+def unfinished(record):
+    """An in_progress ticket that a run claimed but left with neither an item nor an open question."""
+    return (record.get("outcome") == ntb.IN_PROGRESS and not record.get("item") and not record.get("ask")
+            and not record.get("worker"))
+
+
 def plan(cfg, processed, queried, fetched):
     """(new, changed) from the processed records, the query result, and `get` results for
     in_progress tickets the query did not return. Pure: no I/O."""
-    wanted = [t for t in queried if is_assigned(cfg, t) and t.status not in cfg.exclude_statuses]
-    new = [t for t in wanted if t.id not in processed]
+    new = [t for t in queried if ntb.is_wanted(cfg, t) and (t.id not in processed or unfinished(processed[t.id]))]
+    picked = {t.id for t in new}
     now = {t.id: (t, True) for t in queried}
     for entry in fetched:
         tid = ntb.normalize_id(entry["id"]) or entry["id"]
         now[tid] = None if entry.get("missing") else (ntb.Ticket.from_dict(entry), entry.get("in_data_source", True))
     changed = []
     for tid, record in sorted(processed.items()):
-        if record.get("outcome") != ntb.IN_PROGRESS:
+        if record.get("outcome") != ntb.IN_PROGRESS or tid in picked:
             continue
         before = {"status": record.get("status", ""), "assignees": sorted(record.get("assignees", []))}
         current = now.get(tid)
@@ -123,26 +133,48 @@ def busy(state):
     return pending is not None and pending < BUSY_PENDING_SECONDS
 
 
-def run(home, cfg, state):
+def baseline(cfg, state, processed, queried):
+    """Records every wanted ticket not yet in processed.json as baseline. Safe to run again."""
+    added = 0
+    for t in queried:
+        if ntb.is_wanted(cfg, t) and t.id not in processed:
+            processed[t.id] = dict(t.to_dict(), outcome=ntb.BASELINE, item=None, commented=False,
+                                   updated=ntb.now_iso())
+            added += 1
+    ntb.write_json(state.processed, processed)
+    ntb.write_json(state.baseline, {"at": ntb.now_iso(), "added": added})
+    print(f"baseline: recorded {added} tickets; only tickets that appear from now on are picked")
+    return 0
+
+
+def run(home, cfg, state, take_baseline=False):
     """Returns 0 or 1, or raises Stop."""
     check_account(cfg, adapter(home, cfg, "accounts").get("accounts", []))
     check_schema(cfg, adapter(home, cfg, "schema").get("properties", {}))
+    processed = ntb.read_json(state.processed, {}) or {}
+    if not take_baseline and not processed and not os.path.exists(state.baseline):
+        raise Stop("baseline", "no baseline yet; run `precheck.py --home <bot home> --baseline` first, so the "
+                               "tickets already assigned are not all picked at once")
     if busy(state):
         print("busy: a run is in progress or about to start")
         return 1
     queried = [ntb.Ticket.from_dict(t) for t in adapter(home, cfg, "query").get("tickets", [])]
-    processed = ntb.read_json(state.processed, {}) or {}
+    if take_baseline:
+        return baseline(cfg, state, processed, queried)
     seen = {t.id for t in queried}
     gone = [tid for tid, r in processed.items() if r.get("outcome") == ntb.IN_PROGRESS and tid not in seen]
     fetched = adapter(home, cfg, "get", {"ids": gone}).get("tickets", []) if gone else []
     new, changed = plan(cfg, processed, queried, fetched)
-    if not new and not changed:
+    running, queued = len(ntb.workers(processed, ntb.RUNNING)), len(ntb.workers(processed, ntb.QUEUED))
+    startable = min(queued, max(0, cfg.max_parallel_workers - running))
+    if not new and not changed and not startable:
         ntb.remove(state.pending)
         print("nothing to do")
         return 1
+    workers = {"running": running, "queued": queued, "max": cfg.max_parallel_workers, "startable": startable}
     ntb.write_json(state.pending, {"generated_at": ntb.now_iso(), "new": [t.to_dict() for t in new],
-                                   "changed": changed})
-    print(f"pending: {len(new)} new, {len(changed)} changed -> {state.pending}")
+                                   "changed": changed, "workers": workers})
+    print(f"pending: {len(new)} new, {len(changed)} changed, {startable} queued to start -> {state.pending}")
     return 0
 
 
@@ -156,8 +188,9 @@ def record_stop(state, stop):
 
 def main(argv):
     home, rest = ntb.home_arg(argv)
-    if rest:
-        return ntb.usage_exit("usage: precheck.py [--home DIR]")
+    take_baseline = rest == ["--baseline"]
+    if rest and not take_baseline:
+        return ntb.usage_exit("usage: precheck.py [--home DIR] [--baseline]")
     state = ntb.State(os.path.join(home, ntb.DEFAULT_STATE_DIR))
     try:
         try:
@@ -165,7 +198,7 @@ def main(argv):
         except ntb.ConfigError as e:
             raise Stop("config", str(e)) from None
         state = ntb.State(cfg.state_dir)
-        code = run(home, cfg, state)
+        code = run(home, cfg, state, take_baseline)
     except Stop as e:
         record_stop(state, e)
         line = f"stopped ({e.code} {e.kind}): {e.message}"

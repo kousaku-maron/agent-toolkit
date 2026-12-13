@@ -17,10 +17,15 @@ CONFIG_REL = os.path.join("config", "notion-ticket-broker.yaml")
 DEFAULT_STATE_DIR = os.path.join("state", "notion-ticket-broker")
 BUNDLED_ADAPTER = os.path.join(SCRIPTS_DIR, "notion_codex_adapter.py")
 
-IN_PROGRESS, DONE, STOPPED = "in_progress", "done", "stopped"
-OUTCOMES = (IN_PROGRESS, DONE, STOPPED)
+IN_PROGRESS, DONE, STOPPED, SKIPPED = "in_progress", "done", "stopped", "skipped"
+OUTCOMES = (IN_PROGRESS, DONE, STOPPED)  # what `state.py mark` sets; SKIPPED is set by `state.py skip`
+BASELINE = "baseline"  # a ticket that was already there when `precheck.py --baseline` ran; never picked
 
 ASK_SCENES = ("unclear_category", "feature_request")
+ASK_MODES = {"unclear_category": ("digest", "each"), "feature_request": ("skip", "digest", "each")}
+ASK_DEFAULT_MODE = {"unclear_category": "digest", "feature_request": "skip"}
+DEFAULT_MAX_PARALLEL_WORKERS = 2
+QUEUED, RUNNING = "queued", "running"  # record["worker"]["state"] of a bug or performance ticket
 ASK_VIA_IMPLEMENTED = ("orca",)
 ASK_VIA_PLANNED = ("slack", "notion")
 
@@ -135,6 +140,7 @@ class ConfigError(Exception):
 class Ask:
     via: str
     to: str
+    mode: str
 
 
 @dataclasses.dataclass(frozen=True)
@@ -148,17 +154,20 @@ class Config:
     assignee_property: str
     assignee_user_id: str
     exclude_statuses: tuple
+    include: dict  # property name -> tuple of values; a ticket must have one of them ("" = empty)
+    exclude: dict  # property name -> tuple of values; a ticket with one of them is skipped
     repository: str
     state_dir: str
+    max_parallel_workers: int
     ask: dict
     adapter: str
 
 
 _KNOWN = {
-    "": {"codex", "notion", "repository", "state_dir", "ask", "adapter"},
+    "": {"codex", "notion", "repository", "state_dir", "max_parallel_workers", "ask", "adapter"},
     "codex": {"home", "link_name", "workspace_name"},
     "notion": {"data_source_id", "title_property", "status_property", "assignee_property",
-               "assignee_user_id", "exclude_statuses"},
+               "assignee_user_id", "exclude_statuses", "include", "exclude"},
 }
 
 
@@ -208,6 +217,24 @@ def parse_config(data, home):
         problems.append("notion.exclude_statuses: must be a list")
         excluded = []
 
+    def property_values(key):
+        raw = sections["notion"].get(key) or {}
+        if not isinstance(raw, dict):
+            problems.append(f"notion.{key}: must be a mapping of property name to a list of values")
+            return {}
+        out = {}
+        for name, values in raw.items():
+            if not isinstance(values, list) or not values:
+                problems.append(f"notion.{key}.{name}: must be a non-empty list of values")
+                continue
+            out[name] = tuple("" if v is None else str(v) for v in values)
+        return out
+
+    max_workers = text("", "max_parallel_workers", required=False, default=str(DEFAULT_MAX_PARALLEL_WORKERS))
+    if not max_workers.isdigit() or int(max_workers) < 1:
+        problems.append(f"max_parallel_workers: must be a whole number of 1 or more, not {max_workers}")
+        max_workers = str(DEFAULT_MAX_PARALLEL_WORKERS)
+
     ask = {}
     raw_ask = data.get("ask") or {}
     if not isinstance(raw_ask, dict):
@@ -221,12 +248,18 @@ def parse_config(data, home):
         if not isinstance(entry, dict):
             problems.append(f"ask.{scene}: must be a mapping")
             entry = {}
+        for key in entry:
+            if key not in ("via", "to", "mode"):
+                problems.append(f"ask.{scene}.{key}: unknown key")
         via, to = entry.get("via") or "orca", entry.get("to") or "owner"
+        mode = entry.get("mode") or ASK_DEFAULT_MODE[scene]
+        if mode not in ASK_MODES[scene]:
+            problems.append(f"ask.{scene}.mode: {mode} is not one of {', '.join(ASK_MODES[scene])}")
         if via in ASK_VIA_PLANNED:
             problems.append(f"ask.{scene}.via: {via} is not supported yet (only orca)")
         elif via not in ASK_VIA_IMPLEMENTED:
             problems.append(f"ask.{scene}.via: {via} is not one of orca, slack, notion")
-        ask[scene] = Ask(via=via, to=to)
+        ask[scene] = Ask(via=via, to=to, mode=mode)
 
     cfg = Config(
         codex_home=text("codex", "home", required=False),
@@ -238,8 +271,11 @@ def parse_config(data, home):
         assignee_property=text("notion", "assignee_property"),
         assignee_user_id=uuid("notion", "assignee_user_id"),
         exclude_statuses=tuple(str(s) for s in excluded),
+        include=property_values("include"),
+        exclude=property_values("exclude"),
         repository=text("", "repository"),
         state_dir=os.path.join(home, text("", "state_dir", required=False, default=DEFAULT_STATE_DIR)),
+        max_parallel_workers=int(max_workers),
         ask=ask,
         adapter=text("", "adapter", required=False),
     )
@@ -283,6 +319,19 @@ def normalize_user(value):
     return str(value).replace("user://", "").lower()
 
 
+def property_values(value):
+    """A Notion property value as a list of strings: a multi-value property comes as a list or as a
+    JSON string of one; an empty property is []."""
+    if isinstance(value, str) and value.strip().startswith("["):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    if not isinstance(value, list):
+        value = [value]
+    return [str(v) for v in value if v not in (None, "")]
+
+
 @dataclasses.dataclass(frozen=True)
 class Ticket:
     id: str
@@ -290,16 +339,38 @@ class Ticket:
     title: str
     status: str
     assignees: tuple
+    properties: dict = dataclasses.field(default_factory=dict)  # the include/exclude properties only
 
     def to_dict(self):
         return {"id": self.id, "url": self.url, "title": self.title, "status": self.status,
-                "assignees": list(self.assignees)}
+                "assignees": list(self.assignees), "properties": self.properties}
 
     @classmethod
     def from_dict(cls, d):
         return cls(id=normalize_id(d["id"]), url=d.get("url", ""), title=d.get("title", ""),
                    status=d.get("status", ""),
-                   assignees=tuple(sorted(normalize_user(a) for a in d.get("assignees", []))))
+                   assignees=tuple(sorted(normalize_user(a) for a in d.get("assignees", []))),
+                   properties={k: property_values(v) for k, v in (d.get("properties") or {}).items()})
+
+
+def filter_properties(cfg):
+    """The property names the include/exclude filters read."""
+    return sorted(set(cfg.include) | set(cfg.exclude))
+
+
+def is_wanted(cfg, ticket):
+    """Assigned to the owner, not in an excluded status, and passing include/exclude."""
+    if cfg.assignee_user_id.replace("-", "") not in {a.replace("-", "") for a in ticket.assignees}:
+        return False
+    if ticket.status in cfg.exclude_statuses:
+        return False
+
+    def hit(name, listed):
+        values = ticket.properties.get(name, [])
+        return any(v in listed for v in values) or (not values and "" in listed)
+
+    return (all(hit(name, listed) for name, listed in cfg.include.items())
+            and not any(hit(name, listed) for name, listed in cfg.exclude.items()))
 
 
 # ---------------------------------------------------------------- state files
@@ -311,6 +382,15 @@ class State:
         self.pending = os.path.join(state_dir, "pending.json")
         self.processing = os.path.join(state_dir, "processing.json")
         self.stop = os.path.join(state_dir, "stop.json")
+        self.baseline = os.path.join(state_dir, "baseline.json")
+        self.digest = os.path.join(state_dir, "digest.json")
+
+
+def workers(processed, state):
+    """[(id, record)] of in_progress tickets whose worker is in `state`, oldest queued first."""
+    found = [(tid, r) for tid, r in processed.items()
+             if r.get("outcome") == IN_PROGRESS and (r.get("worker") or {}).get("state") == state]
+    return sorted(found, key=lambda kv: kv[1]["worker"]["seq"])
 
 
 def read_json(path, default=None):

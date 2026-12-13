@@ -96,11 +96,14 @@ class Notion:
         props = state.get("schema") or {}
         return {"properties": {p.get("name", name): p.get("type") for name, p in props.items()}}
 
+    def filter_values(self, props):
+        return {name: ntb.property_values(props.get(name)) for name in ntb.filter_properties(self.cfg)}
+
     def row_ticket(self, row):
         c = self.cfg
         return ntb.Ticket(id=ntb.normalize_id(row.get("url", "")), url=row.get("url", ""),
                           title=str(row.get(c.title_property, "")), status=str(row.get(c.status_property, "")),
-                          assignees=person_list(row.get(c.assignee_property)))
+                          assignees=person_list(row.get(c.assignee_property)), properties=self.filter_values(row))
 
     def query(self):
         c = self.cfg
@@ -111,7 +114,8 @@ class Notion:
             filters.append({"type": "property", "property": c.status_property, "propertyType": "status",
                             "operator": "status_is_not", "value": {"type": "is_option", "value": status}})
         data = {"mode": "rows", "data_source_url": f"collection://{c.data_source_id}", "limit": 100,
-                "filter_properties": [c.title_property, c.status_property, c.assignee_property],
+                "filter_properties": [c.title_property, c.status_property, c.assignee_property]
+                + ntb.filter_properties(c),
                 "filter": {"type": "group", "operator": "and", "filters": filters}}
         tickets = []
         while True:
@@ -134,7 +138,8 @@ class Notion:
         c = self.cfg
         ticket = ntb.Ticket(id=page_id, url=page_url(page_id), title=str(props.get(c.title_property, page.get("title", ""))),
                             status=str(props.get(c.status_property, "")),
-                            assignees=person_list(props.get(c.assignee_property)))
+                            assignees=person_list(props.get(c.assignee_property)),
+                            properties=self.filter_values(props))
         return ticket, inside
 
     def get(self, ids):
