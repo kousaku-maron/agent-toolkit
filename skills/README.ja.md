@@ -11,10 +11,8 @@
 
 ## 入れ方
 
-`<owner>` を、このリポジトリがある GitHub のアカウント名に替えて実行します。
-
 ```bash
-claude plugin marketplace add <owner>/agent-toolkit --scope user
+claude plugin marketplace add kousaku-maron/agent-toolkit --scope user
 claude plugin install mstack@agent-toolkit --scope user
 ```
 
@@ -62,7 +60,7 @@ rm -rf ~/.cache/agent-toolkit/capture
 スキルは Agent Skills の形式なので、Codex、Antigravity、Grok Build、OpenCode でも読めます。cursor.com にある Cursor のエージェントと CLI の説明は、今は Grok Build に移っています。このリポジトリを clone し、スキルのフォルダを、エージェントが読むフォルダにリンクします。
 
 ```bash
-git clone https://github.com/<owner>/agent-toolkit.git ~/agent-toolkit
+git clone https://github.com/kousaku-maron/agent-toolkit.git ~/agent-toolkit
 mkdir -p ~/.agents/skills
 for s in capture pr-summary; do
   ln -s ~/agent-toolkit/skills/mstack/skills/$s ~/.agents/skills/$s
