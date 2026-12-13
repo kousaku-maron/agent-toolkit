@@ -1,15 +1,16 @@
 name: auto-merge
 
-# Merges a pull request with no person once every other check passed:
-# Dependabot's patch and minor updates, and the owner's small changes to the
-# files .github/scripts/merge-owner-pr.sh allows.
-# Both jobs wait and merge through .github/scripts/merge-when-green.sh, which
-# ignores every check run named "Auto-merge (...)". A base without the scripts
-# leaves the pull request for a person.
+# Decides on every pull request event whether GitHub's Auto-merge is on:
+# .github/scripts/auto-merge-gate.sh turns it on for Dependabot's patch and
+# minor updates and the owner's small changes to allowed files, and off for
+# anything else. GitHub merges once the checks in the main ruleset
+# (.github/rulesets/main.json) pass. The ruleset requires this job too, so a
+# failed run, or one that has not yet turned Auto-merge off after a push, stops
+# the merge. A base without the script changes nothing.
 on:
   pull_request:
-    # labeled and unlabeled: on an owner pull request, adding needs-review
-    # cancels a waiting run, and removing it starts a new one.
+    # labeled and unlabeled: adding needs-review turns Auto-merge off, and
+    # removing it decides again.
     types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
 
 permissions: {}
@@ -19,85 +20,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  dependabot:
-    name: Auto-merge (Dependabot)
-    # A Dependabot pull_request run gets a write token only through this
-    # job's permissions block. Every other author, and every fork, skips it.
-    if: >-
-      github.event.pull_request.user.login == 'dependabot[bot]'
-      && github.event.pull_request.head.repo.full_name == github.repository
+  gate:
+    name: Auto-merge gate
+    # A fork's run gets no write token, and the gate never turns Auto-merge on
+    # for a fork. A Dependabot run gets a write token only through this job's
+    # permissions block.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     permissions:
-      checks: read # to read the check runs on the head commit
-      contents: write # to merge the pull request
-      pull-requests: write # to merge the pull request
+      contents: write # to turn Auto-merge on or off
+      pull-requests: write # to read the files, turn Auto-merge on or off, and label
     steps:
-      # Fails unless the author and every commit are verified Dependabot ones.
+      # Fails unless the author and the first commit are Dependabot's. A failure
+      # leaves update-type empty, and the gate then turns Auto-merge off instead
+      # of stopping before it. The gate checks the other commits.
       - id: metadata
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        continue-on-error: true
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
-      # The scripts come from the base commit, never from the pull request, so
+      # The script comes from the base commit, never from the pull request, so
       # a pull request cannot loosen the rules it is judged by.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: .github/scripts
-      - name: Merge a patch or minor update once every check passes
+      - name: Turn Auto-merge on or off
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          case "$UPDATE_TYPE" in
-            version-update:semver-patch | version-update:semver-minor) ;;
-            *)
-              echo "::notice::$UPDATE_TYPE is left for a person to merge."
-              exit 0
-              ;;
-          esac
-          if [ ! -f .github/scripts/merge-when-green.sh ]; then
-            echo "::notice::The base commit has no .github/scripts/merge-when-green.sh. Left for a person."
+          if [ ! -f .github/scripts/auto-merge-gate.sh ]; then
+            echo "::notice::The base commit has no .github/scripts/auto-merge-gate.sh. Left for a person."
             exit 0
           fi
-          .github/scripts/merge-when-green.sh
-
-  owner:
-    name: Auto-merge (owner)
-    # Only the owner's own ready branches, without needs-review. The files and
-    # line count are checked in .github/scripts/merge-owner-pr.sh.
-    if: >-
-      github.event.pull_request.user.login == github.repository_owner
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.base.ref == 'main'
-      && github.event.pull_request.state == 'open'
-      && !github.event.pull_request.draft
-      && !contains(github.event.pull_request.labels.*.name, 'needs-review')
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      checks: read # to read the check runs on the head commit
-      contents: write # to merge the pull request
-      pull-requests: write # to list the changed files and merge the pull request
-    steps:
-      # The scripts come from the base commit, never from the pull request, so
-      # a pull request cannot loosen the rules it is judged by.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.base.sha }}
-          sparse-checkout: .github/scripts
-      - name: Merge an allowed change once every check passes
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [ ! -f .github/scripts/merge-owner-pr.sh ]; then
-            echo "::notice::The base commit has no .github/scripts/merge-owner-pr.sh. Left for a person."
-            exit 0
-          fi
-          .github/scripts/merge-owner-pr.sh
+          .github/scripts/auto-merge-gate.sh

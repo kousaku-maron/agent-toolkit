@@ -2,14 +2,21 @@
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-コーディングエージェント用のスキルです。このリポジトリの Claude Code 用 marketplace `agent-toolkit` に、プラグインにまとめて載せています。ここのフォルダ1つが1つのプラグインで、スキルは `skills/<プラグイン>/skills/<名前>/` にあります。開発用のスキルは、すべて `mstack` プラグインに入れます。ほかの用途のスキルは、隣に新しいプラグインのフォルダを作って入れます。
+コーディングエージェント用のスキルです。このリポジトリのプラグイン marketplace `agent-toolkit` に、プラグインにまとめて載せています。ここのフォルダ1つが1つのプラグインで、スキルは `skills/<プラグイン>/skills/<名前>/` にあります。開発用のスキルは、すべて `mstack` プラグインに入れます。ほかの用途のスキルは、隣に新しいプラグインのフォルダを作って入れます。
 
 | プラグイン | スキル | すること |
 |------------|--------|----------|
-| `mstack` | [`capture`](./mstack/skills/capture/) | `/mstack:capture` で、動いているアプリの画面を、操作の動画、スクリーンショット、修正前後の比較にします。PR の作業中なら、自分で確かめてから、確認を待たずに PR の説明に付けます。「付けないで」と言えば、手元に残すだけにします。打ったときだけ動きます。 |
-| `mstack` | [`pr-summary`](./mstack/skills/pr-summary/) | `/mstack:pr-summary` で、自分が出した open の PR を全部、何を待っているかで分け、積み上げは下から順に、1本ずつ1行の状況つきで並べます。今いるリポジトリか、`--repo OWNER/NAME` で指定したリポジトリを読み、GitHub には書きません。打ったときだけ動きます。 |
+| `mstack` | [`capture`](./mstack/skills/capture/) | 動いているアプリの画面を、操作の動画、スクリーンショット、修正前後の比較にします。PR の作業中なら、自分で確かめてから、確認を待たずに PR の説明に付けます。「付けないで」と言えば、手元に残すだけにします。 |
+| `mstack` | [`pr-summary`](./mstack/skills/pr-summary/) | 自分が出した open の PR を全部、何を待っているかで分け、積み上げは下から順に、1本ずつ1行の状況つきで並べます。今いるリポジトリか、`--repo OWNER/NAME` で指定したリポジトリを読み、GitHub には書きません。 |
+
+どちらのスキルも、名前を指定して呼んだときだけ動きます。エージェントが自分で起動することはありません。
 
 ## 入れ方
+
+どのエージェントでも、そのエージェント自身のプラグインのコマンドで `mstack` を入れます。使うエージェントの節を開きます。
+
+<details>
+<summary><strong>Claude Code</strong></summary>
 
 ```bash
 claude plugin marketplace add kousaku-maron/agent-toolkit --scope user
@@ -28,15 +35,7 @@ claude plugin install mstack@agent-toolkit --scope user
 
 `project` と `local` は、そのリポジトリの直下で実行します。`project` では、ほかの人も、clone ごとに同じ2つのコマンドを1回実行します。
 
-このリポジトリが private の間は、読む権限がある GitHub のログインが要ります。`gh auth login` のあと、`gh auth setup-git` を実行します。
-
-`/mstack:capture` には、Node.js 18 以上と、Google Chrome か Playwright の Chromium が要ります。Playwright がなければ、最初の実行で `~/.cache/agent-toolkit/capture` に入れるコマンドを表示します。動画を PR に付けるには `gh` 2.99.0 以上が要ります。
-
-`/mstack:pr-summary` には、Node.js 18.11 以上と、そのリポジトリを読めるアカウントで `gh auth login` した `gh` が要ります。
-
-## 更新のしかた
-
-このリポジトリのコミットごとに、新しい版になります。入れたときと同じ範囲で取り込み、新しいセッションを開きます。
+このリポジトリのコミットごとに、新しい版になります。更新するには、入れたときと同じ範囲で次を実行し、新しいセッションを開きます。
 
 ```bash
 claude plugin marketplace update agent-toolkit
@@ -45,40 +44,98 @@ claude plugin update mstack@agent-toolkit --scope user
 
 自動更新は、初めはオフです。オンにするには、`/plugin` を開き、**Marketplaces** から `agent-toolkit` を選び、自動更新（auto-update）を有効にします。
 
-## 外し方
-
-入れたときと同じ範囲で外します。`project` では `.claude/settings.json` から消えるので、それをコミットすると全員から外れます。
+外すときは、入れたときと同じ範囲で実行します。`project` では `.claude/settings.json` から消えるので、それをコミットすると全員から外れます。
 
 ```bash
 claude plugin uninstall mstack@agent-toolkit --scope user
 claude plugin marketplace remove agent-toolkit --scope user
-rm -rf ~/.cache/agent-toolkit/capture
 ```
 
-## ほかのエージェント
+</details>
 
-スキルは Agent Skills の形式なので、Codex、Antigravity、Grok Build、OpenCode でも読めます。cursor.com にある Cursor のエージェントと CLI の説明は、今は Grok Build に移っています。このリポジトリを clone し、スキルのフォルダを、エージェントが読むフォルダにリンクします。
+<details>
+<summary><strong>Codex</strong></summary>
+
+```bash
+codex plugin marketplace add kousaku-maron/agent-toolkit
+codex plugin add mstack@agent-toolkit
+```
+
+新しいセッションを開きます。`$` に続けて `$capture` のようにスキル名を打ち、出てきた候補を選ぶと `$mstack:capture` が入ります。スキルは `$` で呼んだときだけ動きます。
+
+更新するには、次を実行し、新しいセッションを開きます。
+
+```bash
+codex plugin marketplace upgrade agent-toolkit
+codex plugin add mstack@agent-toolkit
+```
+
+外すには、次を実行します。
+
+```bash
+codex plugin remove mstack@agent-toolkit
+codex plugin marketplace remove agent-toolkit
+```
+
+</details>
+
+<details>
+<summary><strong>Antigravity</strong></summary>
 
 ```bash
 git clone https://github.com/kousaku-maron/agent-toolkit.git ~/agent-toolkit
-mkdir -p ~/.agents/skills
-for s in capture pr-summary; do
-  ln -s ~/agent-toolkit/skills/mstack/skills/$s ~/.agents/skills/$s
-done
+agy plugin install ~/agent-toolkit/skills/mstack
 ```
 
-Codex、Grok Build、OpenCode は、どれも `~/.agents/skills/` を読みます。Antigravity では、代わりに `~/.gemini/config/skills/` にリンクします。1つのリポジトリの全員で使うなら、スキルのフォルダをそのリポジトリの `.agents/skills/` にコピーしてコミットします。リンクしたスキルが出てこなければ、フォルダをコピーします。上に書いた Node.js と `gh` は、ここでも要ります。
+新しいセッションを開き、`/capture` か `/pr-summary` と打ちます。
 
-| エージェント | 自分。全部のリポジトリ | 1つのリポジトリ | 起動のしかた |
-|--------------|------------------------|-----------------|--------------|
-| [Codex](https://learn.chatgpt.com/docs/build-skills) | `~/.agents/skills/` | `.agents/skills/` | `$capture` |
-| [Antigravity](https://antigravity.google/docs/skills) | `~/.gemini/config/skills/` | `.agents/skills/` | `/capture` |
-| [Grok Build](https://docs.grok.com/build/agents-window/skills) | `~/.agents/skills/` | `.agents/skills/`（デスクトップアプリ）、`.grok/skills/`（`grok` CLI） | `/capture` |
-| [OpenCode](https://opencode.ai/docs/skills/) | `~/.agents/skills/` | `.agents/skills/` | `@capture` |
+更新するには、`git -C ~/agent-toolkit pull` と `agy plugin uninstall mstack` を実行し、`agy plugin install` の行をもう一度実行します。
 
-更新するには、`git -C ~/agent-toolkit pull` を実行し、新しいセッションを開きます。フォルダをコピーした場合は、もう一度コピーします。
+外すには、`agy plugin uninstall mstack` を実行します。
 
-これらのエージェントは、スキルの中の `$ARGUMENTS` を置き換えません。`/pr-summary --repo OWNER/NAME` のように、したいことをスキル名と同じメッセージに書きます。Codex と Antigravity は `disable-model-invocation` を無視するので、依頼がスキルの説明に合えば、エージェントが自分でスキルを起動することがあります。Grok Build と OpenCode は、この設定に従います。
+</details>
+
+<details>
+<summary><strong>Grok Build</strong></summary>
+
+```bash
+git clone https://github.com/kousaku-maron/agent-toolkit.git ~/agent-toolkit
+grok plugin install ~/agent-toolkit/skills/mstack --trust
+grok plugin enable mstack
+```
+
+新しいセッションを開き、`/capture` か `/pr-summary` と打ちます。
+
+更新するには、Grok Build を終了し、`git -C ~/agent-toolkit pull` と `grok plugin uninstall mstack --keep-data` を実行してから、入れ方の最後の2行をもう一度実行します。フォルダから入れたプラグインは、`grok plugin update` では新しくなりません。
+
+外すには、`grok plugin uninstall mstack` を実行します。
+
+</details>
+
+<details>
+<summary><strong>OpenCode</strong></summary>
+
+OpenCode 2 で次を実行します。
+
+```bash
+opencode plugin add 'github:kousaku-maron/agent-toolkit#main::path:skills/mstack'
+```
+
+新しいセッションを開き、メッセージの中で `@mstack-capture` か `@mstack-pr-summary` とスキルを指定します。
+
+OpenCode は、起動したときと24時間ごとに新しい版を確かめます。すぐに更新するには、`opencode plugin update 'github:kousaku-maron/agent-toolkit#main::path:skills/mstack'` を実行します。
+
+外すには、`opencode plugin remove 'github:kousaku-maron/agent-toolkit#main::path:skills/mstack'` を実行します。
+
+</details>
+
+Claude Code 以外では、`$mstack:pr-summary --repo OWNER/NAME` のように、したいことをスキル名と同じメッセージに書きます。
+
+## 必要なもの
+
+`capture` には、Node.js 18 以上と、Google Chrome か Playwright の Chromium が要ります。Playwright がなければ、最初の実行で `~/.cache/agent-toolkit/capture` に入れるコマンドを表示します。動画を PR に付けるには `gh` 2.99.0 以上が要ります。`mstack` を外すときは、`rm -rf ~/.cache/agent-toolkit/capture` も実行します。
+
+`pr-summary` には、Node.js 18.11 以上と、そのリポジトリを読めるアカウントで `gh auth login` した `gh` が要ります。
 
 ## アプリごとの設定
 
