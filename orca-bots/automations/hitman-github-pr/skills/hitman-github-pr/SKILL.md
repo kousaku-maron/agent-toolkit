@@ -44,7 +44,7 @@ Repeat `python3 S/state.py next` until its exit code is 1. Each time it exits 0,
 
 1. Find the PR's item with `orca bot item list --link <url>`. If there is none, run `orca bot item add --title "<title>" --link <url>`.
 2. Write the worker's spec to a file: the record's `events` and the instructions in step 4 for each event's `action`.
-3. Start the worker on the PR's head branch with `orca orchestration worker-start --item <number> --agent <agent> --spec-file <file> --json`. Add `--worktree branch:<head_ref>` when Orca has a worktree for that branch. Otherwise add `--worktree new-child` and make the spec's first step `gh pr checkout <PR number>`.
+3. Start the worker on the PR's head branch with `orca orchestration worker-start --item <number> --agent <agent> --spec-file <file> --json`. Add `--worktree branch:<head_ref>` when Orca has a worktree for that branch. Otherwise add `--worktree new-child` and make the spec's first step `gh pr checkout <PR number>`. If the bot's own rules (its `SOUL.md` or similar) say where to start workers, follow them instead; the worker still works on the PR's head branch.
 4. Run `python3 S/state.py started <key> --item <number> --dispatch <dispatch id from the JSON output>`.
 
 ## 4. Worker instructions
