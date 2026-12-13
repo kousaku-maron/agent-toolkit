@@ -60,7 +60,7 @@ export class SessionsStore {
       this.onLoaded(nodes);
       next = {
         nodes,
-        message: nodes.length === 0 ? { kind: "empty", text: "Orca にリポジトリがありません。Orca でリポジトリを追加してください。" } : undefined,
+        message: nodes.length === 0 ? { kind: "empty", text: "No repositories in Orca. Add a repository in Orca." } : undefined,
         loading: false,
       };
     } catch (error) {
@@ -70,8 +70,8 @@ export class SessionsStore {
           kind: "error",
           text:
             error instanceof OrcaNotFoundError
-              ? `orca コマンドが見つかりません（${error.command}）。設定 orcaBuild.orcaPath に orca の絶対パスを入れてください。`
-              : `Orca を読めませんでした: ${error instanceof Error ? error.message : String(error)}`,
+              ? `orca command not found (${error.command}). Set orcaBuild.orcaPath to the absolute path of orca.`
+              : `Could not read Orca: ${error instanceof Error ? error.message : String(error)}`,
         },
         loading: false,
       };

@@ -3,9 +3,9 @@ import { formatAge, type RepoNode, type Session, type SessionStatus } from "./mo
 import type { RepoRow, Row } from "./protocol";
 
 const STATUS_LABEL: Record<SessionStatus, string> = {
-  running: "動作中",
-  unread: "未読",
-  done: "終了",
+  running: "Running",
+  unread: "Unread",
+  done: "Done",
   none: "",
 };
 
@@ -17,14 +17,14 @@ const AGENT_NAME = { claude: "Claude Code", codex: "Codex" } as const;
 
 /** Where the title came from, in words. */
 function titleNote(s: Session): string | undefined {
-  const of = s.titleOrigin ? "この worktree を作った会話" : "会話";
+  const of = s.titleOrigin ? "the conversation that created this worktree" : "the conversation";
   switch (s.titleSource) {
     case "agent":
-      return s.agentTitle && `題名は ${AGENT_NAME[s.agentTitle.by]} が${of}に付けたもの`;
+      return s.agentTitle && `Title given by ${AGENT_NAME[s.agentTitle.by]} to ${of}`;
     case "generated":
-      return `題名は、${of}の最初の依頼と最後の返事から Orca Build が claude で作ったもの`;
+      return `Title made by Orca Build with claude from the first request and last reply of ${of}`;
     case "conversation":
-      return `題名は${of}の冒頭（エージェントの題名も生成した題名もまだ無い）`;
+      return `Title is the opening of ${of} (no agent title or generated title yet)`;
     case "worktree":
       return undefined;
   }
@@ -32,16 +32,16 @@ function titleNote(s: Session): string | undefined {
 
 function sessionTooltip(s: Session): string {
   return [
-    s.status === "none" ? s.name : `${s.name}（${STATUS_LABEL[s.status]}）`,
+    s.status === "none" ? s.name : `${s.name} (${STATUS_LABEL[s.status]})`,
     titleNote(s),
-    s.titleOrigin && `作った会話: ${s.titleOrigin}`,
-    s.taskName && s.taskName !== s.name && `作業名: ${clip(s.taskName)}`,
-    s.conversationName && s.conversationName !== s.name && s.conversationName !== s.taskName && `会話名: ${clip(s.conversationName)}`,
+    s.titleOrigin && `Created by: ${s.titleOrigin}`,
+    s.taskName && s.taskName !== s.name && `Task: ${clip(s.taskName)}`,
+    s.conversationName && s.conversationName !== s.name && s.conversationName !== s.taskName && `Conversation: ${clip(s.conversationName)}`,
     s.worktreeName !== s.name && `worktree: ${s.worktreeName}`,
-    s.branch && `ブランチ: ${s.branch}`,
-    `場所: ${s.path}`,
-    s.lastPrompt && `依頼: ${clip(s.lastPrompt)}`,
-    s.lastMessage && `最後の返事: ${clip(s.lastMessage)}`,
+    s.branch && `Branch: ${s.branch}`,
+    `Path: ${s.path}`,
+    s.lastPrompt && `Request: ${clip(s.lastPrompt)}`,
+    s.lastMessage && `Last reply: ${clip(s.lastMessage)}`,
     s.note,
   ]
     .filter(Boolean)

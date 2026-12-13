@@ -20,8 +20,8 @@ const clip = (text: string) => (text.length > INPUT_MAX ? `${text.slice(0, INPUT
 
 /** The request, then the last reply when there is one. */
 export function titleInput(request: TitleRequest): string {
-  const reply = request.lastReply === undefined ? [] : ["", "最後の返事:", clip(request.lastReply)];
-  return ["最初の依頼:", clip(request.firstPrompt), ...reply].join("\n");
+  const reply = request.lastReply === undefined ? [] : ["", "Last reply:", clip(request.lastReply)];
+  return ["First request:", clip(request.firstPrompt), ...reply].join("\n");
 }
 
 /**
@@ -122,7 +122,7 @@ export async function runClaude(
       let stderr = "";
       const timer = setTimeout(() => {
         killGroup();
-        reject(new Error(`claude が ${timeoutMs / 1000} 秒で終わらなかった`));
+        reject(new Error(`claude did not finish within ${timeoutMs / 1000} seconds`));
       }, timeoutMs);
       child.stdout.on("data", (d) => (stdout += d));
       child.stderr.on("data", (d) => (stderr += d));
@@ -134,7 +134,7 @@ export async function runClaude(
         clearTimeout(timer);
         killGroup();
         if (code === 0) resolve(stdout);
-        else reject(new Error(`claude が終了コード ${code} で終わった: ${stderr.trim().slice(0, 300)}`));
+        else reject(new Error(`claude exited with code ${code}: ${stderr.trim().slice(0, 300)}`));
       });
       // A claude that exits without reading stdin (e.g. not logged in) must not crash the host; the exit code reports it.
       child.stdin.on("error", () => undefined);

@@ -166,7 +166,7 @@ export function creatorTitle(
   creator: Creator,
 ): Pick<Session, "agentTitle" | "titleRequest" | "titleOrigin"> & Partial<Pick<Session, "name" | "titleSource">> {
   const { agent, id } = creator.conversation;
-  const date = creator.at > 0 ? `（${localDate(creator.at)}）` : "";
+  const date = creator.at > 0 ? ` (${localDate(creator.at)})` : "";
   const titleRequest: TitleRequest | undefined = creator.firstPrompt
     ? { key: `${agent}:${id}`, firstPrompt: creator.firstPrompt, lastReply: creator.lastReply }
     : undefined;
@@ -175,7 +175,7 @@ export function creatorTitle(
     ...(opening ? { name: opening, titleSource: "conversation" as const } : {}),
     agentTitle: creator.title,
     titleRequest,
-    titleOrigin: `${AGENT_LABEL[agent]} の会話 ${id.slice(0, 8)}${date}`,
+    titleOrigin: `${AGENT_LABEL[agent]} conversation ${id.slice(0, 8)}${date}`,
   };
 }
 
@@ -257,7 +257,7 @@ export class WrappedWorktrees {
           lastActivityAt: lastModified,
           lastPrompt: creator?.firstPrompt?.replace(/\s+/g, " ").trim(),
           lastMessage: undefined,
-          note: "pstack のラッパーの worktree。Orca に無いので状態の印は出さない（経過時間はファイルの最終更新から）",
+          note: "Worktree of a pstack wrapper. Not in Orca, so it shows no status marker (age is from the last file change).",
           // Last, so the conversation's opening replaces the folder name.
           ...(creator && creatorTitle(creator)),
         } satisfies Session;

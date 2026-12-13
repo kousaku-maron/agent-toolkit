@@ -1,7 +1,7 @@
 {
   "name": "orca-build",
   "displayName": "Orca Build",
-  "description": "Orca のリポジトリと AI セッションを VS Code のサイドバーに並べる",
+  "description": "Lists Orca repositories and AI sessions in the VS Code sidebar",
   "version": "0.1.0",
   "publisher": "kousaku-maron",
   "icon": "resources/icon.png",
@@ -24,7 +24,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": true,
-      "description": "サイドバーはワークスペースの中身を読まず、実行するのはマシン単位の設定で決まる orca・git・claude だけなので、制限モードでも動かす。差分の比較先（ステータスバー）は、リポジトリの設定で git がコマンドを実行しうるので、信頼したフォルダでだけ動く。"
+      "description": "The sidebar works in Restricted Mode: it reads nothing from the workspace and runs only orca, git, and claude as set in machine settings. The diff base (status bar) works only in trusted folders, because a repository's config can make git run commands."
     },
     "virtualWorkspaces": false
   },
@@ -338,7 +338,7 @@
         "orcaBuild.orcaPath": {
           "type": "string",
           "default": "orca",
-          "markdownDescription": "`orca` コマンドの場所。PATH に無いときは絶対パス（例: `~/.config/orca/cli/bin/orca`）を指定する。",
+          "markdownDescription": "Path to the `orca` command. Use an absolute path (for example `~/.config/orca/cli/bin/orca`) when it is not on PATH.",
           "scope": "machine"
         },
         "orcaBuild.wrappedRepos": {
@@ -348,25 +348,25 @@
             "type": "string"
           },
           "scope": "machine",
-          "markdownDescription": "pstack のラッパーのように、Orca のリポジトリの中に本体のチェックアウトがあるときの対応表。キーは Orca のリポジトリのパス、値は本体のフォルダ（絶対パスか、リポジトリからの相対パス）。本体の `git worktree list` の worktree をそのリポジトリの下に並べる。リポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`）があれば書かなくてよい。例: `{ \"~/workspace/foo-wrapped\": \"foo\" }`"
+          "markdownDescription": "Maps Orca repositories that hold the real checkout inside them, like a pstack wrapper. The key is the Orca repository's path; the value is the real checkout's folder (absolute, or relative to the repository). The worktrees from the real checkout's `git worktree list` are listed under that repository. Not needed when the repository root has a `.pstack-wrapper` file (`target_repo=<name>`). Example: `{ \"~/workspace/foo-wrapped\": \"foo\" }`"
         },
         "orcaBuild.generateTitles": {
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "markdownDescription": "Claude Code や Codex が題名を付けていない会話に、ログイン済みの `claude` CLI（Haiku）で短い題名を作って付ける。作った題名は会話ごとに保存して固定する。オフの間は会話の冒頭を出す。"
+          "markdownDescription": "Give conversations that Claude Code or Codex left untitled a short title made with the signed-in `claude` CLI (Haiku). Each title is saved per conversation and kept. While off, the opening of the conversation is shown."
         },
         "orcaBuild.claudePath": {
           "type": "string",
           "default": "claude",
           "scope": "machine",
-          "markdownDescription": "題名を作るときに使う `claude` コマンドの場所。既定のまま PATH に無いときは `~/.local/bin/claude` も試す。"
+          "markdownDescription": "Path to the `claude` command used to make titles. If left at the default and it is not on PATH, `~/.local/bin/claude` is tried too."
         },
         "orcaBuild.titleModel": {
           "type": "string",
           "default": "haiku",
           "scope": "machine",
-          "markdownDescription": "題名を作るときのモデル。`claude --model` にそのまま渡す（`haiku`・`sonnet` などの別名か、モデルの正式名）。変えても、作り済みの題名は作り直さない。まだ題名の無いセッションにだけ使う。"
+          "markdownDescription": "Model used to make titles, passed as is to `claude --model` (an alias such as `haiku` or `sonnet`, or a full model name). Changing it does not remake existing titles; it applies only to sessions that have no title yet."
         },
         "orcaBuild.titleEffort": {
           "type": "string",
@@ -379,8 +379,8 @@
             "max"
           ],
           "enumDescriptions": [
-            "--effort を渡さない（claude に任せる）",
-            "low（既定。題名は短いので軽く速く作る）",
+            "Do not pass --effort (let claude decide)",
+            "low (default; titles are short, so keep it light and fast)",
             "medium",
             "high",
             "xhigh",
@@ -388,13 +388,13 @@
           ],
           "default": "low",
           "scope": "machine",
-          "markdownDescription": "題名を作るときの `claude --effort`。既定は `low`。`default` なら `--effort` を渡さず claude に任せる。変えても、作り済みの題名は作り直さない。まだ題名の無いセッションにだけ使う。"
+          "markdownDescription": "`claude --effort` used to make titles. The default is `low`. `default` passes no `--effort` and lets claude decide. Changing it does not remake existing titles; it applies only to sessions that have no title yet."
         },
         "orcaBuild.refreshIntervalSeconds": {
           "type": "number",
           "default": 5,
           "minimum": 0,
-          "markdownDescription": "ビューが見えている間、何秒ごとに Orca を読み直すか。`0` で自動更新しない。"
+          "markdownDescription": "How often, in seconds, to reread Orca while the view is visible. `0` turns off auto-refresh."
         },
         "orcaBuild.openIn": {
           "type": "string",
@@ -403,11 +403,11 @@
             "newWindow"
           ],
           "enumDescriptions": [
-            "今のウィンドウでフォルダを開き直す",
-            "新しいウィンドウで開く"
+            "Reopen the folder in the current window",
+            "Open in a new window"
           ],
           "default": "sameWindow",
-          "markdownDescription": "AI セッションをクリックしたときに worktree をどのウィンドウで開くか。右クリックからはもう一方も選べる。"
+          "markdownDescription": "Which window opens a worktree when you click an AI session. The right-click menu offers the other choice."
         }
       }
     },

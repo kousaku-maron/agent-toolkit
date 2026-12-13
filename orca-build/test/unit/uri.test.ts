@@ -11,6 +11,6 @@ describe("folderUriParts", () => {
   });
 
   it("rejects relative paths", () => {
-    expect(() => folderUriParts("wt")).toThrow(/絶対パス/);
+    expect(() => folderUriParts("wt")).toThrow(/not absolute/);
   });
 });

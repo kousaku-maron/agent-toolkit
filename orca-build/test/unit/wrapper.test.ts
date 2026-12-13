@@ -95,7 +95,7 @@ describe("WrappedWorktrees", () => {
     const { wrapper } = wrapperFixture();
     writeFileSync(join(wrapper, ".pstack-wrapper"), "# marker\ntarget_repo=app\n");
     const [node] = await new WrappedWorktrees().augment([repoNode(wrapper)], {});
-    const rows = node!.sessions.map((s) => [s.name, s.branch, s.path, s.note?.includes("印は出さない")]);
+    const rows = node!.sessions.map((s) => [s.name, s.branch, s.path, s.note?.includes("no status marker")]);
     expect(rows).toEqual(
       expect.arrayContaining([
         ["feature-x", "feature/x", join(wrapper, "worktrees", "feature-x"), true],
@@ -177,7 +177,7 @@ describe("WrappedWorktrees", () => {
       agentTitle: { title: "pnpm overrides の確認", by: "claude" },
       // A generated title is stored per conversation, so a reused path does not keep an old one.
       titleRequest: { key: "claude:f2d7329f-b84e-4b1e", firstPrompt: "ストア の上書き設定を\n確かめる", lastReply: "確かめました" },
-      titleOrigin: "Claude Code の会話 f2d7329f（2026-12-03）",
+      titleOrigin: "Claude Code conversation f2d7329f (2026-12-03)",
       lastPrompt: "ストア の上書き設定を 確かめる",
     });
     expect(byName["detached-one"]).toMatchObject({ name: "detached-one", titleSource: "worktree" });

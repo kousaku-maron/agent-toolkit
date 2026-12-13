@@ -27,12 +27,12 @@ describe("SessionsStore", () => {
     const missing = new SessionsStore(cli(() => Promise.reject(new OrcaNotFoundError("orca"))));
     await missing.refresh();
     expect(missing.current.message?.kind).toBe("error");
-    expect(missing.current.message?.text).toMatch(/orca コマンドが見つかりません（orca）.*orcaBuild\.orcaPath/);
+    expect(missing.current.message?.text).toMatch(/orca command not found \(orca\).*orcaBuild\.orcaPath/);
 
     const empty = new SessionsStore(cli(async () => []));
     await empty.refresh();
     expect(empty.current.message?.kind).toBe("empty");
-    expect(empty.current.message?.text).toMatch(/リポジトリがありません/);
+    expect(empty.current.message?.text).toMatch(/No repositories in Orca/);
   });
 
   it("is loading until the first load succeeds", async () => {

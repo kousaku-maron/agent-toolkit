@@ -40,7 +40,7 @@ describe.each([
 
 describe("SESSIONS_BODY", () => {
   it("shows the loading line before any script runs", () => {
-    expect(SESSIONS_BODY).toContain("Orca を読み込んでいます…");
+    expect(SESSIONS_BODY).toContain("Loading Orca…");
     expect(SESSIONS_BODY).toContain(LOADING_TEXT);
     expect(SESSIONS_BODY).toMatch(/<p id="message">[^]*codicon-loading spin/);
   });

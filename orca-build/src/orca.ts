@@ -8,7 +8,7 @@ import { buildTree, parseRepoList, parseSessions, type RepoNode } from "./model"
 /** `orca` could not be started at all (not installed / wrong path). */
 export class OrcaNotFoundError extends Error {
   constructor(readonly command: string) {
-    super(`orca コマンドが見つかりません: ${command}`);
+    super(`orca command not found: ${command}`);
   }
 }
 
@@ -28,7 +28,7 @@ function run(command: string, args: string[]): Promise<string> {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return reject(new OrcaNotFoundError(command));
       // Orca prints a JSON error envelope on stdout even when it exits non-zero.
       if (stdout.trim().startsWith("{")) return resolve(stdout);
-      reject(new Error(`orca ${args.join(" ")} が失敗しました: ${(stderr || error.message).trim()}`));
+      reject(new Error(`orca ${args.join(" ")} failed: ${(stderr || error.message).trim()}`));
     });
   });
 }

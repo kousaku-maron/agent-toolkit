@@ -19,7 +19,7 @@ export interface FolderUriParts {
  */
 export function folderUriParts(path: string): FolderUriParts {
   if (!path.startsWith("/")) {
-    throw new Error(`worktree のパスが絶対パスではありません: ${path}`);
+    throw new Error(`Worktree path is not absolute: ${path}`);
   }
   return { scheme: "file", authority: "", path };
 }

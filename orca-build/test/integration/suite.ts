@@ -54,9 +54,9 @@ function tests(): void {
         url: "https://github.com/me/alpha/pull/18",
         state: "merged",
       });
-      assert.match(running?.tooltip ?? "", /題名は Claude Code が会話に付けたもの[\s\S]*作業名: 機能 X の実装/);
+      assert.match(running?.tooltip ?? "", /Title given by Claude Code to the conversation[\s\S]*Task: 機能 X の実装/);
       const wrapped = state.rows.at(-1);
-      assert.match(wrapped?.tooltip ?? "", /作った会話: Claude Code の会話 0f1e2d3c[\s\S]*worktree: feature-x[\s\S]*ブランチ: feature\/x[\s\S]*依頼: WORKTREE-TASK[\s\S]*印は出さない/);
+      assert.match(wrapped?.tooltip ?? "", /Created by: Claude Code conversation 0f1e2d3c[\s\S]*worktree: feature-x[\s\S]*Branch: feature\/x[\s\S]*Request: WORKTREE-TASK[\s\S]*no status marker/);
       assert.equal(state.message, undefined);
       assert.equal(state.loading, false);
     });
@@ -180,7 +180,7 @@ function tests(): void {
           () => api.view.lastState?.rows.find((r) => r.kind === "session" && r.label === "生成した題名"),
           "generated title",
         );
-        assert.match(row.tooltip, /Orca Build が claude で作った[\s\S]*会話名: ログイン画面の不具合を直して[\s\S]*worktree: me\/fix-y/);
+        assert.match(row.tooltip, /made by Orca Build with claude[\s\S]*Conversation: ログイン画面の不具合を直して[\s\S]*worktree: me\/fix-y/);
         assert.equal(api.titles.title("s-unread"), "生成した題名");
 
         // The wrapper worktree's title is made from the conversation that made it.
@@ -188,7 +188,7 @@ function tests(): void {
           () => api.view.lastState?.rows.find((r) => r.kind === "session" && r.label === "決済テストの準備"),
           "worktree title",
         );
-        assert.match(worktree.tooltip, /作った会話の最初の依頼と最後の返事から Orca Build が claude で作った[\s\S]*Claude Code の会話 0f1e2d3c[\s\S]*worktree: feature-x/);
+        assert.match(worktree.tooltip, /made by Orca Build with claude from the first request and last reply of the conversation that created this worktree[\s\S]*Claude Code conversation 0f1e2d3c[\s\S]*worktree: feature-x/);
         await api.titles.idle();
         // A row Claude Code titled is never generated for.
         assert.ok(api.view.lastState?.rows.some((r) => r.label === "Claude が付けた題名"));
@@ -228,7 +228,7 @@ function tests(): void {
       try {
         await vscode.commands.executeCommand("orcaBuild.refresh");
         assert.equal(api.view.lastState?.message?.kind, "error");
-        assert.match(api.view.lastState?.message?.text ?? "", /orca コマンドが見つかりません/);
+        assert.match(api.view.lastState?.message?.text ?? "", /orca command not found/);
         assert.deepEqual(api.view.lastState?.rows, []);
       } finally {
         await config.update("orcaPath", process.env.ORCA_BUILD_FAKE_ORCA, vscode.ConfigurationTarget.Global);

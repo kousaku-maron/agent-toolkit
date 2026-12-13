@@ -114,20 +114,20 @@ function unwrapList(text: string, key: string): unknown[] {
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new OrcaOutputError("orca の出力が JSON ではありません");
+    throw new OrcaOutputError("orca output is not JSON");
   }
   if (!isObject(parsed)) {
-    throw new OrcaOutputError("orca の出力の形が想定と違います");
+    throw new OrcaOutputError("orca output has an unexpected shape");
   }
   if (parsed.ok === false) {
     const err = parsed.error;
     const message = isObject(err) ? str(err, "message") : typeof err === "string" ? err : undefined;
-    throw new OrcaOutputError(`orca がエラーを返しました: ${message ?? "不明なエラー"}`);
+    throw new OrcaOutputError(`orca returned an error: ${message ?? "unknown error"}`);
   }
   const result = parsed.result;
   const list = isObject(result) ? result[key] : undefined;
   if (!Array.isArray(list)) {
-    throw new OrcaOutputError(`orca の出力に result.${key} がありません`);
+    throw new OrcaOutputError(`orca output has no result.${key}`);
   }
   return list;
 }

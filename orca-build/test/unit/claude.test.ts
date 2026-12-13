@@ -75,9 +75,9 @@ describe("titleInput", () => {
   it("cuts long prompts and leaves out a missing last reply", () => {
     const input = titleInput({ key: "k", firstPrompt: "あ".repeat(5000), lastReply: undefined });
     expect(input.length).toBeLessThan(2200);
-    expect(input).not.toContain("最後の返事");
-    expect(titleInput(request)).toBe("最初の依頼:\nログインを直して\n\n最後の返事:\n直しました");
-    expect(titleInput({ ...request, lastReply: undefined })).toBe("最初の依頼:\nログインを直して");
+    expect(input).not.toContain("Last reply");
+    expect(titleInput(request)).toBe("First request:\nログインを直して\n\nLast reply:\n直しました");
+    expect(titleInput({ ...request, lastReply: undefined })).toBe("First request:\nログインを直して");
   });
 });
 
@@ -94,12 +94,12 @@ describe("runClaude", () => {
 
   it("rejects on a non-zero exit", async () => {
     const { path } = fakeClaude(`echo "not logged in" >&2; exit 3`);
-    await expect(runClaude(path, "P", request)).rejects.toThrow(/終了コード 3.*not logged in/);
+    await expect(runClaude(path, "P", request)).rejects.toThrow(/exited with code 3.*not logged in/);
   });
 
   it("kills the whole process group on timeout", async () => {
     const { path, dir } = fakeClaude(`sleep 30 & echo $! > "$(dirname "$0")/child"; wait`);
-    await expect(runClaude(path, "P", request, undefined, 500)).rejects.toThrow(/終わらなかった/);
+    await expect(runClaude(path, "P", request, undefined, 500)).rejects.toThrow(/did not finish within/);
     await new Promise((r) => setTimeout(r, 200));
     const child = readFileSync(join(dir, "child"), "utf8").trim();
     expect(() => execFileSync("kill", ["-0", child], { stdio: "ignore" })).toThrow();

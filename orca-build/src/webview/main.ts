@@ -39,7 +39,7 @@ function drawStatus(el: HTMLElement, status: SessionStatus): void {
   }
 }
 
-const STATUS_TEXT = { running: "動作中", unread: "未読", done: "終了" } as const;
+const STATUS_TEXT = { running: "running", unread: "unread", done: "done" } as const;
 
 const PR_STATE: Record<PrState, { text: string; icon: string }> = {
   open: { text: "Open", icon: "codicon-git-pull-request" },
@@ -83,9 +83,9 @@ function rowElement(row: Row, index: number): HTMLElement {
     (row.kind === "session"
       ? row.status === "none"
         ? row.label
-        : `${row.label}、${STATUS_TEXT[row.status]}`
+        : `${row.label}, ${STATUS_TEXT[row.status]}`
       : row.summary
-        ? `${row.label}、中に${STATUS_TEXT[row.summary]}あり`
+        ? `${row.label}, has ${STATUS_TEXT[row.summary]} sessions`
         : row.label) + (pr ? `, PR #${pr.number} ${PR_STATE[pr.state].text}` : ""),
   );
 
@@ -164,7 +164,7 @@ function drawMessage(state: ToWebview): void {
   } else if (state.message?.kind === "error") {
     const hint = document.createElement("span");
     hint.className = "hint";
-    hint.textContent = "右上の ⟳ で読み直せます。";
+    hint.textContent = "Use ⟳ at the top right to reload.";
     message.className = "error";
     message.replaceChildren(codicon("error"), ` ${state.message.text}`, document.createElement("br"), hint);
   } else if (state.message) {
