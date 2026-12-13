@@ -1,0 +1,10 @@
+{
+  "name": "mstack",
+  "private": true,
+  "description": "OpenCode 2 package for the mstack skills",
+  "repository": "https://github.com/kousaku-maron/agent-toolkit",
+  "license": "MIT",
+  "exports": {
+    "./server": "./opencode/index.js"
+  }
+}
