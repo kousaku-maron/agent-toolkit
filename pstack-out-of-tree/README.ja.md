@@ -4,7 +4,7 @@
 
 `pstack-out-of-tree` は、[michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) を**チーム管理リポジトリを一切汚さず（out-of-tree）**に運用するための、ラッパー＆オーバーレイ基盤です。
 
-`pstack` 本体（550ファイル超）を fork する代わりに、`pstack-out-of-tree` は最小限の構成に留め、案件ラッパー内限定の **Project Playbooks**（`<wrapped_target_repo>/.agents/playbooks/`）と個人用 **Wrapper Repository（`<wrapped_target_repo>`）** でチームリポジトリの外側から制御します。**Claude Code / Codex / Antigravity (`agy`)** など `AGENTS.md` 対応ハーネスで共通運用でき、`pstack-claude` 本体のモデル設定や `session hook` 初期設定は意図的に書き換えません。
+`pstack` 本体（550ファイル超）を fork する代わりに、`pstack-out-of-tree` は最小限の構成に留め、案件ラッパー内限定の **Project Playbooks**（`<wrapped_target_repo>/.agents/playbooks/`）と個人用 **Wrapper Repository（`<wrapped_target_repo>`）** でチームリポジトリの外側から制御します。**Claude Code / Codex / Antigravity (`agy`)** など `AGENTS.md` 対応ハーネスで共通運用でき（[ハーネスごとの対応](#claude-code-以外のハーネス)）、`pstack-claude` 本体のモデル設定や `session hook` 初期設定は意図的に書き換えません。
 
 ---
 
@@ -28,7 +28,7 @@ Claude Code の場合：
 /plugin install pstack@pstack-claude
 ```
 
-（※ Codex / Antigravity / Pi / Copilot 等の導入コマンドは [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude) を参照してください）
+（※ Codex / Antigravity / Pi / Copilot 等の導入コマンドは [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude) を参照してください。各ハーネスでラッパーの何が効くかは [Claude Code 以外のハーネス](#claude-code-以外のハーネス) にあります）
 
 ### 2. このオーバーレイをセットアップ（macOS / Linux / Windows (WSL2) 共通）
 
@@ -59,6 +59,35 @@ claude   # または codex など AGENTS.md 対応ハーネス
 ```
 
 コーディングエージェントは**常に `<wrapped_target_repo>/` 直下から起動**してください（`./<repo>/` や `./worktrees/<task>` の中からは起動しない）。
+
+---
+
+## Claude Code 以外のハーネス
+
+ラッパーは次の4つで動きます。ハーネスごとに効くものが違います。
+
+- **pstack のスキル。** ラッパーの `.agents/playbooks/` を読むのは `pstack-claude` の `poteto-mode` だけです。Grok Build のマーケットプレイスにある pstack（Lauren Tan の元版）は読まないので、Grok Build でも `pstack-claude` を入れます。
+- **ラッパーの `AGENTS.md`。** 下の表のハーネスはすべて、ラッパー直下の `AGENTS.md` を読みます。
+- **`install.sh --wrapper` が登録するハーネスの hook。** PreToolUse ゲート（`git push` と `gh pr create` の前にガードレールランナーを走らせ、プルリクエストの文面を確かめ、マージと force push の前に人に聞く）と、Claude Code の `WorktreeCreate` hook です。
+- **git hook**（`core.hooksPath`）。ラッパー自体の `git worktree add` を止めます。git が動かすので、どのハーネスでも効きます。
+
+| ハーネス | `pstack-claude` の入れ方 | PreToolUse ゲート | `install.sh` の playbook 検証 |
+| :--- | :--- | :--- | :--- |
+| Claude Code | `/plugin install pstack@pstack-claude` | 効く。`WorktreeCreate` も効く | 効く |
+| Codex | `codex plugin marketplace add michael-denyer/pstack-claude` のあと `codex plugin add pstack@pstack-claude` | `/hooks` で `.codex/hooks.json` を信頼すると効く。Codex の hook は人に聞けないので、マージと force push は拒否する | 効かない。手で実行する（下記） |
+| Antigravity (`agy`) | `npx open-pstack --only agy` | シェルコマンドだけ（`.agents/hooks.json` は `run_command` に一致）。MCP ツールで送るプルリクエストの文面とマージは確かめない | 効く |
+| Grok Build（旧 Cursor） | ターミナル UI: `npx open-pstack --only grok`。デスクトップアプリ: `npx open-pstack --only skills`（`~/.agents/skills` にリンク） | 効かない。Grok Build は `.claude/settings.json` の hook を読むが、ツール名と項目名が違うのでゲートは何もしない | 効く |
+| OpenCode 2 | `opencode plugin add 'github:michael-denyer/pstack-claude#main'` | 効かない。OpenCode には hook ファイルがなく、`pstack-out-of-tree` は OpenCode のプラグインを持たない | 効かない。手で実行する（下記） |
+
+ゲートが効かないハーネスでは、ガードレールランナーを代わりに走らせるものも、マージや force push の前に聞くものもありません。`AGENTS.md` のとおり、コミットの前に毎回 `./scripts/guardrail-runner.sh --target <repo-or-worktree>` を実行してください。「人に先に聞く」のルールは文章だけになります。`poteto-mode` の自動起動もハーネスごとに違うので、[おすすめの `session hook` 設定](#おすすめの-session-hook-設定任意) を見て、自動で起動しないハーネスでは名前で呼んでください。
+
+`install.sh` が検証スクリプトを見つけられないときは、入れた pstack の中のものを各ラッパーに対して実行します。Codex の場合:
+
+```bash
+node ~/.codex/plugins/cache/pstack-claude/pstack/<version>/skills/poteto-mode/scripts/check-playbooks.mjs <wrapped_target_repo>
+```
+
+Claude Code 以外での pstack の更新は、Codex が `codex plugin marketplace upgrade pstack-claude`（Codex のドキュメントにある更新コマンドはこれだけ）、OpenCode が `opencode plugin update 'github:michael-denyer/pstack-claude#main'`、ほかは `npm update -g open-pstack` のあと `open-pstack` をもう一度実行します。そのあと playbook をもう一度検証します。
 
 ---
 
