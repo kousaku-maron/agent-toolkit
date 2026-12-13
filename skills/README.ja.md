@@ -49,6 +49,16 @@ claude plugin update mstack@agent-toolkit --scope user
 
 自動更新は、初めはオフです。オンにするには、`/plugin` を開き、**Marketplaces** から `agent-toolkit` を選び、自動更新（auto-update）を有効にします。
 
+## 外し方
+
+入れたときと同じ範囲で外します。`project` では `.claude/settings.json` から消えるので、それをコミットすると全員から外れます。
+
+```bash
+claude plugin uninstall mstack@agent-toolkit --scope user
+claude plugin marketplace remove agent-toolkit --scope user
+rm -rf ~/.cache/agent-toolkit/capture
+```
+
 ## アプリごとの設定
 
 アプリの起動、ログインの代役、テスト用データは、そのアプリのリポジトリの `.agents/capture.md` に書きます。[`mstack/skills/capture/app-template.md`](./mstack/skills/capture/app-template.md) を写して使います。

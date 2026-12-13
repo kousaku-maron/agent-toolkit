@@ -49,6 +49,16 @@ claude plugin update mstack@agent-toolkit --scope user
 
 Automatic updates start off. To turn them on, open `/plugin`, select **Marketplaces**, then `agent-toolkit`, and enable auto-update.
 
+## Uninstall
+
+Use the same scope you installed with. With `project`, this removes the skill from `.claude/settings.json`, so committing that file removes it for everyone.
+
+```bash
+claude plugin uninstall mstack@agent-toolkit --scope user
+claude plugin marketplace remove agent-toolkit --scope user
+rm -rf ~/.cache/agent-toolkit/capture
+```
+
 ## Set up an app
 
 Write how to start the app, sign in with a stand-in, and load test data in `.agents/capture.md` in the app's repository. Copy [`mstack/skills/capture/app-template.md`](./mstack/skills/capture/app-template.md).
