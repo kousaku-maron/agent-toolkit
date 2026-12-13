@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Installs caporegime-notion-ticket into an Orca Bot home: links the skill and the
+# Installs aerosmith into an Orca Bot home: links the skill and the
 # scripts, and copies the example config when the bot has none. Rerunning it
 # changes nothing; it refuses to replace a path it did not create.
 #
@@ -30,10 +30,10 @@ link() {
   echo "linked  $path -> $target"
 }
 
-link "$HERE/skills/caporegime-notion-ticket" "$BOT_HOME/skills/caporegime-notion-ticket"
-link "$HERE/scripts" "$BOT_HOME/scripts/caporegime-notion-ticket"
+link "$HERE/skills/aerosmith" "$BOT_HOME/skills/aerosmith"
+link "$HERE/scripts" "$BOT_HOME/scripts/aerosmith"
 
-config="$BOT_HOME/config/caporegime-notion-ticket.yaml"
+config="$BOT_HOME/config/aerosmith.yaml"
 if [[ -e "$config" ]]; then
   echo "kept    $config"
 else

@@ -1,4 +1,4 @@
-# hitman-github-pr config. install.sh copies it to <bot home>/config/hitman-github-pr.yaml.
+# crazy-diamond config. install.sh copies it to <bot home>/config/crazy-diamond.yaml.
 # Every value is an example. Replace each with your own.
 
 repositories:                   # Required. Watch your open PRs in these repositories (gh's OWNER/REPO)
@@ -6,7 +6,7 @@ repositories:                   # Required. Watch your open PRs in these reposit
 
 # exclude:                      # Optional. An excluded PR is still tracked; it only wakes nobody
 #   labels:
-#     - no-hitman
+#     - no-crazy-diamond
 #   branches:                   # Globs on the PR's head branch
 #     - release/*
 #   drafts: "false"             # "true" excludes draft PRs
@@ -22,4 +22,4 @@ actions:                        # What each kind of change makes the bot do. The
                                 # skill:<name>: a worker runs that project skill on the event
 
 max_parallel_workers: 2         # Workers running at once, one per PR
-state_dir: "state/hitman-github-pr"  # Relative to the bot's home
+state_dir: "state/crazy-diamond"  # Relative to the bot's home

@@ -19,7 +19,7 @@ import sys
 import time
 
 import jev
-import caporegime
+import aerosmith
 
 BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
@@ -39,8 +39,8 @@ class Stop(Exception):
 
 def adapter(home, cfg, op, payload=None):
     try:
-        return caporegime.run_adapter(home, cfg, op, payload)
-    except caporegime.AdapterError as e:
+        return aerosmith.run_adapter(home, cfg, op, payload)
+    except aerosmith.AdapterError as e:
         raise Stop("account" if e.kind == "account" else "adapter", f"{op}: {e.message}") from None
 
 
@@ -68,7 +68,7 @@ def check_schema(cfg, properties):
                             f"(has: {', '.join(sorted(properties))})")
         elif got != want:
             problems.append(f"notion.{key} {name!r} is a {got} property, not {want}")
-    for name in caporegime.filter_properties(cfg):
+    for name in aerosmith.filter_properties(cfg):
         if name not in properties:
             problems.append(f"notion.include/exclude {name!r} is not a property of the data source")
     if problems:
@@ -81,21 +81,21 @@ def is_assigned(cfg, ticket):
 
 def unfinished(record):
     """An in_progress ticket that a run claimed but left with neither an item nor a worker."""
-    return record.get("outcome") == caporegime.IN_PROGRESS and not record.get("item") and not record.get("worker")
+    return record.get("outcome") == aerosmith.IN_PROGRESS and not record.get("item") and not record.get("worker")
 
 
 def plan(cfg, processed, queried, fetched):
     """(new, changed) from the processed records, the query result, and `get` results for
     in_progress tickets the query did not return. Pure: no I/O."""
-    new = [t for t in queried if caporegime.is_wanted(cfg, t) and (t.id not in processed or unfinished(processed[t.id]))]
+    new = [t for t in queried if aerosmith.is_wanted(cfg, t) and (t.id not in processed or unfinished(processed[t.id]))]
     picked = {t.id for t in new}
     now = {t.id: (t, True) for t in queried}
     for entry in fetched:
-        tid = caporegime.normalize_id(entry["id"]) or entry["id"]
-        now[tid] = None if entry.get("missing") else (caporegime.Ticket.from_dict(entry), entry.get("in_data_source", True))
+        tid = aerosmith.normalize_id(entry["id"]) or entry["id"]
+        now[tid] = None if entry.get("missing") else (aerosmith.Ticket.from_dict(entry), entry.get("in_data_source", True))
     changed = []
     for tid, record in sorted(processed.items()):
-        if record.get("outcome") != caporegime.IN_PROGRESS or tid in picked:
+        if record.get("outcome") != aerosmith.IN_PROGRESS or tid in picked:
             continue
         before = {"status": record.get("status", ""), "assignees": sorted(record.get("assignees", []))}
         current = now.get(tid)
@@ -134,7 +134,7 @@ def busy(state):
     if processing is not None:
         if processing < BUSY_PROCESSING_SECONDS:
             return True
-        caporegime.remove(state.processing)
+        aerosmith.remove(state.processing)
     pending = age(state.pending)
     return pending is not None and pending < BUSY_PENDING_SECONDS
 
@@ -143,11 +143,11 @@ def baseline(cfg, state, processed, queried):
     """Records every wanted ticket not yet in processed.json as baseline. Safe to run again."""
     added = 0
     for t in queried:
-        if caporegime.is_wanted(cfg, t) and t.id not in processed:
-            processed[t.id] = dict(t.to_dict(), outcome=caporegime.BASELINE, item=None, updated=caporegime.now_iso())
+        if aerosmith.is_wanted(cfg, t) and t.id not in processed:
+            processed[t.id] = dict(t.to_dict(), outcome=aerosmith.BASELINE, item=None, updated=aerosmith.now_iso())
             added += 1
-    caporegime.write_json(state.processed, processed)
-    caporegime.write_json(state.baseline, {"at": caporegime.now_iso(), "added": added})
+    aerosmith.write_json(state.processed, processed)
+    aerosmith.write_json(state.baseline, {"at": aerosmith.now_iso(), "added": added})
     print(f"baseline: recorded {added} tickets; only tickets that appear from now on are picked")
     return 0
 
@@ -173,12 +173,12 @@ def label_tickets(home, cfg, key, new):
 
 def record_skipped(state, skipped):
     """Records tickets whose label's action is skip, re-reading processed.json just before the write."""
-    processed = caporegime.read_json(state.processed, {}) or {}
+    processed = aerosmith.read_json(state.processed, {}) or {}
     for t, label in skipped:
-        processed[t.id] = dict(t.to_dict(), outcome=caporegime.SKIPPED, label=label, action=caporegime.SKIP, item=None,
-                               updated=caporegime.now_iso())
+        processed[t.id] = dict(t.to_dict(), outcome=aerosmith.SKIPPED, label=label, action=aerosmith.SKIP, item=None,
+                               updated=aerosmith.now_iso())
         print(f"skipped: {t.id} ({label})")
-    caporegime.write_json(state.processed, processed)
+    aerosmith.write_json(state.processed, processed)
 
 
 def run(home, cfg, state, take_baseline=False):
@@ -191,60 +191,60 @@ def run(home, cfg, state, take_baseline=False):
             raise Stop("jev_key", str(e)) from None
     check_account(cfg, adapter(home, cfg, "accounts").get("accounts", []))
     check_schema(cfg, adapter(home, cfg, "schema").get("properties", {}))
-    processed = caporegime.read_json(state.processed, {}) or {}
+    processed = aerosmith.read_json(state.processed, {}) or {}
     if not take_baseline and not processed and not os.path.exists(state.baseline):
         raise Stop("baseline", "no baseline yet; run `precheck.py --home <bot home> --baseline` first, so the "
                                "tickets already assigned are not all picked at once")
     if busy(state):
         print("busy: a run is in progress or about to start")
         return 1
-    queried = [caporegime.Ticket.from_dict(t) for t in adapter(home, cfg, "query").get("tickets", [])]
+    queried = [aerosmith.Ticket.from_dict(t) for t in adapter(home, cfg, "query").get("tickets", [])]
     if take_baseline:
         return baseline(cfg, state, processed, queried)
     seen = {t.id for t in queried}
-    gone = [tid for tid, r in processed.items() if r.get("outcome") == caporegime.IN_PROGRESS and tid not in seen]
+    gone = [tid for tid, r in processed.items() if r.get("outcome") == aerosmith.IN_PROGRESS and tid not in seen]
     fetched = adapter(home, cfg, "get", {"ids": gone}).get("tickets", []) if gone else []
     new, changed = plan(cfg, processed, queried, fetched)
     labeled = label_tickets(home, cfg, key, new)
-    skipped = [(t, label) for t, label in labeled if label and cfg.label(label).action == caporegime.SKIP]
+    skipped = [(t, label) for t, label in labeled if label and cfg.label(label).action == aerosmith.SKIP]
     if skipped:
         record_skipped(state, skipped)
     new = [dict(t.to_dict(), label=label, action=cfg.label(label).action if label else None)
            for t, label in labeled if (t, label) not in skipped]
-    running, queued = len(caporegime.workers(processed, caporegime.RUNNING)), len(caporegime.workers(processed, caporegime.QUEUED))
+    running, queued = len(aerosmith.workers(processed, aerosmith.RUNNING)), len(aerosmith.workers(processed, aerosmith.QUEUED))
     startable = min(queued, max(0, cfg.max_parallel_workers - running))
     if not new and not changed and not startable:
-        caporegime.remove(state.pending)
+        aerosmith.remove(state.pending)
         print("nothing to do")
         return 1
     workers = {"running": running, "queued": queued, "max": cfg.max_parallel_workers, "startable": startable}
     labels = [{"name": lab.name, "description": lab.description, "action": lab.action} for lab in cfg.labels]
-    caporegime.write_json(state.pending, {"generated_at": caporegime.now_iso(), "new": new, "changed": changed,
+    aerosmith.write_json(state.pending, {"generated_at": aerosmith.now_iso(), "new": new, "changed": changed,
                                    "workers": workers, "labels": labels})
     print(f"pending: {len(new)} new, {len(changed)} changed, {startable} queued to start -> {state.pending}")
     return 0
 
 
 def record_stop(state, stop):
-    previous = caporegime.read_json(state.stop) or {}
+    previous = aerosmith.read_json(state.stop) or {}
     same = previous.get("code") == stop.code and previous.get("message") == stop.message
-    caporegime.write_json(state.stop, {"code": stop.code, "kind": stop.kind, "message": stop.message,
-                                "since": previous["since"] if same else caporegime.now_iso(),
+    aerosmith.write_json(state.stop, {"code": stop.code, "kind": stop.kind, "message": stop.message,
+                                "since": previous["since"] if same else aerosmith.now_iso(),
                                 "reported": bool(previous.get("reported")) if same else False})
 
 
 def main(argv):
-    home, rest = caporegime.home_arg(argv)
+    home, rest = aerosmith.home_arg(argv)
     take_baseline = rest == ["--baseline"]
     if rest and not take_baseline:
-        return caporegime.usage_exit("usage: precheck.py [--home DIR] [--baseline]")
-    state = caporegime.State(os.path.join(home, caporegime.DEFAULT_STATE_DIR))
+        return aerosmith.usage_exit("usage: precheck.py [--home DIR] [--baseline]")
+    state = aerosmith.State(os.path.join(home, aerosmith.DEFAULT_STATE_DIR))
     try:
         try:
-            cfg = caporegime.load_config(home)
-        except caporegime.ConfigError as e:
+            cfg = aerosmith.load_config(home)
+        except aerosmith.ConfigError as e:
             raise Stop("config", str(e)) from None
-        state = caporegime.State(cfg.state_dir)
+        state = aerosmith.State(cfg.state_dir)
         code = run(home, cfg, state, take_baseline)
     except Stop as e:
         record_stop(state, e)
@@ -252,7 +252,7 @@ def main(argv):
         print(line)
         print(line, file=sys.stderr)
         return e.code
-    caporegime.remove(state.stop)
+    aerosmith.remove(state.stop)
     return code
 
 

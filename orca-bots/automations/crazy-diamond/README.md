@@ -1,11 +1,13 @@
-# hitman-github-pr
+# crazy-diamond
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
 An Automation in which an Orca Bot watches your own open PRs and has workers handle what comes up on them.
 
+Like the stand Crazy Diamond, which restores what is broken, it fixes your broken PRs.
+
 - A precheck (no LLM) makes one GitHub GraphQL call on a schedule. It looks at the open PRs you authored in the configured repositories for three kinds of change: a new merge conflict, a CI failure not reported yet for the head commit, and a new or edited comment.
-- The Automation's agent wakes only when there is a change. It follows `skills/hitman-github-pr/SKILL.md` and gives each change to the PR's worker, one worker per PR.
+- The Automation's agent wakes only when there is a change. It follows `skills/crazy-diamond/SKILL.md` and gives each change to the PR's worker, one worker per PR.
 - At most `max_parallel_workers` workers (default 2) run at once. PRs over the limit wait and start oldest first when a worker frees up. A change on a PR whose worker is running goes to that worker.
 - Workers push only to the PR's own head branch, never force-push, and write replies as drafts in your pending review. You submit the review. They never open, merge, or close a PR.
 
@@ -37,16 +39,16 @@ For behavior specific to your project, such as handling an AI reviewer's comment
 Run it with the bot's home.
 
 ```bash
-orca-bots/automations/hitman-github-pr/install.sh ~/.orca/bots/<bot>
+orca-bots/automations/crazy-diamond/install.sh ~/.orca/bots/<bot>
 ```
 
-- Creates links to this folder at `<bot home>/skills/hitman-github-pr` and `<bot home>/scripts/hitman-github-pr`.
-- Copies `config.example.yaml` to `<bot home>/config/hitman-github-pr.yaml` if that file does not exist.
+- Creates links to this folder at `<bot home>/skills/crazy-diamond` and `<bot home>/scripts/crazy-diamond`.
+- Copies `config.example.yaml` to `<bot home>/config/crazy-diamond.yaml` if that file does not exist.
 - Gives the same result however many times it runs. It never writes where a file other than its link already exists.
 
 ## Configuration
 
-Edit `<bot home>/config/hitman-github-pr.yaml`. The comments in `config.example.yaml` explain each key.
+Edit `<bot home>/config/crazy-diamond.yaml`. The comments in `config.example.yaml` explain each key.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -57,7 +59,7 @@ Edit `<bot home>/config/hitman-github-pr.yaml`. The comments in `config.example.
 | `comment_authors` | everyone but you | Only comments from these logins count. `name[bot]` matches `name`, case does not matter, and your own comments never count |
 | `actions` | as in [Actions](#actions) | The action for each kind of change |
 | `max_parallel_workers` | 2 | Workers running at once |
-| `state_dir` | `state/hitman-github-pr` | Where the state files go, relative to the bot's home |
+| `state_dir` | `state/crazy-diamond` | Where the state files go, relative to the bot's home |
 
 An excluded PR is still tracked: its changes are recorded and wake nobody, so removing an exclusion later does not replay them.
 
@@ -65,21 +67,21 @@ Then run the precheck by hand once.
 
 ```bash
 cd ~/.orca/bots/<bot>
-python3 scripts/hitman-github-pr/precheck.py --home .
+python3 scripts/crazy-diamond/precheck.py --home .
 ```
 
 The first run records what is on your PRs now (conflicts, failing checks, comments) as the baseline and wakes nobody. Only changes after it wake the agent.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Wrote `state/hitman-github-pr/pending.json` |
+| 0 | Wrote `state/crazy-diamond/pending.json` |
 | 1 | Nothing to do, a run is in progress, or the baseline was recorded |
 | 2 | Usage error |
 | 10 | Config error, or a configured repository does not exist or is not readable |
 | 11 | `gh` is not logged in |
 | 12 | `gh` is missing or failed, or GitHub returned an error |
 
-When it stops with 10 or above, the reason stays in `state/hitman-github-pr/stop.json`.
+When it stops with 10 or above, the reason stays in `state/crazy-diamond/stop.json`.
 
 ## What one call reads
 
@@ -103,8 +105,8 @@ Create an Automation that runs in the bot's chat.
 orca automations create --bot <bot> --name "Watch my PRs" \
   --trigger "* * * * *" \
   --precheck-timeout 60 \
-  --precheck "$HOME/.orca/bots/<bot>/scripts/hitman-github-pr/automation-precheck.sh $HOME/.orca/bots/<bot>" \
-  --prompt "/hitman-github-pr"
+  --precheck "$HOME/.orca/bots/<bot>/scripts/crazy-diamond/automation-precheck.sh $HOME/.orca/bots/<bot>" \
+  --prompt "/crazy-diamond"
 ```
 
 `automation-precheck.sh` wakes the agent only when there is a change, when a worker slot frees up for a waiting PR, or when the precheck has newly stopped. The agent tells you the stop reason once. While it stays stopped for the same reason, it does not wake the agent.
@@ -135,7 +137,7 @@ The precheck writes one event per change. `workers` tells the agent how many wor
 
 ## State files
 
-All in `state/hitman-github-pr/`.
+All in `state/crazy-diamond/`.
 
 | File | Written by | Holds |
 |---|---|---|
@@ -145,12 +147,12 @@ All in `state/hitman-github-pr/`.
 | `processing.json` | `state.py claim` | The events the agent is working on |
 | `stop.json` | the precheck | Why it stopped, and whether the agent told you |
 
-When a worker stops without finishing, run `python3 scripts/hitman-github-pr/state.py --home . done <OWNER/REPO#N>` to free its slot.
+When a worker stops without finishing, run `python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N>` to free its slot.
 
 ## Tests
 
 ```bash
-./dev/test-hitman-github-pr.sh
+./dev/test-crazy-diamond.sh
 ```
 
 They never call GitHub. `tests/fake_gh.py` stands in for `gh`, first on `PATH`.
