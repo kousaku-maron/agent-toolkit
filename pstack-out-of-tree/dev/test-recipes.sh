@@ -194,6 +194,13 @@ expect allow "ja-pr: MCP create with a Japanese title and body passes" '{"tool_n
 expect allow "ja-pr: MCP update without title or body passes" '{"tool_name":"mcp__github__update_pull_request","tool_input":{"pullNumber":3,"state":"closed"}}'
 expect allow "ja-pr: MCP \\u-escaped Japanese comment passes" '{"tool_name":"mcp__github__add_issue_comment","tool_input":{"body":"\u3042\u308a\u304c\u3068\u3046"}}'
 expect allow "ja-pr: MCP get_me passes" '{"tool_name":"mcp__github__get_me","tool_input":{}}'
+# Antigravity sends MCP calls as call_mcp_tool, with Arguments as an object or
+# as JSON in a string, or as mcp_<server>_<tool> (https://antigravity.google/docs/mcp).
+expect deny "ja-pr: Antigravity call_mcp_tool create with an English title is blocked" '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"create_pull_request","Arguments":{"title":"Fix login","body":"本文"}}},"cwd":"/w"}'
+expect deny "ja-pr: Antigravity call_mcp_tool comment in English, Arguments in a string, is blocked" '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"add_issue_comment","Arguments":"{\"issue_number\":3,\"body\":\"Thanks, this looks good\"}"}},"cwd":"/w"}'
+expect deny "ja-pr: Antigravity eager MCP update with an English body is blocked" '{"toolCall":{"name":"mcp_github_update_pull_request","args":{"pullNumber":3,"body":"## Why\nThis fixes login."}},"cwd":"/w"}'
+expect allow "ja-pr: Antigravity call_mcp_tool create in Japanese passes" '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"create_pull_request","Arguments":{"title":"ログインを直す","body":"## Why\nログインに失敗する。"}}},"cwd":"/w"}'
+expect allow "ja-pr: Antigravity call_mcp_tool of another tool passes" '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"context7","ToolName":"resolve_library_id","Arguments":{"libraryName":"Fix login now please"}}},"cwd":"/w"}'
 
 # Antigravity: run_command with CommandLine and Cwd
 expect deny "ja-pr: Antigravity: an English title is blocked" "$(agy_input 'gh pr create --title \"Fix login\" --body \"本文\"')"

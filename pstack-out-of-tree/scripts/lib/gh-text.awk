@@ -6,8 +6,9 @@
 # \u escapes. recipes/ja-pr/ja-pr-gate.sh also runs as a copy in wrappers, so
 # keep the names below.
 #
-# collect_writes(payload, harness) returns the number of writes w and sets CWD
-# (the directory the call runs in) and, for each w:
+# collect_writes(payload, harness) reads the call with read_call (below),
+# returns the number of writes w and sets CWD (the directory the call runs in)
+# and, for each w:
 #   W[w,"via"]     gh | api | mcp
 #   W[w,"on"]      pr | issue | either (GitHub serves pull requests as issues too)
 #   W[w,"op"]      create | edit | comment
@@ -91,6 +92,53 @@ function jstr(t, key,   k, c, n, out, cp, rest) {
     rest = substr(rest, k)
   }
   return out rest
+}
+
+# jkey(t, key): the index in t where the value of key starts, when key is at the
+# top level of the object t starts with, or 0. A key of the same name inside a
+# nested value does not count. KEYAT is where the key starts.
+function jkey(t, key,   i, n, c, depth, start) {
+  n = length(t); depth = 0
+  for (i = 1; i <= n; i++) {
+    c = substr(t, i, 1)
+    if (c == "\"") {
+      start = i
+      for (i++; i <= n && (c = substr(t, i, 1)) != "\""; i++) if (c == "\\") i++
+      if (depth == 1 && substr(t, start, i - start + 1) == "\"" key "\"" && match(substr(t, i + 1), /^[ \t\r\n]*:[ \t\r\n]*/)) {
+        KEYAT = start
+        return i + 1 + RLENGTH
+      }
+    } else if (c == "{" || c == "[") depth++
+    else if (c == "}" || c == "]") { if (--depth <= 0) return 0 }
+  }
+  return 0
+}
+
+# jvalue(t, i): the JSON value that starts at index i of t, as text.
+function jvalue(t, i,   n, c, depth, j) {
+  n = length(t); depth = 0
+  for (j = i; j <= n; j++) {
+    c = substr(t, j, 1)
+    if (c == "\"") {
+      for (j++; j <= n && (c = substr(t, j, 1)) != "\""; j++) if (c == "\\") j++
+      if (depth == 0) return substr(t, i, j - i + 1)
+    } else if (c == "{" || c == "[") depth++
+    else if (c == "}" || c == "]") {
+      if (depth == 0) return substr(t, i, j - i)
+      if (--depth == 0) return substr(t, i, j - i + 1)
+    } else if (depth == 0 && (c == "," || c ~ /[ \t\r\n]/)) return substr(t, i, j - i)
+  }
+  return substr(t, i)
+}
+
+# jtop(t, key): the text of key's value at the top level of t, or "".
+function jtop(t, key,   i) { i = jkey(t, key); return i ? jvalue(t, i) : "" }
+
+# jtopstr(t, key): the decoded string value of key at the top level of t, or "".
+function jtopstr(t, key,   i) {
+  i = jkey(t, key)
+  if (!i || substr(t, i, 1) != "\"") { FOUND = 0; return "" }
+  return jstr(substr(t, KEYAT), key)
 }
 
 # ---- shell tokenizer ---------------------------------------------------------
@@ -725,20 +773,48 @@ function read_mcp(tool, input,   name, on, op, repo, r, title, hast) {
   add_json_bodies(input)
 }
 
-function collect_writes(payload, harness,   tool, input, cmd, k) {
-  NW = NQ = 0
-  CWD = jstr(payload, harness == "antigravity" ? "Cwd" : "cwd")
-  if (CWD == "") CWD = ENVIRON["PWD"]
+# read_call(payload, harness) is the one place that knows how each harness
+# sends a tool call. It sets CWD, CALL_TOOL and either CALL_CMD or CALL_INPUT:
+#   CALL_TOOL  "shell" for a shell command, whose text is CALL_CMD; the
+#              Claude-style "mcp__<server>__<tool>" for an MCP tool, whose JSON
+#              arguments are CALL_INPUT; "" or another name for any other tool
+# claude-codex (Claude Code, Codex): {"tool_name", "tool_input", "cwd"}.
+# antigravity: {"toolCall": {"name", "args"}, "cwd"}. A shell command is
+#   run_command with args CommandLine and Cwd. An MCP tool is call_mcp_tool with
+#   args ServerName, ToolName and Arguments (an object, or JSON in a string), or
+#   mcp_<server>_<tool> with the tool's own args when the server loads eagerly.
+function read_call(payload, harness,   call, args, name, v) {
+  CALL_TOOL = CALL_CMD = CALL_INPUT = ""
   if (harness == "antigravity") {
-    if (jstr(payload, "name") != "run_command") return 0
-    cmd = jstr(payload, "CommandLine")
+    call = jtop(payload, "toolCall")
+    args = jtop(call, "args")
+    name = jtopstr(call, "name")
+    CWD = jtopstr(payload, "cwd")
+    if (name == "run_command") {
+      CALL_TOOL = "shell"; CALL_CMD = jtopstr(args, "CommandLine")
+      if ((v = jtopstr(args, "Cwd")) != "") CWD = v
+    } else if (name == "call_mcp_tool") {
+      CALL_TOOL = "mcp__" jtopstr(args, "ServerName") "__" jtopstr(args, "ToolName")
+      v = jtop(args, "Arguments")
+      CALL_INPUT = substr(v, 1, 1) == "\"" ? jtopstr(args, "Arguments") : v
+    } else if (name ~ /^mcp_/) {
+      CALL_TOOL = "mcp__" substr(name, 5); CALL_INPUT = args
+    }
   } else {
-    tool = jstr(payload, "tool_name")
-    input = substr(payload, index(payload, "\"tool_input\""))
-    if (tool != "Bash") { read_mcp(tool, input); return NW }
-    cmd = jstr(input, "command")
+    CWD = jstr(payload, "cwd")
+    name = jstr(payload, "tool_name")
+    CALL_INPUT = substr(payload, index(payload, "\"tool_input\""))
+    if (name == "Bash") { CALL_TOOL = "shell"; CALL_CMD = jstr(CALL_INPUT, "command") }
+    else CALL_TOOL = name
   }
-  queue_command(cmd, CWD, "")
+  if (CWD == "") CWD = ENVIRON["PWD"]
+}
+
+function collect_writes(payload, harness,   k) {
+  NW = NQ = 0
+  read_call(payload, harness)
+  if (CALL_TOOL != "shell") { read_mcp(CALL_TOOL, CALL_INPUT); return NW }
+  queue_command(CALL_CMD, CWD, "")
   for (k = 1; k <= NQ; k++) read_command(QCMD[k], QDIR[k], QREPO[k])
   return NW
 }

@@ -12,9 +12,9 @@
 # do not count. A comment with no Japanese passes only when it has no English
 # sentence (3 or more English words on a line) and no `$`, so LGTM passes.
 # Claude Code and Codex send {"tool_name", "tool_input", "cwd"} and take
-# hookSpecificOutput.permissionDecision. Antigravity sends
-# {"toolCall": {"name", "args": {"CommandLine", "Cwd"}}} and takes {"decision"}.
-# The command is read by scripts/lib/gh-text.awk of the installed
+# hookSpecificOutput.permissionDecision. Antigravity sends {"toolCall": {"name",
+# "args"}} (run_command, call_mcp_tool or mcp_<server>_<tool>) and takes
+# {"decision"}. The call is read by scripts/lib/gh-text.awk of the installed
 # pstack-out-of-tree, so fixes to the reader reach this copy. The rules below
 # are this wrapper's own.
 # Needs only bash and awk. Every path exits 0: the decision travels on stdout.
@@ -40,7 +40,7 @@ decide() {
 }
 
 case "$payload" in
-  *gh[!A-Za-z0-9_-]* | *mcp__*) ;;
+  *gh[!A-Za-z0-9_-]* | *mcp_*) ;;
   *) decide ;;
 esac
 

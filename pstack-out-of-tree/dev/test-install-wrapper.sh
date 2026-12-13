@@ -360,6 +360,12 @@ for f in .claude/settings.json .codex/hooks.json; do
   check "the merge-only $f template is updated in place" cmp -s "$REPO_ROOT/wrapper-template/$f" "$M/$f"
 done
 check "the templates match an MCP pull request" sh -c "grep -Fq '$CLAUDE_MATCHER' '$M/.claude/settings.json' && grep -Fq '$CODEX_MATCHER' '$M/.codex/hooks.json'"
+AGY_MATCHER='run_command|call_mcp_tool|mcp_.*(pull_request|issue|pending_review).*'
+with_matcher .agents/hooks.json 'run_command' > "$M/.agents/hooks.json"
+"$INSTALL" --wrapper "$M" >"$SANDBOX/out28b.txt" 2>&1 && rc=0 || rc=$?
+check "rerun on a wrapper with the shell-only Antigravity template exits 0" test "$rc" -eq 0
+check "the shell-only .agents/hooks.json template is updated in place" cmp -s "$REPO_ROOT/wrapper-template/.agents/hooks.json" "$M/.agents/hooks.json"
+check "the Antigravity template matches MCP calls" grep -Fq "$AGY_MATCHER" "$M/.agents/hooks.json"
 
 # matcher_case <exit code> <description> <file> <matcher>: installs over a <file>
 # edited by hand, which holds a recipe's entry with its own matcher first.
@@ -380,6 +386,13 @@ matcher_case 1 "a matcher that names only a server fails" .claude/settings.json 
 matcher_case 0 "a hand-edited settings.json with the template's matcher passes" .claude/settings.json "$CLAUDE_MATCHER"
 matcher_case 0 "a hand-edited hooks.json with the template's matcher passes" .codex/hooks.json "$CODEX_MATCHER"
 matcher_case 0 "a gate with no matcher passes" .claude/settings.json ''
+matcher_case 1 "a hand-edited .agents/hooks.json whose gate sees only run_command fails" .agents/hooks.json 'run_command'
+check "the report names the Antigravity matcher to set" grep -Fq "\"$AGY_MATCHER\"" "$SANDBOX/out29.txt"
+matcher_case 1 "an .agents/hooks.json gate that misses call_mcp_tool fails" .agents/hooks.json 'run_command|mcp_.*'
+matcher_case 1 "an .agents/hooks.json gate that misses eager MCP tools fails" .agents/hooks.json 'run_command|call_mcp_tool'
+matcher_case 0 "a hand-edited .agents/hooks.json with the template's matcher passes" .agents/hooks.json "$AGY_MATCHER"
+matcher_case 0 "an .agents/hooks.json gate with the documented MCP matcher passes" .agents/hooks.json 'run_command|call_mcp_tool|mcp_.*'
+matcher_case 0 "an .agents/hooks.json gate that names call_mcp_tool with \\w passes" .agents/hooks.json 'run_command|call_mcp_tool|mcp_\\\\w+'
 matcher_case 0 "a gate with the matcher * passes" .claude/settings.json '*'
 matcher_case 0 "a gate that lists the MCP tools by name passes" .claude/settings.json 'Bash|mcp__github__create_pull_request|mcp__github__update_pull_request|mcp__github__pull_request_review_write|mcp__github__issue_write|mcp__github__add_issue_comment|mcp__github__add_comment_to_pending_review'
 matcher_case 0 "a comma-separated list of the MCP tools passes" .claude/settings.json 'Bash, mcp__github__create_pull_request, mcp__github__update_pull_request, mcp__github__pull_request_review_write, mcp__github__issue_write, mcp__github__add_issue_comment, mcp__github__add_comment_to_pending_review'
