@@ -24,6 +24,8 @@ QUERY = "notion.query-data-sources"
 HISTORY = "notion.notion-get-version-changes"
 COMMENT = "notion.notion-create-comment"
 ALLOWED_TOOLS = frozenset({FETCH, QUERY, HISTORY, COMMENT})
+# A top-level comment on the page only: no replies into other discussions, no inline anchors.
+COMMENT_ARGS = frozenset({"page_id", "markdown", "link_id"})
 
 
 class Refused(Exception):
@@ -212,6 +214,9 @@ def raw(home, cfg, argv):
     def guard(server, tool, args):
         if tool != COMMENT:
             return None
+        extra = sorted(set(args) - COMMENT_ARGS)
+        if extra:
+            return f"a comment takes only page_id and markdown (not {', '.join(extra)})"
         refusal = comment_refusal(Notion(home, cfg, server), args.get("page_id"))
         if refusal is None:
             commented.append(ntb.normalize_id(args["page_id"]))

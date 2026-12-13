@@ -56,14 +56,19 @@ python3 scripts/notion-ticket-broker/precheck.py --home .
 
 ## Automation に登録する
 
-Orca の Automation に、次の2つを設定する。
+ボットのチャットで動く Automation を作る。precheck は Codex を数回起動するので、時間の上限を 120 秒にする。
 
-- precheck: `<bot home>/scripts/notion-ticket-broker/automation-precheck.sh <bot home>`
-- プロンプト: `/notion-ticket-broker`
+```bash
+orca automations create --bot <bot> --name "Notion のチケットを進める" \
+  --trigger "*/30 * * * *" \
+  --precheck "$HOME/.orca/bots/<bot>/scripts/notion-ticket-broker/automation-precheck.sh $HOME/.orca/bots/<bot>" \
+  --precheck-timeout 120 \
+  --prompt "/notion-ticket-broker"
+```
 
-`automation-precheck.sh` は、やることがあるときと、新しく止まったときだけエージェントを起こす。止まった理由はエージェントが1回だけオーナーに伝える。
+`automation-precheck.sh` は、やることがあるときと、新しく止まったときだけエージェントを起こす。止まった理由はエージェントが1回だけオーナーに伝える。同じ理由で止まっている間は起こさない。
 
-## Notion 以外の置き場所
+## adapter を差し替える
 
 `adapter` に実行ファイルのパス（ボットのホームからの相対パスでもよい）を書くと、同梱の Codex 版の代わりに使う。`<adapter> --home DIR <op>` の形で呼び、入力は標準入力の JSON、結果は標準出力の JSON。
 

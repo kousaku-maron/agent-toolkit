@@ -75,4 +75,4 @@ python3 S/notion_codex_adapter.py --home . comment <<<'{"id": "<ページ>", "te
 
 ## 9. 記録する
 
-`python3 S/state.py mark <id> done` を実行する。途中で止めたチケットは `stopped` にする。`done` と `stopped` のチケットは二度と拾われない。
+`python3 S/state.py mark <id> done` を実行し、item を `orca bot item done <番号>` で閉じる。途中で止めたチケットは `stopped` にする。`done` と `stopped` のチケットは二度と拾われない。
