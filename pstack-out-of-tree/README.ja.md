@@ -40,7 +40,7 @@ Claude Code の場合：
 
 行うのは次の2点だけです（`~/.claude/pstack-models.md` 等のランタイム設定は一切変更しません）：
 - `~/.config/pstack-out-of-tree` → この checkout の `pstack-out-of-tree/` へのシンボリックリンクを作成
-- `pstack-claude` が導入済み（Claude Code のプラグイン、または `npx open-pstack`）なら `check-playbooks.mjs` を実行し、`playbooks/wrapper-*.md` の全アンカー文言が上流と一致しているか検証
+- `pstack-claude` が導入済み（Claude Code・Codex・OpenCode のプラグイン、または `npx open-pstack`）なら `check-playbooks.mjs` を実行し、`playbooks/wrapper-*.md` の全アンカー文言が上流と一致しているか検証
 
 ### 3. チームリポジトリをラップして使い始める
 
@@ -74,18 +74,14 @@ claude   # または codex など AGENTS.md 対応ハーネス
 | ハーネス | `pstack-claude` の入れ方 | PreToolUse ゲート | `install.sh` の playbook 検証 |
 | :--- | :--- | :--- | :--- |
 | Claude Code | `/plugin install pstack@pstack-claude` | 効く。`WorktreeCreate` も効く | 効く |
-| Codex | `codex plugin marketplace add michael-denyer/pstack-claude` のあと `codex plugin add pstack@pstack-claude` | `/hooks` で `.codex/hooks.json` を信頼すると効く。Codex の hook は人に聞けないので、マージと force push は拒否する | 効かない。手で実行する（下記） |
+| Codex | `codex plugin marketplace add michael-denyer/pstack-claude` のあと `codex plugin add pstack@pstack-claude` | `/hooks` で `.codex/hooks.json` を信頼すると効く。Codex の hook は人に聞けないので、マージと force push は拒否する | 効く |
 | Antigravity (`agy`) | `npx open-pstack --only agy` | 効く。シェルコマンドと MCP ツールの両方。`.agents/hooks.json` は `run_command`、`call_mcp_tool`（Antigravity が既定で MCP ツールを呼ぶ形）、名前に `pull_request`・`issue`・`pending_review` を含む eager な MCP ツールに一致する | 効く |
 | Grok Build（旧 Cursor） | ターミナル UI: `npx open-pstack --only grok`。デスクトップアプリ: `npx open-pstack --only skills`（`~/.agents/skills` にリンク） | プロジェクトの hook を信頼すると（`/hooks-trust`）効く。ターミナル UI は `.claude/settings.json` のゲートを、シェルコマンドと MCP ツールで動かす。タイムアウトは Grok の既定の5秒ではなく、その項目の600秒になる。デスクトップアプリも同じ項目を読み、シェルは確かめるが、MCP ツールは確かめない | 効く |
-| OpenCode 2 | `opencode plugin add 'github:michael-denyer/pstack-claude#main'` | 効かない。OpenCode には hook ファイルがなく、`pstack-out-of-tree` は OpenCode のプラグインを持たない | 効かない。手で実行する（下記） |
+| OpenCode 2 | `opencode plugin add 'github:michael-denyer/pstack-claude#main'` | 効く。プラグイン `.opencode/plugins/pstack-out-of-tree.js` が、シェルコマンドと MCP ツール（Code Mode の中も）を確かめる。OpenCode のプラグインは人に聞けないので、マージと force push は拒否する | 効く |
 
 ゲートが効かないハーネスでは、ガードレールランナーを代わりに走らせるものも、マージや force push の前に聞くものもありません。`AGENTS.md` のとおり、コミットの前に毎回 `./scripts/guardrail-runner.sh --target <repo-or-worktree>` を実行してください。「人に先に聞く」のルールは文章だけになります。`poteto-mode` の自動起動もハーネスごとに違うので、[おすすめの `session hook` 設定](#おすすめの-session-hook-設定任意) を見て、自動で起動しないハーネスでは名前で呼んでください。
 
-`install.sh` が検証スクリプトを見つけられないときは、入れた pstack の中のものを各ラッパーに対して実行します。Codex の場合:
-
-```bash
-node ~/.codex/plugins/cache/pstack-claude/pstack/<version>/skills/poteto-mode/scripts/check-playbooks.mjs <wrapped_target_repo>
-```
+`install.sh` は検証スクリプトを、Claude Code のプラグイン、Codex のプラグインキャッシュ（`$CODEX_HOME/plugins/cache/`）、OpenCode のパッケージキャッシュ（`~/.cache/opencode/npm/`）、open-pstack のコピーの順に探します。
 
 Claude Code 以外での pstack の更新は、Codex が `codex plugin marketplace upgrade pstack-claude`（Codex のドキュメントにある更新コマンドはこれだけ）、OpenCode が `opencode plugin update 'github:michael-denyer/pstack-claude#main'`、ほかは `npm update -g open-pstack` のあと `open-pstack` をもう一度実行します。そのあと playbook をもう一度検証します。
 
@@ -115,7 +111,7 @@ git -C ~/.config/pstack-out-of-tree pull
 ~/.config/pstack-out-of-tree/scripts/install.sh --wrapper <wrapped_target_repo>   # 既存の wrapper ごとに1回
 ```
 
-`install.sh --wrapper` を再実行すると、wrapper の `scripts/` の中継スクリプトを最新化し、置き換わった古い中継スクリプト（`scripts/guardrail-runner` は `scripts/guardrail-runner.sh` に改名、`scripts/cleanliness-gate.sh` はそこに統合）を削除し、wrapper の `AGENTS.md` 冒頭の管理ブロックを `wrapper-template/AGENTS.md` から書き直し（その下の `## Project Notes` は触りません。管理ブロック導入前に作った wrapper は一度だけ `--force` で実行すると、元の内容を `## Legacy Notes` に残して移行します）、Claude Code は `CLAUDE.md` しか読まないため wrapper の `CLAUDE.md` が `@AGENTS.md` を読み込むようにし（`AGENTS.md` 導入前に作った wrapper のように `CLAUDE.md` にルールを書いている場合は、一度だけ `--force` で実行すると、他の `@` 読み込みは残し、本文を `AGENTS.md` の `## Legacy Notes (from CLAUDE.md)` に移します）、wrapper の `AGENTS.md` や `guardrails/` に残った古い参照を表示し（参照は手で直してください）、ハーネスの hook を登録し、wrapper の repo 自体の worktree を作れないようにします（作業用の worktree は `./<repo>/` から作ります）。Claude Code の Agent の worktree 分離は git hook を切って `git worktree add` を実行するため、wrapper の `.claude/settings.json` の Claude Code `WorktreeCreate` hook で止めます。また `.claude/settings.json`・`.codex/hooks.json`・`.agents/hooks.json` に Claude Code・Codex・Antigravity 共通の PreToolUse ゲートを登録します。このゲートは `git push` と `gh pr create` の前に guardrail runner を走らせ、wrapper に向いた `gh pr` コマンドを止め、マージと force push の前に人に確認させます。手で編集済みの hook ファイルは書き換えずに知らせるので、`wrapper-template/` の同じファイルを見て、項目を足すか matcher を直してください。Codex では `/hooks` で信頼するまでゲートは動かず、ファイルが変わるたびに信頼し直す必要があります。手で打つ `git worktree add` は、wrapper の `core.hooksPath` を `scripts/git-hooks/` に向けて止めます。手元で編集した中継スクリプトや管理ブロックは `--force` を付けない限り上書きしません（`--force` 時は `*.bak` に退避）。最後に各 wrapper で変更をコミットしてください。
+`install.sh --wrapper` を再実行すると、wrapper の `scripts/` の中継スクリプトを最新化し、置き換わった古い中継スクリプト（`scripts/guardrail-runner` は `scripts/guardrail-runner.sh` に改名、`scripts/cleanliness-gate.sh` はそこに統合）を削除し、wrapper の `AGENTS.md` 冒頭の管理ブロックを `wrapper-template/AGENTS.md` から書き直し（その下の `## Project Notes` は触りません。管理ブロック導入前に作った wrapper は一度だけ `--force` で実行すると、元の内容を `## Legacy Notes` に残して移行します）、Claude Code は `CLAUDE.md` しか読まないため wrapper の `CLAUDE.md` が `@AGENTS.md` を読み込むようにし（`AGENTS.md` 導入前に作った wrapper のように `CLAUDE.md` にルールを書いている場合は、一度だけ `--force` で実行すると、他の `@` 読み込みは残し、本文を `AGENTS.md` の `## Legacy Notes (from CLAUDE.md)` に移します）、wrapper の `AGENTS.md` や `guardrails/` に残った古い参照を表示し（参照は手で直してください）、ハーネスの hook を登録し、wrapper の repo 自体の worktree を作れないようにします（作業用の worktree は `./<repo>/` から作ります）。Claude Code の Agent の worktree 分離は git hook を切って `git worktree add` を実行するため、wrapper の `.claude/settings.json` の Claude Code `WorktreeCreate` hook で止めます。また `.claude/settings.json`・`.codex/hooks.json`・`.agents/hooks.json`・`.opencode/plugins/pstack-out-of-tree.js` に Claude Code・Codex・Antigravity・OpenCode 2 共通の PreToolUse ゲートを登録します。このゲートは `git push` と `gh pr create` の前に guardrail runner を走らせ、wrapper に向いた `gh pr` コマンドを止め、マージと force push の前に人に確認させます。手で編集済みの hook ファイルは書き換えずに知らせるので、`wrapper-template/` の同じファイルを見て、項目を足すか matcher を直してください。Codex では `/hooks` で信頼するまでゲートは動かず、ファイルが変わるたびに信頼し直す必要があります。手で打つ `git worktree add` は、wrapper の `core.hooksPath` を `scripts/git-hooks/` に向けて止めます。手元で編集した中継スクリプトや管理ブロックは `--force` を付けない限り上書きしません（`--force` 時は `*.bak` に退避）。最後に各 wrapper で変更をコミットしてください。
 
 ### PR と issue の文
 

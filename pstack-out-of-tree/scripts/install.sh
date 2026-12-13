@@ -404,10 +404,13 @@ install_wrapper_git_hooks() {
 # Prefers the pstack-claude version Claude Code actually loads: the
 # installPath that installed_plugins.json records, then the newest version
 # under cache/, and only then a marketplaces/ clone, which can be ahead of or
-# behind what is installed. The copy open-pstack stages for Codex, Antigravity
-# and the other harnesses comes last.
+# behind what is installed. Codex's plugin cache comes next, then OpenCode's
+# package cache, then the copy open-pstack stages for Antigravity and the other
+# harnesses.
 find_check_playbooks() {
   local plugin_root="$CLAUDE_DIR/plugins" rel="skills/poteto-mode/scripts/check-playbooks.mjs" found p
+  local codex_cache="${CODEX_HOME:-$HOME/.codex}/plugins/cache"
+  local opencode_cache="${XDG_CACHE_HOME:-$HOME/.cache}/opencode/npm"
   local open_pstack="${XDG_DATA_HOME:-$HOME/.local/share}/open-pstack/pstack"
   if [[ -f "$plugin_root/installed_plugins.json" ]] && command -v node >/dev/null 2>&1; then
     found="$(node -e '
@@ -420,20 +423,35 @@ find_check_playbooks() {
       | newest_by_version)" || true
     [[ -n "$found" ]] && { printf '%s\n' "$found"; return 0; }
   fi
-  for p in cache marketplaces; do
-    [[ -d "$plugin_root/$p" ]] || continue
-    found="$(find "$plugin_root/$p" -path "*/$rel" -type f 2>/dev/null | newest_by_version)" || true
+  for found in "$(newest_under "$plugin_root/cache" "*/$rel")" \
+    "$(newest_under "$plugin_root/marketplaces" "*/$rel")" \
+    "$(newest_under "$codex_cache" "*/pstack/*/$rel")" \
+    "$(newest_under "$opencode_cache" "*/node_modules/pstack/plugins/pstack/$rel")"; do
     [[ -n "$found" ]] && { printf '%s\n' "$found"; return 0; }
   done
   [[ -f "$open_pstack/$rel" ]] && { printf '%s\n' "$open_pstack/$rel"; return 0; }
   return 1
 }
 
-# Pads each numeric part instead of using GNU-only `sort -V`.
+# newest_under <dir> <find -path pattern>
+newest_under() {
+  [[ -d "$1" ]] || return 0
+  find "$1" -path "$2" -type f 2>/dev/null | newest_by_version
+}
+
+# Pads each numeric part instead of using GNU-only `sort -V`. The version is
+# the plugin folder's name, or the "version" in its package.json when the name
+# holds no digit (OpenCode installs every version into a folder named pstack).
 newest_by_version() {
   awk '{
     root = $0; sub("/skills/poteto-mode/scripts/check-playbooks.mjs$", "", root)
     ver = root; sub(".*/", "", ver)
+    if (ver !~ /[0-9]/) {
+      ver = ""
+      while ((getline line < (root "/package.json")) > 0)
+        if (ver == "" && match(line, /"version"[ \t]*:[ \t]*"[^"]*"/)) { ver = substr(line, RSTART, RLENGTH); sub(/^"version"[ \t]*:[ \t]*/, "", ver) }
+      close(root "/package.json")
+    }
     n = split(ver, part, "[^0-9]+"); key = ""; c = 0
     for (i = 1; i <= n && c < 4; i++) if (part[i] != "") { key = key sprintf("%012d", part[i]); c++ }
     for (; c < 4; c++) key = key sprintf("%012d", 0)
@@ -473,6 +491,7 @@ if [[ -n "$WRAPPER_DIR" ]]; then
     sync_wrapper_hook_file .claude/settings.json claude-hooks/worktree-create agent-hooks/pre-tool-use
     sync_wrapper_hook_file .codex/hooks.json agent-hooks/pre-tool-use
     sync_wrapper_hook_file .agents/hooks.json agent-hooks/pre-tool-use
+    sync_wrapper_hook_file .opencode/plugins/pstack-out-of-tree.js opencode/pre-tool-use.mjs
     warn_stale_shim_references
     install_wrapper_git_hooks
     mkdir -p "$WRAPPER_DIR/.agents/playbooks"
@@ -497,14 +516,20 @@ if [[ -n "$CHECKER" ]]; then
   verify_playbooks "$CHECKER"
 else
   cat <<'EOF'
-NOTE: michael-denyer/pstack-claude plugin not found under ~/.claude/plugins/
-or in open-pstack's copy (~/.local/share/open-pstack/pstack).
-Install it in your runtime (e.g. Claude Code / Codex / Antigravity):
+NOTE: michael-denyer/pstack-claude plugin not found under ~/.claude/plugins/,
+~/.codex/plugins/cache/, ~/.cache/opencode/npm/ or in open-pstack's copy
+(~/.local/share/open-pstack/pstack).
+Install it in your runtime (e.g. Claude Code / Codex / OpenCode / Antigravity):
   Any harness:
     npx open-pstack
   Claude Code:
     /plugin marketplace add michael-denyer/pstack-claude
     /plugin install pstack@pstack-claude
+  Codex:
+    codex plugin marketplace add michael-denyer/pstack-claude
+    codex plugin add pstack@pstack-claude
+  OpenCode 2:
+    opencode plugin add 'github:michael-denyer/pstack-claude#main'
 Then rerun: ./pstack-out-of-tree/scripts/install.sh --check-only
 EOF
 fi

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Codex cannot ask (it runs the tool when a hook says "ask"), so on Codex an ask
-# becomes a deny that tells the agent to have a human run the command.
+# Codex cannot ask (it runs the tool when a hook says "ask"), and neither can an
+# OpenCode plugin (scripts/opencode/pre-tool-use.mjs, which sends the Claude Code
+# payload), so there an ask becomes a deny that tells the agent to have a human
+# run the command.
 # read_call in scripts/lib/gh-text.awk reads each harness's tool call. Claude
 # Code, Codex and Grok Build (which runs the .claude/settings.json entry) take
 # hookSpecificOutput.permissionDecision, Antigravity takes {"decision"}.
@@ -19,7 +21,7 @@ decide() {
     antigravity:ask) printf '{"decision":"force_ask","reason":"%s"}\n' "$reason" ;;
     antigravity:deny) printf '{"decision":"deny","reason":"BLOCKED: %s"}\n' "$reason" ;;
     *:allow) ;;
-    codex:ask) printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"BLOCKED: %s This needs a human: Codex hooks cannot ask, so stop and ask the user to run it themselves."}}\n' "$reason" ;;
+    codex:ask | opencode:ask) printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"BLOCKED: %s This needs a human: %s hooks cannot ask, so stop and ask the user to run it themselves."}}\n' "$reason" "$([[ "$harness" == codex ]] && echo Codex || echo OpenCode)" ;;
     *) printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"%s"}}\n' "$1" "$([[ "$1" == deny ]] && printf 'BLOCKED: ')$reason" ;;
   esac
   exit 0

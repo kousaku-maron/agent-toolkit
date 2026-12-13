@@ -28,6 +28,8 @@
 │   └── playbooks/                  # Gitignored symlinks -> ~/.config/pstack-out-of-tree/playbooks/wrapper-*.md
 ├── .codex/
 │   └── hooks.json                  # Codex PreToolUse gate (synced by install.sh --wrapper; trust it in /hooks)
+├── .opencode/
+│   └── plugins/pstack-out-of-tree.js  # OpenCode 2 plugin that loads the PreToolUse gate (synced by install.sh --wrapper)
 ├── .claude/
 │   ├── settings.json               # WorktreeCreate hook (blocks Agent worktree isolation of the wrapper) + PreToolUse gate (synced by install.sh --wrapper)
 │   ├── pstack-models.md            # Optional: created via /pstack:setup-pstack (e.g. session hook: on when global is off)
