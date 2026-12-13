@@ -15,6 +15,7 @@ import urllib.parse
 SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 LIB_DIR = os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib"))
 sys.path.insert(0, LIB_DIR)
+from notion_codex import normalize_id, normalize_user, property_values  # noqa: E402
 from yaml_subset import YamlError, parse_yaml  # noqa: E402
 
 CONFIG_REL = os.path.join("config", "caporegime-notion-ticket.yaml")
@@ -253,29 +254,6 @@ def resolve_state_dir(home):
 
 
 # ---------------------------------------------------------------- tickets
-
-def normalize_id(value):
-    """The 32-hex page id in a Notion URL or id, lowercased, or None."""
-    runs = re.findall(r"[0-9a-f]{32}", str(value).replace("-", "").lower())
-    return runs[-1] if runs else None
-
-
-def normalize_user(value):
-    return str(value).replace("user://", "").lower()
-
-
-def property_values(value):
-    """A Notion property value as a list of strings: a multi-value property comes as a list or as a
-    JSON string of one; an empty property is []."""
-    if isinstance(value, str) and value.strip().startswith("["):
-        try:
-            value = json.loads(value)
-        except ValueError:
-            pass
-    if not isinstance(value, list):
-        value = [value]
-    return [str(v) for v in value if v not in (None, "")]
-
 
 @dataclasses.dataclass(frozen=True)
 class Ticket:

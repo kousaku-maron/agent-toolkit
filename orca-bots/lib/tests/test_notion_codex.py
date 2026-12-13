@@ -71,6 +71,25 @@ class NotionSessionTest(unittest.TestCase):
         self.assertEqual(session(server).schema(), {"properties": {"Status": "status"}})
 
 
+class ValuesTest(unittest.TestCase):
+    def test_normalize_id_takes_the_last_page_id_in_a_url(self):
+        url = "https://app.notion.com/team/Title-" + "A" * 32 + "?v=" + "b" * 32
+        self.assertEqual(notion_codex.normalize_id(url), "b" * 32)
+        self.assertEqual(notion_codex.normalize_id("12345678-1234-1234-1234-1234567890ab"),
+                         "123456781234123412341234567890ab")
+        self.assertIsNone(notion_codex.normalize_id("not a page"))
+
+    def test_person_list_reads_a_json_string_or_a_list(self):
+        self.assertEqual(notion_codex.person_list('["user://B", "user://a"]'), ("a", "b"))
+        self.assertEqual(notion_codex.person_list(["user://x"]), ("x",))
+        self.assertEqual(notion_codex.person_list(""), ())
+
+    def test_property_values_flattens_to_strings(self):
+        self.assertEqual(notion_codex.property_values('["x", "y"]'), ["x", "y"])
+        self.assertEqual(notion_codex.property_values(3), ["3"])
+        self.assertEqual(notion_codex.property_values(None), [])
+
+
 class GuardsTest(unittest.TestCase):
     def test_upload_target_is_https_or_this_machine(self):
         self.assertEqual(notion_codex.upload_target("https://x/up"), "https://x/up")

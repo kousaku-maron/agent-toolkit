@@ -17,22 +17,12 @@ import caporegime
 import codex_connector  # caporegime puts orca-bots/lib on sys.path
 from codex_connector import AppServer, ConnectorError, ToolError
 from notion_codex import (FETCH, FILE_UPLOAD, HISTORY, QUERY, UPDATE_PAGE, Failure, NotionSession, Refused,
-                          content_refusal, emit_error, files_refusal, page_content, page_url, tagged_json)
+                          content_refusal, emit_error, files_refusal, page_content, page_url, person_list, tagged_json)
 
 ALLOWED_TOOLS = frozenset({FETCH, QUERY, HISTORY, UPDATE_PAGE, FILE_UPLOAD})
 # notion-update-page may only insert blocks at the end of the page: no property, title, icon, or
 # template change, and no edit or replacement of the content already there.
 APPEND_ARGS = frozenset({"page_id", "command", "content", "position", "link_id"})
-
-
-def person_list(value):
-    """A person value is a JSON string of a list of "user://<uuid>" (or already a list)."""
-    if isinstance(value, str):
-        try:
-            value = json.loads(value) if value.strip().startswith("[") else [value]
-        except ValueError:
-            value = [value]
-    return tuple(sorted(caporegime.normalize_user(v) for v in (value or []) if v))
 
 
 def append_markdown(heading, text, media):

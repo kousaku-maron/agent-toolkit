@@ -62,6 +62,39 @@ def page_content(text):
     return re.sub(r"<(ancestor-path|properties)>.*?</\1>", "", text, flags=re.S).strip()
 
 
+def normalize_id(value):
+    """The 32-hex page id in a Notion URL or id, lowercased, or None."""
+    runs = re.findall(r"[0-9a-f]{32}", str(value).replace("-", "").lower())
+    return runs[-1] if runs else None
+
+
+def normalize_user(value):
+    return str(value).replace("user://", "").lower()
+
+
+def property_values(value):
+    """A Notion property value as a list of strings: a multi-value property comes as a list or as a
+    JSON string of one; an empty property is []."""
+    if isinstance(value, str) and value.strip().startswith("["):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    if not isinstance(value, list):
+        value = [value]
+    return [str(v) for v in value if v not in (None, "")]
+
+
+def person_list(value):
+    """A person value is a JSON string of a list of "user://<uuid>" (or already a list)."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip().startswith("[") else [value]
+        except ValueError:
+            value = [value]
+    return tuple(sorted(normalize_user(v) for v in (value or []) if v))
+
+
 def media_type(name):
     """image/* or video/* for a picture or a video, so Notion shows it inline (an .mp4 it infers itself
     becomes application/mp4, a plain file block); None for anything else, which Notion infers."""
