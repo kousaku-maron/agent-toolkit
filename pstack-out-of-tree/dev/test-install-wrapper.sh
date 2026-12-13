@@ -302,11 +302,12 @@ check "a settings.json without the hook fails the run" test "$rc" -ne 0
 check "a settings.json without the hook is reported" grep -q 'settings.json does not register scripts/claude-hooks/worktree-create scripts/agent-hooks/pre-tool-use' "$SANDBOX/out24.txt"
 check "a settings.json without the hook is not rewritten" cmp -s "$SANDBOX/own-settings.json" "$C/.claude/settings.json"
 
-# 13. The PreToolUse gate is registered for Claude Code, Codex and Antigravity.
-for f in .claude/settings.json .codex/hooks.json .agents/hooks.json; do
+# 13. The PreToolUse gate is registered for Claude Code, Codex, Antigravity and
+# OpenCode.
+for f in .claude/settings.json .codex/hooks.json .agents/hooks.json .opencode/plugins/pstack-out-of-tree.js; do
   check "a new wrapper gets $f from the template" cmp -s "$REPO_ROOT/wrapper-template/$f" "$SANDBOX/fresh/$f"
   check "rerun on an old wrapper creates $f" cmp -s "$REPO_ROOT/wrapper-template/$f" "$W/$f"
-  check "$f registers the pre-tool-use gate" grep -q 'scripts/agent-hooks/pre-tool-use' "$SANDBOX/fresh/$f"
+  check "$f registers the pre-tool-use gate" grep -Eq 'scripts/(agent-hooks/pre-tool-use|opencode/pre-tool-use.mjs)' "$SANDBOX/fresh/$f"
 done
 U="$SANDBOX/upgrade-wrapper"
 cp -R "$SANDBOX/fresh" "$U"
