@@ -38,15 +38,6 @@ While this repository is private, you need a GitHub login that can read it: run 
 
 For another agent, copy the skill's folder, such as `mstack/skills/capture/`, into the folder that agent reads skills from. The setting that keeps the agent from starting it by itself works in Claude Code.
 
-### Move from the `capture` plugin
-
-The skill used to ship as its own `capture` plugin. With the scope you installed it with, remove it and fetch the new marketplace, then run the install command above:
-
-```bash
-claude plugin uninstall capture@agent-toolkit --scope user
-claude plugin marketplace update agent-toolkit
-```
-
 ## Update
 
 Every commit to this repository is a new version. Fetch it with the same scope you installed with, then start a new session:
@@ -57,16 +48,6 @@ claude plugin update mstack@agent-toolkit --scope user
 ```
 
 Automatic updates start off. To turn them on, open `/plugin`, select **Marketplaces**, then `agent-toolkit`, and enable auto-update.
-
-## Uninstall
-
-Use the same scope you installed with. With `project`, this removes the skill from `.claude/settings.json`, so committing that file removes it for everyone.
-
-```bash
-claude plugin uninstall mstack@agent-toolkit --scope user
-claude plugin marketplace remove agent-toolkit --scope user
-rm -rf ~/.cache/agent-toolkit/capture
-```
 
 ## Set up an app
 

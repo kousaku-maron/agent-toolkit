@@ -38,15 +38,6 @@ claude plugin install mstack@agent-toolkit --scope user
 
 ほかのエージェントでは、`mstack/skills/capture/` などのスキルのフォルダを、そのエージェントがスキルを読むフォルダにコピーします。エージェントが自分で起動しないようにする設定は、Claude Code で効きます。
 
-### `capture` プラグインからの移り方
-
-このスキルは、前は単独の `capture` プラグインでした。入れたときと同じ範囲で外し、marketplace を更新してから、上の install を実行します。
-
-```bash
-claude plugin uninstall capture@agent-toolkit --scope user
-claude plugin marketplace update agent-toolkit
-```
-
 ## 更新のしかた
 
 このリポジトリのコミットごとに、新しい版になります。入れたときと同じ範囲で取り込み、新しいセッションを開きます。
@@ -57,16 +48,6 @@ claude plugin update mstack@agent-toolkit --scope user
 ```
 
 自動更新は、初めはオフです。オンにするには、`/plugin` を開き、**Marketplaces** から `agent-toolkit` を選び、自動更新（auto-update）を有効にします。
-
-## 外し方
-
-入れたときと同じ範囲で外します。`project` では `.claude/settings.json` から消えるので、それをコミットすると全員から外れます。
-
-```bash
-claude plugin uninstall mstack@agent-toolkit --scope user
-claude plugin marketplace remove agent-toolkit --scope user
-rm -rf ~/.cache/agent-toolkit/capture
-```
 
 ## アプリごとの設定
 
