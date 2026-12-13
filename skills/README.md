@@ -36,8 +36,6 @@ While this repository is private, you need a GitHub login that can read it: run 
 
 `/mstack:pr-summary` needs Node.js 18.11 or later and `gh`, signed in with `gh auth login` to an account that can read the repositories.
 
-For another agent, copy the skill's folder, such as `mstack/skills/capture/`, into the folder that agent reads skills from. The setting that keeps the agent from starting it by itself works in Claude Code.
-
 ## Update
 
 Every commit to this repository is a new version. Fetch it with the same scope you installed with, then start a new session:
@@ -58,6 +56,31 @@ claude plugin uninstall mstack@agent-toolkit --scope user
 claude plugin marketplace remove agent-toolkit --scope user
 rm -rf ~/.cache/agent-toolkit/capture
 ```
+
+## Other agents
+
+The skills use the Agent Skills format, so Codex, Antigravity, Grok Build, and OpenCode read them too. The cursor.com docs for Cursor's agent and CLI now lead to Grok Build. Clone this repository, then link each skill folder into the folder the agent reads:
+
+```bash
+git clone https://github.com/<owner>/agent-toolkit.git ~/agent-toolkit
+mkdir -p ~/.agents/skills
+for s in capture pr-summary; do
+  ln -s ~/agent-toolkit/skills/mstack/skills/$s ~/.agents/skills/$s
+done
+```
+
+Codex, Grok Build, and OpenCode all read `~/.agents/skills/`. For Antigravity, link into `~/.gemini/config/skills/` instead. To share a skill with everyone in one repository, copy its folder into that repository's `.agents/skills/` and commit it. If a linked skill does not show up, copy the folder instead. The Node.js and `gh` requirements above still apply.
+
+| Agent | You, in every repository | One repository | Start a skill |
+|-------|--------------------------|----------------|---------------|
+| [Codex](https://learn.chatgpt.com/docs/build-skills) | `~/.agents/skills/` | `.agents/skills/` | `$capture` |
+| [Antigravity](https://antigravity.google/docs/skills) | `~/.gemini/config/skills/` | `.agents/skills/` | `/capture` |
+| [Grok Build](https://docs.grok.com/build/agents-window/skills) | `~/.agents/skills/` | `.agents/skills/` (desktop app), `.grok/skills/` (`grok` CLI) | `/capture` |
+| [OpenCode](https://opencode.ai/docs/skills/) | `~/.agents/skills/` | `.agents/skills/` | `@capture` |
+
+To update, run `git -C ~/agent-toolkit pull` and start a new session. If you copied the folders, copy them again.
+
+These agents do not replace `$ARGUMENTS` in a skill, so write what you want in the same message as the skill name, such as `/pr-summary --repo OWNER/NAME`. Codex and Antigravity ignore `disable-model-invocation`, so the agent can start a skill by itself when your request matches its description. Grok Build and OpenCode respect it.
 
 ## Set up an app
 

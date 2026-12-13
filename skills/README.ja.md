@@ -36,8 +36,6 @@ claude plugin install mstack@agent-toolkit --scope user
 
 `/mstack:pr-summary` には、Node.js 18.11 以上と、そのリポジトリを読めるアカウントで `gh auth login` した `gh` が要ります。
 
-ほかのエージェントでは、`mstack/skills/capture/` などのスキルのフォルダを、そのエージェントがスキルを読むフォルダにコピーします。エージェントが自分で起動しないようにする設定は、Claude Code で効きます。
-
 ## 更新のしかた
 
 このリポジトリのコミットごとに、新しい版になります。入れたときと同じ範囲で取り込み、新しいセッションを開きます。
@@ -58,6 +56,31 @@ claude plugin uninstall mstack@agent-toolkit --scope user
 claude plugin marketplace remove agent-toolkit --scope user
 rm -rf ~/.cache/agent-toolkit/capture
 ```
+
+## ほかのエージェント
+
+スキルは Agent Skills の形式なので、Codex、Antigravity、Grok Build、OpenCode でも読めます。cursor.com にある Cursor のエージェントと CLI の説明は、今は Grok Build に移っています。このリポジトリを clone し、スキルのフォルダを、エージェントが読むフォルダにリンクします。
+
+```bash
+git clone https://github.com/<owner>/agent-toolkit.git ~/agent-toolkit
+mkdir -p ~/.agents/skills
+for s in capture pr-summary; do
+  ln -s ~/agent-toolkit/skills/mstack/skills/$s ~/.agents/skills/$s
+done
+```
+
+Codex、Grok Build、OpenCode は、どれも `~/.agents/skills/` を読みます。Antigravity では、代わりに `~/.gemini/config/skills/` にリンクします。1つのリポジトリの全員で使うなら、スキルのフォルダをそのリポジトリの `.agents/skills/` にコピーしてコミットします。リンクしたスキルが出てこなければ、フォルダをコピーします。上に書いた Node.js と `gh` は、ここでも要ります。
+
+| エージェント | 自分。全部のリポジトリ | 1つのリポジトリ | 起動のしかた |
+|--------------|------------------------|-----------------|--------------|
+| [Codex](https://learn.chatgpt.com/docs/build-skills) | `~/.agents/skills/` | `.agents/skills/` | `$capture` |
+| [Antigravity](https://antigravity.google/docs/skills) | `~/.gemini/config/skills/` | `.agents/skills/` | `/capture` |
+| [Grok Build](https://docs.grok.com/build/agents-window/skills) | `~/.agents/skills/` | `.agents/skills/`（デスクトップアプリ）、`.grok/skills/`（`grok` CLI） | `/capture` |
+| [OpenCode](https://opencode.ai/docs/skills/) | `~/.agents/skills/` | `.agents/skills/` | `@capture` |
+
+更新するには、`git -C ~/agent-toolkit pull` を実行し、新しいセッションを開きます。フォルダをコピーした場合は、もう一度コピーします。
+
+これらのエージェントは、スキルの中の `$ARGUMENTS` を置き換えません。`/pr-summary --repo OWNER/NAME` のように、したいことをスキル名と同じメッセージに書きます。Codex と Antigravity は `disable-model-invocation` を無視するので、依頼がスキルの説明に合えば、エージェントが自分でスキルを起動することがあります。Grok Build と OpenCode は、この設定に従います。
 
 ## アプリごとの設定
 
