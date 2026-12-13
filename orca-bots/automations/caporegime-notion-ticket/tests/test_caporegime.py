@@ -1,7 +1,7 @@
-"""Behavior of notion-ticket-broker against a fake Codex app-server (tests/fake_codex.py).
+"""Behavior of caporegime-notion-ticket against a fake Codex app-server (tests/fake_codex.py).
 
 Every test runs the real scripts as subprocesses in a temporary bot home and asserts exit codes,
-state files, and output. Run: python3 -m unittest discover -s tests (dev/test-notion-ticket-broker.sh).
+state files, and output. Run: python3 -m unittest discover -s tests (dev/test-caporegime-notion-ticket.sh).
 """
 import http.server
 import json
@@ -33,7 +33,7 @@ def base_config():
                    "assignee_property": "Assignee", "assignee_user_id": OWNER,
                    "exclude_statuses": ["Done", "Canceled"]},
         "repository": "example-org/example-app",
-        "state_dir": "state/notion-ticket-broker",
+        "state_dir": "state/caporegime-notion-ticket",
         "adapter": "",
     }
 
@@ -71,9 +71,9 @@ def base_fixture():
 
 class BotHome(unittest.TestCase):
     def setUp(self):
-        self.home = tempfile.mkdtemp(prefix="ntb-home.")
+        self.home = tempfile.mkdtemp(prefix="caporegime-home.")
         self.addCleanup(shutil.rmtree, self.home)
-        self.state = os.path.join(self.home, "state", "notion-ticket-broker")
+        self.state = os.path.join(self.home, "state", "caporegime-notion-ticket")
         self.fixture = os.path.join(self.home, "fixture.json")
         self.log = os.path.join(self.home, "calls.jsonl")
         self.write_config(base_config())
@@ -88,7 +88,7 @@ class BotHome(unittest.TestCase):
 
     def write_config(self, cfg):
         os.makedirs(os.path.join(self.home, "config"), exist_ok=True)
-        with open(os.path.join(self.home, "config", "notion-ticket-broker.yaml"), "w") as f:
+        with open(os.path.join(self.home, "config", "caporegime-notion-ticket.yaml"), "w") as f:
             f.write(to_yaml(cfg) + "\n")
 
     def write_fixture(self, fx):
@@ -464,7 +464,7 @@ class Stops(BotHome):
         self.assert_stop(10, "config", "ask: no longer used; remove it")
 
     def test_broken_yaml_names_the_line(self):
-        with open(os.path.join(self.home, "config", "notion-ticket-broker.yaml"), "a") as f:
+        with open(os.path.join(self.home, "config", "caporegime-notion-ticket.yaml"), "a") as f:
             f.write("not a mapping line\n")
         self.assert_stop(10, "config", "line ")
 
@@ -909,7 +909,7 @@ class AppendGuard(BotHome):
 
 class Install(unittest.TestCase):
     def setUp(self):
-        self.bot = tempfile.mkdtemp(prefix="ntb-bot.")
+        self.bot = tempfile.mkdtemp(prefix="caporegime-bot.")
         self.addCleanup(shutil.rmtree, self.bot)
 
     def install(self):
@@ -918,12 +918,12 @@ class Install(unittest.TestCase):
     def test_links_copies_and_keeps_an_edited_config(self):
         r = self.install()
         self.assertEqual(r.returncode, 0, r.stderr)
-        skill = os.path.join(self.bot, "skills", "notion-ticket-broker")
-        scripts = os.path.join(self.bot, "scripts", "notion-ticket-broker")
-        self.assertEqual(os.path.realpath(skill), os.path.realpath(os.path.join(AUTOMATION, "skills", "notion-ticket-broker")))
+        skill = os.path.join(self.bot, "skills", "caporegime-notion-ticket")
+        scripts = os.path.join(self.bot, "scripts", "caporegime-notion-ticket")
+        self.assertEqual(os.path.realpath(skill), os.path.realpath(os.path.join(AUTOMATION, "skills", "caporegime-notion-ticket")))
         self.assertEqual(os.path.realpath(scripts), os.path.realpath(SCRIPTS))
         self.assertTrue(os.path.isfile(os.path.join(skill, "SKILL.md")))
-        config = os.path.join(self.bot, "config", "notion-ticket-broker.yaml")
+        config = os.path.join(self.bot, "config", "caporegime-notion-ticket.yaml")
         with open(config) as f, open(os.path.join(AUTOMATION, "config.example.yaml")) as g:
             self.assertEqual(f.read(), g.read())
         with open(config, "a") as f:
@@ -936,27 +936,27 @@ class Install(unittest.TestCase):
     def test_the_example_config_parses_and_the_linked_scripts_run(self):
         self.install()
         env = dict(os.environ, CODEX_BIN="/nonexistent/codex")
-        r = subprocess.run([sys.executable, os.path.join(self.bot, "scripts", "notion-ticket-broker", "precheck.py"),
+        r = subprocess.run([sys.executable, os.path.join(self.bot, "scripts", "caporegime-notion-ticket", "precheck.py"),
                             "--home", self.bot], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 13, r.stdout + r.stderr)
         self.assertIn("cannot start /nonexistent/codex", r.stdout)
 
     def test_the_example_labels_are_the_documented_defaults(self):
         sys.path.insert(0, SCRIPTS)
-        import ntb
+        import caporegime
         with open(os.path.join(AUTOMATION, "config.example.yaml")) as f:
             text = f.read()
         block = text[text.index("# labels:"):text.index("\njev:")]
         uncommented = "\n".join(line[2:] for line in block.splitlines() if line.startswith("# ") and
                                  (line.startswith("# labels:") or line.startswith("#  ")))
-        example = ntb.parse_yaml(text.replace(block, uncommented + "\n"))
-        defaults = ntb.parse_config(ntb.parse_yaml(text), self.bot)
-        self.assertEqual(ntb.parse_config(example, self.bot).labels, defaults.labels)
+        example = caporegime.parse_yaml(text.replace(block, uncommented + "\n"))
+        defaults = caporegime.parse_config(caporegime.parse_yaml(text), self.bot)
+        self.assertEqual(caporegime.parse_config(example, self.bot).labels, defaults.labels)
         self.assertEqual([lab.action for lab in defaults.labels], ["fix", "improve", "skip", "skip"])
         self.assertFalse(defaults.jev.enabled, "Jev is off by default")
 
     def test_refuses_to_replace_a_path_it_did_not_create(self):
-        os.makedirs(os.path.join(self.bot, "skills", "notion-ticket-broker"))
+        os.makedirs(os.path.join(self.bot, "skills", "caporegime-notion-ticket"))
         r = self.install()
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("is not a link", r.stderr)
