@@ -1,0 +1,156 @@
+# hitman-github-pr
+
+> [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
+
+自分の open な PR を Orca Bot が見張り、起きたことを worker に片付けさせる Automation。
+
+- precheck（LLM を使わない）が定期的に GitHub の GraphQL を1回だけ呼ぶ。設定したリポジトリにある自分の open な PR について、3種類の変化を探す。新しいコンフリクト、head コミットでまだ伝えていない CI 失敗、新しいコメントか編集されたコメント。
+- 変化があるときだけ Automation のエージェントが起き、`skills/hitman-github-pr/SKILL.md` に従って、変化をその PR の worker に渡す。worker は PR ごとに1つ。
+- worker は同時に `max_parallel_workers` 個（既定 2）まで動かす。あふれた PR は待ち、worker が空いたら古い順に始める。worker が動いている PR の変化は、その worker に渡す。
+- worker は PR 自身の head ブランチにだけ push し、force-push はしない。返信は自分の pending レビューに下書きとして書き、送るのは自分。PR を開く、マージする、閉じることはしない。
+
+## アクション
+
+変化の種類ごとに、設定の `actions` でアクションを決める。
+
+| 種類 | 既定のアクション | 動き |
+|---|---|---|
+| `conflict` | `merge_base` | worker がベースブランチを PR にマージし（rebase ではなく merge）、チェックを走らせて push する。設計の判断が要るときはマージをやめて報告する |
+| `ci_failed` | `fix_ci` | worker が失敗したログを読み、原因を直して push する。PR が原因でない失敗（障害や不安定なテスト）は報告だけする |
+| `comment` | `triage_comments` | worker が小さくはっきりした指摘を直し、すべてのスレッドへの返信を pending レビューに下書きする。同意だけのコメントには thumbs-up のリアクションを付ける |
+
+`merge_base`、`fix_ci`、`triage_comments` はどの種類にも使える。ほかに2つの値がある。
+
+- `notify`: エージェントが変化を伝えるだけで、worker は始めない。
+- `ignore`: precheck が変化を記録するだけで、誰も起こさない。
+
+AI レビュアーのコメントの扱い、CI の再実行、レビュアーの割り当てのような、プロジェクト固有の動きは、プロジェクトのスキルに書いてアクションを `skill:<name>` にする。worker が同じ決まりの下で、そのスキルを変化に対して動かす。プロジェクト固有の動きは組み込んでいない。
+
+## 必要なもの
+
+- Python 3（標準ライブラリだけを使う）
+- GitHub の CLI（`gh`）。`gh auth login` で自分としてログインしておく。
+- Orca の CLI（`orca`）
+
+## インストール
+
+ボットのホームを渡して実行する。
+
+```bash
+orca-bots/automations/hitman-github-pr/install.sh ~/.orca/bots/<bot>
+```
+
+- `<bot home>/skills/hitman-github-pr` と `<bot home>/scripts/hitman-github-pr` に、このフォルダへのリンクを作る。
+- `<bot home>/config/hitman-github-pr.yaml` がなければ、`config.example.yaml` をコピーする。
+- 何度実行しても同じ結果になる。自分のリンク以外のファイルがすでにある場所には書かない。
+
+## 設定
+
+`<bot home>/config/hitman-github-pr.yaml` を編集する。各キーの説明は `config.example.yaml` のコメントにある。
+
+| 設定 | 既定 | 意味 |
+|---|---|---|
+| `repositories` | なし（必須） | 自分の open な PR を見張るリポジトリ（`OWNER/REPO`）。存在しないか読めないリポジトリがあると、precheck は終了コード 10 で止まる |
+| `exclude.labels` | なし | このラベルのどれかが付いた PR は誰も起こさない |
+| `exclude.branches` | なし | head ブランチがこの glob（`release/*` など）のどれかに合う PR は誰も起こさない |
+| `exclude.drafts` | `"false"` | `"true"` にすると draft の PR は誰も起こさない |
+| `comment_authors` | 自分以外の全員 | このログインのコメントだけを数える。`name[bot]` は `name` と同じで、大文字小文字は区別しない。自分のコメントは数えない |
+| `actions` | [アクション](#アクション)のとおり | 変化の種類ごとのアクション |
+| `max_parallel_workers` | 2 | 同時に動かす worker の数 |
+| `state_dir` | `state/hitman-github-pr` | 状態ファイルの置き場所。ボットのホームからの相対パス |
+
+除外した PR も追い続ける。変化は記録し、誰も起こさないので、あとで除外を外しても過去の変化は流れない。
+
+次に precheck を一度手で実行する。
+
+```bash
+cd ~/.orca/bots/<bot>
+python3 scripts/hitman-github-pr/precheck.py --home .
+```
+
+最初の実行は、今の PR の状態（コンフリクト、失敗しているチェック、コメント）をベースラインとして記録し、誰も起こさない。それより後の変化だけがエージェントを起こす。
+
+| 終了コード | 意味 |
+|---|---|
+| 0 | `state/hitman-github-pr/pending.json` を書いた |
+| 1 | やることがない、実行中のものがある、またはベースラインを記録した |
+| 2 | 使い方の誤り |
+| 10 | 設定の誤り、または設定したリポジトリが存在しないか読めない |
+| 11 | `gh` がログインしていない |
+| 12 | `gh` がないか失敗した、または GitHub がエラーを返した |
+
+10 以上で止まったときは、理由が `state/hitman-github-pr/stop.json` に残る。
+
+## 1回の呼び出しで読むもの
+
+1回の実行は GraphQL の呼び出し1回で、レート制限のポイントを約 7 使う。毎分動かすと、1時間 5000 ポイントのうち約 420 を使う。検索に出なくなった PR があると、その回だけ、閉じたかどうかを確かめる小さな呼び出しを1回足す。閉じた PR やマージした PR は状態から消し、誰も起こさない。
+
+| 対象 | 上限 |
+|---|---|
+| open な PR | 最近更新された 20 件（もっとあるときは precheck が警告を出す） |
+| head コミットのチェックとステータス | 100 |
+| PR のコメント | 新しい 30 件 |
+| レビュー | 新しい 30 件 |
+| レビュースレッド | 新しい 30 件、それぞれ新しいコメント 10 件 |
+
+新しいコメントは必ず新しい側にあるので、取りこぼすのは2回の実行の間に上限より多く届いたときだけ。キャンセルされたチェックは失敗に数えない。本文のあるレビューだけをコメントとして数える。
+
+## Automation を登録する
+
+ボットのチャットで動く Automation を作る。
+
+```bash
+orca automations create --bot <bot> --name "Watch my PRs" \
+  --trigger "* * * * *" \
+  --precheck-timeout 60 \
+  --precheck "$HOME/.orca/bots/<bot>/scripts/hitman-github-pr/automation-precheck.sh $HOME/.orca/bots/<bot>" \
+  --prompt "/hitman-github-pr"
+```
+
+`automation-precheck.sh` がエージェントを起こすのは、変化があるとき、待っている PR のために worker の枠が空いたとき、precheck が新しく止まったときだけ。エージェントは止まった理由を一度だけ伝える。同じ理由で止まっている間は起こさない。
+
+## pending.json
+
+precheck は変化ごとに1つのイベントを書く。`workers` は、いま始めてよい worker の数をエージェントに伝える。
+
+```json
+{
+  "generated_at": "2026-12-14T01:02:03+00:00",
+  "events": [
+    {
+      "key": "example-org/example-app#12:ci_failed:abc123:test",
+      "kind": "ci_failed",
+      "action": "fix_ci",
+      "pr": {"key": "example-org/example-app#12", "repo": "example-org/example-app", "number": 12,
+             "url": "...", "title": "...", "head_ref": "feature/x", "base_ref": "main",
+             "head_sha": "abc123", "is_draft": false},
+      "detail": {"sha": "abc123", "failed": [{"name": "test", "url": "..."}], "new": ["test"]}
+    }
+  ],
+  "workers": {"running": 1, "queued": 0, "max": 2, "startable": 0}
+}
+```
+
+`detail` は `conflict` では `{}`、`comment` では `{"comments": [{"id", "type", "author", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`。`type` は `issue_comment`、`review`、`review_comment` のどれか。コメントの本文は写さない。worker が `gh` で読む。
+
+## 状態ファイル
+
+すべて `state/hitman-github-pr/` にある。
+
+| ファイル | 書くもの | 中身 |
+|---|---|---|
+| `seen.json` | precheck だけ | open な PR ごとの、最後の mergeable の状態、head コミットで伝えた CI 失敗、見たコメント |
+| `workers.json` | `state.py` だけ | worker のある PR ごとに1件。`queued` か `running`、そのイベント、item、dispatch |
+| `pending.json` | precheck | 1回分のイベント。エージェントを待つ |
+| `processing.json` | `state.py claim` | エージェントが扱っているイベント |
+| `stop.json` | precheck | 止まった理由と、エージェントが伝えたかどうか |
+
+worker が終わらずに止まったときは、`python3 scripts/hitman-github-pr/state.py --home . done <OWNER/REPO#N>` で枠を空ける。
+
+## テスト
+
+```bash
+./dev/test-hitman-github-pr.sh
+```
+
+GitHub は呼ばない。`PATH` の先頭に置いた `tests/fake_gh.py` が `gh` の代わりをする。

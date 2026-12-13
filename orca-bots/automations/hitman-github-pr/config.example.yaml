@@ -1,0 +1,25 @@
+# hitman-github-pr config. install.sh copies it to <bot home>/config/hitman-github-pr.yaml.
+# Every value is an example. Replace each with your own.
+
+repositories:                   # Required. Watch your open PRs in these repositories (gh's OWNER/REPO)
+  - example-org/example-app
+
+# exclude:                      # Optional. An excluded PR is still tracked; it only wakes nobody
+#   labels:
+#     - no-hitman
+#   branches:                   # Globs on the PR's head branch
+#     - release/*
+#   drafts: "false"             # "true" excludes draft PRs
+
+# comment_authors:              # Optional. Omitted: comments from everyone but you count.
+#   - alice                     # Listed: only these logins count ("name[bot]" matches "name").
+#   - bob                       # Your own comments never count.
+
+actions:                        # What each kind of change makes the bot do. These are the defaults.
+  conflict: merge_base          # merge_base, fix_ci, triage_comments: a worker does that job
+  ci_failed: fix_ci             # notify: the agent tells you, no worker
+  comment: triage_comments      # ignore: record it and wake nobody
+                                # skill:<name>: a worker runs that project skill on the event
+
+max_parallel_workers: 2         # Workers running at once, one per PR
+state_dir: "state/hitman-github-pr"  # Relative to the bot's home

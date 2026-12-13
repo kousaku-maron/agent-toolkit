@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""A fake `gh` for the tests: answers `gh api graphql -f query=... [-f q=...]` from a JSON fixture.
+
+    FAKE_GH_FIXTURE=fixture.json FAKE_GH_LOG=calls.jsonl gh api graphql -f query=... -f q=...
+
+The fixture holds "viewer" (login), "repos" (the repositories that exist), "prs" (search nodes in GraphQL
+shape), "omit" (PR keys the search leaves out), "issue_count", "states" ({"o/r#N": "OPEN"|"MERGED"|"CLOSED"}),
+and "fail" ({"exit", "stdout"?, "stderr"?}, returned for every call). Each call is appended to the log.
+"""
+import json
+import os
+import re
+import sys
+
+
+def main(argv):
+    with open(os.environ["FAKE_GH_FIXTURE"], encoding="utf-8") as f:
+        fx = json.load(f)
+    fields = dict(argv[i + 1].split("=", 1) for i in range(len(argv) - 1) if argv[i] == "-f")
+    query = fields.get("query", "")
+    with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as f:
+        f.write(json.dumps({"argv": argv[:2], "search": "search(" in query, "q": fields.get("q")}) + "\n")
+    if argv[:2] != ["api", "graphql"]:
+        print(f"fake gh: unsupported {argv}", file=sys.stderr)
+        return 1
+    fail = fx.get("fail")
+    if fail:
+        sys.stdout.write(fail.get("stdout", ""))
+        sys.stderr.write(fail.get("stderr", ""))
+        return fail["exit"]
+
+    data, errors = {}, []
+    for alias, owner, name, rest in re.findall(r'(\w+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ (\w+)', query):
+        repo = f"{owner}/{name}"
+        if repo not in fx.get("repos", []):
+            data[alias] = None
+            errors.append({"type": "NOT_FOUND", "path": [alias], "message": f"Could not resolve to a Repository {repo}"})
+        elif rest == "nameWithOwner":
+            data[alias] = {"nameWithOwner": repo}
+        else:
+            number = re.search(rf"{alias}: repository\([^)]*\) {{ pullRequest\(number: (\d+)\)", query).group(1)
+            state = fx.get("states", {}).get(f"{repo}#{number}")
+            data[alias] = {"pullRequest": {"state": state} if state else None}
+            if not state:
+                errors.append({"type": "NOT_FOUND", "path": [alias, "pullRequest"], "message": "no such PR"})
+    if "viewer" in query:
+        data["viewer"] = {"login": fx.get("viewer", "alice")}
+    if "search(" in query:
+        repos = re.findall(r"repo:(\S+)", fields.get("q", ""))
+        nodes = [n for n in fx.get("prs", []) if n["repository"]["nameWithOwner"] in repos
+                 and f"{n['repository']['nameWithOwner']}#{n['number']}" not in fx.get("omit", [])]
+        data["search"] = {"issueCount": fx.get("issue_count", len(nodes)), "nodes": nodes}
+    print(json.dumps({"data": data, **({"errors": errors} if errors else {})}))
+    if errors:
+        print("gh: GraphQL error", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
