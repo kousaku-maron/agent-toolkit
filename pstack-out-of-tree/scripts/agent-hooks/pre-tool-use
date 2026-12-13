@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Codex cannot ask (it runs the tool when a hook says "ask"), so on Codex an ask
 # becomes a deny that tells the agent to have a human run the command.
-# Claude Code and Codex send {"tool_name", "tool_input": {"command"}, "cwd"} and
-# take hookSpecificOutput.permissionDecision. Antigravity sends
-# {"toolCall": {"name", "args": {"CommandLine", "Cwd"}}} and takes {"decision"}.
+# read_call in scripts/lib/gh-text.awk reads each harness's tool call. Claude
+# Code and Codex take hookSpecificOutput.permissionDecision, Antigravity takes
+# {"decision"}.
 # Every path exits 0: the decision travels on stdout.
 
 harness="${1:-claude}"
@@ -25,26 +25,15 @@ decide() {
   exit 0
 }
 
-actions="$(printf '%s' "$payload" | awk -v harness="$harness" -v pwd="$(pwd)" -v home="$HOME" '
-  function jstr(s, key,    i, rest, j, k, c, n, out) {
-    i = index(s, "\"" key "\"")
-    if (i == 0) return ""
-    rest = substr(s, i + length(key) + 2)
-    j = index(rest, "\"")
-    out = ""
-    for (k = j + 1; k <= length(rest); k++) {
-      c = substr(rest, k, 1)
-      if (c == "\\") {
-        n = substr(rest, k + 1, 1)
-        if (n == "n") out = out "\n"; else if (n == "t") out = out " "; else out = out n
-        k++
-        continue
-      }
-      if (c == "\"") break
-      out = out c
-    }
-    return out
-  }
+# One printf format: the bytes 0x80 to 0xF4, which scripts/lib/gh-text.awk
+# needs to decode \u escapes.
+U8="$(printf '\200\201\202\203\204\205\206\207\210\211\212\213\214\215\216\217\220\221\222\223\224\225\226\227\230\231\232\233\234\235\236\237\240\241\242\243'\
+'\244\245\246\247\250\251\252\253\254\255\256\257\260\261\262\263\264\265\266\267\270\271\272\273\274\275\276\277\300\301\302\303\304\305\306\307'\
+'\310\311\312\313\314\315\316\317\320\321\322\323\324\325\326\327\330\331\332\333\334\335\336\337\340\341\342\343\344\345\346\347\350\351\352\353'\
+'\354\355\356\357\360\361\362\363\364')"
+READER="$(cat "$ENGINE_DIR/scripts/lib/gh-text.awk")"
+
+actions="$(printf '%s' "$payload" | LC_ALL=C awk -v harness="$harness" -v pwd="$(pwd)" -v home="$HOME" -v U8="$U8" "$READER"'
   function join(base, p) {
     gsub(/^["'\'']|["'\'']$/, "", p)
     if (p == "" || p ~ /[$`]/) return base
@@ -55,14 +44,10 @@ actions="$(printf '%s' "$payload" | awk -v harness="$harness" -v pwd="$(pwd)" -v
   }
   { s = s $0 "\n" }
   END {
-    if (harness == "antigravity") {
-      cmd = jstr(s, "CommandLine"); dir = jstr(s, "Cwd")
-    } else {
-      cmd = jstr(s, "command"); dir = jstr(s, "cwd"); tool = jstr(s, "tool_name")
-    }
-    if (dir == "") dir = pwd
-    if (tool ~ /^mcp__.*merge_pull_request$/) { printf "mcp-merge\t%s\n", dir; exit }
-    if (harness != "antigravity" && tool != "Bash") exit
+    read_call(s, harness)
+    cmd = CALL_CMD; dir = CWD
+    if (CALL_TOOL ~ /^mcp__.*merge_pull_request$/) { printf "mcp-merge\t%s\n", dir; exit }
+    if (CALL_TOOL != "shell") exit
     gsub(/&&|\|\||;|\||\(|\)/, "\n", cmd)
     nseg = split(cmd, segs, "\n")
     for (x = 1; x <= nseg; x++) {
@@ -114,14 +99,10 @@ actions="$(printf '%s' "$payload" | awk -v harness="$harness" -v pwd="$(pwd)" -v
 #   push <repo> <dir> <cwd> <remote or -> <refs>
 texts=""
 case "$payload" in
-  *mcp__* | *gh[!A-Za-z0-9_-]*create* | *gh[!A-Za-z0-9_-]*new* | *gh[!A-Za-z0-9_-]*edit* | *gh[!A-Za-z0-9_-]*comment* | *gh[!A-Za-z0-9_-]*review* | *gh[!A-Za-z0-9_-]*api* | *git[!A-Za-z0-9_-]*commit* | *git[!A-Za-z0-9_-]*push*)
-    # One printf format: the bytes 0x80 to 0xF4.
-    U8="$(printf '\200\201\202\203\204\205\206\207\210\211\212\213\214\215\216\217\220\221\222\223\224\225\226\227\230\231\232\233\234\235\236\237\240\241\242\243'\
-'\244\245\246\247\250\251\252\253\254\255\256\257\260\261\262\263\264\265\266\267\270\271\272\273\274\275\276\277\300\301\302\303\304\305\306\307'\
-'\310\311\312\313\314\315\316\317\320\321\322\323\324\325\326\327\330\331\332\333\334\335\336\337\340\341\342\343\344\345\346\347\350\351\352\353'\
-'\354\355\356\357\360\361\362\363\364')"
+  *mcp_* | *gh[!A-Za-z0-9_-]*create* | *gh[!A-Za-z0-9_-]*new* | *gh[!A-Za-z0-9_-]*edit* | *gh[!A-Za-z0-9_-]*comment* | *gh[!A-Za-z0-9_-]*review* | *gh[!A-Za-z0-9_-]*api* | *git[!A-Za-z0-9_-]*commit* | *git[!A-Za-z0-9_-]*push*)
     texts="$(printf '%s' "$payload" | LC_ALL=C awk -v harness="$harness" -v READ_WRITTEN=1 -v READ_GIT=1 -v U8="$U8" \
-      -v NO="の" -v WIDE_SPACE="　" "$(cat "$ENGINE_DIR/scripts/lib/gh-text.awk" "$ENGINE_DIR/scripts/lib/attribution.awk")"'
+      -v NO="の" -v WIDE_SPACE="　" "$READER
+$(cat "$ENGINE_DIR/scripts/lib/attribution.awk")"'
   function found(kind, w, what) {
     printf "%s\t%s\t%s\t%s\t%s\n", kind, (W[w, "repo"] == "" ? "-" : W[w, "repo"]), W[w, "dir"], CWD, what
   }

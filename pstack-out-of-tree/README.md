@@ -75,7 +75,7 @@ A wrapper works through four parts, and each harness supports a different set of
 | :--- | :--- | :--- | :--- |
 | Claude Code | `/plugin install pstack@pstack-claude` | Yes, plus `WorktreeCreate` | Yes |
 | Codex | `codex plugin marketplace add michael-denyer/pstack-claude`, then `codex plugin add pstack@pstack-claude` | Yes, after you trust `.codex/hooks.json` in `/hooks`. Codex hooks cannot ask, so the gate denies merges and force pushes | Yes |
-| Antigravity (`agy`) | `npx open-pstack --only agy` | Shell commands only (`.agents/hooks.json` matches `run_command`). Pull request text and merges sent through MCP tools are not checked | Yes |
+| Antigravity (`agy`) | `npx open-pstack --only agy` | Yes, for shell commands and MCP tools: `.agents/hooks.json` matches `run_command`, `call_mcp_tool` (how Antigravity calls MCP tools by default) and eager MCP tools whose names hold `pull_request`, `issue` or `pending_review` | Yes |
 | Grok Build (formerly Cursor) | Terminal UI: `npx open-pstack --only grok`. Desktop app: `npx open-pstack --only skills` (links into `~/.agents/skills`) | No. Grok Build reads `.claude/settings.json` hooks, but it names its tools and fields differently, so the gate does nothing there | Yes |
 | OpenCode 2 | `opencode plugin add 'github:michael-denyer/pstack-claude#main'` | No. OpenCode has no hooks file, and `pstack-out-of-tree` ships no OpenCode plugin | Yes |
 
