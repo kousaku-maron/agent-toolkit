@@ -215,6 +215,8 @@ expect_output "skills/mstack/skills/capture/scripts/probe.mjs:1 has Japanese tex
 expect fail "rule 9: a katakana value in YAML" put .github/workflows/probe.yml "name: テスト"
 expect fail "rule 9: a kanji word in JSON" put orca-build/probe.json '{"title": "設定"}'
 expect fail "rule 9: Japanese in an untracked, unignored doc" put pstack-out-of-tree/docs/notes.md "# メモ"
+expect pass "rule 9: a middle dot, which older perl counts as Han" put orca-build/probe.md "Scope · Search"
+expect fail "rule 9: a katakana middle dot and a long vowel mark" put orca-build/probe.md "A・B ー"
 expect pass "rule 9: Japanese in a .ja.md file" put pstack-out-of-tree/docs/notes.ja.md "# メモ"
 expect pass "rule 9: Japanese in tests and fixtures" sh -c 'mkdir -p orca-build/test/unit pkg/tests pkg/fixtures && echo "// テスト" > orca-build/test/unit/probe.test.ts && echo "# テスト" > pkg/tests/probe.py && echo "日本語" > pkg/fixtures/probe.txt'
 expect pass "rule 9: Japanese bytes in a binary file" sh -c 'printf "\000\343\201\202" > orca-build/resources/probe.bin'

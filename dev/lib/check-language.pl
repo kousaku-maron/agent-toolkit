@@ -7,14 +7,18 @@
 #   perl dev/lib/check-language.pl <allowlist> <file>...
 #
 # Prints one problem per line and exits 0; check-repo.sh counts the lines.
-# Perl ships with macOS and Linux and, unlike BSD grep, knows Unicode scripts.
+# Perl ships with macOS and Linux and, unlike BSD grep, matches Unicode code points.
 use strict;
 use warnings;
 use Encode qw(decode FB_DEFAULT);
 
 binmode STDOUT, ':encoding(UTF-8)';
 my $RULE = '(AGENTS.md rule 9)';
-my $JA = qr/[\p{Hiragana}\p{Katakana}\p{Han}]/;
+# Code point blocks, not \p{Han}: script properties change with the Unicode
+# version perl ships (macOS perl 5.34 counts U+00B7 as Han; 5.40 does not).
+# Hiragana, Katakana and its extensions, half-width katakana, and the CJK
+# ideographs with their extensions and compatibility forms.
+my $JA = qr/[\x{3041}-\x{30FF}\x{31F0}-\x{31FF}\x{FF66}-\x{FF9F}\x{3005}\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{F900}-\x{FAFF}\x{20000}-\x{3134F}]/;
 my $EXEMPT = qr{\.ja\.md$|(^|/)(test|tests|fixtures)/|(^|/)dev/test-[^/]*$};
 
 my ($allowlist, @files) = @ARGV;
