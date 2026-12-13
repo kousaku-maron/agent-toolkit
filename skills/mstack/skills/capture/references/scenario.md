@@ -47,6 +47,28 @@
 
 前後で同じ台本を使い、`say` の回数をそろえる。場面の長さは自動でそろう。字幕や期待する結果だけを `side` で変える。速さの違いを見せる比較では `fast` を使わない。縮めた側が速く見える。
 
+## 外のフォーム
+
+決済などの外のフォームは、入力のあと裏で書式を整え、住所を補い、金額を計算し直す。要素が見えて押せても、それが終わったとは限らない。終わる前に次を押すと、黙って止まるか失敗する。
+
+- 入れるたびに、次の操作の前に、終わったと分かる印を待つ。整えた後の値、その入力が出した通信の応答、ボタンの状態、合計の表示などを使う。`wait` で決まった時間だけ待つのは、印がないときの最後の手段にする。
+- 待ちは `fast` に入れる。画面がほとんど動かない長い待ちも、これで縮まる。
+- `page.route` を張ったなら、外のサイトへ移る前に `page.unrouteAll()` で外す。外さないと、そのサイトの通信まで止まる。
+
+```js
+const card = page.getByLabel("カード番号")
+await type(card, "4242424242424242")
+await fast(() => page.waitForFunction(() => document.querySelector("#card").value === "4242 4242 4242 4242"))
+
+const address = page.waitForResponse((r) => r.url().includes("/address") && r.ok()) // 入れる前に待ち始める
+await type(page.getByLabel("郵便番号"), "1000001")
+await fast(async () => {
+	await address
+	await page.locator("#total").getByText("計算中").waitFor({ state: "hidden" })
+})
+await click(page.getByRole("button", { name: "支払う" }))
+```
+
 ## 気をつけること
 
 - ページが移る操作の前には `zoomOut()` で戻す。
