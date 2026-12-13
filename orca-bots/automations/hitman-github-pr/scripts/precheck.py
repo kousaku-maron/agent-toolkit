@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Finds changes on your open PRs without running a model, and writes <state>/pending.json.
+
+    precheck.py [--home DIR]
+
+One `gh api graphql` call reads the newest open PRs you authored in the configured repositories. A conflict,
+a CI failure not reported yet for the head commit, and a new or edited comment each become an event with the
+action the config names. The first run records what is there now and wakes nobody.
+
+Exit codes: 0 wrote pending.json; 1 nothing to do, busy, or baseline recorded; 2 usage; 10 config;
+11 gh auth; 12 GitHub API or gh failure. A stop (10 and up) is printed as `stopped (<code> <kind>): <message>`
+and written to <state>/stop.json.
+"""
+import hashlib
+import os
+import sys
+import time
+
+import hgp
+
+BUSY_PROCESSING_SECONDS = 60 * 60
+BUSY_PENDING_SECONDS = 15 * 60
+STOP_CODES = {"config": 10, "auth": 11, "api": 12}
+
+PR_FIELDS = f"""
+      number url title isDraft mergeable headRefName headRefOid baseRefName
+      repository {{ nameWithOwner }}
+      labels(first: 20) {{ nodes {{ name }} }}
+      commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state
+        contexts(first: {hgp.MAX_CONTEXTS}) {{ nodes {{ __typename
+          ... on CheckRun {{ name conclusion status detailsUrl }}
+          ... on StatusContext {{ context state targetUrl }} }} }} }} }} }} }}
+      comments(last: {hgp.MAX_COMMENTS}) {{ nodes {{ id author {{ login }} updatedAt url }} }}
+      reviews(last: {hgp.MAX_REVIEWS}) {{ nodes {{ id author {{ login }} state body updatedAt url }} }}
+      reviewThreads(last: {hgp.MAX_THREADS}) {{ nodes {{ id isResolved path
+        comments(last: {hgp.MAX_THREAD_COMMENTS}) {{ nodes {{ id author {{ login }} updatedAt url }} }} }} }}"""
+
+
+class Stop(Exception):
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind
+        self.code = STOP_CODES[kind]
+        self.message = message
+
+
+def split_repo(repo):
+    owner, name = repo.split("/", 1)
+    return owner, name
+
+
+def search_query(cfg):
+    """(query, search string, {alias: repo}) for the one call."""
+    aliases = {f"r{i}": repo for i, repo in enumerate(cfg.repositories)}
+    checks = "".join(f'\n  {a}: repository(owner: "{split_repo(r)[0]}", name: "{split_repo(r)[1]}") {{ nameWithOwner }}'
+                     for a, r in aliases.items())
+    query = (f"query($q: String!) {{\n  viewer {{ login }}{checks}\n"
+             f"  search(query: $q, type: ISSUE, first: {hgp.MAX_PRS}) {{\n    issueCount\n"
+             f"    nodes {{ ... on PullRequest {{{PR_FIELDS}\n    }} }}\n  }}\n}}")
+    q = "is:pr is:open author:@me archived:false sort:updated-desc " + " ".join(f"repo:{r}" for r in cfg.repositories)
+    return query, q, aliases
+
+
+def event(pr, kind, action, discriminator, detail):
+    return {"key": f"{pr.key}:{kind}:{discriminator}", "kind": kind, "action": action, "pr": pr.to_dict(),
+            "detail": detail}
+
+
+def plan(cfg, viewer, seen_prs, prs):
+    """(events, new seen prs) from the last seen state and the PRs the search returned. Pure: no I/O."""
+    me = hgp.norm_login(viewer)
+    events, new_seen = [], {}
+    for pr in prs:
+        prev = seen_prs.get(pr.key) or {}
+        found = []
+
+        mergeable = pr.mergeable if pr.mergeable != "UNKNOWN" else prev.get("mergeable", "UNKNOWN")
+        if mergeable == "CONFLICTING" and prev.get("mergeable") != "CONFLICTING":
+            found.append(("conflict", pr.head_sha, {}))
+
+        ci = prev.get("ci") or {}
+        reported = set(ci.get("reported", [])) if ci.get("sha") == pr.head_sha else set()
+        failing = [c.name for c in pr.failing]
+        new = [name for name in failing if name not in reported]
+        if new:
+            found.append(("ci_failed", f"{pr.head_sha}:{','.join(failing)}",
+                          {"sha": pr.head_sha, "failed": [{"name": c.name, "url": c.url} for c in pr.failing],
+                           "new": new}))
+
+        prev_comments = prev.get("comments") or {}
+        comments, targets = dict(prev_comments), []
+        for c in pr.comments:
+            known = prev_comments.get(c.id)
+            author = hgp.norm_login(c.author)
+            wanted = author != me and (not cfg.comment_authors or author in cfg.comment_authors)
+            if wanted and (known is None or c.updated_at > known):
+                entry = {"id": c.id, "type": c.type, "author": c.author, "url": c.url, "updated_at": c.updated_at,
+                         "edited": known is not None}
+                entry.update({k: v for k, v in (("thread_id", c.thread_id), ("path", c.path)) if v})
+                targets.append(entry)
+            comments[c.id] = max(c.updated_at, known or "")
+        if targets:
+            digest = hashlib.sha1(",".join(f"{t['id']}@{t['updated_at']}" for t in targets).encode()).hexdigest()
+            found.append(("comment", digest[:12], {"comments": targets}))
+
+        if not hgp.is_excluded(cfg, pr):
+            events += [event(pr, kind, cfg.actions[kind], disc, detail) for kind, disc, detail in found
+                       if cfg.actions[kind] != hgp.IGNORE]
+        new_seen[pr.key] = {"url": pr.url, "title": pr.title, "head_sha": pr.head_sha, "mergeable": mergeable,
+                            "ci": {"sha": pr.head_sha, "reported": sorted(reported | set(failing))},
+                            "comments": comments}
+    return events, new_seen
+
+
+def confirm_missing(cfg, seen_prs, new_seen):
+    """Adds to new_seen the PRs the search missed that are still open; prints the ones that closed."""
+    missing = [k for k in seen_prs if k not in new_seen]
+    asked = []
+    for key in missing:
+        repo, number = key.rsplit("#", 1)
+        if repo in cfg.repositories:
+            asked.append((key, repo, int(number)))
+        else:
+            print(f"dropped: {key} (its repository is no longer configured)")
+    if not asked:
+        return
+    fields = "".join(f'\n  p{i}: repository(owner: "{split_repo(repo)[0]}", name: "{split_repo(repo)[1]}") '
+                     f"{{ pullRequest(number: {n}) {{ state }} }}" for i, (_, repo, n) in enumerate(asked))
+    data = hgp.graphql(f"query {{{fields}\n}}", missing_ok=True)
+    for i, (key, _, _) in enumerate(asked):
+        pull = (data.get(f"p{i}") or {}).get("pullRequest")
+        if pull and pull.get("state") == "OPEN":
+            new_seen[key] = seen_prs[key]
+        else:
+            print(f"closed: {key}")
+
+
+def age(path):
+    try:
+        return time.time() - os.path.getmtime(path)
+    except FileNotFoundError:
+        return None
+
+
+def busy(state):
+    """True while a run holds processing.json or is about to claim pending.json; drops a stale processing.json."""
+    processing = age(state.processing)
+    if processing is not None:
+        if processing < BUSY_PROCESSING_SECONDS:
+            return True
+        hgp.remove(state.processing)
+    pending = age(state.pending)
+    return pending is not None and pending < BUSY_PENDING_SECONDS
+
+
+def run(cfg, state):
+    """Returns 0 or 1, or raises Stop."""
+    if busy(state):
+        print("busy: a run is in progress or about to start")
+        return 1
+    query, q, aliases = search_query(cfg)
+    try:
+        data = hgp.graphql(query, {"q": q}, repo_aliases=aliases)
+        search = data.get("search") or {}
+        prs = [hgp.parse_pr(n) for n in search.get("nodes") or [] if n and "number" in n]
+        if (search.get("issueCount") or 0) > hgp.MAX_PRS:
+            print(f"warning: {search['issueCount']} open PRs; watching the {hgp.MAX_PRS} most recently updated")
+        seen = hgp.read_json(state.seen)
+        if seen is None:
+            _, new_seen = plan(cfg, data["viewer"]["login"], {}, prs)
+            hgp.write_json(state.seen, {"baseline_at": hgp.now_iso(), "prs": new_seen})
+            print(f"baseline: recorded {len(new_seen)} PRs; only changes from now on wake the agent")
+            return 1
+        events, new_seen = plan(cfg, data["viewer"]["login"], seen.get("prs") or {}, prs)
+        confirm_missing(cfg, seen.get("prs") or {}, new_seen)
+    except hgp.GhError as e:
+        raise Stop(e.kind, e.message) from None
+
+    stale = (hgp.read_json(state.pending) or {}).get("events", [])
+    keys = {e["key"] for e in events}
+    events = [e for e in stale if e["key"] not in keys] + events
+
+    workers = hgp.live_workers(hgp.read_json(state.workers, {}) or {}, new_seen)
+    running = sum(1 for r in workers.values() if r.get("state") == hgp.RUNNING)
+    queued = sum(1 for r in workers.values() if r.get("state") == hgp.QUEUED)
+    startable = min(queued, max(0, cfg.max_parallel_workers - running))
+    seen = dict(seen, prs=new_seen)
+    if not events and not startable:
+        hgp.write_json(state.seen, seen)
+        hgp.remove(state.pending)
+        print("nothing to do")
+        return 1
+    hgp.write_json(state.pending, {"generated_at": hgp.now_iso(), "events": events,
+                                   "workers": {"running": running, "queued": queued,
+                                               "max": cfg.max_parallel_workers, "startable": startable}})
+    hgp.write_json(state.seen, seen)  # after pending.json: a crash in between repeats events, never loses them
+    print(f"pending: {len(events)} events, {startable} queued to start -> {state.pending}")
+    return 0
+
+
+def record_stop(state, stop):
+    previous = hgp.read_json(state.stop) or {}
+    same = previous.get("code") == stop.code and previous.get("message") == stop.message
+    hgp.write_json(state.stop, {"code": stop.code, "kind": stop.kind, "message": stop.message,
+                                "since": previous["since"] if same else hgp.now_iso(),
+                                "reported": bool(previous.get("reported")) if same else False})
+
+
+def main(argv):
+    home, rest = hgp.home_arg(argv)
+    if rest:
+        return hgp.usage_exit("usage: precheck.py [--home DIR]")
+    state = hgp.State(os.path.join(home, hgp.DEFAULT_STATE_DIR))
+    try:
+        try:
+            cfg = hgp.load_config(home)
+        except hgp.ConfigError as e:
+            raise Stop("config", str(e)) from None
+        state = hgp.State(cfg.state_dir)
+        code = run(cfg, state)
+    except Stop as e:
+        record_stop(state, e)
+        line = f"stopped ({e.code} {e.kind}): {e.message}"
+        print(line)
+        print(line, file=sys.stderr)
+        return e.code
+    hgp.remove(state.stop)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

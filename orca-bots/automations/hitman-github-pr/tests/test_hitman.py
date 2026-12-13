@@ -1,0 +1,485 @@
+"""Behavior of hitman-github-pr against a fake gh (tests/fake_gh.py), never the real GitHub.
+
+Every test runs the real scripts as subprocesses in a temporary bot home with the fake first on PATH,
+and asserts exit codes, state files, and output. Run: python3 -m unittest discover -s tests
+(dev/test-hitman-github-pr.sh).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+AUTOMATION = os.path.dirname(HERE)
+SCRIPTS = os.path.join(AUTOMATION, "scripts")
+REPO = "example-org/example-app"
+OTHER_REPO = "example-org/example-lib"
+
+
+def base_config():
+    return {"repositories": [REPO], "max_parallel_workers": "2", "state_dir": "state/hitman-github-pr"}
+
+
+def to_yaml(value, indent=0):
+    pad = " " * indent
+    lines = []
+    for key, v in value.items():
+        if isinstance(v, dict):
+            lines.append(f"{pad}{key}:")
+            lines.append(to_yaml(v, indent + 2))
+        elif isinstance(v, list):
+            lines.append(f"{pad}{key}:")
+            lines += [f"{pad}  - {item}" for item in v]
+        else:
+            lines.append(f'{pad}{key}: "{v}"')
+    return "\n".join(lines)
+
+
+def comment(cid, author="bob", at="2026-12-14T01:00:00Z"):
+    return {"id": cid, "author": {"login": author}, "updatedAt": at, "url": f"https://example.com/comment/{cid}"}
+
+
+def check(name, conclusion="FAILURE"):
+    return {"__typename": "CheckRun", "name": name, "conclusion": conclusion, "status": "COMPLETED",
+            "detailsUrl": f"https://example.com/runs/{name}"}
+
+
+def pr_node(number, repo=REPO, sha="sha1", mergeable="MERGEABLE", checks=(), comments=(), reviews=(), threads=(),
+            labels=(), draft=False, head=None):
+    return {
+        "number": number, "url": f"https://github.com/{repo}/pull/{number}", "title": f"PR {number}",
+        "isDraft": draft, "mergeable": mergeable, "headRefName": head or f"feature/{number}", "headRefOid": sha,
+        "baseRefName": "main", "repository": {"nameWithOwner": repo},
+        "labels": {"nodes": [{"name": n} for n in labels]},
+        "commits": {"nodes": [{"commit": {"oid": sha, "statusCheckRollup": {
+            "state": "FAILURE" if checks else "SUCCESS", "contexts": {"nodes": list(checks)}}}}]},
+        "comments": {"nodes": list(comments)},
+        "reviews": {"nodes": list(reviews)},
+        "reviewThreads": {"nodes": list(threads)},
+    }
+
+
+class BotHome(unittest.TestCase):
+    """A bot home with a recorded baseline of PR 1 and PR 2, both clean."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="hgp-home.")
+        self.addCleanup(shutil.rmtree, self.home)
+        self.state = os.path.join(self.home, "state", "hitman-github-pr")
+        self.fixture = os.path.join(self.home, "fixture.json")
+        self.log = os.path.join(self.home, "calls.jsonl")
+        self.bin = os.path.join(self.home, "bin")
+        os.makedirs(self.bin)
+        os.symlink(os.path.join(HERE, "fake_gh.py"), os.path.join(self.bin, "gh"))
+        self.write_config(base_config())
+        self.write_fixture({"viewer": "alice", "repos": [REPO, OTHER_REPO], "prs": [pr_node(1), pr_node(2)]})
+        r = self.precheck()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("baseline: recorded 2 PRs", r.stdout)
+
+    def write_config(self, cfg):
+        os.makedirs(os.path.join(self.home, "config"), exist_ok=True)
+        with open(os.path.join(self.home, "config", "hitman-github-pr.yaml"), "w") as f:
+            f.write(to_yaml(cfg) + "\n")
+
+    def write_fixture(self, fx):
+        self.fx = fx
+        with open(self.fixture, "w") as f:
+            json.dump(fx, f)
+
+    def set_prs(self, *nodes, **extra):
+        self.write_fixture(dict(self.fx, prs=list(nodes), **extra))
+
+    def run_script(self, name, *args):
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], FAKE_GH_FIXTURE=self.fixture,
+                   FAKE_GH_LOG=self.log)
+        cmd = ([os.path.join(SCRIPTS, name)] if name.endswith(".sh")
+               else [sys.executable, os.path.join(SCRIPTS, name), "--home", self.home])
+        return subprocess.run(cmd + list(args), capture_output=True, text=True, env=env, timeout=60)
+
+    def precheck(self):
+        return self.run_script("precheck.py")
+
+    def state_file(self, name):
+        path = os.path.join(self.state, name)
+        if not os.path.exists(path):
+            return None
+        with open(path) as f:
+            return json.load(f)
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [json.loads(line) for line in f]
+
+    def events(self):
+        """Runs the precheck, asserts it wrote pending.json, claims it, and returns its events."""
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        claimed = self.run_script("state.py", "claim")
+        self.assertEqual(claimed.returncode, 0, claimed.stderr)
+        self.run_script("state.py", "release")
+        return json.loads(claimed.stdout)["events"]
+
+    def assert_quiet(self):
+        r = self.precheck()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIsNone(self.state_file("pending.json"))
+        return r
+
+
+class Events(BotHome):
+    def test_no_change_wakes_nobody(self):
+        self.assertIn("nothing to do", self.assert_quiet().stdout)
+
+    def test_a_new_conflict_is_one_event_with_the_configured_action(self):
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2))
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["action"], ev["pr"]["key"]), ("conflict", "merge_base", f"{REPO}#1"))
+        self.assertEqual(ev["pr"]["head_ref"], "feature/1")
+        self.assert_quiet()
+
+    def test_a_new_pr_that_conflicts_fires(self):
+        self.set_prs(pr_node(1), pr_node(2), pr_node(3, mergeable="CONFLICTING"))
+        self.assertEqual([e["kind"] for e in self.events()], ["conflict"])
+
+    def test_unknown_mergeable_carries_the_last_value_forward(self):
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2))
+        self.events()
+        self.set_prs(pr_node(1, mergeable="UNKNOWN"), pr_node(2))
+        self.assert_quiet()
+        self.assertEqual(self.state_file("seen.json")["prs"][f"{REPO}#1"]["mergeable"], "CONFLICTING")
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2))
+        self.assert_quiet()
+
+    def test_a_ci_failure_fires_once_per_head_commit(self):
+        self.set_prs(pr_node(1, checks=[check("lint"), check("old", "CANCELLED")]), pr_node(2))
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["action"]), ("ci_failed", "fix_ci"))
+        self.assertEqual(ev["detail"], {"sha": "sha1", "failed": [{"name": "lint",
+                                                                   "url": "https://example.com/runs/lint"}],
+                                        "new": ["lint"]})
+        self.assert_quiet()
+        self.set_prs(pr_node(1, checks=[check("lint"), check("test", "TIMED_OUT")]), pr_node(2))
+        [ev] = self.events()
+        self.assertEqual(ev["detail"]["new"], ["test"])
+        self.assertEqual([f["name"] for f in ev["detail"]["failed"]], ["lint", "test"])
+        self.set_prs(pr_node(1, sha="sha2", checks=[check("lint")]), pr_node(2))
+        [ev] = self.events()
+        self.assertEqual((ev["detail"]["sha"], ev["detail"]["new"]), ("sha2", ["lint"]))
+
+    def test_a_failing_status_context_counts(self):
+        status = {"__typename": "StatusContext", "context": "ci/build", "state": "ERROR",
+                  "targetUrl": "https://ci.example.com/1"}
+        self.set_prs(pr_node(1, checks=[status]), pr_node(2))
+        [ev] = self.events()
+        self.assertEqual(ev["detail"]["failed"], [{"name": "ci/build", "url": "https://ci.example.com/1"}])
+
+    def test_new_comments_reviews_and_thread_comments_are_one_event_per_pr(self):
+        review = dict(comment("R1"), state="CHANGES_REQUESTED", body="Please rename this.")
+        empty_review = dict(comment("R2"), state="APPROVED", body="")
+        thread = {"id": "T1", "isResolved": False, "path": "src/app.py", "comments": {"nodes": [comment("TC1")]}}
+        self.set_prs(pr_node(1, comments=[comment("C1")], reviews=[review, empty_review], threads=[thread]),
+                     pr_node(2))
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["action"]), ("comment", "triage_comments"))
+        got = {c["id"]: c for c in ev["detail"]["comments"]}
+        self.assertEqual(sorted(got), ["C1", "R1", "TC1"])
+        self.assertEqual((got["C1"]["type"], got["R1"]["type"], got["TC1"]["type"]),
+                         ("issue_comment", "review", "review_comment"))
+        self.assertEqual((got["TC1"]["thread_id"], got["TC1"]["path"]), ("T1", "src/app.py"))
+        self.assertFalse(got["C1"]["edited"])
+        self.assert_quiet()
+
+    def test_an_edited_comment_fires_again(self):
+        self.set_prs(pr_node(1, comments=[comment("C1")]), pr_node(2))
+        self.events()
+        self.set_prs(pr_node(1, comments=[comment("C1", at="2026-12-14T02:00:00Z")]), pr_node(2))
+        [ev] = self.events()
+        self.assertTrue(ev["detail"]["comments"][0]["edited"])
+
+    def test_your_own_comment_wakes_nobody(self):
+        self.set_prs(pr_node(1, comments=[comment("C1", author="alice"), comment("C2", author="Alice")]), pr_node(2))
+        self.assert_quiet()
+
+    def test_comment_authors_picks_targets_and_marks_the_rest_seen(self):
+        self.write_config(dict(base_config(), comment_authors=["review-bot", "carol"]))
+        self.set_prs(pr_node(1, comments=[comment("C1", author="bob"), comment("C2", author="review-bot[bot]"),
+                                         comment("C3", author="Carol")]), pr_node(2))
+        [ev] = self.events()
+        self.assertEqual([c["id"] for c in ev["detail"]["comments"]], ["C2", "C3"])
+        self.assertIn("C1", self.state_file("seen.json")["prs"][f"{REPO}#1"]["comments"])
+        self.write_config(base_config())
+        self.assert_quiet()
+
+    def test_the_baseline_wakes_nobody_for_what_was_already_there(self):
+        shutil.rmtree(self.state)
+        self.set_prs(pr_node(1, mergeable="CONFLICTING", checks=[check("lint")], comments=[comment("C1")]))
+        r = self.precheck()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("baseline: recorded 1 PRs", r.stdout)
+        self.assertIsNone(self.state_file("pending.json"))
+        self.assert_quiet()
+        self.set_prs(pr_node(1, mergeable="CONFLICTING", checks=[check("lint")],
+                             comments=[comment("C1"), comment("C2")]))
+        [ev] = self.events()
+        self.assertEqual([c["id"] for c in ev["detail"]["comments"]], ["C2"])
+
+    def test_configured_actions_reach_pending(self):
+        self.write_config(dict(base_config(), actions={"conflict": "notify", "comment": "skill:review-replies"}))
+        self.set_prs(pr_node(1, mergeable="CONFLICTING", comments=[comment("C1")]), pr_node(2))
+        self.assertEqual({e["kind"]: e["action"] for e in self.events()},
+                         {"conflict": "notify", "comment": "skill:review-replies"})
+
+    def test_ignore_and_exclusions_drop_events_but_update_state(self):
+        self.write_config(dict(base_config(), actions={"ci_failed": "ignore"},
+                               exclude={"labels": ["no-hitman"], "branches": ["release/*"], "drafts": "true"}))
+        self.set_prs(pr_node(1, checks=[check("lint")]),
+                     pr_node(2, labels=["no-hitman"], comments=[comment("C1")]),
+                     pr_node(3, head="release/1.0", mergeable="CONFLICTING"),
+                     pr_node(4, draft=True, comments=[comment("C2")]))
+        self.assert_quiet()
+        prs = self.state_file("seen.json")["prs"]
+        self.assertEqual(prs[f"{REPO}#1"]["ci"], {"sha": "sha1", "reported": ["lint"]})
+        self.assertIn("C1", prs[f"{REPO}#2"]["comments"])
+        self.assertEqual(prs[f"{REPO}#3"]["mergeable"], "CONFLICTING")
+        self.write_config(base_config())
+        self.assert_quiet()
+
+
+class ClosedPRs(BotHome):
+    def test_a_merged_pr_is_dropped_and_wakes_nobody(self):
+        self.set_prs(pr_node(2), states={f"{REPO}#1": "MERGED"})
+        r = self.assert_quiet()
+        self.assertIn(f"closed: {REPO}#1", r.stdout)
+        self.assertNotIn(f"{REPO}#1", self.state_file("seen.json")["prs"])
+        self.assertEqual(sum(c["search"] for c in self.calls()), 2)
+        self.assertEqual(len(self.calls()), 3, "one confirmation call")
+
+    def test_a_pr_the_search_missed_but_still_open_keeps_its_state(self):
+        self.set_prs(pr_node(1, comments=[comment("C1")]), pr_node(2))
+        self.events()
+        self.set_prs(pr_node(1, comments=[comment("C1")]), pr_node(2), omit=[f"{REPO}#1"],
+                     states={f"{REPO}#1": "OPEN"})
+        self.assert_quiet()
+        self.assertIn("C1", self.state_file("seen.json")["prs"][f"{REPO}#1"]["comments"])
+        self.set_prs(pr_node(1, comments=[comment("C1")]), pr_node(2))
+        self.assert_quiet()
+
+    def test_a_pr_of_a_repository_no_longer_configured_is_dropped_without_asking(self):
+        self.write_config(dict(base_config(), repositories=[OTHER_REPO]))
+        self.set_prs()
+        calls = len(self.calls())
+        r = self.assert_quiet()
+        self.assertIn(f"dropped: {REPO}#1", r.stdout)
+        self.assertEqual(self.state_file("seen.json")["prs"], {})
+        self.assertEqual(len(self.calls()), calls + 1)
+
+    def test_the_search_asks_for_your_open_prs_in_every_repository(self):
+        self.write_config(dict(base_config(), repositories=[REPO, OTHER_REPO]))
+        self.assert_quiet()
+        q = self.calls()[-1]["q"]
+        for part in ("is:pr", "is:open", "author:@me", f"repo:{REPO}", f"repo:{OTHER_REPO}"):
+            self.assertIn(part, q.split())
+
+
+class Stops(BotHome):
+    def test_auth_failure_stops_with_11_and_wakes_the_agent_once(self):
+        self.write_fixture(dict(self.fx, fail={"exit": 4, "stderr": "To get started with GitHub CLI, run: gh auth login"}))
+        r = self.precheck()
+        self.assertEqual(r.returncode, 11, r.stdout)
+        self.assertIn("stopped (11 auth)", r.stdout)
+        self.assertEqual(self.state_file("stop.json")["code"], 11)
+        self.assertEqual(self.run_script("automation-precheck.sh", self.home).returncode, 0, "tells the owner once")
+        self.assertEqual(self.run_script("state.py", "ack-stop").returncode, 0)
+        self.assertEqual(self.run_script("automation-precheck.sh", self.home).returncode, 1)
+        self.write_fixture(dict(self.fx, fail=None))
+        self.assert_quiet()
+        self.assertIsNone(self.state_file("stop.json"))
+
+    def test_bad_credentials_is_an_auth_stop(self):
+        self.write_fixture(dict(self.fx, fail={"exit": 1, "stderr": "gh: Bad credentials (HTTP 401)"}))
+        self.assertEqual(self.precheck().returncode, 11)
+
+    def test_other_gh_failures_stop_with_12(self):
+        self.write_fixture(dict(self.fx, fail={"exit": 1, "stderr": "gh: HTTP 502"}))
+        self.assertEqual(self.precheck().returncode, 12)
+        self.write_fixture(dict(self.fx, fail={"exit": 0, "stdout": "not json"}))
+        self.assertEqual(self.precheck().returncode, 12)
+
+    def test_a_missing_repository_stops_with_10_naming_it(self):
+        self.write_config(dict(base_config(), repositories=[REPO, "example-org/typo"]))
+        r = self.precheck()
+        self.assertEqual(r.returncode, 10, r.stdout)
+        self.assertIn("example-org/typo", r.stdout)
+
+    def test_config_errors_stop_with_10(self):
+        for cfg in (dict(base_config(), surprise="x"),
+                    dict(base_config(), repositories=["not a repo"]),
+                    dict(base_config(), repositories=[]),
+                    dict(base_config(), actions={"conflict": "rebase"}),
+                    dict(base_config(), actions={"deploy": "notify"}),
+                    dict(base_config(), max_parallel_workers="0"),
+                    dict(base_config(), exclude={"drafts": "maybe"})):
+            self.write_config(cfg)
+            r = self.precheck()
+            self.assertEqual(r.returncode, 10, (cfg, r.stdout))
+            self.assertIn("stopped (10 config)", r.stdout)
+        os.remove(os.path.join(self.home, "config", "hitman-github-pr.yaml"))
+        self.assertEqual(self.precheck().returncode, 10)
+        self.assertEqual(self.run_script("state.py", "next").returncode, 10)
+
+
+class Busy(BotHome):
+    def test_busy_calls_no_gh(self):
+        os.makedirs(self.state, exist_ok=True)
+        for name in ("processing.json", "pending.json"):
+            with open(os.path.join(self.state, name), "w") as f:
+                f.write('{"events": []}')
+            calls = len(self.calls())
+            r = self.precheck()
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("busy", r.stdout)
+            self.assertEqual(len(self.calls()), calls)
+            os.remove(os.path.join(self.state, name))
+
+    def test_a_stale_processing_file_is_dropped(self):
+        os.makedirs(self.state, exist_ok=True)
+        path = os.path.join(self.state, "processing.json")
+        with open(path, "w") as f:
+            f.write("{}")
+        old = time.time() - 2 * 60 * 60
+        os.utime(path, (old, old))
+        self.assert_quiet()
+        self.assertFalse(os.path.exists(path))
+
+    def test_a_stale_pending_file_is_merged(self):
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        path = os.path.join(self.state, "pending.json")
+        old = time.time() - 20 * 60
+        os.utime(path, (old, old))
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2, comments=[comment("C1")]))
+        self.assertEqual(sorted(e["kind"] for e in self.events()), ["comment", "conflict"])
+
+
+class Workers(BotHome):
+    """max_parallel_workers is 2."""
+
+    def route_all(self):
+        claimed = self.run_script("state.py", "claim")
+        self.assertEqual(claimed.returncode, 0, claimed.stderr)
+        routes = []
+        for ev in json.loads(claimed.stdout)["events"]:
+            r = self.run_script("state.py", "route", ev["key"])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            routes.append(json.loads(r.stdout))
+        self.run_script("state.py", "release")
+        return routes
+
+    def start_all(self):
+        started = []
+        while True:
+            r = self.run_script("state.py", "next")
+            if r.returncode == 1:
+                return started
+            rec = json.loads(r.stdout)
+            n = len(started) + 1
+            ok = self.run_script("state.py", "started", rec["key"], "--item", str(n), "--dispatch", f"ctx_{n}")
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            started.append(rec)
+
+    def test_two_of_three_start_and_the_third_waits_until_one_is_done(self):
+        self.set_prs(*(pr_node(n, mergeable="CONFLICTING") for n in (1, 2, 3)))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([r["to"] for r in self.route_all()], ["queue"] * 3)
+        started = self.start_all()
+        self.assertEqual([r["key"] for r in started], [f"{REPO}#1", f"{REPO}#2"])
+        self.assertEqual(started[0]["events"][0]["kind"], "conflict")
+        self.assertEqual(self.start_all(), [])
+        done = self.run_script("state.py", "done", f"{REPO}#1")
+        self.assertEqual(json.loads(done.stdout), {"key": f"{REPO}#1", "item": 1})
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, "a free slot wakes the agent")
+        self.assertEqual(self.state_file("pending.json")["workers"],
+                         {"running": 1, "queued": 1, "max": 2, "startable": 1})
+        self.assertEqual([r["key"] for r in self.start_all()], [f"{REPO}#3"])
+
+    def test_a_second_event_for_a_running_pr_goes_to_its_worker(self):
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2))
+        self.precheck()
+        self.route_all()
+        self.start_all()
+        self.set_prs(pr_node(1, mergeable="CONFLICTING", comments=[comment("C1")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        [route] = self.route_all()
+        self.assertEqual((route["to"], route["dispatch"], route["item"]), ("worker", "ctx_1", 1))
+        self.assertEqual(route["event"]["kind"], "comment")
+        self.assertEqual(len(self.state_file("workers.json")[f"{REPO}#1"]["events"]), 2)
+
+    def test_notify_goes_to_the_owner_and_starts_no_worker(self):
+        self.write_config(dict(base_config(), actions={"conflict": "notify"}))
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2))
+        self.precheck()
+        self.assertEqual([r["to"] for r in self.route_all()], ["owner"])
+        self.assertEqual(self.start_all(), [])
+
+    def test_a_closed_prs_worker_frees_its_slot(self):
+        self.set_prs(*(pr_node(n, mergeable="CONFLICTING") for n in (1, 2, 3)))
+        self.precheck()
+        self.route_all()
+        self.start_all()
+        self.set_prs(pr_node(2, mergeable="CONFLICTING"), pr_node(3, mergeable="CONFLICTING"),
+                     states={f"{REPO}#1": "CLOSED"})
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([r["key"] for r in self.start_all()], [f"{REPO}#3"])
+        self.assertNotIn(f"{REPO}#1", self.state_file("workers.json"))
+
+    def test_route_and_done_of_unknown_keys_fail(self):
+        self.assertEqual(self.run_script("state.py", "route", "nope").returncode, 1)
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#9").returncode, 1)
+        self.assertEqual(self.run_script("state.py", "started", f"{REPO}#9").returncode, 2)
+
+
+class Install(unittest.TestCase):
+    def setUp(self):
+        self.bot = tempfile.mkdtemp(prefix="hgp-bot.")
+        self.addCleanup(shutil.rmtree, self.bot)
+
+    def install(self):
+        return subprocess.run([os.path.join(AUTOMATION, "install.sh"), self.bot], capture_output=True, text=True)
+
+    def test_links_copies_and_keeps_an_edited_config(self):
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(os.path.realpath(os.path.join(self.bot, "scripts", "hitman-github-pr")), SCRIPTS)
+        self.assertTrue(os.path.isfile(os.path.join(self.bot, "skills", "hitman-github-pr", "SKILL.md")))
+        config = os.path.join(self.bot, "config", "hitman-github-pr.yaml")
+        with open(config, "a") as f:
+            f.write("# edited\n")
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(config) as f:
+            self.assertTrue(f.read().endswith("# edited\n"))
+
+    def test_the_example_config_parses_through_the_linked_scripts(self):
+        self.install()
+        r = subprocess.run([sys.executable, os.path.join(self.bot, "scripts", "hitman-github-pr", "state.py"),
+                            "--home", self.bot, "next"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("no PR is queued", r.stderr)
+
+    def test_refuses_to_replace_a_path_it_did_not_create(self):
+        os.makedirs(os.path.join(self.bot, "skills", "hitman-github-pr"))
+        r = self.install()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is not a link", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
