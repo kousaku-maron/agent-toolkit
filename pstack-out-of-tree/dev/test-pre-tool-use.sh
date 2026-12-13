@@ -163,6 +163,8 @@ grok deny "gh pr view at the wrapper root is denied" "$(grok_input 'gh pr view' 
 grok deny "gh pr view with working_directory at the wrapper root is denied" "$(grok_input 'gh pr view' "$W" "$W/app")"
 grok allow "gh pr view with working_directory in the team repo passes" "$(grok_input 'gh pr view' "$W/app" "$W")"
 grok ask "gh pr merge asks" "$(grok_input 'gh pr merge 3' "$W/app" "$W")"
+got="$(cd / && decision claude "$(grok_input 'gh pr view' . "$W")")"
+if [[ "$got" == deny ]]; then pass "Grok: a relative working_directory resolves against cwd"; else fail "Grok: a relative working_directory resolves against cwd (got $got)"; fi
 grok ask "git push --force asks" "$(grok_input 'git push --force' '' "$W/app")"
 grok allow "git status passes" "$(grok_input 'git status' '' "$W")"
 grok ask "an MCP merge tool asks" "$(grok_mcp mcp__gh__merge_pull_request '{"owner":"o","repo":"team","pullNumber":3}' "$W")"

@@ -810,7 +810,7 @@ function read_call(payload, harness,   call, args, name, v) {
     CALL_INPUT = substr(payload, index(payload, "\"tool_input\""))
     if (name == "Bash" || name == "run_terminal_command" || name == "Shell") {
       CALL_TOOL = "shell"; CALL_CMD = jstr(CALL_INPUT, "command")
-      if ((v = jtopstr(jtop(payload, "tool_input"), "working_directory")) != "") CWD = v
+      if ((v = jtopstr(jtop(payload, "tool_input"), "working_directory")) != "") CWD = v ~ /^\// ? v : CWD "/" v
     } else if (name !~ /^mcp__/ && name ~ /.__./) {
       CALL_TOOL = "mcp__" name
       v = jtop(payload, "tool_input")
