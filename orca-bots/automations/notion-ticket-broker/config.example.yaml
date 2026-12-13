@@ -38,6 +38,6 @@ ask:
   feature_request:              # 要望だったとき
     via: orca
     to: owner
-    mode: digest
+    mode: skip                  # skip: 聞かずに記録だけ残す（item もコメントも作らない）。digest と each も選べる
 
 adapter: ""                     # 空なら同梱の Codex 版。差し替えるときは実行ファイルのパス
