@@ -4,7 +4,7 @@
 
 `pstack-out-of-tree` is an out-of-tree wrapper and overlay framework for running [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against team-managed repositories with **zero team-repo pollution**.
 
-Instead of forking `pstack` (550+ files), `pstack-out-of-tree` stays tiny and layers cleanly on top of `pstack-claude` using per-wrapper **Project Playbooks** (`<wrapped_target_repo>/.agents/playbooks/`) and a private **Wrapper Repository (`<wrapped_target_repo>`)** around each product repo. It works across **Claude Code**, **Codex**, **Antigravity (`agy`)**, and other `AGENTS.md`-compatible harnesses, and intentionally leaves `pstack-claude`'s own model and `session hook` configuration untouched.
+Instead of forking `pstack` (550+ files), `pstack-out-of-tree` stays tiny and layers cleanly on top of `pstack-claude` using per-wrapper **Project Playbooks** (`<wrapped_target_repo>/.agents/playbooks/`) and a private **Wrapper Repository (`<wrapped_target_repo>`)** around each product repo. It works across **Claude Code**, **Codex**, **Antigravity (`agy`)**, and other `AGENTS.md`-compatible harnesses ([what each one supports](#harnesses-other-than-claude-code)), and intentionally leaves `pstack-claude`'s own model and `session hook` configuration untouched.
 
 ---
 
@@ -28,7 +28,7 @@ In Claude Code:
 /plugin install pstack@pstack-claude
 ```
 
-*(For Codex, Antigravity, Pi, Copilot, etc., follow the install commands in [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude).)*
+*(For Codex, Antigravity, Pi, Copilot, etc., follow the install commands in [`michael-denyer/pstack-claude`](https://github.com/michael-denyer/pstack-claude). [Harnesses Other Than Claude Code](#harnesses-other-than-claude-code) shows what a wrapper gets in each.)*
 
 ### 2. Install this overlay (macOS / Linux / Windows (WSL2))
 
@@ -59,6 +59,35 @@ Each wrapper gets its own gitignored `.agents/playbooks/wrapper-*.md` symlinks, 
 ```
 
 Always launch your coding agent from `<wrapped_target_repo>/` (never from inside `./<repo>/` or `./worktrees/<task>`).
+
+---
+
+## Harnesses Other Than Claude Code
+
+A wrapper works through four parts, and each harness supports a different set of them:
+
+- **pstack's skills.** Only `pstack-claude`'s `poteto-mode` reads the wrapper playbooks in `.agents/playbooks/`. The pstack in Grok Build's own marketplace (Lauren Tan's original) does not read them, so install `pstack-claude` there too.
+- **The wrapper's `AGENTS.md`.** Every harness below reads it from the wrapper root.
+- **Harness hooks** that `install.sh --wrapper` registers: the PreToolUse gate (it runs the guardrail runner before `git push` and `gh pr create`, checks pull request text, and asks before merges and force pushes) and Claude Code's `WorktreeCreate` hook.
+- **The git hook** (`core.hooksPath`) that stops `git worktree add` of the wrapper. Git runs it, so it works under every harness.
+
+| Harness | Install `pstack-claude` | PreToolUse gate | Playbook check in `install.sh` |
+| :--- | :--- | :--- | :--- |
+| Claude Code | `/plugin install pstack@pstack-claude` | Yes, plus `WorktreeCreate` | Yes |
+| Codex | `codex plugin marketplace add michael-denyer/pstack-claude`, then `codex plugin add pstack@pstack-claude` | Yes, after you trust `.codex/hooks.json` in `/hooks`. Codex hooks cannot ask, so the gate denies merges and force pushes | No: run it by hand (below) |
+| Antigravity (`agy`) | `npx open-pstack --only agy` | Shell commands only (`.agents/hooks.json` matches `run_command`). Pull request text and merges sent through MCP tools are not checked | Yes |
+| Grok Build (formerly Cursor) | Terminal UI: `npx open-pstack --only grok`. Desktop app: `npx open-pstack --only skills` (links into `~/.agents/skills`) | No. Grok Build reads `.claude/settings.json` hooks, but it names its tools and fields differently, so the gate does nothing there | Yes |
+| OpenCode 2 | `opencode plugin add 'github:michael-denyer/pstack-claude#main'` | No. OpenCode has no hooks file, and `pstack-out-of-tree` ships no OpenCode plugin | No: run it by hand (below) |
+
+Where the gate does not run, nothing runs the guardrail runner for you and nothing asks before merges or force pushes. Run `./scripts/guardrail-runner.sh --target <repo-or-worktree>` before every commit, as `AGENTS.md` asks. Its "Ask a human first" rule is then text only. Automatic `poteto-mode` routing also differs per harness, so see [Recommended `session hook` Setup](#recommended-session-hook-setup-optional) and invoke `poteto-mode` by name where it does not route.
+
+When `install.sh` cannot find the checker, run the one inside the installed pstack against each wrapper. For Codex:
+
+```bash
+node ~/.codex/plugins/cache/pstack-claude/pstack/<version>/skills/poteto-mode/scripts/check-playbooks.mjs <wrapped_target_repo>
+```
+
+To update pstack outside Claude Code, run `codex plugin marketplace upgrade pstack-claude` (Codex, whose docs name no other update command), `opencode plugin update 'github:michael-denyer/pstack-claude#main'` (OpenCode), or `npm update -g open-pstack` and rerun `open-pstack` (the rest), then check the playbooks again.
 
 ---
 
