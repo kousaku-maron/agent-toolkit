@@ -194,6 +194,42 @@ expect fail "rule 7: a private dependency in a package-lock.json" put orca-build
 expect pass "rule 7: the made-up home path" add README.md "See /""home/me/x and /""home/me"
 expect pass "rule 7: placeholders and look-alikes" add README.md "Paths like /""Users/... or ~/x; task-slug-with-many-words-and-more."
 
+# Rule 9: README.md and README.ja.md come in pairs, and Japanese text stays in
+# *.ja.md files, tests, a SKILL.md description: line, and the allowlist.
+# expect_output <text>: the last case printed <text>.
+expect_output() {
+  if ! grep -qF "$1" "$SANDBOX/out.txt"; then
+    echo "FAIL - the output above does not name $1"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+ALLOW=dev/japanese-allowlist.txt
+expect fail "rule 9: README.md without README.ja.md" put docs/README.md "# Docs"
+expect_output "docs/README.ja.md is missing"
+expect fail "rule 9: README.ja.md without README.md" put docs/README.ja.md "# ドキュメント"
+expect_output "docs/README.md is missing"
+expect pass "rule 9: a README pair with the language switch link" sh -c 'mkdir docs && printf "# Docs\n\n> **English** | [日本語 (\`README.ja.md\`)](./README.ja.md)\n" > docs/README.md && echo "# ドキュメント" > docs/README.ja.md'
+expect fail "rule 9: Japanese beside the language switch link" add README.md "[日本語 (\`README.ja.md\`)](./README.ja.md) と英語"
+expect fail "rule 9: a hiragana comment in code" put skills/mstack/skills/capture/scripts/probe.mjs "// ここで待つ"
+expect_output "skills/mstack/skills/capture/scripts/probe.mjs:1 has Japanese text"
+expect fail "rule 9: a katakana value in YAML" put .github/workflows/probe.yml "name: テスト"
+expect fail "rule 9: a kanji word in JSON" put orca-build/probe.json '{"title": "設定"}'
+expect fail "rule 9: Japanese in an untracked, unignored doc" put pstack-out-of-tree/docs/notes.md "# メモ"
+expect pass "rule 9: Japanese in a .ja.md file" put pstack-out-of-tree/docs/notes.ja.md "# メモ"
+expect pass "rule 9: Japanese in tests and fixtures" sh -c 'mkdir -p orca-build/test/unit pkg/tests pkg/fixtures && echo "// テスト" > orca-build/test/unit/probe.test.ts && echo "# テスト" > pkg/tests/probe.py && echo "日本語" > pkg/fixtures/probe.txt'
+expect pass "rule 9: Japanese bytes in a binary file" sh -c 'printf "\000\343\201\202" > orca-build/resources/probe.bin'
+expect pass "rule 9: a Japanese SKILL.md description" put skills/mstack/skills/probe/SKILL.md '---' 'name: probe' 'description: 画面を撮る。' '---' '' 'Take a screenshot.'
+expect fail "rule 9: Japanese in a SKILL.md body" put skills/mstack/skills/probe/SKILL.md '---' 'name: probe' 'description: 画面を撮る。' '---' '' '画面を撮る。'
+expect fail "rule 9: Japanese in another SKILL.md frontmatter key" put skills/mstack/skills/probe/SKILL.md '---' 'name: 撮影' 'description: 画面を撮る。' '---'
+expect fail "rule 9: a description: line in a SKILL.md body" put skills/mstack/skills/probe/SKILL.md '---' 'name: probe' '---' '' 'description: 画面を撮る。'
+expect fail "rule 9: a description: line in another Markdown file" put skills/mstack/skills/probe/notes.md '---' 'description: 画面を撮る。' '---'
+expect pass "rule 9: a file the allowlist names" sh -c 'echo "// ここで待つ" > probe.mjs && echo "probe.mjs | test" >> '"$ALLOW"
+expect fail "rule 9: an allowlist entry without a reason" sh -c 'echo "// ここで待つ" > probe.mjs && echo "probe.mjs" >> '"$ALLOW"
+expect fail "rule 9: an allowlist entry that covers nothing" sh -c 'echo "// wait here" > probe.mjs && echo "probe.mjs | test" >> '"$ALLOW"
+expect_output "allows probe.mjs, which holds no Japanese text"
+expect pass "rule 9: text the allowlist names" sh -c 'echo "const NO = \"の\"" > probe.mjs && echo "probe.mjs | test | の" >> '"$ALLOW"
+expect fail "rule 9: other Japanese beside text the allowlist names" sh -c 'echo "const NO = \"の\" // 助詞" > probe.mjs && echo "probe.mjs | test | の" >> '"$ALLOW"
+
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-check-repo: $FAILURES failure(s)." >&2
   exit 1

@@ -12,6 +12,7 @@ This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework 
 6. **Tests never touch the developer's real `~/.claude/`, `~/.config/`, or `~/.agents/`.** Run them in `mktemp -d` with an isolated `HOME`, as `pstack-out-of-tree/dev/test-install-wrapper.sh` does. The check only sees whether a test sets that up.
 7. **Public OSS hygiene.** No company, client, or product names anywhere in this repository. Checks catch home paths, tokens, and repository URLs, not names.
 8. **Write PR titles, descriptions, and comments in Japanese.** Use no `feat(scope):`-style title prefix. Keep headings such as `## Why`, and commit messages, in English.
+9. **English files, Japanese only in `*.ja.md`.** Every `README.md` has a Japanese `README.ja.md` beside it, and the reverse. Other files hold no Japanese, except tests, a `SKILL.md` frontmatter `description:` line (write it in Japanese), and the paths `dev/japanese-allowlist.txt` names with a reason.
 
 ## Rule Enforcement
 
@@ -25,5 +26,6 @@ This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework 
 | 6. Sandbox all tests | `dev/check-repo.sh` (a test in either `dev/` that runs `scripts/` sets up `mktemp -d` and `export HOME=`) |
 | 7. Public OSS hygiene | `dev/check-repo.sh` (home paths, tokens, GitHub repositories outside the lists in the script); names: Text only |
 | 8. Japanese PRs | `pstack-out-of-tree/recipes/ja-pr/ja-pr-gate.sh` (PreToolUse hook in `.claude/settings.json`), Claude Code only; Codex, Antigravity, heading language, and commit messages: Text only |
+| 9. English files, README pairs | `dev/check-repo.sh` (`dev/lib/check-language.pl`, allowlist in `dev/japanese-allowlist.txt`) |
 
 `dev/test-check-repo.sh` proves each `dev/check-repo.sh` row fails on a real violation. When a correction repeats a Text only rule, add a check in the same change and update its row.
