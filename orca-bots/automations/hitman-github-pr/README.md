@@ -101,12 +101,37 @@ Create an Automation that runs in the bot's chat.
 
 ```bash
 orca automations create --bot <bot> --name "Watch my PRs" \
-  --trigger "*/5 * * * *" \
+  --trigger "* * * * *" \
+  --precheck-timeout 60 \
   --precheck "$HOME/.orca/bots/<bot>/scripts/hitman-github-pr/automation-precheck.sh $HOME/.orca/bots/<bot>" \
   --prompt "/hitman-github-pr"
 ```
 
 `automation-precheck.sh` wakes the agent only when there is a change, when a worker slot frees up for a waiting PR, or when the precheck has newly stopped. The agent tells you the stop reason once. While it stays stopped for the same reason, it does not wake the agent.
+
+## pending.json
+
+The precheck writes one event per change. `workers` tells the agent how many workers it may start now.
+
+```json
+{
+  "generated_at": "2026-12-14T01:02:03+00:00",
+  "events": [
+    {
+      "key": "example-org/example-app#12:ci_failed:abc123:test",
+      "kind": "ci_failed",
+      "action": "fix_ci",
+      "pr": {"key": "example-org/example-app#12", "repo": "example-org/example-app", "number": 12,
+             "url": "...", "title": "...", "head_ref": "feature/x", "base_ref": "main",
+             "head_sha": "abc123", "is_draft": false},
+      "detail": {"sha": "abc123", "failed": [{"name": "test", "url": "..."}], "new": ["test"]}
+    }
+  ],
+  "workers": {"running": 1, "queued": 0, "max": 2, "startable": 0}
+}
+```
+
+`detail` is `{}` for `conflict`, and for `comment` it is `{"comments": [{"id", "type", "author", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`. `type` is `issue_comment`, `review`, or `review_comment`. Comment bodies are not copied; the worker reads them with `gh`.
 
 ## State files
 

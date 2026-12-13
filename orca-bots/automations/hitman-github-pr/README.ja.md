@@ -101,12 +101,37 @@ python3 scripts/hitman-github-pr/precheck.py --home .
 
 ```bash
 orca automations create --bot <bot> --name "Watch my PRs" \
-  --trigger "*/5 * * * *" \
+  --trigger "* * * * *" \
+  --precheck-timeout 60 \
   --precheck "$HOME/.orca/bots/<bot>/scripts/hitman-github-pr/automation-precheck.sh $HOME/.orca/bots/<bot>" \
   --prompt "/hitman-github-pr"
 ```
 
 `automation-precheck.sh` がエージェントを起こすのは、変化があるとき、待っている PR のために worker の枠が空いたとき、precheck が新しく止まったときだけ。エージェントは止まった理由を一度だけ伝える。同じ理由で止まっている間は起こさない。
+
+## pending.json
+
+precheck は変化ごとに1つのイベントを書く。`workers` は、いま始めてよい worker の数をエージェントに伝える。
+
+```json
+{
+  "generated_at": "2026-12-14T01:02:03+00:00",
+  "events": [
+    {
+      "key": "example-org/example-app#12:ci_failed:abc123:test",
+      "kind": "ci_failed",
+      "action": "fix_ci",
+      "pr": {"key": "example-org/example-app#12", "repo": "example-org/example-app", "number": 12,
+             "url": "...", "title": "...", "head_ref": "feature/x", "base_ref": "main",
+             "head_sha": "abc123", "is_draft": false},
+      "detail": {"sha": "abc123", "failed": [{"name": "test", "url": "..."}], "new": ["test"]}
+    }
+  ],
+  "workers": {"running": 1, "queued": 0, "max": 2, "startable": 0}
+}
+```
+
+`detail` は `conflict` では `{}`、`comment` では `{"comments": [{"id", "type", "author", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`。`type` は `issue_comment`、`review`、`review_comment` のどれか。コメントの本文は写さない。worker が `gh` で読む。
 
 ## 状態ファイル
 

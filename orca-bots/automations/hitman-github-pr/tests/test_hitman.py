@@ -196,6 +196,12 @@ class Events(BotHome):
         self.assertFalse(got["C1"]["edited"])
         self.assert_quiet()
 
+    def test_a_review_that_quotes_an_auth_error_is_a_comment_not_a_stop(self):
+        review = dict(comment("R1"), state="COMMENTED", body="CI says Bad credentials (HTTP 401); run gh auth login?")
+        self.set_prs(pr_node(1, reviews=[review]), pr_node(2))
+        [ev] = self.events()
+        self.assertEqual(ev["kind"], "comment")
+
     def test_an_edited_comment_fires_again(self):
         self.set_prs(pr_node(1, comments=[comment("C1")]), pr_node(2))
         self.events()

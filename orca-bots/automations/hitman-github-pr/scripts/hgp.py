@@ -38,7 +38,7 @@ MAX_THREAD_COMMENTS = 10
 
 FAILED_CONCLUSIONS = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 FAILED_STATES = {"FAILURE", "ERROR"}
-AUTH_MARKS = ("gh auth login", "HTTP 401", "Bad credentials")
+AUTH_MARKS = ("gh auth login", "HTTP 401", "Bad credentials")  # read on stderr only: stdout carries review bodies
 
 
 # ---------------------------------------------------------------- config
@@ -256,7 +256,7 @@ class GhError(Exception):
 def classify(code, out, err, repo_aliases=None, missing_ok=False):
     """The `data` of a `gh api graphql` run, or raises GhError. repo_aliases maps an alias to the
     OWNER/REPO it checks; missing_ok returns data whose only errors are NOT_FOUND."""
-    if code == 4 or any(mark in out + err for mark in AUTH_MARKS):
+    if code == 4 or (code != 0 and any(mark in err for mark in AUTH_MARKS)):
         raise GhError("auth", "gh is not logged in; run `gh auth login`")
     try:
         body = json.loads(out)
