@@ -75,7 +75,7 @@ claude   # または codex など AGENTS.md 対応ハーネス
 | :--- | :--- | :--- | :--- |
 | Claude Code | `/plugin install pstack@pstack-claude` | 効く。`WorktreeCreate` も効く | 効く |
 | Codex | `codex plugin marketplace add michael-denyer/pstack-claude` のあと `codex plugin add pstack@pstack-claude` | `/hooks` で `.codex/hooks.json` を信頼すると効く。Codex の hook は人に聞けないので、マージと force push は拒否する | 効かない。手で実行する（下記） |
-| Antigravity (`agy`) | `npx open-pstack --only agy` | シェルコマンドだけ（`.agents/hooks.json` は `run_command` に一致）。MCP ツールで送るプルリクエストの文面とマージは確かめない | 効く |
+| Antigravity (`agy`) | `npx open-pstack --only agy` | 効く。シェルコマンドと MCP ツールの両方。`.agents/hooks.json` は `run_command`、`call_mcp_tool`（Antigravity が既定で MCP ツールを呼ぶ形）、名前に `pull_request`・`issue`・`pending_review` を含む eager な MCP ツールに一致する | 効く |
 | Grok Build（旧 Cursor） | ターミナル UI: `npx open-pstack --only grok`。デスクトップアプリ: `npx open-pstack --only skills`（`~/.agents/skills` にリンク） | 効かない。Grok Build は `.claude/settings.json` の hook を読むが、ツール名と項目名が違うのでゲートは何もしない | 効く |
 | OpenCode 2 | `opencode plugin add 'github:michael-denyer/pstack-claude#main'` | 効かない。OpenCode には hook ファイルがなく、`pstack-out-of-tree` は OpenCode のプラグインを持たない | 効かない。手で実行する（下記） |
 

@@ -6,8 +6,9 @@
 # \u escapes. recipes/ja-pr/ja-pr-gate.sh also runs as a copy in wrappers, so
 # keep the names below.
 #
-# collect_writes(payload, harness) returns the number of writes w and sets CWD
-# (the directory the call runs in) and, for each w:
+# collect_writes(payload, harness) reads the call with read_call (below),
+# returns the number of writes w and sets CWD (the directory the call runs in)
+# and, for each w:
 #   W[w,"via"]     gh | api | mcp
 #   W[w,"on"]      pr | issue | either (GitHub serves pull requests as issues too)
 #   W[w,"op"]      create | edit | comment
@@ -725,20 +726,47 @@ function read_mcp(tool, input,   name, on, op, repo, r, title, hast) {
   add_json_bodies(input)
 }
 
-function collect_writes(payload, harness,   tool, input, cmd, k) {
-  NW = NQ = 0
-  CWD = jstr(payload, harness == "antigravity" ? "Cwd" : "cwd")
-  if (CWD == "") CWD = ENVIRON["PWD"]
+# read_call(payload, harness) is the one place that knows how each harness
+# sends a tool call. It sets CWD, CALL_TOOL and either CALL_CMD or CALL_INPUT:
+#   CALL_TOOL  "shell" for a shell command, whose text is CALL_CMD; the
+#              Claude-style "mcp__<server>__<tool>" for an MCP tool, whose JSON
+#              arguments are CALL_INPUT; "" or another name for any other tool
+# claude-codex (Claude Code, Codex): {"tool_name", "tool_input", "cwd"}.
+# antigravity: {"toolCall": {"name", "args"}, "cwd"}. A shell command is
+#   run_command with args CommandLine and Cwd. An MCP tool is call_mcp_tool with
+#   args ServerName, ToolName and Arguments (an object, or JSON in a string), or
+#   mcp_<server>_<tool> with the tool's own args when the server loads eagerly.
+function read_call(payload, harness,   call, name, v) {
+  CALL_TOOL = CALL_CMD = CALL_INPUT = ""
   if (harness == "antigravity") {
-    if (jstr(payload, "name") != "run_command") return 0
-    cmd = jstr(payload, "CommandLine")
+    CWD = jstr(payload, "Cwd")
+    if (CWD == "") CWD = jstr(payload, "cwd")
+    call = substr(payload, index(payload, "\"toolCall\""))
+    name = jstr(call, "name")
+    if (name == "run_command") {
+      CALL_TOOL = "shell"; CALL_CMD = jstr(call, "CommandLine")
+    } else if (name == "call_mcp_tool") {
+      CALL_TOOL = "mcp__" jstr(call, "ServerName") "__" jstr(call, "ToolName")
+      v = jstr(call, "Arguments")
+      CALL_INPUT = FOUND ? v : substr(call, index(call, "\"Arguments\""))
+    } else if (name ~ /^mcp_/) {
+      CALL_TOOL = "mcp__" substr(name, 5); CALL_INPUT = substr(call, index(call, "\"args\""))
+    }
   } else {
-    tool = jstr(payload, "tool_name")
-    input = substr(payload, index(payload, "\"tool_input\""))
-    if (tool != "Bash") { read_mcp(tool, input); return NW }
-    cmd = jstr(input, "command")
+    CWD = jstr(payload, "cwd")
+    name = jstr(payload, "tool_name")
+    CALL_INPUT = substr(payload, index(payload, "\"tool_input\""))
+    if (name == "Bash") { CALL_TOOL = "shell"; CALL_CMD = jstr(CALL_INPUT, "command") }
+    else CALL_TOOL = name
   }
-  queue_command(cmd, CWD, "")
+  if (CWD == "") CWD = ENVIRON["PWD"]
+}
+
+function collect_writes(payload, harness,   k) {
+  NW = NQ = 0
+  read_call(payload, harness)
+  if (CALL_TOOL != "shell") { read_mcp(CALL_TOOL, CALL_INPUT); return NW }
+  queue_command(CALL_CMD, CWD, "")
   for (k = 1; k <= NQ; k++) read_command(QCMD[k], QDIR[k], QREPO[k])
   return NW
 }

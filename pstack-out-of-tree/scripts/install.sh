@@ -267,7 +267,7 @@ sync_wrapper_claude_bridge() {
   echo "Backed up ${file}.bak, made $file import @AGENTS.md, and kept its old text under Legacy Notes in $agents"
 }
 
-OLD_HOOK_FILES=".claude/settings.json=3753776269 .claude/settings.json=3985399252 .codex/hooks.json=3963871103"
+OLD_HOOK_FILES=".claude/settings.json=3753776269 .claude/settings.json=3985399252 .codex/hooks.json=3963871103 .agents/hooks.json=3554537414"
 
 # The matcher of each entry in hook file $1 that registers the pre-tool-use
 # gate, one per line; "*" for an entry that has none.
@@ -298,8 +298,9 @@ gate_matchers() {
 }
 
 # Whether a matcher on stdin covers tool $1. A matcher made only of names and
-# separators is compared exactly, any other one is a regular expression. grep
-# cannot run the ones that use \w or (?:, so those only have to name the kind.
+# separators is compared exactly, any other one is a regular expression, which
+# must match the whole name when $2 is "whole" (Antigravity). grep cannot run
+# the ones that use \w or (?:, so those only have to name the kind.
 matcher_covers() {
   local m names='^[A-Za-z0-9_|, -]+$'
   while IFS= read -r m; do
@@ -310,19 +311,27 @@ matcher_covers() {
         continue
         ;;
     esac
-    [[ ! "$m" =~ $names ]] || m="^($(printf '%s' "$m" | tr -s ', ' '||'))\$"
+    if [[ "$m" =~ $names ]]; then
+      m="^($(printf '%s' "$m" | tr -s ', ' '||'))\$"
+    elif [[ "${2:-}" == whole ]]; then
+      m="^($m)\$"
+    fi
     ! printf '%s\n' "$1" | grep -Eq -- "$m" 2>/dev/null || return 0
   done
   return 1
 }
 
+# Antigravity names an MCP tool call_mcp_tool, or mcp_<server>_<tool> when the
+# server loads eagerly; Claude Code and Codex name it mcp__<server>__<tool>.
 check_gate_matcher() {
-  local file="$1" src="$2" have tool
-  gate_matchers "$src" | matcher_covers mcp__github__create_pull_request || return 0
+  local file="$1" src="$2" have tool prefix="mcp__github__" lazy="" match=""
+  [[ "$file" != */.agents/hooks.json ]] || { prefix="mcp_github_"; lazy="call_mcp_tool"; match="whole"; }
+  gate_matchers "$src" | matcher_covers "${prefix}create_pull_request" "$match" || return 0
   have="$(gate_matchers "$file")"
   [[ -n "$have" ]] || return 0
-  for tool in create_pull_request update_pull_request pull_request_review_write issue_write add_issue_comment add_comment_to_pending_review; do
-    if ! printf '%s\n' "$have" | matcher_covers "mcp__github__$tool"; then
+  for tool in $lazy "${prefix}"create_pull_request "${prefix}"update_pull_request "${prefix}"pull_request_review_write \
+    "${prefix}"issue_write "${prefix}"add_issue_comment "${prefix}"add_comment_to_pending_review; do
+    if ! printf '%s\n' "$have" | matcher_covers "$tool" "$match"; then
       echo "SKIP: $file runs scripts/agent-hooks/pre-tool-use only for \"$(printf '%s' "$have" | tr '\n' ' ')\", so the gate never sees pull request and issue text sent through MCP tools. Set that entry's matcher to \"$(gate_matchers "$src")\" by hand." >&2
       SYNC_SKIPPED="1"
       return 0

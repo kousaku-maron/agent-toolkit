@@ -54,4 +54,4 @@ hook に必要なのは `bash` と `awk` だけです。終了コードは常に
 
 - **共通：** コマンドを文字列として読んでいるだけです。スクリプトの中で `gh pr create` を呼ぶ場合や、エイリアスを使う場合はすり抜けます。
 - **Codex：** プロジェクトの hook は、信頼済みのプロジェクトで、かつ `/hooks` で hook を信頼したあとでしか動きません。Codex のドキュメントによると、PreToolUse はすべてのツールの経路を拾うわけではなく、hook がエラーになるとツールはそのまま実行されます。また、hook の場所を `git rev-parse --show-toplevel` で探すので、Codex は `./<repo>/` の中ではなく wrapper のルートから起動してください。
-- **Antigravity：** `--dangerously-skip-permissions` を付けると、PreToolUse の hook はまったく動かないと報告されています。また、チェックすべき PR 作成用の MCP ツールはありません。メンテナーが Antigravity CLI の実際のセッションを手で動かして確かめました。`gh pr create` も `true && gh pr create` も止まり、`--draft` 付きは通りました。ただし Antigravity は規約で他のツールから動かすことを制限しているため、`pstack-out-of-tree/dev/test-recipes.sh` では hook のドキュメントにある JSON でしかテストしていません。
+- **Antigravity：** `--dangerously-skip-permissions` を付けると、PreToolUse の hook はまったく動かないと報告されています。Antigravity では、このゲートはシェルコマンドだけを確かめ、MCP ツールで開く PR は確かめません。メンテナーが Antigravity CLI の実際のセッションを手で動かして確かめました。`gh pr create` も `true && gh pr create` も止まり、`--draft` 付きは通りました。ただし Antigravity は規約で他のツールから動かすことを制限しているため、`pstack-out-of-tree/dev/test-recipes.sh` では hook のドキュメントにある JSON でしかテストしていません。

@@ -58,6 +58,20 @@ decision() {
 }
 bash_input() { printf '{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"%s","description":"d"},"cwd":"%s"}' "$1" "$2"; }
 agy_input() { printf '{"toolCall":{"name":"run_command","args":{"CommandLine":"%s","Cwd":"%s","WaitMsBeforeAsync":5000}},"stepIdx":3,"workspacePaths":["%s"]}' "$1" "$2" "$W"; }
+json() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'; }
+# agy_mcp <form> <tool mcp__<server>__<name>> <arguments JSON> <cwd>: the call
+# Antigravity sends for an MCP tool (https://antigravity.google/docs/mcp):
+# lazy (call_mcp_tool with an Arguments object), lazy-string (Arguments as JSON
+# in a string) or eager (mcp_<server>_<name> with the tool's own args).
+agy_mcp() {
+  local server="${2#mcp__}" name="${2##*__}"
+  server="${server%%__*}"
+  case "$1" in
+    lazy) printf '{"toolCall":{"id":"t1","name":"call_mcp_tool","args":{"ServerName":"%s","ToolName":"%s","Arguments":%s}},"stepIdx":3,"cwd":"%s"}' "$server" "$name" "$3" "$4" ;;
+    lazy-string) printf '{"toolCall":{"id":"t1","name":"call_mcp_tool","args":{"ServerName":"%s","ToolName":"%s","Arguments":"%s"}},"stepIdx":3,"cwd":"%s"}' "$server" "$name" "$(json "$3")" "$4" ;;
+    eager) printf '{"toolCall":{"id":"t1","name":"mcp_%s_%s","args":%s},"stepIdx":3,"cwd":"%s"}' "$server" "$name" "$3" "$4" ;;
+  esac
+}
 
 expect() {
   # expect <want> <harness> <description> <command> <cwd>
@@ -115,6 +129,14 @@ expect deny codex "Codex: gh pr merge is denied, since Codex cannot ask" 'gh pr 
 out="$(bash_input 'gh pr merge 3' "$W/app" | "$GATE" codex)"
 case "$out" in *'ask the user to run it'*) pass "Codex: the deny tells the agent to hand it to a human" ;; *) fail "Codex: the deny tells the agent to hand it to a human (got $out)" ;; esac
 expect ask antigravity "Antigravity: gh pr merge force-asks" 'gh pr merge 3' "$W/app"
+for form in lazy lazy-string eager; do
+  got="$(decision antigravity "$(agy_mcp "$form" mcp__github__merge_pull_request '{"owner":"o","repo":"team","pullNumber":3}' "$W")")"
+  if [[ "$got" == ask ]]; then pass "Antigravity $form: an MCP merge tool force-asks"; else fail "Antigravity $form: an MCP merge tool force-asks (got $got)"; fi
+  got="$(decision antigravity "$(agy_mcp "$form" mcp__github__pull_request_read '{"owner":"o","repo":"team","pullNumber":3}' "$W")")"
+  if [[ "$got" == allow ]]; then pass "Antigravity $form: an MCP read passes"; else fail "Antigravity $form: an MCP read passes (got $got)"; fi
+  got="$(decision antigravity "$(agy_mcp "$form" mcp__context7__resolve_library_id '{"libraryName":"react"}' "$W")")"
+  if [[ "$got" == allow ]]; then pass "Antigravity $form: another MCP tool passes"; else fail "Antigravity $form: another MCP tool passes (got $got)"; fi
+done
 expect ask antigravity "Antigravity: git push of the wrapper force-asks" 'git push' "$W"
 expect deny antigravity "Antigravity: gh pr view at the wrapper root is denied" 'gh pr view' "$W"
 
@@ -131,7 +153,6 @@ printf 'guardrail-runner passed\n' > "$SANDBOX/notes/bad.md"
 printf 'Tests pass\n' > "$SANDBOX/notes/good.md"
 printf '{"event":"COMMENT","comments":[{"path":"a","body":"see artifacts/login-fix/"}]}\n' > "$SANDBOX/notes/bad.json"
 BAD='Checked with guardrail-runner'
-json() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'; }
 text() {
   # text <want> <description> <command> [<cwd>]: the same decision in each harness
   local h
@@ -139,10 +160,14 @@ text() {
 }
 mcp() {
   # mcp <want> <description> <tool> <tool_input>
-  local got h
+  local got h form
   for h in claude codex; do
     got="$(decision "$h" '{"tool_name":"'"$3"'","tool_input":'"$4"',"cwd":"'"$W"'"}')"
     if [[ "$got" == "$1" ]]; then pass "text: $h: $2"; else fail "text: $h: $2 (got $got, want $1)"; fi
+  done
+  for form in lazy lazy-string eager; do
+    got="$(decision antigravity "$(agy_mcp "$form" "$3" "$4" "$W")")"
+    if [[ "$got" == "$1" ]]; then pass "text: antigravity $form: $2"; else fail "text: antigravity $form: $2 (got $got, want $1)"; fi
   done
 }
 
