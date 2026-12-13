@@ -1,11 +1,11 @@
-# notion-ticket-broker
+# caporegime-notion-ticket
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
 An Automation in which an Orca Bot takes the tickets assigned to you on a Notion kanban board and works them.
 
 - A precheck (no LLM) looks at the board on a schedule for new tickets and for changes to tickets in progress. It gives each new ticket one label ([Labels](#labels)).
-- The Automation's agent wakes only when there is work to do. It follows `skills/notion-ticket-broker/SKILL.md` and, as the label's behavior says, reproduces, fixes, and opens a draft PR.
+- The Automation's agent wakes only when there is work to do. It follows `skills/caporegime-notion-ticket/SKILL.md` and, as the label's behavior says, reproduces, fixes, and opens a draft PR.
 - At most `max_parallel_workers` reproduce-and-fix workers (default 2) run at once. Each worker's `/capture` starts a browser, so the limit keeps the machine responsive. Tickets over the limit wait as "queued for reproduction" and start oldest first when a worker frees up.
 - An Orca item is created only for a ticket whose worker starts. The agent never asks the owner how to classify a ticket.
 - For each piece of worker output, the agent adds one heading at the end of the ticket body, with before-and-after images or videos of the reproduction and fix, and the PR link. It never changes the original body.
@@ -42,28 +42,28 @@ Put the API key in `jev.api_key_file` (default `~/.config/typesafe/api-key`). If
 Run it with the bot's home.
 
 ```bash
-orca-bots/automations/notion-ticket-broker/install.sh ~/.orca/bots/<bot>
+orca-bots/automations/caporegime-notion-ticket/install.sh ~/.orca/bots/<bot>
 ```
 
-- Creates links to this folder at `<bot home>/skills/notion-ticket-broker` and `<bot home>/scripts/notion-ticket-broker`.
-- Copies `config.example.yaml` to `<bot home>/config/notion-ticket-broker.yaml` if that file does not exist.
+- Creates links to this folder at `<bot home>/skills/caporegime-notion-ticket` and `<bot home>/scripts/caporegime-notion-ticket`.
+- Copies `config.example.yaml` to `<bot home>/config/caporegime-notion-ticket.yaml` if that file does not exist.
 - Gives the same result however many times it runs. It never writes where a file other than its link already exists.
 
 ## Configuration
 
-Edit `<bot home>/config/notion-ticket-broker.yaml`. The comments in `config.example.yaml` explain each key.
+Edit `<bot home>/config/caporegime-notion-ticket.yaml`. The comments in `config.example.yaml` explain each key.
 
 Check the Codex connector's name and workspace with this command.
 
 ```bash
 cd ~/.orca/bots/<bot>
-python3 scripts/notion-ticket-broker/notion_codex_adapter.py --home . raw links notion
+python3 scripts/caporegime-notion-ticket/notion_codex_adapter.py --home . raw links notion
 ```
 
 After you check them, record the baseline.
 
 ```bash
-python3 scripts/notion-ticket-broker/precheck.py --home . --baseline
+python3 scripts/caporegime-notion-ticket/precheck.py --home . --baseline
 ```
 
 The baseline records every matching ticket assigned to the owner now as "do not process". The bot then picks up only tickets that appear after it.
@@ -77,12 +77,12 @@ While there is no baseline and no recorded ticket, the precheck picks up nothing
 After you record the baseline, run the precheck by hand.
 
 ```bash
-python3 scripts/notion-ticket-broker/precheck.py --home .
+python3 scripts/caporegime-notion-ticket/precheck.py --home .
 ```
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Wrote `state/notion-ticket-broker/pending.json` |
+| 0 | Wrote `state/caporegime-notion-ticket/pending.json` |
 | 1 | Nothing to do, or a run is in progress |
 | 10 | Config error |
 | 11 | Codex has no Notion connector, or its name or workspace differs |
@@ -91,7 +91,7 @@ python3 scripts/notion-ticket-broker/precheck.py --home .
 | 14 | No baseline yet (run `--baseline` first) |
 | 15 | `jev.enabled` is `true` but `jev.api_key_file` holds no API key |
 
-When it stops with 10 or above, the reason stays in `state/notion-ticket-broker/stop.json`.
+When it stops with 10 or above, the reason stays in `state/caporegime-notion-ticket/stop.json`.
 
 ### Settings that limit volume
 
@@ -116,9 +116,9 @@ Create an Automation that runs in the bot's chat. The precheck starts Codex seve
 ```bash
 orca automations create --bot <bot> --name "Work Notion tickets" \
   --trigger "*/30 * * * *" \
-  --precheck "$HOME/.orca/bots/<bot>/scripts/notion-ticket-broker/automation-precheck.sh $HOME/.orca/bots/<bot>" \
+  --precheck "$HOME/.orca/bots/<bot>/scripts/caporegime-notion-ticket/automation-precheck.sh $HOME/.orca/bots/<bot>" \
   --precheck-timeout 120 \
-  --prompt "/notion-ticket-broker"
+  --prompt "/caporegime-notion-ticket"
 ```
 
 `automation-precheck.sh` wakes the agent only when there is work to do or when it has newly stopped. The agent tells the owner the stop reason once. While it stays stopped for the same reason, it does not wake the agent.
@@ -143,7 +143,7 @@ A ticket is `{"id", "url", "title", "status", "assignees", "properties"}`. `id` 
 ## Tests
 
 ```bash
-./dev/test-notion-ticket-broker.sh
+./dev/test-caporegime-notion-ticket.sh
 ```
 
 They use no real Codex, Notion, or Jev. `tests/fake_codex.py` stands in for Codex's app-server, and a small HTTP server inside the tests stands in for Jev and for Notion's upload endpoint.

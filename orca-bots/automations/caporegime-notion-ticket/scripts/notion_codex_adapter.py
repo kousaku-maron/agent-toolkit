@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The notion-ticket-broker adapter, implemented with Codex's Notion connector.
+"""The caporegime-notion-ticket adapter, implemented with Codex's Notion connector.
 
     notion_codex_adapter.py --home DIR accounts|schema|query|get|fetch|bodies|history|append   (JSON in, out)
     notion_codex_adapter.py --home DIR raw links|tools|call ...                    (codex_connector CLI)
@@ -18,9 +18,9 @@ import urllib.parse
 import urllib.request
 import uuid
 
-import ntb
+import caporegime
 
-sys.path.insert(0, ntb.LIB_DIR)
+sys.path.insert(0, caporegime.LIB_DIR)
 import codex_connector  # noqa: E402
 from codex_connector import AppServer, ConnectorError, ToolError, resolve_link  # noqa: E402
 
@@ -66,7 +66,7 @@ def person_list(value):
             value = json.loads(value) if value.strip().startswith("[") else [value]
         except ValueError:
             value = [value]
-    return tuple(sorted(ntb.normalize_user(v) for v in (value or []) if v))
+    return tuple(sorted(caporegime.normalize_user(v) for v in (value or []) if v))
 
 
 def page_url(page_id):
@@ -152,11 +152,11 @@ class Notion:
         return {"properties": {p.get("name", name): p.get("type") for name, p in props.items()}}
 
     def filter_values(self, props):
-        return {name: ntb.property_values(props.get(name)) for name in ntb.filter_properties(self.cfg)}
+        return {name: caporegime.property_values(props.get(name)) for name in caporegime.filter_properties(self.cfg)}
 
     def row_ticket(self, row):
         c = self.cfg
-        return ntb.Ticket(id=ntb.normalize_id(row.get("url", "")), url=row.get("url", ""),
+        return caporegime.Ticket(id=caporegime.normalize_id(row.get("url", "")), url=row.get("url", ""),
                           title=str(row.get(c.title_property, "")), status=str(row.get(c.status_property, "")),
                           assignees=person_list(row.get(c.assignee_property)), properties=self.filter_values(row))
 
@@ -170,7 +170,7 @@ class Notion:
                             "operator": "status_is_not", "value": {"type": "is_option", "value": status}})
         data = {"mode": "rows", "data_source_url": f"collection://{c.data_source_id}", "limit": 100,
                 "filter_properties": [c.title_property, c.status_property, c.assignee_property]
-                + ntb.filter_properties(c),
+                + caporegime.filter_properties(c),
                 "filter": {"type": "group", "operator": "and", "filters": filters}}
         tickets = []
         while True:
@@ -190,7 +190,7 @@ class Notion:
         inside = self.in_data_source(text)
         props = tagged_json(text, "properties") or {}
         c = self.cfg
-        ticket = ntb.Ticket(id=page_id, url=page_url(page_id), title=str(props.get(c.title_property, page.get("title", ""))),
+        ticket = caporegime.Ticket(id=page_id, url=page_url(page_id), title=str(props.get(c.title_property, page.get("title", ""))),
                             status=str(props.get(c.status_property, "")),
                             assignees=person_list(props.get(c.assignee_property)),
                             properties=self.filter_values(props))
@@ -203,7 +203,7 @@ class Notion:
     def get(self, ids):
         out = []
         for raw in ids:
-            page_id = ntb.normalize_id(raw)
+            page_id = caporegime.normalize_id(raw)
             found = self.page(page_id) if page_id else None
             if found is None:
                 out.append({"id": page_id or raw, "missing": True})
@@ -212,7 +212,7 @@ class Notion:
         return {"tickets": out}
 
     def require_in_data_source(self, raw):
-        page_id = ntb.normalize_id(raw)
+        page_id = caporegime.normalize_id(raw)
         found = self.page(page_id) if page_id else None
         if found is None:
             raise Refused(f"{raw}: no such page")
@@ -234,7 +234,7 @@ class Notion:
     def bodies(self, ids):
         out = {}
         for raw_id in ids:
-            page_id = ntb.normalize_id(raw_id)
+            page_id = caporegime.normalize_id(raw_id)
             text = self.fetch_json(page_id).get("text", "") if page_id else ""
             if not self.in_data_source(text):
                 raise Refused(f"{raw_id} is not a row of the configured data source")
@@ -268,7 +268,7 @@ class Notion:
             refusal = refusal or "append needs a heading and a text"
         if refusal:
             raise Refused(refusal)
-        page_id = ntb.normalize_id(raw_id)
+        page_id = caporegime.normalize_id(raw_id)
         media = [self.upload(path) for path in files]
         self.call(UPDATE_PAGE, {"page_id": page_id, "command": "insert_content",
                                 "content": append_markdown(heading, text, media), "position": {"type": "end"}})
@@ -298,14 +298,14 @@ def files_refusal(files):
 
 def append_refusal(notion, raw_page):
     """Why appending to this page is refused, or None. Both the append op and `raw call` use it."""
-    page_id = ntb.normalize_id(raw_page or "")
+    page_id = caporegime.normalize_id(raw_page or "")
     if not page_id:
         return "the append names no page_id"
-    record = (ntb.read_json(ntb.State(notion.cfg.state_dir).processed, {}) or {}).get(page_id)
-    if not record or record.get("outcome") != ntb.IN_PROGRESS:
+    record = (caporegime.read_json(caporegime.State(notion.cfg.state_dir).processed, {}) or {}).get(page_id)
+    if not record or record.get("outcome") != caporegime.IN_PROGRESS:
         return f"{page_id} is not the ticket being processed (state.py mark <id> in_progress first)"
     worker = record.get("worker") or {}
-    if worker.get("state") != ntb.RUNNING:
+    if worker.get("state") != caporegime.RUNNING:
         return f"{page_id} has no running worker; only a worker's work is written to the ticket"
     if record.get("appended_for") == worker.get("seq"):
         return f"{page_id} already has this worker's section"
@@ -317,11 +317,11 @@ def append_refusal(notion, raw_page):
 
 
 def mark_appended(cfg, page_id):
-    path = ntb.State(cfg.state_dir).processed
-    processed = ntb.read_json(path, {}) or {}
+    path = caporegime.State(cfg.state_dir).processed
+    processed = caporegime.read_json(path, {}) or {}
     record = processed[page_id]
-    processed[page_id] = dict(record, appended_for=record["worker"]["seq"], updated=ntb.now_iso())
-    ntb.write_json(path, processed)
+    processed[page_id] = dict(record, appended_for=record["worker"]["seq"], updated=caporegime.now_iso())
+    caporegime.write_json(path, processed)
 
 
 def raw(home, cfg, argv):
@@ -350,7 +350,7 @@ def raw(home, cfg, argv):
             return "page_id must be the ticket's 32-hex page id, not a URL"
         refusal = append_refusal(Notion(home, cfg, server), page_id) or content_refusal(str(args["content"]))
         if refusal is None:
-            appended.append(ntb.normalize_id(page_id))
+            appended.append(caporegime.normalize_id(page_id))
         return refusal
 
     code = codex_connector.main(argv, allowed_tools=ALLOWED_TOOLS, guard=guard,
@@ -366,13 +366,13 @@ def emit_error(kind, message, code):
 
 
 def main(argv):
-    home, rest = ntb.home_arg(argv)
+    home, rest = caporegime.home_arg(argv)
     ops = ("accounts", "schema", "query", "get", "fetch", "bodies", "history", "append", "raw")
     if not rest or rest[0] not in ops:
-        return ntb.usage_exit(f"usage: notion_codex_adapter.py --home DIR {'|'.join(ops)}")
+        return caporegime.usage_exit(f"usage: notion_codex_adapter.py --home DIR {'|'.join(ops)}")
     try:
-        cfg = ntb.load_config(home)
-    except ntb.ConfigError as e:
+        cfg = caporegime.load_config(home)
+    except caporegime.ConfigError as e:
         return emit_error("config", str(e), 1)
     op = rest[0]
     if op == "raw":
@@ -382,7 +382,7 @@ def main(argv):
     except ValueError as e:
         return emit_error("usage", f"stdin is not JSON: {e}", 2)
     try:
-        with AppServer(codex_home=cfg.codex_home or None, client_name="notion-ticket-broker") as server:
+        with AppServer(codex_home=cfg.codex_home or None, client_name="caporegime-notion-ticket") as server:
             n = Notion(home, cfg, server)
             if op == "accounts":
                 result = n.accounts()

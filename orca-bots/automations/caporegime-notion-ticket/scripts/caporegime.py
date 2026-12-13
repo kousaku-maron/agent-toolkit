@@ -1,7 +1,7 @@
-"""Shared parts of notion-ticket-broker: config, tickets, state files, and the adapter runner.
+"""Shared parts of caporegime-notion-ticket: config, tickets, state files, and the adapter runner.
 
 Python standard library only. Every script takes --home DIR (the bot home, default: the current
-directory) and reads <home>/config/notion-ticket-broker.yaml.
+directory) and reads <home>/config/caporegime-notion-ticket.yaml.
 """
 import dataclasses
 import datetime
@@ -14,8 +14,8 @@ import urllib.parse
 
 SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 LIB_DIR = os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib"))
-CONFIG_REL = os.path.join("config", "notion-ticket-broker.yaml")
-DEFAULT_STATE_DIR = os.path.join("state", "notion-ticket-broker")
+CONFIG_REL = os.path.join("config", "caporegime-notion-ticket.yaml")
+DEFAULT_STATE_DIR = os.path.join("state", "caporegime-notion-ticket")
 BUNDLED_ADAPTER = os.path.join(SCRIPTS_DIR, "notion_codex_adapter.py")
 
 IN_PROGRESS, DONE, STOPPED, SKIPPED = "in_progress", "done", "stopped", "skipped"
