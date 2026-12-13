@@ -104,6 +104,9 @@ cp "$PLUGIN" "$SANDBOX/broken/scripts/opencode/"
 printf '#!/bin/sh\necho oops >&2\nexit 3\n' > "$SANDBOX/broken/scripts/agent-hooks/pre-tool-use"
 chmod +x "$SANDBOX/broken/scripts/agent-hooks/pre-tool-use"
 expect deny "a gate that exits non-zero blocks" "$(shell 'git status' "$W")" "$W" "$SANDBOX/broken/scripts/opencode/pre-tool-use.mjs"
+printf '#!/bin/sh\nsleep 5\n' > "$SANDBOX/broken/scripts/agent-hooks/pre-tool-use"
+got="$(PSTACK_OUT_OF_TREE_GATE_TIMEOUT_MS=300 hook "$SANDBOX/broken/scripts/opencode/pre-tool-use.mjs" "$W" "$(shell 'git status' "$W")")"
+case "$got" in deny:*'timed out'*) pass "a gate that does not finish in time blocks" ;; *) fail "a gate that does not finish in time blocks (got '$got')" ;; esac
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-opencode-plugin: $FAILURES failure(s)." >&2

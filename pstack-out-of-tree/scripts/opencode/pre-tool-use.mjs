@@ -12,6 +12,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "..", "agent-hooks", "pre-tool-use");
+// The 600 seconds the Claude Code and Antigravity hook entries give the gate.
+const GATE_TIMEOUT_MS = Number(process.env.PSTACK_OUT_OF_TREE_GATE_TIMEOUT_MS) || 600_000;
 
 // The Claude Code payload for an OpenCode event, or null for a tool the gate
 // does not judge.
@@ -29,7 +31,7 @@ export function claudePayload(event, directory) {
 
 function runGate(payload, directory) {
   return new Promise((resolveRun) => {
-    const child = spawn(GATE, ["opencode"], { cwd: directory, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(GATE, ["opencode"], { cwd: directory, stdio: ["pipe", "pipe", "pipe"], timeout: GATE_TIMEOUT_MS });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));
@@ -48,7 +50,7 @@ export async function gate(event, directory) {
   if (!payload) return;
   const { code, stdout, stderr } = await runGate(payload, directory);
   if (code !== 0) {
-    throw new Error(`BLOCKED: the pstack-out-of-tree pre-tool-use gate did not run (${stderr.trim() || `exit ${code}`}); reinstall pstack-out-of-tree.`);
+    throw new Error(`BLOCKED: the pstack-out-of-tree pre-tool-use gate did not finish (${stderr.trim() || (code === null ? "timed out" : `exit ${code}`)}); reinstall pstack-out-of-tree if it keeps failing.`);
   }
   if (stdout.trim() === "") return;
   let decision;
