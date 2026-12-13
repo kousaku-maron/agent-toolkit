@@ -1,0 +1,507 @@
+#!/usr/bin/env python3
+"""Maps tracker tickets to GitHub issues and PRs, finds drift, and writes <state>/pending.json. No model.
+
+    precheck.py [--home DIR] [--dry-run]
+
+--dry-run computes everything, prints one line per drift and per event, and writes nothing.
+The first run records every drift there is as already reported and wakes nobody.
+
+Exit codes: 0 wrote pending.json (with --dry-run: there are events); 1 nothing to do, busy, or baseline
+recorded; 2 usage; 10 config or a repository; 11 gh auth; 12 gh or GitHub; 13 tracker account;
+14 tracker schema; 15 adapter. A stop (10 and up) is printed as `stopped (<code> <kind>): <message>`
+and written to <state>/stop.json.
+"""
+import datetime
+import json
+import os
+import re
+import sys
+import time
+
+import harvest
+import model
+
+BUSY_PROCESSING_SECONDS = 60 * 60
+BUSY_PENDING_SECONDS = 15 * 60
+STOP_CODES = {"config": 10, "auth": 11, "api": 12, "account": 13, "schema": 14, "adapter": 15}
+PAGE = 100         # search results per kind and repository, newest first
+BATCH = 50         # aliases per by-number or parent query
+PARENT_DEPTH = 3   # PRs stacked deeper than this are unknown
+BODY_CHARS = 4000  # body copied into an event the agent judges (ai_try)
+AI_KINDS = ("ticket_missing", "merged_without_ticket")
+
+ISSUE_FIELDS = """__typename number url title state stateReason closedAt body author { login }
+      repository { nameWithOwner }
+      closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
+        nodes { number state repository { nameWithOwner } } }"""
+PR_FIELDS = """__typename number url title state isDraft baseRefName headRefName headRefOid mergedAt closedAt body
+      author { login } repository { nameWithOwner }
+      closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }"""
+ITEM_FIELDS = f"... on Issue {{ {ISSUE_FIELDS} }}\n      ... on PullRequest {{ {PR_FIELDS} }}"
+
+
+class Stop(Exception):
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind
+        self.code = STOP_CODES[kind]
+        self.message = message
+
+
+class Reader:
+    """GitHub and tracker reads for one run, with their counts."""
+
+    def __init__(self, home, cfg):
+        self.home, self.cfg = home, cfg
+        self.github_calls = self.github_points = self.tracker_calls = 0
+        self.id_pattern = None  # the tracker's ticket URL regex, from `schema`
+
+    def graphql(self, query, variables=None, repo_aliases=None, missing_ok=False):
+        self.github_calls += 1
+        try:
+            data = harvest.graphql(query, variables, repo_aliases, missing_ok)
+        except harvest.GhError as e:
+            raise Stop(e.kind, e.message) from None
+        self.github_points += (data.get("rateLimit") or {}).get("cost") or 0
+        return data
+
+    def adapter(self, op, payload=None):
+        self.tracker_calls += 1
+        try:
+            return harvest.run_adapter(self.home, self.cfg, op, payload)
+        except harvest.AdapterError as e:
+            kind = e.kind if e.kind in ("account", "schema") else "adapter"
+            raise Stop(kind, f"{op}: {e.message}") from None
+
+    def ticket_ids(self, body):
+        if not self.id_pattern:
+            return []
+        return [harvest.normalize_ticket_id(m.group("id")) for m in self.id_pattern.finditer(body or "")]
+
+    def item(self, node, in_scope):
+        return model.parse_item(node, self.ticket_ids(node.get("body")), in_scope)
+
+
+# ---------------------------------------------------------------- tracker checks
+
+def check_account(cfg, accounts):
+    where = f"CODEX_HOME={cfg.codex_home}" if cfg.codex_home else "the tracker adapter"
+    if not accounts:
+        raise Stop("account", f"no tracker account in {where}; connect Notion to Codex")
+    if not cfg.link_name:
+        return
+    named = [a for a in accounts if str(a.get("name", "")).lower() == cfg.link_name.lower()]
+    if not named:
+        found = ", ".join(str(a.get("name")) for a in accounts)
+        raise Stop("account", f"no account named {cfg.link_name!r} in {where} (found: {found})")
+    workspace = named[0].get("workspace")
+    if cfg.workspace_name and workspace != cfg.workspace_name:
+        raise Stop("account", f"account {cfg.link_name!r} is in workspace {workspace!r}, not {cfg.workspace_name!r}")
+
+
+def check_schema(cfg, schema):
+    """Raises Stop("schema") unless every configured property and status exists; returns the URL regex."""
+    props = schema.get("properties") or {}
+    problems = []
+    wanted = [("title_property", cfg.title_property, "title"), ("status_property", cfg.status_property, "status")]
+    wanted += [("url_properties", name, "url") for name in cfg.url_properties]
+    for key, name, want in wanted:
+        got = props.get(name)
+        if got is None:
+            problems.append(f"tracker.{key} {name!r} is not a property (has: {', '.join(sorted(props))})")
+        elif got != want:
+            problems.append(f"tracker.{key} {name!r} is a {got} property, not {want}")
+    options = schema.get("status_options") or []
+    if options:
+        named = [("status_map", s) for rule in cfg.status_map.values() for s in rule.allowed]
+        named += [("untracked_statuses", s) for s in cfg.untracked_statuses]
+        named += [("tracker.scope.exclude_statuses", s) for s in cfg.exclude_statuses]
+        problems += [f"{where}: {s!r} is not a status of the data source" for where, s in named if s not in options]
+    if problems:
+        raise Stop("schema", "; ".join(problems))
+    try:
+        return re.compile(schema.get("url_pattern") or r"(?!)")
+    except re.error as e:
+        raise Stop("adapter", f"schema: url_pattern is not a regex: {e}") from None
+
+
+def ticket_from(entry, listed):
+    return model.Ticket(id=harvest.normalize_ticket_id(entry["id"]), url=entry.get("url", ""),
+                        title=entry.get("title", ""), status=entry.get("status", ""),
+                        urls=tuple(entry.get("urls") or ()), updated_at=entry.get("updated_at", ""), listed=listed,
+                        in_data_source=entry.get("in_data_source", True), missing=bool(entry.get("missing")))
+
+
+# ---------------------------------------------------------------- GitHub reads
+
+def split_repo(repo):
+    return repo.split("/", 1)
+
+
+def repo_ref(repo):
+    owner, name = split_repo(repo)
+    return f'repository(owner: {json.dumps(owner)}, name: {json.dumps(name)})'
+
+
+def searches(cfg, today):
+    """{alias: search string} for the in-scope issues and PRs of every repository."""
+    out = {}
+    for i, r in enumerate(cfg.repositories):
+        since = (datetime.date.fromisoformat(today) - datetime.timedelta(days=r.window_days)).isoformat()
+        for kind, quals in (("issue", r.issues), ("pr", r.prs)):
+            if not quals:
+                continue
+            base = f"repo:{r.name} is:{kind} {quals} archived:false sort:updated-desc"
+            out[f"s{i}{kind}open"] = f"{base} is:open"
+            out[f"s{i}{kind}closed"] = f"{base} is:closed closed:>={since}"
+    return out
+
+
+def read_scope(reader, cfg, today):
+    """({key: Item}, {key: body}) of every issue and PR the configured searches return."""
+    aliases = {f"r{i}": r.name for i, r in enumerate(cfg.repositories)}
+    qs = searches(cfg, today)
+    params = ", ".join(f"${a}: String!" for a in qs)
+    checks = "".join(f"\n  {a}: {repo_ref(r)} {{ nameWithOwner }}" for a, r in aliases.items())
+    found = "".join(f"\n  {a}: search(query: ${a}, type: ISSUE, first: {PAGE}) {{ issueCount nodes {{ {ITEM_FIELDS} }} }}"
+                    for a in qs)
+    query = f"query{f'({params})' if params else ''} {{\n  rateLimit {{ cost }}{checks}{found}\n}}"
+    data = reader.graphql(query, qs, repo_aliases=aliases)
+    items, bodies = {}, {}
+    for alias, q in qs.items():
+        result = data.get(alias) or {}
+        if (result.get("issueCount") or 0) > PAGE:
+            print(f"warning: {result['issueCount']} results for {q!r}; reading the first {PAGE}")
+        for node in result.get("nodes") or []:
+            if not node or "number" not in node or excluded(cfg, node):
+                continue
+            it = reader.item(node, in_scope=True)
+            items[it.key], bodies[it.key] = it, node.get("body") or ""
+    return items, bodies
+
+
+def excluded(cfg, node):
+    repo = cfg.repo(node["repository"]["nameWithOwner"])
+    return node.get("__typename") == "PullRequest" and repo is not None and int(node["number"]) in repo.exclude_prs
+
+
+def read_numbers(reader, cfg, keys):
+    """{key: Item} for issue or PR keys, read by number; keys that do not exist are left out."""
+    out = {}
+    keys = sorted(keys)
+    for start in range(0, len(keys), BATCH):
+        chunk = keys[start:start + BATCH]
+        fields = "".join(
+            f"\n  n{j}: {repo_ref(k.rsplit('#', 1)[0])} {{ issueOrPullRequest(number: {k.rsplit('#', 1)[1]}) "
+            f"{{ {ITEM_FIELDS} }} }}" for j, k in enumerate(chunk))
+        data = reader.graphql(f"query {{\n  rateLimit {{ cost }}{fields}\n}}", missing_ok=True)
+        for j in range(len(chunk)):
+            node = ((data.get(f"n{j}") or {}).get("issueOrPullRequest"))
+            if node and not excluded(cfg, node):
+                it = reader.item(node, in_scope=False)
+                out[it.key] = it
+    return out
+
+
+def read_parents(reader, cfg, items):
+    """{(repo lowercased, head branch): [PR]} for every PR a merged PR went into, PARENT_DEPTH deep."""
+    parents = {}
+    for it in items.values():
+        if it.is_pr:
+            parents.setdefault((it.repo.lower(), it.head), []).append(it)
+    if not cfg.follow_parent_pr:
+        return parents
+    asked, frontier = set(), [it for it in items.values() if it.is_pr]
+    for _ in range(PARENT_DEPTH):
+        need = sorted({(p.repo, p.base) for p in frontier if p.state == "MERGED"
+                       and not model.is_landed_base(cfg, p.base) and (p.repo.lower(), p.base) not in parents
+                       and (p.repo.lower(), p.base) not in asked})
+        if not need:
+            break
+        asked.update((r.lower(), b) for r, b in need)
+        frontier = []
+        for start in range(0, len(need), BATCH):
+            chunk = need[start:start + BATCH]
+            fields = "".join(
+                f"\n  p{j}: {repo_ref(repo)} {{ pullRequests(headRefName: {json.dumps(base)}, first: 5, "
+                f"states: [OPEN, CLOSED, MERGED], orderBy: {{field: UPDATED_AT, direction: DESC}}) "
+                f"{{ nodes {{ {PR_FIELDS} }} }} }}" for j, (repo, base) in enumerate(chunk))
+            data = reader.graphql(f"query {{\n  rateLimit {{ cost }}{fields}\n}}", missing_ok=True)
+            for j in range(len(chunk)):
+                for node in ((data.get(f"p{j}") or {}).get("pullRequests") or {}).get("nodes") or []:
+                    pr = reader.item(node, in_scope=False)
+                    parents.setdefault((pr.repo.lower(), pr.head), []).append(pr)
+                    frontier.append(pr)
+    return parents
+
+
+# ---------------------------------------------------------------- one run
+
+def busy(state):
+    """True while a run holds processing.json or is about to claim pending.json; drops a stale processing.json."""
+    def age(path):
+        try:
+            return time.time() - os.path.getmtime(path)
+        except FileNotFoundError:
+            return None
+    processing = age(state.processing)
+    if processing is not None:
+        if processing < BUSY_PROCESSING_SECONDS:
+            return True
+        harvest.remove(state.processing)
+    pending = age(state.pending)
+    return pending is not None and pending < BUSY_PENDING_SECONDS
+
+
+def known_keys(cfg, decisions, observed, items):
+    """Item keys to read besides the search: linked items, and the issues and PRs that in-scope items name."""
+    keys = set(decisions.get("links", {})) | set(observed.get("links", {}))
+    for it in items.values():
+        keys.update(it.closes + it.closers)
+    have = {k.lower() for k in items}
+    return {k for k in keys if k.lower() not in have and cfg.repo(k.rsplit("#", 1)[0])}
+
+
+def read_universe(reader, cfg, decisions, observed, today):
+    items, bodies = read_scope(reader, cfg, today)
+    cache = {k: model.Item.from_dict(d) for k, d in (observed.get("items") or {}).items()}
+    cached = {k.lower(): it for k, it in cache.items()}
+    fetch = set()
+    for key in known_keys(cfg, decisions, observed, items):
+        hit = cached.get(key.lower())
+        if hit and hit.terminal:
+            items[hit.key] = hit
+        else:
+            fetch.add(key)
+    if fetch:
+        items.update(read_numbers(reader, cfg, fetch))
+    return items, bodies
+
+
+def body_fresh(cached, ticket, today):
+    """A cached body is current while the ticket's updated_at is unchanged; without one, for the day."""
+    if not cached:
+        return False
+    if ticket.updated_at:
+        return cached.get("updated_at") == ticket.updated_at
+    return cached.get("date") == today
+
+
+def read_tickets(reader, cfg, items, targets, observed, today):
+    """{id: Ticket}: every listed ticket, plus the ones items name or link to that `list` left out."""
+    bodies = observed.get("bodies") or {}
+
+    def with_body(t):
+        cached = bodies.get(t.id)
+        if body_fresh(cached, t, today):
+            return model.Ticket(**dict(t.__dict__, urls=tuple(dict.fromkeys(t.urls + tuple(cached["urls"])))))
+        return t
+
+    listed = reader.adapter("list", {"exclude_statuses": list(cfg.exclude_statuses)})
+    tickets = {}
+    for entry in listed.get("tickets") or []:
+        t = with_body(ticket_from(entry, listed=True))
+        tickets[t.id] = t
+    wanted = set(targets)
+    for it in items.values():
+        if it.in_scope or not it.terminal:
+            wanted.update(it.ticket_ids)
+    get_tickets(reader, tickets, wanted)
+    return tickets
+
+
+def get_tickets(reader, tickets, ids):
+    ids = sorted({harvest.normalize_ticket_id(i) for i in ids if i} - set(tickets))
+    if ids:
+        for entry in reader.adapter("get", {"ids": ids}).get("tickets") or []:
+            t = ticket_from(entry, listed=False)
+            tickets[t.id] = t
+
+
+def could_drift(cfg, item, pr_states):
+    """An unlinked in-scope item that would be ticket_missing or merged_without_ticket."""
+    state = pr_states.get(item.key)
+    return item.in_scope and ((not item.is_pr and item.state == "OPEN") or state in (model.OPEN, model.DRAFT)
+                              or (state == model.LANDED and (item.merged_at or "")[:10] >= (cfg.ask_from or "")))
+
+
+def plan(reader, cfg, decisions, observed, today):
+    """Reads GitHub and the tracker and returns what the run found. Only reads; writes nothing."""
+    items, bodies = read_universe(reader, cfg, decisions, observed, today)
+    parents = read_parents(reader, cfg, items)
+    pr_states = {k: model.pr_state(cfg, it, parents) for k, it in items.items() if it.is_pr}
+
+    decided = decisions.get("links", {})
+    lowered = {k.lower(): it for k, it in items.items()}
+    targets = set()
+    for key, link in list(decided.items()) + list((observed.get("links") or {}).items()):
+        it = lowered.get(key.lower())
+        if link.get("ticket") and it and (it.in_scope or not it.terminal):
+            targets.add(link["ticket"])
+    tickets = read_tickets(reader, cfg, items, targets, observed, today)
+
+    found_cache = dict(observed.get("find") or {})
+    found = {k: v["ids"] for k, v in found_cache.items() if v.get("ids")}
+    links, conflicts = model.resolve_links(items, tickets, decided, found)
+    ask = [it for k, it in sorted(items.items()) if k not in links and could_drift(cfg, it, pr_states)
+           and (found_cache.get(k) or {}).get("date") != today]
+    if ask:
+        result = reader.adapter("find_by_url", {"urls": [it.url for it in ask]}).get("ids") or {}
+        for it in ask:
+            ids = [harvest.normalize_ticket_id(i) for i in result.get(it.url) or []]
+            found_cache[it.key] = {"date": today, "ids": ids}
+            if ids:
+                found[it.key] = ids
+        get_tickets(reader, tickets, {i for ids in found.values() for i in ids})
+        links, conflicts = model.resolve_links(items, tickets, decided, found)
+
+    body_cache = dict(observed.get("bodies") or {})
+    stale = sorted(tid for tid, t in tickets.items() if t.listed and model.needs_body(cfg, items, pr_states, links, tid)
+                   and not body_fresh(body_cache.get(tid), t, today))
+    if stale:
+        read = reader.adapter("body", {"ids": stale}).get("bodies") or {}
+        for tid in stale:
+            urls = tuple((read.get(tid) or {}).get("urls") or ())
+            body_cache[tid] = {"updated_at": tickets[tid].updated_at, "date": today, "urls": list(urls)}
+            t = tickets[tid]
+            tickets[tid] = model.Ticket(**dict(t.__dict__, urls=tuple(dict.fromkeys(t.urls + urls))))
+        links, conflicts = model.resolve_links(items, tickets, decided, found)
+
+    drifts = model.detect(cfg, items, pr_states, tickets, links, conflicts)
+    kept = {k: it for k, it in items.items() if it.in_scope or (links.get(k) and links[k].ticket)}
+    new_observed = {
+        "links": {k: {"ticket": link.ticket, "route": link.route} for k, link in sorted(links.items())
+                  if link.by == model.URL},
+        "items": {k: it.to_dict() for k, it in sorted(kept.items())},
+        "find": {k: v for k, v in sorted(found_cache.items()) if k in kept},
+        "bodies": {tid: v for tid, v in sorted(body_cache.items()) if tid in tickets and tickets[tid].listed},
+        "ai_tried": {k: v for k, v in (observed.get("ai_tried") or {}).items() if k in kept},
+    }
+    return {"items": items, "bodies": bodies, "pr_states": pr_states, "tickets": tickets, "links": links,
+            "drifts": drifts, "observed": new_observed}
+
+
+def event(cfg, found, drift, observed):
+    items, tickets = found["items"], found["tickets"]
+    ev = {"key": drift.key, "kind": drift.kind, "field": drift.field, "action": cfg.actions[drift.kind]}
+    if drift.ticket and drift.ticket in tickets:
+        ev["ticket"] = tickets[drift.ticket].summary()
+    elif drift.ticket:
+        ev["ticket"] = {"id": drift.ticket}
+    ev["items"] = [items[k].summary(found["pr_states"].get(k)) for k in drift.items if k in items]
+    for k in drift.items:
+        link = found["links"].get(k)
+        if link:
+            ev.setdefault("links", {})[k] = {"ticket": link.ticket, "by": link.by, "route": link.route}
+    ev.update({name: list(v) if isinstance(v, tuple) else v for name, v in drift.detail})
+    if drift.kind in AI_KINDS:
+        key = drift.items[0]
+        it = items[key]
+        if observed["ai_tried"].get(key) != it.body_hash:
+            ev["ai_try"] = True
+            ev["items"][0]["body"] = found["bodies"].get(key, "")[:BODY_CHARS]
+            observed["ai_tried"][key] = it.body_hash
+    ev["reason"] = "new"
+    return ev
+
+
+def run(home, cfg, state, dry_run):
+    """Returns 0 or 1, or raises Stop."""
+    if not dry_run and busy(state):
+        print("busy: a run is in progress or about to start")
+        return 1
+    started = time.time()
+    reader = Reader(home, cfg)
+    check_account(cfg, reader.adapter("accounts").get("accounts") or [])
+    reader.id_pattern = check_schema(cfg, reader.adapter("schema"))
+    decisions = harvest.read_json(state.decisions) or {}
+    observed = harvest.read_json(state.observed) or {}
+    seen = harvest.read_json(state.seen)
+    today = harvest.today()
+
+    found = plan(reader, cfg, decisions, observed, today)
+    drifts = found["drifts"]
+    new_observed = found["observed"]
+    previous = (seen or {}).get("drifts") or {}
+    new = [d for d in drifts if d.key not in previous]
+    events = [event(cfg, found, d, new_observed) for d in new if cfg.actions[d.kind] != harvest.IGNORE] \
+        if seen is not None else []
+    now = harvest.now_iso()
+    new_seen = {"baseline_at": (seen or {}).get("baseline_at") or now,
+                "drifts": {d.key: previous.get(d.key) or {"first_seen": now} for d in drifts}}
+    stats = {"github_calls": reader.github_calls, "github_points": reader.github_points,
+             "tracker_calls": reader.tracker_calls}
+    last_run = dict(stats, at=now, seconds=round(time.time() - started, 1), items=len(found["items"]),
+                    tickets=len(found["tickets"]), drifts=len(drifts), events=len(events))
+
+    if dry_run:
+        for d in drifts:
+            print(f"drift {'new ' if d.key not in previous else 'seen'} {d.key}")
+        for ev in events:
+            print(f"event {ev['action']} {ev['key']}")
+        print("stats " + json.dumps(last_run))
+        return 0 if events else 1
+
+    harvest.write_json(state.last_run, last_run)
+    if seen is None:
+        harvest.write_json(state.observed, new_observed)
+        harvest.write_json(state.seen, new_seen)
+        counts = {}
+        for d in drifts:
+            counts[d.kind] = counts.get(d.kind, 0) + 1
+        detail = ", ".join(f"{k} {n}" for k, n in sorted(counts.items())) or "none"
+        print(f"baseline: recorded {len(drifts)} drifts as reported ({detail}); only new ones wake the agent")
+        return 1
+
+    stale = (harvest.read_json(state.pending) or {}).get("events", [])
+    keys = {e["key"] for e in events}
+    events = [e for e in stale if e["key"] not in keys] + events
+    if not events:
+        harvest.write_json(state.observed, new_observed)
+        harvest.write_json(state.seen, new_seen)
+        harvest.remove(state.pending)
+        print("nothing to do")
+        return 1
+    harvest.write_json(state.pending, {"generated_at": now, "events": events, "stats": stats})
+    # after pending.json: a crash in between repeats events, never loses them
+    harvest.write_json(state.observed, new_observed)
+    harvest.write_json(state.seen, new_seen)
+    print(f"pending: {len(events)} events -> {state.pending}")
+    return 0
+
+
+def record_stop(state, stop):
+    previous = harvest.read_json(state.stop) or {}
+    same = previous.get("code") == stop.code and previous.get("message") == stop.message
+    harvest.write_json(state.stop, {"code": stop.code, "kind": stop.kind, "message": stop.message,
+                                    "since": previous["since"] if same else harvest.now_iso(),
+                                    "reported": bool(previous.get("reported")) if same else False})
+
+
+def main(argv):
+    home, rest = harvest.home_arg(argv)
+    dry_run = rest == ["--dry-run"]
+    if rest and not dry_run:
+        return harvest.usage_exit("usage: precheck.py [--home DIR] [--dry-run]")
+    state = harvest.State(os.path.join(home, harvest.DEFAULT_STATE_DIR))
+    try:
+        try:
+            cfg = harvest.load_config(home)
+        except harvest.ConfigError as e:
+            raise Stop("config", str(e)) from None
+        state = harvest.State(cfg.state_dir)
+        code = run(home, cfg, state, dry_run)
+    except Stop as e:
+        line = f"stopped ({e.code} {e.kind}): {e.message}"
+        print(line)
+        print(line, file=sys.stderr)
+        if not dry_run:
+            record_stop(state, e)
+        return e.code
+    if not dry_run:
+        harvest.remove(state.stop)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

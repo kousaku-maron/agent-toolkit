@@ -1,0 +1,577 @@
+"""Behavior of harvest against a fake gh (tests/fake_gh.py) and a fake tracker adapter (tests/fake_tracker.py).
+
+Every test runs the real scripts as subprocesses in a temporary bot home with the fakes, and asserts exit
+codes, state files, and output. Run: python3 -m unittest discover -s tests (dev/test-harvest.sh).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+AUTOMATION = os.path.dirname(HERE)
+SCRIPTS = os.path.join(AUTOMATION, "scripts")
+REPO = "example-org/example-app"
+T1, T2, T3 = "1" * 32, "2" * 32, "3" * 32
+
+
+def tracker_url(tid):
+    return f"https://tracker.example/t/{tid}"
+
+
+def gh_url(number, kind="pull"):
+    return f"https://github.com/{REPO}/{kind}/{number}"
+
+
+def issue(number, state="OPEN", reason=None, body="", closers=()):
+    return {"__typename": "Issue", "number": number, "url": gh_url(number, "issues"), "title": f"Issue {number}",
+            "state": state, "stateReason": reason, "closedAt": "2026-12-10T00:00:00Z" if state == "CLOSED" else None,
+            "body": body, "author": {"login": "alice"}, "repository": {"nameWithOwner": REPO},
+            "closedByPullRequestsReferences": {"nodes": [
+                {"number": n, "state": s, "repository": {"nameWithOwner": REPO}} for n, s in closers]}}
+
+
+def pr(number, state="OPEN", draft=False, base="main", head=None, merged_at=None, body="", closes=()):
+    closed = merged_at or ("2026-12-10T00:00:00Z" if state == "CLOSED" else None)
+    return {"__typename": "PullRequest", "number": number, "url": gh_url(number), "title": f"PR {number}",
+            "state": state, "isDraft": draft, "baseRefName": base, "headRefName": head or f"feature/{number}",
+            "headRefOid": f"sha{number}", "mergedAt": merged_at, "closedAt": closed, "body": body,
+            "author": {"login": "alice"}, "repository": {"nameWithOwner": REPO},
+            "closingIssuesReferences": {"nodes": [{"number": n, "repository": {"nameWithOwner": REPO}}
+                                                   for n in closes]}}
+
+
+def ticket(tid, status="Not started", urls=(), body_urls=(), **extra):
+    return dict({"id": tid, "title": f"Ticket {tid[0]}", "status": status, "urls": list(urls),
+                 "body_urls": list(body_urls)}, **extra)
+
+
+STATUSES = ["Not started", "In progress", "In review", "Done", "Archived", "Operating"]
+
+
+def base_config(adapter):
+    return {
+        "repositories": {REPO: {"issues": "assignee:@me", "prs": "author:@me", "window_days": "14"}},
+        "landed_bases": ["^main$", "^release/.+$"],
+        "tracker": {"adapter": adapter, "codex": {"link_name": "Example", "workspace_name": "Example Inc."},
+                    "data_source_id": "example-db", "title_property": "Name", "status_property": "Status",
+                    "url_properties": ["PR URL"], "scope": {"exclude_statuses": ["Archived"]}},
+        "status_map": {"no_pr": {"allowed": ["Not started", "In progress"], "set_to": "Not started"},
+                       "draft": {"allowed": ["Not started", "In progress"], "set_to": "In progress"},
+                       "open_pr": {"allowed": ["In progress", "In review"], "set_to": "In review"},
+                       "landed": {"allowed": ["Done"], "set_to": "Done"}},
+        "untracked_statuses": ["Operating"],
+        "state_dir": "state/harvest",
+    }
+
+
+def to_yaml(value, indent=0):
+    pad = " " * indent
+    lines = []
+    for key, v in value.items():
+        if isinstance(v, dict):
+            lines.append(f"{pad}{key}:")
+            lines.append(to_yaml(v, indent + 2))
+        elif isinstance(v, list):
+            lines.append(f"{pad}{key}:")
+            lines += [f'{pad}  - "{item}"' for item in v]
+        else:
+            lines.append(f'{pad}{key}: "{v}"')
+    return "\n".join(lines)
+
+
+class BotHome(unittest.TestCase):
+    """A bot home with the fakes wired in and no state yet."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="harvest-home.")
+        self.addCleanup(shutil.rmtree, self.home)
+        self.state = os.path.join(self.home, "state", "harvest")
+        self.bin = os.path.join(self.home, "bin")
+        os.makedirs(self.bin)
+        os.symlink(os.path.join(HERE, "fake_gh.py"), os.path.join(self.bin, "gh"))
+        self.gh_fixture = os.path.join(self.home, "gh.json")
+        self.gh_log = os.path.join(self.home, "gh.jsonl")
+        self.tr_fixture = os.path.join(self.home, "tracker.json")
+        self.tr_log = os.path.join(self.home, "tracker.jsonl")
+        self.config = base_config(os.path.join(HERE, "fake_tracker.py"))
+        self.write_config()
+        self.gh = {"repos": [REPO], "items": [], "cost": 2}
+        self.tracker = {"accounts": [{"name": "Example", "workspace": "Example Inc."}],
+                        "schema": {"properties": {"Name": "title", "Status": "status", "PR URL": "url"},
+                                   "status_options": STATUSES},
+                        "tickets": [], "find": {}}
+
+    def write_config(self, text=None):
+        path = os.path.join(self.home, "config", "harvest.yaml")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text if text is not None else to_yaml(self.config) + "\n")
+
+    def env(self):
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"],
+                   FAKE_GH_FIXTURE=self.gh_fixture, FAKE_GH_LOG=self.gh_log,
+                   FAKE_TRACKER_FIXTURE=self.tr_fixture, FAKE_TRACKER_LOG=self.tr_log)
+        return env
+
+    def script(self, name, *args, stdin=None):
+        for path, data in ((self.gh_fixture, self.gh), (self.tr_fixture, self.tracker)):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+        cmd = [sys.executable, os.path.join(SCRIPTS, name), "--home", self.home, *args]
+        return subprocess.run(cmd, capture_output=True, text=True, env=self.env(), input=stdin)
+
+    def precheck(self, *args):
+        return self.script("precheck.py", *args)
+
+    def ledger(self, *args):
+        return self.script("ledger.py", *args)
+
+    def read(self, name):
+        try:
+            with open(os.path.join(self.state, f"{name}.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return None
+
+    def baseline(self):
+        r = self.precheck()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("baseline", r.stdout)
+        for path in (self.gh_log, self.tr_log):
+            if os.path.exists(path):
+                os.remove(path)
+
+    def events(self):
+        r = self.precheck()
+        if r.returncode == 1:
+            return {}
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pending = self.read("pending")
+        os.remove(os.path.join(self.state, "pending.json"))
+        return {e["key"]: e for e in pending["events"]}
+
+    def calls(self, path):
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(line) for line in f]
+
+
+class BaselineTest(BotHome):
+    def test_first_run_records_drift_and_wakes_nobody(self):
+        self.gh["items"] = [issue(1), pr(2, body=f"Ticket: {tracker_url(T1)}")]
+        self.tracker["tickets"] = [ticket(T1, "Not started", urls=[gh_url(2)])]
+        r = self.precheck()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("baseline: recorded 2 drifts", r.stdout)
+        self.assertIn("status_mismatch 1", r.stdout)
+        self.assertIn("ticket_missing 1", r.stdout)
+        self.assertIsNone(self.read("pending"))
+        self.assertEqual(self.precheck().returncode, 1)  # the same drift does not wake anyone later
+
+    def test_a_new_drift_after_the_baseline_wakes_the_agent_once(self):
+        self.baseline()
+        self.gh["items"] = [issue(7)]
+        events = self.events()
+        ev = events[f"ticket_missing:{REPO}#7"]
+        self.assertEqual((ev["field"], ev["action"], ev["reason"]), ("existence", "notify", "new"))
+        self.assertTrue(ev["ai_try"])
+        self.assertEqual(self.events(), {})
+
+    def test_stats_are_recorded_for_each_run(self):
+        self.gh["items"] = [issue(1)]
+        self.baseline()
+        self.gh["items"] = [issue(1), issue(2)]
+        self.events()
+        last = self.read("last-run")
+        self.assertEqual(last["github_calls"], 1)
+        self.assertEqual(last["github_points"], 2)
+        self.assertGreaterEqual(last["tracker_calls"], 3)
+
+
+class StatusTest(BotHome):
+    def setUp(self):
+        super().setUp()
+        self.baseline()
+
+    def test_an_open_pr_on_a_not_started_ticket_is_status_drift(self):
+        self.gh["items"] = [pr(2, body=f"for {tracker_url(T1)}")]
+        self.tracker["tickets"] = [ticket(T1, "Not started", body_urls=[gh_url(2)])]
+        ev = self.events()[f"status_mismatch:{T1}:open_pr:Not started"]
+        self.assertEqual(ev["ticket_state"], "open_pr")
+        self.assertEqual(ev["allowed"], ["In progress", "In review"])
+        self.assertEqual(ev["set_to"], "In review")
+        self.assertEqual(ev["items"][0]["pr_state"], "open")
+        self.assertEqual(ev["links"][f"{REPO}#2"], {"ticket": T1, "by": "url", "route": "item_body"})
+
+    def test_untracked_status_and_allowed_status_are_quiet(self):
+        self.gh["items"] = [pr(2, body=tracker_url(T1)), pr(3, body=tracker_url(T2))]
+        self.tracker["tickets"] = [ticket(T1, "Operating", body_urls=[gh_url(2)]),
+                                   ticket(T2, "In review", body_urls=[gh_url(3)])]
+        self.assertEqual(self.events(), {})
+
+    def test_a_pr_merged_into_a_stacked_parent_takes_the_parent_state(self):
+        # PR 5 merged into PR 4's branch; PR 4 is still open, so the ticket is still in review.
+        self.gh["items"] = [pr(5, state="MERGED", base="feature/4", merged_at="2026-12-12T00:00:00Z",
+                               body=tracker_url(T1)),
+                            pr(4, head="feature/4")]
+        self.gh["hidden"] = [f"{REPO}#4"]
+        self.tracker["tickets"] = [ticket(T1, "Done", body_urls=[gh_url(5)])]
+        ev = self.events()[f"status_mismatch:{T1}:open_pr:Done"]
+        self.assertEqual(ev["items"][0]["pr_state"], "open")
+        self.assertEqual(self.calls(self.gh_log)[-1]["parents"], [f"{REPO}:feature/4"])
+
+    def test_all_prs_closed_is_reported(self):
+        self.gh["items"] = [pr(2, state="CLOSED", body=tracker_url(T1))]
+        self.tracker["tickets"] = [ticket(T1, "In review", body_urls=[gh_url(2)])]
+        keys = list(self.events())
+        self.assertEqual(len(keys), 1)
+        self.assertTrue(keys[0].startswith(f"all_prs_closed:{T1}:"))
+
+    def test_an_issue_left_open_after_its_pr_landed_on_a_release_branch(self):
+        self.gh["items"] = [issue(9), pr(10, state="MERGED", base="release/1.0", merged_at="2026-12-12T00:00:00Z",
+                                         body="Fixes #9")]
+        events = self.events()
+        ev = events[f"issue_left_open:{REPO}#9"]
+        self.assertEqual([i["key"] for i in ev["items"]], [f"{REPO}#9", f"{REPO}#10"])
+
+    def test_an_issue_with_another_open_pr_is_not_left_open(self):
+        self.gh["items"] = [issue(9, closers=[(11, "OPEN")]),
+                            pr(10, state="MERGED", base="release/1.0", merged_at="2026-12-12T00:00:00Z",
+                               body="Fixes #9"), pr(11, closes=[9])]
+        self.assertNotIn(f"issue_left_open:{REPO}#9", self.events())
+
+
+class LinkTest(BotHome):
+    def setUp(self):
+        super().setUp()
+        self.baseline()
+
+    def test_a_pr_url_missing_from_the_ticket_body_is_link_drift(self):
+        self.gh["items"] = [pr(2, body=tracker_url(T1))]
+        self.tracker["tickets"] = [ticket(T1, "In review")]
+        events = self.events()
+        self.assertIn(f"pr_link_missing:{T1}:{REPO}#2", events)
+        self.assertEqual([c["op"] for c in self.calls(self.tr_log)].count("body"), 1)
+
+    def test_a_ticket_body_is_read_again_only_when_the_ticket_changes(self):
+        self.gh["items"] = [pr(2, body=tracker_url(T1))]
+        self.tracker["tickets"] = [ticket(T1, "In review", body_urls=[gh_url(2)], updated_at="a")]
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.events(), {})
+        self.assertEqual([c["op"] for c in self.calls(self.tr_log)].count("body"), 1)
+        self.tracker["tickets"][0]["updated_at"] = "b"
+        self.events()
+        self.assertEqual([c["op"] for c in self.calls(self.tr_log)].count("body"), 2)
+
+    def test_find_by_url_links_an_item_and_misses_are_asked_once_a_day(self):
+        self.gh["items"] = [issue(3), issue(4)]
+        self.tracker["tickets"] = [ticket(T1, "Not started")]
+        self.tracker["find"] = {gh_url(3, "issues"): [T1]}
+        events = self.events()
+        self.assertNotIn(f"ticket_missing:{REPO}#3", events)
+        self.assertIn(f"ticket_missing:{REPO}#4", events)
+        self.assertEqual(self.read("observed")["links"][f"{REPO}#3"], {"ticket": T1, "route": "find"})
+        self.events()
+        finds = [c["payload"]["urls"] for c in self.calls(self.tr_log) if c["op"] == "find_by_url"]
+        self.assertEqual(finds, [[gh_url(3, "issues"), gh_url(4, "issues")]])
+
+    def test_an_issue_takes_the_ticket_of_the_pr_that_closes_it(self):
+        self.gh["items"] = [issue(9, closers=[(10, "OPEN")]), pr(10, closes=[9])]
+        self.tracker["tickets"] = [ticket(T1, "In review", urls=[gh_url(10)])]
+        self.events()
+        links = self.read("observed")["links"]
+        self.assertEqual(links[f"{REPO}#10"]["route"], "ticket")
+        self.assertEqual(links[f"{REPO}#9"], {"ticket": T1, "route": "closing_pr"})
+
+    def test_a_pr_takes_the_ticket_of_the_issue_it_closes(self):
+        self.gh["items"] = [issue(9, body=tracker_url(T1)), pr(10, closes=[9])]
+        self.tracker["tickets"] = [ticket(T1, "In review")]
+        self.events()
+        self.assertEqual(self.read("observed")["links"][f"{REPO}#10"], {"ticket": T1, "route": "closed_issue"})
+
+    def test_two_tickets_for_one_item_is_a_conflict_and_the_stronger_route_wins(self):
+        self.gh["items"] = [pr(2, body=tracker_url(T1))]
+        self.tracker["tickets"] = [ticket(T1, "In review", body_urls=[gh_url(2)]),
+                                   ticket(T2, "In review", urls=[gh_url(2)])]
+        events = self.events()
+        ev = events[f"link_conflict:{REPO}#2:{T1},{T2}"]
+        self.assertEqual(ev["candidates"], [T1, T2])
+        self.assertEqual(ev["ticket"]["id"], T1)
+
+    def test_a_link_to_a_page_outside_the_data_source_is_not_made(self):
+        self.gh["items"] = [issue(3, body=tracker_url(T3))]
+        self.tracker["tickets"] = [ticket(T3, "Not started", in_data_source=False)]
+        self.assertIn(f"ticket_missing:{REPO}#3", self.events())
+
+    def test_a_deleted_ticket_is_ticket_gone(self):
+        self.gh["items"] = [issue(3)]
+        self.assertEqual(self.ledger("link", f"{REPO}#3", tracker_url(T3)).returncode, 0)
+        events = self.events()
+        self.assertEqual(events[f"ticket_gone:{REPO}#3:{T3}"]["reason"], "new")
+        self.assertNotIn(f"ticket_missing:{REPO}#3", events)
+
+
+class DecisionTest(BotHome):
+    def setUp(self):
+        super().setUp()
+        self.baseline()
+
+    def test_owner_link_wins_over_urls_and_reports_the_disagreement(self):
+        self.gh["items"] = [pr(2, body=tracker_url(T1))]
+        self.tracker["tickets"] = [ticket(T1, "In review", body_urls=[gh_url(2)]), ticket(T2, "In review")]
+        self.assertEqual(self.ledger("link", gh_url(2), T2).returncode, 0)
+        events = self.events()
+        self.assertIn(f"link_conflict:{REPO}#2:{T1},{T2}", events)
+        self.assertEqual(events[f"link_conflict:{REPO}#2:{T1},{T2}"]["linked_by"], "owner")
+
+    def test_none_silences_ticket_missing(self):
+        self.gh["items"] = [issue(3)]
+        self.assertEqual(self.ledger("none", f"{REPO}#3").returncode, 0)
+        self.assertEqual(self.events(), {})
+
+    def test_an_ai_link_replaces_ticket_missing_with_link_ai_unconfirmed(self):
+        self.gh["items"] = [issue(3)]
+        self.tracker["tickets"] = [ticket(T1, "Not started", body_urls=[gh_url(3, "issues")])]
+        self.assertIn(f"ticket_missing:{REPO}#3", self.events())
+        r = self.ledger("ai-link", f"{REPO}#3", tracker_url(T1), "same login timeout")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        events = self.events()
+        self.assertEqual(list(events), [f"link_ai_unconfirmed:{REPO}#3:{T1}"])
+        self.assertEqual(self.events(), {})
+
+    def test_ai_links_count_for_status_but_not_for_the_ticket_body(self):
+        self.gh["items"] = [pr(2)]
+        self.tracker["tickets"] = [ticket(T1, "Not started")]
+        self.events()
+        self.ledger("ai-link", f"{REPO}#2", T1, "same change")
+        events = self.events()
+        self.assertTrue(events[f"status_mismatch:{T1}:open_pr:Not started"]["by_ai"])
+        self.assertNotIn(f"pr_link_missing:{T1}:{REPO}#2", events)
+
+    def test_ai_link_refuses_an_owner_link_and_a_rejected_pair(self):
+        self.ledger("link", f"{REPO}#3", T1)
+        self.assertEqual(self.ledger("ai-link", f"{REPO}#3", T2, "x").returncode, 1)
+        self.ledger("unlink", f"{REPO}#3")
+        self.ledger("ai-link", f"{REPO}#3", T2, "x")
+        self.assertEqual(self.ledger("reject-ai", f"{REPO}#3").returncode, 0)
+        r = self.ledger("ai-link", f"{REPO}#3", T2, "x")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("rejected", r.stderr)
+        shown = json.loads(self.ledger("show").stdout)
+        self.assertEqual(shown["rejected"], {f"{REPO}#3": [T2]})
+        self.assertEqual(shown["links"], {})
+
+    def test_ledger_rejects_a_bad_item(self):
+        self.assertEqual(self.ledger("link", "not-an-item", T1).returncode, 2)
+
+
+class ScopeTest(BotHome):
+    def test_ignore_records_without_waking(self):
+        self.config["actions"] = {"ticket_missing": "ignore"}
+        self.write_config()
+        self.baseline()
+        self.gh["items"] = [issue(3)]
+        self.assertEqual(self.events(), {})
+        self.assertIn(f"ticket_missing:{REPO}#3", self.read("seen")["drifts"])
+
+    def test_merged_without_ticket_respects_ask_from(self):
+        self.config["ask_from"] = "2026-12-11"
+        self.write_config()
+        self.baseline()
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z"),
+                            pr(3, state="MERGED", merged_at="2026-12-01T00:00:00Z")]
+        events = self.events()
+        self.assertIn(f"merged_without_ticket:{REPO}#2", events)
+        self.assertNotIn(f"merged_without_ticket:{REPO}#3", events)
+        self.assertEqual(events[f"merged_without_ticket:{REPO}#2"]["items"][0]["body"], "")
+
+    def test_excluded_prs_are_never_checked(self):
+        self.config["repositories"][REPO]["exclude_prs"] = ["2"]
+        self.write_config()
+        self.baseline()
+        self.gh["items"] = [pr(2)]
+        self.assertEqual(self.events(), {})
+
+    def test_tracker_master_reports_tickets_without_items(self):
+        self.config["masters"] = {"existence": "tracker"}
+        self.config["actions"] = {"issue_missing": "notify"}
+        self.write_config()
+        self.baseline()
+        self.gh["items"] = [issue(3)]
+        self.tracker["tickets"] = [ticket(T1, "Not started")]
+        self.assertEqual(list(self.events()), [f"issue_missing:{T1}"])
+
+    def test_a_linked_merged_pr_is_read_from_the_cache_not_from_github(self):
+        self.baseline()
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z", body=tracker_url(T1))]
+        self.tracker["tickets"] = [ticket(T1, "Done", body_urls=[gh_url(2)])]
+        self.events()
+        self.gh["hidden"] = [f"{REPO}#2"]  # out of the search window now
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.calls(self.gh_log)[-1]["numbers"], [])
+        self.assertIn(f"{REPO}#2", self.read("observed")["links"])
+
+    def test_an_open_linked_pr_outside_the_search_is_read_by_number(self):
+        self.baseline()
+        self.ledger("link", f"{REPO}#8", T1)
+        self.gh["items"] = [pr(8)]
+        self.gh["hidden"] = [f"{REPO}#8"]
+        self.tracker["tickets"] = [ticket(T1, "Not started", body_urls=[gh_url(8)])]
+        self.assertIn(f"status_mismatch:{T1}:open_pr:Not started", self.events())
+        self.assertEqual(self.calls(self.gh_log)[-1]["numbers"], [f"{REPO}#8"])
+
+
+class RunTest(BotHome):
+    def test_dry_run_writes_nothing(self):
+        self.gh["items"] = [issue(3)]
+        r = self.precheck("--dry-run")
+        self.assertEqual(r.returncode, 1, r.stderr)  # no seen.json yet: the drift is not an event
+        self.assertIn(f"drift new  ticket_missing:{REPO}#3", r.stdout)
+        self.assertFalse(os.path.exists(self.state))
+        self.baseline()
+        before = {n: self.read(n) for n in ("seen", "observed", "last-run")}
+        self.gh["items"] = [issue(3), issue(4)]
+        r = self.precheck("--dry-run")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn(f"event notify ticket_missing:{REPO}#4", r.stdout)
+        self.assertEqual({n: self.read(n) for n in before}, before)
+        self.assertIsNone(self.read("pending"))
+
+    def test_busy_while_processing_and_stale_processing_is_dropped(self):
+        self.baseline()
+        os.makedirs(self.state, exist_ok=True)
+        processing = os.path.join(self.state, "processing.json")
+        with open(processing, "w") as f:
+            f.write("{}")
+        r = self.precheck()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("busy", r.stdout)
+        old = time.time() - 2 * 60 * 60
+        os.utime(processing, (old, old))
+        self.assertNotIn("busy", self.precheck().stdout)
+        self.assertFalse(os.path.exists(processing))
+
+    def test_unclaimed_events_carry_over(self):
+        self.baseline()
+        self.gh["items"] = [issue(3)]
+        self.assertEqual(self.precheck().returncode, 0)
+        pending = os.path.join(self.state, "pending.json")
+        old = time.time() - 30 * 60
+        os.utime(pending, (old, old))
+        self.gh["items"] = [issue(3), issue(4)]
+        self.assertEqual(self.precheck().returncode, 0)
+        keys = [e["key"] for e in self.read("pending")["events"]]
+        self.assertEqual(keys, [f"ticket_missing:{REPO}#3", f"ticket_missing:{REPO}#4"])
+
+    def test_state_claim_release_and_stop_acknowledgement(self):
+        self.baseline()
+        self.gh["items"] = [issue(3)]
+        self.precheck()
+        claimed = self.script("state.py", "claim")
+        self.assertEqual(claimed.returncode, 0)
+        self.assertIn("ticket_missing", claimed.stdout)
+        self.assertEqual(self.script("state.py", "claim").returncode, 1)
+        self.script("state.py", "release")
+        self.assertIsNone(self.read("processing"))
+
+    def assertStop(self, code, kind, text):
+        r = self.precheck()
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        self.assertIn(f"stopped ({code} {kind})", r.stdout)
+        self.assertIn(text, r.stdout)
+        stop = self.read("stop")
+        self.assertEqual((stop["code"], stop["reported"]), (code, False))
+
+    def test_config_stops_with_10(self):
+        self.config["actions"] = {"status_mismatch": "auto"}
+        self.write_config()
+        self.assertStop(10, "config", "auto is not available in this version")
+
+    def test_a_later_stage_key_stops_with_10(self):
+        self.config["holds"] = {"default_days": "14"}
+        self.write_config()
+        self.assertStop(10, "config", "holds: not available")
+
+    def test_a_missing_repository_stops_with_10(self):
+        self.gh["repos"] = []
+        self.assertStop(10, "config", "repository not found")
+
+    def test_gh_auth_stops_with_11(self):
+        self.gh["fail"] = {"exit": 4, "stderr": "gh auth login"}
+        self.assertStop(11, "auth", "gh auth login")
+
+    def test_gh_failure_stops_with_12(self):
+        self.gh["fail"] = {"exit": 1, "stderr": "HTTP 502"}
+        self.assertStop(12, "api", "HTTP 502")
+
+    def test_tracker_account_stops_with_13(self):
+        self.tracker["accounts"] = [{"name": "Other", "workspace": "Example Inc."}]
+        self.assertStop(13, "account", "no account named 'Example'")
+
+    def test_tracker_account_error_stops_with_13(self):
+        self.tracker["fail"] = {"list": {"kind": "account", "message": "link revoked"}}
+        self.assertStop(13, "account", "link revoked")
+
+    def test_schema_stops_with_14(self):
+        self.tracker["schema"]["properties"]["PR URL"] = "rich_text"
+        self.assertStop(14, "schema", "'PR URL' is a rich_text property, not url")
+
+    def test_a_status_the_data_source_lacks_stops_with_14(self):
+        self.tracker["schema"]["status_options"] = ["Not started", "Done", "Archived", "Operating"]
+        self.assertStop(14, "schema", "'In progress' is not a status")
+
+    def test_adapter_crash_stops_with_15(self):
+        self.tracker["fail"] = {"find_by_url": "crash"}
+        self.baseline_without_find()
+        self.gh["items"] = [issue(3)]
+        self.assertStop(15, "adapter", "find_by_url exited 1")
+
+    def baseline_without_find(self):
+        r = self.precheck()
+        self.assertEqual(r.returncode, 1, r.stdout)
+
+    def test_a_stop_wakes_the_agent_once(self):
+        self.gh["fail"] = {"exit": 1, "stderr": "HTTP 502"}
+        wrapper = os.path.join(SCRIPTS, "automation-precheck.sh")
+        self.script("precheck.py")  # writes the fixtures
+        run = lambda: subprocess.run([wrapper, self.home], capture_output=True, text=True, env=self.env())
+        self.assertEqual(run().returncode, 0)
+        self.assertEqual(self.script("state.py", "ack-stop").returncode, 0)
+        self.assertEqual(run().returncode, 1)
+        self.gh.pop("fail")
+        self.script("state.py", "show")
+        self.assertEqual(run().returncode, 1)  # baseline
+        self.assertIsNone(self.read("stop"))
+
+
+class InstallTest(unittest.TestCase):
+    def test_install_links_and_copies_once(self):
+        home = tempfile.mkdtemp(prefix="harvest-install.")
+        self.addCleanup(shutil.rmtree, home)
+        install = os.path.join(AUTOMATION, "install.sh")
+        first = subprocess.run([install, home], capture_output=True, text=True)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(os.path.realpath(os.path.join(home, "scripts", "harvest")), os.path.realpath(SCRIPTS))
+        self.assertTrue(os.path.exists(os.path.join(home, "skills", "harvest", "SKILL.md")))
+        self.assertTrue(os.path.exists(os.path.join(home, "config", "harvest.yaml")))
+        second = subprocess.run([install, home], capture_output=True, text=True)
+        self.assertEqual(second.returncode, 0)
+        self.assertIn("kept", second.stdout)
+
+    def test_the_example_config_parses(self):
+        sys.path.insert(0, SCRIPTS)
+        import harvest
+        with open(os.path.join(AUTOMATION, "config.example.yaml"), encoding="utf-8") as f:
+            cfg = harvest.parse_config(harvest.parse_yaml(f.read()), "/bot")
+        self.assertEqual(cfg.repositories[0].name, "example-org/example-app")
+        self.assertTrue(set(cfg.actions.values()) <= {"notify", "ignore"})
+
+
+if __name__ == "__main__":
+    unittest.main()

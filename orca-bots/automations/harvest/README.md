@@ -1,0 +1,180 @@
+# harvest
+
+> **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
+
+An Automation in which an Orca Bot maps tracker tickets (Notion first) to GitHub issues and PRs, finds where the two disagree, and tells you. The name comes from a swarm that gathers things from many places.
+
+- A precheck (no LLM) runs on a schedule. It reads the issues and PRs in scope with one GitHub GraphQL call, reads the tickets through a tracker adapter, links each issue and PR to at most one ticket, and computes drift in three fields: `existence`, `status`, and `link`.
+- The Automation's agent wakes only for new drift. It follows `skills/harvest/SKILL.md`: it tries to link an item that has no ticket with AI, then reports the rest to you.
+- This version only reads. It never changes a ticket, an issue, or a PR. Every drift kind's action is `notify` or `ignore`.
+
+## Links
+
+A link goes from a GitHub issue or PR to one ticket. A ticket can have many. Titles are never compared. In order of strength:
+
+| `by` | How it is made | Kept in |
+|---|---|---|
+| `owner` | You tell the bot, and it runs `ledger.py link` (or `none`: this item has no ticket on purpose) | `decisions.json` |
+| `ai` | The agent judges an item and a ticket to be clearly the same work, and runs `ledger.py ai-link` | `decisions.json` |
+| `url` | The precheck finds it from URLs, every run | `observed.json` |
+
+URL routes, strongest first: the item's body has the ticket's URL; the ticket's URL properties or body have the item's URL; the adapter's `find_by_url` found the item's URL in a ticket; the issue is closed by a PR linked to the ticket; the PR closes an issue linked to the ticket. Only rows of the configured data source count. When URLs name two tickets, or disagree with your link, that is a `link_conflict`.
+
+## Drift kinds
+
+| Kind | Field | Default | When |
+|---|---|---|---|
+| `ticket_missing` | existence | `notify` | An open issue or PR in scope has no ticket (`masters.existence: github`) |
+| `merged_without_ticket` | existence | `notify` | A PR in scope landed with no ticket, on or after `ask_from` |
+| `issue_missing` | existence | `ignore` | A ticket in scope has no issue or PR (`masters.existence: tracker`) |
+| `ticket_gone` | existence | `notify` | A linked ticket was deleted or left the data source |
+| `status_mismatch` | status | `notify` | The ticket's status is not in `status_map[<ticket state>].allowed` |
+| `all_prs_closed` | status | `notify` | Every PR on the ticket closed without merging, and its status is not a landed one |
+| `issue_left_open` | status | `notify` | A landed PR says it closes an issue that is still open, and no other open PR will close it |
+| `pr_link_missing` | link | `notify` | An open or landed PR linked to the ticket (not by AI) is not in the ticket's URL properties or body |
+| `link_ai_unconfirmed` | link | `notify` | The agent linked an item with AI; tell the bot if it is wrong |
+| `link_conflict` | link | `notify` | See [Links](#links) |
+
+Each drift wakes the agent once. A drift that goes away and comes back wakes it again.
+
+### PR and ticket states
+
+A PR is `draft`, `open`, `closed`, or `landed` (merged into a branch that matches `landed_bases`). A PR merged into another PR's branch takes that PR's state, up to 3 deep. If that PR merged before it, or the chain loops or breaks, the state is `unknown`.
+
+A ticket's state comes from all its items: `open_pr` if any PR is open, else `draft` if any PR is a draft, else no state if any is `unknown`, else `landed` if any landed, else `all_closed` if it has PRs. With no PR, an open issue makes `no_pr` and an issue closed as completed makes `landed`. AI links count here.
+
+## Requirements
+
+- Python 3 (standard library only)
+- The GitHub CLI (`gh`), logged in with `gh auth login` as you
+- Codex with a Notion connector, for the bundled adapter (see `orca-bots/lib/codex_connector`)
+- The Orca CLI (`orca`)
+
+## Install
+
+```bash
+orca-bots/automations/harvest/install.sh ~/.orca/bots/<bot>
+```
+
+- Creates links to this folder at `<bot home>/skills/harvest` and `<bot home>/scripts/harvest`.
+- Copies `config.example.yaml` to `<bot home>/config/harvest.yaml` if that file does not exist.
+- Gives the same result however many times it runs. It never writes where a file other than its link already exists.
+
+## Configuration
+
+Edit `<bot home>/config/harvest.yaml`. The comments in `config.example.yaml` explain each key.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `repositories.<OWNER/REPO>` | none (required) | `issues` and `prs` are search qualifiers for what is in scope (default `assignee:@me` and `author:@me`, `""` reads none), `exclude_prs` lists PR numbers never checked, `window_days` (14) keeps closed issues and closed or merged PRs that recent |
+| `landed_bases` | `^main$` | Regexes for the branches where a merged PR has landed |
+| `follow_parent_pr` | `"true"` | A PR merged into another PR's branch takes that PR's state |
+| `tracker` | none (required) | The adapter, the Codex link, the data source, and the property names. `url_properties` are read for GitHub links. `scope.exclude_statuses` leaves those tickets out |
+| `masters` | `github`, `github_pr`, `github` | Who is right for `existence` (`github` or `tracker`), `status`, and `link` |
+| `status_map` | none | For each ticket state (`no_pr`, `draft`, `open_pr`, `landed`, `all_closed`), the statuses allowed. `set_to` is kept for a later version that writes |
+| `untracked_statuses` | none | Tickets in these statuses are never checked for status |
+| `actions` | as in [Drift kinds](#drift-kinds) | `notify` or `ignore` per kind. `ask`, `auto`, and `skill:<name>` stop the precheck with exit code 10 in this version |
+| `ask_from` | none | `merged_without_ticket`, `all_prs_closed`, and `issue_left_open` skip items older than this date |
+| `state_dir` | `state/harvest` | Where the state files go, relative to the bot's home |
+
+The precheck checks every status you name against the data source and stops with exit code 14 if one is missing.
+
+Then run the precheck by hand once.
+
+```bash
+cd ~/.orca/bots/<bot>
+python3 scripts/harvest/precheck.py --home . --dry-run   # prints every drift and writes nothing
+python3 scripts/harvest/precheck.py --home .             # the baseline
+```
+
+The first real run records every drift there is now as already reported, prints the count per kind, and wakes nobody. Only drift after it wakes the agent.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Wrote `state/harvest/pending.json` |
+| 1 | Nothing to do, a run is in progress, or the baseline was recorded |
+| 2 | Usage error |
+| 10 | Config error, or a configured repository does not exist or is not readable |
+| 11 | `gh` is not logged in |
+| 12 | `gh` is missing or failed, or GitHub returned an error |
+| 13 | The tracker account: no Notion link in Codex, or the wrong name or workspace |
+| 14 | The data source lacks a configured property or status, or a property has the wrong type |
+| 15 | The adapter or Codex failed |
+
+When it stops with 10 or above, the reason stays in `state/harvest/stop.json`.
+
+## What one run costs
+
+| Call | Count |
+|---|---|
+| GitHub GraphQL: the searches (open and recently closed issues, open and recently closed PRs, 100 each, newest first) and a check that each repository exists | 1 |
+| GitHub GraphQL: linked issues and PRs the searches did not return and that are not closed in the cache, and the issues landed PRs close | 0 or 1 |
+| GitHub GraphQL: the branch a merged PR went into, per stack level | 0 to 3 |
+| Tracker: `accounts`, `schema`, `list` | 3 |
+| Tracker: `get` (linked tickets that `list` left out), `find_by_url` (new items with no link; a miss is asked again the next day), `body` (tickets whose PR links must be checked; read again when the ticket changes) | 0 to 3 |
+
+Measured on one repository with 54 to 80 issues and PRs in scope: one GraphQL call costing 4 rate-limit points, so a run every 15 minutes uses under 400 points a day of the 5000 an hour. The precheck prints a warning when a search has more than 100 results. Each tracker call starts Codex; set the precheck timeout to 120 seconds. `last-run.json` keeps the counts of the last run.
+
+## Register the Automation
+
+```bash
+orca automations create --bot <bot> --name "Harvest" \
+  --trigger "*/15 * * * *" \
+  --precheck-timeout 120 \
+  --precheck "$HOME/.orca/bots/<bot>/scripts/harvest/automation-precheck.sh $HOME/.orca/bots/<bot>" \
+  --prompt "/harvest"
+```
+
+`automation-precheck.sh` wakes the agent only for new drift, or when the precheck has newly stopped. The agent tells you the stop reason once.
+
+## pending.json
+
+```json
+{
+  "generated_at": "2026-12-14T01:00:00+00:00",
+  "events": [
+    {
+      "key": "status_mismatch:3f2a...:open_pr:Not started",
+      "kind": "status_mismatch",
+      "field": "status",
+      "action": "notify",
+      "ticket": {"id": "3f2a...", "url": "...", "title": "Fix login timeout", "status": "Not started"},
+      "items": [{"key": "example-org/example-app#34", "url": "...", "title": "...", "state": "OPEN",
+                 "pr_state": "open", "base": "main"}],
+      "links": {"example-org/example-app#34": {"ticket": "3f2a...", "by": "url", "route": "item_body"}},
+      "ticket_state": "open_pr", "allowed": ["In progress", "In review", "Paused"], "set_to": "In review",
+      "by_ai": false,
+      "reason": "new"
+    }
+  ],
+  "stats": {"github_calls": 1, "github_points": 4, "tracker_calls": 4}
+}
+```
+
+A `ticket_missing` or `merged_without_ticket` event whose item the agent has not tried to link with this body has `"ai_try": true` and the first 4000 characters of the body.
+
+## State files
+
+All in `state/harvest/`. Each file has one writer.
+
+| File | Written by | Holds |
+|---|---|---|
+| `decisions.json` | `ledger.py` only | Your links and `none`s, the AI's links, and AI links you rejected |
+| `observed.json` | the precheck only | URL links, a cache of issues and PRs, `find_by_url` results, the GitHub URLs in ticket bodies, and the items the AI has tried |
+| `seen.json` | the precheck only | The drift there is now, and when each was first seen |
+| `pending.json` | the precheck | The events of one run, waiting for the agent |
+| `processing.json` | `state.py claim` | The events the agent is working on |
+| `stop.json` | the precheck | Why it stopped, and whether the agent told you |
+| `last-run.json` | the precheck | Counts, API calls, and time of the last run |
+
+## Tracker adapters
+
+`tracker.adapter: notion-codex` uses `scripts/notion_adapter.py`, which calls only Notion's read tools through Codex. Another tracker needs an executable that takes `--home DIR <op>`, reads JSON on stdin, and writes JSON on stdout. On failure it exits 1 with `{"error": {"kind", "message"}}`; `kind` `account` stops the precheck with 13, `schema` with 14, anything else with 15. The ops and their shapes are in the docstring of `scripts/notion_adapter.py`. `schema` returns a `url_pattern` regex whose `id` group finds a ticket id in a GitHub body. Ticket ids compare without case or dashes.
+
+## Tests
+
+```bash
+./dev/test-harvest.sh
+```
+
+They never call GitHub or Notion. `tests/fake_gh.py` stands in for `gh`, `tests/fake_tracker.py` for the adapter, and an in-memory server for Codex.
