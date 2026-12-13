@@ -3,14 +3,10 @@
 
     state.py [--home DIR] claim                                   pending.json -> processing.json, printed
     state.py [--home DIR] mark <id> in_progress|done|stopped [--item N]
-    state.py [--home DIR] ask <id> unclear_category|feature_request <question>
-                                                                  the ticket waits for the owner's answer
-    state.py [--home DIR] queue <id>                              a bug or performance ticket waits for a worker
+    state.py [--home DIR] label <id> [<label>]                    acts on the ticket's label: fix and improve
+                                                                  queue it for a worker, skip records it skipped.
+                                                                  <label> only when precheck left it unlabeled
     state.py [--home DIR] next                                    starts the oldest queued ticket if a slot is free
-    state.py [--home DIR] skip <id> feature_request               a skipped scene: record the ticket, do nothing
-    state.py [--home DIR] answered <id>                           the owner answered; the wait is over
-    state.py [--home DIR] asks                                    open questions, each scene's mode, digest item
-    state.py [--home DIR] digest-item <N>|--clear                 the one item that holds the digest questions
     state.py [--home DIR] release                                 deletes processing.json
     state.py [--home DIR] ack-stop                                the owner has been told about stop.json
     state.py [--home DIR] unreported-stop                         exit 0 when stop.json is not reported yet
@@ -38,12 +34,12 @@ def claim(state):
 
 
 def snapshot(state, ticket_id):
-    """The ticket as processing.json has it, or None."""
+    """The ticket as processing.json has it, with the label precheck gave a new ticket, or None."""
     batch = ntb.read_json(state.processing) or {}
     candidates = batch.get("new", []) + [c["ticket"] for c in batch.get("changed", []) if c.get("ticket")]
     for t in candidates:
         if ntb.normalize_id(t.get("id", "")) == ticket_id:
-            return ntb.Ticket.from_dict(t).to_dict()
+            return dict(ntb.Ticket.from_dict(t).to_dict(), label=t.get("label"))
     return None
 
 
@@ -73,10 +69,10 @@ def mark(state, args):
         return 1
     if snap:
         record = dict(record, **{k: snap[k] for k in ("title", "url", "status", "assignees")})
-    record.update(outcome=outcome, item=item if item is not None else record.get("item"),
-                  commented=bool(record.get("commented")), updated=ntb.now_iso())
+        if snap["label"]:
+            record["label"] = snap["label"]
+    record.update(outcome=outcome, item=item if item is not None else record.get("item"), updated=ntb.now_iso())
     if outcome != ntb.IN_PROGRESS:
-        record.pop("ask", None)
         record.pop("worker", None)
     processed[ticket_id] = record
     ntb.write_json(state.processed, processed)
@@ -94,41 +90,40 @@ def in_progress_record(processed, raw_id):
     return ticket_id, record
 
 
-def scene_mode(home, scene):
-    """The configured mode of an ask scene, or raises SystemExit 10 on a config error."""
+def label(home, state, args):
+    if len(args) not in (1, 2):
+        return ntb.usage_exit(USAGE)
     try:
-        return ntb.load_config(home).ask[scene].mode
+        cfg = ntb.load_config(home)
     except ntb.ConfigError as e:
         print(e, file=sys.stderr)
-        raise SystemExit(10) from None
-
-
-def ask(home, state, args):
-    if len(args) != 3 or args[1] not in ntb.ASK_SCENES or not args[2].strip():
-        return ntb.usage_exit(USAGE)
-    if scene_mode(home, args[1]) == "skip":
-        print(f"ask.{args[1]}.mode is skip: run state.py skip {args[0]} {args[1]} instead", file=sys.stderr)
+        return 10
+    processed = ntb.read_json(state.processed, {}) or {}
+    ticket_id, record = in_progress_record(processed, args[0])
+    given = args[1] if len(args) == 2 else None
+    name = record.get("label")
+    if name and given and given != name:
+        print(f"{ticket_id} is labeled {name}; only an unlabeled ticket takes a label from the agent", file=sys.stderr)
         return 1
-    processed = ntb.read_json(state.processed, {}) or {}
-    ticket_id, record = in_progress_record(processed, args[0])
-    record.update(ask={"scene": args[1], "question": args[2], "since": ntb.now_iso()}, updated=ntb.now_iso())
-    ntb.write_json(state.processed, processed)
-    print(f"{ticket_id}: waits for the owner ({args[1]})")
-    return 0
-
-
-def queue(state, args):
-    if len(args) != 1:
-        return ntb.usage_exit(USAGE)
-    processed = ntb.read_json(state.processed, {}) or {}
-    ticket_id, record = in_progress_record(processed, args[0])
+    name = name or given
+    lab = cfg.label(name) if name else None
+    if lab is None:
+        names = ", ".join(lab.name for lab in cfg.labels)
+        print(f"{ticket_id}: pick one of the labels: {names}" if not name else f"{name} is not a label ({names})",
+              file=sys.stderr)
+        return 1
     if record.get("worker"):
-        print(f"{ticket_id}: already {record['worker']['state']}")
-        return 0
-    seq = 1 + max((r["worker"]["seq"] for r in processed.values() if r.get("worker")), default=0)
-    record.update(worker={"state": ntb.QUEUED, "seq": seq, "queued_at": ntb.now_iso()}, updated=ntb.now_iso())
+        print(f"{ticket_id}: already {record['worker']['state']}", file=sys.stderr)
+        return 1
+    record.update(label=lab.name, action=lab.action, updated=ntb.now_iso())
+    if lab.action == ntb.SKIP:
+        record.update(outcome=ntb.SKIPPED)
+    else:
+        seq = 1 + max((r["worker"]["seq"] for r in processed.values() if r.get("worker")), default=0)
+        record["worker"] = {"state": ntb.QUEUED, "seq": seq, "queued_at": ntb.now_iso()}
     ntb.write_json(state.processed, processed)
-    print(f"{ticket_id}: queued for a worker")
+    print(json.dumps({"id": ticket_id, "label": lab.name, "action": lab.action,
+                      "outcome": record["outcome"], "worker": (record.get("worker") or {}).get("state")}))
     return 0
 
 
@@ -152,62 +147,8 @@ def next_worker(home, state):
     record["updated"] = ntb.now_iso()
     ntb.write_json(state.processed, processed)
     print(json.dumps({"id": ticket_id, "title": record.get("title", ""), "url": record.get("url", ""),
-                      "item": record.get("item")}, ensure_ascii=False))
-    return 0
-
-
-def skip(home, state, args):
-    if len(args) != 2 or args[1] not in ntb.ASK_SCENES:
-        return ntb.usage_exit(USAGE)
-    mode = scene_mode(home, args[1])
-    if mode != "skip":
-        print(f"ask.{args[1]}.mode is {mode}, not skip: ask the owner with state.py ask", file=sys.stderr)
-        return 1
-    processed = ntb.read_json(state.processed, {}) or {}
-    ticket_id, record = in_progress_record(processed, args[0])
-    record.pop("ask", None)
-    record.update(outcome=ntb.SKIPPED, skipped_as=args[1], updated=ntb.now_iso())
-    ntb.write_json(state.processed, processed)
-    print(f"{ticket_id}: {args[1]} (skipped)")
-    return 0
-
-
-def answered(state, args):
-    if len(args) != 1:
-        return ntb.usage_exit(USAGE)
-    processed = ntb.read_json(state.processed, {}) or {}
-    ticket_id, record = in_progress_record(processed, args[0])
-    record.pop("ask", None)
-    record["updated"] = ntb.now_iso()
-    ntb.write_json(state.processed, processed)
-    print(f"{ticket_id}: answered")
-    return 0
-
-
-def asks(home, state):
-    try:
-        modes = {scene: a.mode for scene, a in ntb.load_config(home).ask.items()}
-    except ntb.ConfigError as e:
-        print(e, file=sys.stderr)
-        return 10
-    processed = ntb.read_json(state.processed, {}) or {}
-    out = [{"id": tid, "title": r.get("title", ""), "url": r.get("url", ""), "item": r.get("item"),
-            "scene": r["ask"]["scene"], "mode": modes[r["ask"]["scene"]], "question": r["ask"]["question"],
-            "since": r["ask"]["since"]}
-           for tid, r in sorted(processed.items(), key=lambda kv: kv[1].get("ask", {}).get("since", ""))
-           if r.get("ask") and r.get("outcome") == ntb.IN_PROGRESS]
-    digest = ntb.read_json(state.digest) or {}
-    print(json.dumps({"digest_item": digest.get("item"), "asks": out}, ensure_ascii=False, indent=2))
-    return 0
-
-
-def digest_item(state, args):
-    if args == ["--clear"]:
-        ntb.remove(state.digest)
-        return 0
-    if len(args) != 1 or not args[0].isdigit():
-        return ntb.usage_exit(USAGE)
-    ntb.write_json(state.digest, {"item": int(args[0])})
+                      "item": record.get("item"), "label": record.get("label"), "action": record.get("action")},
+                     ensure_ascii=False))
     return 0
 
 
@@ -231,20 +172,10 @@ def main(argv):
         return claim(state)
     if cmd == "mark":
         return mark(state, args)
-    if cmd == "ask":
-        return ask(home, state, args)
-    if cmd == "queue":
-        return queue(state, args)
+    if cmd == "label":
+        return label(home, state, args)
     if cmd == "next" and not args:
         return next_worker(home, state)
-    if cmd == "skip":
-        return skip(home, state, args)
-    if cmd == "answered":
-        return answered(state, args)
-    if cmd == "asks" and not args:
-        return asks(home, state)
-    if cmd == "digest-item":
-        return digest_item(state, args)
     if cmd == "release" and not args:
         ntb.remove(state.processing)
         return 0
@@ -255,7 +186,7 @@ def main(argv):
         return 0 if stop and not stop.get("reported") else 1
     if cmd == "show" and not args:
         print(json.dumps({name: ntb.read_json(getattr(state, name))
-                          for name in ("baseline", "processed", "pending", "processing", "stop", "digest")},
+                          for name in ("baseline", "processed", "pending", "processing", "stop")},
                          ensure_ascii=False, indent=2))
         return 0
     return ntb.usage_exit(USAGE)

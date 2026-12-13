@@ -4,7 +4,8 @@
     FAKE_CODEX_FIXTURE=fixture.json FAKE_CODEX_LOG=calls.jsonl fake_codex.py app-server
 
 The fixture holds "links", "data_source_id", "schema" {name: type}, "rows" [{id, title, status, assignees,
-in_data_source, props?: {name: value}}], and "history". Each tool call is appended to the log as one JSON line.
+in_data_source, props?: {name: value}, body?}], "history", and "upload_url" (where notion-create-file-upload
+sends the file). Each tool call is appended to the log as one JSON line.
 """
 import json
 import os
@@ -12,7 +13,7 @@ import sys
 
 PAGE_SIZE = 2
 TOOLS = ("notion.fetch", "notion.query-data-sources", "notion.notion-get-version-changes",
-         "notion.notion-create-comment", "notion.search")
+         "notion.notion-update-page", "notion.notion-create-file-upload", "notion.search")
 
 
 def load():
@@ -64,7 +65,8 @@ def call(fx, tool, args):
             return text_result("Could not find page", True)
         parent = fx["data_source_id"] if row.get("in_data_source", True) else "99999999-9999-9999-9999-999999999999"
         text = (f"<ancestor-path>collection://{parent}</ancestor-path>\n"
-                f"<properties>\n{json.dumps(props_of(fx, row))}\n</properties>\nbody of {row['title']}")
+                f"<properties>\n{json.dumps(props_of(fx, row))}\n</properties>\n"
+                f"<content>\n{row.get('body', 'body of ' + row['title'])}\n</content>")
         return text_result(json.dumps({"id": dashed(row["id"]), "title": row["title"], "text": text}))
     if tool == "notion.query-data-sources":
         data = args["data"]
@@ -87,8 +89,14 @@ def call(fx, tool, args):
         return text_result(json.dumps(out))
     if tool == "notion.notion-get-version-changes":
         return text_result(fx.get("history", "no changes"))
-    if tool == "notion.notion-create-comment":
-        return text_result(json.dumps({"id": "comment-1"}))
+    if tool == "notion.notion-update-page":
+        return text_result(json.dumps({"page_id": args["page_id"]}))
+    if tool == "notion.notion-create-file-upload":
+        upload_id = "upload-" + args["filename"]
+        return text_result(json.dumps({"file_upload_id": upload_id, "filename": args["filename"],
+                                       "content_type": args.get("content_type", "application/octet-stream"),
+                                       "upload_url": fx["upload_url"], "upload_method": "POST",
+                                       "upload_headers": {"X-Upload": upload_id}, "upload_form_field": "file"}))
     return text_result(f"{tool} is not faked", True)
 
 

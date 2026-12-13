@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 
 SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 LIB_DIR = os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib"))
@@ -18,16 +19,28 @@ DEFAULT_STATE_DIR = os.path.join("state", "notion-ticket-broker")
 BUNDLED_ADAPTER = os.path.join(SCRIPTS_DIR, "notion_codex_adapter.py")
 
 IN_PROGRESS, DONE, STOPPED, SKIPPED = "in_progress", "done", "stopped", "skipped"
-OUTCOMES = (IN_PROGRESS, DONE, STOPPED)  # what `state.py mark` sets; SKIPPED is set by `state.py skip`
+OUTCOMES = (IN_PROGRESS, DONE, STOPPED)  # what `state.py mark` sets; SKIPPED comes from a label whose action is skip
 BASELINE = "baseline"  # a ticket that was already there when `precheck.py --baseline` ran; never picked
 
-ASK_SCENES = ("unclear_category", "feature_request")
-ASK_MODES = {"unclear_category": ("digest", "each"), "feature_request": ("skip", "digest", "each")}
-ASK_DEFAULT_MODE = {"unclear_category": "digest", "feature_request": "skip"}
 DEFAULT_MAX_PARALLEL_WORKERS = 2
-QUEUED, RUNNING = "queued", "running"  # record["worker"]["state"] of a bug or performance ticket
-ASK_VIA_IMPLEMENTED = ("orca",)
-ASK_VIA_PLANNED = ("slack", "notion")
+QUEUED, RUNNING = "queued", "running"  # record["worker"]["state"] of a ticket labeled fix or improve
+
+# What a label makes the bot do: fix reproduces twice and fixes, improve records before and after and
+# changes, skip only records the ticket (no item, nothing written to Notion).
+FIX, IMPROVE, SKIP = "fix", "improve", "skip"
+ACTIONS = (FIX, IMPROVE, SKIP)
+DEFAULT_LABELS = (
+    ("bug", "意図どおりに動かない: エラー、誤った表示や結果、クラッシュ、フリーズ、以前は動いていたのに壊れた（デグレ）、"
+            "性能が壊れている", FIX),
+    ("improvement", "コードを変更して既存の動作をよくする。速く・軽くすることも含む", IMPROVE),
+    ("feature", "まだない機能を新しく追加する", SKIP),
+    ("verification", "コードを変えることが目的でないもの: 検証、計測、調査、手作業や運用の作業、設定や構成の変更、"
+                     "データの修正、調整・連絡", SKIP),
+)
+JEV_URL = "https://api.typesafe.ai/v1/systemone"
+JEV_MODEL = "jev-1.14.0"
+JEV_KEY_FILE = "~/.config/typesafe/api-key"
+JEV_TIMEOUT_SECONDS = 15
 
 
 # ---------------------------------------------------------------- YAML subset
@@ -137,10 +150,19 @@ class ConfigError(Exception):
 
 
 @dataclasses.dataclass(frozen=True)
-class Ask:
-    via: str
-    to: str
-    mode: str
+class Label:
+    name: str
+    description: str  # what Jev and the agent read to pick this label
+    action: str       # one of ACTIONS
+
+
+@dataclasses.dataclass(frozen=True)
+class Jev:
+    enabled: bool
+    api_key_file: str  # expanded path; the key itself is read only when a request is sent
+    url: str
+    model: str
+    timeout: float
 
 
 @dataclasses.dataclass(frozen=True)
@@ -159,15 +181,20 @@ class Config:
     repository: str
     state_dir: str
     max_parallel_workers: int
-    ask: dict
+    labels: tuple  # Label, in the configured order
+    jev: Jev
     adapter: str
+
+    def label(self, name):
+        return next((lab for lab in self.labels if lab.name == name), None)
 
 
 _KNOWN = {
-    "": {"codex", "notion", "repository", "state_dir", "max_parallel_workers", "ask", "adapter"},
+    "": {"codex", "notion", "repository", "state_dir", "max_parallel_workers", "labels", "jev", "adapter"},
     "codex": {"home", "link_name", "workspace_name"},
     "notion": {"data_source_id", "title_property", "status_property", "assignee_property",
                "assignee_user_id", "exclude_statuses", "include", "exclude"},
+    "jev": {"enabled", "api_key_file", "url", "model", "timeout_seconds"},
 }
 
 
@@ -188,10 +215,12 @@ def parse_config(data, home):
             return {}
         return value
 
-    sections = {"": data, "codex": section("codex"), "notion": section("notion")}
+    sections = {"": data, "codex": section("codex"), "notion": section("notion"), "jev": section("jev")}
     for name, keys in _KNOWN.items():
         for key in sections[name]:
-            if key not in keys:
+            if key == "ask" and not name:
+                problems.append("ask: no longer used; remove it (labels and their actions decide what happens)")
+            elif key not in keys:
                 problems.append(f"{name + '.' if name else ''}{key}: unknown key")
 
     def text(name, key, required=True, default=""):
@@ -235,31 +264,43 @@ def parse_config(data, home):
         problems.append(f"max_parallel_workers: must be a whole number of 1 or more, not {max_workers}")
         max_workers = str(DEFAULT_MAX_PARALLEL_WORKERS)
 
-    ask = {}
-    raw_ask = data.get("ask") or {}
-    if not isinstance(raw_ask, dict):
-        problems.append("ask: must be a mapping")
-        raw_ask = {}
-    for scene in raw_ask:
-        if scene not in ASK_SCENES:
-            problems.append(f"ask.{scene}: unknown scene (known: {', '.join(ASK_SCENES)})")
-    for scene in ASK_SCENES:
-        entry = raw_ask.get(scene) or {}
-        if not isinstance(entry, dict):
-            problems.append(f"ask.{scene}: must be a mapping")
-            entry = {}
-        for key in entry:
-            if key not in ("via", "to", "mode"):
-                problems.append(f"ask.{scene}.{key}: unknown key")
-        via, to = entry.get("via") or "orca", entry.get("to") or "owner"
-        mode = entry.get("mode") or ASK_DEFAULT_MODE[scene]
-        if mode not in ASK_MODES[scene]:
-            problems.append(f"ask.{scene}.mode: {mode} is not one of {', '.join(ASK_MODES[scene])}")
-        if via in ASK_VIA_PLANNED:
-            problems.append(f"ask.{scene}.via: {via} is not supported yet (only orca)")
-        elif via not in ASK_VIA_IMPLEMENTED:
-            problems.append(f"ask.{scene}.via: {via} is not one of orca, slack, notion")
-        ask[scene] = Ask(via=via, to=to, mode=mode)
+    labels = []
+    raw_labels = data.get("labels")
+    if raw_labels is None:
+        labels = [Label(*entry) for entry in DEFAULT_LABELS]
+    elif not isinstance(raw_labels, dict) or not raw_labels:
+        problems.append("labels: must be a mapping of label name to its description and action")
+    else:
+        for name, entry in raw_labels.items():
+            if not isinstance(entry, dict):
+                problems.append(f"labels.{name}: must be a mapping with description and action")
+                continue
+            for key in entry:
+                if key not in ("description", "action"):
+                    problems.append(f"labels.{name}.{key}: unknown key")
+            description, action = entry.get("description"), entry.get("action")
+            if not isinstance(description, str) or not description.strip():
+                problems.append(f"labels.{name}.description: missing")
+            if action not in ACTIONS:
+                problems.append(f"labels.{name}.action: {action} is not one of {', '.join(ACTIONS)}")
+            labels.append(Label(name, description or "", action))
+
+    enabled = text("jev", "enabled", required=False, default="false").lower()
+    if enabled not in ("true", "false"):
+        problems.append(f"jev.enabled: must be true or false, not {enabled}")
+    timeout = text("jev", "timeout_seconds", required=False, default=str(JEV_TIMEOUT_SECONDS))
+    if not timeout.isdigit() or int(timeout) < 1:
+        problems.append(f"jev.timeout_seconds: must be a whole number of 1 or more, not {timeout}")
+        timeout = str(JEV_TIMEOUT_SECONDS)
+    jev_url = text("jev", "url", required=False, default=JEV_URL)
+    u = urllib.parse.urlparse(jev_url)
+    if not (u.scheme == "https" or (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost"))):
+        problems.append(f"jev.url: must be https (the API key goes with it), not {jev_url}")
+    jev = Jev(enabled=enabled == "true",
+              api_key_file=os.path.expanduser(text("jev", "api_key_file", required=False, default=JEV_KEY_FILE)),
+              url=jev_url,
+              model=text("jev", "model", required=False, default=JEV_MODEL),
+              timeout=float(timeout))
 
     cfg = Config(
         codex_home=text("codex", "home", required=False),
@@ -276,7 +317,8 @@ def parse_config(data, home):
         repository=text("", "repository"),
         state_dir=os.path.join(home, text("", "state_dir", required=False, default=DEFAULT_STATE_DIR)),
         max_parallel_workers=int(max_workers),
-        ask=ask,
+        labels=tuple(labels),
+        jev=jev,
         adapter=text("", "adapter", required=False),
     )
     if problems:
@@ -383,7 +425,6 @@ class State:
         self.processing = os.path.join(state_dir, "processing.json")
         self.stop = os.path.join(state_dir, "stop.json")
         self.baseline = os.path.join(state_dir, "baseline.json")
-        self.digest = os.path.join(state_dir, "digest.json")
 
 
 def workers(processed, state):

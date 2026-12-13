@@ -3,12 +3,14 @@
 Every test runs the real scripts as subprocesses in a temporary bot home and asserts exit codes,
 state files, and output. Run: python3 -m unittest discover -s tests (dev/test-notion-ticket-broker.sh).
 """
+import http.server
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -32,8 +34,6 @@ def base_config():
                    "exclude_statuses": ["Done", "Canceled"]},
         "repository": "example-org/example-app",
         "state_dir": "state/notion-ticket-broker",
-        "ask": {"unclear_category": {"via": "orca", "to": "owner"},
-                "feature_request": {"via": "orca", "to": "owner"}},
         "adapter": "",
     }
 
@@ -128,12 +128,14 @@ class BotHome(unittest.TestCase):
         self.assertEqual(self.run_script("state.py", "release").returncode, 0)
         return batch
 
-    def comments(self):
+    def calls(self, tool):
         if not os.path.exists(self.log):
             return []
         with open(self.log) as f:
-            calls = [json.loads(line) for line in f]
-        return [c for c in calls if c["tool"] == "notion.notion-create-comment"]
+            return [c for c in (json.loads(line) for line in f) if c["tool"] == tool]
+
+    def appends(self):
+        return self.calls("notion.notion-update-page")
 
 
 class Picking(BotHome):
@@ -168,7 +170,6 @@ class Picking(BotHome):
         processed = self.state_file("processed.json")
         self.assertEqual(processed[A]["outcome"], "in_progress")
         self.assertEqual(processed[A]["item"], 1)
-        self.assertFalse(processed[A]["commented"])
         r = self.precheck()
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("nothing to do", r.stdout)
@@ -282,7 +283,7 @@ class Workers(BotHome):
 
     def queue(self, *ids):
         for t in ids:
-            r = self.run_script("state.py", "queue", t)
+            r = self.run_script("state.py", "label", t, "bug")
             self.assertEqual(r.returncode, 0, r.stderr)
 
     def next(self):
@@ -314,7 +315,7 @@ class Workers(BotHome):
     def test_a_queued_ticket_is_never_started_twice(self):
         self.queue(A)
         self.assertEqual(self.next(), A)
-        self.queue(A)
+        self.assertEqual(self.run_script("state.py", "label", A, "bug").returncode, 1)
         self.assertEqual(self.state_file("processed.json")[A]["worker"]["state"], "running")
         self.assertIsNone(self.next())
         self.queue(D)
@@ -403,120 +404,6 @@ class PropertyFilters(BotHome):
         self.assertIn("notion.include.Priority: must be a non-empty list", r.stdout)
 
 
-class Asks(BotHome):
-    def test_feature_requests_are_skipped_by_default(self):
-        self.precheck()
-        self.take_all()
-        r = self.run_script("state.py", "ask", A, "feature_request", "Build it?")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("state.py skip", r.stderr)
-        r = self.run_script("state.py", "skip", A, "feature_request")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        record = self.state_file("processed.json")[A]
-        self.assertEqual((record["outcome"], record["skipped_as"]), ("skipped", "feature_request"))
-        self.assertEqual(json.loads(self.run_script("state.py", "asks").stdout)["asks"], [])
-        self.assertEqual(self.comment_on(A).returncode, 3, "no comment on a skipped ticket")
-        self.edit_rows(**{A: {"status": "In review"}})
-        self.assertEqual(self.precheck().returncode, 1, "a skipped ticket is never picked again")
-
-    def test_skip_is_refused_when_the_scene_asks(self):
-        cfg = base_config()
-        cfg["ask"]["feature_request"]["mode"] = "digest"
-        self.write_config(cfg)
-        self.precheck()
-        self.take_all()
-        r = self.run_script("state.py", "skip", A, "feature_request")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("not skip", r.stderr)
-        self.assertEqual(self.run_script("state.py", "skip", A, "unclear_category").returncode, 1)
-        self.assertEqual(self.run_script("state.py", "ask", A, "feature_request", "Build it?").returncode, 0)
-
-    def test_unclear_category_cannot_be_skipped(self):
-        cfg = base_config()
-        cfg["ask"]["unclear_category"]["mode"] = "skip"
-        self.write_config(cfg)
-        r = self.precheck()
-        self.assertEqual(r.returncode, 10, r.stdout)
-        self.assertIn("ask.unclear_category.mode: skip is not one of digest, each", r.stdout)
-
-    def test_ask_modes_can_be_digest_or_each(self):
-        cfg = base_config()
-        cfg["ask"]["feature_request"]["mode"] = "each"
-        self.write_config(cfg)
-        self.precheck()
-        self.take_all()
-        self.run_script("state.py", "mark", A, "in_progress", "--item", "9")
-        self.assertEqual(self.run_script("state.py", "ask", A, "feature_request", "Build it?").returncode, 0)
-        self.assertEqual(self.run_script("state.py", "ask", D, "unclear_category", "Bug or request?").returncode, 0)
-        r = self.run_script("state.py", "asks")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        asks = {a["id"]: a for a in json.loads(r.stdout)["asks"]}
-        self.assertEqual((asks[A]["mode"], asks[A]["item"], asks[A]["question"]), ("each", 9, "Build it?"))
-        self.assertEqual((asks[D]["mode"], asks[D]["scene"]), ("digest", "unclear_category"))
-
-    def test_answered_and_finished_tickets_leave_the_open_questions(self):
-        self.precheck()
-        self.take_all()
-        for t in (A, D, E):
-            self.run_script("state.py", "ask", t, "unclear_category", "Bug or request?")
-        self.assertEqual(self.run_script("state.py", "answered", A).returncode, 0)
-        self.run_script("state.py", "mark", D, "stopped")
-        self.assertEqual([a["id"] for a in json.loads(self.run_script("state.py", "asks").stdout)["asks"]], [E])
-
-    def test_the_digest_item_is_kept_apart_from_the_tickets(self):
-        self.precheck()
-        self.take_all()
-        self.assertIsNone(json.loads(self.run_script("state.py", "asks").stdout)["digest_item"])
-        self.assertEqual(self.run_script("state.py", "digest-item", "7").returncode, 0)
-        self.run_script("state.py", "ask", A, "unclear_category", "Bug or request?")
-        asks = json.loads(self.run_script("state.py", "asks").stdout)
-        self.assertEqual((asks["digest_item"], asks["asks"][0]["item"]), (7, 1))
-        self.assertEqual(self.run_script("state.py", "digest-item", "--clear").returncode, 0)
-        self.assertIsNone(json.loads(self.run_script("state.py", "asks").stdout)["digest_item"])
-        self.assertEqual(self.run_script("state.py", "digest-item", "x").returncode, 2)
-
-    def test_a_ticket_left_without_an_item_or_a_question_is_picked_again(self):
-        self.precheck()
-        batch = json.loads(self.run_script("state.py", "claim").stdout)
-        for t in batch["new"]:
-            self.run_script("state.py", "mark", t["id"], "in_progress")
-        self.run_script("state.py", "mark", A, "in_progress", "--item", "4")
-        self.run_script("state.py", "ask", D, "unclear_category", "Bug or request?")
-        self.run_script("state.py", "release")
-        self.edit_rows(**{E: {"status": "In review"}})
-        self.assertEqual(self.precheck().returncode, 0)
-        pending = self.state_file("pending.json")
-        self.assertEqual([t["id"] for t in pending["new"]], [E])
-        self.assertEqual(pending["changed"], [])
-
-    def test_only_an_in_progress_ticket_can_ask(self):
-        self.precheck()
-        self.take_all(outcome="done")
-        r = self.run_script("state.py", "ask", A, "unclear_category", "Bug or request?")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("not an in_progress ticket", r.stderr)
-        self.assertEqual(self.run_script("state.py", "ask", A, "other_scene", "?").returncode, 2)
-
-    def comment_on(self, page):
-        return self.run_script("notion_codex_adapter.py", "comment", stdin=json.dumps({"id": page, "text": "x"}))
-
-    def test_an_unknown_ask_key_stops(self):
-        cfg = base_config()
-        cfg["ask"]["unclear_category"]["mod"] = "each"
-        self.write_config(cfg)
-        r = self.precheck()
-        self.assertEqual(r.returncode, 10, r.stdout)
-        self.assertIn("ask.unclear_category.mod: unknown key", r.stdout)
-
-    def test_a_bad_mode_stops(self):
-        cfg = base_config()
-        cfg["ask"]["unclear_category"]["mode"] = "batch"
-        self.write_config(cfg)
-        r = self.precheck()
-        self.assertEqual(r.returncode, 10, r.stdout)
-        self.assertIn("ask.unclear_category.mode: batch is not one of digest, each", r.stdout)
-
-
 class Busy(BotHome):
     def age(self, name, seconds):
         path = os.path.join(self.state, name)
@@ -570,11 +457,11 @@ class Stops(BotHome):
         stop = self.assert_stop(10, "config", "repository: missing")
         self.assertIn("notion.assignee_user_id: missing", stop["message"])
 
-    def test_unsupported_ask_channel(self):
+    def test_the_removed_ask_section_says_to_remove_it(self):
         cfg = base_config()
-        cfg["ask"]["feature_request"]["via"] = "slack"
+        cfg["ask"] = {"feature_request": {"mode": "skip"}}
         self.write_config(cfg)
-        self.assert_stop(10, "config", "ask.feature_request.via: slack is not supported yet (only orca)")
+        self.assert_stop(10, "config", "ask: no longer used; remove it")
 
     def test_broken_yaml_names_the_line(self):
         with open(os.path.join(self.home, "config", "notion-ticket-broker.yaml"), "a") as f:
@@ -648,79 +535,376 @@ class AutomationPrecheck(BotHome):
         self.assertEqual(self.wake(), 0, "a different stop wakes the agent")
 
 
-class CommentGuard(BotHome):
-    def comment(self, page, text="Fixed in the linked PR."):
-        return self.run_script("notion_codex_adapter.py", "comment", stdin=json.dumps({"id": page, "text": text}))
+SECRET = "-".join(["fake", "jev", "value", "for", "tests"])
 
-    def test_comments_once_on_the_ticket_being_processed(self):
+
+class FakeServer:
+    """A local stand-in for Jev (POST /v1/systemone) and for Notion's upload URL (POST /upload)."""
+
+    def __init__(self):
+        self.answers = {}  # ticket title -> the label Jev answers ("bug" when unlisted)
+        self.mode = "ok"   # ok, error (HTTP 500 that echoes the Authorization header), slow, or redirect
+        self.requests, self.uploads, self.redirected = [], [], []
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                fake.redirected.append(self.headers.get("Authorization"))
+                return self.reply(200, {"answers": {"label": {"choice": "bug"}}})
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                if self.path == "/redirected":
+                    fake.redirected.append(self.headers.get("Authorization"))
+                    return self.reply(200, {"answers": {"label": {"choice": "bug"}}})
+                if self.path == "/upload":
+                    upload_id = self.headers.get("X-Upload")
+                    fake.uploads.append({"x_upload": upload_id, "body": body})
+                    return self.reply(200, {"file_upload_id": upload_id, "status": "uploaded",
+                                            "suggested_markdown": f'<file source="file-upload://{upload_id}" />'})
+                req = json.loads(body)
+                fake.requests.append({"auth": self.headers.get("Authorization"), "body": req})
+                if fake.mode == "slow":
+                    time.sleep(2.5)
+                if fake.mode == "redirect":
+                    self.send_response(302)
+                    self.send_header("Location", fake.url + "/redirected")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return None
+                if fake.mode == "error":
+                    return self.reply(500, {"echo": self.headers.get("Authorization")})
+                choice = fake.answers.get(req["state"]["title"], "bug")
+                return self.reply(200, {"model": req["model"], "answers": {"label": {"type": "choice",
+                                                                                      "choice": choice}}})
+
+            def reply(self, code, data):
+                out = json.dumps(data).encode()
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class JevHome(BotHome):
+    """Jev on, answered by FakeServer; tickets A (bug), D (improvement), E (feature), F (verification)."""
+
+    def setUp(self):
+        super().setUp()
+        self.jev = FakeServer()
+        self.addCleanup(self.jev.close)
+        self.key_file = os.path.join(self.home, "keys", "api-key")
+        os.makedirs(os.path.dirname(self.key_file))
+        with open(self.key_file, "w") as f:
+            f.write(SECRET + "\n")
+        self.fx["rows"] = [row(A, title="saving crashes"), row(D, title="make the list faster"),
+                           row(E, title="add an export button", props={}),
+                           row(F, title="check the access logs")]
+        self.fx["rows"][0]["body"] = "Pressing save shows an error."
+        self.write_fixture(self.fx)
+        self.jev.answers = {"saving crashes": "bug", "make the list faster": "improvement",
+                            "add an export button": "feature", "check the access logs": "verification"}
+        self.write_config(self.jev_config())
+
+    def jev_config(self, **jev):
+        cfg = base_config()
+        cfg["jev"] = dict({"enabled": "true", "api_key_file": self.key_file,
+                           "url": self.jev.url + "/v1/systemone", "timeout_seconds": "1"}, **jev)
+        return cfg
+
+    def run_script(self, name, *args, stdin=""):
+        r = super().run_script(name, *args, stdin=stdin)
+        self.__dict__.setdefault("outputs", []).append(r.stdout + r.stderr)
+        return r
+
+    def pending_labels(self):
+        return {t["id"]: (t["label"], t["action"]) for t in self.state_file("pending.json")["new"]}
+
+    def test_labels_send_bugs_to_fix_improvements_to_improve_and_skip_the_rest(self):
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.pending_labels(), {A: ("bug", "fix"), D: ("improvement", "improve")})
+        processed = self.state_file("processed.json")
+        self.assertEqual({t: (processed[t]["outcome"], processed[t]["label"]) for t in (E, F)},
+                         {E: ("skipped", "feature"), F: ("skipped", "verification")})
+        self.assertNotIn(A, processed, "fix and improve tickets are left to the agent")
+        self.assertEqual(self.appends(), [])
+        sent = {q["body"]["state"]["title"]: q for q in self.jev.requests}
+        self.assertEqual(sent["saving crashes"]["body"]["state"]["body"], "Pressing save shows an error.")
+        self.assertEqual(sent["saving crashes"]["auth"], "Bearer " + SECRET)
+        criteria = sent["saving crashes"]["body"]["questions"]["label"]["criteria"]
+        self.assertEqual(list(criteria), ["bug", "improvement", "feature", "verification"])
+        self.assertIn("検証", criteria["verification"])
+        self.assertEqual(sent["saving crashes"]["body"]["model"], "jev-1.14.0")
+        self.take_all()
+        self.assertEqual(self.precheck().returncode, 1, "skipped tickets are never picked again")
+
+    def test_only_skipped_tickets_do_not_wake_the_agent(self):
+        self.fx["rows"] = [r for r in self.fx["rows"] if r["id"] in (E, F)]
+        self.write_fixture(self.fx)
+        self.assertEqual(self.precheck().returncode, 1)
+        self.assertEqual(self.state_file("processed.json")[E]["outcome"], "skipped")
+        self.assertEqual(self.run_script("automation-precheck.sh", self.home).returncode, 1)
+
+    def test_a_jev_error_leaves_the_tickets_unlabeled_and_the_agent_picks(self):
+        self.jev.mode = "error"
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("HTTP 500", r.stdout)
+        self.assertEqual(self.pending_labels(), {t: (None, None) for t in (A, D, E, F)})
+        self.assertEqual(len(self.jev.requests), 1, "one failure stops asking Jev for this run")
+        self.run_script("state.py", "claim")
+        for t in (A, E):
+            self.run_script("state.py", "mark", t, "in_progress")
+        r = self.run_script("state.py", "label", A)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("pick one of the labels: bug, improvement, feature, verification", r.stderr)
+        self.assertEqual(self.run_script("state.py", "label", A, "chore").returncode, 1)
+        self.assertEqual(json.loads(self.run_script("state.py", "label", A, "improvement").stdout)["worker"], "queued")
+        self.assertEqual(json.loads(self.run_script("state.py", "label", E, "feature").stdout)["outcome"], "skipped")
+        processed = self.state_file("processed.json")
+        self.assertEqual((processed[A]["action"], processed[E]["outcome"]), ("improve", "skipped"))
+        self.assertEqual(json.loads(self.run_script("state.py", "next").stdout)["action"], "improve")
+
+    def test_a_jev_timeout_leaves_the_tickets_unlabeled(self):
+        self.jev.mode = "slow"
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.pending_labels(), {t: (None, None) for t in (A, D, E, F)})
+
+    def test_a_redirect_is_not_followed_with_the_key(self):
+        self.jev.mode = "redirect"
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual(self.jev.redirected, [])
+        self.assertEqual(self.pending_labels()[A], (None, None))
+
+    def test_the_key_goes_only_over_https(self):
+        self.write_config(self.jev_config(url="http://jev.example.com/v1/systemone"))
+        r = self.precheck()
+        self.assertEqual(r.returncode, 10, r.stdout)
+        self.assertIn("jev.url: must be https", r.stdout)
+
+    def test_the_agent_cannot_relabel_a_ticket_jev_labeled(self):
+        self.precheck()
+        self.run_script("state.py", "claim")
+        self.run_script("state.py", "mark", A, "in_progress")
+        r = self.run_script("state.py", "label", A, "feature")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("labeled bug", r.stderr)
+        out = json.loads(self.run_script("state.py", "label", A).stdout)
+        self.assertEqual((out["label"], out["action"], out["worker"]), ("bug", "fix", "queued"))
+
+    def test_enabled_without_a_key_stops_and_names_where_the_key_goes(self):
+        for content in (None, "  \n"):
+            os.remove(self.key_file) if os.path.exists(self.key_file) else None
+            if content is not None:
+                with open(self.key_file, "w") as f:
+                    f.write(content)
+            r = self.precheck()
+            self.assertEqual(r.returncode, 15, r.stdout + r.stderr)
+            self.assertIn("stopped (15 jev_key): jev.enabled is true but no typesafe API key is registered at "
+                          + self.key_file, r.stdout)
+            self.assertEqual(self.state_file("stop.json")["kind"], "jev_key")
+            self.assertIsNone(self.state_file("pending.json"))
+        self.assertEqual(self.jev.requests, [])
+        self.assertEqual(self.run_script("automation-precheck.sh", self.home).returncode, 0, "tells the owner once")
+        self.assertEqual(self.run_script("precheck.py", "--baseline").returncode, 0, "the baseline needs no key")
+
+    def test_the_key_never_appears_in_output_or_state(self):
+        self.jev.mode = "error"
+        self.precheck()
+        os.remove(os.path.join(self.state, "pending.json"))
+        self.jev.mode = "ok"
+        self.precheck()
+        self.assertTrue(self.jev.requests and all(q["auth"] == "Bearer " + SECRET for q in self.jev.requests))
+        for out in self.outputs:
+            self.assertNotIn(SECRET, out)
+        for name in os.listdir(self.state):
+            with open(os.path.join(self.state, name)) as f:
+                self.assertNotIn(SECRET, f.read(), name)
+
+    def test_labels_and_their_actions_are_configurable(self):
+        cfg = self.jev_config()
+        cfg["labels"] = {"defect": {"description": "it is broken", "action": "improve"},
+                         "chore": {"description": "no code change", "action": "skip"}}
+        self.write_config(cfg)
+        self.jev.answers = {"saving crashes": "defect", "make the list faster": "chore",
+                            "add an export button": "defect", "check the access logs": "chore"}
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual(self.pending_labels(), {A: ("defect", "improve"), E: ("defect", "improve")})
+        self.assertEqual(self.state_file("processed.json")[D]["label"], "chore")
+        self.assertEqual(self.jev.requests[0]["body"]["questions"]["label"]["criteria"],
+                         {"defect": "it is broken", "chore": "no code change"})
+
+    def test_a_label_jev_did_not_offer_counts_as_an_error(self):
+        self.jev.answers["saving crashes"] = "question"
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual(self.pending_labels()[A], (None, None))
+
+    def test_a_bad_label_config_stops(self):
+        cfg = self.jev_config(enabled="yes")
+        cfg["labels"] = {"bug": {"description": "broken", "action": "later"}, "other": {"action": "skip"}}
+        self.write_config(cfg)
+        r = self.precheck()
+        self.assertEqual(r.returncode, 10, r.stdout)
+        for needle in ("labels.bug.action: later is not one of fix, improve, skip",
+                       "labels.other.description: missing", "jev.enabled: must be true or false"):
+            self.assertIn(needle, r.stdout)
+
+    def test_jev_off_sends_nothing_and_the_agent_labels(self):
+        os.remove(self.key_file)
+        self.write_config(base_config())
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.pending_labels(), {t: (None, None) for t in (A, D, E, F)})
+        self.assertEqual(self.jev.requests, [])
+        self.assertEqual([lab["name"] for lab in self.state_file("pending.json")["labels"]],
+                         ["bug", "improvement", "feature", "verification"])
+
+
+class AppendGuard(BotHome):
+    """A is in_progress with a running worker; D and E are in_progress without one."""
+
+    def setUp(self):
+        super().setUp()
+        self.uploads = FakeServer()
+        self.addCleanup(self.uploads.close)
+        self.fx["upload_url"] = self.uploads.url + "/upload"
+        self.write_fixture(self.fx)
         self.precheck()
         self.take_all()
-        r = self.comment(f"https://app.notion.com/p/{A}")
-        self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertEqual(json.loads(r.stdout), {"ok": True})
-        self.assertTrue(self.state_file("processed.json")[A]["commented"])
-        second = self.comment(A)
+        self.assertEqual(self.run_script("state.py", "label", A, "bug").returncode, 0)
+        self.assertEqual(json.loads(self.run_script("state.py", "next").stdout)["id"], A)
+        self.files = []
+        for name, data in (("before.png", b"\x89PNG fake"), ("after.mp4", b"fake video")):
+            path = os.path.join(self.home, name)
+            with open(path, "wb") as f:
+                f.write(data)
+            self.files.append(path)
+
+    def append(self, page, files=(), heading="Bot: reproduced and fixed", text="PR: https://example.com/pr/1"):
+        payload = {"id": page, "heading": heading, "text": text, "files": list(files)}
+        return self.run_script("notion_codex_adapter.py", "append", stdin=json.dumps(payload))
+
+    def raw_update(self, **args):
+        return self.run_script("notion_codex_adapter.py", "raw", "call", "notion.notion-update-page",
+                               "--args", json.dumps(args))
+
+    def test_appends_one_section_with_the_files_at_the_end_of_the_running_ticket(self):
+        r = self.append(f"https://app.notion.com/p/{A}", self.files)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout), {"ok": True, "files": 2})
+        [call] = self.appends()
+        args = call["arguments"]
+        self.assertEqual((args["page_id"], args["command"], args["position"]), (A, "insert_content", {"type": "end"}))
+        self.assertTrue(args["content"].startswith("## Bot: reproduced and fixed\n"))
+        self.assertIn("PR: https://example.com/pr/1", args["content"])
+        self.assertIn("file-upload://upload-before.png", args["content"])
+        self.assertIn("file-upload://upload-after.mp4", args["content"])
+        self.assertEqual(sorted(u["x_upload"] for u in self.uploads.uploads),
+                         ["upload-after.mp4", "upload-before.png"])
+        bodies = {u["x_upload"]: u["body"] for u in self.uploads.uploads}
+        self.assertIn(b"fake video", bodies["upload-after.mp4"])
+        self.assertIn(b"Content-Type: video/mp4", bodies["upload-after.mp4"], "a video is shown as a video")
+        self.assertIn(b"Content-Type: image/png", bodies["upload-before.png"])
+        second = self.append(A)
         self.assertEqual(second.returncode, 3)
-        self.assertEqual(json.loads(second.stdout)["error"]["kind"], "refused")
-        self.assertIn("already has its one comment", second.stdout)
-        self.assertEqual([c["arguments"]["page_id"] for c in self.comments()], [A])
+        self.assertIn("already has this worker's section", second.stdout)
+        self.assertEqual(len(self.appends()), 1)
 
-    def test_marking_again_keeps_the_comment_used(self):
-        self.precheck()
-        self.take_all()
-        self.assertEqual(self.comment(A).returncode, 0)
-        self.assertEqual(self.run_script("state.py", "mark", A, "in_progress").returncode, 0)
-        self.assertEqual(self.comment(A).returncode, 3)
-        self.assertEqual(len(self.comments()), 1)
-
-    def test_refuses_a_ticket_not_being_processed(self):
-        self.precheck()
-        self.take_all(outcome="done")
-        for page in (A, C):
-            r = self.comment(page)
+    def test_refuses_every_ticket_but_the_one_whose_worker_runs(self):
+        self.run_script("state.py", "mark", E, "done")
+        for page, needle in ((D, "no running worker"), (E, "not the ticket being processed"),
+                             (C, "not the ticket being processed")):
+            r = self.append(page, self.files)
             self.assertEqual(r.returncode, 3, r.stdout)
-            self.assertIn("not the ticket being processed", r.stdout)
-        self.assertEqual(self.comments(), [])
+            self.assertEqual(json.loads(r.stdout)["error"]["kind"], "refused")
+            self.assertIn(needle, r.stdout)
+        self.assertEqual((self.appends(), self.uploads.uploads), ([], []))
 
     def test_refuses_a_page_outside_the_data_source(self):
-        self.precheck()
-        self.take_all()
         self.edit_rows(**{A: {"in_data_source": False}})
-        r = self.comment(A)
+        r = self.append(A)
         self.assertEqual(r.returncode, 3, r.stdout)
         self.assertIn("not a row of the configured data source", r.stdout)
-        self.assertEqual(self.comments(), [])
+        self.assertEqual(self.appends(), [])
+
+    def test_uploads_only_images_and_videos(self):
+        r = self.append(A, [self.files[0], self.key_like()])
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("is not an image or a video", r.stdout)
+        self.assertEqual((self.calls("notion.notion-create-file-upload"), self.appends()), ([], []))
+
+    def key_like(self):
+        path = os.path.join(self.home, "api-key")
+        with open(path, "w") as f:
+            f.write("secret")
+        return path
+
+    def test_refuses_text_that_names_a_page_or_database(self):
+        for text in ('<page url="https://app.notion.com/p/' + C + '">x</page>', "< Database url=x>"):
+            r = self.append(A, text=text)
+            self.assertEqual(r.returncode, 3, r.stdout)
+            self.assertIn("would move it", r.stdout)
+            r = self.raw_update(page_id=A, command="insert_content", content="## h\n\n" + text)
+            self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(self.appends(), [])
+
+    def test_refuses_a_missing_file_before_uploading_anything(self):
+        r = self.append(A, self.files + [os.path.join(self.home, "nope.png")])
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("not a file", r.stdout)
+        self.assertEqual((self.calls("notion.notion-create-file-upload"), self.appends()), ([], []))
+
+    def test_raw_call_inserts_only_at_the_end_of_the_running_ticket(self):
+        for args, needle in (({"page_id": A, "command": "replace_content", "new_str": "x"}, "only page_id"),
+                             ({"page_id": A, "command": "update_content", "content": "## x"}, "insert_content"),
+                             ({"page_id": A, "command": "insert_content", "content": "## x",
+                               "position": {"type": "start"}}, "insert_content"),
+                             ({"page_id": A, "command": "insert_content", "content": "no heading"}, "## heading"),
+                             ({"page_id": D, "command": "insert_content", "content": "## x"}, "no running worker"),
+                             ({"page_id": f"https://www.notion.so/Other-{C}?v={A}", "command": "insert_content",
+                               "content": "## x"}, "not a URL")):
+            r = self.raw_update(**args)
+            self.assertEqual(r.returncode, 3, args)
+            self.assertIn(needle, r.stderr)
+        r = self.run_script("notion_codex_adapter.py", "raw", "call", "notion.notion-create-file-upload",
+                            "--args", json.dumps({"filename": "x.png"}))
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual(self.appends(), [])
+        r = self.raw_update(page_id=A, command="insert_content", content="## Bot\n\ndone")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.raw_update(page_id=A, command="insert_content", content="## again").returncode, 3)
+        self.assertEqual(len(self.appends()), 1)
 
     def test_raw_call_refuses_a_tool_outside_the_allowlist(self):
-        r = self.run_script("notion_codex_adapter.py", "raw", "call", "notion.search", "--args", "{}")
-        self.assertEqual(r.returncode, 3)
-        self.assertIn("notion.search is not allowed", r.stderr)
+        for tool in ("notion.search", "notion.notion-create-comment"):
+            r = self.run_script("notion_codex_adapter.py", "raw", "call", tool, "--args", "{}")
+            self.assertEqual(r.returncode, 3)
+            self.assertIn(f"{tool} is not allowed", r.stderr)
 
-    def test_raw_call_uses_the_same_comment_guard(self):
-        self.precheck()
-        self.take_all()
-        args = json.dumps({"page_id": C, "markdown": "hello"})
-        r = self.run_script("notion_codex_adapter.py", "raw", "call", "notion.notion-create-comment", "--args", args)
-        self.assertEqual(r.returncode, 3)
-        self.assertIn("not the ticket being processed", r.stderr)
-        args = json.dumps({"page_id": A, "markdown": "hello", "discussion_id": "discussion://elsewhere"})
-        r = self.run_script("notion_codex_adapter.py", "raw", "call", "notion.notion-create-comment", "--args", args)
-        self.assertEqual(r.returncode, 3)
-        self.assertIn("only page_id and markdown", r.stderr)
-        args = json.dumps({"page_id": A, "markdown": "hello"})
-        r = self.run_script("notion_codex_adapter.py", "raw", "call", "notion.notion-create-comment", "--args", args)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue(self.state_file("processed.json")[A]["commented"])
-        self.assertEqual(len(self.comments()), 1)
-
-    def test_fetch_and_history_refuse_a_page_outside_the_data_source(self):
+    def test_fetch_bodies_and_history_refuse_a_page_outside_the_data_source(self):
         self.edit_rows(**{C: {"in_data_source": False}})
-        for op in ("fetch", "history"):
-            r = self.run_script("notion_codex_adapter.py", op, stdin=json.dumps({"id": C}))
+        for op, payload in (("fetch", {"id": C}), ("history", {"id": C}), ("bodies", {"ids": [A, C]})):
+            r = self.run_script("notion_codex_adapter.py", op, stdin=json.dumps(payload))
             self.assertEqual(r.returncode, 3, r.stdout)
-        r = self.run_script("notion_codex_adapter.py", "fetch", stdin=json.dumps({"id": A}))
-        self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("body of ticket a", json.loads(r.stdout)["text"])
+        r = self.run_script("notion_codex_adapter.py", "bodies", stdin=json.dumps({"ids": [A]}))
+        self.assertEqual(json.loads(r.stdout), {"bodies": {A: "body of ticket a"}})
 
 
 class Install(unittest.TestCase):
@@ -756,6 +940,20 @@ class Install(unittest.TestCase):
                             "--home", self.bot], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 13, r.stdout + r.stderr)
         self.assertIn("cannot start /nonexistent/codex", r.stdout)
+
+    def test_the_example_labels_are_the_documented_defaults(self):
+        sys.path.insert(0, SCRIPTS)
+        import ntb
+        with open(os.path.join(AUTOMATION, "config.example.yaml")) as f:
+            text = f.read()
+        block = text[text.index("# labels:"):text.index("\njev:")]
+        uncommented = "\n".join(line[2:] for line in block.splitlines() if line.startswith("# ") and
+                                 (line.startswith("# labels:") or line.startswith("#  ")))
+        example = ntb.parse_yaml(text.replace(block, uncommented + "\n"))
+        defaults = ntb.parse_config(ntb.parse_yaml(text), self.bot)
+        self.assertEqual(ntb.parse_config(example, self.bot).labels, defaults.labels)
+        self.assertEqual([lab.action for lab in defaults.labels], ["fix", "improve", "skip", "skip"])
+        self.assertFalse(defaults.jev.enabled, "Jev is off by default")
 
     def test_refuses_to_replace_a_path_it_did_not_create(self):
         os.makedirs(os.path.join(self.bot, "skills", "notion-ticket-broker"))
