@@ -2,8 +2,8 @@
 set -uo pipefail
 
 # The --precheck command of the Orca Automation. Exit 0 wakes the agent, any
-# other exit skips this run. A stop wakes the agent once, to tell the owner,
-# until state.py ack-stop marks it reported.
+# other exit skips this run. A stop wakes the agent, to tell the owner, on
+# each run until state.py ack-stop marks it reported.
 #
 #   automation-precheck.sh [<bot home>]   (default: the current directory)
 

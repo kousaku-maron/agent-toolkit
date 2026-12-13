@@ -48,7 +48,7 @@ class Item:
 
     @property
     def terminal(self):
-        """A closed issue or a merged or closed PR, which the precheck reads from its cache."""
+        """A closed issue or a merged or closed PR."""
         return self.state in ("CLOSED", "MERGED")
 
     def to_dict(self):
@@ -275,6 +275,7 @@ def detect(cfg, items, pr_states, tickets, links, conflicts):
     fetched with `get`; a linked ticket absent from it was not checked this run."""
     drifts = []
     index = {k.lower(): k for k in items}
+    left_open = {}  # open issue key -> landed PRs that say they close it
     by_ticket = {}
     for key, link in links.items():
         if link.ticket:
@@ -302,15 +303,18 @@ def detect(cfg, items, pr_states, tickets, links, conflicts):
         if item.is_pr and pr_states.get(key) == LANDED and _after(item.merged_at, cfg.ask_from):
             for ref in item.closes:
                 issue = items.get(index.get(ref.lower(), ""))
-                if issue is None or issue.is_pr or issue.state != "OPEN":
-                    continue
-                issue_key = issue.key
-                pending = [p for p in issue.open_closers if p.lower() != key.lower()] + [
-                    p.key for p in items.values()
-                    if p.is_pr and p.state == "OPEN" and issue_key.lower() in {c.lower() for c in p.closes}]
-                if not pending:
-                    drifts.append(Drift(f"issue_left_open:{issue_key}", "issue_left_open",
-                                        links[issue_key].ticket if issue_key in links else None, (issue_key, key)))
+                if issue and not issue.is_pr and issue.state == "OPEN":
+                    left_open.setdefault(issue.key, []).append(key)
+
+    for issue_key, landed in sorted(left_open.items()):
+        issue = items[issue_key]
+        pending = list(issue.open_closers) + [
+            p.key for p in items.values()
+            if p.is_pr and p.state == "OPEN" and issue_key.lower() in {c.lower() for c in p.closes}]
+        if not pending:
+            link = links.get(issue_key)
+            drifts.append(Drift(f"issue_left_open:{issue_key}", "issue_left_open", link.ticket if link else None,
+                                (issue_key, *sorted(landed))))
 
     for tid, t in tickets.items():
         if not t.listed or t.status in cfg.untracked_statuses:

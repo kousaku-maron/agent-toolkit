@@ -3,11 +3,7 @@ set -euo pipefail
 
 # Tests what orca-bots/automations/harvest promises, against a fake gh
 # (tests/fake_gh.py), a fake tracker adapter (tests/fake_tracker.py), and an
-# in-memory Codex app-server, never the real GitHub or Notion: PR and ticket
-# states, the URL link routes and their order, owner, AI, and URL links, each
-# drift kind, the baseline, --dry-run, the busy rules, exit codes 10 to 15,
-# state.py, ledger.py, the Notion adapter, the Automation precheck wrapper,
-# and install.sh.
+# in-memory Codex app-server, never the real GitHub or Notion.
 #
 #   ./dev/test-harvest.sh
 

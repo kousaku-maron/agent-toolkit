@@ -18,7 +18,7 @@ Orca Bot の Automation で、トラッカーのチケット（まずは Notion�
 | `ai` | エージェントが item とチケットを「はっきり同じ作業」と判断し、`ledger.py ai-link` を実行する | `decisions.json` |
 | `url` | precheck が毎回 URL から見つける | `observed.json` |
 
-URL の経路（強い順）: item の本文にチケットの URL がある。チケットの URL プロパティか本文に item の URL がある。adapter の `find_by_url` がチケットの中に item の URL を見つけた。issue を閉じる PR がそのチケットに結びついている。PR が閉じる issue がそのチケットに結びついている。設定した data source の行だけを数える。URL が 2 つのチケットを指すとき、またはオーナーの結びつきと食い違うときは `link_conflict` になる。
+precheck は、範囲内の issue・PR、チケットに結びついたもの、一覧のチケットが名前を挙げているものを、検索の外でも読む。URL の経路（強い順）: item の本文にチケットの URL がある。チケットの URL プロパティか本文に item の URL がある。adapter の `find_by_url` がチケットの中に item の URL を見つけた。issue を閉じる PR がそのチケットに結びついている。PR が閉じる issue がそのチケットに結びついている。設定した data source の行だけを数える。URL が 2 つのチケットを指すとき、またはオーナーの結びつきと食い違うときは `link_conflict` になる。
 
 ## ずれの種類
 
@@ -35,7 +35,7 @@ URL の経路（強い順）: item の本文にチケットの URL がある。�
 | `link_ai_unconfirmed` | link | `notify` | エージェントが AI で結びつけた。違えば bot に伝える |
 | `link_conflict` | link | `notify` | [結びつき](#結びつき) を参照 |
 
-ずれ 1 つにつきエージェントを 1 回起こす。消えたずれがまた出たら、もう一度起こす。
+ずれ 1 つにつきエージェントを 1 回起こす。消えたずれがまた出たとき、`ignore` だった種類を `notify` に変えたときも、もう一度起こす。エージェントが途中で止まったら、60 分後の実行でそのイベントをもう一度出す。
 
 ### PR とチケットの状態
 
@@ -100,6 +100,7 @@ python3 scripts/harvest/precheck.py --home .             # baseline
 | 13 | トラッカーのアカウント: Codex に Notion 連携がない、名前かワークスペースが違う |
 | 14 | data source に設定したプロパティかステータスがない、またはプロパティの型が違う |
 | 15 | adapter か Codex が失敗した |
+| 16 | それ以外。状態ファイルが壊れたときなど（traceback は stderr に出る） |
 
 10 以上で止まったときは、理由が `state/harvest/stop.json` に残る。
 
@@ -108,7 +109,7 @@ python3 scripts/harvest/precheck.py --home .             # baseline
 | 呼び出し | 回数 |
 |---|---|
 | GitHub GraphQL: 検索（開いた issue、最近閉じた issue、開いた PR、最近閉じた PR。各 100 件、新しい順）と、各リポジトリがあるかの確認 | 1 |
-| GitHub GraphQL: 検索に出ず、キャッシュで閉じていない、結びついた issue・PR と、landed の PR が閉じる issue | 0 か 1 |
+| GitHub GraphQL: 検索に出なかった issue・PR（結びついたもの、チケットが名前を挙げたもの、範囲内の item が閉じるもの）のうち、キャッシュでまだ閉じていないもの。1 回 50 件 | ふつうは 0 か 1。初回は 50 件ごとに 1 |
 | GitHub GraphQL: マージされた PR の行き先のブランチ（積み重ねの 1 段ごと） | 0〜3 |
 | トラッカー: `accounts`、`schema`、`list` | 3 |
 | トラッカー: `get`（`list` に出ない結びつき先）、`find_by_url`（結びつきのない新しい item。見つからなければ翌日にもう一度）、`body`（PR のリンクを確かめるチケット。チケットが変わったら読み直す） | 0〜3 |

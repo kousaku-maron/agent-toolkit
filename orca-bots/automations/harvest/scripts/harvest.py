@@ -20,7 +20,6 @@ CONFIG_REL = os.path.join("config", "harvest.yaml")
 DEFAULT_STATE_DIR = os.path.join("state", "harvest")
 BUNDLED_ADAPTER = os.path.join(SCRIPTS_DIR, "notion_adapter.py")
 
-# ticket_state values (model.ticket_state) that status_map may name.
 TICKET_STATES = ("no_pr", "draft", "open_pr", "landed", "all_closed")
 
 # Drift kinds, the field each belongs to, and the default action.

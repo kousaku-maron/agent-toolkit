@@ -31,6 +31,7 @@ ALLOWED_TOOLS = frozenset({FETCH, QUERY, SEARCH})
 ID = r"[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}"
 URL_PATTERN = rf"https?://(?:[\w-]+\.)?notion\.(?:so|site|com)/[^\s)\]>\"'|]*?(?P<id>{ID})"
 MAX_CANDIDATES = 5  # pages read to confirm one search
+NOT_FOUND = re.compile(r"could not find|not found|does not exist|object_not_found", re.I)
 
 
 def option_names(prop):
@@ -58,7 +59,7 @@ class Notion(NotionSession):
                 "status_options": option_names(status), "url_pattern": URL_PATTERN}
 
     def edited_property(self):
-        """A last_edited_time property, read as updated_at so the precheck knows when to reread a body."""
+        """The name of a last_edited_time property, read as updated_at, or ""."""
         if self._edited is None:
             self._edited = next((n for n, p in self.raw_schema().items() if p.get("type") == "last_edited_time"), "")
         return self._edited
@@ -86,11 +87,14 @@ class Notion(NotionSession):
                             for r in self.query_rows(data) if r.get("url") and normalize_id(r["url"])]}
 
     def page(self, page_id):
-        """The fetched text of a page, or None when it does not exist. Cached for this process."""
+        """The fetched text of a page, or None when Notion says it does not exist. Cached for this process.
+        Any other fetch error fails the op, so a passing error never looks like a deleted ticket."""
         if page_id not in self._pages:
             try:
                 self._pages[page_id] = self.fetch_json(page_id).get("text", "")
-            except ToolError:
+            except ToolError as e:
+                if not NOT_FOUND.search(str(e)):
+                    raise Failure("adapter", f"fetching {page_id} failed: {e}") from None
                 self._pages[page_id] = None
         return self._pages[page_id]
 

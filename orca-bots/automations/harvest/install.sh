@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Installs harvest into an Orca Bot home: links the skill and the
 # scripts, and copies the example config when the bot has none. Rerunning it
-# changes nothing; it refuses to replace a path it did not create.
+# changes nothing; it refuses to replace anything but its own link.
 #
 #   install.sh <bot home>
 
@@ -15,7 +15,6 @@ HERE="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 BOT_HOME="$(CDPATH='' cd -- "$1" && pwd)" || { echo "install.sh: $1 is not a directory" >&2; exit 2; }
 
 link() {
-  # link <target> <link path>
   local target="$1" path="$2"
   if [[ -L "$path" && "$(readlink "$path")" == "$target" ]]; then
     echo "ok      $path"

@@ -240,6 +240,22 @@ class StatusTest(BotHome):
         ev = events[f"issue_left_open:{REPO}#9"]
         self.assertEqual([i["key"] for i in ev["items"]], [f"{REPO}#9", f"{REPO}#10"])
 
+    def test_two_landed_prs_closing_one_issue_report_it_once(self):
+        self.gh["items"] = [issue(9),
+                            pr(10, state="MERGED", base="release/1.0", merged_at="2026-12-12T00:00:00Z", body="Fixes #9"),
+                            pr(11, state="MERGED", base="release/2.0", merged_at="2026-12-12T00:00:00Z", body="Fixes #9")]
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        events = [e for e in self.read("pending")["events"] if e["kind"] == "issue_left_open"]
+        self.assertEqual([[i["key"] for i in e["items"]] for e in events], [[f"{REPO}#9", f"{REPO}#10", f"{REPO}#11"]])
+
+    def test_a_ticket_follows_a_pr_it_names_that_is_outside_the_search(self):
+        self.gh["items"] = [pr(9, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.gh["hidden"] = [f"{REPO}#9"]
+        self.tracker["tickets"] = [ticket(T1, "In progress", urls=[gh_url(9)])]
+        self.assertIn(f"status_mismatch:{T1}:landed:In progress", self.events())
+        self.assertEqual(self.calls(self.gh_log)[-1]["numbers"], [f"{REPO}#9"])
+
     def test_an_issue_with_another_open_pr_is_not_left_open(self):
         self.gh["items"] = [issue(9, closers=[(11, "OPEN")]),
                             pr(10, state="MERGED", base="release/1.0", merged_at="2026-12-12T00:00:00Z",
@@ -380,6 +396,17 @@ class ScopeTest(BotHome):
         self.assertEqual(self.events(), {})
         self.assertIn(f"ticket_missing:{REPO}#3", self.read("seen")["drifts"])
 
+    def test_switching_ignore_to_notify_reports_what_was_ignored(self):
+        self.config["actions"] = {"ticket_missing": "ignore"}
+        self.write_config()
+        self.baseline()
+        self.gh["items"] = [issue(3)]
+        self.assertEqual(self.events(), {})
+        self.config["actions"] = {}
+        self.write_config()
+        self.assertEqual(list(self.events()), [f"ticket_missing:{REPO}#3"])
+        self.assertEqual(self.events(), {})
+
     def test_merged_without_ticket_respects_ask_from(self):
         self.config["ask_from"] = "2026-12-11"
         self.write_config()
@@ -464,6 +491,23 @@ class RunTest(BotHome):
         os.utime(processing, (old, old))
         self.assertNotIn("busy", self.precheck().stdout)
         self.assertFalse(os.path.exists(processing))
+
+    def test_events_of_a_stale_processing_run_are_reported_again(self):
+        self.baseline()
+        self.gh["items"] = [issue(3)]
+        self.precheck()
+        self.assertEqual(self.script("state.py", "claim").returncode, 0)
+        processing = os.path.join(self.state, "processing.json")
+        old = time.time() - 2 * 60 * 60
+        os.utime(processing, (old, old))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([e["key"] for e in self.read("pending")["events"]], [f"ticket_missing:{REPO}#3"])
+
+    def test_a_corrupt_state_file_stops_with_16(self):
+        self.baseline()
+        with open(os.path.join(self.state, "seen.json"), "w") as f:
+            f.write("{")
+        self.assertStop(16, "internal", "JSONDecodeError")
 
     def test_unclaimed_events_carry_over(self):
         self.baseline()

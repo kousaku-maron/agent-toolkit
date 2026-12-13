@@ -8,7 +8,7 @@ The first run records every drift there is as already reported and wakes nobody.
 
 Exit codes: 0 wrote pending.json (with --dry-run: there are events); 1 nothing to do, busy, or baseline
 recorded; 2 usage; 10 config or a repository; 11 gh auth; 12 gh or GitHub; 13 tracker account;
-14 tracker schema; 15 adapter. A stop (10 and up) is printed as `stopped (<code> <kind>): <message>`
+14 tracker schema; 15 adapter; 16 anything else, such as a corrupt state file. A stop (10 and up) is printed as `stopped (<code> <kind>): <message>`
 and written to <state>/stop.json.
 """
 import dataclasses
@@ -18,13 +18,14 @@ import os
 import re
 import sys
 import time
+import traceback
 
 import harvest
 import model
 
 BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
-STOP_CODES = {"config": 10, "auth": 11, "api": 12, "account": 13, "schema": 14, "adapter": 15}
+STOP_CODES = {"config": 10, "auth": 11, "api": 12, "account": 13, "schema": 14, "adapter": 15, "internal": 16}
 PAGE = 100         # search results per kind and repository, newest first
 BATCH = 50         # aliases per by-number or parent query
 PARENT_DEPTH = 3   # PRs stacked deeper than this are unknown
@@ -236,38 +237,43 @@ def read_parents(reader, cfg, items):
 
 # ---------------------------------------------------------------- one run
 
+def age(path):
+    try:
+        return time.time() - os.path.getmtime(path)
+    except FileNotFoundError:
+        return None
+
+
 def busy(state):
-    """True while a run holds processing.json or is about to claim pending.json; drops a stale processing.json."""
-    def age(path):
-        try:
-            return time.time() - os.path.getmtime(path)
-        except FileNotFoundError:
-            return None
+    """(busy, events): busy while a run holds processing.json or is about to claim pending.json. A stale
+    processing.json is dropped and its events returned, to be reported again."""
     processing = age(state.processing)
     if processing is not None:
         if processing < BUSY_PROCESSING_SECONDS:
-            return True
+            return True, []
+        events = (harvest.read_json(state.processing) or {}).get("events", [])
         harvest.remove(state.processing)
+        return False, events
     pending = age(state.pending)
-    return pending is not None and pending < BUSY_PENDING_SECONDS
+    return pending is not None and pending < BUSY_PENDING_SECONDS, []
 
 
-def known_keys(cfg, decisions, observed, items):
-    """Item keys to read besides the search: items linked to a ticket, and the issues and PRs that in-scope
-    items name."""
+def known_keys(cfg, decisions, observed, items, tickets):
+    """Item keys to read besides the search: items linked to a ticket or named in a listed ticket, and the
+    issues and PRs that in-scope items name."""
     keys = {k for k, d in decisions.get("links", {}).items() if d.get("ticket")} | set(observed.get("links", {}))
+    keys |= harvest.github_keys(u for t in tickets.values() for u in t.urls)
     for it in items.values():
         keys.update(it.closes + it.closers)
     have = {k.lower() for k in items}
     return {k for k in keys if k.lower() not in have and cfg.repo(k.rsplit("#", 1)[0])}
 
 
-def read_universe(reader, cfg, decisions, observed, today):
+def read_universe(reader, cfg, decisions, observed, tickets, today):
     items, bodies = read_scope(reader, cfg, today)
-    cache = {k: model.Item.from_dict(d) for k, d in (observed.get("items") or {}).items()}
-    cached = {k.lower(): it for k, it in cache.items()}
+    cached = {k.lower(): model.Item.from_dict(d) for k, d in (observed.get("items") or {}).items()}
     fetch = set()
-    for key in known_keys(cfg, decisions, observed, items):
+    for key in known_keys(cfg, decisions, observed, items, tickets):
         hit = cached.get(key.lower())
         if hit and hit.terminal:
             items[hit.key] = hit
@@ -287,26 +293,16 @@ def body_fresh(cached, ticket, today):
     return cached.get("date") == today
 
 
-def read_tickets(reader, cfg, items, targets, observed, today):
-    """{id: Ticket}: every listed ticket, plus the ones items name or link to that `list` left out."""
+def list_tickets(reader, cfg, observed, today):
+    """{id: Ticket} of every listed ticket, with the GitHub URLs of its body when they are cached and current."""
     bodies = observed.get("bodies") or {}
-
-    def with_body(t):
+    tickets = {}
+    for entry in reader.adapter("list", {"exclude_statuses": list(cfg.exclude_statuses)}).get("tickets") or []:
+        t = ticket_from(entry, listed=True)
         cached = bodies.get(t.id)
         if body_fresh(cached, t, today):
-            return dataclasses.replace(t, urls=tuple(dict.fromkeys(t.urls + tuple(cached["urls"]))))
-        return t
-
-    listed = reader.adapter("list", {"exclude_statuses": list(cfg.exclude_statuses)})
-    tickets = {}
-    for entry in listed.get("tickets") or []:
-        t = with_body(ticket_from(entry, listed=True))
+            t = dataclasses.replace(t, urls=tuple(dict.fromkeys(t.urls + tuple(cached["urls"]))))
         tickets[t.id] = t
-    wanted = set(targets)
-    for it in items.values():
-        if it.in_scope or not it.terminal:
-            wanted.update(it.ticket_ids)
-    get_tickets(reader, tickets, wanted)
     return tickets
 
 
@@ -327,18 +323,22 @@ def could_drift(cfg, item, pr_states):
 
 def plan(reader, cfg, decisions, observed, today):
     """Reads GitHub and the tracker and returns what the run found. Only reads; writes nothing."""
-    items, bodies = read_universe(reader, cfg, decisions, observed, today)
+    tickets = list_tickets(reader, cfg, observed, today)
+    items, bodies = read_universe(reader, cfg, decisions, observed, tickets, today)
     parents = read_parents(reader, cfg, items)
     pr_states = {k: model.pr_state(cfg, it, parents) for k, it in items.items() if it.is_pr}
 
     decided = decisions.get("links", {})
     lowered = {k.lower(): it for k, it in items.items()}
-    targets = set()
+    wanted = set()  # tickets `list` left out that an item needs: linked ones, and ones named in a body
     for key, link in list(decided.items()) + list((observed.get("links") or {}).items()):
         it = lowered.get(key.lower())
         if link.get("ticket") and it and (it.in_scope or not it.terminal):
-            targets.add(link["ticket"])
-    tickets = read_tickets(reader, cfg, items, targets, observed, today)
+            wanted.add(link["ticket"])
+    for it in items.values():
+        if it.in_scope or not it.terminal:
+            wanted.update(it.ticket_ids)
+    get_tickets(reader, tickets, wanted)
 
     found_cache = dict(observed.get("find") or {})
     found = {k: v["ids"] for k, v in found_cache.items() if v.get("ids")}
@@ -407,7 +407,8 @@ def event(cfg, found, drift, observed):
 
 def run(home, cfg, state, dry_run):
     """Returns 0 or 1, or raises Stop."""
-    if not dry_run and busy(state):
+    is_busy, carried = busy(state) if not dry_run else (False, [])
+    if is_busy:
         print("busy: a run is in progress or about to start")
         return 1
     started = time.time()
@@ -423,12 +424,15 @@ def run(home, cfg, state, dry_run):
     drifts = found["drifts"]
     new_observed = found["observed"]
     previous = (seen or {}).get("drifts") or {}
-    new = [d for d in drifts if d.key not in previous]
+    # a drift is new when it was not there, or was there under ignore and is now reported
+    new = [d for d in drifts if d.key not in previous
+           or (previous[d.key].get("action") == harvest.IGNORE and cfg.actions[d.kind] != harvest.IGNORE)]
     events = [event(cfg, found, d, new_observed) for d in new if cfg.actions[d.kind] != harvest.IGNORE] \
         if seen is not None else []
     now = harvest.now_iso()
     new_seen = {"baseline_at": (seen or {}).get("baseline_at") or now,
-                "drifts": {d.key: previous.get(d.key) or {"first_seen": now} for d in drifts}}
+                "drifts": {d.key: {"first_seen": (previous.get(d.key) or {}).get("first_seen") or now,
+                                     "action": cfg.actions[d.kind]} for d in drifts}}
     stats = {"github_calls": reader.github_calls, "github_points": reader.github_points,
              "tracker_calls": reader.tracker_calls}
     last_run = dict(stats, at=now, seconds=round(time.time() - started, 1), items=len(found["items"]),
@@ -436,7 +440,7 @@ def run(home, cfg, state, dry_run):
 
     if dry_run:
         for d in drifts:
-            print(f"drift {'new ' if d.key not in previous else 'seen'} {d.key}")
+            print(f"drift {'new ' if d in new else 'seen'} {d.key}")
         for ev in events:
             print(f"event {ev['action']} {ev['key']}")
         print("stats " + json.dumps(last_run))
@@ -453,9 +457,9 @@ def run(home, cfg, state, dry_run):
         print(f"baseline: recorded {len(drifts)} drifts as reported ({detail}); only new ones wake the agent")
         return 1
 
-    stale = (harvest.read_json(state.pending) or {}).get("events", [])
-    keys = {e["key"] for e in events}
-    events = [e for e in stale if e["key"] not in keys] + events
+    fresh = {e["key"] for e in events}
+    stale = carried + (harvest.read_json(state.pending) or {}).get("events", [])
+    events = [e for e in {e["key"]: e for e in stale}.values() if e["key"] not in fresh] + events
     if not events:
         harvest.write_json(state.observed, new_observed)
         harvest.write_json(state.seen, new_seen)
@@ -490,7 +494,13 @@ def main(argv):
         except harvest.ConfigError as e:
             raise Stop("config", str(e)) from None
         state = harvest.State(cfg.state_dir)
-        code = run(home, cfg, state, dry_run)
+        try:
+            code = run(home, cfg, state, dry_run)
+        except Stop:
+            raise
+        except Exception as e:  # a corrupt state file or a malformed adapter answer: tell the owner
+            traceback.print_exc()
+            raise Stop("internal", f"{type(e).__name__}: {e}") from None
     except Stop as e:
         line = f"stopped ({e.code} {e.kind}): {e.message}"
         print(line)

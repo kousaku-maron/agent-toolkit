@@ -52,6 +52,8 @@ class FakeServer:
     def call_tool(self, tool, args):
         self.calls.append((tool, args))
         if tool == notion_adapter.FETCH:
+            if args["id"] == "e" * 32:
+                raise notion_adapter.ToolError("rate limited")
             if args["id"] not in self.pages:
                 raise notion_adapter.ToolError("Could not find page")
             return self.pages[args["id"]]
@@ -92,6 +94,11 @@ class AdapterTest(unittest.TestCase):
         self.assertTrue(got[P1]["in_data_source"])
         self.assertFalse(got[P2]["in_data_source"])
         self.assertTrue(got["d" * 32]["missing"])
+
+    def test_a_fetch_error_other_than_not_found_fails_instead_of_reporting_a_deleted_ticket(self):
+        with self.assertRaises(notion_adapter.Failure) as e:
+            self.n.get(["e" * 32])
+        self.assertEqual(e.exception.kind, "adapter")
 
     def test_find_by_url_confirms_the_url_on_a_row_of_the_data_source(self):
         self.assertEqual(self.n.find_by_url([PR_URL]), {"ids": {PR_URL: [P1]}})

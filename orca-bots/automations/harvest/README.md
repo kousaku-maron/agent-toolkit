@@ -18,7 +18,7 @@ A link goes from a GitHub issue or PR to one ticket. A ticket can have many. Tit
 | `ai` | The agent judges an item and a ticket to be clearly the same work, and runs `ledger.py ai-link` | `decisions.json` |
 | `url` | The precheck finds it from URLs, every run | `observed.json` |
 
-URL routes, strongest first: the item's body has the ticket's URL; the ticket's URL properties or body have the item's URL; the adapter's `find_by_url` found the item's URL in a ticket; the issue is closed by a PR linked to the ticket; the PR closes an issue linked to the ticket. Only rows of the configured data source count. When URLs name two tickets, or disagree with your link, that is a `link_conflict`.
+The precheck reads every issue and PR in scope, every one linked to a ticket, and every one a listed ticket names, even outside the searches. URL routes, strongest first: the item's body has the ticket's URL; the ticket's URL properties or body have the item's URL; the adapter's `find_by_url` found the item's URL in a ticket; the issue is closed by a PR linked to the ticket; the PR closes an issue linked to the ticket. Only rows of the configured data source count. When URLs name two tickets, or disagree with your link, that is a `link_conflict`.
 
 ## Drift kinds
 
@@ -35,7 +35,7 @@ URL routes, strongest first: the item's body has the ticket's URL; the ticket's 
 | `link_ai_unconfirmed` | link | `notify` | The agent linked an item with AI; tell the bot if it is wrong |
 | `link_conflict` | link | `notify` | See [Links](#links) |
 
-Each drift wakes the agent once. A drift that goes away and comes back wakes it again.
+Each drift wakes the agent once. A drift that goes away and comes back wakes it again, and so does one that was `ignore` when you switch it to `notify`. If the agent stops without finishing a run, the next run after 60 minutes reports its events again.
 
 ### PR and ticket states
 
@@ -100,6 +100,7 @@ The first real run records every drift there is now as already reported, prints 
 | 13 | The tracker account: no Notion link in Codex, or the wrong name or workspace |
 | 14 | The data source lacks a configured property or status, or a property has the wrong type |
 | 15 | The adapter or Codex failed |
+| 16 | Anything else, such as a corrupt state file (the traceback goes to stderr) |
 
 When it stops with 10 or above, the reason stays in `state/harvest/stop.json`.
 
@@ -108,7 +109,7 @@ When it stops with 10 or above, the reason stays in `state/harvest/stop.json`.
 | Call | Count |
 |---|---|
 | GitHub GraphQL: the searches (open and recently closed issues, open and recently closed PRs, 100 each, newest first) and a check that each repository exists | 1 |
-| GitHub GraphQL: linked issues and PRs the searches did not return and that are not closed in the cache, and the issues landed PRs close | 0 or 1 |
+| GitHub GraphQL: issues and PRs the searches did not return (linked or named in a ticket, or closed by an item in scope) that are not already closed in the cache, 50 per call | usually 0 or 1; on the first run, one per 50 such items |
 | GitHub GraphQL: the branch a merged PR went into, per stack level | 0 to 3 |
 | Tracker: `accounts`, `schema`, `list` | 3 |
 | Tracker: `get` (linked tickets that `list` left out), `find_by_url` (new items with no link; a miss is asked again the next day), `body` (tickets whose PR links must be checked; read again when the ticket changes) | 0 to 3 |
