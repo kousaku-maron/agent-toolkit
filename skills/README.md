@@ -11,10 +11,8 @@ Skills for coding agents, grouped into plugins in this repository's Claude Code 
 
 ## Install
 
-Replace `<owner>` with the GitHub account that holds this repository, then run:
-
 ```bash
-claude plugin marketplace add <owner>/agent-toolkit --scope user
+claude plugin marketplace add kousaku-maron/agent-toolkit --scope user
 claude plugin install mstack@agent-toolkit --scope user
 ```
 
@@ -62,7 +60,7 @@ rm -rf ~/.cache/agent-toolkit/capture
 The skills use the Agent Skills format, so Codex, Antigravity, Grok Build, and OpenCode read them too. The cursor.com docs for Cursor's agent and CLI now lead to Grok Build. Clone this repository, then link each skill folder into the folder the agent reads:
 
 ```bash
-git clone https://github.com/<owner>/agent-toolkit.git ~/agent-toolkit
+git clone https://github.com/kousaku-maron/agent-toolkit.git ~/agent-toolkit
 mkdir -p ~/.agents/skills
 for s in capture pr-summary; do
   ln -s ~/agent-toolkit/skills/mstack/skills/$s ~/.agents/skills/$s
