@@ -21,8 +21,8 @@ const clip = (text: string) => (text.length > INPUT_MAX ? `${text.slice(0, INPUT
 
 /** The request, then the last reply when there is one. */
 export function titleInput(request: TitleRequest): string {
-  const reply = request.lastReply === undefined ? [] : ["", "Last reply:", clip(request.lastReply)];
-  return ["First request:", clip(request.firstPrompt), ...reply].join("\n");
+  const reply = request.lastReply === undefined ? [] : ["", "最後の返事:", clip(request.lastReply)];
+  return ["最初の依頼:", clip(request.firstPrompt), ...reply].join("\n");
 }
 
 /**

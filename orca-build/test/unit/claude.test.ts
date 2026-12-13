@@ -75,9 +75,9 @@ describe("titleInput", () => {
   it("cuts long prompts and leaves out a missing last reply", () => {
     const input = titleInput({ key: "k", firstPrompt: "あ".repeat(5000), lastReply: undefined });
     expect(input.length).toBeLessThan(2200);
-    expect(input).not.toContain("Last reply");
-    expect(titleInput(request)).toBe("First request:\nログインを直して\n\nLast reply:\n直しました");
-    expect(titleInput({ ...request, lastReply: undefined })).toBe("First request:\nログインを直して");
+    expect(input).not.toContain("最後の返事");
+    expect(titleInput(request)).toBe("最初の依頼:\nログインを直して\n\n最後の返事:\n直しました");
+    expect(titleInput({ ...request, lastReply: undefined })).toBe("最初の依頼:\nログインを直して");
   });
 });
 
