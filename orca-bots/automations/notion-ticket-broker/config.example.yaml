@@ -1,0 +1,30 @@
+# notion-ticket-broker の設定。install.sh が <bot home>/config/notion-ticket-broker.yaml にコピーする。
+# 値はすべて例。自分の環境の値に書き換える。
+
+codex:
+  home: ""                      # このボットが使う CODEX_HOME。空なら Codex の既定
+  link_name: "Example"          # Codex の Notion 連携の名前（notion_codex_adapter.py raw links notion で確かめる）
+  workspace_name: "Example Inc."  # その連携のワークスペース名。空なら確かめない
+
+notion:
+  data_source_id: "00000000-0000-0000-0000-000000000000"
+  title_property: "Name"
+  status_property: "Status"
+  assignee_property: "Assignee"
+  assignee_user_id: "00000000-0000-0000-0000-000000000000"   # チケットを受け持つ人（オーナー）
+  exclude_statuses:
+    - Done
+    - Canceled
+
+repository: "example-org/example-app"   # 直すリポジトリ（gh の OWNER/REPO）
+state_dir: "state/notion-ticket-broker"  # ボットのホームからの相対パス
+
+ask:
+  unclear_category:             # バグか要望か決められないとき
+    via: orca                   # orca だけ使える（slack と notion はまだない）
+    to: owner
+  feature_request:              # 要望だったとき
+    via: orca
+    to: owner
+
+adapter: ""                     # 空なら同梱の Codex 版。差し替えるときは実行ファイルのパス
