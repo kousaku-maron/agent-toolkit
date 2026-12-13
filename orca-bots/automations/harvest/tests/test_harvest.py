@@ -417,6 +417,14 @@ class ScopeTest(BotHome):
         self.assertEqual(self.calls(self.gh_log)[-1]["numbers"], [])
         self.assertIn(f"{REPO}#2", self.read("observed")["links"])
 
+    def test_an_item_with_no_ticket_on_purpose_is_not_read_by_number(self):
+        self.baseline()
+        self.ledger("none", f"{REPO}#8")
+        self.gh["items"] = [issue(8)]
+        self.gh["hidden"] = [f"{REPO}#8"]
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.calls(self.gh_log)[-1]["numbers"], [])
+
     def test_an_open_linked_pr_outside_the_search_is_read_by_number(self):
         self.baseline()
         self.ledger("link", f"{REPO}#8", T1)

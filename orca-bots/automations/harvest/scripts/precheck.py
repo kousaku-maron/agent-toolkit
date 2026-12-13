@@ -11,6 +11,7 @@ recorded; 2 usage; 10 config or a repository; 11 gh auth; 12 gh or GitHub; 13 tr
 14 tracker schema; 15 adapter. A stop (10 and up) is printed as `stopped (<code> <kind>): <message>`
 and written to <state>/stop.json.
 """
+import dataclasses
 import datetime
 import json
 import os
@@ -74,8 +75,6 @@ class Reader:
             raise Stop(kind, f"{op}: {e.message}") from None
 
     def ticket_ids(self, body):
-        if not self.id_pattern:
-            return []
         return [harvest.normalize_ticket_id(m.group("id")) for m in self.id_pattern.finditer(body or "")]
 
     def item(self, node, in_scope):
@@ -182,7 +181,7 @@ def read_scope(reader, cfg, today):
 
 def excluded(cfg, node):
     repo = cfg.repo(node["repository"]["nameWithOwner"])
-    return node.get("__typename") == "PullRequest" and repo is not None and int(node["number"]) in repo.exclude_prs
+    return node.get("__typename") == "PullRequest" and int(node["number"]) in repo.exclude_prs
 
 
 def read_numbers(reader, cfg, keys):
@@ -254,8 +253,9 @@ def busy(state):
 
 
 def known_keys(cfg, decisions, observed, items):
-    """Item keys to read besides the search: linked items, and the issues and PRs that in-scope items name."""
-    keys = set(decisions.get("links", {})) | set(observed.get("links", {}))
+    """Item keys to read besides the search: items linked to a ticket, and the issues and PRs that in-scope
+    items name."""
+    keys = {k for k, d in decisions.get("links", {}).items() if d.get("ticket")} | set(observed.get("links", {}))
     for it in items.values():
         keys.update(it.closes + it.closers)
     have = {k.lower() for k in items}
@@ -294,7 +294,7 @@ def read_tickets(reader, cfg, items, targets, observed, today):
     def with_body(t):
         cached = bodies.get(t.id)
         if body_fresh(cached, t, today):
-            return model.Ticket(**dict(t.__dict__, urls=tuple(dict.fromkeys(t.urls + tuple(cached["urls"])))))
+            return dataclasses.replace(t, urls=tuple(dict.fromkeys(t.urls + tuple(cached["urls"]))))
         return t
 
     listed = reader.adapter("list", {"exclude_statuses": list(cfg.exclude_statuses)})
@@ -364,7 +364,7 @@ def plan(reader, cfg, decisions, observed, today):
             urls = tuple((read.get(tid) or {}).get("urls") or ())
             body_cache[tid] = {"updated_at": tickets[tid].updated_at, "date": today, "urls": list(urls)}
             t = tickets[tid]
-            tickets[tid] = model.Ticket(**dict(t.__dict__, urls=tuple(dict.fromkeys(t.urls + urls))))
+            tickets[tid] = dataclasses.replace(t, urls=tuple(dict.fromkeys(t.urls + urls)))
         links, conflicts = model.resolve_links(items, tickets, decided, found)
 
     drifts = model.detect(cfg, items, pr_states, tickets, links, conflicts)
