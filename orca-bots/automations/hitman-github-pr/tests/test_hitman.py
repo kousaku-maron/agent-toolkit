@@ -317,6 +317,10 @@ class Stops(BotHome):
         self.assertEqual(self.precheck().returncode, 12)
         self.write_fixture(dict(self.fx, fail={"exit": 0, "stdout": "not json"}))
         self.assertEqual(self.precheck().returncode, 12)
+        quoted = {"data": {"search": {"nodes": [{"body": "Bad credentials? run gh auth login"}]}},
+                  "errors": [{"type": "INTERNAL", "message": "Something went wrong"}]}
+        self.write_fixture(dict(self.fx, fail={"exit": 1, "stdout": json.dumps(quoted), "stderr": "gh: Something went wrong"}))
+        self.assertEqual(self.precheck().returncode, 12, "a body that quotes an auth error is not an auth stop")
 
     def test_a_missing_repository_stops_with_10_naming_it(self):
         self.write_config(dict(base_config(), repositories=[REPO, "example-org/typo"]))
