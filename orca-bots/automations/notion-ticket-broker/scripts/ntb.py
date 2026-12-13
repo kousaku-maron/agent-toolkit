@@ -24,7 +24,8 @@ BASELINE = "baseline"  # a ticket that was already there when `precheck.py --bas
 ASK_SCENES = ("unclear_category", "feature_request")
 ASK_MODES = {"unclear_category": ("digest", "each"), "feature_request": ("skip", "digest", "each")}
 ASK_DEFAULT_MODE = {"unclear_category": "digest", "feature_request": "skip"}
-DEFAULT_MAX_NEW_PER_RUN = 3
+DEFAULT_MAX_PARALLEL_WORKERS = 2
+QUEUED, RUNNING = "queued", "running"  # record["worker"]["state"] of a bug or performance ticket
 ASK_VIA_IMPLEMENTED = ("orca",)
 ASK_VIA_PLANNED = ("slack", "notion")
 
@@ -157,13 +158,13 @@ class Config:
     exclude: dict  # property name -> tuple of values; a ticket with one of them is skipped
     repository: str
     state_dir: str
-    max_new_per_run: int
+    max_parallel_workers: int
     ask: dict
     adapter: str
 
 
 _KNOWN = {
-    "": {"codex", "notion", "repository", "state_dir", "max_new_per_run", "ask", "adapter"},
+    "": {"codex", "notion", "repository", "state_dir", "max_parallel_workers", "ask", "adapter"},
     "codex": {"home", "link_name", "workspace_name"},
     "notion": {"data_source_id", "title_property", "status_property", "assignee_property",
                "assignee_user_id", "exclude_statuses", "include", "exclude"},
@@ -229,10 +230,10 @@ def parse_config(data, home):
             out[name] = tuple("" if v is None else str(v) for v in values)
         return out
 
-    max_new = text("", "max_new_per_run", required=False, default=str(DEFAULT_MAX_NEW_PER_RUN))
-    if not max_new.isdigit() or int(max_new) < 1:
-        problems.append(f"max_new_per_run: must be a whole number of 1 or more, not {max_new}")
-        max_new = str(DEFAULT_MAX_NEW_PER_RUN)
+    max_workers = text("", "max_parallel_workers", required=False, default=str(DEFAULT_MAX_PARALLEL_WORKERS))
+    if not max_workers.isdigit() or int(max_workers) < 1:
+        problems.append(f"max_parallel_workers: must be a whole number of 1 or more, not {max_workers}")
+        max_workers = str(DEFAULT_MAX_PARALLEL_WORKERS)
 
     ask = {}
     raw_ask = data.get("ask") or {}
@@ -274,7 +275,7 @@ def parse_config(data, home):
         exclude=property_values("exclude"),
         repository=text("", "repository"),
         state_dir=os.path.join(home, text("", "state_dir", required=False, default=DEFAULT_STATE_DIR)),
-        max_new_per_run=int(max_new),
+        max_parallel_workers=int(max_workers),
         ask=ask,
         adapter=text("", "adapter", required=False),
     )
@@ -383,6 +384,13 @@ class State:
         self.stop = os.path.join(state_dir, "stop.json")
         self.baseline = os.path.join(state_dir, "baseline.json")
         self.digest = os.path.join(state_dir, "digest.json")
+
+
+def workers(processed, state):
+    """[(id, record)] of in_progress tickets whose worker is in `state`, oldest queued first."""
+    found = [(tid, r) for tid, r in processed.items()
+             if r.get("outcome") == IN_PROGRESS and (r.get("worker") or {}).get("state") == state]
+    return sorted(found, key=lambda kv: kv[1]["worker"]["seq"])
 
 
 def read_json(path, default=None):

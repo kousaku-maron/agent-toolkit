@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Finds tickets to work on without running a model, and writes <state>/pending.json.
 
-    precheck.py [--home DIR]              pick new tickets (at most max_new_per_run) and changes
+    precheck.py [--home DIR]              pick new tickets, changes, and free worker slots for queued tickets
     precheck.py [--home DIR] --baseline   record every ticket there now as baseline, never to be picked
 
 Exit codes: 0 wrote pending.json (or recorded the baseline); 1 nothing to do or busy; 2 usage;
@@ -74,7 +74,8 @@ def is_assigned(cfg, ticket):
 
 def unfinished(record):
     """An in_progress ticket that a run claimed but left with neither an item nor an open question."""
-    return record.get("outcome") == ntb.IN_PROGRESS and not record.get("item") and not record.get("ask")
+    return (record.get("outcome") == ntb.IN_PROGRESS and not record.get("item") and not record.get("ask")
+            and not record.get("worker"))
 
 
 def plan(cfg, processed, queried, fetched):
@@ -164,16 +165,16 @@ def run(home, cfg, state, take_baseline=False):
     gone = [tid for tid, r in processed.items() if r.get("outcome") == ntb.IN_PROGRESS and tid not in seen]
     fetched = adapter(home, cfg, "get", {"ids": gone}).get("tickets", []) if gone else []
     new, changed = plan(cfg, processed, queried, fetched)
-    if not new and not changed:
+    running, queued = len(ntb.workers(processed, ntb.RUNNING)), len(ntb.workers(processed, ntb.QUEUED))
+    startable = min(queued, max(0, cfg.max_parallel_workers - running))
+    if not new and not changed and not startable:
         ntb.remove(state.pending)
         print("nothing to do")
         return 1
-    remaining = max(0, len(new) - cfg.max_new_per_run)
-    new = new[:cfg.max_new_per_run]
+    workers = {"running": running, "queued": queued, "max": cfg.max_parallel_workers, "startable": startable}
     ntb.write_json(state.pending, {"generated_at": ntb.now_iso(), "new": [t.to_dict() for t in new],
-                                   "remaining": remaining, "changed": changed})
-    later = f" ({remaining} more in later runs)" if remaining else ""
-    print(f"pending: {len(new)} new{later}, {len(changed)} changed -> {state.pending}")
+                                   "changed": changed, "workers": workers})
+    print(f"pending: {len(new)} new, {len(changed)} changed, {startable} queued to start -> {state.pending}")
     return 0
 
 

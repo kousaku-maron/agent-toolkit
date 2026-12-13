@@ -5,6 +5,8 @@
     state.py [--home DIR] mark <id> in_progress|done|stopped [--item N]
     state.py [--home DIR] ask <id> unclear_category|feature_request <question>
                                                                   the ticket waits for the owner's answer
+    state.py [--home DIR] queue <id>                              a bug or performance ticket waits for a worker
+    state.py [--home DIR] next                                    starts the oldest queued ticket if a slot is free
     state.py [--home DIR] skip <id> feature_request               a skipped scene: record the ticket, do nothing
     state.py [--home DIR] answered <id>                           the owner answered; the wait is over
     state.py [--home DIR] asks                                    open questions, each scene's mode, digest item
@@ -75,6 +77,7 @@ def mark(state, args):
                   commented=bool(record.get("commented")), updated=ntb.now_iso())
     if outcome != ntb.IN_PROGRESS:
         record.pop("ask", None)
+        record.pop("worker", None)
     processed[ticket_id] = record
     ntb.write_json(state.processed, processed)
     print(f"{ticket_id}: {outcome}")
@@ -111,6 +114,45 @@ def ask(home, state, args):
     record.update(ask={"scene": args[1], "question": args[2], "since": ntb.now_iso()}, updated=ntb.now_iso())
     ntb.write_json(state.processed, processed)
     print(f"{ticket_id}: waits for the owner ({args[1]})")
+    return 0
+
+
+def queue(state, args):
+    if len(args) != 1:
+        return ntb.usage_exit(USAGE)
+    processed = ntb.read_json(state.processed, {}) or {}
+    ticket_id, record = in_progress_record(processed, args[0])
+    if record.get("worker"):
+        print(f"{ticket_id}: already {record['worker']['state']}")
+        return 0
+    seq = 1 + max((r["worker"]["seq"] for r in processed.values() if r.get("worker")), default=0)
+    record.update(worker={"state": ntb.QUEUED, "seq": seq, "queued_at": ntb.now_iso()}, updated=ntb.now_iso())
+    ntb.write_json(state.processed, processed)
+    print(f"{ticket_id}: queued for a worker")
+    return 0
+
+
+def next_worker(home, state):
+    """Marks the oldest queued ticket running and prints it; exit 1 when none is queued or no slot is free."""
+    try:
+        limit = ntb.load_config(home).max_parallel_workers
+    except ntb.ConfigError as e:
+        print(e, file=sys.stderr)
+        return 10
+    processed = ntb.read_json(state.processed, {}) or {}
+    running, queued = ntb.workers(processed, ntb.RUNNING), ntb.workers(processed, ntb.QUEUED)
+    if not queued:
+        print("no ticket is queued", file=sys.stderr)
+        return 1
+    if len(running) >= limit:
+        print(f"all {limit} worker slots are busy; {len(queued)} queued", file=sys.stderr)
+        return 1
+    ticket_id, record = queued[0]
+    record["worker"] = dict(record["worker"], state=ntb.RUNNING, started_at=ntb.now_iso())
+    record["updated"] = ntb.now_iso()
+    ntb.write_json(state.processed, processed)
+    print(json.dumps({"id": ticket_id, "title": record.get("title", ""), "url": record.get("url", ""),
+                      "item": record.get("item")}, ensure_ascii=False))
     return 0
 
 
@@ -191,6 +233,10 @@ def main(argv):
         return mark(state, args)
     if cmd == "ask":
         return ask(home, state, args)
+    if cmd == "queue":
+        return queue(state, args)
+    if cmd == "next" and not args:
+        return next_worker(home, state)
     if cmd == "skip":
         return skip(home, state, args)
     if cmd == "answered":

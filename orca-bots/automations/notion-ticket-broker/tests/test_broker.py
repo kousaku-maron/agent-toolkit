@@ -272,50 +272,83 @@ class Baseline(BotHome):
         self.assertEqual((processed[F]["outcome"], processed[G]["outcome"]), ("in_progress", "baseline"))
 
 
-class Limits(BotHome):
-    def test_new_tickets_over_the_limit_wait_for_later_runs(self):
-        cfg = base_config()
-        cfg["max_new_per_run"] = "2"
-        self.write_config(cfg)
+class Workers(BotHome):
+    def setUp(self):
+        super().setUp()
+        self.fx["rows"] += [row(F), row(G)]
+        self.write_fixture(self.fx)
         self.assertEqual(self.precheck().returncode, 0)
-        pending = self.state_file("pending.json")
-        self.assertEqual([t["id"] for t in pending["new"]], [A, D])
-        self.assertEqual(pending["remaining"], 1)
         self.take_all()
-        self.assertNotIn(E, self.state_file("processed.json"))
-        self.assertEqual(self.precheck().returncode, 0)
-        pending = self.state_file("pending.json")
-        self.assertEqual([t["id"] for t in pending["new"]], [E])
-        self.assertEqual(pending["remaining"], 0)
 
-    def test_the_default_limit_is_three(self):
-        self.fx["rows"] += [row(F), row(G)]
-        self.write_fixture(self.fx)
-        self.assertEqual(self.precheck().returncode, 0)
-        pending = self.state_file("pending.json")
-        self.assertEqual((len(pending["new"]), pending["remaining"]), (3, 2))
+    def queue(self, *ids):
+        for t in ids:
+            r = self.run_script("state.py", "queue", t)
+            self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_changes_are_not_limited(self):
+    def next(self):
+        r = self.run_script("state.py", "next")
+        return json.loads(r.stdout)["id"] if r.returncode == 0 else None
+
+    def test_every_new_ticket_is_picked_in_one_run(self):
+        self.assertEqual(sorted(self.state_file("processed.json")), sorted([A, D, E, F, G]))
+
+    def test_tickets_over_the_limit_wait(self):
+        self.queue(A, D, E)
+        self.assertEqual([self.next(), self.next(), self.next()], [A, D, None])
+        processed = self.state_file("processed.json")
+        self.assertEqual([processed[t]["worker"]["state"] for t in (A, D, E)], ["running", "running", "queued"])
+        r = self.precheck()
+        self.assertEqual(r.returncode, 1, "full: nothing to wake for")
+
+    def test_a_free_slot_starts_the_oldest_queued_ticket_next_run(self):
+        self.queue(A, D, G, E)
+        self.next()
+        self.next()
+        self.run_script("state.py", "mark", A, "done")
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        workers = self.state_file("pending.json")["workers"]
+        self.assertEqual((workers["running"], workers["queued"], workers["startable"]), (1, 2, 1))
+        self.assertEqual([self.next(), self.next()], [G, None])
+
+    def test_a_queued_ticket_is_never_started_twice(self):
+        self.queue(A)
+        self.assertEqual(self.next(), A)
+        self.queue(A)
+        self.assertEqual(self.state_file("processed.json")[A]["worker"]["state"], "running")
+        self.assertIsNone(self.next())
+        self.queue(D)
+        self.assertEqual([self.next(), self.next()], [D, None])
+
+    def test_a_queued_ticket_is_not_picked_again_as_unfinished(self):
+        self.queue(A)
+        self.run_script("state.py", "mark", D, "done")
+        self.run_script("state.py", "mark", E, "done")
+        self.run_script("state.py", "mark", F, "done")
+        self.run_script("state.py", "mark", G, "done")
+        self.next()
+        self.assertEqual(self.precheck().returncode, 1)
+
+    def test_stopping_a_queued_ticket_takes_it_out_of_the_queue(self):
+        self.queue(A, D)
+        self.run_script("state.py", "mark", A, "stopped")
+        self.assertEqual(self.next(), D)
+        self.assertNotIn("worker", self.state_file("processed.json")[A])
+
+    def test_the_limit_is_configurable(self):
         cfg = base_config()
-        cfg["max_new_per_run"] = "1"
+        cfg["max_parallel_workers"] = "1"
         self.write_config(cfg)
-        for _ in range(3):
-            self.precheck()
-            self.take_all()
-        self.edit_rows(**{A: {"status": "In review"}, D: {"status": "In review"}, E: {"status": "In review"}})
-        self.fx["rows"] += [row(F), row(G)]
-        self.write_fixture(self.fx)
-        self.assertEqual(self.precheck().returncode, 0)
-        pending = self.state_file("pending.json")
-        self.assertEqual((len(pending["new"]), len(pending["changed"]), pending["remaining"]), (1, 3, 1))
+        self.queue(A, D)
+        self.assertEqual([self.next(), self.next()], [A, None])
 
     def test_a_bad_limit_stops(self):
         cfg = base_config()
-        cfg["max_new_per_run"] = "0"
+        cfg["max_parallel_workers"] = "0"
         self.write_config(cfg)
         r = self.precheck()
         self.assertEqual(r.returncode, 10)
-        self.assertIn("max_new_per_run: must be a whole number of 1 or more", r.stdout)
+        self.assertIn("max_parallel_workers: must be a whole number of 1 or more", r.stdout)
 
 
 class PropertyFilters(BotHome):
