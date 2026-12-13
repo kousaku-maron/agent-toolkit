@@ -94,12 +94,12 @@ describe("runClaude", () => {
 
   it("rejects on a non-zero exit", async () => {
     const { path } = fakeClaude(`echo "not logged in" >&2; exit 3`);
-    await expect(runClaude(path, "P", request)).rejects.toThrow(/exited with code 3.*not logged in/);
+    await expect(runClaude(path, "P", request)).rejects.toThrow(/終了コード 3.*not logged in/);
   });
 
   it("kills the whole process group on timeout", async () => {
     const { path, dir } = fakeClaude(`sleep 30 & echo $! > "$(dirname "$0")/child"; wait`);
-    await expect(runClaude(path, "P", request, undefined, 500)).rejects.toThrow(/did not finish within/);
+    await expect(runClaude(path, "P", request, undefined, 500)).rejects.toThrow(/終わらなかった/);
     await new Promise((r) => setTimeout(r, 200));
     const child = readFileSync(join(dir, "child"), "utf8").trim();
     expect(() => execFileSync("kill", ["-0", child], { stdio: "ignore" })).toThrow();

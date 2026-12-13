@@ -1,4 +1,5 @@
 // Pure logic for the URI that opens a worktree folder. No `vscode` import.
+import { UI } from "./ui-text";
 
 export interface FolderUriParts {
   readonly scheme: "file";
@@ -19,7 +20,7 @@ export interface FolderUriParts {
  */
 export function folderUriParts(path: string): FolderUriParts {
   if (!path.startsWith("/")) {
-    throw new Error(`Worktree path is not absolute: ${path}`);
+    throw new Error(UI.notAbsolute(path));
   }
   return { scheme: "file", authority: "", path };
 }

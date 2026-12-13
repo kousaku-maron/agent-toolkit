@@ -6,6 +6,8 @@ An extension that lists Orca repositories and AI sessions in the VS Code sidebar
 
 Open "Orca Build" in the Activity Bar to see the repositories registered in Orca, with the workers' work (worktrees and conversations) under each. Click a session to open that worktree's folder in VS Code.
 
+The Repositories view, its notifications, and the settings descriptions are in Japanese (the text lives in `src/ui-text.ts` and `package.json`).
+
 It is a workspace extension (`extensionKind: ["workspace"]`) meant to be installed on a VS Code server running on a gaming PC (WSL) and used from a MacBook over Remote Tunnels. It is not published to the Marketplace.
 
 ## Screen
@@ -34,9 +36,9 @@ ORCA BUILD: REPOSITORIES                    ⟳
 
 - Not shown: bot homes (`botHome: true`; the `folder-workspace` under `~/.orca/bots`), archived ones (`isArchived`), ones on another host (`hostId` other than `local`), and main checkouts with no agent (`isMainWorktree` with empty `agents`).
 - Hovering a row shows the branch, path, last request, and last reply in a tooltip.
-- Until the first load finishes, a spinning icon and "Loading Orca…" are shown, along with VS Code's progress bar at the top of the view. Reloading with ⟳ at the top right also shows the progress bar (automatic reloads do not).
+- Until the first load finishes, a spinning icon and a loading message are shown, along with VS Code's progress bar at the top of the view. Reloading with ⟳ at the top right also shows the progress bar (automatic reloads do not).
 - Right after opening, the last list that loaded successfully appears at once, then is reloaded in the background and replaced with the new list. The progress bar stays until it is replaced, and the loading message above appears only when there is no previous list yet. The previous list is kept in `last-tree.json` in the extension's `globalStorage` folder (`globalState` is not used, because every save notifies all windows and drags in other keys saved around the same time).
-- If loading fails, a red message with an error icon is shown, along with "Use ⟳ at the top right to reload.".
+- If loading fails, a red message with an error icon is shown, along with a hint to reload with ⟳ at the top right.
 - Colors, fonts, and sizes follow VS Code's theme variables (`--vscode-*`). It is readable in light themes too.
 
 ## Session titles
@@ -77,7 +79,7 @@ When the root of an Orca repository has a `.pstack-wrapper` file (`target_repo=<
 
 - The row of the wrapper repository's own main checkout (main / master) is not shown even if it has agents. Agents running there work in the wrapper's worktrees, and those worktrees have their own rows. Main-checkout rows of other repositories are handled as described above.
 - The title comes from the conversation that created the worktree with `git worktree add`, in the same order as "Session titles" above (agent title → title made by Orca Build → opening of the first request). If the creating conversation is not found, the folder name is used. Titles are never made from branches or commits.
-- The tooltip shows the creating conversation (for example "Claude Code conversation f2d7329f (2026-12-03)"), the original folder name, the branch (`detached HEAD (<short SHA>)` when detached), the path, and the first request.
+- The tooltip shows the creating conversation (the agent, the first 8 characters of its ID, and the date), the original folder name, the branch (`detached HEAD (<short SHA>)` when detached), the path, and the first request.
   - Transcripts read: for Claude Code, conversations started at the wrapper root (`~/.claude/projects/<root path with non-alphanumerics replaced by ->/*.jsonl`, under `CLAUDE_CONFIG_DIR` if set); for Codex, sessions started at the root (`~/.codex/sessions/` and `archived_sessions/`, under `CODEX_HOME` if set). They are only read, never written.
   - To find where a worktree was added, only `cd`, `git -C`, `$HOME`, and `~` in commands are followed (including inside subshells, `{ }`, and `if` / `for`). A location set by any other variable is treated as unknown.
   - If several conversations ran `git worktree add` on the same path, the one that created the current worktree wins (the newest add before the worktree's `.git` was written, or the earliest add if that is unknown). A worktree removed and recreated at the same path does not get the previous conversation's title.

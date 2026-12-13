@@ -121,7 +121,7 @@ import assert from "node:assert/strict"
 import { squeezeWaits, thinFrames } from "./skills/mstack/skills/capture/scripts/timeline.mjs"
 const { now, spans } = squeezeWaits([{ from: 1000, to: 2000 }, { from: 5000, to: 11000 }])
 assert.deepEqual([0, 2000, 5000, 8000, 11000, 12000].map(now), [0, 2000, 5000, 5750, 6500, 7500])
-assert.deepEqual(spans, [{ t: 5000, ms: 1500, text: "Fast-forward 6s" }])
+assert.deepEqual(spans, [{ t: 5000, ms: 1500, text: "6秒を早送り" }])
 // Frames packed together by the squeeze thin out, but the newest one stays.
 assert.deepEqual(thinFrames([0, 5, 10, 40, 41, 900].map((t) => ({ t }))).map((f) => f.t), [10, 41, 900])
 '

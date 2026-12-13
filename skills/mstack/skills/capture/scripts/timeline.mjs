@@ -34,7 +34,7 @@ export function squeezeWaits(waits) {
 	const PLAY_MS = 1500
 	const long = waits.filter((w) => w.to - w.from >= 2000)
 	const now = (t) => t - long.reduce((cut, w) => cut + Math.max(0, Math.min(t, w.to) - w.from) * (1 - PLAY_MS / (w.to - w.from)), 0)
-	const spans = long.map((w) => ({ t: now(w.from), ms: PLAY_MS, text: `Fast-forward ${Math.round((w.to - w.from) / 1000)}s` }))
+	const spans = long.map((w) => ({ t: now(w.from), ms: PLAY_MS, text: `${Math.round((w.to - w.from) / 1000)}秒を早送り` }))
 	return { now, spans }
 }
 

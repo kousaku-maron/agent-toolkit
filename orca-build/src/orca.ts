@@ -4,11 +4,12 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { buildTree, parseRepoList, parseSessions, type RepoNode } from "./model";
+import { UI } from "./ui-text";
 
 /** `orca` could not be started at all (not installed / wrong path). */
 export class OrcaNotFoundError extends Error {
   constructor(readonly command: string) {
-    super(`orca command not found: ${command}`);
+    super(UI.orcaCommandMissing(command));
   }
 }
 
@@ -28,7 +29,7 @@ function run(command: string, args: string[]): Promise<string> {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return reject(new OrcaNotFoundError(command));
       // Orca prints a JSON error envelope on stdout even when it exits non-zero.
       if (stdout.trim().startsWith("{")) return resolve(stdout);
-      reject(new Error(`orca ${args.join(" ")} failed: ${(stderr || error.message).trim()}`));
+      reject(new Error(UI.orcaFailed(args.join(" "), (stderr || error.message).trim())));
     });
   });
 }

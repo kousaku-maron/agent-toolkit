@@ -1,6 +1,7 @@
 // Runs inside the sidebar webview. Draws the rows and handles mouse/keyboard.
 import type { PrState, PullRequest, SessionStatus } from "../model";
 import { LOADING_TEXT } from "../html";
+import { UI } from "../ui-text";
 import type { FromWebview, Row, RowContext, ToWebview } from "../protocol";
 
 declare function acquireVsCodeApi(): {
@@ -38,8 +39,6 @@ function drawStatus(el: HTMLElement, status: SessionStatus): void {
     el.append(dot);
   }
 }
-
-const STATUS_TEXT = { running: "running", unread: "unread", done: "done" } as const;
 
 const PR_STATE: Record<PrState, { text: string; icon: string }> = {
   open: { text: "Open", icon: "codicon-git-pull-request" },
@@ -83,9 +82,9 @@ function rowElement(row: Row, index: number): HTMLElement {
     (row.kind === "session"
       ? row.status === "none"
         ? row.label
-        : `${row.label}, ${STATUS_TEXT[row.status]}`
+        : UI.rowStatus(row.label, row.status)
       : row.summary
-        ? `${row.label}, has ${STATUS_TEXT[row.summary]} sessions`
+        ? UI.repoSummary(row.label, row.summary)
         : row.label) + (pr ? `, PR #${pr.number} ${PR_STATE[pr.state].text}` : ""),
   );
 
@@ -164,7 +163,7 @@ function drawMessage(state: ToWebview): void {
   } else if (state.message?.kind === "error") {
     const hint = document.createElement("span");
     hint.className = "hint";
-    hint.textContent = "Use ⟳ at the top right to reload.";
+    hint.textContent = UI.reloadHint;
     message.className = "error";
     message.replaceChildren(codicon("error"), ` ${state.message.text}`, document.createElement("br"), hint);
   } else if (state.message) {

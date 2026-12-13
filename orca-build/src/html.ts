@@ -1,4 +1,5 @@
 // Pure: the webviews' HTML shell. Their scripts draw the rest.
+import { UI } from "./ui-text";
 
 export interface HtmlParts {
   /** `webview.cspSource` */
@@ -13,7 +14,7 @@ export interface HtmlParts {
 }
 
 /** Shown until the first load settles. */
-export const LOADING_TEXT = "Loading Orca…";
+export const LOADING_TEXT = UI.loading;
 
 /** The Repositories view's body: rows are drawn by dist/webview.js. The message starts as the loading line, so the view is not blank before the first state. */
 export const SESSIONS_BODY = `<div id="list" role="tree" tabindex="0" aria-label="Repositories"></div>

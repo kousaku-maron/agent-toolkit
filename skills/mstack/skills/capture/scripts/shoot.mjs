@@ -40,7 +40,7 @@ async function main() {
 			for (const part of await maskedParts(page, mask)) masked.add(part)
 		}
 		await watch()
-		const run = values.test ? (tools) => tools.say("Trial capture") : (tools) => scenario.run({ page, side: values.side, ...tools })
+		const run = values.test ? (tools) => tools.say("試し撮り") : (tools) => scenario.run({ page, side: values.side, ...tools })
 		const take = await record(page, viewport, dir, watch, run)
 		checkViewport(page, viewport)
 		const missed = mask.filter((part) => !masked.has(part))

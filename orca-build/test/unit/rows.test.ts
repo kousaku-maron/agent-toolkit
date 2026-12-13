@@ -60,7 +60,7 @@ describe("buildRows", () => {
   it("moves the branch and conversation into the tooltip", () => {
     expect(rows[2]?.label).toBe("Invite by email");
     expect(rows[2]?.tooltip).toBe(
-      "Invite by email (Done)\nworktree: Task\nBranch: me/task\nPath: /w/b\nRequest: 招待を作って\nLast reply: 作りました",
+      "Invite by email（終了）\nworktree: Task\nブランチ: me/task\n場所: /w/b\n依頼: 招待を作って\n最後の返事: 作りました",
     );
     expect(rows[0]?.tooltip).toBe("/repos/web");
   });
@@ -74,11 +74,11 @@ describe("pstack worktree tooltips", () => {
     path: "/w/pay-card",
     branch: "detached HEAD (b4416fe)",
     titleSource: "worktree" as const,
-    titleOrigin: "Claude Code conversation cd62c494 (2026-12-01)",
+    titleOrigin: "Claude Code の会話 cd62c494（2026-12-01）",
     titleRequest: { key: "claude:cd62c494", firstPrompt: "カード決済 の E2E を WSL で通す", lastReply: undefined },
     lastPrompt: "カード決済 の E2E を WSL で通す",
     status: "none" as const,
-    note: "Worktree of a pstack wrapper. Not in Orca, so it shows no status marker (age is from the last file change).",
+    note: "pstack のラッパーの worktree。Orca に無いので状態の印は出さない（経過時間はファイルの最終更新から）",
   };
   const tooltip = (over: Partial<Session>) =>
     buildRows([{ repo: { id: "r1", name: "web", path: "/repos/web" }, sessions: [session({ ...made, ...over })] }], now, undefined)[1]
@@ -88,37 +88,37 @@ describe("pstack worktree tooltips", () => {
     expect(tooltip({ name: "カード決済 の E2E を WSL で通す", titleSource: "conversation" })).toBe(
       [
         "カード決済 の E2E を WSL で通す",
-        "Title is the opening of the conversation that created this worktree (no agent title or generated title yet)",
-        "Created by: Claude Code conversation cd62c494 (2026-12-01)",
+        "題名はこの worktree を作った会話の冒頭（エージェントの題名も生成した題名もまだ無い）",
+        "作った会話: Claude Code の会話 cd62c494（2026-12-01）",
         "worktree: pay-card",
-        "Branch: detached HEAD (b4416fe)",
-        "Path: /w/pay-card",
-        "Request: カード決済 の E2E を WSL で通す",
+        "ブランチ: detached HEAD (b4416fe)",
+        "場所: /w/pay-card",
+        "依頼: カード決済 の E2E を WSL で通す",
         made.note,
       ].join("\n"),
     );
     expect(tooltip({ name: "カード決済 E2E を WSL で通す", titleSource: "generated" })).toBe(
       [
         "カード決済 E2E を WSL で通す",
-        "Title made by Orca Build with claude from the first request and last reply of the conversation that created this worktree",
-        "Created by: Claude Code conversation cd62c494 (2026-12-01)",
+        "題名は、この worktree を作った会話の最初の依頼と最後の返事から Orca Build が claude で作ったもの",
+        "作った会話: Claude Code の会話 cd62c494（2026-12-01）",
         "worktree: pay-card",
-        "Branch: detached HEAD (b4416fe)",
-        "Path: /w/pay-card",
-        "Request: カード決済 の E2E を WSL で通す",
+        "ブランチ: detached HEAD (b4416fe)",
+        "場所: /w/pay-card",
+        "依頼: カード決済 の E2E を WSL で通す",
         made.note,
       ].join("\n"),
     );
     expect(tooltip({ name: "カード 会員登録の動作確認", titleSource: "agent", agentTitle: { title: "カード 会員登録の動作確認", by: "claude" } })?.split("\n").slice(0, 3)).toEqual([
       "カード 会員登録の動作確認",
-      "Title given by Claude Code to the conversation that created this worktree",
-      "Created by: Claude Code conversation cd62c494 (2026-12-01)",
+      "題名は Claude Code がこの worktree を作った会話に付けたもの",
+      "作った会話: Claude Code の会話 cd62c494（2026-12-01）",
     ]);
   });
 
   it("says nothing about titles for a worktree whose maker is unknown", () => {
     expect(tooltip({ titleOrigin: undefined, titleRequest: undefined, lastPrompt: undefined })).toBe(
-      ["pay-card", "Branch: detached HEAD (b4416fe)", "Path: /w/pay-card", made.note].join("\n"),
+      ["pay-card", "ブランチ: detached HEAD (b4416fe)", "場所: /w/pay-card", made.note].join("\n"),
     );
   });
 });
@@ -170,9 +170,9 @@ describe("Orca session tooltips", () => {
       undefined,
     )[1]?.tooltip;
     expect(tip?.split("\n").slice(0, 4)).toEqual([
-      "ログイン修正 (Done)",
-      "Title given by Codex to the conversation",
-      "Task: まず poteto-mode スキルを読み込んで…",
+      "ログイン修正（終了）",
+      "題名は Codex が会話に付けたもの",
+      "作業名: まず poteto-mode スキルを読み込んで…",
       "worktree: fix-login",
     ]);
   });

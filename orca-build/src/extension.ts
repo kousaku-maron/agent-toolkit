@@ -13,6 +13,7 @@ import { applyPrs, PrLookup, prTargets } from "./pr";
 import { readSavedTree, SavedTree } from "./savedtree";
 import { SessionsStore, type TreeSource } from "./store";
 import { applyTitles, TitleGenerator, titleRequests, withAgentTitles } from "./titles";
+import { UI } from "./ui-text";
 import { folderUriParts } from "./uri";
 import { SessionsView } from "./view";
 import { ConversationIndex } from "./transcripts";
@@ -55,7 +56,7 @@ function contextPath(arg: unknown): string | undefined {
 async function openFolder(path: string | undefined, mode: OpenMode, onMissing: () => void): Promise<void> {
   if (!path) return;
   if (!existsSync(path)) {
-    void vscode.window.showErrorMessage(`Folder not found (the worktree may have been removed): ${path}`);
+    void vscode.window.showErrorMessage(UI.folderMissing(path));
     // The row may come from the saved list; the fresh list drops it.
     onMissing();
     return;
@@ -70,7 +71,7 @@ async function openFolder(path: string | undefined, mode: OpenMode, onMissing: (
   }
   // Reopening the folder that is already open would only reload the window.
   if (mode === "sameWindow" && folders.length === 1 && folders[0]?.uri.toString() === uri.toString()) {
-    void vscode.window.showInformationMessage(`Already open: ${path}`);
+    void vscode.window.showInformationMessage(UI.alreadyOpen(path));
     return;
   }
   await vscode.commands.executeCommand("vscode.openFolder", uri, { forceNewWindow: mode === "newWindow" });

@@ -174,7 +174,7 @@ async function draw({ takes, scenes, duration, cover, still, bits }) {
 			g.beginPath()
 			g.roundRect(x0 + pane.w / 2 - 80, 6, 160, 44, 8)
 			g.fill()
-			write(p.take.side === "before" ? "Before" : "After", x0 + pane.w / 2, 29, 30, "#fff")
+			write(p.take.side === "before" ? "修正前" : "修正後", x0 + pane.w / 2, 29, 30, "#fff")
 		}
 		const text = (last(p.says, t) ?? p.says[0]).text
 		// Keep the border with the caption band visible even when the bottom of the screen is dark.

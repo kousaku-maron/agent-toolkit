@@ -1,6 +1,7 @@
 // Loads the tree from orca and tells listeners when it changed. No `vscode` import.
 import type { RepoNode } from "./model";
 import { OrcaNotFoundError } from "./orca";
+import { UI } from "./ui-text";
 
 export interface TreeSource {
   loadTree(): Promise<RepoNode[]>;
@@ -60,7 +61,7 @@ export class SessionsStore {
       this.onLoaded(nodes);
       next = {
         nodes,
-        message: nodes.length === 0 ? { kind: "empty", text: "No repositories in Orca. Add a repository in Orca." } : undefined,
+        message: nodes.length === 0 ? { kind: "empty", text: UI.noRepos } : undefined,
         loading: false,
       };
     } catch (error) {
@@ -70,8 +71,8 @@ export class SessionsStore {
           kind: "error",
           text:
             error instanceof OrcaNotFoundError
-              ? `orca command not found (${error.command}). Set orcaBuild.orcaPath to the absolute path of orca.`
-              : `Could not read Orca: ${error instanceof Error ? error.message : String(error)}`,
+              ? UI.orcaNotFound(error.command)
+              : UI.cannotRead(error instanceof Error ? error.message : String(error)),
         },
         loading: false,
       };
