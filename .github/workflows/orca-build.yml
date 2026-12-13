@@ -1,7 +1,9 @@
 name: orca-build
 
-# Keep both lists equal to ORCA_BUILD_PATHS in .github/scripts/merge-when-green.sh,
-# which waits for this workflow when a pull request touches one of these paths.
+# The main ruleset requires "Extension (orca-build)", so every pull request runs
+# it. It passes at once when the pull request changes neither orca-build/ nor
+# this file, and otherwise builds and tests. Keep ORCA_BUILD_PATHS below equal
+# to the push paths.
 on:
   push:
     branches: [main]
@@ -9,9 +11,6 @@ on:
       - orca-build/**
       - .github/workflows/orca-build.yml
   pull_request:
-    paths:
-      - orca-build/**
-      - .github/workflows/orca-build.yml
 
 permissions:
   contents: read
@@ -32,20 +31,46 @@ jobs:
       run:
         working-directory: orca-build
     steps:
+      # A pull request checks out its merge commit, whose first parent is the
+      # base, so two commits are enough to list what it changes.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - id: changes
+        name: Decide whether orca-build changed
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+          ORCA_BUILD_PATHS: ^(orca-build/|\.github/workflows/orca-build\.yml$)
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            changed=true
+          elif git diff --name-only HEAD^1 HEAD | grep -qE "$ORCA_BUILD_PATHS"; then
+            changed=true
+          else
+            changed=false
+            echo "::notice::This pull request changes neither orca-build/ nor its workflow, so nothing to build."
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.changes.outputs.changed == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: orca-build/package-lock.json
       - run: npm ci
+        if: steps.changes.outputs.changed == 'true'
       - run: npm run typecheck
+        if: steps.changes.outputs.changed == 'true'
       - run: npm run lint
+        if: steps.changes.outputs.changed == 'true'
       - run: npm test
+        if: steps.changes.outputs.changed == 'true'
       - run: npm run package
+        if: steps.changes.outputs.changed == 'true'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.changes.outputs.changed == 'true'
         with:
           name: orca-build-vsix
           path: orca-build/orca-build.vsix
@@ -53,11 +78,13 @@ jobs:
       # The VS Code download for the integration test is cached; the update server
       # sometimes times out over IPv6, so prefer IPv4 and give each address longer.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.changes.outputs.changed == 'true'
         with:
           path: orca-build/.vscode-test
           key: vscode-test-${{ runner.os }}-${{ hashFiles('orca-build/package-lock.json') }}
           restore-keys: vscode-test-${{ runner.os }}-
       - name: Integration test (VS Code extension host)
+        if: steps.changes.outputs.changed == 'true'
         env:
           NODE_OPTIONS: --dns-result-order=ipv4first --network-family-autoselection-attempt-timeout=5000
         run: xvfb-run -a npm run test:integration
