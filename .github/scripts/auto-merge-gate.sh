@@ -7,7 +7,8 @@ set -euo pipefail
 #
 # On (with the auto-merge label) for:
 # - Dependabot's patch and minor updates (UPDATE_TYPE, from
-#   dependabot/fetch-metadata; empty when it could not verify the update).
+#   dependabot/fetch-metadata; empty when it could not verify the update) whose
+#   commits are all verified Dependabot commits.
 # - The owner's changes of at most MAX_LINES lines to the files auto_mergeable
 #   accepts.
 # Both must come from a branch of $REPO, target main, be ready for review, and
@@ -22,7 +23,7 @@ set -euo pipefail
 : "${REPO:?}" "${PR_NUMBER:?}" "${HEAD_SHA:?}" "${OWNER:?}"
 UPDATE_TYPE="${UPDATE_TYPE:-}"
 MAX_LINES=300
-LABEL=auto-merge
+LABEL="auto-merge"
 
 # auto_mergeable <status> <path>: the allowlist. Only the owner uses what
 # orca-build/ and skills/mstack/ hold, and a README.md or README.ja.md elsewhere
@@ -60,7 +61,8 @@ auto_mergeable() {
 # request's own count.
 owner_files_reason() {
   local list listed=0 others="" status path
-  list=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --jq '.[] | [.status, .filename] | @tsv')
+  list=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --jq '.[] | [.status, .filename] | @tsv') \
+    || { echo "GitHub did not list the files."; return; }
   while IFS="$(printf '\t')" read -r status path; do
     [ -n "$path" ] || continue
     listed=$((listed + 1))
@@ -77,17 +79,33 @@ EOT
   fi
 }
 
+# dependabot_commits_reason: why the commits keep Auto-merge off, or nothing.
+# dependabot/fetch-metadata verifies only the first commit, so every commit
+# must be a verified one by Dependabot. These reason functions run inside $(),
+# where set -e is off, so a failed call must give a reason itself.
+dependabot_commits_reason() {
+  local others
+  others=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/commits?per_page=100" \
+    --jq '.[] | select(.author.login != "dependabot[bot]" or .commit.verification.verified != true) | .sha') \
+    || { echo "GitHub did not list the commits."; return; }
+  [ -z "$others" ] || printf 'These commits are not verified Dependabot commits:\n%s\n' "$others"
+}
+
 # A failed call stops the script here (set -e), before anything changes.
 pr=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '[
-  .user.login, .head.repo.full_name, .base.ref, .draft,
+  .head.sha, .user.login, .head.repo.full_name, .base.ref, .draft,
   any(.labels[]; .name == "needs-review"), any(.labels[]; .name == "'"$LABEL"'"),
   .auto_merge != null, .changed_files, .additions + .deletions
 ] | @tsv')
-IFS="$(printf '\t')" read -r author head_repo base draft needs_review labeled auto changed_files lines <<EOT
+IFS="$(printf '\t')" read -r head_sha author head_repo base draft needs_review labeled auto changed_files lines <<EOT
 $pr
 EOT
 
-if [ "$head_repo" != "$REPO" ]; then
+# The file list belongs to the head GitHub shows now, so a newer head turns
+# Auto-merge off until the run for that push decides again.
+if [ "$head_sha" != "$HEAD_SHA" ]; then
+  reason="The head moved from $HEAD_SHA to $head_sha after this event."
+elif [ "$head_repo" != "$REPO" ]; then
   reason="It comes from $head_repo, not a branch of $REPO."
 elif [ "$base" != main ]; then
   reason="It targets $base, not main."
@@ -97,7 +115,7 @@ elif [ "$needs_review" = true ]; then
   reason="It has the needs-review label."
 elif [ "$author" = "dependabot[bot]" ]; then
   case "$UPDATE_TYPE" in
-    version-update:semver-patch | version-update:semver-minor) reason="" ;;
+    version-update:semver-patch | version-update:semver-minor) reason=$(dependabot_commits_reason) ;;
     *) reason="Dependabot update type '$UPDATE_TYPE' is not a verified patch or minor update." ;;
   esac
 elif [ "$author" = "$OWNER" ]; then

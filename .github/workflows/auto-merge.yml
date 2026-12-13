@@ -4,7 +4,9 @@ name: auto-merge
 # .github/scripts/auto-merge-gate.sh turns it on for Dependabot's patch and
 # minor updates and the owner's small changes to allowed files, and off for
 # anything else. GitHub merges once the checks in the main ruleset
-# (.github/rulesets/main.json) pass. A base without the script changes nothing.
+# (.github/rulesets/main.json) pass. The ruleset requires this job too, so a
+# failed run, or one that has not yet turned Auto-merge off after a push, stops
+# the merge. A base without the script changes nothing.
 on:
   pull_request:
     # labeled and unlabeled: adding needs-review turns Auto-merge off, and
@@ -30,9 +32,9 @@ jobs:
       contents: write # to turn Auto-merge on or off
       pull-requests: write # to read the files, turn Auto-merge on or off, and label
     steps:
-      # Fails unless the author and every commit are verified Dependabot ones.
-      # A failure leaves update-type empty, and the gate then turns Auto-merge
-      # off instead of stopping before it.
+      # Fails unless the author and the first commit are Dependabot's. A failure
+      # leaves update-type empty, and the gate then turns Auto-merge off instead
+      # of stopping before it. The gate checks the other commits.
       - id: metadata
         if: github.event.pull_request.user.login == 'dependabot[bot]'
         continue-on-error: true

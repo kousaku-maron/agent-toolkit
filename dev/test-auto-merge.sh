@@ -21,8 +21,9 @@ export PATH="$SANDBOX/bin:$PATH" REPO=o/r PR_NUMBER=7 HEAD_SHA=abc123 OWNER=o
 FAILURES=0
 
 # The fake gh prints what the real one prints after --jq. The pull request is
-# FAKE/<field> files: author, head_repo, base, draft, needs_review, count
-# (overrides the file count), and files ("<status>\t<lines>\t<path>" lines).
+# FAKE/<field> files: head_sha, author, head_repo, base, draft, needs_review, count
+# (overrides the file count), other_commits (the commits that are not verified
+# Dependabot ones), and files ("<status>\t<lines>\t<path>" lines).
 # FAKE/auto and FAKE/labeled exist while Auto-merge is on and the auto-merge
 # label is set; the fake's merge and label calls change them. FAKE/rules holds
 # the number of required checks in main's rules. Every write is appended to
@@ -39,11 +40,17 @@ case "$*" in
     if [ -f "$FAKE/api-down" ]; then echo "fake gh: HTTP 502" >&2; exit 1; fi
     count=$(get count "$(grep -c . "$FAKE/files" || true)")
     lines=$(awk -F'\t' '{ n += $2 } END { print n + 0 }' "$FAKE/files")
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(get author o)" "$(get head_repo o/r)" \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(get head_sha abc123)" "$(get author o)" "$(get head_repo o/r)" \
       "$(get base main)" "$(get draft false)" "$(get needs_review false)" \
       "$(has labeled)" "$(has auto)" "$count" "$lines"
     ;;
-  "api --paginate repos/o/r/pulls/7/files?per_page=100 --jq "*) cut -f1,3 "$FAKE/files" ;;
+  "api --paginate repos/o/r/pulls/7/files?per_page=100 --jq "*)
+    if [ -f "$FAKE/lists-down" ]; then echo "fake gh: HTTP 502" >&2; exit 1; fi
+    cut -f1,3 "$FAKE/files" ;;
+  # The commits that are not verified Dependabot ones.
+  "api --paginate repos/o/r/pulls/7/commits?per_page=100 --jq "*)
+    if [ -f "$FAKE/lists-down" ]; then echo "fake gh: HTTP 502" >&2; exit 1; fi
+    get other_commits "" ;;
   "api repos/o/r/rules/branches/main --jq "*) get rules 5 ;;
   "pr merge 7 --repo o/r --auto "*) echo "$*" >> "$FAKE/calls"; touch "$FAKE/auto" ;;
   "pr merge 7 --repo o/r --disable-auto") echo "$*" >> "$FAKE/calls"; rm -f "$FAKE/auto" ;;
@@ -60,13 +67,15 @@ chmod +x "$SANDBOX/bin/gh"
 f() { printf '%s\t%s\t%s\n' "$1" "${3:-1}" "$2"; }
 
 # fresh <files>: a new fake pull request. Each VAR=value in the environment
-# named after a FAKE field (AUTHOR, HEAD_REPO, BASE, DRAFT, NEEDS_REVIEW, COUNT,
+# named after a FAKE field (HEAD_SHA_NOW, AUTHOR, OTHER_COMMITS, HEAD_REPO, BASE, DRAFT, NEEDS_REVIEW, COUNT,
 # RULES) sets that field; AUTO=1 starts with Auto-merge on and the label set.
 fresh() {
   rm -rf "$FAKE"
   mkdir -p "$FAKE"
   printf '%s\n' "$1" | sed '/^$/d' > "$FAKE/files"
+  [ -z "${HEAD_SHA_NOW:-}" ] || echo "$HEAD_SHA_NOW" > "$FAKE/head_sha"
   [ -z "${AUTHOR:-}" ] || echo "$AUTHOR" > "$FAKE/author"
+  [ -z "${OTHER_COMMITS:-}" ] || echo "$OTHER_COMMITS" > "$FAKE/other_commits"
   [ -z "${HEAD_REPO:-}" ] || echo "$HEAD_REPO" > "$FAKE/head_repo"
   [ -z "${BASE:-}" ] || echo "$BASE" > "$FAKE/base"
   [ -z "${DRAFT:-}" ] || echo "$DRAFT" > "$FAKE/draft"
@@ -74,6 +83,7 @@ fresh() {
   [ -z "${COUNT:-}" ] || echo "$COUNT" > "$FAKE/count"
   [ -z "${RULES:-}" ] || echo "$RULES" > "$FAKE/rules"
   [ -z "${API_DOWN:-}" ] || touch "$FAKE/api-down"
+  [ -z "${LISTS_DOWN:-}" ] || touch "$FAKE/lists-down"
   [ -z "${AUTO:-}" ] || touch "$FAKE/auto" "$FAKE/labeled"
 }
 
@@ -151,6 +161,7 @@ COUNT=3001 allow off "a file list cut short by GitHub" "$(f modified README.md)"
 
 # The pull request itself. Each starts with Auto-merge on and an allowed file.
 README="$(f modified README.md)"
+AUTO=1 HEAD_SHA_NOW=def456 expect off "a head that moved after the event" "$README"
 AUTO=1 HEAD_REPO=fork/r expect off "a branch from a fork" "$README"
 AUTO=1 BASE=release expect off "a base other than main" "$README"
 AUTO=1 DRAFT=true expect off "a draft" "$README"
@@ -162,12 +173,15 @@ AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch expect on "Depe
 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-minor expect on "Dependabot: a minor update" "$(f modified orca-build/package.json)"
 AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-major expect off "Dependabot: a major update" "$WORKFLOW"
 AUTO=1 AUTHOR='dependabot[bot]' expect off "Dependabot: an update fetch-metadata could not verify" "$WORKFLOW"
+AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch OTHER_COMMITS=def456 expect off "Dependabot: a later commit by someone else" "$WORKFLOW"
 AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch NEEDS_REVIEW=true expect off "Dependabot: the needs-review label" "$WORKFLOW"
 AUTO=1 UPDATE_TYPE=version-update:semver-patch expect off "the owner: an update type does not widen the allowlist" "$WORKFLOW"
 
 # What the gate writes.
 expect none "a rejected pull request with Auto-merge off is left alone" "$(f modified AGENTS.md)"
 RULES=0 expect none "no required check on main: nothing is turned on" "$README"
+AUTO=1 LISTS_DOWN=1 expect off "no file list from GitHub: Auto-merge goes off" "$README"
+AUTO=1 LISTS_DOWN=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch expect off "Dependabot: no commit list from GitHub: Auto-merge goes off" "$WORKFLOW"
 API_DOWN=1 AUTO=1 expect refused "no pull request from GitHub: the run fails before any change" "$README"
 fresh "$(f modified README.md; f modified AGENTS.md; f modified CLAUDE.md)"
 run_cmd "$GATE"
@@ -249,6 +263,16 @@ if [ -n "$contexts" ] && [ -z "$missing" ]; then
   echo "ok   - every required check in main.json is a job a workflow runs"
 else
   echo "FAIL - every required check in main.json is a job a workflow runs (missing:$missing)"
+  FAILURES=$((FAILURES + 1))
+fi
+
+# A gate run that failed, or that has not yet turned Auto-merge off after a
+# push, stops the merge only while the ruleset requires the gate job.
+gate_name=$(sed -n 's/^    name: //p' "$WF")
+if [ -n "$gate_name" ] && printf '%s\n' "$contexts" | grep -qxF "$gate_name"; then
+  echo "ok   - main.json requires the gate job ($gate_name)"
+else
+  echo "FAIL - main.json requires the gate job ('$gate_name')"
   FAILURES=$((FAILURES + 1))
 fi
 

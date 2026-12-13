@@ -38,7 +38,8 @@
           { "context": "check-repo (ubuntu-latest)", "integration_id": 15368 },
           { "context": "Workflow audit (zizmor)", "integration_id": 15368 },
           { "context": "Secret scan (gitleaks)", "integration_id": 15368 },
-          { "context": "Extension (orca-build)", "integration_id": 15368 }
+          { "context": "Extension (orca-build)", "integration_id": 15368 },
+          { "context": "Auto-merge gate", "integration_id": 15368 }
         ]
       }
     }
