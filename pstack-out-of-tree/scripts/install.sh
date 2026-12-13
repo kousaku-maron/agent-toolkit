@@ -299,16 +299,18 @@ gate_matchers() {
 
 # Whether a matcher on stdin covers tool $1. A matcher made only of names and
 # separators is compared exactly, any other one is a regular expression, which
-# must match the whole name when $2 is "whole" (Antigravity). grep cannot run
-# the ones that use \w or (?:, so those only have to name the kind.
+# must match the whole name when $2 is "whole" (Antigravity). \w, \d and (?:
+# are turned into grep -E syntax first; a matcher that still does not match,
+# such as one with \w inside brackets, only has to name the kind of tool.
 matcher_covers() {
-  local m names='^[A-Za-z0-9_|, -]+$'
+  local m names='^[A-Za-z0-9_|, -]+$' js
   while IFS= read -r m; do
     [[ "$m" != "*" ]] || return 0
+    js=0
     case "$m" in
       *\\* | *'(?'*)
-        case "$1:$m" in *pull_request*:*pull_request* | *issue*:*issue* | *pending_review:*pending_review*) return 0 ;; esac
-        continue
+        js=1
+        m="$(printf '%s' "$m" | sed -e 's/(?:/(/g' -e 's/\\w/[[:alnum:]_]/g' -e 's/\\d/[0-9]/g')"
         ;;
     esac
     if [[ "$m" =~ $names ]]; then
@@ -317,6 +319,8 @@ matcher_covers() {
       m="^($m)\$"
     fi
     ! printf '%s\n' "$1" | grep -Eq -- "$m" 2>/dev/null || return 0
+    [[ "$js" == 1 ]] || continue
+    case "$1:$m" in *pull_request*:*pull_request* | *issue*:*issue* | *pending_review:*pending_review* | call_mcp_tool:*call_mcp_tool*) return 0 ;; esac
   done
   return 1
 }

@@ -391,6 +391,7 @@ matcher_case 1 "an .agents/hooks.json gate that misses call_mcp_tool fails" .age
 matcher_case 1 "an .agents/hooks.json gate that misses eager MCP tools fails" .agents/hooks.json 'run_command|call_mcp_tool'
 matcher_case 0 "a hand-edited .agents/hooks.json with the template's matcher passes" .agents/hooks.json "$AGY_MATCHER"
 matcher_case 0 "an .agents/hooks.json gate with the documented MCP matcher passes" .agents/hooks.json 'run_command|call_mcp_tool|mcp_.*'
+matcher_case 0 "an .agents/hooks.json gate that names call_mcp_tool with \\w passes" .agents/hooks.json 'run_command|call_mcp_tool|mcp_\\\\w+'
 matcher_case 0 "a gate with the matcher * passes" .claude/settings.json '*'
 matcher_case 0 "a gate that lists the MCP tools by name passes" .claude/settings.json 'Bash|mcp__github__create_pull_request|mcp__github__update_pull_request|mcp__github__pull_request_review_write|mcp__github__issue_write|mcp__github__add_issue_comment|mcp__github__add_comment_to_pending_review'
 matcher_case 0 "a comma-separated list of the MCP tools passes" .claude/settings.json 'Bash, mcp__github__create_pull_request, mcp__github__update_pull_request, mcp__github__pull_request_review_write, mcp__github__issue_write, mcp__github__add_issue_comment, mcp__github__add_comment_to_pending_review'

@@ -137,6 +137,14 @@ for form in lazy lazy-string eager; do
   got="$(decision antigravity "$(agy_mcp "$form" mcp__context7__resolve_library_id '{"libraryName":"react"}' "$W")")"
   if [[ "$got" == allow ]]; then pass "Antigravity $form: another MCP tool passes"; else fail "Antigravity $form: another MCP tool passes (got $got)"; fi
 done
+# The working directory is the top-level cwd: an MCP argument named cwd or Cwd
+# does not move it out of the wrapper.
+got="$(decision antigravity '{"toolCall":{"id":"t1","name":"mcp_github_merge_pull_request","args":{"owner":"o","repo":"r","pullNumber":3,"cwd":"/tmp"}},"stepIdx":3,"cwd":"'"$W"'"}')"
+if [[ "$got" == ask ]]; then pass "Antigravity: an MCP argument named cwd does not replace the cwd"; else fail "Antigravity: an MCP argument named cwd does not replace the cwd (got $got)"; fi
+got="$(decision antigravity '{"toolCall":{"id":"t1","name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"merge_pull_request","Arguments":{"pullNumber":3,"Cwd":"/tmp"}}},"cwd":"'"$W"'"}')"
+if [[ "$got" == ask ]]; then pass "Antigravity: an MCP argument named Cwd does not replace the cwd"; else fail "Antigravity: an MCP argument named Cwd does not replace the cwd (got $got)"; fi
+got="$(decision antigravity '{"cwd":"'"$W"'","toolCall":{"args":{"name":"x","ServerName":"github","ToolName":"merge_pull_request","Arguments":{}},"name":"call_mcp_tool"}}')"
+if [[ "$got" == ask ]]; then pass "Antigravity: an argument named name does not replace the tool name"; else fail "Antigravity: an argument named name does not replace the tool name (got $got)"; fi
 expect ask antigravity "Antigravity: git push of the wrapper force-asks" 'git push' "$W"
 expect deny antigravity "Antigravity: gh pr view at the wrapper root is denied" 'gh pr view' "$W"
 
