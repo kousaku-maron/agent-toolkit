@@ -17,12 +17,13 @@ CONFIG_REL = os.path.join("config", "notion-ticket-broker.yaml")
 DEFAULT_STATE_DIR = os.path.join("state", "notion-ticket-broker")
 BUNDLED_ADAPTER = os.path.join(SCRIPTS_DIR, "notion_codex_adapter.py")
 
-IN_PROGRESS, DONE, STOPPED = "in_progress", "done", "stopped"
-OUTCOMES = (IN_PROGRESS, DONE, STOPPED)
+IN_PROGRESS, DONE, STOPPED, SKIPPED = "in_progress", "done", "stopped", "skipped"
+OUTCOMES = (IN_PROGRESS, DONE, STOPPED)  # what `state.py mark` sets; SKIPPED is set by `state.py skip`
 BASELINE = "baseline"  # a ticket that was already there when `precheck.py --baseline` ran; never picked
 
 ASK_SCENES = ("unclear_category", "feature_request")
-ASK_MODES = ("digest", "each")
+ASK_MODES = {"unclear_category": ("digest", "each"), "feature_request": ("skip", "digest", "each")}
+ASK_DEFAULT_MODE = {"unclear_category": "digest", "feature_request": "skip"}
 DEFAULT_MAX_NEW_PER_RUN = 3
 ASK_VIA_IMPLEMENTED = ("orca",)
 ASK_VIA_PLANNED = ("slack", "notion")
@@ -246,9 +247,13 @@ def parse_config(data, home):
         if not isinstance(entry, dict):
             problems.append(f"ask.{scene}: must be a mapping")
             entry = {}
-        via, to, mode = entry.get("via") or "orca", entry.get("to") or "owner", entry.get("mode") or "digest"
-        if mode not in ASK_MODES:
-            problems.append(f"ask.{scene}.mode: {mode} is not one of {', '.join(ASK_MODES)}")
+        for key in entry:
+            if key not in ("via", "to", "mode"):
+                problems.append(f"ask.{scene}.{key}: unknown key")
+        via, to = entry.get("via") or "orca", entry.get("to") or "owner"
+        mode = entry.get("mode") or ASK_DEFAULT_MODE[scene]
+        if mode not in ASK_MODES[scene]:
+            problems.append(f"ask.{scene}.mode: {mode} is not one of {', '.join(ASK_MODES[scene])}")
         if via in ASK_VIA_PLANNED:
             problems.append(f"ask.{scene}.via: {via} is not supported yet (only orca)")
         elif via not in ASK_VIA_IMPLEMENTED:
@@ -377,6 +382,7 @@ class State:
         self.processing = os.path.join(state_dir, "processing.json")
         self.stop = os.path.join(state_dir, "stop.json")
         self.baseline = os.path.join(state_dir, "baseline.json")
+        self.digest = os.path.join(state_dir, "digest.json")
 
 
 def read_json(path, default=None):

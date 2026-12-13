@@ -371,17 +371,53 @@ class PropertyFilters(BotHome):
 
 
 class Asks(BotHome):
-    def test_ask_modes_default_to_digest(self):
+    def test_feature_requests_are_skipped_by_default(self):
+        self.precheck()
+        self.take_all()
+        r = self.run_script("state.py", "ask", A, "feature_request", "Build it?")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("state.py skip", r.stderr)
+        r = self.run_script("state.py", "skip", A, "feature_request")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        record = self.state_file("processed.json")[A]
+        self.assertEqual((record["outcome"], record["skipped_as"]), ("skipped", "feature_request"))
+        self.assertEqual(json.loads(self.run_script("state.py", "asks").stdout)["asks"], [])
+        self.assertEqual(self.comment_on(A).returncode, 3, "no comment on a skipped ticket")
+        self.edit_rows(**{A: {"status": "In review"}})
+        self.assertEqual(self.precheck().returncode, 1, "a skipped ticket is never picked again")
+
+    def test_skip_is_refused_when_the_scene_asks(self):
+        cfg = base_config()
+        cfg["ask"]["feature_request"]["mode"] = "digest"
+        self.write_config(cfg)
+        self.precheck()
+        self.take_all()
+        r = self.run_script("state.py", "skip", A, "feature_request")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not skip", r.stderr)
+        self.assertEqual(self.run_script("state.py", "skip", A, "unclear_category").returncode, 1)
+        self.assertEqual(self.run_script("state.py", "ask", A, "feature_request", "Build it?").returncode, 0)
+
+    def test_unclear_category_cannot_be_skipped(self):
+        cfg = base_config()
+        cfg["ask"]["unclear_category"]["mode"] = "skip"
+        self.write_config(cfg)
+        r = self.precheck()
+        self.assertEqual(r.returncode, 10, r.stdout)
+        self.assertIn("ask.unclear_category.mode: skip is not one of digest, each", r.stdout)
+
+    def test_ask_modes_can_be_digest_or_each(self):
         cfg = base_config()
         cfg["ask"]["feature_request"]["mode"] = "each"
         self.write_config(cfg)
         self.precheck()
         self.take_all()
-        self.assertEqual(self.run_script("state.py", "ask", A, "feature_request", "Build it?", "--item", "9").returncode, 0)
+        self.run_script("state.py", "mark", A, "in_progress", "--item", "9")
+        self.assertEqual(self.run_script("state.py", "ask", A, "feature_request", "Build it?").returncode, 0)
         self.assertEqual(self.run_script("state.py", "ask", D, "unclear_category", "Bug or request?").returncode, 0)
         r = self.run_script("state.py", "asks")
         self.assertEqual(r.returncode, 0, r.stderr)
-        asks = {a["id"]: a for a in json.loads(r.stdout)}
+        asks = {a["id"]: a for a in json.loads(r.stdout)["asks"]}
         self.assertEqual((asks[A]["mode"], asks[A]["item"], asks[A]["question"]), ("each", 9, "Build it?"))
         self.assertEqual((asks[D]["mode"], asks[D]["scene"]), ("digest", "unclear_category"))
 
@@ -389,18 +425,55 @@ class Asks(BotHome):
         self.precheck()
         self.take_all()
         for t in (A, D, E):
-            self.run_script("state.py", "ask", t, "feature_request", "Build it?")
+            self.run_script("state.py", "ask", t, "unclear_category", "Bug or request?")
         self.assertEqual(self.run_script("state.py", "answered", A).returncode, 0)
         self.run_script("state.py", "mark", D, "stopped")
-        self.assertEqual([a["id"] for a in json.loads(self.run_script("state.py", "asks").stdout)], [E])
+        self.assertEqual([a["id"] for a in json.loads(self.run_script("state.py", "asks").stdout)["asks"]], [E])
+
+    def test_the_digest_item_is_kept_apart_from_the_tickets(self):
+        self.precheck()
+        self.take_all()
+        self.assertIsNone(json.loads(self.run_script("state.py", "asks").stdout)["digest_item"])
+        self.assertEqual(self.run_script("state.py", "digest-item", "7").returncode, 0)
+        self.run_script("state.py", "ask", A, "unclear_category", "Bug or request?")
+        asks = json.loads(self.run_script("state.py", "asks").stdout)
+        self.assertEqual((asks["digest_item"], asks["asks"][0]["item"]), (7, 1))
+        self.assertEqual(self.run_script("state.py", "digest-item", "--clear").returncode, 0)
+        self.assertIsNone(json.loads(self.run_script("state.py", "asks").stdout)["digest_item"])
+        self.assertEqual(self.run_script("state.py", "digest-item", "x").returncode, 2)
+
+    def test_a_ticket_left_without_an_item_or_a_question_is_picked_again(self):
+        self.precheck()
+        batch = json.loads(self.run_script("state.py", "claim").stdout)
+        for t in batch["new"]:
+            self.run_script("state.py", "mark", t["id"], "in_progress")
+        self.run_script("state.py", "mark", A, "in_progress", "--item", "4")
+        self.run_script("state.py", "ask", D, "unclear_category", "Bug or request?")
+        self.run_script("state.py", "release")
+        self.edit_rows(**{E: {"status": "In review"}})
+        self.assertEqual(self.precheck().returncode, 0)
+        pending = self.state_file("pending.json")
+        self.assertEqual([t["id"] for t in pending["new"]], [E])
+        self.assertEqual(pending["changed"], [])
 
     def test_only_an_in_progress_ticket_can_ask(self):
         self.precheck()
         self.take_all(outcome="done")
-        r = self.run_script("state.py", "ask", A, "feature_request", "Build it?")
+        r = self.run_script("state.py", "ask", A, "unclear_category", "Bug or request?")
         self.assertEqual(r.returncode, 1)
         self.assertIn("not an in_progress ticket", r.stderr)
         self.assertEqual(self.run_script("state.py", "ask", A, "other_scene", "?").returncode, 2)
+
+    def comment_on(self, page):
+        return self.run_script("notion_codex_adapter.py", "comment", stdin=json.dumps({"id": page, "text": "x"}))
+
+    def test_an_unknown_ask_key_stops(self):
+        cfg = base_config()
+        cfg["ask"]["unclear_category"]["mod"] = "each"
+        self.write_config(cfg)
+        r = self.precheck()
+        self.assertEqual(r.returncode, 10, r.stdout)
+        self.assertIn("ask.unclear_category.mod: unknown key", r.stdout)
 
     def test_a_bad_mode_stops(self):
         cfg = base_config()

@@ -72,17 +72,23 @@ def is_assigned(cfg, ticket):
     return cfg.assignee_user_id.replace("-", "") in {a.replace("-", "") for a in ticket.assignees}
 
 
+def unfinished(record):
+    """An in_progress ticket that a run claimed but left with neither an item nor an open question."""
+    return record.get("outcome") == ntb.IN_PROGRESS and not record.get("item") and not record.get("ask")
+
+
 def plan(cfg, processed, queried, fetched):
     """(new, changed) from the processed records, the query result, and `get` results for
     in_progress tickets the query did not return. Pure: no I/O."""
-    new = [t for t in queried if ntb.is_wanted(cfg, t) and t.id not in processed]
+    new = [t for t in queried if ntb.is_wanted(cfg, t) and (t.id not in processed or unfinished(processed[t.id]))]
+    picked = {t.id for t in new}
     now = {t.id: (t, True) for t in queried}
     for entry in fetched:
         tid = ntb.normalize_id(entry["id"]) or entry["id"]
         now[tid] = None if entry.get("missing") else (ntb.Ticket.from_dict(entry), entry.get("in_data_source", True))
     changed = []
     for tid, record in sorted(processed.items()):
-        if record.get("outcome") != ntb.IN_PROGRESS:
+        if record.get("outcome") != ntb.IN_PROGRESS or tid in picked:
             continue
         before = {"status": record.get("status", ""), "assignees": sorted(record.get("assignees", []))}
         current = now.get(tid)
