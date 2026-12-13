@@ -1,5 +1,7 @@
 # notion-ticket-broker
 
+> [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
+
 Notion のカンバンで自分に割り当てられたチケットを、Orca Bot が受け取って進める Automation。
 
 - precheck（LLM を使わない）が定期的にカンバンを見て、新しいチケットと、作業中のチケットの変化を探す。新しいチケットには、ラベルを1つ付ける（[ラベル](#ラベル)）。

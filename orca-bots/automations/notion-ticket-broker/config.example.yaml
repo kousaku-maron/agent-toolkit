@@ -1,40 +1,41 @@
-# notion-ticket-broker の設定。install.sh が <bot home>/config/notion-ticket-broker.yaml にコピーする。
-# 値はすべて例。自分の環境の値に書き換える。
+# notion-ticket-broker config. install.sh copies it to <bot home>/config/notion-ticket-broker.yaml.
+# Every value is an example. Replace each with your own.
 
 codex:
-  home: ""                      # このボットが使う CODEX_HOME。空なら Codex の既定
-  link_name: "Example"          # Codex の Notion 連携の名前（notion_codex_adapter.py raw links notion で確かめる）
-  workspace_name: "Example Inc."  # その連携のワークスペース名。空なら確かめない
+  home: ""                      # CODEX_HOME this bot uses. Empty means Codex's default
+  link_name: "Example"          # Name of Codex's Notion connector (check with notion_codex_adapter.py raw links notion)
+  workspace_name: "Example Inc."  # That connector's workspace name. Empty skips the check
 
 notion:
   data_source_id: "00000000-0000-0000-0000-000000000000"
   title_property: "Name"
   status_property: "Status"
   assignee_property: "Assignee"
-  assignee_user_id: "00000000-0000-0000-0000-000000000000"   # チケットを受け持つ人（オーナー）
+  assignee_user_id: "00000000-0000-0000-0000-000000000000"   # The person who owns the tickets (the owner)
   exclude_statuses:
     - Done
     - Canceled
-  # ステータス以外のプロパティで絞り込むときは、include と exclude を書く（どちらも省略できる）。
-  # プロパティ名ごとに値の一覧を書き、"" は空を表す。複数の値を持つプロパティ（マルチセレクトなど）は、
-  # 値のどれかが一覧にあれば当たる。
-  # include:                    # 書いたプロパティすべてで、一覧のどれかの値を持つチケットだけを拾う
+  # To filter on properties other than status, write include and exclude (both optional).
+  # List values per property name; "" means empty. A property with several values (such as a
+  # multi-select) matches when any of its values is in the list.
+  # include:                    # Pick up only tickets that have a listed value in every property given
   #   Type:
   #     - Bug
   #     - Story
-  # exclude:                    # どれかのプロパティで、一覧のどれかの値を持つチケットは拾わない
+  # exclude:                    # Never pick up a ticket that has a listed value in any property given
   #   Priority:
-  #     - ""                    # 優先度が空のチケットを拾わない
+  #     - ""                    # Skip tickets with no priority
 
-repository: "example-org/example-app"   # 直すリポジトリ（gh の OWNER/REPO）
-state_dir: "state/notion-ticket-broker"  # ボットのホームからの相対パス
-max_parallel_workers: 2         # 同時に動かす再現・修正の worker の数。超えた分は「再現待ち」になり、空いたら古い順に始める
+repository: "example-org/example-app"   # Repository to fix (gh's OWNER/REPO)
+state_dir: "state/notion-ticket-broker"  # Relative to the bot's home
+max_parallel_workers: 2         # Reproduce-and-fix workers that run at once. Extra tickets wait as queued and start oldest first
 
-# チケットに付けるラベルと、ラベルごとの動き。書かなければ、下の4つが既定になる。書くと、書いたラベルだけになる。
-# description は Jev とエージェントがラベルを選ぶときに読む説明。action は次のどれか。
-#   fix:     再現待ちに並べ、worker が /capture で2回再現し、直し、直ったことを確かめて PR を開く
-#   improve: 再現待ちに並べ、worker が今の動きを撮り、直し、直した後を撮って PR を開く
-#   skip:    記録だけ残す（item も Notion への書き込みも作らない）
+# Labels for tickets and what each does. Omit this to get the four below as defaults. Write it to use only the labels you write.
+# description is what Jev and the agent read to pick a label. action is one of:
+#   fix:     queue for reproduction; a worker reproduces twice with /capture, fixes, confirms, and opens a PR
+#   improve: queue for reproduction; a worker records the current behavior, changes it, records the result, and opens a PR
+#   skip:    record only (no item and no write to Notion)
+# The descriptions below are the defaults from scripts/ntb.py, kept in Japanese as Jev receives them.
 # labels:
 #   bug:
 #     description: "意図どおりに動かない: エラー、誤った表示や結果、クラッシュ、フリーズ、以前は動いていたのに壊れた（デグレ）、性能が壊れている"
@@ -49,9 +50,9 @@ max_parallel_workers: 2         # 同時に動かす再現・修正の worker �
 #     description: "コードを変えることが目的でないもの: 検証、計測、調査、手作業や運用の作業、設定や構成の変更、データの修正、調整・連絡"
 #     action: skip
 
-jev:                            # precheck で Jev（typesafe の判定モデル）にラベルを付けさせる
-  enabled: false                # true にすると、新しいチケットのタイトルと本文が typesafe に送られる
-  api_key_file: "~/.config/typesafe/api-key"   # API キーを置くファイル。true でここにキーがなければ precheck は止まる
-  timeout_seconds: 15           # これを超えたら、そのチケットは未分類にしてエージェントが選ぶ
+jev:                            # Have Jev (typesafe's judging model) label tickets in the precheck
+  enabled: false                # When true, new tickets' titles and bodies are sent to typesafe
+  api_key_file: "~/.config/typesafe/api-key"   # File that holds the API key. When true and no key is here, the precheck stops
+  timeout_seconds: 15           # Past this, the ticket stays unclassified and the agent picks
 
-adapter: ""                     # 空なら同梱の Codex 版。差し替えるときは実行ファイルのパス
+adapter: ""                     # Empty uses the bundled Codex adapter. To replace it, give an executable's path
