@@ -1,34 +1,34 @@
-# GitHub の PR に付ける
+# Attach to a GitHub PR
 
-1. 付ける先を確かめる。`gh pr view <番号> --repo <owner>/<repo> --json url,title,headRefName,headRefOid` の PR が、撮ったブランチのものであること。リポジトリが公開なら、付けたものは誰でも見られる。
-2. `gh pr edit --help` に `--attach` があることを確かめる。ないときは、下の「`--attach` が使えないとき」に進む。
-3. ファイルのあるフォルダで、今の本文を取り出す。
-
-   ```bash
-   gh pr view <番号> --repo <owner>/<repo> --json body --jq .body > body.md
-   ```
-
-4. `body.md` の確認の節（`## Verification` など）に足す。ほかの文は変えない。
-   - 操作と結果を1文で書き、見てほしい所を書く。
-   - 撮ったコミットを書く。比較なら前後の両方を書く。
-   - 前に `/capture` で付けた同じ内容のものがあれば、足さずに差し替える。
-   - その下に、ファイルだけの段落を足す。動画は `![](./demo.mp4)`、画像は `![画面の説明](./result.png)`。文の途中に置いた動画は、プレーヤーにならない。
-5. 付ける。
+1. Confirm the target. The PR from `gh pr view <number> --repo <owner>/<repo> --json url,title,headRefName,headRefOid` must be the one for the branch you captured. If the repository is public, anyone can see what you attach.
+2. Confirm that `gh pr edit --help` lists `--attach`. If it does not, go to "When `--attach` is unavailable" below.
+3. In the folder that holds the files, pull out the current body.
 
    ```bash
-   gh pr edit <番号> --repo <owner>/<repo> --body-file body.md --attach ./demo.mp4
+   gh pr view <number> --repo <owner>/<repo> --json body --jq .body > body.md
    ```
 
-6. 公開された形を確かめる。動画なら `<video`、画像なら `<img` が出る。手元のパスが残っていないことと、ほかの文が残っていることも見る。
+4. Add to the verification section of `body.md` (such as `## Verification`). Change no other text.
+   - Write the action and result in one sentence, and say where to look.
+   - Write the commit you captured. For a comparison, write both before and after.
+   - If an earlier `/capture` attached the same content, replace it instead of adding.
+   - Below that, add a paragraph holding only the file. A video is `![](./demo.mp4)`, an image `![screen description](./result.png)`. A video placed mid-sentence does not become a player.
+5. Attach.
 
    ```bash
-   gh api repos/<owner>/<repo>/pulls/<番号> -H "Accept: application/vnd.github.html+json" --jq .body_html
+   gh pr edit <number> --repo <owner>/<repo> --body-file body.md --attach ./demo.mp4
    ```
 
-7. PR のリンクを伝え、作業フォルダを消してよいかを聞く。ブラウザで再生していなければ、そう伝える。
+6. Check the published form. A video shows `<video`, an image `<img`. Also check that no local path remains and that the other text is still there.
 
-## `--attach` が使えないとき
+   ```bash
+   gh api repos/<owner>/<repo>/pulls/<number> -H "Accept: application/vnd.github.html+json" --jq .body_html
+   ```
 
-`gh` が 2.99.0 より古い、書き込む権限がない、GitHub 以外に載せる、のどれか。`gh` を勝手に更新しない。別の置き場所に上げたり、動画をコミットしたりしない。
+7. Give the PR link and ask whether the working folder can be deleted. If you did not play the video in a browser, say so.
 
-ファイルの絶対パスと、本文に貼る文を渡す。PR の編集画面にファイルを落とせば付くことを伝える。
+## When `--attach` is unavailable
+
+This happens when `gh` is older than 2.99.0, you lack write permission, or the host is not GitHub. Do not update `gh` on your own. Do not upload elsewhere or commit the video.
+
+Hand over the files' absolute paths and the text to paste into the body. Say that dropping the files onto the PR's edit form attaches them.

@@ -18,14 +18,14 @@ export async function checkBrowser() {
 	return channel
 }
 
-// 対象のリポジトリの Playwright は使わない。版が古いと、コマを受け取る screencast API がない。
+// Do not use the target repository's Playwright. Older versions lack the screencast API that delivers frames.
 async function start(args = []) {
 	let chromium
 	try {
 		;({ chromium } = createRequire(join(HOME, "index.js"))("playwright-core"))
 	} catch {
 		throw new CaptureError(
-			`Playwright がない。次の順に入れる。2つ目は Chrome がないときだけ要る。\n  npm install --prefix "${HOME}" playwright-core@${VERSION}\n  ${INSTALL_BROWSER}`,
+			`Playwright is missing. Install it with these commands, in order. The second is needed only without Chrome.\n  npm install --prefix "${HOME}" playwright-core@${VERSION}\n  ${INSTALL_BROWSER}`,
 		)
 	}
 	const errors = []
@@ -36,5 +36,5 @@ async function start(args = []) {
 			errors.push(`${channel}: ${e.message.split("\n")[0]}`)
 		}
 	}
-	throw new CaptureError(`ブラウザを起動できない。Chrome がなければ入れる: ${INSTALL_BROWSER}\n${errors.join("\n")}`)
+	throw new CaptureError(`Cannot start a browser. Without Chrome, install one: ${INSTALL_BROWSER}\n${errors.join("\n")}`)
 }

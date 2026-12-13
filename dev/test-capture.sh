@@ -59,7 +59,7 @@ mkdir -p "$repo"
 cd "$repo"
 out="$(node "$CAPTURE/scripts/replay.mjs" "$SANDBOX/out-none" --url http://127.0.0.1:3000 2>&1)" && rc=0 || rc=$?
 check "replay with no scenarios fails" test "$rc" -ne 0
-check "replay with no scenarios says so" grep -q '台本がない' <<<"$out"
+check "replay with no scenarios says so" grep -q 'no scenarios' <<<"$out"
 
 out="$(node "$CAPTURE/scripts/replay.mjs" "$SANDBOX/out-pair" --url http://127.0.0.1:3000 "$CAPTURE/example/demo.mjs" "$CAPTURE/example/compare.mjs" 2>&1)" && rc=0 || rc=$?
 check "a comparison without --before-url fails" test "$rc" -ne 0
@@ -121,7 +121,7 @@ import assert from "node:assert/strict"
 import { squeezeWaits, thinFrames } from "./skills/mstack/skills/capture/scripts/timeline.mjs"
 const { now, spans } = squeezeWaits([{ from: 1000, to: 2000 }, { from: 5000, to: 11000 }])
 assert.deepEqual([0, 2000, 5000, 8000, 11000, 12000].map(now), [0, 2000, 5000, 5750, 6500, 7500])
-assert.deepEqual(spans, [{ t: 5000, ms: 1500, text: "6秒を早送り" }])
+assert.deepEqual(spans, [{ t: 5000, ms: 1500, text: "Fast-forward 6s" }])
 // Frames packed together by the squeeze thin out, but the newest one stays.
 assert.deepEqual(thinFrames([0, 5, 10, 40, 41, 900].map((t) => ({ t }))).map((f) => f.t), [10, 41, 900])
 '
