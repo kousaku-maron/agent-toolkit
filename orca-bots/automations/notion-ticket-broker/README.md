@@ -2,8 +2,9 @@
 
 Notion のカンバンで自分に割り当てられたチケットを、Orca Bot が受け取って進める Automation。
 
-- precheck（AI を使わない）が定期的にカンバンを見て、新しいチケットと、作業中のチケットの変化を探す。新しいチケットは1回に `max_new_per_run` 件（既定 3）までで、残りは次の回に拾う。
+- precheck（AI を使わない）が定期的にカンバンを見て、新しいチケットと、作業中のチケットの変化を探す。新しいチケットは全部拾って分類し、記録する。
 - 見つかったときだけ Automation のエージェントが起き、`skills/notion-ticket-broker/SKILL.md` に従って、分類、確認、再現、修正、draft PR まで進める。
+- 再現・修正の worker は同時に `max_parallel_workers` 個（既定 2）まで動かす。worker ごとに `/capture` がブラウザを立ち上げるので、マシンが重くならないように抑える。あふれたバグ・性能のチケットは「再現待ち」になり、worker が空いたら古い順に始める。
 - Orca の item は、作業するチケットにだけ作る。要望は既定では聞かずに記録だけ残し、分類に迷うチケットの確認は1つの「確認待ち」item にまとめる。
 - 結論はチケットに1回だけコメントする。
 
@@ -74,7 +75,7 @@ python3 scripts/notion-ticket-broker/precheck.py --home .
 
 | 設定 | 既定 | 意味 |
 |---|---|---|
-| `max_new_per_run` | 3 | 1回に拾う新しいチケットの上限。超えた分は記録せず次の回に拾う。`pending.json` の `remaining` が残りの件数 |
+| `max_parallel_workers` | 2 | 同時に動かす再現・修正の worker の数。上限に達しているときのバグ・性能のチケットは「再現待ち」として記録し、worker が終わったら次の回に古い順に始める。`pending.json` の `workers` に、動いている数、待っている数、今始められる数が出る |
 | `ask.feature_request.mode` | `skip` | `skip` は、要望と分類したチケットを `skipped` として記録するだけで、item も確認も Notion へのコメントも作らない。`digest` と `each` も選べる |
 | `ask.unclear_category.mode` | `digest` | `digest` は、確認待ちのチケットに個別の item を作らず、1つの「確認待ち」item にまとめて聞く。`each` は、チケットごとに item を作って needs-you にする |
 | `notion.include` | なし | プロパティ名ごとの値の一覧。書いたプロパティすべてで、一覧のどれかの値を持つチケットだけを拾う |
@@ -82,7 +83,9 @@ python3 scripts/notion-ticket-broker/precheck.py --home .
 
 `include` と `exclude` の値の `""` は空を表す。たとえば `exclude` に `Priority: [""]` を書くと、優先度が空のチケットを拾わない。プロパティ名がデータソースにないときは、precheck は終了コード 12 で止まる。
 
-エージェントが受け取ったのに、item も確認待ちもないまま作業中で残ったチケットは、終わらなかったものとして次の回にもう一度拾う。
+worker が終わらないまま止まったときは、`state.py mark <id> stopped` でそのチケットを止めると枠が空く。
+
+エージェントが受け取ったのに、item も確認待ちも再現待ちもないまま作業中で残ったチケットは、終わらなかったものとして次の回にもう一度拾う。
 
 ステータスが開発中やレビュー中で PR が付いているチケットは、オーナーに確認しない。ほかの人が直している、または既存の PR がある、という止める条件で扱う。
 

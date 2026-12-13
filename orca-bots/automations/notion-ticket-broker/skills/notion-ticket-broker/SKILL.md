@@ -28,14 +28,14 @@ python3 S/notion_codex_adapter.py --home . comment <<<'{"id": "<ページ>", "te
 
 ## 1. 受け取る
 
-`python3 S/state.py claim` を実行する。出力の JSON の `new` が新しいチケット（1回に最大 `max_new_per_run` 件）、`remaining` が次の回に回した件数、`changed` が作業中のチケットの変化。`remaining` の分は次の precheck が拾うので、ここでは扱わない。
+`python3 S/state.py claim` を実行する。出力の JSON の `new` が新しいチケット、`changed` が作業中のチケットの変化、`workers` が再現・修正の worker の数（`running` 動いている、`queued` 再現待ち、`max` 上限、`startable` 今始められる）。`startable` が 1 以上なら、7 の「次の worker を始める」も行う。
 
-claim してから 10 の `release` までが1回の実行で、その間 precheck は次の実行を起こさない。item も確認待ちもないまま `in_progress` で残ったチケットは、終わらなかったものとして次の precheck がもう一度 `new` に入れる。
+claim してから 10 の `release` までが1回の実行で、その間 precheck は次の実行を起こさない。item も確認待ちも再現待ちもないまま `in_progress` で残ったチケットは、終わらなかったものとして次の precheck がもう一度 `new` に入れる。
 
 ## 2. 記録する
 
 1. `new` の各チケットについて `python3 S/state.py mark <id> in_progress` を実行する。Orca の item はまだ作らない。item は、作業するチケット（7）と、`each` で聞くチケット（6）にだけ作る。
-2. `changed` の各エントリは、そのチケットの item の worker に `reason` を伝え、作業を止めるか計画し直させる。`python3 S/state.py asks` の `asks` にあるチケットなら、その確認がまだ要るかを見直す。見直したら `python3 S/state.py mark <id> in_progress`（止めるなら `stopped`）で新しい状態を記録し、確認待ちが変わったら 6 の「確認待ちの item を整える」を行う。
+2. `changed` の各エントリは、そのチケットの item の worker に `reason` を伝え、作業を止めるか計画し直させる。`python3 S/state.py asks` の `asks` にあるチケットなら、その確認がまだ要るかを見直す。再現待ち（item がまだない）のチケットなら、まだ直す必要があるかを見直す。見直したら `python3 S/state.py mark <id> in_progress`（止めるなら `stopped`）で新しい状態を記録し、確認待ちが変わったら 6 の「確認待ちの item を整える」を行う。
 
 ## 3. 読む
 
@@ -46,7 +46,7 @@ claim してから 10 の `release` までが1回の実行で、その間 preche
 分類と確認より先に確かめる。次のどれかなら、そのチケットの作業を止め、`python3 S/state.py mark <id> stopped` を実行する。コメントは役に立つときだけ書く。止めたチケットはオーナーに聞かない。
 
 - ほかの人（オーナー本人も含む）がすでに直している。ステータスが開発中やレビュー中で、PR が付いているチケットはこれに当たる。
-- 既存の PR で直りそうなとき。この場合は止めずに、その PR で直るかを確かめる作業に切り替える（7 と同じく item を作って worker に渡す）。
+- 既存の PR で直りそうなとき。この場合は止めずに、その PR で直るかを確かめる作業に切り替える（7 と同じく再現待ちにして worker に渡す）。
 - オーナーが担当から外れた。
 - 完了した、または取り下げられた。
 
@@ -76,7 +76,17 @@ claim してから 10 の `release` までが1回の実行で、その間 preche
 
 ## 7. 再現して直す
 
-バグと性能の問題は、チケットごとに item を作る（`orca bot item list --link <url>` で既存を探し、なければ `orca bot item add --link <url>`）。`python3 S/state.py mark <id> in_progress --item <番号>` を実行し、`orca orchestration worker-start --item <番号>` で worker に渡す。worker への指示:
+バグと性能の問題は、`python3 S/state.py queue <id>` で再現待ちにしてから「次の worker を始める」を行う。worker は同時に設定の `max_parallel_workers` 個までしか動かさない。あふれたチケットは再現待ちのまま残り、worker が空いたら次の回に古い順に始まる。再現待ちのチケットには item を作らない。
+
+### 次の worker を始める
+
+`python3 S/state.py next` を、終了コードが 1 になるまで繰り返す。終了コード 0 のたびに、出力の JSON のチケット（再現待ちのうち一番古いもの）を始める。`next` は始めたチケットを `running` にするので、同じチケットを二度始めることはない。
+
+1. item を作る（`orca bot item list --link <url>` で既存を探し、なければ `orca bot item add --link <url>`）。
+2. `python3 S/state.py mark <id> in_progress --item <番号>` を実行する。
+3. `orca orchestration worker-start --item <番号>` で worker に渡す。
+
+worker への指示:
 
 1. mstack の `/capture` の SKILL.md を読み、実際の UI で2回再現する。2回目は保存した台本を流し直す。
 2. 再現したら、原因を1回で直す。再現しなければ、試したことを報告して止まる。
@@ -88,8 +98,8 @@ claim してから 10 の `release` までが1回の実行で、その間 preche
 
 ## 9. 記録する
 
-`python3 S/state.py mark <id> done` を実行し、そのチケットだけの item（記録の `item`）があれば `orca bot item done <番号>` で閉じる。途中で止めたチケットは `stopped` にする。`done`、`stopped`、`skipped` のチケットは二度と拾われない。確認待ちだったチケットを `done` や `stopped` にしたら、「確認待ちの item を整える」を行う。
+`python3 S/state.py mark <id> done` を実行し、そのチケットだけの item（記録の `item`）があれば `orca bot item done <番号>` で閉じる。途中で止めたチケットは `stopped` にする。`done`、`stopped`、`skipped` のチケットは二度と拾われない。worker のチケットを `done` か `stopped` にすると枠が空くので、「次の worker を始める」を行う。確認待ちだったチケットを `done` や `stopped` にしたら、「確認待ちの item を整える」を行う。
 
 ## 10. 終える
 
-claim したチケットがすべて、item を持つ、確認待ちになる、`done`、`stopped`、`skipped` になる、のどれかになったら、`python3 S/state.py release` を実行して終わる。
+claim したチケットがすべて、item を持つ、確認待ちになる、再現待ちになる、`done`、`stopped`、`skipped` になる、のどれかになったら、`python3 S/state.py release` を実行して終わる。

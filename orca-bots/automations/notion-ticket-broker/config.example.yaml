@@ -28,7 +28,7 @@ notion:
 
 repository: "example-org/example-app"   # 直すリポジトリ（gh の OWNER/REPO）
 state_dir: "state/notion-ticket-broker"  # ボットのホームからの相対パス
-max_new_per_run: 3              # 1回に拾う新しいチケットの上限。超えた分は次の回に拾う
+max_parallel_workers: 2         # 同時に動かす再現・修正の worker の数。超えた分は「再現待ち」になり、空いたら古い順に始める
 
 ask:
   unclear_category:             # バグか要望か決められないとき
