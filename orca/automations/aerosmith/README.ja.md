@@ -44,7 +44,7 @@ API キーは `jev.api_key_file`（既定 `~/.config/typesafe/api-key`）に置�
 ボットのホームを渡して実行する。
 
 ```bash
-orca-bots/automations/aerosmith/install.sh ~/.orca/bots/<bot>
+orca/automations/aerosmith/install.sh ~/.orca/bots/<bot>
 ```
 
 - `<bot home>/skills/aerosmith` と `<bot home>/scripts/aerosmith` に、このフォルダへのリンクを作る。
@@ -148,7 +148,7 @@ orca automations create --bot <bot> --name "Notion のチケットを進める" 
 ## テスト
 
 ```bash
-./orca-bots/automations/aerosmith/tests/test-aerosmith.sh
+./orca/automations/aerosmith/tests/test-aerosmith.sh
 ```
 
 本物の Codex、Notion、Jev は使わない。`tests/fake_codex.py` が Codex の app-server の代わりをし、テストの中の小さな HTTP サーバーが Jev と Notion のアップロード先の代わりをする。

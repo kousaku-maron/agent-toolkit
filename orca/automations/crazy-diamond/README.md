@@ -39,7 +39,7 @@ For behavior specific to your project, such as handling an AI reviewer's comment
 Run it with the bot's home.
 
 ```bash
-orca-bots/automations/crazy-diamond/install.sh ~/.orca/bots/<bot>
+orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot>
 ```
 
 - Creates links to this folder at `<bot home>/skills/crazy-diamond` and `<bot home>/scripts/crazy-diamond`.
@@ -155,7 +155,7 @@ When a worker stops without finishing, run `python3 scripts/crazy-diamond/state.
 ## Tests
 
 ```bash
-./orca-bots/automations/crazy-diamond/tests/test-crazy-diamond.sh
+./orca/automations/crazy-diamond/tests/test-crazy-diamond.sh
 ```
 
 They never call GitHub. `tests/fake_gh.py` stands in for `gh`, first on `PATH`.

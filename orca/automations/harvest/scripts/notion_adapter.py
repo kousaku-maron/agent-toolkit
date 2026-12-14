@@ -22,7 +22,7 @@ import re
 import sys
 
 import harvest
-from codex_connector import AppServer, ConnectorError, ToolError  # harvest puts orca-bots/lib on sys.path
+from codex_connector import AppServer, ConnectorError, ToolError  # harvest puts orca/lib on sys.path
 from notion_codex import (FETCH, QUERY, Failure, NotionSession, emit_error, normalize_id, page_content, page_url,
                           property_values, tagged_json)
 

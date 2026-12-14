@@ -47,13 +47,13 @@ PR は `draft`、`open`、`closed`、`landed`（`landed_bases` に合うブラ�
 
 - Python 3（標準ライブラリだけ）
 - GitHub CLI（`gh`）。自分のアカウントで `gh auth login` 済み
-- 同梱の adapter を使うなら、Notion 連携のある Codex（`orca-bots/lib/codex_connector` を参照）
+- 同梱の adapter を使うなら、Notion 連携のある Codex（`orca/lib/codex_connector` を参照）
 - Orca CLI（`orca`）
 
 ## インストール
 
 ```bash
-orca-bots/automations/harvest/install.sh ~/.orca/bots/<bot>
+orca/automations/harvest/install.sh ~/.orca/bots/<bot>
 ```
 
 - `<bot home>/skills/harvest` と `<bot home>/scripts/harvest` に、このフォルダへのリンクを作る。
@@ -221,7 +221,7 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
 ## テスト
 
 ```bash
-./orca-bots/automations/harvest/tests/test-harvest.sh
+./orca/automations/harvest/tests/test-harvest.sh
 ```
 
 GitHub も Notion も呼ばない。`gh` の代わりに `tests/fake_gh.py`、adapter の代わりに `tests/fake_tracker.py`、Codex の代わりにメモリ上のサーバーを使う。
