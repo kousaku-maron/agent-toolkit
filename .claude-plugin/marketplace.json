@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "mstack",
-      "source": "./skills/mstack",
+      "source": "./plugins/mstack",
       "description": "Development skills, such as capture, which turns a running app into a screen recording, a screenshot, or a before/after comparison, and pr-summary, which lists your open pull requests"
     }
   ]

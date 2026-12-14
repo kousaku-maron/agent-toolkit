@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tests skills/mstack/skills/pr-summary against a fake gh: that only the user
+# Tests plugins/mstack/skills/pr-summary against a fake gh: that only the user
 # can start it, how open PRs are grouped and stacks ordered, the exact Markdown
 # it prints, the defaults for repository, author, and trunks, and that it only
 # reads from GitHub.
 #
-#   ./skills/mstack/tests/test-pr-summary.sh
+#   ./plugins/mstack/tests/test-pr-summary.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/../../../dev/lib/system-bash.sh"

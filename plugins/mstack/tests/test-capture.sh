@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tests what skills/mstack/skills/capture promises without a browser: that only
+# Tests what plugins/mstack/skills/capture promises without a browser: that only
 # the user can start it, the clear error when Playwright is missing, how replay
 # finds and checks saved scenarios before it needs a browser, what scan flags
 # before scenarios are committed, and how the two takes of a comparison and the
 # fast-forwards are timed.
 # dev/test-marketplace.sh covers the install. The videos need a browser:
-# skills/mstack/skills/capture/example/ holds the page and scenarios.
+# plugins/mstack/skills/capture/example/ holds the page and scenarios.
 #
-#   ./skills/mstack/tests/test-capture.sh
+#   ./plugins/mstack/tests/test-capture.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/../../../dev/lib/system-bash.sh"

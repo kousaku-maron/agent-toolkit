@@ -2,7 +2,7 @@
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-Skills for coding agents, grouped into plugins in this repository's plugin marketplace, `agent-toolkit`. Each folder here is one plugin, and its skills sit in `skills/<plugin>/skills/<name>/`. The `mstack` plugin holds every skill for development. A skill for another purpose goes in a new plugin folder next to it.
+Skills for coding agents, grouped into plugins in this repository's plugin marketplace, `agent-toolkit`. Each folder here is one plugin, and its skills sit in `plugins/<plugin>/skills/<name>/`. The `mstack` plugin holds every skill for development. A skill for another purpose goes in a new plugin folder next to it.
 
 | Plugin | Skill | What it does |
 |--------|-------|--------------|
@@ -84,7 +84,7 @@ codex plugin marketplace remove agent-toolkit
 
 ```bash
 git clone https://github.com/kousaku-maron/agent-toolkit.git ~/agent-toolkit
-agy plugin install ~/agent-toolkit/skills/mstack
+agy plugin install ~/agent-toolkit/plugins/mstack
 ```
 
 Start a new session and type `/capture` or `/pr-summary`.
@@ -100,7 +100,7 @@ To uninstall, run `agy plugin uninstall mstack`.
 
 ```bash
 git clone https://github.com/kousaku-maron/agent-toolkit.git ~/agent-toolkit
-grok plugin install ~/agent-toolkit/skills/mstack --trust
+grok plugin install ~/agent-toolkit/plugins/mstack --trust
 grok plugin enable mstack
 ```
 
@@ -118,14 +118,14 @@ To uninstall, run `grok plugin uninstall mstack`.
 With OpenCode 2:
 
 ```bash
-opencode plugin add 'github:kousaku-maron/agent-toolkit#main::path:skills/mstack'
+opencode plugin add 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'
 ```
 
 Start a new session and mention a skill in your message as `@mstack-capture` or `@mstack-pr-summary`.
 
-OpenCode checks for a new version when it starts and every 24 hours. To update now, run `opencode plugin update 'github:kousaku-maron/agent-toolkit#main::path:skills/mstack'`.
+OpenCode checks for a new version when it starts and every 24 hours. To update now, run `opencode plugin update 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'`.
 
-To uninstall, run `opencode plugin remove 'github:kousaku-maron/agent-toolkit#main::path:skills/mstack'`.
+To uninstall, run `opencode plugin remove 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'`.
 
 </details>
 
