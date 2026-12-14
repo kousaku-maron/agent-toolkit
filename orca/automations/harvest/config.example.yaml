@@ -20,14 +20,14 @@ tracker:
     home: ""                        # CODEX_HOME this bot uses. Empty means Codex's default
     link_name: "Example"            # Name of Codex's Notion connector
     workspace_name: "Example Inc."  # That connector's workspace name. Empty skips the check
-  data_source_id: "00000000-0000-0000-0000-000000000000"   # "Example DB"
   title_property: "Name"
   status_property: "Status"
   url_properties:                   # URL properties read for GitHub links
     - "PR URL"
-  scope:                            # Tickets read for status and existence checks
-    exclude_statuses:
-      - "Archived"
+  scope:
+    view_url: "https://www.notion.so/00000000000000000000000000000000?v=00000000000000000000000000000000"
+                                    # Required. A saved Notion view, copied from the browser. Its filter is
+                                    # the scope: every row is a ticket harvest checks. Its data source is read too
 
 masters:                            # Who is right, per field
   existence: "github"               # github: every in-scope issue and PR needs a ticket

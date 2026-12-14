@@ -179,15 +179,26 @@ class NotionSession:
         props = state.get("schema") or {}
         return {"properties": {p.get("name", name): p.get("type") for name, p in props.items()}}
 
-    def query_rows(self, data):
-        """Every row of a notion-query-data-sources request, following the cursor."""
-        rows = []
+    def query_pages(self, data):
+        """Yields (rows, more) for each page of a notion-query-data-sources request, following next_cursor, its only
+        way to page; `more` says another page follows. More rows without a cursor raise Failure rather than end."""
+        read = 0
         while True:
             result = json.loads(self.call(QUERY, {"data": data}))
-            rows += result.get("results", [])
-            if not (result.get("has_more") and result.get("next_cursor")):
-                return rows
+            rows = result.get("results", [])
+            read += len(rows)
+            if not result.get("has_more"):
+                yield rows, False
+                return
+            if not result.get("next_cursor"):
+                raise Failure("adapter", f"{QUERY} says data source {self.data_source_id} has more rows after the "
+                                         f"{read} read, but gives no next_cursor to read them")
+            yield rows, True
             data = dict(data, start_cursor=result["next_cursor"])
+
+    def query_rows(self, data):
+        """Every row of a notion-query-data-sources request (see query_pages)."""
+        return [row for rows, _ in self.query_pages(data) for row in rows]
 
     def in_data_source(self, text):
         """Whether a fetched page's ancestor path holds the data source."""

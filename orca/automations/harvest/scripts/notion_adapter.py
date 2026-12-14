@@ -9,17 +9,22 @@ notion.query-data-sources, and notion.search are ever called, so nothing in Noti
     accounts      {}                              -> {"accounts": [{"name", "workspace"}]}
     schema        {}                              -> {"properties": {name: type}, "status_options": [...],
                                                       "url_pattern": regex with an (?P<id>) group}
-    list          {"exclude_statuses": [...]}     -> {"tickets": [Ticket]}
+    list          {"view_url", "seconds"?}        -> {"tickets": [Ticket], "complete"}: the rows of that saved view,
+                                                     page by page until done or until the next page would pass
+                                                     `seconds` (complete false); more rows than Notion pages fail
+
     get           {"ids": [...]}                  -> {"tickets": [Ticket | {"id", "missing": true}]}
     body          {"ids": [...]}                  -> {"bodies": {id: {"text", "urls"}}}
     find_by_url   {"urls": [...]}                 -> {"ids": {url: [ticket ids whose page has that URL]}}
     search        {"query", "limit"}              -> {"tickets": [Ticket]}
 
 Ticket = {"id": 32 hex, "url", "title", "status", "urls", "updated_at", "in_data_source"}.
+Every op but accounts works on the data source tracker.scope.view_url reads, as Notion names it for that view.
 """
 import json
 import re
 import sys
+import time
 
 import harvest
 from codex_connector import AppServer, ConnectorError, ToolError  # harvest puts orca/lib on sys.path
@@ -30,27 +35,52 @@ SEARCH = "notion.search"
 ALLOWED_TOOLS = frozenset({FETCH, QUERY, SEARCH})
 ID = r"[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}"
 URL_PATTERN = rf"https?://(?:[\w-]+\.)?notion\.(?:so|site|com)/[^\s)\]>\"'|]*?(?P<id>{ID})"
+VIEW_ID = re.compile(r"(?:view://|[?&]v=)([0-9a-fA-F-]{32,36})")
 MAX_CANDIDATES = 5  # pages read to confirm one search
 NOT_FOUND = re.compile(r"could not find|not found|does not exist|object_not_found", re.I)
 
 
 def option_names(prop):
-    """The option names of a status or select property in a data-source-state schema entry."""
-    names = [o.get("name") if isinstance(o, dict) else o for o in prop.get("options") or []]
+    """The option names of a status or select property in a data-source-state schema entry: its "options", or for
+    a status property, the options inside its "groups" ({"to_do": [...], "in_progress": [...], "complete": [...]})."""
+    options = list(prop.get("options") or [])
+    for group in (prop.get("groups") or {}).values():
+        options += group if isinstance(group, list) else []
+    names = [o.get("name") if isinstance(o, dict) else o for o in options]
     return list(dict.fromkeys(n for n in names if isinstance(n, str) and n))
 
 
 class Notion(NotionSession):
     def __init__(self, cfg, server):
-        super().__init__(server, cfg.link_name, cfg.data_source_id, ALLOWED_TOOLS)
+        super().__init__(server, cfg.link_name, "", ALLOWED_TOOLS)  # resolve_data_source() sets it
         self.cfg = cfg
         self._pages = {}
-        self._edited = None
+        self._schema = None
+
+    def resolve_data_source(self):
+        """Sets data_source_id to the data source the scope view reads: the dataSourceUrl Notion gives for it."""
+        want = VIEW_ID.search(self.cfg.view_url).group(1).replace("-", "").lower()
+        try:
+            text = self.fetch_json(self.cfg.view_url).get("text", "")
+        except ToolError as e:
+            raise Failure("schema", f"cannot read tracker.scope.view_url: {e}") from None
+        for view_id, body in re.findall(r'<view url="view://([^"]+)">(.*?)</view>', text, re.S):
+            if view_id.replace("-", "").lower() == want:
+                try:
+                    source = json.loads(body.strip()).get("dataSourceUrl") or ""
+                except ValueError:
+                    source = ""
+                if source.startswith("collection://"):
+                    self.data_source_id = source[len("collection://"):]
+                    return
+        raise Failure("schema", "tracker.scope.view_url: Notion names no data source for that view")
 
     def raw_schema(self):
-        page = self.fetch_json(f"collection://{self.data_source_id}")
-        state = tagged_json(page.get("text", ""), "data-source-state") or {}
-        return {p.get("name", name): p for name, p in (state.get("schema") or {}).items()}
+        if self._schema is None:
+            page = self.fetch_json(f"collection://{self.data_source_id}")
+            state = tagged_json(page.get("text", ""), "data-source-state") or {}
+            self._schema = {p.get("name", name): p for name, p in (state.get("schema") or {}).items()}
+        return self._schema
 
     def schema(self):
         props = self.raw_schema()
@@ -59,10 +89,8 @@ class Notion(NotionSession):
                 "status_options": option_names(status), "url_pattern": URL_PATTERN}
 
     def edited_property(self):
-        """The name of a last_edited_time property, read as updated_at, or ""."""
-        if self._edited is None:
-            self._edited = next((n for n, p in self.raw_schema().items() if p.get("type") == "last_edited_time"), "")
-        return self._edited
+        """The last_edited_time property, read as updated_at, or ""."""
+        return next((n for n, p in self.raw_schema().items() if p.get("type") == "last_edited_time"), "")
 
     def ticket(self, page_id, props, in_data_source, extra_urls=()):
         c = self.cfg
@@ -72,19 +100,27 @@ class Notion(NotionSession):
                 "updated_at": str(props.get(self.edited_property(), "") if self.edited_property() else ""),
                 "in_data_source": in_data_source}
 
-    def list(self, exclude_statuses):
+    def list(self, view_url, seconds=None):
+        """The rows of the saved view, read page by page with next_cursor; the view's own filter is the scope.
+        With `seconds`, paging stops before a page that would end past that budget, and "complete" is false."""
         c = self.cfg
-        filters = [{"type": "property", "property": c.status_property, "propertyType": "status",
-                    "operator": "status_is_not", "value": {"type": "is_option", "value": s}} for s in exclude_statuses]
         wanted = [c.title_property, c.status_property] + list(c.url_properties)
         if self.edited_property():
             wanted.append(self.edited_property())
-        data = {"mode": "rows", "data_source_url": f"collection://{c.data_source_id}", "limit": 100,
-                "filter_properties": wanted}
-        if filters:
-            data["filter"] = {"type": "group", "operator": "and", "filters": filters}
+        rows, complete, started, longest = [], True, time.monotonic(), 0.0
+        pages = self.query_pages({"mode": "view", "view_url": view_url, "page_size": 100, "filter_properties": wanted})
+        while True:
+            asked = time.monotonic()
+            page, more = next(pages)
+            longest = max(longest, time.monotonic() - asked)
+            rows += page
+            if not more:
+                break
+            if seconds is not None and time.monotonic() - started + longest > seconds:
+                complete = False
+                break
         return {"tickets": [self.ticket(normalize_id(r["url"]), r, True)
-                            for r in self.query_rows(data) if r.get("url") and normalize_id(r["url"])]}
+                            for r in rows if r.get("url") and normalize_id(r["url"])], "complete": complete}
 
     def page(self, page_id):
         """The fetched text of a page, or None when Notion says it does not exist. Cached for this process.
@@ -167,13 +203,14 @@ OPS = ("accounts", "schema", "list", "get", "body", "find_by_url", "search")
 def dispatch(n, op, payload):
     if op == "accounts":
         return n.accounts()
+    n.resolve_data_source()
     if op == "schema":
         try:
             return n.schema()
         except ToolError as e:
             raise Failure("schema", f"cannot read data source {n.data_source_id}: {e}") from None
     if op == "list":
-        return n.list(payload.get("exclude_statuses") or [])
+        return n.list(payload["view_url"], payload.get("seconds"))
     if op == "get":
         return n.get(payload.get("ids") or [])
     if op == "body":

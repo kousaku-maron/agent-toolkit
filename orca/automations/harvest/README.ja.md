@@ -4,7 +4,7 @@
 
 Orca Bot の Automation で、トラッカーのチケット（まずは Notion）と GitHub の issue・PR を結びつけ、食い違っているところ（ずれ）を見つけて、Orca の item でオーナーに聞く。名前は、あちこちから物を集めてくる群れから取った。
 
-- precheck（LLM なし）を定期的に動かす。範囲内の issue と PR を GitHub GraphQL の 1 回の呼び出しで読み、チケットをトラッカーの adapter で読み、issue・PR をそれぞれ高々 1 つのチケットに結びつけ、`existence`・`status`・`link` の 3 つのフィールドでずれを計算する。
+- precheck（LLM なし）を定期的に動かす。範囲内の issue と PR を GitHub GraphQL の検索で最後のページまで読み、スコープのビューにあるチケットをトラッカーの adapter で読み、issue・PR をそれぞれ高々 1 つのチケットに結びつけ、`existence`・`status`・`link` の 3 つのフィールドでずれを計算する。
 - Automation のエージェントは新しいずれがあるときだけ起きる。`skills/harvest/SKILL.md` に従い、チケットのない item を AI で結びつけてみてから、残りを Orca の item でオーナーに聞く。
 - この版は読むだけ。チケット・issue・PR を変えることはない。ずれの種類ごとの action は `notify` か `ignore` だけ。
 
@@ -18,7 +18,22 @@ Orca Bot の Automation で、トラッカーのチケット（まずは Notion�
 | `ai` | エージェントが item とチケットを「はっきり同じ作業」と判断し、`ledger.py ai-link` を実行する | `decisions.json` |
 | `url` | precheck が毎回 URL から見つける | `observed.json` |
 
-precheck は、範囲内の issue・PR、チケットに結びついたもの、一覧のチケットが名前を挙げているものを、検索の外でも読む。URL の経路（強い順）: item の本文にチケットの URL がある。チケットの URL プロパティか本文に item の URL がある。adapter の `find_by_url` がチケットの中に item の URL を見つけた。issue を閉じる PR がそのチケットに結びついている。PR が閉じる issue がそのチケットに結びついている。設定した data source の行だけを数える。URL が 2 つのチケットを指すとき、またはオーナーの結びつきと食い違うときは `link_conflict` になる。
+precheck は、範囲内の issue・PR、チケットに結びついたもの、一覧のチケットが名前を挙げているものを、検索の外でも読む。URL の経路（強い順）: item の本文にチケットの URL がある。チケットの URL プロパティか本文に item の URL がある。adapter の `find_by_url` がチケットの中に item の URL を見つけた。issue を閉じる PR がそのチケットに結びついている。PR が閉じる issue がそのチケットに結びついている。スコープのビューが読む data source の行だけを数える。URL が 2 つのチケットを指すとき、またはオーナーの結びつきと食い違うときは `link_conflict` になる。
+
+## 読むチケット
+
+harvest が追うのは、保存した Notion のビュー 1 つ（`tracker.scope.view_url`）で、GitHub と比べるのはそのビューにあるチケットだけ。data source も、そのビューが読むものを使う。ビューはオーナーが作る。自分の非公開ページに置いたチケットのデータベースのリンクビューでよく、チームからは見えない。
+
+- チケットを決めるのは、ビューに保存したフィルターだけ。グループや列の非表示、並べ替え、ボードと表の切り替えは何も変えない。
+- フィルターは担当者だけにするのがよい。完了したチケットを除くビューでは、PR がまだ開いているのにチケットが完了になっているずれを見つけられない。
+- `list` は Notion のカーソルでビューを最後まで読む。Codex の呼び出し 1 回で 100 行なので、100 行増えるごとに 1 回増える。増えすぎを抑えるには日付のフィルターを足す。読む時間の上限（[1 回の実行のコスト](#1-回の実行のコスト) を参照）に達したときは先に読んだ行が残るので、大事なチケットが先に来るようにビューを並べる。Notion が続きがあると言ったのにカーソルを返さないときは、precheck は 15 で止まる。ビューの一部だけで続けることはない。
+- URL はブラウザからそのまま貼る（`https://...?v=...` か `view://...`）。ビューの名前は変えてよい。ビューを消したり作り直したりすると URL が変わり、設定を直すまで precheck は 14 で止まる。
+
+ビューにないチケットは一覧に入らない。ただし item の本文が名前を挙げたチケットと、オーナーか AI が結びつけたチケットは、precheck が個別に取りに行く。そのようなチケットでは次のずれを見落とす。
+
+- そのようなチケットだけが URL プロパティか本文で結びつけている範囲内の issue・PR は、URL の結びつきができない。`find_by_url` が見つけない限り、`ticket_missing` か `merged_without_ticket` になる。例: オーナーの PR を、同僚のチケットだけがリンクしている。
+- 一覧に入らないチケットは、オーナーの item が結びついていても `status_mismatch`、`all_prs_closed`、`pr_link_missing` を確かめない。確かめるのは `ticket_gone` だけ。
+- `issue_missing`（`masters.existence: tracker`）は、ビューにあるチケットだけが対象になる。
 
 ## ずれの種類
 
@@ -72,7 +87,7 @@ orca/automations/harvest/install.sh ~/.orca/bots/<bot> --bot "<ボットの名�
 | `repositories.<OWNER/REPO>` | なし（必須） | `issues` と `prs` は範囲を決める検索修飾子（既定は `assignee:@me` と `author:@me`。`""` は読まない）。`exclude_prs` は見ない PR 番号。`window_days`（14）はその日数以内に閉じた issue、閉じた・マージされた PR を読む |
 | `landed_bases` | `^main$` | マージされた PR が landed になるブランチの正規表現 |
 | `follow_parent_pr` | `"true"` | ほかの PR のブランチにマージされた PR は、その PR の状態に従う |
-| `tracker` | なし（必須） | adapter、Codex の連携、data source、プロパティ名。`url_properties` から GitHub のリンクを読む。`scope.exclude_statuses` のチケットは読まない |
+| `tracker` | なし（必須） | adapter、Codex の連携、プロパティ名。`url_properties` から GitHub のリンクを読む。`scope.view_url` は、行がそのままチケットになる Notion のビュー（[読むチケット](#読むチケット) を参照） |
 | `masters` | `github`、`github_pr`、`github` | `existence`（`github` か `tracker`）、`status`、`link` のそれぞれで、どちらが正しいか |
 | `status_map` | なし | チケットの状態（`no_pr`、`draft`、`open_pr`、`landed`、`all_closed`）ごとに許すステータス。`set_to` は書き込む後の版のために残している |
 | `untracked_statuses` | なし | このステータスのチケットはステータスを見ない |
@@ -101,8 +116,8 @@ python3 scripts/harvest/precheck.py --home .             # baseline
 | 11 | `gh` が未ログイン |
 | 12 | `gh` がない・失敗した、または GitHub がエラーを返した |
 | 13 | トラッカーのアカウント: Codex に Notion 連携がない、名前かワークスペースが違う |
-| 14 | data source に設定したプロパティかステータスがない、またはプロパティの型が違う |
-| 15 | adapter か Codex が失敗した |
+| 14 | スコープのビューが読めないか data source がわからない、data source に設定したプロパティかステータスがない、またはプロパティの型が違う |
+| 15 | adapter か Codex が失敗した。または Notion がビューに続きがあると言ったのに、続きを読むカーソルを返さなかった |
 | 16 | それ以外。状態ファイルが壊れたときなど（traceback は stderr に出る） |
 
 10 以上で止まったときは、理由が `state/harvest/stop.json` に残る。
@@ -111,13 +126,15 @@ python3 scripts/harvest/precheck.py --home .             # baseline
 
 | 呼び出し | 回数 |
 |---|---|
-| GitHub GraphQL: 検索（開いた issue、最近閉じた issue、開いた PR、最近閉じた PR。各 100 件、新しい順）と、各リポジトリがあるかの確認 | 1 |
+| GitHub GraphQL: 検索（開いた issue、最近閉じた issue、開いた PR、最近閉じた PR。1 ページ 100 件、新しい順）と、各リポジトリがあるかの確認 | 1。続きのページごとに 1 増える |
 | GitHub GraphQL: 検索に出なかった issue・PR（結びついたもの、チケットが名前を挙げたもの、範囲内の item が閉じるもの）のうち、キャッシュでまだ閉じていないもの。1 回 50 件 | ふつうは 0 か 1。初回は 50 件ごとに 1 |
 | GitHub GraphQL: マージされた PR の行き先のブランチ（積み重ねの 1 段ごと） | 0〜3 |
-| トラッカー: `accounts`、`schema`、`list` | 3 |
+| トラッカー: `accounts`、`schema`、`list`（ビューの 100 行ごとに Notion を 1 回呼ぶ） | 3 |
 | トラッカー: `get`（`list` に出ない結びつき先）、`find_by_url`（結びつきのない新しい item。見つからなければ翌日にもう一度）、`body`（PR のリンクを確かめるチケット。チケットが変わったら読み直す） | 0〜3 |
 
-範囲内の issue・PR が 54〜80 件のリポジトリ 1 つで測ると、GraphQL 1 回で 4 ポイントだった。15 分ごとに動かしても 1 日 400 ポイント未満で、上限は 1 時間 5000。検索の結果が 100 件を超えると precheck が警告を出す。トラッカーの呼び出しは毎回 Codex を起動するので、Automation は precheck に 300 秒を与える。初回は遅く、ある bot で 107 秒かかった。ほとんどはトラッカーの呼び出しで Codex が起動する時間。`last-run.json` に直近の実行の回数が残る。
+範囲内の issue・PR が 54〜80 件のリポジトリ 1 つで測ると、GraphQL 1 回で 4 ポイントだった。15 分ごとに動かしても 1 日 400 ポイント未満で、上限は 1 時間 5000。トラッカーの呼び出しは毎回 Codex を起動するので、Automation は precheck に 300 秒を与える。初回は遅く、ある bot で 107 秒かかった。ほとんどはトラッカーの呼び出しで Codex が起動する時間。`last-run.json` に直近の実行の回数が残る。
+
+次の 2 つの上限では、precheck は止まらずに読む量を減らして続け、`note:` の行を出力して `last-run.json` の `notes` に残す。GitHub の検索の結果が 1000 件を超えると、GitHub が返す上限の、更新が新しい 1000 件だけを読む。スコープのビューを読む時間は 300 秒のうち 120 秒で、次のページが間に合わないときは読めたチケットで続ける。その回は、読まなかったチケットが item を結びつけているかもしれないので、`ticket_missing` と `merged_without_ticket` を出さない。前に見つけていたずれはすべて残すので、あとでもう一度起こされることはない。初回の実行がこうして途中で終わったときは基準を記録せず、次の回にやり直す。
 
 ## Automation を有効にする
 
@@ -211,12 +228,12 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
 | `pending.json` | precheck | エージェントを待っている 1 回分のイベント |
 | `processing.json` | `state.py claim` | エージェントが処理中のイベント |
 | `stop.json` | precheck | 止まった理由と、エージェントが伝えたか |
-| `last-run.json` | precheck | 直近の実行の件数・API 回数・時間 |
+| `last-run.json` | precheck | 直近の実行の件数・API 回数・時間・`notes` |
 | `snapshot.jsonl` | `precheck.py --shadow` だけ | 直近の shadow 実行の結びつき・ずれ・API 回数（[正規化 JSONL](#正規化-jsonl)） |
 
 ## トラッカーの adapter
 
-`tracker.adapter: notion-codex` は `scripts/notion_adapter.py` を使い、Codex 経由で Notion の読み取りツールだけを呼ぶ。ほかのトラッカーには、`--home DIR <op>` を受け取り、stdin で JSON を読み、stdout に JSON を書く実行ファイルを用意する。失敗したら exit 1 と `{"error": {"kind", "message"}}` を返す。`kind` が `account` なら precheck は 13、`schema` なら 14、それ以外なら 15 で止まる。op と形は `scripts/notion_adapter.py` の docstring にある。`schema` は、GitHub の本文からチケット ID を見つける `id` グループ付きの正規表現 `url_pattern` を返す。チケット ID は大文字小文字とハイフンを無視して比べる。
+`tracker.adapter: notion-codex` は `scripts/notion_adapter.py` を使い、Codex 経由で Notion の読み取りツールだけを呼ぶ。ほかのトラッカーには、`--home DIR <op>` を受け取り、stdin で JSON を読み、stdout に JSON を書く実行ファイルを用意する。失敗したら exit 1 と `{"error": {"kind", "message"}}` を返す。`kind` が `account` なら precheck は 13、`schema` なら 14、それ以外なら 15 で止まる。op と形は `scripts/notion_adapter.py` の docstring にある。`schema` は、GitHub の本文からチケット ID を見つける `id` グループ付きの正規表現 `url_pattern`、ステータスのプロパティの選択肢を返す。`list` は、設定に書いたとおりのビューと時間の上限 `{"view_url", "seconds"}` を受け取り、`{"tickets", "complete"}` を返す。スコープのチケットをすべて返すか、上限までに読めた分だけを `complete` を false にして返す。チケット ID は大文字小文字とハイフンを無視して比べる。
 
 ## テスト
 

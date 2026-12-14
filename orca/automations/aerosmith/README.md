@@ -90,7 +90,7 @@ python3 scripts/aerosmith/precheck.py --home .
 | 10 | Config error |
 | 11 | Codex has no Notion connector, or its name or workspace differs |
 | 12 | The data source lacks a property, or a property has the wrong type |
-| 13 | The adapter or Codex failed |
+| 13 | The adapter or Codex failed, or Notion said there are more tickets than it returned and gave no cursor to read them |
 | 14 | No baseline yet (run `--baseline` first) |
 | 15 | `jev.enabled` is `true` but `jev.api_key_file` holds no API key |
 

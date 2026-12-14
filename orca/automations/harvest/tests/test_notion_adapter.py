@@ -1,9 +1,11 @@
 """scripts/notion_adapter.py against an in-memory stand-in for Codex's app-server, never the real Notion."""
+import dataclasses
 import json
 import os
 import re
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 import harvest  # noqa: E402
@@ -13,10 +15,19 @@ from notion_codex import Refused  # noqa: E402
 REPO = "example-org/example-app"
 SOURCE = "1234abcd-0000-0000-0000-000000000000"
 P1, P2, P3 = "a" * 32, "b" * 32, "c" * 32
+VIEW_ID = "eeeeeeee-0000-0000-0000-000000000000"
+VIEW = "https://www.notion.so/" + "d" * 32 + "?v=" + VIEW_ID.replace("-", "")  # a linked view of SOURCE
+
+
+def view_text(source, view_id=VIEW_ID):
+    """What notion.fetch returns for a linked database: its views, each naming the data source it reads."""
+    return json.dumps({"text": f'<database>\n<views>\n<view url="view://{view_id}">\n'
+                               f'{{"type": "board", "dataSourceUrl": "collection://{source}"}}\n</view>\n</views>'})
 CFG = harvest.parse_config({
     "repositories": {REPO: {}},
-    "tracker": {"codex": {"link_name": "Example"}, "data_source_id": SOURCE, "title_property": "Name",
-                "status_property": "Status", "url_properties": ["PR URL"]},
+    "tracker": {"codex": {"link_name": "Example"}, "title_property": "Name",
+                "status_property": "Status", "url_properties": ["PR URL"],
+                "scope": {"view_url": VIEW}},
 }, "/bot")
 PR_URL = f"https://github.com/{REPO}/pull/7"
 
@@ -36,15 +47,21 @@ class FakeServer:
                   "PR URL": {"name": "PR URL", "type": "url"},
                   "Edited": {"name": "Edited", "type": "last_edited_time"}}
         self.pages = {
-            f"collection://{SOURCE}": json.dumps({"text": f"<data-source-state>{json.dumps({'schema': schema})}"
-                                                          "</data-source-state>"}),
             P1: page("Login fix", "Not started", f"See {PR_URL}"),
             P2: page("Elsewhere", "Done", f"Also {PR_URL}", inside=False),
             P3: page("Unrelated", "Done", "nothing here"),
+            VIEW: view_text(SOURCE),
         }
         self.rows = [{"url": f"https://app.notion.com/p/{P1}", "Name": "Login fix", "Status": "Not started",
                       "PR URL": PR_URL, "Edited": "2026-12-01T00:00:00Z"}]
         self.calls = []
+        self.next_cursor = True
+        self.set_schema(schema)
+
+    def set_schema(self, schema):
+        self.schema = schema
+        self.pages[f"collection://{SOURCE}"] = json.dumps(
+            {"text": f"<data-source-state>{json.dumps({'schema': schema})}</data-source-state>"})
 
     def links(self, app):
         return [{"link_name": "Example", "link_id": "L1", "profile_workspace_name": "Example Inc."}]
@@ -58,7 +75,12 @@ class FakeServer:
                 raise notion_adapter.ToolError("Could not find page")
             return self.pages[args["id"]]
         if tool == notion_adapter.QUERY:
-            return json.dumps({"results": self.rows, "has_more": False})
+            start = int(args["data"].get("start_cursor") or 0)
+            end = start + args["data"]["page_size"]
+            out = {"results": self.rows[start:end], "has_more": end < len(self.rows)}
+            if out["has_more"] and self.next_cursor:
+                out["next_cursor"] = str(end)
+            return json.dumps(out)
         if tool == notion_adapter.SEARCH:
             return json.dumps({"results": [{"id": f"{P2[:8]}-{P2[8:12]}-{P2[12:16]}-{P2[16:20]}-{P2[20:]}"},
                                            {"url": f"https://app.notion.com/p/{P3}"},
@@ -70,6 +92,7 @@ class AdapterTest(unittest.TestCase):
     def setUp(self):
         self.server = FakeServer()
         self.n = notion_adapter.Notion(CFG, self.server)
+        self.n.resolve_data_source()
 
     def test_schema_lists_types_status_options_and_a_url_pattern(self):
         schema = self.n.schema()
@@ -80,14 +103,81 @@ class AdapterTest(unittest.TestCase):
                     "https://www.notion.so/" + "-".join([P1[:8], P1[8:12], P1[12:16], P1[16:20], P1[20:]])):
             self.assertEqual(harvest.normalize_ticket_id(pattern.search(url).group("id")), P1, url)
 
-    def test_list_reads_rows_with_url_properties_and_updated_at(self):
-        tickets = self.n.list(["Archived"])["tickets"]
+    def test_status_options_come_from_groups_too(self):
+        groups = {"to_do": [{"name": "Not started"}],
+                  "in_progress": [{"color": "blue", "name": "In progress"}, {"color": "purple", "name": "In review"}],
+                  "complete": [{"color": "green", "name": "Done"}]}
+        self.server.set_schema(dict(self.server.schema, Status={"name": "Status", "type": "status",
+                                                                "defaultOption": "Not started", "groups": groups}))
+        self.assertEqual(self.n.schema()["status_options"], ["Not started", "In progress", "In review", "Done"])
+
+    def test_list_reads_the_view_with_url_properties_and_updated_at(self):
+        tickets = self.n.list(VIEW)["tickets"]
         self.assertEqual(tickets, [{"id": P1, "url": f"https://app.notion.com/p/{P1}", "title": "Login fix",
                                     "status": "Not started", "urls": [PR_URL], "updated_at": "2026-12-01T00:00:00Z",
                                     "in_data_source": True}])
         query = next(a for t, a in self.server.calls if t == notion_adapter.QUERY)["data"]
-        self.assertEqual(query["filter"]["filters"][0]["value"], {"type": "is_option", "value": "Archived"})
-        self.assertIn("Edited", query["filter_properties"])
+        self.assertEqual(query, {"mode": "view", "view_url": VIEW, "page_size": 100,
+                                 "filter_properties": ["Name", "Status", "PR URL", "Edited"]})
+
+    def test_list_reads_every_page_of_the_view_with_the_cursor(self):
+        self.server.rows = [{"url": f"https://app.notion.com/p/{i:032x}", "Name": f"T{i}", "Status": "Not started"}
+                            for i in range(1, 151)]
+        tickets = self.n.list(VIEW)["tickets"]
+        self.assertEqual([t["id"] for t in tickets], [f"{i:032x}" for i in range(1, 151)])
+        first, second = [a["data"] for t, a in self.server.calls if t == notion_adapter.QUERY]
+        self.assertEqual(second, dict(first, start_cursor="100"))
+
+    def test_list_stops_before_a_page_that_would_end_past_its_time_budget(self):
+        self.server.rows = [{"url": f"https://app.notion.com/p/{i:032x}"} for i in range(1, 351)]
+        clock = [0.0]
+        real = self.server.call_tool
+
+        def slow(tool, args):  # each page takes 10 s
+            if tool == notion_adapter.QUERY:
+                clock[0] += 10
+            return real(tool, args)
+        self.server.call_tool = slow
+        with mock.patch.object(notion_adapter.time, "monotonic", lambda: clock[0]):
+            listed = self.n.list(VIEW, seconds=25)  # page 2 ends at 20 s; page 3 would end at 30 s
+        self.assertEqual((len(listed["tickets"]), listed["complete"]), (200, False))
+        self.assertEqual(self.n.list(VIEW, seconds=0)["tickets"][:1], listed["tickets"][:1])  # page 1 always
+        self.assertEqual((len(self.n.list(VIEW)["tickets"]), self.n.list(VIEW)["complete"]), (350, True))
+
+    def test_a_view_codex_cannot_page_fails(self):
+        self.server.rows = [{"url": f"https://app.notion.com/p/{i:032x}"} for i in range(1, 102)]
+        self.server.next_cursor = False
+        with self.assertRaises(notion_adapter.Failure) as e:
+            self.n.list(VIEW)
+        self.assertEqual(e.exception.kind, "adapter")
+        self.assertIn("has more rows after the 100 read, but gives no next_cursor", str(e.exception))
+
+    def test_the_data_source_is_the_one_the_view_reads(self):
+        self.assertEqual(self.n.data_source_id, SOURCE)
+        self.server.pages[VIEW] = view_text("77777777-0000-0000-0000-000000000000")
+        n = notion_adapter.Notion(CFG, self.server)
+        n.resolve_data_source()
+        self.assertEqual(n.data_source_id, "77777777-0000-0000-0000-000000000000")
+
+    def test_every_view_url_form_resolves_to_the_view(self):
+        dashed = VIEW_ID
+        for url in (f"view://{dashed}", f"https://app.notion.com/p/{'d' * 32}?v={dashed.replace('-', '')}&pvs=4"):
+            self.server.pages[url] = view_text(SOURCE)
+            cfg = dataclasses.replace(CFG, view_url=url)
+            n = notion_adapter.Notion(cfg, self.server)
+            n.resolve_data_source()
+            self.assertEqual(n.data_source_id, SOURCE, url)
+
+    def test_a_view_notion_does_not_name_fails_before_any_query(self):
+        self.server.pages[VIEW] = view_text(SOURCE, view_id="99999999-0000-0000-0000-000000000000")
+        with self.assertRaises(notion_adapter.Failure) as e:
+            notion_adapter.dispatch(notion_adapter.Notion(CFG, self.server), "list", {"view_url": VIEW})
+        self.assertEqual(e.exception.kind, "schema")
+        del self.server.pages[VIEW]
+        with self.assertRaises(notion_adapter.Failure) as e:
+            notion_adapter.dispatch(notion_adapter.Notion(CFG, self.server), "list", {"view_url": VIEW})
+        self.assertEqual(e.exception.kind, "schema")
+        self.assertFalse(any(t == notion_adapter.QUERY for t, _ in self.server.calls))
 
     def test_get_marks_missing_pages_and_pages_outside_the_data_source(self):
         got = {t["id"]: t for t in self.n.get([P1, P2, "d" * 32])["tickets"]}

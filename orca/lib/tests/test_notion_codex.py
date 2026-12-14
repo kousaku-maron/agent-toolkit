@@ -12,8 +12,8 @@ SOURCE = "1234abcd-0000-0000-0000-000000000000"
 
 
 class FakeServer:
-    def __init__(self, pages=None, rows=(), page_size=2):
-        self.pages, self.rows, self.page_size = pages or {}, list(rows), page_size
+    def __init__(self, pages=None, rows=(), page_size=2, next_cursor=True):
+        self.pages, self.rows, self.page_size, self.next_cursor = pages or {}, list(rows), page_size, next_cursor
         self.calls = []
 
     def links(self, app):
@@ -27,7 +27,7 @@ class FakeServer:
             start = int(args["data"].get("start_cursor", 0))
             end = start + self.page_size
             out = {"results": self.rows[start:end], "has_more": end < len(self.rows)}
-            if out["has_more"]:
+            if out["has_more"] and self.next_cursor:
                 out["next_cursor"] = str(end)
             return json.dumps(out)
         return "{}"
@@ -59,6 +59,13 @@ class NotionSessionTest(unittest.TestCase):
         server = FakeServer(rows=rows)
         self.assertEqual(session(server).query_rows({"mode": "rows"}), rows)
         self.assertEqual(len(server.calls), 3)
+
+    def test_query_rows_fails_when_there_are_more_rows_and_no_cursor(self):
+        server = FakeServer(rows=[{"url": f"u{i}"} for i in range(5)], next_cursor=False)
+        with self.assertRaises(Failure) as e:
+            session(server).query_rows({"mode": "rows"})
+        self.assertEqual(e.exception.kind, "adapter")
+        self.assertIn(f"data source {SOURCE} has more rows after the 2 read", str(e.exception))
 
     def test_in_data_source_ignores_dashes(self):
         s = session(FakeServer())
