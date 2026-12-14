@@ -104,8 +104,7 @@ class BotHome(unittest.TestCase):
         self.write_config()
         self.gh = {"repos": [REPO], "items": [], "cost": 2}
         self.tracker = {"accounts": [{"name": "Example", "workspace": "Example Inc."}],
-                        "schema": {"properties": {"Name": "title", "Status": "status", "PR URL": "url",
-                                                  "Assignee": "person"},
+                        "schema": {"properties": {"Name": "title", "Status": "status", "PR URL": "url"},
                                    "status_options": STATUSES},
                         "tickets": [], "find": {}}
 
@@ -644,6 +643,29 @@ class RunTest(BotHome):
                                          "ticket_missing and merged_without_ticket are not reported this run"])
         list_payload = [c["payload"] for c in self.calls(self.tr_log) if c["op"] == "list"][-1]
         self.assertEqual(list_payload, {"view_url": VIEW, "seconds": 120})
+
+    def test_a_status_finding_seen_before_survives_a_short_read_and_does_not_wake_again(self):
+        self.baseline()
+        self.gh["items"] = [pr(2)]
+        self.tracker["tickets"] = [ticket(T1, "Not started", urls=[gh_url(2)])]
+        self.assertIn(f"status_mismatch:{T1}:open_pr:Not started", self.events())
+        self.tracker["tickets"] = [ticket(f"{i:032x}", "Done") for i in range(1, 101)] + self.tracker["tickets"]
+        self.tracker["budget_pages"] = 1
+        self.assertEqual(self.events(), {})
+        self.tracker.pop("budget_pages")
+        self.assertEqual(self.events(), {})
+
+    def test_a_first_run_cut_short_records_no_baseline(self):
+        self.gh["items"] = [issue(5)]
+        self.tracker["tickets"] = [ticket(f"{i:032x}", "Done") for i in range(1, 102)]
+        self.tracker["budget_pages"] = 1
+        r = self.precheck()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("baseline not recorded: the scope view was not read in full", r.stdout)
+        self.assertIsNone(self.read("seen"))
+        self.tracker.pop("budget_pages")
+        self.assertIn("baseline: recorded", self.precheck().stdout)
+        self.assertEqual(self.events(), {})
 
     def test_an_existence_finding_seen_before_survives_a_short_read_and_does_not_wake_again(self):
         self.baseline()

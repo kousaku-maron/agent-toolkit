@@ -4,7 +4,7 @@
 
 Orca Bot の Automation で、トラッカーのチケット（まずは Notion）と GitHub の issue・PR を結びつけ、食い違っているところ（ずれ）を見つけて、Orca の item でオーナーに聞く。名前は、あちこちから物を集めてくる群れから取った。
 
-- precheck（LLM なし）を定期的に動かす。範囲内の issue と PR を GitHub GraphQL の検索で最後のページまで読み、オーナー担当のチケットをトラッカーの adapter で読み、issue・PR をそれぞれ高々 1 つのチケットに結びつけ、`existence`・`status`・`link` の 3 つのフィールドでずれを計算する。
+- precheck（LLM なし）を定期的に動かす。範囲内の issue と PR を GitHub GraphQL の検索で最後のページまで読み、スコープのビューにあるチケットをトラッカーの adapter で読み、issue・PR をそれぞれ高々 1 つのチケットに結びつけ、`existence`・`status`・`link` の 3 つのフィールドでずれを計算する。
 - Automation のエージェントは新しいずれがあるときだけ起きる。`skills/harvest/SKILL.md` に従い、チケットのない item を AI で結びつけてみてから、残りを Orca の item でオーナーに聞く。
 - この版は読むだけ。チケット・issue・PR を変えることはない。ずれの種類ごとの action は `notify` か `ignore` だけ。
 
@@ -134,7 +134,7 @@ python3 scripts/harvest/precheck.py --home .             # baseline
 
 範囲内の issue・PR が 54〜80 件のリポジトリ 1 つで測ると、GraphQL 1 回で 4 ポイントだった。15 分ごとに動かしても 1 日 400 ポイント未満で、上限は 1 時間 5000。トラッカーの呼び出しは毎回 Codex を起動するので、Automation は precheck に 300 秒を与える。初回は遅く、ある bot で 107 秒かかった。ほとんどはトラッカーの呼び出しで Codex が起動する時間。`last-run.json` に直近の実行の回数が残る。
 
-次の 2 つの上限では、precheck は止まらずに読む量を減らして続け、`note:` の行を出力して `last-run.json` の `notes` に残す。GitHub の検索の結果が 1000 件を超えると、GitHub が返す上限の、更新が新しい 1000 件だけを読む。スコープのビューを読む時間は 300 秒のうち 120 秒で、次のページが間に合わないときは読めたチケットで続ける。その回は、読まなかったチケットが item を結びつけているかもしれないので、`ticket_missing` と `merged_without_ticket` を出さない。前に見つけていたものは残すので、あとでもう一度起こされることはない。
+次の 2 つの上限では、precheck は止まらずに読む量を減らして続け、`note:` の行を出力して `last-run.json` の `notes` に残す。GitHub の検索の結果が 1000 件を超えると、GitHub が返す上限の、更新が新しい 1000 件だけを読む。スコープのビューを読む時間は 300 秒のうち 120 秒で、次のページが間に合わないときは読めたチケットで続ける。その回は、読まなかったチケットが item を結びつけているかもしれないので、`ticket_missing` と `merged_without_ticket` を出さない。前に見つけていたずれはすべて残すので、あとでもう一度起こされることはない。初回の実行がこうして途中で終わったときは基準を記録せず、次の回にやり直す。
 
 ## Automation を有効にする
 
@@ -233,7 +233,7 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
 
 ## トラッカーの adapter
 
-`tracker.adapter: notion-codex` は `scripts/notion_adapter.py` を使い、Codex 経由で Notion の読み取りツールだけを呼ぶ。ほかのトラッカーには、`--home DIR <op>` を受け取り、stdin で JSON を読み、stdout に JSON を書く実行ファイルを用意する。失敗したら exit 1 と `{"error": {"kind", "message"}}` を返す。`kind` が `account` なら precheck は 13、`schema` なら 14、それ以外なら 15 で止まる。op と形は `scripts/notion_adapter.py` の docstring にある。`schema` は、GitHub の本文からチケット ID を見つける `id` グループ付きの正規表現 `url_pattern`、ステータスのプロパティの選択肢を返す。`list` は、設定に書いたとおりの `{"view_url"}` を受け取り、そのスコープのチケットをすべて返す。チケット ID は大文字小文字とハイフンを無視して比べる。
+`tracker.adapter: notion-codex` は `scripts/notion_adapter.py` を使い、Codex 経由で Notion の読み取りツールだけを呼ぶ。ほかのトラッカーには、`--home DIR <op>` を受け取り、stdin で JSON を読み、stdout に JSON を書く実行ファイルを用意する。失敗したら exit 1 と `{"error": {"kind", "message"}}` を返す。`kind` が `account` なら precheck は 13、`schema` なら 14、それ以外なら 15 で止まる。op と形は `scripts/notion_adapter.py` の docstring にある。`schema` は、GitHub の本文からチケット ID を見つける `id` グループ付きの正規表現 `url_pattern`、ステータスのプロパティの選択肢を返す。`list` は、設定に書いたとおりのビューと時間の上限 `{"view_url", "seconds"}` を受け取り、`{"tickets", "complete"}` を返す。スコープのチケットをすべて返すか、上限までに読めた分だけを `complete` を false にして返す。チケット ID は大文字小文字とハイフンを無視して比べる。
 
 ## テスト
 

@@ -13,13 +13,13 @@ notion.query-data-sources, and notion.search are ever called, so nothing in Noti
                                                      page by page until done or until the next page would pass
                                                      `seconds` (complete false); more rows than Notion pages fail
 
-Every op but accounts works on the data source tracker.scope.view_url reads, as Notion names it for that view.
     get           {"ids": [...]}                  -> {"tickets": [Ticket | {"id", "missing": true}]}
     body          {"ids": [...]}                  -> {"bodies": {id: {"text", "urls"}}}
     find_by_url   {"urls": [...]}                 -> {"ids": {url: [ticket ids whose page has that URL]}}
     search        {"query", "limit"}              -> {"tickets": [Ticket]}
 
 Ticket = {"id": 32 hex, "url", "title", "status", "urls", "updated_at", "in_data_source"}.
+Every op but accounts works on the data source tracker.scope.view_url reads, as Notion names it for that view.
 """
 import json
 import re

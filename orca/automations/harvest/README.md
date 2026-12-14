@@ -4,7 +4,7 @@
 
 An Automation in which an Orca Bot maps tracker tickets (Notion first) to GitHub issues and PRs, finds where the two disagree, and asks you about it on Orca items. The name comes from a swarm that gathers things from many places.
 
-- A precheck (no LLM) runs on a schedule. It reads the issues and PRs in scope with GitHub GraphQL searches, page by page to the end, reads the tickets assigned to you through a tracker adapter, links each issue and PR to at most one ticket, and computes drift in three fields: `existence`, `status`, and `link`.
+- A precheck (no LLM) runs on a schedule. It reads the issues and PRs in scope with GitHub GraphQL searches, page by page to the end, reads the tickets in your scope view through a tracker adapter, links each issue and PR to at most one ticket, and computes drift in three fields: `existence`, `status`, and `link`.
 - The Automation's agent wakes only for new drift. It follows `skills/harvest/SKILL.md`: it tries to link an item that has no ticket with AI, then asks you about the rest on Orca items.
 - This version only reads. It never changes a ticket, an issue, or a PR. Every drift kind's action is `notify` or `ignore`.
 
@@ -134,7 +134,7 @@ When it stops with 10 or above, the reason stays in `state/harvest/stop.json`.
 
 Measured on one repository with 54 to 80 issues and PRs in scope: one GraphQL call costing 4 rate-limit points, so a run every 15 minutes uses under 400 points a day of the 5000 an hour. Each tracker call starts Codex, so the Automation gives the precheck 300 seconds. The first run is slower: 107 seconds measured on one bot, mostly Codex starting for the tracker calls. `last-run.json` keeps the counts of the last run.
 
-Two limits make a run read less instead of stopping, and each prints a `note:` line that `last-run.json` keeps under `notes`. A GitHub search with more than 1000 results reads the 1000 most recently updated, the most GitHub returns. Reading the scope view gets 120 of the 300 seconds; when the next page would not fit, the run goes on with the tickets read, and does not report `ticket_missing` or `merged_without_ticket`, since an unread ticket may link the item. Those findings seen before are kept, so they do not wake you again later.
+Two limits make a run read less instead of stopping, and each prints a `note:` line that `last-run.json` keeps under `notes`. A GitHub search with more than 1000 results reads the 1000 most recently updated, the most GitHub returns. Reading the scope view gets 120 of the 300 seconds; when the next page would not fit, the run goes on with the tickets read, and does not report `ticket_missing` or `merged_without_ticket`, since an unread ticket may link the item. Every finding seen before is kept, so none wakes you again later. A first run cut short this way records no baseline; the next run tries again.
 
 ## Enable the Automation
 
@@ -233,7 +233,7 @@ All in `state/harvest/`. Each file has one writer.
 
 ## Tracker adapters
 
-`tracker.adapter: notion-codex` uses `scripts/notion_adapter.py`, which calls only Notion's read tools through Codex. Another tracker needs an executable that takes `--home DIR <op>`, reads JSON on stdin, and writes JSON on stdout. On failure it exits 1 with `{"error": {"kind", "message"}}`; `kind` `account` stops the precheck with 13, `schema` with 14, anything else with 15. The ops and their shapes are in the docstring of `scripts/notion_adapter.py`. `schema` returns a `url_pattern` regex whose `id` group finds a ticket id in a GitHub body, and the options of the status property. `list` gets `{"view_url"}` as written in the config and returns every ticket in that scope. Ticket ids compare without case or dashes.
+`tracker.adapter: notion-codex` uses `scripts/notion_adapter.py`, which calls only Notion's read tools through Codex. Another tracker needs an executable that takes `--home DIR <op>`, reads JSON on stdin, and writes JSON on stdout. On failure it exits 1 with `{"error": {"kind", "message"}}`; `kind` `account` stops the precheck with 13, `schema` with 14, anything else with 15. The ops and their shapes are in the docstring of `scripts/notion_adapter.py`. `schema` returns a `url_pattern` regex whose `id` group finds a ticket id in a GitHub body, and the options of the status property. `list` gets `{"view_url", "seconds"}`: the view as written in the config and a time budget. It returns `{"tickets", "complete"}`, every ticket in that scope, or with `complete` false the ones read before the budget ran out. Ticket ids compare without case or dashes.
 
 ## Tests
 

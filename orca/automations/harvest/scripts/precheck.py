@@ -33,7 +33,7 @@ STOP_CODES = {"config": 10, "auth": 11, "api": 12, "account": 13, "schema": 14, 
 PAGE = 100         # search results per call, newest first
 SEARCH_CAP = 1000  # GitHub returns no more results than this for one search
 NOTION_LIST_SECONDS = 120  # for reading the scope view; the rest of the Automation's 300 s is GitHub and the run
-UNREAD_SCOPE_KINDS = ("ticket_missing", "merged_without_ticket")  # unknowable while part of the view is unread
+UNREAD_SCOPE_KINDS = ("ticket_missing", "merged_without_ticket")  # an unread ticket could make these false
 BATCH = 50         # aliases per by-number or parent query
 PARENT_DEPTH = 3   # PRs stacked deeper than this are unknown
 BODY_CHARS = 4000  # body copied into an event the agent judges (ai_try)
@@ -479,8 +479,8 @@ def run(home, cfg, state, mode):
     new_seen = {"baseline_at": (seen or {}).get("baseline_at") or now,
                 "drifts": {d.key: {"first_seen": (previous.get(d.key) or {}).get("first_seen") or now,
                                      "action": cfg.actions[d.kind]} for d in drifts}}
-    if not found["complete"]:  # keep what this run could not judge, so it does not wake anyone again later
-        new_seen["drifts"].update({k: v for k, v in previous.items() if k.split(":", 1)[0] in UNREAD_SCOPE_KINDS})
+    if not found["complete"]:  # an unread ticket hides findings this run cannot judge; keep them so none wakes again
+        new_seen["drifts"] = dict(previous, **new_seen["drifts"])
     if mode == SHADOW:
         new_seen["shadow"] = True
     stats = {"github_calls": reader.github_calls, "github_points": reader.github_points,
@@ -497,6 +497,9 @@ def run(home, cfg, state, mode):
         return 0 if events else 1
 
     harvest.write_json(state.last_run, last_run)
+    if seen is None and not found["complete"]:
+        print("baseline not recorded: the scope view was not read in full; the next run tries again")
+        return 1
     if mode == SHADOW:
         normalized.write(state.snapshot, found["links"], drifts, last_run)
         harvest.write_json(state.observed, new_observed)

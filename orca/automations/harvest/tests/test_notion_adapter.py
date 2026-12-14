@@ -1,9 +1,11 @@
 """scripts/notion_adapter.py against an in-memory stand-in for Codex's app-server, never the real Notion."""
+import dataclasses
 import json
 import os
 import re
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 import harvest  # noqa: E402
@@ -126,12 +128,21 @@ class AdapterTest(unittest.TestCase):
         first, second = [a["data"] for t, a in self.server.calls if t == notion_adapter.QUERY]
         self.assertEqual(second, dict(first, start_cursor="100"))
 
-    def test_list_stops_before_a_page_past_its_time_budget(self):
-        self.server.rows = [{"url": f"https://app.notion.com/p/{i:032x}"} for i in range(1, 251)]
-        listed = self.n.list(VIEW, seconds=0)
-        self.assertEqual((len(listed["tickets"]), listed["complete"]), (100, False))
-        self.assertEqual(sum(t == notion_adapter.QUERY for t, _ in self.server.calls), 1)
-        self.assertEqual((len(self.n.list(VIEW, seconds=600)["tickets"]), self.n.list(VIEW)["complete"]), (250, True))
+    def test_list_stops_before_a_page_that_would_end_past_its_time_budget(self):
+        self.server.rows = [{"url": f"https://app.notion.com/p/{i:032x}"} for i in range(1, 351)]
+        clock = [0.0]
+        real = self.server.call_tool
+
+        def slow(tool, args):  # each page takes 10 s
+            if tool == notion_adapter.QUERY:
+                clock[0] += 10
+            return real(tool, args)
+        self.server.call_tool = slow
+        with mock.patch.object(notion_adapter.time, "monotonic", lambda: clock[0]):
+            listed = self.n.list(VIEW, seconds=25)  # page 2 ends at 20 s; page 3 would end at 30 s
+        self.assertEqual((len(listed["tickets"]), listed["complete"]), (200, False))
+        self.assertEqual(self.n.list(VIEW, seconds=0)["tickets"][:1], listed["tickets"][:1])  # page 1 always
+        self.assertEqual((len(self.n.list(VIEW)["tickets"]), self.n.list(VIEW)["complete"]), (350, True))
 
     def test_a_view_codex_cannot_page_fails(self):
         self.server.rows = [{"url": f"https://app.notion.com/p/{i:032x}"} for i in range(1, 102)]
@@ -147,6 +158,15 @@ class AdapterTest(unittest.TestCase):
         n = notion_adapter.Notion(CFG, self.server)
         n.resolve_data_source()
         self.assertEqual(n.data_source_id, "77777777-0000-0000-0000-000000000000")
+
+    def test_every_view_url_form_resolves_to_the_view(self):
+        dashed = VIEW_ID
+        for url in (f"view://{dashed}", f"https://app.notion.com/p/{'d' * 32}?v={dashed.replace('-', '')}&pvs=4"):
+            self.server.pages[url] = view_text(SOURCE)
+            cfg = dataclasses.replace(CFG, view_url=url)
+            n = notion_adapter.Notion(cfg, self.server)
+            n.resolve_data_source()
+            self.assertEqual(n.data_source_id, SOURCE, url)
 
     def test_a_view_notion_does_not_name_fails_before_any_query(self):
         self.server.pages[VIEW] = view_text(SOURCE, view_id="99999999-0000-0000-0000-000000000000")
