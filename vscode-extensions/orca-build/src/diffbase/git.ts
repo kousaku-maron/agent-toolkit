@@ -51,7 +51,7 @@ export function repoAt(cwd: string): Repo {
   };
 }
 
-/** Reads a stored choice back. Anything else (nothing stored, or a commit from an older version) is PR changes. */
+/** Reads a stored choice back. Anything else, such as nothing stored, is PR changes. */
 export function parseChoice(value: unknown): BaseChoice {
   const kind = typeof value === "object" && value !== null ? (value as Record<string, unknown>).kind : undefined;
   return kind === "off" || kind === "unpushed" ? { kind } : { kind: "pr" };

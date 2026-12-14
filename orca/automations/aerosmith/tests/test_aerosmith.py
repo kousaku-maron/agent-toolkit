@@ -457,11 +457,11 @@ class Stops(BotHome):
         stop = self.assert_stop(10, "config", "repository: missing")
         self.assertIn("notion.assignee_user_id: missing", stop["message"])
 
-    def test_the_removed_ask_section_says_to_remove_it(self):
+    def test_an_unknown_key_is_named(self):
         cfg = base_config()
         cfg["ask"] = {"feature_request": {"mode": "skip"}}
         self.write_config(cfg)
-        self.assert_stop(10, "config", "ask: no longer used; remove it")
+        self.assert_stop(10, "config", "ask: unknown key")
 
     def test_broken_yaml_names_the_line(self):
         with open(os.path.join(self.home, "config", "aerosmith.yaml"), "a") as f:
