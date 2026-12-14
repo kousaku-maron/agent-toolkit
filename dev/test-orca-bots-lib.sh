@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tests the shared modules in orca-bots/lib that bots import (notion_codex),
+# Tests the shared modules in orca-bots/lib that bots import (notion_codex, yaml_subset),
 # against in-memory stand-ins, never the real Codex or Notion.
 #
 #   ./dev/test-orca-bots-lib.sh
