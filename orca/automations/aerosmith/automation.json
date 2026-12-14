@@ -1,0 +1,13 @@
+{
+  "name": "aerosmith",
+  "displayName": "Work Notion tickets",
+  "trigger": {"schedule": "{schedule}"},
+  "timezone": "{timezone}",
+  "precheck": {"command": "{home}/scripts/aerosmith/automation-precheck.sh {home}", "timeoutSeconds": 120},
+  "runsIn": "new",
+  "resultsTo": "none",
+  "inputs": {
+    "schedule": {"description": "when the precheck looks at the board: a 5-field cron expression or an RRULE", "default": "*/30 * * * *"},
+    "timezone": {"description": "the IANA timezone the schedule is in, such as Asia/Tokyo"}
+  }
+}

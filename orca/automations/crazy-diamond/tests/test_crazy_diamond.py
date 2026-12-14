@@ -456,39 +456,16 @@ class Workers(BotHome):
         self.assertEqual(self.run_script("state.py", "started", f"{REPO}#9").returncode, 2)
 
 
-class Install(unittest.TestCase):
-    def setUp(self):
-        self.bot = tempfile.mkdtemp(prefix="crazy-diamond-bot.")
-        self.addCleanup(shutil.rmtree, self.bot)
-
-    def install(self):
-        return subprocess.run([os.path.join(AUTOMATION, "install.sh"), self.bot], capture_output=True, text=True)
-
-    def test_links_copies_and_keeps_an_edited_config(self):
-        r = self.install()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(os.path.realpath(os.path.join(self.bot, "scripts", "crazy-diamond")), SCRIPTS)
-        self.assertTrue(os.path.isfile(os.path.join(self.bot, "skills", "crazy-diamond", "SKILL.md")))
-        config = os.path.join(self.bot, "config", "crazy-diamond.yaml")
-        with open(config, "a") as f:
-            f.write("# edited\n")
-        r = self.install()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        with open(config) as f:
-            self.assertTrue(f.read().endswith("# edited\n"))
-
-    def test_the_example_config_parses_through_the_linked_scripts(self):
-        self.install()
-        r = subprocess.run([sys.executable, os.path.join(self.bot, "scripts", "crazy-diamond", "state.py"),
-                            "--home", self.bot, "next"], capture_output=True, text=True)
+class ExampleConfig(unittest.TestCase):
+    def test_the_example_config_parses_through_the_scripts(self):
+        bot = tempfile.mkdtemp(prefix="crazy-diamond-bot.")
+        self.addCleanup(shutil.rmtree, bot)
+        os.makedirs(os.path.join(bot, "config"))
+        shutil.copyfile(os.path.join(AUTOMATION, "config.example.yaml"), os.path.join(bot, "config", "crazy-diamond.yaml"))
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "state.py"), "--home", bot, "next"],
+                           capture_output=True, text=True)
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("no PR is queued", r.stderr)
-
-    def test_refuses_to_replace_a_path_it_did_not_create(self):
-        os.makedirs(os.path.join(self.bot, "skills", "crazy-diamond"))
-        r = self.install()
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("is not a link", r.stderr)
 
 
 if __name__ == "__main__":

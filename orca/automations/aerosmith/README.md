@@ -41,15 +41,16 @@ Put the API key in `jev.api_key_file` (default `~/.config/typesafe/api-key`). If
 
 ## Install
 
-Run it with the bot's home.
+Create the bot in Orca first. Then run this with the bot's home and the bot's name as `orca bot list` shows it.
 
 ```bash
-orca/automations/aerosmith/install.sh ~/.orca/bots/<bot>
+orca/automations/aerosmith/install.sh ~/.orca/bots/<bot> --bot "<bot name>" --set timezone=Asia/Tokyo
 ```
 
 - Creates links to this folder at `<bot home>/skills/aerosmith` and `<bot home>/scripts/aerosmith`.
 - Copies `config.example.yaml` to `<bot home>/config/aerosmith.yaml` if that file does not exist.
-- Gives the same result however many times it runs. It never writes where a file other than its link already exists.
+- Registers the Automation "Work Notion tickets" on the bot, disabled, from `automation.json` and `prompt.md`: every 30 minutes in the timezone you give, a 120-second precheck (the precheck starts Codex several times), and `--results-to none`. `--set schedule=<cron>` changes the schedule.
+- Gives the same result however many times it runs. It never writes where a file other than its link already exists, and it reuses the bot's Automation of the same name instead of adding one. [The installer](../../README.md#install-an-automation) lists its options.
 
 ## Configuration
 
@@ -111,17 +112,12 @@ A ticket the agent took but left in progress with no item and not queued counts 
 
 A ticket whose status is in development or in review and that has a PR falls under the stop conditions "someone else is already fixing it" or "an existing PR may fix it".
 
-## Register the Automation
+## Enable the Automation
 
-Create an Automation that runs as the bot. The precheck starts Codex several times, so set its time limit to 120 seconds.
+Once the precheck runs by hand as [Configuration](#configuration) shows, enable the Automation the install registered. The install printed its id, and `orca automations list` shows it too.
 
 ```bash
-orca automations create --bot <bot> --name "Work Notion tickets" \
-  --trigger "*/30 * * * *" \
-  --precheck "$HOME/.orca/bots/<bot>/scripts/aerosmith/automation-precheck.sh $HOME/.orca/bots/<bot>" \
-  --precheck-timeout 120 \
-  --results-to none \
-  --prompt "/aerosmith"
+orca automations edit <id> --enabled
 ```
 
 `automation-precheck.sh` wakes the agent only when there is work to do or when it has newly stopped. The agent puts the stop reason once on an item linked to `state/aerosmith/stop.json`; for exit code 14 (no baseline yet) it asks whether to record the baseline. While it stays stopped for the same reason, it does not wake the agent.

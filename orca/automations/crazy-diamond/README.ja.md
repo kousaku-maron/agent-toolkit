@@ -36,15 +36,16 @@ AI レビュアーのコメントの扱い、CI の再実行、レビュアー�
 
 ## インストール
 
-ボットのホームを渡して実行する。
+先に Orca でボットを作る。そのあと、ボットのホームと、`orca bot list` に出るボットの名前を渡して実行する。
 
 ```bash
-orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot>
+orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot> --bot "<ボットの名前>" --set timezone=Asia/Tokyo
 ```
 
 - `<bot home>/skills/crazy-diamond` と `<bot home>/scripts/crazy-diamond` に、このフォルダへのリンクを作る。
 - `<bot home>/config/crazy-diamond.yaml` がなければ、`config.example.yaml` をコピーする。
-- 何度実行しても同じ結果になる。自分のリンク以外のファイルがすでにある場所には書かない。
+- `automation.json` と `prompt.md` から、Automation「Watch my PRs」を無効の状態でボットに登録する。渡したタイムゾーンで 1 分ごとに動き、precheck の制限時間は 60 秒、`--results-to none`。`--set schedule=<cron>` で時刻を変えられる。
+- 何度実行しても同じ結果になる。リンク以外のファイルがすでにある場所には書かない。ボットに同じ名前の Automation があれば、新しく足さずにそれを使う。オプションは[インストーラー](../../README.ja.md#automation-を入れる)にある。
 
 ## 設定
 
@@ -97,17 +98,12 @@ python3 scripts/crazy-diamond/precheck.py --home .
 
 新しいコメントは必ず新しい側にあるので、取りこぼすのは2回の実行の間に上限より多く届いたときだけ。キャンセルされたチェックは失敗に数えない。本文のあるレビューだけをコメントとして数える。
 
-## Automation を登録する
+## Automation を有効にする
 
-ボットとして動く Automation を作る。
+[設定](#設定)のとおり precheck を手で動かせたら、インストールが登録した Automation を有効にする。id はインストールが表示したもので、`orca automations list` でも見られる。
 
 ```bash
-orca automations create --bot <bot> --name "Watch my PRs" \
-  --trigger "* * * * *" \
-  --precheck-timeout 60 \
-  --precheck "$HOME/.orca/bots/<bot>/scripts/crazy-diamond/automation-precheck.sh $HOME/.orca/bots/<bot>" \
-  --results-to none \
-  --prompt "/crazy-diamond"
+orca automations edit <id> --enabled
 ```
 
 `automation-precheck.sh` がエージェントを起こすのは、変化があるとき、待っている PR のために worker の枠が空いたとき、precheck が新しく止まったときだけ。エージェントは止まった理由を一度だけ、`state/crazy-diamond/stop.json` にリンクした item に書く。同じ理由で止まっている間は起こさない。
