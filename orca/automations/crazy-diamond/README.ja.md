@@ -39,7 +39,7 @@ AI レビュアーのコメントの扱い、CI の再実行、レビュアー�
 ボットのホームを渡して実行する。
 
 ```bash
-orca-bots/automations/crazy-diamond/install.sh ~/.orca/bots/<bot>
+orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot>
 ```
 
 - `<bot home>/skills/crazy-diamond` と `<bot home>/scripts/crazy-diamond` に、このフォルダへのリンクを作る。
@@ -155,7 +155,7 @@ worker が終わらずに止まったときは、`python3 scripts/crazy-diamond/
 ## テスト
 
 ```bash
-./orca-bots/automations/crazy-diamond/tests/test-crazy-diamond.sh
+./orca/automations/crazy-diamond/tests/test-crazy-diamond.sh
 ```
 
 GitHub は呼ばない。`PATH` の先頭に置いた `tests/fake_gh.py` が `gh` の代わりをする。

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tests how every automation in orca-bots/automations/ tells its owner things.
+# Tests how every automation in orca/automations/ tells its owner things.
 # Its Automation runs with `--results-to none`, so a run's final message
 # reaches no one. Each skill must end runs with NO_REPLY and reach the owner
 # only through Orca items it finds again by their link, and each README pair
 # must show the Automation command with `--results-to none`.
 #
-#   ./orca-bots/automations/tests/test-owner-contact.sh [automations dir]
+#   ./orca/automations/tests/test-owner-contact.sh [automations dir]
 #
 # The optional argument checks another copy of the folder, such as an older
 # commit's, to prove the checks fail on text that breaks the rule.

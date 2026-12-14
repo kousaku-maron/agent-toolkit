@@ -44,7 +44,7 @@ Put the API key in `jev.api_key_file` (default `~/.config/typesafe/api-key`). If
 Run it with the bot's home.
 
 ```bash
-orca-bots/automations/aerosmith/install.sh ~/.orca/bots/<bot>
+orca/automations/aerosmith/install.sh ~/.orca/bots/<bot>
 ```
 
 - Creates links to this folder at `<bot home>/skills/aerosmith` and `<bot home>/scripts/aerosmith`.
@@ -148,7 +148,7 @@ A ticket is `{"id", "url", "title", "status", "assignees", "properties"}`. `id` 
 ## Tests
 
 ```bash
-./orca-bots/automations/aerosmith/tests/test-aerosmith.sh
+./orca/automations/aerosmith/tests/test-aerosmith.sh
 ```
 
 They use no real Codex, Notion, or Jev. `tests/fake_codex.py` stands in for Codex's app-server, and a small HTTP server inside the tests stands in for Jev and for Notion's upload endpoint.

@@ -163,7 +163,7 @@ expect fail "rule 4: syntax error in a file with a non-ASCII name" script "overl
 # Rule 4: every test entry point runs under /bin/bash.
 expect fail "rule 4: a dev test that skips lib/system-bash.sh" script dev/test-new.sh "echo hi"
 expect fail "rule 4: a framework test that skips lib/system-bash.sh" script overlays/pstack-out-of-tree/tests/test-new.sh "echo hi"
-expect fail "rule 4: a nested component test that skips lib/system-bash.sh" script orca-bots/automations/probe/tests/test-new.sh "echo hi"
+expect fail "rule 4: a nested component test that skips lib/system-bash.sh" script orca/automations/probe/tests/test-new.sh "echo hi"
 
 # Rule 6: a dev test that runs scripts/ has a mktemp -d sandbox and its own HOME.
 expect fail "rule 6: a dev test that runs scripts/ with the real HOME" put dev/test-new.sh '#!/usr/bin/env bash' \
@@ -182,8 +182,8 @@ expect fail "rule 10: a framework dev/ folder" script overlays/pstack-out-of-tre
 expect_output "overlays/pstack-out-of-tree/tests/"
 expect fail "rule 10: a nested dev/ folder without tests" put plugins/mstack/skills/capture/dev/notes.md "notes"
 expect fail "rule 10: a root dev test of one component" put dev/test-probe.sh '#!/usr/bin/env bash' \
-  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'ROOT="$SCRIPT_DIR/.."' '. "$ROOT/dev/lib/repo-files.sh"' 'cd "$ROOT/orca-bots/automations/aerosmith"'
-expect_output "opens only orca-bots/automations/aerosmith through"
+  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'ROOT="$SCRIPT_DIR/.."' '. "$ROOT/dev/lib/repo-files.sh"' 'cd "$ROOT/orca/automations/aerosmith"'
+expect_output "opens only orca/automations/aerosmith through"
 expect pass "rule 10: a root dev test of a component and a dot folder" put dev/test-probe.sh '#!/usr/bin/env bash' \
   'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'REPO_ROOT="$SCRIPT_DIR/.."' 'cat "$REPO_ROOT/.github/x" "${REPO_ROOT}/plugins/x"'
 expect pass "rule 10: a root dev test of a component and a root file" put dev/test-probe.sh '#!/usr/bin/env bash' \
