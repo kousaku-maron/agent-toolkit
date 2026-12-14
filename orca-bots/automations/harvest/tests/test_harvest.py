@@ -209,6 +209,13 @@ class StatusTest(BotHome):
         self.assertEqual(ev["items"][0]["pr_state"], "open")
         self.assertEqual(ev["links"][f"{REPO}#2"], {"ticket": T1, "by": "url", "route": "item_body"})
 
+    def test_a_ticket_past_row_100_is_listed_and_its_status_checked(self):
+        many = [ticket(f"{i:032x}", "Done") for i in range(1, 150)]
+        self.gh["items"] = [pr(2)]
+        self.tracker["tickets"] = many + [ticket(T1, "Not started", urls=[gh_url(2)])]
+        ev = self.events()[f"status_mismatch:{T1}:open_pr:Not started"]
+        self.assertEqual(ev["links"][f"{REPO}#2"], {"ticket": T1, "by": "url", "route": "ticket"})
+
     def test_untracked_status_and_allowed_status_are_quiet(self):
         self.gh["items"] = [pr(2, body=tracker_url(T1)), pr(3, body=tracker_url(T2))]
         self.tracker["tickets"] = [ticket(T1, "Operating", body_urls=[gh_url(2)]),
@@ -577,6 +584,12 @@ class RunTest(BotHome):
     def test_a_status_the_data_source_lacks_stops_with_14(self):
         self.tracker["schema"]["status_options"] = ["Not started", "Done", "Archived", "Operating"]
         self.assertStop(14, "schema", "'In progress' is not a status")
+
+    def test_a_list_codex_cannot_page_stops_with_15(self):
+        self.tracker["tickets"] = [ticket(f"{i:032x}") for i in range(1, 102)]
+        self.tracker["no_next_cursor"] = True
+        self.assertStop(15, "adapter", "list: notion.query-data-sources says data source Example DB has more rows "
+                                       "after the 100 read")
 
     def test_adapter_crash_stops_with_15(self):
         self.tracker["fail"] = {"find_by_url": "crash"}
