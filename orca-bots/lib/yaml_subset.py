@@ -9,13 +9,15 @@ class YamlError(Exception):
 
 def _strip_comment(text, lineno):
     """Drops an unquoted `#` comment that starts the line or follows whitespace."""
-    quote = None
+    quote, flow = None, False
     for i, c in enumerate(text):
         if quote:
             if c == quote:
                 quote = None
-        elif c in "\"'" and (i == 0 or text[i - 1] in " \t:-"):
+        elif c in "\"'" and (i == 0 or text[i - 1] in " \t:-" or (flow and text[i - 1] in "[,")):
             quote = c
+        elif c == "[" and i > 0 and text[i - 1] in " \t":
+            flow = True
         elif c == "#" and (i == 0 or text[i - 1] in " \t"):
             return text[:i].rstrip()
     if quote:
@@ -40,8 +42,26 @@ def _scalar(text, lineno):
     return text
 
 
+_FLOW_ITEM = re.compile(r"""\s*("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,"'\[\]{}]*?)\s*(?:,|$)""")
+
+
+def _flow_list(text, lineno):
+    """Parses a one-line `[a, "b", 'c']` into a list of scalars."""
+    if not text.endswith("]"):
+        raise YamlError(f"line {lineno}: a [ ] list must close on the same line; or write it in block style ('- item' lines)")
+    body, items, pos = text[1:-1], [], 0
+    while body[pos:].strip():
+        m = _FLOW_ITEM.match(body, pos)
+        item = m.group(1) if m else ""
+        if not item or (item[0] not in "\"'" and (item.endswith(":") or ": " in item)):
+            raise YamlError(f"line {lineno}: [ ] list items must be scalars separated by commas; or write the list in block style ('- item' lines)")
+        items.append(_scalar(item, lineno))
+        pos = m.end()
+    return items
+
+
 def parse_yaml(text):
-    """Parses nested mappings, `- scalar` lists, quoted and bare scalars (all strings), and comments."""
+    """Parses nested mappings, `- scalar` and one-line `[a, b]` lists, quoted and bare scalars (all strings), and comments."""
     lines = []
     for n, raw in enumerate(text.splitlines(), 1):
         body = _strip_comment(raw, n)
@@ -62,7 +82,7 @@ def parse_yaml(text):
             while i < len(lines) and lines[i][1] == indent and is_item(lines[i][2]):
                 n, _, content = lines[i]
                 value = content[1:].strip()
-                if value.endswith(":") or re.match(r"^[^\"'][^:]*:\s", value):
+                if value.endswith(":") or value.startswith("[") or re.match(r"^[^\"'][^:]*:\s", value):
                     raise YamlError(f"line {n}: list items must be scalars")
                 items.append(_scalar(value, n))
                 i += 1
@@ -80,7 +100,7 @@ def parse_yaml(text):
                 raise YamlError(f"line {n}: duplicate key {key!r}")
             i += 1
             if rest:
-                mapping[key] = _scalar(rest, n)
+                mapping[key] = _flow_list(rest, n) if rest.startswith("[") else _scalar(rest, n)
             elif i < len(lines) and lines[i][1] > indent:
                 mapping[key], i = block(i, lines[i][1])
             else:

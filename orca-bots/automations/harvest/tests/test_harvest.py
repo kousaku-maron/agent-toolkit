@@ -624,6 +624,19 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(cfg.repositories[0].name, "example-org/example-app")
         self.assertTrue(set(cfg.actions.values()) <= {"notify", "ignore"})
 
+    def test_flow_style_lists_parse_like_block_lists(self):
+        sys.path.insert(0, SCRIPTS)
+        import harvest
+        with open(os.path.join(AUTOMATION, "config.example.yaml"), encoding="utf-8") as f:
+            text = f.read()
+        block = harvest.parse_config(harvest.parse_yaml(text), "/bot")
+        flow = text.replace('landed_bases:                       # A PR merged into a branch that matches one of these regexes has landed\n'
+                            '  - "^main$"\n  - "^release/.+$"\n', 'landed_bases: ["^main$", \'^release/.+$\']\n')
+        flow = flow.replace('    exclude_statuses:\n      - "Archived"\n', '    exclude_statuses: [Archived]\n')
+        flow = flow.replace('    # exclude_prs:', '    exclude_prs: []\n    #')
+        self.assertNotEqual(flow, text)
+        self.assertEqual(harvest.parse_config(harvest.parse_yaml(flow), "/bot"), block)
+
 
 if __name__ == "__main__":
     unittest.main()
