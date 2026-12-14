@@ -23,7 +23,7 @@ Each kind of change has an action, set under `actions` in the config.
 
 Any of `merge_base`, `fix_ci`, and `triage_comments` works for any kind. Two more values:
 
-- `notify`: the agent tells you about the change and starts no worker.
+- `notify`: the agent puts the change on the PR's Orca item as Needs you and starts no worker.
 - `ignore`: the precheck records the change and wakes nobody.
 
 For behavior specific to your project, such as handling an AI reviewer's comments, rerunning CI, or assigning reviewers, write a project skill and set the action to `skill:<name>`. The worker then runs that skill on the change, under the same rules. Nothing project-specific is built in.
@@ -99,17 +99,20 @@ A new comment is always among the newest, so the caps miss one only when more th
 
 ## Register the Automation
 
-Create an Automation that runs in the bot's chat.
+Create an Automation that runs as the bot.
 
 ```bash
 orca automations create --bot <bot> --name "Watch my PRs" \
   --trigger "* * * * *" \
   --precheck-timeout 60 \
   --precheck "$HOME/.orca/bots/<bot>/scripts/crazy-diamond/automation-precheck.sh $HOME/.orca/bots/<bot>" \
+  --results-to none \
   --prompt "/crazy-diamond"
 ```
 
-`automation-precheck.sh` wakes the agent only when there is a change, when a worker slot frees up for a waiting PR, or when the precheck has newly stopped. The agent tells you the stop reason once. While it stays stopped for the same reason, it does not wake the agent.
+`automation-precheck.sh` wakes the agent only when there is a change, when a worker slot frees up for a waiting PR, or when the precheck has newly stopped. The agent puts the stop reason once on an item linked to `state/crazy-diamond/stop.json`. While it stays stopped for the same reason, it does not wake the agent.
+
+`--results-to none` keeps run results out of the bot's home and chat, so the agent's final message reaches no one and it ends every run with `NO_REPLY`. It writes to you only on Orca items, one per PR. It finds a case's item again with `orca bot item list --link <PR URL>` before it adds one, so a new run on the same case writes to the same item. A worker's result is a comment on the PR's item, which stays open as Waiting while the PR is open. When you have something to check or decide (drafted replies to send, a merge that needs a design call, a `notify` change, a stop), the item turns Needs you with a question and options. A run with nothing for you writes nothing.
 
 ## pending.json
 

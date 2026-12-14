@@ -23,7 +23,7 @@
 
 `merge_base`、`fix_ci`、`triage_comments` はどの種類にも使える。ほかに2つの値がある。
 
-- `notify`: エージェントが変化を伝えるだけで、worker は始めない。
+- `notify`: エージェントが変化を PR の Orca item に Needs you として書くだけで、worker は始めない。
 - `ignore`: precheck が変化を記録するだけで、誰も起こさない。
 
 AI レビュアーのコメントの扱い、CI の再実行、レビュアーの割り当てのような、プロジェクト固有の動きは、プロジェクトのスキルに書いてアクションを `skill:<name>` にする。worker が同じ決まりの下で、そのスキルを変化に対して動かす。プロジェクト固有の動きは組み込んでいない。
@@ -99,17 +99,20 @@ python3 scripts/crazy-diamond/precheck.py --home .
 
 ## Automation を登録する
 
-ボットのチャットで動く Automation を作る。
+ボットとして動く Automation を作る。
 
 ```bash
 orca automations create --bot <bot> --name "Watch my PRs" \
   --trigger "* * * * *" \
   --precheck-timeout 60 \
   --precheck "$HOME/.orca/bots/<bot>/scripts/crazy-diamond/automation-precheck.sh $HOME/.orca/bots/<bot>" \
+  --results-to none \
   --prompt "/crazy-diamond"
 ```
 
-`automation-precheck.sh` がエージェントを起こすのは、変化があるとき、待っている PR のために worker の枠が空いたとき、precheck が新しく止まったときだけ。エージェントは止まった理由を一度だけ伝える。同じ理由で止まっている間は起こさない。
+`automation-precheck.sh` がエージェントを起こすのは、変化があるとき、待っている PR のために worker の枠が空いたとき、precheck が新しく止まったときだけ。エージェントは止まった理由を一度だけ、`state/crazy-diamond/stop.json` にリンクした item に書く。同じ理由で止まっている間は起こさない。
+
+`--results-to none` で実行結果を bot の home にもチャットにも残さないので、エージェントの最後のメッセージは誰にも届かない。エージェントはどの実行も `NO_REPLY` で終える。オーナーに伝えることは Orca の item にだけ書き、item はPRごとに1つにする。item を足す前に `orca bot item list --link <PR の URL>` で同じものの item を探すので、同じPRについての次の実行も同じ item に書く。worker の結果は PR の item へのコメントにし、PR が open の間 item は Waiting のまま残す。オーナーの確認や判断が要るとき（下書きした返信を送る、設計の判断が要るマージ、`notify` の変化、precheck の停止）は、item を質問と選択肢つきの Needs you にする。オーナーにすることがない実行は何も書かない。
 
 ## pending.json
 

@@ -9,7 +9,7 @@ Notion のカンバンで自分に割り当てられたチケットを、Orca Bo
 - precheck（LLM を使わない）が定期的にカンバンを見て、新しいチケットと、作業中のチケットの変化を探す。新しいチケットには、ラベルを1つ付ける（[ラベル](#ラベル)）。
 - やることがあるときだけ Automation のエージェントが起き、`skills/aerosmith/SKILL.md` に従って、ラベルの動きどおりに再現、修正、draft PR まで進める。
 - 再現・修正の worker は同時に `max_parallel_workers` 個（既定 2）まで動かす。worker ごとに `/capture` がブラウザを立ち上げるので、マシンが重くならないように抑える。あふれたチケットは「再現待ち」になり、worker が空いたら古い順に始める。
-- Orca の item は、worker を始めるチケットにだけ作る。オーナーには分類を聞かない。
+- Orca の item は、worker を始めるチケットと precheck の停止にだけ作る。オーナーには分類を聞かない。
 - worker の作業ごとに、チケットの本文の最後に見出しを1つ足し、再現・修正前後の画像や動画、PR のリンクを書く。元の本文は変えない。
 
 Notion には Codex の Notion 連携で、モデルを動かさずに接続する（`../../lib/codex_connector`）。呼べるのは `notion.fetch`、`notion.query-data-sources`、`notion.notion-get-version-changes`、`notion.notion-update-page`、`notion.notion-create-file-upload` だけ。書き込みは、worker が動いている処理中のチケット1件の本文の最後への追記（`insert_content`）だけで、worker 1回につき1回まで。画像と動画（1つ 20 MiB まで、それ以外のファイルは断る）は `notion-create-file-upload` で Notion に上げて、追記の中に置く。ページやデータベースを動かすタグ（`<page>` など）を含む追記も断る。
@@ -113,17 +113,20 @@ worker が終わらないまま止まったときは、`state.py mark <id> stopp
 
 ## Automation に登録する
 
-ボットのチャットで動く Automation を作る。precheck は Codex を数回起動するので、時間の上限を 120 秒にする。
+ボットとして動く Automation を作る。precheck は Codex を数回起動するので、時間の上限を 120 秒にする。
 
 ```bash
 orca automations create --bot <bot> --name "Notion のチケットを進める" \
   --trigger "*/30 * * * *" \
   --precheck "$HOME/.orca/bots/<bot>/scripts/aerosmith/automation-precheck.sh $HOME/.orca/bots/<bot>" \
   --precheck-timeout 120 \
+  --results-to none \
   --prompt "/aerosmith"
 ```
 
-`automation-precheck.sh` は、やることがあるときと、新しく止まったときだけエージェントを起こす。止まった理由はエージェントが1回だけオーナーに伝える。同じ理由で止まっている間は起こさない。
+`automation-precheck.sh` は、やることがあるときと、新しく止まったときだけエージェントを起こす。止まった理由はエージェントが1回だけ、`state/aerosmith/stop.json` にリンクした item に書く。終了コード 14（baseline がまだない）のときは、baseline を記録するかを聞く。同じ理由で止まっている間は起こさない。
+
+`--results-to none` で実行結果を bot の home にもチャットにも残さないので、エージェントの最後のメッセージは誰にも届かない。エージェントはどの実行も `NO_REPLY` で終える。オーナーに伝えることは Orca の item にだけ書き、item はチケットごとに1つにする。item を足す前に `orca bot item list --link <チケットの URL>` で同じものの item を探すので、同じチケットについての次の実行も同じ item に書く。worker の結果は、PR のリンクとともにチケットの item へのコメントにする。オーナーの確認や判断が要るとき（worker が決められなかった問い、precheck の停止）は、item を質問と選択肢つきの Needs you にする。オーナーにすることがない実行は何も書かない。
 
 ## adapter を差し替える
 

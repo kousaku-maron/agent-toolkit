@@ -2,10 +2,10 @@
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-Orca Bot の Automation で、トラッカーのチケット（まずは Notion）と GitHub の issue・PR を結びつけ、食い違っているところ（ずれ）を見つけて知らせる。名前は、あちこちから物を集めてくる群れから取った。
+Orca Bot の Automation で、トラッカーのチケット（まずは Notion）と GitHub の issue・PR を結びつけ、食い違っているところ（ずれ）を見つけて、Orca の item でオーナーに聞く。名前は、あちこちから物を集めてくる群れから取った。
 
 - precheck（LLM なし）を定期的に動かす。範囲内の issue と PR を GitHub GraphQL の 1 回の呼び出しで読み、チケットをトラッカーの adapter で読み、issue・PR をそれぞれ高々 1 つのチケットに結びつけ、`existence`・`status`・`link` の 3 つのフィールドでずれを計算する。
-- Automation のエージェントは新しいずれがあるときだけ起きる。`skills/harvest/SKILL.md` に従い、チケットのない item を AI で結びつけてみてから、残りをオーナーに知らせる。
+- Automation のエージェントは新しいずれがあるときだけ起きる。`skills/harvest/SKILL.md` に従い、チケットのない item を AI で結びつけてみてから、残りを Orca の item でオーナーに聞く。
 - この版は読むだけ。チケット・issue・PR を変えることはない。ずれの種類ごとの action は `notify` か `ignore` だけ。
 
 ## 結びつき
@@ -123,10 +123,13 @@ orca automations create --bot <bot> --name "Harvest" \
   --trigger "*/15 * * * *" \
   --precheck-timeout 300 \
   --precheck "$HOME/.orca/bots/<bot>/scripts/harvest/automation-precheck.sh $HOME/.orca/bots/<bot>" \
+  --results-to none \
   --prompt "/harvest"
 ```
 
-`automation-precheck.sh` は、新しいずれがあるとき、または precheck が新しく止まったときだけエージェントを起こす。止まった理由はエージェントが 1 回だけ伝える。
+`automation-precheck.sh` は、新しいずれがあるとき、または precheck が新しく止まったときだけエージェントを起こす。止まった理由はエージェントが 1 回だけ、`state/harvest/stop.json` にリンクした item に書く。
+
+`--results-to none` で実行結果を bot の home にもチャットにも残さないので、エージェントの最後のメッセージは誰にも届かない。エージェントはどの実行も `NO_REPLY` で終える。オーナーに伝えることは Orca の item にだけ書き、item はずれの subject（[正規化 JSONL](#正規化-jsonl) の `subject` のとおり、チケットか issue・PR）ごとに1つにする。ずれの種類が変わっても、同じものの item は1つのまま。item を足す前に `orca bot item list --link <subject の URL>` で同じものの item を探すので、同じものについての次の実行も同じ item に書く。オーナーの確認や判断が要るとき（`notify` のずれすべて、precheck の停止）は、item を質問と選択肢つきの Needs you にする。オーナーにすることがない実行は何も書かない。
 
 ## shadow 実行と比較
 

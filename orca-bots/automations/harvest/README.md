@@ -2,10 +2,10 @@
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-An Automation in which an Orca Bot maps tracker tickets (Notion first) to GitHub issues and PRs, finds where the two disagree, and tells you. The name comes from a swarm that gathers things from many places.
+An Automation in which an Orca Bot maps tracker tickets (Notion first) to GitHub issues and PRs, finds where the two disagree, and asks you about it on Orca items. The name comes from a swarm that gathers things from many places.
 
 - A precheck (no LLM) runs on a schedule. It reads the issues and PRs in scope with one GitHub GraphQL call, reads the tickets through a tracker adapter, links each issue and PR to at most one ticket, and computes drift in three fields: `existence`, `status`, and `link`.
-- The Automation's agent wakes only for new drift. It follows `skills/harvest/SKILL.md`: it tries to link an item that has no ticket with AI, then reports the rest to you.
+- The Automation's agent wakes only for new drift. It follows `skills/harvest/SKILL.md`: it tries to link an item that has no ticket with AI, then asks you about the rest on Orca items.
 - This version only reads. It never changes a ticket, an issue, or a PR. Every drift kind's action is `notify` or `ignore`.
 
 ## Links
@@ -123,10 +123,13 @@ orca automations create --bot <bot> --name "Harvest" \
   --trigger "*/15 * * * *" \
   --precheck-timeout 300 \
   --precheck "$HOME/.orca/bots/<bot>/scripts/harvest/automation-precheck.sh $HOME/.orca/bots/<bot>" \
+  --results-to none \
   --prompt "/harvest"
 ```
 
-`automation-precheck.sh` wakes the agent only for new drift, or when the precheck has newly stopped. The agent tells you the stop reason once.
+`automation-precheck.sh` wakes the agent only for new drift, or when the precheck has newly stopped. The agent puts the stop reason once on an item linked to `state/harvest/stop.json`.
+
+`--results-to none` keeps run results out of the bot's home and chat, so the agent's final message reaches no one and it ends every run with `NO_REPLY`. It writes to you only on Orca items, one per drift subject (the ticket, or the issue or PR, as `subject` in [Normalized JSONL](#normalized-jsonl) says), so one case keeps one item as its drift kind changes. It finds a case's item again with `orca bot item list --link <subject URL>` before it adds one, so a new run on the same case writes to the same item. When you have something to check or decide (every `notify` event, a stop), the item turns Needs you with a question and options. A run with nothing for you writes nothing.
 
 ## Shadow runs and comparison
 

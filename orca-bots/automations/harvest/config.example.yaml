@@ -62,7 +62,7 @@ untracked_statuses:                 # A ticket in one of these statuses is never
   - "Deprioritized"
   - "Operating"
 
-actions:                            # notify: the agent tells you. ignore: record it and wake nobody
+actions:                            # notify: Needs you on an Orca item. ignore: record it and wake nobody
   ticket_missing: "notify"
   merged_without_ticket: "notify"
   issue_missing: "ignore"
