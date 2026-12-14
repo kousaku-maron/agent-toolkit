@@ -9,7 +9,7 @@ Like the stand Aerosmith, whose carbon dioxide radar finds its targets, it finds
 - A precheck (no LLM) looks at the board on a schedule for new tickets and for changes to tickets in progress. It gives each new ticket one label ([Labels](#labels)).
 - The Automation's agent wakes only when there is work to do. It follows `skills/aerosmith/SKILL.md` and, as the label's behavior says, reproduces, fixes, and opens a draft PR.
 - At most `max_parallel_workers` reproduce-and-fix workers (default 2) run at once. Each worker's `/capture` starts a browser, so the limit keeps the machine responsive. Tickets over the limit wait as "queued for reproduction" and start oldest first when a worker frees up.
-- An Orca item is created only for a ticket whose worker starts. The agent never asks the owner how to classify a ticket.
+- An Orca item is created only for a ticket whose worker starts, and for a precheck stop. The agent never asks the owner how to classify a ticket.
 - For each piece of worker output, the agent adds one heading at the end of the ticket body, with before-and-after images or videos of the reproduction and fix, and the PR link. It never changes the original body.
 
 The bot connects to Notion through Codex's Notion connector, without running a model (`../../lib/codex_connector`). It can call only `notion.fetch`, `notion.query-data-sources`, `notion.notion-get-version-changes`, `notion.notion-update-page`, and `notion.notion-create-file-upload`. The only write is an append (`insert_content`) to the end of the body of the one in-progress ticket whose worker is running, at most once per worker run. Images and videos (20 MiB each at most; any other file is refused) are uploaded to Notion with `notion-create-file-upload` and placed in the append. An append that contains tags that move pages or databases (such as `<page>`) is also refused.
@@ -113,17 +113,20 @@ A ticket whose status is in development or in review and that has a PR falls und
 
 ## Register the Automation
 
-Create an Automation that runs in the bot's chat. The precheck starts Codex several times, so set its time limit to 120 seconds.
+Create an Automation that runs as the bot. The precheck starts Codex several times, so set its time limit to 120 seconds.
 
 ```bash
 orca automations create --bot <bot> --name "Work Notion tickets" \
   --trigger "*/30 * * * *" \
   --precheck "$HOME/.orca/bots/<bot>/scripts/aerosmith/automation-precheck.sh $HOME/.orca/bots/<bot>" \
   --precheck-timeout 120 \
+  --results-to none \
   --prompt "/aerosmith"
 ```
 
-`automation-precheck.sh` wakes the agent only when there is work to do or when it has newly stopped. The agent tells the owner the stop reason once. While it stays stopped for the same reason, it does not wake the agent.
+`automation-precheck.sh` wakes the agent only when there is work to do or when it has newly stopped. The agent puts the stop reason once on an item linked to `state/aerosmith/stop.json`; for exit code 14 (no baseline yet) it asks whether to record the baseline. While it stays stopped for the same reason, it does not wake the agent.
+
+`--results-to none` keeps run results out of the bot's home and chat, so the agent's final message reaches no one and it ends every run with `NO_REPLY`. It writes to you only on Orca items, one per ticket. It finds a case's item again with `orca bot item list --link <ticket URL>` before it adds one, so a new run on the same case writes to the same item. A worker's result, with its PR link, is a comment on the ticket's item. When you have something to check or decide (a question a worker could not settle, a stop), the item turns Needs you with a question and options. A run with nothing for you writes nothing.
 
 ## Replace the adapter
 
