@@ -80,15 +80,14 @@ check_hits() {
 . "$SCRIPT_DIR/lib/repo-files.sh"
 FILES=()
 while IFS= read -r f; do FILES+=("$f"); done < <(repo_files)
-TEST_ENTRIES=()
-for f in "${FILES[@]}"; do
-  if [[ "$f" =~ $TEST_ENTRY_RE ]]; then TEST_ENTRIES+=("$f"); fi
-done
-
 if [[ ${#FILES[@]} -eq 0 ]]; then
   echo "check-repo: no files found under $ROOT." >&2
   exit 1
 fi
+TEST_ENTRIES=()
+for f in "${FILES[@]}"; do
+  if [[ "$f" =~ $TEST_ENTRY_RE ]]; then TEST_ENTRIES+=("$f"); fi
+done
 
 # Shell scripts: a .sh name or a bash/sh shebang, in any directory.
 SHELL_FILES=()
