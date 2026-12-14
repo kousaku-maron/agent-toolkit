@@ -2,7 +2,7 @@
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-コーディングエージェント用のスキルです。このリポジトリのプラグイン marketplace `agent-toolkit` に、プラグインにまとめて載せています。ここのフォルダ1つが1つのプラグインで、スキルは `skills/<プラグイン>/skills/<名前>/` にあります。開発用のスキルは、すべて `mstack` プラグインに入れます。ほかの用途のスキルは、隣に新しいプラグインのフォルダを作って入れます。
+コーディングエージェント用のスキルです。このリポジトリのプラグイン marketplace `agent-toolkit` に、プラグインにまとめて載せています。ここのフォルダ1つが1つのプラグインで、スキルは `plugins/<プラグイン>/skills/<名前>/` にあります。開発用のスキルは、すべて `mstack` プラグインに入れます。ほかの用途のスキルは、隣に新しいプラグインのフォルダを作って入れます。
 
 | プラグイン | スキル | すること |
 |------------|--------|----------|
@@ -84,7 +84,7 @@ codex plugin marketplace remove agent-toolkit
 
 ```bash
 git clone https://github.com/kousaku-maron/agent-toolkit.git ~/agent-toolkit
-agy plugin install ~/agent-toolkit/skills/mstack
+agy plugin install ~/agent-toolkit/plugins/mstack
 ```
 
 新しいセッションを開き、`/capture` か `/pr-summary` と打ちます。
@@ -100,7 +100,7 @@ agy plugin install ~/agent-toolkit/skills/mstack
 
 ```bash
 git clone https://github.com/kousaku-maron/agent-toolkit.git ~/agent-toolkit
-grok plugin install ~/agent-toolkit/skills/mstack --trust
+grok plugin install ~/agent-toolkit/plugins/mstack --trust
 grok plugin enable mstack
 ```
 
@@ -118,14 +118,14 @@ grok plugin enable mstack
 OpenCode 2 で次を実行します。
 
 ```bash
-opencode plugin add 'github:kousaku-maron/agent-toolkit#main::path:skills/mstack'
+opencode plugin add 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'
 ```
 
 新しいセッションを開き、メッセージの中で `@mstack-capture` か `@mstack-pr-summary` とスキルを指定します。
 
-OpenCode は、起動したときと24時間ごとに新しい版を確かめます。すぐに更新するには、`opencode plugin update 'github:kousaku-maron/agent-toolkit#main::path:skills/mstack'` を実行します。
+OpenCode は、起動したときと24時間ごとに新しい版を確かめます。すぐに更新するには、`opencode plugin update 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'` を実行します。
 
-外すには、`opencode plugin remove 'github:kousaku-maron/agent-toolkit#main::path:skills/mstack'` を実行します。
+外すには、`opencode plugin remove 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'` を実行します。
 
 </details>
 

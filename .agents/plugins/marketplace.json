@@ -8,7 +8,7 @@
       "name": "mstack",
       "source": {
         "source": "local",
-        "path": "./skills/mstack"
+        "path": "./plugins/mstack"
       },
       "policy": {
         "installation": "AVAILABLE",

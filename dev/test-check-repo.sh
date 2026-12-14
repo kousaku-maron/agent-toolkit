@@ -180,14 +180,14 @@ expect fail "rule 6: the same test with an exception missing approved" put dev/t
 # Rule 10: test entry points live with what they test, and dev/ is only the root one.
 expect fail "rule 10: a framework dev/ folder" script pstack-out-of-tree/dev/test-new.sh ". lib/system-bash.sh"
 expect_output "pstack-out-of-tree/tests/"
-expect fail "rule 10: a nested dev/ folder without tests" put skills/mstack/skills/capture/dev/notes.md "notes"
+expect fail "rule 10: a nested dev/ folder without tests" put plugins/mstack/skills/capture/dev/notes.md "notes"
 expect fail "rule 10: a root dev test of one component" put dev/test-probe.sh '#!/usr/bin/env bash' \
   'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'ROOT="$SCRIPT_DIR/.."' '. "$ROOT/dev/lib/repo-files.sh"' 'cd "$ROOT/orca-bots/automations/aerosmith"'
 expect_output "opens only orca-bots/automations/aerosmith through"
 expect pass "rule 10: a root dev test of a component and a dot folder" put dev/test-probe.sh '#!/usr/bin/env bash' \
-  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'REPO_ROOT="$SCRIPT_DIR/.."' 'cat "$REPO_ROOT/.github/x" "${REPO_ROOT}/skills/x"'
+  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'REPO_ROOT="$SCRIPT_DIR/.."' 'cat "$REPO_ROOT/.github/x" "${REPO_ROOT}/plugins/x"'
 expect pass "rule 10: a root dev test of a component and a root file" put dev/test-probe.sh '#!/usr/bin/env bash' \
-  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'ROOT="$SCRIPT_DIR/.."' 'cat "$ROOT"/README.md "$ROOT/skills/x"'
+  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'ROOT="$SCRIPT_DIR/.."' 'cat "$ROOT"/README.md "$ROOT/plugins/x"'
 
 # Rule 7: no personal paths or credentials in any file a commit carries.
 fake36="$(printf 'a%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36)"
@@ -223,8 +223,8 @@ expect fail "rule 9: README.ja.md without README.md" put docs/README.ja.md "# �
 expect_output "docs/README.md is missing"
 expect pass "rule 9: a README pair with the language switch link" sh -c 'mkdir docs && printf "# Docs\n\n> **English** | [日本語 (\`README.ja.md\`)](./README.ja.md)\n" > docs/README.md && echo "# ドキュメント" > docs/README.ja.md'
 expect fail "rule 9: Japanese beside the language switch link" add README.md "[日本語 (\`README.ja.md\`)](./README.ja.md) と英語"
-expect fail "rule 9: a hiragana comment in code" put skills/mstack/skills/capture/scripts/probe.mjs "// ここで待つ"
-expect_output "skills/mstack/skills/capture/scripts/probe.mjs:1 has Japanese text"
+expect fail "rule 9: a hiragana comment in code" put plugins/mstack/skills/capture/scripts/probe.mjs "// ここで待つ"
+expect_output "plugins/mstack/skills/capture/scripts/probe.mjs:1 has Japanese text"
 expect fail "rule 9: a katakana value in YAML" put .github/workflows/probe.yml "name: テスト"
 expect fail "rule 9: a kanji word in JSON" put vscode-extensions/orca-build/probe.json '{"title": "設定"}'
 expect fail "rule 9: Japanese in an untracked, unignored doc" put pstack-out-of-tree/docs/notes.md "# メモ"
@@ -233,11 +233,11 @@ expect fail "rule 9: a katakana middle dot and a long vowel mark" put vscode-ext
 expect pass "rule 9: Japanese in a .ja.md file" put pstack-out-of-tree/docs/notes.ja.md "# メモ"
 expect pass "rule 9: Japanese in tests and fixtures" sh -c 'mkdir -p vscode-extensions/orca-build/test/unit pkg/tests pkg/fixtures && echo "// テスト" > vscode-extensions/orca-build/test/unit/probe.test.ts && echo "# テスト" > pkg/tests/probe.py && echo "日本語" > pkg/fixtures/probe.txt'
 expect pass "rule 9: Japanese bytes in a binary file" sh -c 'printf "\000\343\201\202" > vscode-extensions/orca-build/resources/probe.bin'
-expect pass "rule 9: a Japanese SKILL.md description" put skills/mstack/skills/probe/SKILL.md '---' 'name: probe' 'description: 画面を撮る。' '---' '' 'Take a screenshot.'
-expect fail "rule 9: Japanese in a SKILL.md body" put skills/mstack/skills/probe/SKILL.md '---' 'name: probe' 'description: 画面を撮る。' '---' '' '画面を撮る。'
-expect fail "rule 9: Japanese in another SKILL.md frontmatter key" put skills/mstack/skills/probe/SKILL.md '---' 'name: 撮影' 'description: 画面を撮る。' '---'
-expect fail "rule 9: a description: line in a SKILL.md body" put skills/mstack/skills/probe/SKILL.md '---' 'name: probe' '---' '' 'description: 画面を撮る。'
-expect fail "rule 9: a description: line in another Markdown file" put skills/mstack/skills/probe/notes.md '---' 'description: 画面を撮る。' '---'
+expect pass "rule 9: a Japanese SKILL.md description" put plugins/mstack/skills/probe/SKILL.md '---' 'name: probe' 'description: 画面を撮る。' '---' '' 'Take a screenshot.'
+expect fail "rule 9: Japanese in a SKILL.md body" put plugins/mstack/skills/probe/SKILL.md '---' 'name: probe' 'description: 画面を撮る。' '---' '' '画面を撮る。'
+expect fail "rule 9: Japanese in another SKILL.md frontmatter key" put plugins/mstack/skills/probe/SKILL.md '---' 'name: 撮影' 'description: 画面を撮る。' '---'
+expect fail "rule 9: a description: line in a SKILL.md body" put plugins/mstack/skills/probe/SKILL.md '---' 'name: probe' '---' '' 'description: 画面を撮る。'
+expect fail "rule 9: a description: line in another Markdown file" put plugins/mstack/skills/probe/notes.md '---' 'description: 画面を撮る。' '---'
 expect pass "rule 9: a file the allowlist names" sh -c 'echo "// ここで待つ" > probe.mjs && echo "probe.mjs | test" >> '"$ALLOW"
 expect fail "rule 9: an allowlist entry without a reason" sh -c 'echo "// ここで待つ" > probe.mjs && echo "probe.mjs" >> '"$ALLOW"
 expect fail "rule 9: an allowlist entry that covers nothing" sh -c 'echo "// wait here" > probe.mjs && echo "probe.mjs | test" >> '"$ALLOW"

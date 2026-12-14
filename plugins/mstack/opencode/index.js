@@ -1,4 +1,4 @@
-// OpenCode 2 server plugin: registers each skill under skills/mstack/skills/
+// OpenCode 2 server plugin: registers each skill under plugins/mstack/skills/
 // as mstack-<name>. A skill with disable-model-invocation: true gets
 // autoinvoke: false, so it runs only when the user names it, as in Claude Code.
 import { readFileSync, readdirSync } from "node:fs";
