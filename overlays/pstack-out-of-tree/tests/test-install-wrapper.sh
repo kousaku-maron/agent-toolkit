@@ -182,23 +182,28 @@ check "foreign core.hooksPath without --force is kept" test "$(git -C "$W" confi
 "$INSTALL" --wrapper "$W" --force >"$SANDBOX/out12.txt" 2>&1 && rc=0 || rc=$?
 check "foreign core.hooksPath with --force is replaced" test "$(git -C "$W" config --local --get core.hooksPath)" = "$REPO_ROOT/scripts/git-hooks"
 
-# 7b. Links to the checkout root, from before this folder moved out of it, are
-# repaired without --force.
-OLD_ROOT="${REPO_ROOT%/*}"
+# 7b. Links to a place this folder used to be, the checkout root and then
+# pstack-out-of-tree/ in it, are repaired without --force.
+CHECKOUT="${REPO_ROOT%/overlays/pstack-out-of-tree}"
 mkdir -p "$HOME/.config" "$HOME/.agents/playbooks"
-ln -sfn "$OLD_ROOT" "$HOME/.config/pstack-out-of-tree"
-ln -s "$OLD_ROOT/playbooks/wrapper-pr.md" "$HOME/.agents/playbooks/wrapper-pr.md"
-"$INSTALL" >"$SANDBOX/out12b.txt" 2>&1 && rc=0 || rc=$?
-check "install.sh repairs a link to the checkout root" test "$rc" -eq 0 -a "$(readlink "$HOME/.config/pstack-out-of-tree")" = "$REPO_ROOT"
-check "install.sh names the step for wrappers that link there too" grep -q 'install.sh --wrapper <wrapper-dir>' "$SANDBOX/out12b.txt"
-check "install.sh removes an old global playbook link" test ! -L "$HOME/.agents/playbooks/wrapper-pr.md"
-"$INSTALL" >"$SANDBOX/out12c.txt" 2>&1 && rc=0 || rc=$?
-check "a second install.sh changes nothing and gives no note" sh -c "test $rc -eq 0 && ! grep -q 'moved to' '$SANDBOX/out12c.txt'"
-git -C "$W" config --local core.hooksPath "$OLD_ROOT/scripts/git-hooks"
-ln -sfn "$OLD_ROOT/playbooks/wrapper-pr.md" "$W/.agents/playbooks/wrapper-pr.md"
-"$INSTALL" --wrapper "$W" >"$SANDBOX/out12d.txt" 2>&1 && rc=0 || rc=$?
-check "--wrapper repairs a core.hooksPath in the checkout root" test "$rc" -eq 0 -a "$(git -C "$W" config --local --get core.hooksPath)" = "$REPO_ROOT/scripts/git-hooks"
-check "--wrapper repairs a playbook link to the checkout root" test -f "$W/.agents/playbooks/wrapper-pr.md"
+n=0
+for OLD_ROOT in "$CHECKOUT" "$CHECKOUT/pstack-out-of-tree"; do
+  n=$((n + 1))
+  at="the checkout root"; [[ "$OLD_ROOT" == "$CHECKOUT" ]] || at="pstack-out-of-tree/ in the checkout"
+  ln -sfn "$OLD_ROOT" "$HOME/.config/pstack-out-of-tree"
+  ln -sfn "$OLD_ROOT/playbooks/wrapper-pr.md" "$HOME/.agents/playbooks/wrapper-pr.md"
+  "$INSTALL" >"$SANDBOX/out12b-$n.txt" 2>&1 && rc=0 || rc=$?
+  check "install.sh repairs a link to $at" test "$rc" -eq 0 -a "$(readlink "$HOME/.config/pstack-out-of-tree")" = "$REPO_ROOT"
+  check "install.sh names the step for wrappers that link to $at too" grep -q 'install.sh --wrapper <wrapper-dir>' "$SANDBOX/out12b-$n.txt"
+  check "install.sh removes an old global playbook link to $at" test ! -L "$HOME/.agents/playbooks/wrapper-pr.md"
+  "$INSTALL" >"$SANDBOX/out12c-$n.txt" 2>&1 && rc=0 || rc=$?
+  check "a second install.sh after $at changes nothing and gives no note" sh -c "test $rc -eq 0 && ! grep -q 'moved to' '$SANDBOX/out12c-$n.txt'"
+  git -C "$W" config --local core.hooksPath "$OLD_ROOT/scripts/git-hooks"
+  ln -sfn "$OLD_ROOT/playbooks/wrapper-pr.md" "$W/.agents/playbooks/wrapper-pr.md"
+  "$INSTALL" --wrapper "$W" >"$SANDBOX/out12d-$n.txt" 2>&1 && rc=0 || rc=$?
+  check "--wrapper repairs a core.hooksPath in $at" test "$rc" -eq 0 -a "$(git -C "$W" config --local --get core.hooksPath)" = "$REPO_ROOT/scripts/git-hooks"
+  check "--wrapper repairs a playbook link to $at" test -f "$W/.agents/playbooks/wrapper-pr.md"
+done
 
 # 7c. install.sh run through ~/.config/pstack-out-of-tree gives the same result
 # as run from the checkout.
@@ -215,8 +220,8 @@ runs_through() {
   rm -f "$HOME/.agents/playbooks/wrapper-pr.md"
 }
 runs_through "$TOOL_LINK" "install.sh through its own link"
-ln -sfn "$OLD_ROOT" "$TOOL_LINK"
-runs_through "$TOOL_LINK/pstack-out-of-tree" "install.sh through a link to the checkout root"
+ln -sfn "$CHECKOUT" "$TOOL_LINK"
+runs_through "$TOOL_LINK/overlays/pstack-out-of-tree" "install.sh through a link to the checkout root"
 
 # A wrapper set up through the link keeps going through it, so moving the
 # checkout takes one install.sh, not one per wrapper.

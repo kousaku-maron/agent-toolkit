@@ -62,11 +62,28 @@ link_safe() {
   fi
 }
 
-# This folder used to be the checkout root, and init-wrapper.sh run from a
-# checkout links a wrapper's playbooks and core.hooksPath there by absolute
-# path. Git says nothing about a hooksPath that does not exist.
+# This folder used to be the checkout root, then pstack-out-of-tree/ in it, and
+# init-wrapper.sh run from a checkout links a wrapper's playbooks and
+# core.hooksPath there by absolute path. Git says nothing about a hooksPath
+# that does not exist.
+CHECKOUT_ROOT="$(CDPATH='' cd -- "$REPO_ROOT" && pwd -P)"
+case "$CHECKOUT_ROOT" in
+  */overlays/pstack-out-of-tree) CHECKOUT_ROOT="${CHECKOUT_ROOT%/overlays/pstack-out-of-tree}" ;;
+  *) CHECKOUT_ROOT="" ;; # a copy outside a checkout never moved
+esac
+
+# was_this_folder <path>: <path> is a place this folder used to be.
+was_this_folder() {
+  local old
+  [[ -n "$CHECKOUT_ROOT" ]] || return 1
+  for old in "$CHECKOUT_ROOT" "$CHECKOUT_ROOT/pstack-out-of-tree"; do
+    [[ "$1" == "$old" || "$1" -ef "$old" ]] && return 0
+  done
+  return 1
+}
+
 note_moved_checkout() {
-  [[ -L "$TOOL_LINK" && "$TOOL_LINK" -ef "$REPO_ROOT/.." ]] || return 0
+  [[ -L "$TOOL_LINK" ]] && was_this_folder "$(readlink "$TOOL_LINK")" || return 0
   echo "NOTE: pstack-out-of-tree moved to $REPO_ROOT. A wrapper that links to its old place has no wrapper playbooks and no git hook until you run this once for it:"
   echo "  $TOOL_LINK/scripts/install.sh --wrapper <wrapper-dir>"
 }
@@ -79,7 +96,7 @@ cleanup_legacy_global_playbooks() {
     dst="$LEGACY_AGENTS_PLAYBOOKS_DIR/$(basename "$pb")"
     if [[ -L "$dst" ]]; then
       target="$(readlink "$dst")"
-      if [[ "$target" == "$REPO_ROOT/playbooks/"* || "$target" == "${REPO_ROOT%/*}/playbooks/"* ]]; then
+      if [[ "$target" == "$REPO_ROOT/playbooks/"* ]] || was_this_folder "${target%/playbooks/*}"; then
         rm -f "$dst"
         echo "Removed legacy global link: $dst (playbooks now live per-wrapper in .agents/playbooks/)"
       fi
@@ -383,7 +400,7 @@ install_wrapper_git_hooks() {
   if [[ -n "$current" && "$current" != "$hooks_dir" ]]; then
     if [[ -d "$current" && "$(CDPATH='' cd -- "$current" && pwd -P)" == "$(CDPATH='' cd -- "$hooks_dir" && pwd -P)" ]]; then
       :
-    elif [[ ! -e "$current" && "${current%/scripts/git-hooks}/pstack-out-of-tree/scripts/git-hooks" -ef "$hooks_dir" ]]; then
+    elif [[ ! -e "$current" && "$current" == */scripts/git-hooks ]] && was_this_folder "${current%/scripts/git-hooks}"; then
       : # this folder's place before it moved, see note_moved_checkout
     elif [[ "$FORCE" != "1" ]]; then
       echo "SKIP: $WRAPPER_DIR already sets core.hooksPath=$current (pass --force to point it at $hooks_dir)." >&2
