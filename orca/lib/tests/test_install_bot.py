@@ -97,6 +97,7 @@ class Reinstall(BotSandbox):
         self.assertEqual(self.read("SOUL.md"), "# my bot\n\nWatches one thing.\n")
         self.assertEqual(self.read("MEMORY.md"), "# Memory\n\n- a fact\n")
         self.assertIn(f"(the template's is {os.path.join(BOTS, 'dr-eggbot', 'SOUL.md')})", r.stdout)
+        self.assertIn("the home's SOUL.md is not the template's", r.stdout)
         self.assertTrue(os.path.isfile(os.path.join(self.home, "memory", "dr-eggbot.md")))
 
 
@@ -138,6 +139,14 @@ class Templates(unittest.TestCase):
                 with self.assertRaises(install.InstallError) as e:
                     install.load_bot(folder, AUTOMATIONS)
                 self.assertIn(message, str(e.exception))
+        os.makedirs(os.path.join(folder, "skills", "automation-healthcheck"))
+        with open(os.path.join(folder, "skills", "automation-healthcheck", "SKILL.md"), "w") as f:
+            f.write("x\n")
+        with open(os.path.join(folder, "bot.json"), "w") as f:
+            json.dump({**base, "skills": ["hello", "automation-healthcheck"], "automations": ["routine-healthcheck"]}, f)
+        with self.assertRaises(install.InstallError) as e:
+            install.load_bot(folder, AUTOMATIONS)
+        self.assertIn("['automation-healthcheck'] come from more than one place", str(e.exception))
 
 
 if __name__ == "__main__":

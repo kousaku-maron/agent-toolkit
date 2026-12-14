@@ -21,13 +21,14 @@
    orca/bots/install.sh ~/.orca/bots/<bot> dr-eggbot --bot "<ボットの名前>" --set timezone=Asia/Tokyo
    ```
 
-4. 登録された Automation を、表示されたコマンド `orca automations edit <id> --enabled` で 1 つずつ有効にする。
-5. ボットに話しかける。最初に読むスキルは `SOUL.md` に書いてある。
+4. テンプレートの人格を置く。Orca は渡した目的から `SOUL.md` を書き、インストーラーはそれを置き換えない。代わりに、テンプレートの `SOUL.md` で上書きする `cp` コマンドを表示するので、2 つを見比べてから実行する。
+5. 登録された Automation を、表示されたコマンド `orca automations edit <id> --enabled` で 1 つずつ有効にする。
+6. ボットに話しかける。最初に読むスキルはテンプレートの `SOUL.md` に書いてある。
 
 インストーラーは次のことをする。何度実行しても同じ結果になる。
 
-- `bot.json` と、そこにある Automation をすべて検査し、ボットを探し、各 Automation の入力を決める。どれかが失敗したら、何も変えずに止まる。
-- `SOUL.md`、`MEMORY.md`、`memory/` の下の各ファイルを、ホームにないものだけコピーする。あるものは置き換えない。渡した目的から Orca が `SOUL.md` をすでに書いていることがある。そのときは残し、テンプレートの `SOUL.md` の場所を表示するので、見比べる。
+- `bot.json` と、そこにある Automation をすべて検査し（同じスキルが 2 か所から来てはいけない）、ボットを探し、各 Automation の入力を決める。どれかが失敗したら、何も変えずに止まる。
+- `SOUL.md`、`MEMORY.md`、`memory/` の下の各ファイルを、ホームにないものだけコピーする。あるものは置き換えない。ホームの `SOUL.md` がテンプレートのものと違えば、手順 4 の `cp` コマンドを表示する。
 - テンプレートの各スキルを `<bot home>/skills/<スキル>` にリンクする。
 - 各 Automation を [`../README.ja.md`](../README.ja.md#automation-を入れる) のとおりに入れる。スキルとスクリプトをリンクし、Automation を無効で登録するか、ボットに同じ名前のものがあればそれを使う。`timezone` のように複数の Automation が取る入力は、1 回渡すか 1 回聞くだけでよい。
 

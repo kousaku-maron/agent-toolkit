@@ -21,13 +21,14 @@ Both are ported from posaune0423/pstack-orca under the MIT license, with Lauren 
    orca/bots/install.sh ~/.orca/bots/<bot> dr-eggbot --bot "<bot name>" --set timezone=Asia/Tokyo
    ```
 
-4. Enable each Automation it registered, with the command it printed: `orca automations edit <id> --enabled`.
-5. Say hello to the bot. Its `SOUL.md` tells it which skill to read first.
+4. Put the template's persona in place. Orca writes a `SOUL.md` from the purpose you gave, and the installer never replaces it, so it prints a `cp` command that copies the template's `SOUL.md` over it. Compare the two and run it.
+5. Enable each Automation it registered, with the command it printed: `orca automations edit <id> --enabled`.
+6. Say hello to the bot. The template's `SOUL.md` tells it which skill to read first.
 
 The installer does this, and gives the same result however many times it runs:
 
-- It checks `bot.json` and every automation it names, finds the bot, and resolves each automation's inputs. It stops before it changes anything when one fails.
-- It copies `SOUL.md`, `MEMORY.md`, and each file under `memory/` into the home where that file does not exist. It never replaces one. Orca may already have written a `SOUL.md` from the purpose you gave; the installer then keeps it and prints where the template's is, for you to compare.
+- It checks `bot.json` and every automation it names (no skill may come from two places), finds the bot, and resolves each automation's inputs. It stops before it changes anything when one fails.
+- It copies `SOUL.md`, `MEMORY.md`, and each file under `memory/` into the home where that file does not exist. It never replaces one. When the home's `SOUL.md` is not the template's, it prints the `cp` command of step 4.
 - It links each of the template's skills to `<bot home>/skills/<skill>`.
 - It installs each automation as [`../README.md`](../README.md#install-an-automation) describes: links its skills and scripts, and registers its Automation, disabled, or reuses the bot's Automation of the same name. An input that several automations take, such as `timezone`, is given or asked once.
 

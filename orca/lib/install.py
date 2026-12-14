@@ -451,8 +451,12 @@ def load_bot(folder, automations_dir):
                  f"skills/{skill}/SKILL.md is missing")
     parts = tuple(load_automation(os.path.join(automations_dir, n)) for n in names(spec.get("automations", []), "automations"))
     getting_started = _string(spec, "gettingStarted", path)
-    every_skill = set(skills) | {s for a in parts for s in os.listdir(os.path.join(a.folder, "skills"))
-                                 if os.path.isdir(os.path.join(a.folder, "skills"))}
+    every_skill = list(skills)
+    for a in parts:
+        part_skills = os.path.join(a.folder, "skills")
+        every_skill += sorted(os.listdir(part_skills)) if os.path.isdir(part_skills) else []
+    clashes = sorted({s for s in every_skill if every_skill.count(s) > 1})
+    _require(not clashes, path, f"skills {clashes} come from more than one place; each skill links to one folder")
     _require(getting_started in every_skill, path,
              f"`gettingStarted` names {getting_started!r}, which is not one of the bot's skills {sorted(every_skill)}")
     for seed in ("SOUL.md", "MEMORY.md"):
@@ -510,7 +514,18 @@ def install_bot(bot, home, bot_name, given, ask, update=False):
         apply_registration(home, bot_name, plan)
     for plugin in bot.plugins:
         home.say("needs", f"the {plugin} plugin for the bot's agent; install it there if it is missing")
-    home.say("next", f"say hello to the bot; it starts with skills/{bot.getting_started}/SKILL.md")
+    soul = os.path.join(bot.folder, "SOUL.md")
+    with open(soul, encoding="utf-8") as f:
+        ours = f.read()
+    try:
+        with open(os.path.join(home.path, "SOUL.md"), encoding="utf-8") as f:
+            theirs = f.read()
+    except FileNotFoundError:
+        theirs = ours
+    if theirs != ours:
+        home.say("next", f"the home's SOUL.md is not the template's; compare them, and to use the template's: "
+                         f"cp {shlex.quote(soul)} {shlex.quote(os.path.join(home.path, 'SOUL.md'))}")
+    home.say("next", f"say hello to the bot; the template's SOUL.md starts it with skills/{bot.getting_started}/SKILL.md")
 
 
 def parse_sets(pairs):

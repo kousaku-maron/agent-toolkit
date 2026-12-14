@@ -2,7 +2,9 @@
 
 The bot templates in this folder, and the two automations `routine-healthcheck` and `transcript-healthcheck`, are ported from [posaune0423/pstack-orca](https://github.com/posaune0423/pstack-orca) at commit [`807086a07d63d87a13051a4a382e380f6e8b4485`](https://github.com/posaune0423/pstack-orca/tree/807086a07d63d87a13051a4a382e380f6e8b4485), under the MIT license below.
 
-The templates' source metadata names Lauren Tan as the creator of both bots, dr eggbot and samwise. The upstream `docs/NOTICE.md` credits Lauren Tan (poteto) for pstack and Asuma Yamada for the Orca adaptations, packaging, and build and install tools. pstack itself is not copied here: the bots need the pstack-claude plugin installed for their agent.
+The templates' source metadata names Lauren Tan as the creator of both bots, dr eggbot and samwise. The upstream `docs/NOTICE.md` credits Lauren Tan (poteto) for pstack, and Asuma Yamada for the Orca adaptations, packaging, and build and install tools "under MIT"; upstream's `LICENSE` names only Lauren Tan. pstack itself is not copied here: the bots need the pstack-claude plugin installed for their agent.
+
+Upstream's `docs/NOTICE.md` also says that the bot recipes it archived from a bot listing service "declare no license", and its recipe list includes dr eggbot and samwise. Their `SOUL.md`, `MEMORY.md`, and memory text came from those recipes. Upstream ships them in its MIT-licensed repository, and this port keeps that license and the credits above; upstream makes no other license statement for them.
 
 ## Files
 
@@ -34,7 +36,7 @@ The text is upstream's except for these changes.
 2. Both `SOUL.md` files say `pstack (the pstack-claude plugin)` instead of `pstack (published plugin 9717366)`, and `Use pstack's skills, such as /pstack:poteto-mode,` instead of `Use skills from <pstack>/skills/`. Upstream's installer filled `<pstack>` with its own checkout.
 3. `design-orca-bot/SKILL.md`, step 1 of "Fresh install", runs `/setup-pstack` "when this runtime has no pstack model sheet yet" instead of "when `~/.config/pstack-orca/models.json` is missing", a file only upstream writes.
 4. Each `prompt.md` keeps only the paragraph that starts with "Run `skills/...`". The other lines of the upstream file (the cron summary, "Schedule:", "If this routine is missing after template import...", "Fires on:", and "Ask the importing user for:") became `trigger`, `timezone`, and `inputs` in `automation.json`, and the installer registers the Automation.
-5. `template.json` became `bot.json` in this repository's schema. `name`, `purpose`, `skills`, the automations' names and cron schedules, `gettingStarted`, the pstack requirement, and the creator are kept. The avatar, the published listing's URL and plugin id, and `includePstack` are dropped.
+5. `template.json` became `bot.json` in this repository's schema. `name`, `purpose`, `skills`, the automations' names and cron schedules, `gettingStarted`, the pstack requirement, and the creator are kept. The avatar, the published title, the published listing's URL, the plugin's id and description, and `includePstack` are dropped.
 6. The skills `design-orca-bot`, `samwise-garden`, and `samwise-getting-started` moved from upstream's shared `skills/` into the one bot that uses each. `automation-healthcheck` and `transcript-healthcheck` moved into the automations that run them.
 
 ## License
