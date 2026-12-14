@@ -114,14 +114,14 @@ When it stops with 10 or above, the reason stays in `state/harvest/stop.json`.
 | Tracker: `accounts`, `schema`, `list` | 3 |
 | Tracker: `get` (linked tickets that `list` left out), `find_by_url` (new items with no link; a miss is asked again the next day), `body` (tickets whose PR links must be checked; read again when the ticket changes) | 0 to 3 |
 
-Measured on one repository with 54 to 80 issues and PRs in scope: one GraphQL call costing 4 rate-limit points, so a run every 15 minutes uses under 400 points a day of the 5000 an hour. The precheck prints a warning when a search has more than 100 results. Each tracker call starts Codex; set the precheck timeout to 120 seconds. `last-run.json` keeps the counts of the last run.
+Measured on one repository with 54 to 80 issues and PRs in scope: one GraphQL call costing 4 rate-limit points, so a run every 15 minutes uses under 400 points a day of the 5000 an hour. The precheck prints a warning when a search has more than 100 results. Each tracker call starts Codex; set the precheck timeout to 300 seconds. The first run is slower: 107 seconds measured on one bot, mostly Codex starting for the tracker calls. `last-run.json` keeps the counts of the last run.
 
 ## Register the Automation
 
 ```bash
 orca automations create --bot <bot> --name "Harvest" \
   --trigger "*/15 * * * *" \
-  --precheck-timeout 120 \
+  --precheck-timeout 300 \
   --precheck "$HOME/.orca/bots/<bot>/scripts/harvest/automation-precheck.sh $HOME/.orca/bots/<bot>" \
   --prompt "/harvest"
 ```
@@ -140,7 +140,7 @@ python3 scripts/harvest/precheck.py --home <bot home> --shadow
 - It never writes `pending.json` or `stop.json`, and it never exits 0, so used as the Automation's precheck it never wakes the agent. A stop is printed and exits with its code.
 - Give it its own `state_dir` in `config/harvest.yaml`, such as `state/harvest-shadow`. A shadow run refuses a state dir that live runs use, and a live run refuses one that shadow runs used.
 - The snapshot also has links of items outside the searches that a decision or a ticket names, such as old closed issues.
-- Register it as an Automation with `--precheck "<bot home>/scripts/harvest/precheck.py --home <bot home> --shadow"`. The prompt never runs.
+- Register it as an Automation with `--precheck-timeout 300 --precheck "<bot home>/scripts/harvest/precheck.py --home <bot home> --shadow"`. The prompt never runs.
 
 `ledger.py import <file>` adds the `owner` and `ai` links of a normalized file to `decisions.json`, so both bots start from the same decisions. It skips `url` links, which the precheck finds itself. Only an `owner` link replaces a recorded `ai` link. It keeps every other recorded link (it prints each one that differs) and never adds an AI link you rejected, so running it again changes nothing. On a live run, each imported `ai` link is reported once as `link_ai_unconfirmed`.
 

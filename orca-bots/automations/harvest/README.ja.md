@@ -114,14 +114,14 @@ python3 scripts/harvest/precheck.py --home .             # baseline
 | トラッカー: `accounts`、`schema`、`list` | 3 |
 | トラッカー: `get`（`list` に出ない結びつき先）、`find_by_url`（結びつきのない新しい item。見つからなければ翌日にもう一度）、`body`（PR のリンクを確かめるチケット。チケットが変わったら読み直す） | 0〜3 |
 
-範囲内の issue・PR が 54〜80 件のリポジトリ 1 つで測ると、GraphQL 1 回で 4 ポイントだった。15 分ごとに動かしても 1 日 400 ポイント未満で、上限は 1 時間 5000。検索の結果が 100 件を超えると precheck が警告を出す。トラッカーの呼び出しは毎回 Codex を起動するので、precheck の制限時間は 120 秒にする。`last-run.json` に直近の実行の回数が残る。
+範囲内の issue・PR が 54〜80 件のリポジトリ 1 つで測ると、GraphQL 1 回で 4 ポイントだった。15 分ごとに動かしても 1 日 400 ポイント未満で、上限は 1 時間 5000。検索の結果が 100 件を超えると precheck が警告を出す。トラッカーの呼び出しは毎回 Codex を起動するので、precheck の制限時間は 300 秒にする。初回は遅く、ある bot で 107 秒かかった。ほとんどはトラッカーの呼び出しで Codex が起動する時間。`last-run.json` に直近の実行の回数が残る。
 
 ## Automation の登録
 
 ```bash
 orca automations create --bot <bot> --name "Harvest" \
   --trigger "*/15 * * * *" \
-  --precheck-timeout 120 \
+  --precheck-timeout 300 \
   --precheck "$HOME/.orca/bots/<bot>/scripts/harvest/automation-precheck.sh $HOME/.orca/bots/<bot>" \
   --prompt "/harvest"
 ```
@@ -140,7 +140,7 @@ python3 scripts/harvest/precheck.py --home <bot home> --shadow
 - `pending.json` も `stop.json` も書かず、exit 0 で終わることもない。Automation の precheck にしてもエージェントを起こさない。止まったときは理由を出力し、そのコードで終わる。
 - `config/harvest.yaml` で専用の `state_dir`（`state/harvest-shadow` など）を与える。shadow 実行は通常の実行が使う状態ディレクトリを拒み、通常の実行は shadow 実行が使った状態ディレクトリを拒む。
 - snapshot には、検索の外にあっても判断やチケットが名前を挙げる item（古い閉じた issue など）の結びつきも入る。
-- Automation には `--precheck "<bot home>/scripts/harvest/precheck.py --home <bot home> --shadow"` で登録する。プロンプトは走らない。
+- Automation には `--precheck-timeout 300 --precheck "<bot home>/scripts/harvest/precheck.py --home <bot home> --shadow"` で登録する。プロンプトは走らない。
 
 `ledger.py import <file>` は、正規化ファイルの `owner` と `ai` の結びつきを `decisions.json` に足す。これで 2 つの bot が同じ判断から始まる。`url` の結びつきは precheck が自分で見つけるので飛ばす。記録済みの `ai` の結びつきを置き換えるのは `owner` の結びつきだけ。ほかの記録済みの結びつきはそのまま残し（食い違うものは 1 件ずつ出力する）、オーナーが退けた AI の結びつきも足さない。もう一度実行しても何も変わらない。通常の実行では、取り込んだ `ai` の結びつきをそれぞれ 1 回 `link_ai_unconfirmed` として知らせる。
 
