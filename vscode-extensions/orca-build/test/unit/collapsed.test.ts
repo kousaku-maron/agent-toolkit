@@ -30,7 +30,7 @@ describe("CollapsedRepos", () => {
 
   it("ignores malformed stored values", () => {
     expect([...new CollapsedRepos(new GlobalStore(memento({ "orcaBuild.collapsedRepos": "oops" }))).paths]).toEqual([]);
-    expect([...new CollapsedRepos(new GlobalStore(memento({ "orcaBuild.collapsedRepos": ["/a", 3] }))).paths]).toEqual(["/a"]);
+    expect([...new CollapsedRepos(new GlobalStore(memento({ "orcaBuild.collapsedRepos": ["/a", 3] }))).paths]).toEqual([]);
   });
 
   it("applies every click, also when the clock was set back", async () => {
@@ -40,11 +40,5 @@ describe("CollapsedRepos", () => {
     now = 1000;
     await repos.toggle("/a");
     expect([...repos.paths]).toEqual([]);
-  });
-
-  it("expands a repo that an earlier version stored as collapsed", async () => {
-    const m = memento({ "orcaBuild.collapsedRepos": ["/a", "/b"] });
-    await new CollapsedRepos(new GlobalStore(m)).toggle("/a");
-    expect([...new CollapsedRepos(new GlobalStore(m)).paths]).toEqual(["/b"]);
   });
 });

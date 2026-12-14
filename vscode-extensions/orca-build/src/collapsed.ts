@@ -16,8 +16,6 @@ interface Toggle {
 }
 
 function parse(stored: unknown): [string, Toggle][] {
-  // Earlier versions stored a list of the collapsed paths.
-  if (Array.isArray(stored)) return stored.filter((p) => typeof p === "string").map((p) => [p, { collapsed: true, at: 0 }]);
   return entriesOf(stored).filter((e): e is [string, Toggle] => {
     const v = e[1] as Partial<Toggle> | null;
     return typeof v?.collapsed === "boolean" && typeof v.at === "number";

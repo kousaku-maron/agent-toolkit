@@ -14,6 +14,7 @@ This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework 
 8. **Write PR titles, descriptions, and comments in Japanese.** Use no `feat(scope):`-style title prefix. Keep headings such as `## Why`, and commit messages, in English.
 9. **English files, Japanese only in `*.ja.md`.** Every `README.md` has a Japanese `README.ja.md` beside it, and the reverse. Other files hold no Japanese, except tests, a `SKILL.md` frontmatter `description:` line (write it in Japanese), and the paths `dev/japanese-allowlist.txt` names with a reason.
 10. **Tests live with what they test.** A test of one component, such as `overlays/pstack-out-of-tree/`, `plugins/mstack/`, `orca/lib/`, or one bot under `orca/automations/`, has its entry point at `<component>/tests/test-*.sh`. The root `dev/` holds only the development tools and the tests that span the repository, and no other folder is named `dev/`. `./dev/run-all.sh` finds every entry point, so a new test needs no list edit.
+11. **No compatibility code for past layouts, names, or versions.** A rename, move, or format change updates every caller and doc in the same PR. Fix existing installs by hand.
 
 ## Rule Enforcement
 
@@ -29,5 +30,6 @@ This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework 
 | 8. Japanese PRs | `overlays/pstack-out-of-tree/recipes/ja-pr/ja-pr-gate.sh` (PreToolUse hook in `.claude/settings.json`), Claude Code only; Codex, Antigravity, heading language, and commit messages: Text only |
 | 9. English files, README pairs | `dev/check-repo.sh` (`dev/lib/check-language.pl`, allowlist in `dev/japanese-allowlist.txt`) |
 | 10. Tests live with what they test | `dev/check-repo.sh` (a `dev/` folder outside the root; a root `dev/` test whose every `$ROOT` or `$REPO_ROOT` path opens one top-level folder) |
+| 11. No compatibility code | Text only |
 
 `dev/test-check-repo.sh` proves each `dev/check-repo.sh` row fails on a real violation. When a correction repeats a Text only rule, add a check in the same change and update its row.
