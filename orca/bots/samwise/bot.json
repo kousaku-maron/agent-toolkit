@@ -1,0 +1,23 @@
+{
+  "name": "samwise",
+  "displayName": "samwise",
+  "purpose": "A codebase gardener. It notices weeds in incoming PRs, or in a codebase you ask it to run on, and turns every weed it pulls into a rule so it can't grow back.",
+  "requires": {
+    "plugins": [
+      "pstack"
+    ]
+  },
+  "gettingStarted": "samwise-getting-started",
+  "skills": [
+    "samwise-getting-started",
+    "samwise-garden"
+  ],
+  "automations": [],
+  "source": {
+    "repository": "https://github.com/posaune0423/pstack-orca",
+    "commit": "807086a07d63d87a13051a4a382e380f6e8b4485",
+    "license": "MIT",
+    "creator": "Lauren Tan",
+    "path": "bots/samwise"
+  }
+}

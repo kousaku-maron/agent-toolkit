@@ -1,0 +1,10 @@
+{
+  "name": "routine-healthcheck",
+  "displayName": "routine-healthcheck",
+  "trigger": {"schedule": "{schedule}"},
+  "timezone": "{timezone}",
+  "inputs": {
+    "schedule": {"description": "when it audits the fleet's Automations: a 5-field cron expression or an RRULE", "default": "49 8 * * 1"},
+    "timezone": {"description": "the IANA timezone the schedule is in, such as Asia/Tokyo"}
+  }
+}

@@ -76,22 +76,27 @@ class FirstInstall(Sandbox):
             a = install.load_automation(os.path.join(AUTOMATIONS, part))
             for skill in os.listdir(os.path.join(AUTOMATIONS, part, "skills")):
                 self.assertTrue(os.path.isfile(os.path.join(self.home, "skills", skill, "SKILL.md")))
-            self.assertEqual(os.path.realpath(os.path.join(self.home, "scripts", part)),
-                             os.path.realpath(os.path.join(AUTOMATIONS, part, "scripts")))
-            self.assertTrue(os.path.isfile(os.path.join(self.home, "config", f"{part}.yaml")))
+            if os.path.isdir(os.path.join(AUTOMATIONS, part, "scripts")):
+                self.assertEqual(os.path.realpath(os.path.join(self.home, "scripts", part)),
+                                 os.path.realpath(os.path.join(AUTOMATIONS, part, "scripts")))
+            if os.path.isfile(os.path.join(AUTOMATIONS, part, "config.example.yaml")):
+                self.assertTrue(os.path.isfile(os.path.join(self.home, "config", f"{part}.yaml")))
             [call] = self.calls()
             self.assertEqual(call[:2], ["automations", "create"])
             self.assertIn("--disabled", call)
             self.assertNotIn("--enabled", call)
             [saved] = [s for s in self.read_state()["automations"] if s["name"] == a.display_name]
             self.assertFalse(saved["enabled"])
-            self.assertEqual(saved["bot"], {"botId": "bot-1", "runsIn": "new", "resultsTo": "none"})
-            self.assertEqual(saved["prompt"], f"/{part}")
+            self.assertEqual(saved["bot"], {"botId": "bot-1", "runsIn": a.runs_in, "resultsTo": a.results_to})
+            self.assertEqual(saved["prompt"], a.prompt)
             self.assertEqual(saved["timezone"], "Asia/Tokyo")
             self.assertEqual(saved["rrule"], a.inputs["schedule"].default)
-            self.assertEqual(saved["precheck"], {
-                "command": f"{shlex.quote(self.home)}/scripts/{part}/automation-precheck.sh {shlex.quote(self.home)}",
-                "timeoutSeconds": a.precheck_timeout})
+            if a.precheck:
+                self.assertEqual(saved["precheck"], {
+                    "command": f"{shlex.quote(self.home)}/scripts/{part}/automation-precheck.sh {shlex.quote(self.home)}",
+                    "timeoutSeconds": a.precheck_timeout})
+            else:
+                self.assertIsNone(saved["precheck"])
             self.assertIn(f"orca automations edit {saved['id']} --enabled", r.stdout)
 
     def test_a_missing_input_fails_before_anything_changes(self):

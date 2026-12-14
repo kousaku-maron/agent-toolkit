@@ -7,7 +7,7 @@
 | フォルダ | 中身 | 最初に読むところ |
 |----------|------|------------------|
 | [`overlays/pstack-out-of-tree/`](./overlays/pstack-out-of-tree/README.ja.md) | [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) を、チームのリポジトリにファイルを足さずに使うためのフレームワーク | [クイックスタート](./overlays/pstack-out-of-tree/README.ja.md#クイックスタート) |
-| [`orca/`](./orca/README.ja.md) | Orca のボットが時刻やイベントで動かす Automation と、それを登録するインストーラー | [Automation を入れる](./orca/README.ja.md#automation-を入れる) |
+| [`orca/`](./orca/README.ja.md) | Orca のボットが時刻やイベントで動かす Automation と、それを組み合わせた `orca/bots/` のボットのテンプレートと、両方に共通のインストーラー | [Automation を入れる](./orca/README.ja.md#automation-を入れる)、[テンプレートを入れる](./orca/bots/README.ja.md#テンプレートを入れる) |
 | [`plugins/`](./plugins/README.ja.md) | `/mstack:capture` など、どのリポジトリからも使えるスキル | [入れ方](./plugins/README.ja.md#入れ方) |
 | [`vscode-extensions/orca-build/`](./vscode-extensions/orca-build/README.ja.md) | Orca のリポジトリと AI セッションを VS Code のサイドバーに並べる拡張機能 | [入れ方](./vscode-extensions/orca-build/README.ja.md#ゲーミング-pc-の-vs-code-サーバーに入れる) |
 

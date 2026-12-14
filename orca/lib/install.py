@@ -1,7 +1,8 @@
-"""Installs an automation from orca/automations/<name>/ into an Orca bot home.
+"""Installs an automation from orca/automations/<name>/, or a bot template from orca/bots/<name>/, into an Orca bot home.
 
     install.py automation <automation dir> <bot home> --bot <name>
         [--name <automation name>] [--set <input>=<value>]... [--update] [--dry-run]
+    install.py bot <template dir> <bot home> --bot <name> [--set <input>=<value>]... [--update] [--dry-run]
 
 It links the automation's skills and scripts into the bot home, copies its
 example config when the bot has none, and registers its Automation on the bot,
@@ -10,6 +11,8 @@ an Automation with the same name on that bot is reused, never duplicated. A
 reused Automation is left as it is, and each setting that differs from
 automation.json is printed; --update edits those settings, except one that
 needs an input you did not pass. It never enables or disables an Automation.
+A bot template also seeds SOUL.md, MEMORY.md and memory/ where the home has
+none, links its own skills, and installs each automation its bot.json names.
 Python standard library only.
 """
 from __future__ import annotations
@@ -357,12 +360,13 @@ def plan_registration(a, home, bot_name, given, ask, name=None, update=False):
     return cmd, "edit", f"{status}: {', '.join(s.field for s in edits)}"
 
 
-def install_automation(a, home, bot_name, given, ask, name=None, update=False):
+def check_inputs(a, given):
     unknown = sorted(set(given) - set(a.inputs))
     if unknown:
         raise InstallError(f"{a.name} has no inputs {unknown}; it takes {sorted(a.inputs) or 'none'}")
-    cmd, kind, text = plan_registration(a, home, bot_name, given, ask, name, update)
 
+
+def link_files(a, home):
     skills = os.path.join(a.folder, "skills")
     for skill in sorted(os.listdir(skills)) if os.path.isdir(skills) else ():
         home.link(os.path.join(skills, skill), os.path.join("skills", skill))
@@ -372,6 +376,9 @@ def install_automation(a, home, bot_name, given, ask, name=None, update=False):
     if os.path.isfile(example):
         home.seed(example, os.path.join("config", f"{a.name}.yaml"), " (edit it before the first run)")
 
+
+def apply_registration(home, bot_name, plan):
+    cmd, kind, text = plan
     if cmd is None:
         home.say(kind, text)
     elif home.dry_run:
@@ -384,7 +391,126 @@ def install_automation(a, home, bot_name, given, ask, name=None, update=False):
         created = automations_named(bot_id(bot_name), text)
         ident = created[0]["id"] if len(created) == 1 else "<id from orca automations list>"
         home.say("create", f"automation {ident} {text!r}, disabled. "
-                            f"Enable it with: orca automations edit {ident} --enabled")
+                           f"Enable it with: orca automations edit {ident} --enabled")
+
+
+def install_automation(a, home, bot_name, given, ask, name=None, update=False):
+    check_inputs(a, given)
+    plan = plan_registration(a, home, bot_name, given, ask, name, update)
+    link_files(a, home)
+    apply_registration(home, bot_name, plan)
+
+
+# --- bot templates -----------------------------------------------------------
+
+@dataclass(frozen=True)
+class Bot:
+    """bot.json of one folder in orca/bots/, with the automations it names."""
+    folder: str
+    name: str
+    display_name: str
+    purpose: str
+    plugins: tuple
+    getting_started: str
+    skills: tuple
+    automations: tuple
+
+
+SEEDS = ("SOUL.md", "MEMORY.md", "memory")
+
+
+def load_bot(folder, automations_dir):
+    """Reads and checks <folder>/bot.json and loads each automation it names from automations_dir."""
+    folder = os.path.abspath(folder)
+    path = os.path.join(folder, "bot.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            spec = json.load(f)
+    except FileNotFoundError:
+        raise InstallError(f"{path}: missing") from None
+    except ValueError as e:
+        raise InstallError(f"{path}: not JSON: {e}") from None
+    _keys(spec, ("name", "displayName", "purpose", "requires", "gettingStarted", "skills", "automations", "source"),
+          path, "bot.json")
+    name = _string(spec, "name", path)
+    _require(name == os.path.basename(folder), path, f"`name` is {name!r}, not the folder's name")
+
+    def names(value, key):
+        _require(isinstance(value, list) and all(isinstance(v, str) and v for v in value)
+                 and len(set(value)) == len(value), path, f"`{key}` must be a list of distinct names")
+        return tuple(value)
+
+    requires = spec.get("requires", {})
+    _keys(requires, ("plugins",), path, "`requires`")
+    plugins = names(requires.get("plugins", []), "requires.plugins")
+    skills = names(spec.get("skills", []), "skills")
+    on_disk = sorted(os.listdir(os.path.join(folder, "skills"))) if os.path.isdir(os.path.join(folder, "skills")) else []
+    _require(sorted(skills) == on_disk, path, f"`skills` is {sorted(skills)}, but skills/ holds {on_disk}")
+    for skill in skills:
+        _require(os.path.isfile(os.path.join(folder, "skills", skill, "SKILL.md")), path,
+                 f"skills/{skill}/SKILL.md is missing")
+    parts = tuple(load_automation(os.path.join(automations_dir, n)) for n in names(spec.get("automations", []), "automations"))
+    getting_started = _string(spec, "gettingStarted", path)
+    every_skill = set(skills) | {s for a in parts for s in os.listdir(os.path.join(a.folder, "skills"))
+                                 if os.path.isdir(os.path.join(a.folder, "skills"))}
+    _require(getting_started in every_skill, path,
+             f"`gettingStarted` names {getting_started!r}, which is not one of the bot's skills {sorted(every_skill)}")
+    for seed in ("SOUL.md", "MEMORY.md"):
+        _require(os.path.isfile(os.path.join(folder, seed)), path, f"{seed} is missing beside it")
+
+    source = spec.get("source")
+    if source is not None:
+        _keys(source, ("repository", "commit", "path", "license", "creator"), path, "`source`")
+        for key in ("repository", "commit", "path", "license"):
+            _string(source, key, path)
+        _require(re.fullmatch(r"[0-9a-f]{40}", source["commit"]), path, "`source.commit` must be a full commit SHA")
+    return Bot(folder, name, _string(spec, "displayName", path), _string(spec, "purpose", path), plugins,
+               getting_started, skills, parts)
+
+
+def seed_files(bot):
+    """(source, path in the home) for SOUL.md, MEMORY.md and every file under memory/."""
+    out = []
+    for seed in SEEDS:
+        src = os.path.join(bot.folder, seed)
+        if os.path.isfile(src):
+            out.append((src, seed))
+        for root, _, files in os.walk(src) if os.path.isdir(src) else ():
+            for f in sorted(files):
+                full = os.path.join(root, f)
+                out.append((full, os.path.relpath(full, bot.folder)))
+    return out
+
+
+def install_bot(bot, home, bot_name, given, ask, update=False):
+    wanted_inputs = {k for a in bot.automations for k in a.inputs}
+    unknown = sorted(set(given) - wanted_inputs)
+    if unknown:
+        raise InstallError(f"{bot.name}'s automations have no inputs {unknown}; they take {sorted(wanted_inputs) or 'none'}")
+    answers = {}
+
+    def ask_once(inp):
+        if inp.name not in answers:
+            answers[inp.name] = ask(inp)
+        return answers[inp.name]
+
+    plans = [(a, plan_registration(a, home, bot_name, {k: v for k, v in given.items() if k in a.inputs},
+                                   ask_once if ask else None, update=update))
+             for a in bot.automations]
+
+    for src, rel in seed_files(bot):
+        if os.path.lexists(os.path.join(home.path, rel)) and rel in ("SOUL.md", "MEMORY.md"):
+            home.say("keep", f"{os.path.join(home.path, rel)} (the template's is {src})")
+        else:
+            home.seed(src, rel)
+    for skill in bot.skills:
+        home.link(os.path.join(bot.folder, "skills", skill), os.path.join("skills", skill))
+    for a, plan in plans:
+        link_files(a, home)
+        apply_registration(home, bot_name, plan)
+    for plugin in bot.plugins:
+        home.say("needs", f"the {plugin} plugin for the bot's agent; install it there if it is missing")
+    home.say("next", f"say hello to the bot; it starts with skills/{bot.getting_started}/SKILL.md")
 
 
 def parse_sets(pairs):
@@ -412,14 +538,27 @@ def main(argv=None):
     one.add_argument("--update", action="store_true",
                      help="edit a reused Automation's settings that differ from automation.json")
     one.add_argument("--dry-run", action="store_true", help="print what it would do and change nothing")
+    many = sub.add_parser("bot")
+    many.add_argument("source", help="the template's folder in orca/bots/")
+    many.add_argument("home", help="the bot's home folder")
+    many.add_argument("--bot", required=True, help="the bot's name, as `orca bot list` shows it")
+    many.add_argument("--set", action="append", default=[], metavar="INPUT=VALUE",
+                      help="an input's value, for every automation that takes it")
+    many.add_argument("--update", action="store_true",
+                      help="edit reused Automations' settings that differ from their automation.json")
+    many.add_argument("--dry-run", action="store_true", help="print what it would do and change nothing")
     args = p.parse_args(argv)
     try:
         if not os.path.isdir(args.home):
             raise InstallError(f"{args.home} is not a directory. Create the bot in Orca first")
         home = Home(os.path.abspath(args.home), args.dry_run)
         ask = ask_terminal if sys.stdin.isatty() else None
-        install_automation(load_automation(args.source), home, args.bot, parse_sets(args.set), ask,
-                           args.name, args.update)
+        given = parse_sets(args.set)
+        if args.kind == "bot":
+            automations_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(args.source))), "automations")
+            install_bot(load_bot(args.source, automations_dir), home, args.bot, given, ask, args.update)
+        else:
+            install_automation(load_automation(args.source), home, args.bot, given, ask, args.name, args.update)
     except InstallError as e:
         print(f"install: {e}", file=sys.stderr)
         return 1

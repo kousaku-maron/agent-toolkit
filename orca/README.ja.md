@@ -2,18 +2,21 @@
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-Orca のボットの部品。Automation は、ボットが時刻やイベントで動かす、使い回せる部品。
+Orca のボットの部品と、部品を組み合わせたボット。Automation は、ボットが時刻やイベントで動かす、使い回せる部品。ボットのテンプレートは、人格、スキル、Automation をまとめたもの。
 
 | フォルダ | 中身 |
 |---|---|
 | [`automations/<名前>/`](./automations/) | 1 つの Automation。`automation.json`、`prompt.md`、`skills/`、`scripts/`、`tests/`、`config.example.yaml`、README の対 |
-| [`lib/`](./lib/) | Automation が共有する Python と、ただ 1 つのインストーラー `install.py` |
+| [`bots/<名前>/`](./bots/) | 1 つのボットのテンプレート。`bot.json`、`SOUL.md`、`MEMORY.md`、自分だけの `skills/`、README の対。[テンプレートを入れる](./bots/README.ja.md#テンプレートを入れる) |
+| [`lib/`](./lib/) | Automation が共有する Python と、Automation とボットに共通のただ 1 つのインストーラー `install.py` |
 
 | Automation | すること |
 |---|---|
 | [`aerosmith`](./automations/aerosmith/README.ja.md) | Notion のボードで自分に割り当てられたチケットを取って進める |
 | [`crazy-diamond`](./automations/crazy-diamond/README.ja.md) | 自分の open な PR を見張り、新しいコンフリクト、CI の失敗、コメントを worker に片付けさせる |
 | [`harvest`](./automations/harvest/README.ja.md) | トラッカーのチケットと GitHub の issue・PR の食い違いを見つける |
+| [`routine-healthcheck`](./automations/routine-healthcheck/README.ja.md) | 全ボットの Automation のトークンの無駄を調べる |
+| [`transcript-healthcheck`](./automations/transcript-healthcheck/README.ja.md) | ボットのトランスクリプトからつまずきを探し、スキル、ボット、Automation を提案する |
 
 ## Automation を入れる
 

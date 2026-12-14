@@ -2,18 +2,21 @@
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-Parts for Orca bots. An automation is a reusable part that a bot runs on a schedule or on an event.
+Parts for Orca bots, and bots made of them. An automation is a reusable part that a bot runs on a schedule or on an event. A bot template puts a persona, skills, and automations together.
 
 | Folder | Holds |
 |---|---|
 | [`automations/<name>/`](./automations/) | One automation: `automation.json`, `prompt.md`, `skills/`, `scripts/`, `tests/`, `config.example.yaml`, and its README pair |
-| [`lib/`](./lib/) | The Python the automations share, and `install.py`, the one installer |
+| [`bots/<name>/`](./bots/) | One bot template: `bot.json`, `SOUL.md`, `MEMORY.md`, its own `skills/`, and its README pair. [Install a template](./bots/README.md#install-a-template) |
+| [`lib/`](./lib/) | The Python the automations share, and `install.py`, the one installer for automations and bots |
 
 | Automation | What it does |
 |---|---|
 | [`aerosmith`](./automations/aerosmith/README.md) | Takes the tickets assigned to you on a Notion board and works them |
 | [`crazy-diamond`](./automations/crazy-diamond/README.md) | Watches your open PRs and has workers handle new conflicts, CI failures, and comments |
 | [`harvest`](./automations/harvest/README.md) | Finds where tracker tickets and GitHub issues and PRs disagree |
+| [`routine-healthcheck`](./automations/routine-healthcheck/README.md) | Audits every bot's Automations for token waste |
+| [`transcript-healthcheck`](./automations/transcript-healthcheck/README.md) | Scans the bots' transcripts for friction and proposes skills, bots, or Automations |
 
 ## Install an automation
 

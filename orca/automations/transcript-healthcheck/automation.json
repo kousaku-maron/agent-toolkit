@@ -1,0 +1,10 @@
+{
+  "name": "transcript-healthcheck",
+  "displayName": "transcript-healthcheck",
+  "trigger": {"schedule": "{schedule}"},
+  "timezone": "{timezone}",
+  "inputs": {
+    "schedule": {"description": "when it scans the bots' transcripts: a 5-field cron expression or an RRULE", "default": "44 8 * * 1-5"},
+    "timezone": {"description": "the IANA timezone the schedule is in, such as Asia/Tokyo"}
+  }
+}
