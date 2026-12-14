@@ -128,6 +128,48 @@ orca automations create --bot <bot> --name "Harvest" \
 
 `automation-precheck.sh` は、新しいずれがあるとき、または precheck が新しく止まったときだけエージェントを起こす。止まった理由はエージェントが 1 回だけ伝える。
 
+## shadow 実行と比較
+
+同じ仕事をする別の bot と harvest を比べるには、その bot の横で harvest を shadow モードで走らせ、毎日 2 つを比べる。
+
+```bash
+python3 scripts/harvest/precheck.py --home <bot home> --shadow
+```
+
+- shadow 実行は通常の実行と同じように GitHub とトラッカーを読み、状態ディレクトリに `snapshot.jsonl` を書く。中身は今ある結びつきとずれ、その回の API 回数。
+- `pending.json` も `stop.json` も書かず、exit 0 で終わることもない。Automation の precheck にしてもエージェントを起こさない。止まったときは理由を出力し、そのコードで終わる。
+- `config/harvest.yaml` で専用の `state_dir`（`state/harvest-shadow` など）を与える。shadow 実行は通常の実行が使う状態ディレクトリを拒み、通常の実行は shadow 実行が使った状態ディレクトリを拒む。
+- snapshot には、検索の外にあっても判断やチケットが名前を挙げる item（古い閉じた issue など）の結びつきも入る。
+- Automation には `--precheck "<bot home>/scripts/harvest/precheck.py --home <bot home> --shadow"` で登録する。プロンプトは走らない。
+
+`ledger.py import <file>` は、正規化ファイルの `owner` と `ai` の結びつきを `decisions.json` に足す。これで 2 つの bot が同じ判断から始まる。`url` の結びつきは precheck が自分で見つけるので飛ばす。記録済みの `ai` の結びつきを置き換えるのは `owner` の結びつきだけ。ほかの記録済みの結びつきはそのまま残し（食い違うものは 1 件ずつ出力する）、オーナーが退けた AI の結びつきも足さない。もう一度実行しても何も変わらない。通常の実行では、取り込んだ `ai` の結びつきをそれぞれ 1 回 `link_ai_unconfirmed` として知らせる。
+
+`compare.py <old.jsonl> <new.jsonl>` は、両側の実行時刻と API 回数を出す。結びつき（item、チケット、`by`）とずれ（種類、主語）のそれぞれについて、一致率 |共通| / |和集合| と、片側にしかないものを全部出す。old にしかないずれは harvest の取りこぼしの候補。new にしかないずれは新しい検出か誤検出。item のキーは大文字小文字を区別せず、チケット id は大文字小文字とダッシュを区別せずに比べる。
+
+### 正規化 JSONL
+
+UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知らないフィールドは無視する。定義は `scripts/normalized.py` にあり、`compare.py` も `ledger.py import` も、形の崩れた行を行番号つきで拒む。
+
+```json
+{"type": "run", "at": "2026-12-14T01:00:00+00:00", "github_calls": 1, "tracker_calls": 5}
+{"type": "link", "item": "example-org/example-app#34", "ticket": "3f2a...", "by": "url"}
+{"type": "link", "item": "example-org/example-app#35", "ticket": null, "by": "owner"}
+{"type": "link", "item": "example-org/example-app#36", "ticket": "4b1c...", "by": "ai", "reason": "same login fix"}
+{"type": "drift", "kind": "status_mismatch", "subject": "3f2a..."}
+{"type": "drift", "kind": "ticket_missing", "subject": "example-org/example-app#37"}
+```
+
+| フィールド | 値 |
+|---|---|
+| `item` | `OWNER/REPO#N`、または GitHub の issue・PR の URL |
+| `ticket` | チケット id か URL。1 つの item に結びつきの行は 1 つ。`null` は `by: owner` のときだけ（この item にチケットはない） |
+| `by` | `owner`（人が決めた）、`ai`（エージェントが決めた）、`url`（毎回 URL から見つける） |
+| `kind` | [ずれの種類](#ずれの種類)のどれか |
+| `subject` | `issue_missing`・`ticket_gone`・`status_mismatch`・`all_prs_closed`・`pr_link_missing` はチケット id か URL、ほかの種類は item |
+| `run` | 多くて 1 行。ないと `compare.py` は `no run line` と出す |
+
+1 つのチケットに同じ種類のずれが複数あっても（2 つの PR の `pr_link_missing` など）1 件と数える。
+
 ## pending.json
 
 ```json
@@ -167,6 +209,7 @@ orca automations create --bot <bot> --name "Harvest" \
 | `processing.json` | `state.py claim` | エージェントが処理中のイベント |
 | `stop.json` | precheck | 止まった理由と、エージェントが伝えたか |
 | `last-run.json` | precheck | 直近の実行の件数・API 回数・時間 |
+| `snapshot.jsonl` | `precheck.py --shadow` だけ | 直近の shadow 実行の結びつき・ずれ・API 回数（[正規化 JSONL](#正規化-jsonl)） |
 
 ## トラッカーの adapter
 

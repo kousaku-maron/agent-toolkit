@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Maps tracker tickets to GitHub issues and PRs, finds drift, and writes <state>/pending.json. No model.
 
-    precheck.py [--home DIR] [--dry-run]
+    precheck.py [--home DIR] [--dry-run | --shadow]
 
 --dry-run computes everything, prints one line per drift and per event, and writes nothing.
+--shadow runs beside another bot: it keeps its own state, writes <state>/snapshot.jsonl (normalized.py),
+never writes pending.json or stop.json, and never exits 0. A shadow and a live run refuse each other's state.
 The first run records every drift there is as already reported and wakes nobody.
 
-Exit codes: 0 wrote pending.json (with --dry-run: there are events); 1 nothing to do, busy, or baseline
-recorded; 2 usage; 10 config or a repository; 11 gh auth; 12 gh or GitHub; 13 tracker account;
+Exit codes: 0 wrote pending.json (with --dry-run: there are events); 1 nothing to do, busy, baseline
+recorded, or a shadow run; 2 usage; 10 config or a repository; 11 gh auth; 12 gh or GitHub; 13 tracker account;
 14 tracker schema; 15 adapter; 16 anything else, such as a corrupt state file. A stop (10 and up) is printed as `stopped (<code> <kind>): <message>`
 and written to <state>/stop.json.
 """
@@ -22,9 +24,11 @@ import traceback
 
 import harvest
 import model
+import normalized
 
 BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
+LIVE, DRY_RUN, SHADOW = "live", "dry-run", "shadow"  # run modes
 STOP_CODES = {"config": 10, "auth": 11, "api": 12, "account": 13, "schema": 14, "adapter": 15, "internal": 16}
 PAGE = 100         # search results per kind and repository, newest first
 BATCH = 50         # aliases per by-number or parent query
@@ -405,9 +409,20 @@ def event(cfg, found, drift, observed):
     return ev
 
 
-def run(home, cfg, state, dry_run):
+def check_mode(state, seen, mode):
+    """A shadow trial and a live run never share a state dir."""
+    if mode == DRY_RUN or seen is None or bool(seen.get("shadow")) == (mode == SHADOW):
+        return
+    if mode == SHADOW:
+        raise Stop("config", f"{state.dir} holds the state of live runs; give --shadow its own state_dir")
+    raise Stop("config", f"{state.dir} holds the state of --shadow runs; give live runs their own state_dir")
+
+
+def run(home, cfg, state, mode):
     """Returns 0 or 1, or raises Stop."""
-    is_busy, carried = busy(state) if not dry_run else (False, [])
+    seen = harvest.read_json(state.seen)
+    check_mode(state, seen, mode)
+    is_busy, carried = busy(state) if mode == LIVE else (False, [])
     if is_busy:
         print("busy: a run is in progress or about to start")
         return 1
@@ -417,7 +432,6 @@ def run(home, cfg, state, dry_run):
     reader.id_pattern = check_schema(cfg, reader.adapter("schema"))
     decisions = harvest.read_json(state.decisions) or {}
     observed = harvest.read_json(state.observed) or {}
-    seen = harvest.read_json(state.seen)
     today = harvest.today()
 
     found = plan(reader, cfg, decisions, observed, today)
@@ -433,12 +447,14 @@ def run(home, cfg, state, dry_run):
     new_seen = {"baseline_at": (seen or {}).get("baseline_at") or now,
                 "drifts": {d.key: {"first_seen": (previous.get(d.key) or {}).get("first_seen") or now,
                                      "action": cfg.actions[d.kind]} for d in drifts}}
+    if mode == SHADOW:
+        new_seen["shadow"] = True
     stats = {"github_calls": reader.github_calls, "github_points": reader.github_points,
              "tracker_calls": reader.tracker_calls}
     last_run = dict(stats, at=now, seconds=round(time.time() - started, 1), items=len(found["items"]),
                     tickets=len(found["tickets"]), drifts=len(drifts), events=len(events))
 
-    if dry_run:
+    if mode == DRY_RUN:
         for d in drifts:
             print(f"drift {'new ' if d in new else 'seen'} {d.key}")
         for ev in events:
@@ -447,6 +463,12 @@ def run(home, cfg, state, dry_run):
         return 0 if events else 1
 
     harvest.write_json(state.last_run, last_run)
+    if mode == SHADOW:
+        normalized.write(state.snapshot, found["links"], drifts, last_run)
+        harvest.write_json(state.observed, new_observed)
+        harvest.write_json(state.seen, new_seen)
+        print(f"shadow: {len(found['links'])} links, {len(drifts)} drifts, {len(events)} events -> {state.snapshot}")
+        return 1
     if seen is None:
         harvest.write_json(state.observed, new_observed)
         harvest.write_json(state.seen, new_seen)
@@ -484,9 +506,10 @@ def record_stop(state, stop):
 
 def main(argv):
     home, rest = harvest.home_arg(argv)
-    dry_run = rest == ["--dry-run"]
-    if rest and not dry_run:
-        return harvest.usage_exit("usage: precheck.py [--home DIR] [--dry-run]")
+    modes = {(): LIVE, ("--dry-run",): DRY_RUN, ("--shadow",): SHADOW}
+    mode = modes.get(tuple(rest))
+    if mode is None:
+        return harvest.usage_exit("usage: precheck.py [--home DIR] [--dry-run | --shadow]")
     state = harvest.State(os.path.join(home, harvest.DEFAULT_STATE_DIR))
     try:
         try:
@@ -495,7 +518,7 @@ def main(argv):
             raise Stop("config", str(e)) from None
         state = harvest.State(cfg.state_dir)
         try:
-            code = run(home, cfg, state, dry_run)
+            code = run(home, cfg, state, mode)
         except Stop:
             raise
         except Exception as e:  # a corrupt state file or a malformed adapter answer: tell the owner
@@ -505,10 +528,10 @@ def main(argv):
         line = f"stopped ({e.code} {e.kind}): {e.message}"
         print(line)
         print(line, file=sys.stderr)
-        if not dry_run:
+        if mode == LIVE:
             record_stop(state, e)
         return e.code
-    if not dry_run:
+    if mode == LIVE:
         harvest.remove(state.stop)
     return code
 
