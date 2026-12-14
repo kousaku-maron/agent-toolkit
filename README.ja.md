@@ -6,7 +6,7 @@
 
 | フォルダ | 中身 | 最初に読むところ |
 |----------|------|------------------|
-| [`pstack-out-of-tree/`](./pstack-out-of-tree/README.ja.md) | [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) を、チームのリポジトリにファイルを足さずに使うためのフレームワーク | [クイックスタート](./pstack-out-of-tree/README.ja.md#クイックスタート) |
+| [`overlays/pstack-out-of-tree/`](./overlays/pstack-out-of-tree/README.ja.md) | [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) を、チームのリポジトリにファイルを足さずに使うためのフレームワーク | [クイックスタート](./overlays/pstack-out-of-tree/README.ja.md#クイックスタート) |
 | [`plugins/`](./plugins/README.ja.md) | `/mstack:capture` など、どのリポジトリからも使えるスキル | [入れ方](./plugins/README.ja.md#入れ方) |
 | [`vscode-extensions/orca-build/`](./vscode-extensions/orca-build/README.ja.md) | Orca のリポジトリと AI セッションを VS Code のサイドバーに並べる拡張機能 | [入れ方](./vscode-extensions/orca-build/README.ja.md#ゲーミング-pc-の-vs-code-サーバーに入れる) |
 
@@ -20,9 +20,9 @@
 ./dev/run-all.sh
 ```
 
-`dev/` にある検査と、`dev/test-*.sh` にあるリポジトリ全体のテストと、`<部品>/tests/test-*.sh` にある各部品のテスト（たとえば `pstack-out-of-tree/tests/` にあるフレームワークのテスト）が動きます。`vscode-extensions/orca-build/` のビルドとテストは含みません。[そちらの npm のコマンド](./vscode-extensions/orca-build/README.ja.md#開発)を使ってください。CI では `.github/workflows/orca-build.yml` がすべての PR で動き、`vscode-extensions/orca-build/` が変わったときにこれらを実行して、`.vsix` を成果物として残します。
+`dev/` にある検査と、`dev/test-*.sh` にあるリポジトリ全体のテストと、`<部品>/tests/test-*.sh` にある各部品のテスト（たとえば `overlays/pstack-out-of-tree/tests/` にあるフレームワークのテスト）が動きます。`vscode-extensions/orca-build/` のビルドとテストは含みません。[そちらの npm のコマンド](./vscode-extensions/orca-build/README.ja.md#開発)を使ってください。CI では `.github/workflows/orca-build.yml` がすべての PR で動き、`vscode-extensions/orca-build/` が変わったときにこれらを実行して、`.vsix` を成果物として残します。
 
 `.github/workflows/auto-merge.yml` は、次の 2 種類の PR で GitHub の Auto-merge をオンにし、`auto-merge` ラベルを付けます。マージは、`main` の ruleset（`.github/rulesets/main.json`）が求めるチェックが通ったあとに GitHub が行います。ほかの PR と、push で次の条件から外れた PR では Auto-merge をオフにします。このリポジトリの中だけで動き、wrapper には関係しません。
 
 - このリポジトリ自身の actions と `vscode-extensions/orca-build/` の npm パッケージに対する Dependabot の patch・minor 更新。major 更新は人がマージします。
-- オーナーが `main` に出した、ドラフトでない PR のうち、差分が 300 行以内で、オーナーにしか届かないファイルの追加・変更だけのもの。対象は `vscode-extensions/orca-build/` と `plugins/mstack/` の下のファイルと、人向けの `README.md`・`README.ja.md` です。依存の一覧とロックファイル、`.github/` や `.claude-plugin/` などのドットフォルダ、`AGENTS.md`、`CLAUDE.md`、`pstack-out-of-tree/` の下はすべて人がマージします。一覧は `.github/scripts/auto-merge-gate.sh` の `auto_mergeable` にあります。止めたいときは `needs-review` ラベルを付けます。
+- オーナーが `main` に出した、ドラフトでない PR のうち、差分が 300 行以内で、オーナーにしか届かないファイルの追加・変更だけのもの。対象は `vscode-extensions/orca-build/` と `plugins/mstack/` の下のファイルと、人向けの `README.md`・`README.ja.md` です。依存の一覧とロックファイル、`.github/` や `.claude-plugin/` などのドットフォルダ、`AGENTS.md`、`CLAUDE.md`、`overlays/pstack-out-of-tree/` の下はすべて人がマージします。一覧は `.github/scripts/auto-merge-gate.sh` の `auto_mergeable` にあります。止めたいときは `needs-review` ラベルを付けます。

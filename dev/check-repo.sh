@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Development-only static checks that enforce the AGENTS.md Non-Negotiables
-# for this repository. Lives in dev/, not pstack-out-of-tree/scripts/, which
+# for this repository. Lives in dev/, not overlays/pstack-out-of-tree/scripts/, which
 # installed machines and wrappers run through ~/.config/pstack-out-of-tree.
 # Reads files only: it never runs install.sh or init-wrapper.sh and never
 # touches $HOME. Run it locally and in CI with the same command:
@@ -98,24 +98,24 @@ for f in "${FILES[@]}"; do
   esac
 done
 
-# Rule 1: this repository never links or copies pstack-out-of-tree/playbooks/
+# Rule 1: this repository never links or copies overlays/pstack-out-of-tree/playbooks/
 # into its own .agents/playbooks/.
-RULE1_FIX="Delete it: pstack-out-of-tree/playbooks/wrapper-*.md are templates for wrapped repositories, and loading them here makes pstack require ./.pstack-wrapper (AGENTS.md rule 1)."
+RULE1_FIX="Delete it: overlays/pstack-out-of-tree/playbooks/wrapper-*.md are templates for wrapped repositories, and loading them here makes pstack require ./.pstack-wrapper (AGENTS.md rule 1)."
 if [[ -L .agents/playbooks ]]; then
   fail ".agents/playbooks is a symlink. $RULE1_FIX"
 elif [[ -d .agents/playbooks ]]; then
   for e in .agents/playbooks/* .agents/playbooks/.[!.]*; do
     [[ -e "$e" || -L "$e" ]] || continue
     if [[ -L "$e" && "$(readlink "$e")" == *playbooks/* ]]; then
-      fail "$e links into pstack-out-of-tree/playbooks/. $RULE1_FIX"
-    elif [[ -f "pstack-out-of-tree/playbooks/${e##*/}" ]]; then
-      fail "$e copies pstack-out-of-tree/playbooks/${e##*/}. $RULE1_FIX"
+      fail "$e links into overlays/pstack-out-of-tree/playbooks/. $RULE1_FIX"
+    elif [[ -f "overlays/pstack-out-of-tree/playbooks/${e##*/}" ]]; then
+      fail "$e copies overlays/pstack-out-of-tree/playbooks/${e##*/}. $RULE1_FIX"
     fi
   done
 fi
 
 # Rule 2: CLAUDE.md files are exactly the @AGENTS.md bridge.
-for f in CLAUDE.md pstack-out-of-tree/wrapper-template/CLAUDE.md; do
+for f in CLAUDE.md overlays/pstack-out-of-tree/wrapper-template/CLAUDE.md; do
   if [[ ! -f "$f" ]]; then
     fail "$f is missing. It must contain exactly '@AGENTS.md' (AGENTS.md rule 2)."
   elif [[ "$(cat "$f")" != "@AGENTS.md" ]]; then
@@ -134,7 +134,7 @@ while IFS= read -r sheet; do
 done < <(find . -name .git -prune -o -name pstack-models.md -print)
 
 check_hits sheet-ref "references pstack-models.md" "Leave the sheet to /pstack:setup-pstack" 3 \
-  < <(grep -rn 'pstack-models' pstack-out-of-tree/scripts pstack-out-of-tree/wrapper-template 2>/dev/null || true)
+  < <(grep -rn 'pstack-models' overlays/pstack-out-of-tree/scripts overlays/pstack-out-of-tree/wrapper-template 2>/dev/null || true)
 
 # Rule 4: every shell script parses under the system bash (3.2 on macOS).
 for s in ${SHELL_FILES[@]+"${SHELL_FILES[@]}"}; do
@@ -196,7 +196,7 @@ for t in ${TEST_ENTRIES[@]+"${TEST_ENTRIES[@]}"}; do
   fi
   marker="$(grep -n 'check-repo: allow-unsandboxed-test' "$t" | head -n 1 || true)"
   if [[ -z "$marker" ]]; then
-    fail "$t runs scripts/ without a sandbox. Create it with SANDBOX=\"\$(mktemp -d)\" and isolate HOME with export HOME=\"\$SANDBOX/home\" (copy the setup in pstack-out-of-tree/tests/test-install-wrapper.sh), or, if it never writes outside its sandbox, $(exception_fix unsandboxed-test) (AGENTS.md rule 6)."
+    fail "$t runs scripts/ without a sandbox. Create it with SANDBOX=\"\$(mktemp -d)\" and isolate HOME with export HOME=\"\$SANDBOX/home\" (copy the setup in overlays/pstack-out-of-tree/tests/test-install-wrapper.sh), or, if it never writes outside its sandbox, $(exception_fix unsandboxed-test) (AGENTS.md rule 6)."
   else
     status="$(exception_status unsandboxed-test "${marker#*:}")"
     [[ "$status" != none ]] || status="has a malformed allow-unsandboxed-test exception"
