@@ -39,7 +39,7 @@ auto_mergeable() {
     # project playbooks, ignore lists.
     .* | */.*) return 1 ;;
     # Wrappers and agents receive the framework, its READMEs included.
-    pstack-out-of-tree/*) return 1 ;;
+    overlays/pstack-out-of-tree/*) return 1 ;;
   esac
   case "${2##*/}" in
     AGENTS.md | CLAUDE.md) return 1 ;;

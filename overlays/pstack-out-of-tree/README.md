@@ -35,11 +35,11 @@ In Claude Code:
 From the root of your `agent-toolkit` checkout, run:
 
 ```bash
-./pstack-out-of-tree/scripts/install.sh
+./overlays/pstack-out-of-tree/scripts/install.sh
 ```
 
 This does only two things (it never modifies `~/.claude/pstack-models.md` or other runtime configs):
-- Links `~/.config/pstack-out-of-tree` → the `pstack-out-of-tree/` folder of this checkout
+- Links `~/.config/pstack-out-of-tree` → the `overlays/pstack-out-of-tree/` folder of this checkout
 - Runs `pstack-claude`'s `check-playbooks.mjs` (when installed in Claude Code, Codex or OpenCode, or through `npx open-pstack`) to verify every `playbooks/wrapper-*.md` anchor matches upstream.
 
 ### 3. Wrap a team repository
@@ -47,7 +47,7 @@ This does only two things (it never modifies `~/.claude/pstack-models.md` or oth
 From the same folder, run:
 
 ```bash
-./pstack-out-of-tree/scripts/init-wrapper.sh ~/Workspace/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
+./overlays/pstack-out-of-tree/scripts/init-wrapper.sh ~/Workspace/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
 cd ~/Workspace/wrap-my-app
 claude   # or codex / your preferred AGENTS.md-compatible harness
 ```
@@ -152,7 +152,7 @@ From the root of your `agent-toolkit` checkout, run:
 
 ```bash
 claude plugin update pstack@pstack-claude
-./pstack-out-of-tree/scripts/install.sh --check-only
+./overlays/pstack-out-of-tree/scripts/install.sh --check-only
 ```
 
 If an upstream playbook wording changes, `check-playbooks.mjs` fails loudly with the exact unanchored line so you can update the matching `playbooks/wrapper-*.md` file without guessing.

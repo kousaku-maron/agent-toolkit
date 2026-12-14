@@ -5,11 +5,11 @@
 # '*' matches across '/'. dev/check-repo.sh fails an entry that no longer
 # covers any Japanese text, so delete entries the code stops needing.
 *.md | The language switch links to the Japanese version by its Japanese name. | [日本語 (
-pstack-out-of-tree/README.md | Quotes the Japanese particle in the phrase the guardrail gate denies. | の
-pstack-out-of-tree/recipes/ja-pr/README.md | Shows a Japanese pull request that the gate lets through.
-pstack-out-of-tree/recipes/ja-pr/ja-pr-gate.sh | The gate detects Japanese and explains its denials in Japanese.
-pstack-out-of-tree/recipes/ja-pr/ja-pr.md | The playbook tells agents, in Japanese, how to write Japanese pull requests.
-pstack-out-of-tree/scripts/agent-hooks/pre-tool-use | The guardrail gate matches the Japanese particle and the full-width space.
+overlays/pstack-out-of-tree/README.md | Quotes the Japanese particle in the phrase the guardrail gate denies. | の
+overlays/pstack-out-of-tree/recipes/ja-pr/README.md | Shows a Japanese pull request that the gate lets through.
+overlays/pstack-out-of-tree/recipes/ja-pr/ja-pr-gate.sh | The gate detects Japanese and explains its denials in Japanese.
+overlays/pstack-out-of-tree/recipes/ja-pr/ja-pr.md | The playbook tells agents, in Japanese, how to write Japanese pull requests.
+overlays/pstack-out-of-tree/scripts/agent-hooks/pre-tool-use | The guardrail gate matches the Japanese particle and the full-width space.
 vscode-extensions/orca-build/src/titles.ts | Cleans Japanese quote marks and title labels out of generated session titles.
 vscode-extensions/orca-build/prompts/session-title.md | The prompt asks for Japanese session titles and shows Japanese examples.
 orca-bots/automations/aerosmith/scripts/aerosmith.py | The ticket categories are a prompt for classifying Japanese Notion tickets.

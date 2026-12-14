@@ -35,11 +35,11 @@ Claude Code の場合：
 `agent-toolkit` の checkout の直下で実行します。
 
 ```bash
-./pstack-out-of-tree/scripts/install.sh
+./overlays/pstack-out-of-tree/scripts/install.sh
 ```
 
 行うのは次の2点だけです（`~/.claude/pstack-models.md` 等のランタイム設定は一切変更しません）：
-- `~/.config/pstack-out-of-tree` → この checkout の `pstack-out-of-tree/` へのシンボリックリンクを作成
+- `~/.config/pstack-out-of-tree` → この checkout の `overlays/pstack-out-of-tree/` へのシンボリックリンクを作成
 - `pstack-claude` が導入済み（Claude Code・Codex・OpenCode のプラグイン、または `npx open-pstack`）なら `check-playbooks.mjs` を実行し、`playbooks/wrapper-*.md` の全アンカー文言が上流と一致しているか検証
 
 ### 3. チームリポジトリをラップして使い始める
@@ -47,7 +47,7 @@ Claude Code の場合：
 同じ場所で実行します。
 
 ```bash
-./pstack-out-of-tree/scripts/init-wrapper.sh ~/Workspace/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
+./overlays/pstack-out-of-tree/scripts/init-wrapper.sh ~/Workspace/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
 cd ~/Workspace/wrap-my-app
 claude   # または codex など AGENTS.md 対応ハーネス
 ```
@@ -152,7 +152,7 @@ wrapper の `./guardrails/scope{1..4}*/` に実行可能なチェックを置き
 
 ```bash
 claude plugin update pstack@pstack-claude
-./pstack-out-of-tree/scripts/install.sh --check-only
+./overlays/pstack-out-of-tree/scripts/install.sh --check-only
 ```
 
 上流の playbook 文言が変わっていた場合、`check-playbooks.mjs` がアンカー不一致の行を明示してエラー終了するので、該当する `playbooks/wrapper-*.md` だけ修正すれば安全に追従できます。

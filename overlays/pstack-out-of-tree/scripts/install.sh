@@ -530,7 +530,7 @@ Install it in your runtime (e.g. Claude Code / Codex / OpenCode / Antigravity):
     codex plugin add pstack@pstack-claude
   OpenCode 2:
     opencode plugin add 'github:michael-denyer/pstack-claude#main'
-Then rerun: ./pstack-out-of-tree/scripts/install.sh --check-only
+Then rerun: ./overlays/pstack-out-of-tree/scripts/install.sh --check-only
 EOF
 fi
 
