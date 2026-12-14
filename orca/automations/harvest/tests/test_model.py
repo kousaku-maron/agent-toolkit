@@ -9,8 +9,8 @@ import model  # noqa: E402
 
 CFG = harvest.parse_config({
     "repositories": {"o/r": {}}, "landed_bases": ["^main$"],
-    "tracker": {"adapter": "/bin/true", "data_source_id": "db", "title_property": "Name", "status_property": "Status",
-                "scope": {"assignee_property": "Assignee", "assignee_user_id": "a" * 32}},
+    "tracker": {"adapter": "/bin/true", "title_property": "Name", "status_property": "Status",
+                "scope": {"view_url": "view://view"}},
 }, "/bot")
 T1, T2 = "1" * 32, "2" * 32
 

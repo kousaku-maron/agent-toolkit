@@ -66,7 +66,6 @@ class NotionSessionTest(unittest.TestCase):
             session(server).query_rows({"mode": "rows"})
         self.assertEqual(e.exception.kind, "adapter")
         self.assertIn(f"data source {SOURCE} has more rows after the 2 read", str(e.exception))
-        self.assertEqual(e.exception.rows, [{"url": "u0"}, {"url": "u1"}])
 
     def test_in_data_source_ignores_dashes(self):
         s = session(FakeServer())

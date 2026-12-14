@@ -45,6 +45,7 @@ LATER_KEYS = ("ignored_setters", "create", "hooks", "holds", "digest")
 AUTH_MARKS = ("gh auth login", "HTTP 401", "Bad credentials")  # read on stderr only: stdout carries bodies
 
 GITHUB_URL = re.compile(r"https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:issues|pull)/(\d+)")
+NOTION_VIEW = re.compile(r"view://[0-9a-fA-F-]{32,36}|https://\S+[?&]v=[0-9a-fA-F-]{32,36}\S*")
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
@@ -78,13 +79,10 @@ class Config:
     codex_home: str
     link_name: str
     workspace_name: str
-    data_source_id: str
     title_property: str
     status_property: str
     url_properties: tuple
-    exclude_statuses: tuple
-    assignee_property: str    # the person property that names whose tickets are read
-    assignee_user_id: str     # that person's Notion user id
+    view_url: str             # the saved view whose rows are the tickets in scope
     masters: dict             # field -> master
     status_map: dict          # ticket_state -> StatusRule
     untracked_statuses: tuple
@@ -99,9 +97,9 @@ class Config:
 _KNOWN = {
     "": {"repositories", "landed_bases", "follow_parent_pr", "tracker", "masters", "status_map",
          "untracked_statuses", "actions", "ask_from", "state_dir"},
-    "tracker": {"adapter", "codex", "data_source_id", "title_property", "status_property", "url_properties", "scope"},
+    "tracker": {"adapter", "codex", "title_property", "status_property", "url_properties", "scope"},
     "tracker.codex": {"home", "link_name", "workspace_name"},
-    "tracker.scope": {"exclude_statuses", "assignee_property", "assignee_user_id"},
+    "tracker.scope": {"view_url"},
 }
 
 
@@ -232,17 +230,13 @@ def parse_config(data, home):
     if ask_from and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", ask_from):
         problems.append(f"ask_from: must be YYYY-MM-DD, not {ask_from}")
 
-    data_source_id = text("tracker", "data_source_id", required=True)
     adapter = text("tracker", "adapter", default="notion-codex")
-    assignee_user_id = text("tracker.scope", "assignee_user_id", required=True)
+    view_url = text("tracker.scope", "view_url", required=True)
     if adapter == "notion-codex":
         adapter = ""
-        if data_source_id and not re.fullmatch(r"[0-9a-f]{32}", data_source_id.replace("-", "").lower()):
-            problems.append(f"tracker.data_source_id: not a UUID: {data_source_id}")
         text("tracker.codex", "link_name", required=True)
-        if assignee_user_id and not re.fullmatch(r"[0-9a-f]{32}", assignee_user_id.replace("-", "").lower()):
-            problems.append(f"tracker.scope.assignee_user_id: not a UUID: {assignee_user_id}")
-        assignee_user_id = assignee_user_id.lower()
+        if view_url and not NOTION_VIEW.fullmatch(view_url):
+            problems.append(f"tracker.scope.view_url: not a Notion view URL (view://... or a URL with ?v=): {view_url}")
 
     cfg = Config(
         repositories=tuple(repos),
@@ -252,13 +246,10 @@ def parse_config(data, home):
         codex_home=text("tracker.codex", "home"),
         link_name=text("tracker.codex", "link_name"),
         workspace_name=text("tracker.codex", "workspace_name"),
-        data_source_id=data_source_id.lower(),
         title_property=text("tracker", "title_property", required=True),
         status_property=text("tracker", "status_property", required=True),
         url_properties=strings(section("tracker").get("url_properties"), "tracker.url_properties"),
-        exclude_statuses=strings(section("tracker.scope").get("exclude_statuses"), "tracker.scope.exclude_statuses"),
-        assignee_property=text("tracker.scope", "assignee_property", required=True),
-        assignee_user_id=assignee_user_id,
+        view_url=view_url,
         masters=masters,
         status_map=status_map,
         untracked_statuses=strings(data.get("untracked_statuses"), "untracked_statuses"),

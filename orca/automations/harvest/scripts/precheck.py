@@ -62,7 +62,6 @@ class Reader:
         self.home, self.cfg = home, cfg
         self.github_calls = self.github_points = self.tracker_calls = 0
         self.id_pattern = None  # the tracker's ticket URL regex, from `schema`
-        self.statuses = []      # the statuses `list` reads, from `schema`
 
     def graphql(self, query, variables=None, repo_aliases=None, missing_ok=False):
         self.github_calls += 1
@@ -106,12 +105,10 @@ def check_account(cfg, accounts):
 
 
 def check_schema(cfg, schema):
-    """Raises Stop("schema") unless every configured property and status exists; returns (the URL regex,
-    the statuses `list` reads: every status of the data source but tracker.scope.exclude_statuses)."""
+    """Raises Stop("schema") unless every configured property and status exists; returns the URL regex."""
     props = schema.get("properties") or {}
     problems = []
-    wanted = [("title_property", cfg.title_property, "title"), ("status_property", cfg.status_property, "status"),
-              ("scope.assignee_property", cfg.assignee_property, "person")]
+    wanted = [("title_property", cfg.title_property, "title"), ("status_property", cfg.status_property, "status")]
     wanted += [("url_properties", name, "url") for name in cfg.url_properties]
     for key, name, want in wanted:
         got = props.get(name)
@@ -120,20 +117,16 @@ def check_schema(cfg, schema):
         elif got != want:
             problems.append(f"tracker.{key} {name!r} is a {got} property, not {want}")
     options = schema.get("status_options") or []
-    if not options:
-        problems.append(f"the adapter lists no options for tracker.status_property {cfg.status_property!r}")
-    named = [("status_map", s) for rule in cfg.status_map.values() for s in rule.allowed]
-    named += [("untracked_statuses", s) for s in cfg.untracked_statuses]
-    named += [("tracker.scope.exclude_statuses", s) for s in cfg.exclude_statuses]
-    problems += [f"{where}: {s!r} is not a status of the data source" for where, s in named
-                 if options and s not in options]
+    if options:
+        named = [("status_map", s) for rule in cfg.status_map.values() for s in rule.allowed]
+        named += [("untracked_statuses", s) for s in cfg.untracked_statuses]
+        problems += [f"{where}: {s!r} is not a status of the data source" for where, s in named if s not in options]
     if problems:
         raise Stop("schema", "; ".join(problems))
     try:
-        pattern = re.compile(schema.get("url_pattern") or r"(?!)")
+        return re.compile(schema.get("url_pattern") or r"(?!)")
     except re.error as e:
         raise Stop("adapter", f"schema: url_pattern is not a regex: {e}") from None
-    return pattern, [s for s in options if s not in cfg.exclude_statuses]
 
 
 def ticket_from(entry, listed):
@@ -322,26 +315,17 @@ def body_fresh(cached, ticket, today):
 
 
 def list_tickets(reader, cfg, observed, today):
-    """({id: Ticket} of every listed ticket, with the GitHub URLs of its body when they are cached and current,
-    [{"status", "read"}] of the statuses where only the newest tickets were read)."""
+    """{id: Ticket} of every ticket in the scope view, with the GitHub URLs of its body when they are cached and
+    current."""
     bodies = observed.get("bodies") or {}
     tickets = {}
-    payload = {"statuses": reader.statuses,
-               "assignee": {"property": cfg.assignee_property, "user_id": cfg.assignee_user_id}}
-    listed = reader.adapter("list", payload)
-    truncated = listed.get("truncated") or []
-    for t in truncated:
-        print(f"note: status {t['status']!r}: only the newest {t['read']} tickets were read; older ones were not")
-    if not listed.get("tickets"):
-        print(f"note: no ticket in {', '.join(reader.statuses)} is assigned to {cfg.assignee_user_id}; "
-              "check tracker.scope.assignee_user_id")
-    for entry in listed.get("tickets") or []:
+    for entry in reader.adapter("list", {"view_url": cfg.view_url}).get("tickets") or []:
         t = ticket_from(entry, listed=True)
         cached = bodies.get(t.id)
         if body_fresh(cached, t, today):
             t = dataclasses.replace(t, urls=tuple(dict.fromkeys(t.urls + tuple(cached["urls"]))))
         tickets[t.id] = t
-    return tickets, truncated
+    return tickets
 
 
 def get_tickets(reader, tickets, ids):
@@ -361,7 +345,7 @@ def could_drift(cfg, item, pr_states):
 
 def plan(reader, cfg, decisions, observed, today):
     """Reads GitHub and the tracker and returns what the run found. Only reads; writes nothing."""
-    tickets, truncated = list_tickets(reader, cfg, observed, today)
+    tickets = list_tickets(reader, cfg, observed, today)
     items, bodies = read_universe(reader, cfg, decisions, observed, tickets, today)
     parents = read_parents(reader, cfg, items)
     pr_states = {k: model.pr_state(cfg, it, parents) for k, it in items.items() if it.is_pr}
@@ -416,7 +400,7 @@ def plan(reader, cfg, decisions, observed, today):
         "ai_tried": {k: v for k, v in (observed.get("ai_tried") or {}).items() if k in kept},
     }
     return {"items": items, "bodies": bodies, "pr_states": pr_states, "tickets": tickets, "links": links,
-            "drifts": drifts, "observed": new_observed, "truncated": truncated}
+            "drifts": drifts, "observed": new_observed}
 
 
 def event(cfg, found, drift, observed):
@@ -463,7 +447,7 @@ def run(home, cfg, state, mode):
     started = time.time()
     reader = Reader(home, cfg)
     check_account(cfg, reader.adapter("accounts").get("accounts") or [])
-    reader.id_pattern, reader.statuses = check_schema(cfg, reader.adapter("schema"))
+    reader.id_pattern = check_schema(cfg, reader.adapter("schema"))
     decisions = harvest.read_json(state.decisions) or {}
     observed = harvest.read_json(state.observed) or {}
     today = harvest.today()
@@ -486,8 +470,7 @@ def run(home, cfg, state, mode):
     stats = {"github_calls": reader.github_calls, "github_points": reader.github_points,
              "tracker_calls": reader.tracker_calls}
     last_run = dict(stats, at=now, seconds=round(time.time() - started, 1), items=len(found["items"]),
-                    tickets=len(found["tickets"]), drifts=len(drifts), events=len(events),
-                    truncated=found["truncated"])
+                    tickets=len(found["tickets"]), drifts=len(drifts), events=len(events))
 
     if mode == DRY_RUN:
         for d in drifts:

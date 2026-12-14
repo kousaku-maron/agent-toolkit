@@ -4,21 +4,19 @@
     FAKE_TRACKER_FIXTURE=fixture.json FAKE_TRACKER_LOG=calls.jsonl fake_tracker.py --home DIR list
 
 The fixture holds "accounts", "schema" ({"properties", "status_options"}), "tickets" ([{id, title, status,
-assignee?, urls?, body_urls?, updated_at?, in_data_source?}]), "find" ({url: [ids]}), "fail" ({op: {"kind",
-"message"}} or {op: "crash"}), and "no_next_cursor" (true: a rows page that has more gives no cursor).
-With a created_time property in the schema, tickets are taken as newest first.
-Each op is appended to the log as {"op", "payload"}. `list` reads the tickets assigned to the payload's user,
-one status at a time, through notion_codex's query_rows. A ticket's assignee defaults to ASSIGNEE.
+urls?, body_urls?, updated_at?, in_data_source?, in_view?}]), "find" ({url: [ids]}), "fail" ({op: {"kind",
+"message"}} or {op: "crash"}), and "no_next_cursor" (true: a view page that has more gives no cursor).
+Each op is appended to the log as {"op", "payload"}. `list` reads the tickets in the view (in_view defaults to
+true) through notion_codex's query_rows, page_size rows at a time.
 """
 import json
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "lib"))
-from notion_codex import QUERY, Failure, NotionSession, Truncated, emit_error  # noqa: E402
+from notion_codex import QUERY, Failure, NotionSession, emit_error  # noqa: E402
 
 DATA_SOURCE = "Example DB"
-ASSIGNEE = "0000000000000000000000000000000a"
 URL_PATTERN = r"https://tracker\.example/t/(?P<id>[0-9a-f]{32})"
 
 
@@ -28,8 +26,8 @@ def ticket(t):
             "in_data_source": t.get("in_data_source", True)}
 
 
-class Rows:
-    """Codex's notion.query-data-sources in rows mode: `limit` rows a page, then next_cursor while there are more."""
+class View:
+    """Codex's notion.query-data-sources in view mode: page_size rows a page, then next_cursor while there are more."""
 
     def __init__(self, rows, no_next_cursor):
         self.rows, self.no_next_cursor = rows, no_next_cursor
@@ -39,7 +37,7 @@ class Rows:
 
     def call_tool(self, tool, args):
         start = int(args["data"].get("start_cursor") or 0)
-        end = start + args["data"]["limit"]
+        end = start + args["data"]["page_size"]
         out = {"results": self.rows[start:end], "has_more": end < len(self.rows)}
         if out["has_more"] and not self.no_next_cursor:
             out["next_cursor"] = str(end)
@@ -47,23 +45,10 @@ class Rows:
 
 
 def listed(fx, tickets, payload):
-    """Like notion_adapter's list. Tickets are in fixture order, newest first; a status Notion cannot page keeps
-    its newest rows when the schema has a created_time property, and fails without one."""
-    sorted_by_created = "created_time" in fx["schema"]["properties"].values()
-    out, truncated = [], []
-    for status in payload["statuses"]:
-        rows = [ticket(t) for t in tickets if t.get("in_data_source", True) and t["status"] == status
-                and t.get("assignee", ASSIGNEE) == payload["assignee"]["user_id"]]
-        session = NotionSession(Rows(rows, fx.get("no_next_cursor")), "Example", DATA_SOURCE, {QUERY})
-        try:
-            out += session.query_rows({"mode": "rows", "limit": 100})
-        except Truncated as e:
-            if not sorted_by_created:
-                raise Failure(e.kind, f"status {status!r}: {e}; the data source has no created_time property, "
-                                      "so the newest rows cannot be chosen") from None
-            out += e.rows
-            truncated.append({"status": status, "read": len(e.rows)})
-    return {"tickets": out, "truncated": truncated}
+    """Like notion_adapter's list: every ticket in the view, read with the cursor."""
+    rows = [ticket(t) for t in tickets if t.get("in_view", True) and t.get("in_data_source", True)]
+    session = NotionSession(View(rows, fx.get("no_next_cursor")), "Example", DATA_SOURCE, {QUERY})
+    return {"tickets": session.query_rows({"mode": "view", "view_url": payload["view_url"], "page_size": 100})}
 
 
 def main(argv):

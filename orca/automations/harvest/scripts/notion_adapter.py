@@ -9,9 +9,10 @@ notion.query-data-sources, and notion.search are ever called, so nothing in Noti
     accounts      {}                              -> {"accounts": [{"name", "workspace"}]}
     schema        {}                              -> {"properties": {name: type}, "status_options": [...],
                                                       "url_pattern": regex with an (?P<id>) group}
-    list          {"statuses": [...],             -> {"tickets": [Ticket], "truncated": [{"status", "read"}]}: the
-                   "assignee": {"property", "user_id"}}   user's tickets, one query per status; a status Notion
-                                                     cannot page keeps its newest rows and is named in truncated
+    list          {"view_url"}                    -> {"tickets": [Ticket]}: every row of that saved view; more rows
+                                                     than Notion pages fail
+
+Every op but accounts works on the data source tracker.scope.view_url reads, as Notion names it for that view.
     get           {"ids": [...]}                  -> {"tickets": [Ticket | {"id", "missing": true}]}
     body          {"ids": [...]}                  -> {"bodies": {id: {"text", "urls"}}}
     find_by_url   {"urls": [...]}                 -> {"ids": {url: [ticket ids whose page has that URL]}}
@@ -25,29 +26,52 @@ import sys
 
 import harvest
 from codex_connector import AppServer, ConnectorError, ToolError  # harvest puts orca/lib on sys.path
-from notion_codex import (FETCH, QUERY, Failure, NotionSession, Truncated, emit_error, normalize_id, page_content,
-                          page_url, property_values, tagged_json)
+from notion_codex import (FETCH, QUERY, Failure, NotionSession, emit_error, normalize_id, page_content, page_url,
+                          property_values, tagged_json)
 
 SEARCH = "notion.search"
 ALLOWED_TOOLS = frozenset({FETCH, QUERY, SEARCH})
 ID = r"[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}"
 URL_PATTERN = rf"https?://(?:[\w-]+\.)?notion\.(?:so|site|com)/[^\s)\]>\"'|]*?(?P<id>{ID})"
+VIEW_ID = re.compile(r"(?:view://|[?&]v=)([0-9a-fA-F-]{32,36})")
 MAX_CANDIDATES = 5  # pages read to confirm one search
 NOT_FOUND = re.compile(r"could not find|not found|does not exist|object_not_found", re.I)
 
 
 def option_names(prop):
-    """The option names of a status or select property in a data-source-state schema entry."""
-    names = [o.get("name") if isinstance(o, dict) else o for o in prop.get("options") or []]
+    """The option names of a status or select property in a data-source-state schema entry: its "options", or for
+    a status property, the options inside its "groups" ({"to_do": [...], "in_progress": [...], "complete": [...]})."""
+    options = list(prop.get("options") or [])
+    for group in (prop.get("groups") or {}).values():
+        options += group if isinstance(group, list) else []
+    names = [o.get("name") if isinstance(o, dict) else o for o in options]
     return list(dict.fromkeys(n for n in names if isinstance(n, str) and n))
 
 
 class Notion(NotionSession):
     def __init__(self, cfg, server):
-        super().__init__(server, cfg.link_name, cfg.data_source_id, ALLOWED_TOOLS)
+        super().__init__(server, cfg.link_name, "", ALLOWED_TOOLS)  # resolve_data_source() sets it
         self.cfg = cfg
         self._pages = {}
         self._schema = None
+
+    def resolve_data_source(self):
+        """Sets data_source_id to the data source the scope view reads: the dataSourceUrl Notion gives for it."""
+        want = VIEW_ID.search(self.cfg.view_url).group(1).replace("-", "").lower()
+        try:
+            text = self.fetch_json(self.cfg.view_url).get("text", "")
+        except ToolError as e:
+            raise Failure("schema", f"cannot read tracker.scope.view_url: {e}") from None
+        for view_id, body in re.findall(r'<view url="view://([^"]+)">(.*?)</view>', text, re.S):
+            if view_id.replace("-", "").lower() == want:
+                try:
+                    source = json.loads(body.strip()).get("dataSourceUrl") or ""
+                except ValueError:
+                    source = ""
+                if source.startswith("collection://"):
+                    self.data_source_id = source[len("collection://"):]
+                    return
+        raise Failure("schema", "tracker.scope.view_url: Notion names no data source for that view")
 
     def raw_schema(self):
         if self._schema is None:
@@ -62,13 +86,9 @@ class Notion(NotionSession):
         return {"properties": {name: p.get("type") for name, p in props.items()},
                 "status_options": option_names(status), "url_pattern": URL_PATTERN}
 
-    def property_of_type(self, kind):
-        """The name of the data source's first property of this type, or ""."""
-        return next((n for n, p in self.raw_schema().items() if p.get("type") == kind), "")
-
     def edited_property(self):
         """The last_edited_time property, read as updated_at, or ""."""
-        return self.property_of_type("last_edited_time")
+        return next((n for n, p in self.raw_schema().items() if p.get("type") == "last_edited_time"), "")
 
     def ticket(self, page_id, props, in_data_source, extra_urls=()):
         c = self.cfg
@@ -78,39 +98,15 @@ class Notion(NotionSession):
                 "updated_at": str(props.get(self.edited_property(), "") if self.edited_property() else ""),
                 "in_data_source": in_data_source}
 
-    def list(self, statuses, assignee):
-        """The tickets assigned to the user, one rows query per status, newest first when the data source has a
-        created_time property. A status Notion cannot page keeps the newest rows read, named in "truncated";
-        without a created_time property to sort by, "newest" is undefined and it fails instead."""
+    def list(self, view_url):
+        """Every row of the saved view, read page by page with next_cursor. The view's own filter is the scope."""
         c = self.cfg
-        created = self.property_of_type("created_time")
         wanted = [c.title_property, c.status_property] + list(c.url_properties)
         if self.edited_property():
             wanted.append(self.edited_property())
-        person = {"type": "property", "property": assignee["property"], "propertyType": "person",
-                  "operator": "person_contains", "value": {"type": "exact", "value": f"user://{assignee['user_id']}"}}
-        tickets, truncated = [], []
-        for status in statuses:
-            data = {"mode": "rows", "data_source_url": f"collection://{c.data_source_id}", "limit": 100,
-                    "filter_properties": wanted,
-                    "filter": {"type": "group", "operator": "and", "filters": [person, {
-                        "type": "property", "property": c.status_property, "propertyType": "status",
-                        "operator": "status_is", "value": {"type": "is_option", "value": status}}]}}
-            if created:
-                data["sort"] = [{"property": created, "direction": "descending"}]
-            try:
-                rows = self.query_rows(data)
-            except Truncated as e:
-                if not created:
-                    raise Failure(e.kind, f"status {status!r}: {e}; the data source has no created_time property, "
-                                          "so the newest rows cannot be chosen") from None
-                rows = e.rows
-                truncated.append({"status": status, "read": len(rows)})
-            except Failure as e:
-                raise Failure(e.kind, f"status {status!r}: {e}") from None
-            tickets += [self.ticket(normalize_id(r["url"]), r, True)
-                        for r in rows if r.get("url") and normalize_id(r["url"])]
-        return {"tickets": tickets, "truncated": truncated}
+        rows = self.query_rows({"mode": "view", "view_url": view_url, "page_size": 100, "filter_properties": wanted})
+        return {"tickets": [self.ticket(normalize_id(r["url"]), r, True)
+                            for r in rows if r.get("url") and normalize_id(r["url"])]}
 
     def page(self, page_id):
         """The fetched text of a page, or None when Notion says it does not exist. Cached for this process.
@@ -193,13 +189,14 @@ OPS = ("accounts", "schema", "list", "get", "body", "find_by_url", "search")
 def dispatch(n, op, payload):
     if op == "accounts":
         return n.accounts()
+    n.resolve_data_source()
     if op == "schema":
         try:
             return n.schema()
         except ToolError as e:
             raise Failure("schema", f"cannot read data source {n.data_source_id}: {e}") from None
     if op == "list":
-        return n.list(payload.get("statuses") or [], payload["assignee"])
+        return n.list(payload["view_url"])
     if op == "get":
         return n.get(payload.get("ids") or [])
     if op == "body":

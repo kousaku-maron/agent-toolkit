@@ -34,14 +34,6 @@ class Failure(Exception):
         self.kind = kind
 
 
-class Truncated(Failure):
-    """The query has more rows than were read, and no cursor to read them. `rows` holds the ones read."""
-
-    def __init__(self, message, rows):
-        super().__init__("adapter", message)
-        self.rows = rows
-
-
 def emit_error(kind, message, code):
     print(json.dumps({"error": {"kind": kind, "message": message}}, ensure_ascii=False))
     return code
@@ -189,7 +181,7 @@ class NotionSession:
 
     def query_rows(self, data):
         """Every row of a notion-query-data-sources request, following next_cursor, its only way to page.
-        More rows without a cursor raise Truncated rather than return a partial list."""
+        More rows without a cursor raise Failure rather than return a partial list."""
         rows = []
         while True:
             result = json.loads(self.call(QUERY, {"data": data}))
@@ -197,8 +189,8 @@ class NotionSession:
             if not result.get("has_more"):
                 return rows
             if not result.get("next_cursor"):
-                raise Truncated(f"{QUERY} says data source {self.data_source_id} has more rows after the "
-                                f"{len(rows)} read, but gives no next_cursor to read them", rows)
+                raise Failure("adapter", f"{QUERY} says data source {self.data_source_id} has more rows after the "
+                                         f"{len(rows)} read, but gives no next_cursor to read them")
             data = dict(data, start_cursor=result["next_cursor"])
 
     def in_data_source(self, text):

@@ -51,7 +51,7 @@ def ticket(tid, status="Not started", urls=(), body_urls=(), **extra):
 
 
 STATUSES = ["Not started", "In progress", "In review", "Done", "Archived", "Operating"]
-ASSIGNEE = "0000000000000000000000000000000a"  # fake_tracker.ASSIGNEE, every ticket's default assignee
+VIEW = "view://12345678-0000-0000-0000-000000000000"
 
 
 def base_config(adapter):
@@ -59,10 +59,9 @@ def base_config(adapter):
         "repositories": {REPO: {"issues": "assignee:@me", "prs": "author:@me", "window_days": "14"}},
         "landed_bases": ["^main$", "^release/.+$"],
         "tracker": {"adapter": adapter, "codex": {"link_name": "Example", "workspace_name": "Example Inc."},
-                    "data_source_id": "example-db", "title_property": "Name", "status_property": "Status",
+                    "title_property": "Name", "status_property": "Status",
                     "url_properties": ["PR URL"],
-                    "scope": {"exclude_statuses": ["Archived"], "assignee_property": "Assignee",
-                              "assignee_user_id": ASSIGNEE}},
+                    "scope": {"view_url": VIEW}},
         "status_map": {"no_pr": {"allowed": ["Not started", "In progress"], "set_to": "Not started"},
                        "draft": {"allowed": ["Not started", "In progress"], "set_to": "In progress"},
                        "open_pr": {"allowed": ["In progress", "In review"], "set_to": "In review"},
@@ -213,24 +212,23 @@ class StatusTest(BotHome):
         self.assertEqual(ev["items"][0]["pr_state"], "open")
         self.assertEqual(ev["links"][f"{REPO}#2"], {"ticket": T1, "by": "url", "route": "item_body"})
 
-    def test_a_ticket_past_row_100_of_its_status_is_listed_and_its_status_checked(self):
+    def test_a_ticket_past_row_100_of_the_view_is_listed_and_its_status_checked(self):
         many = [ticket(f"{i:032x}", "Not started") for i in range(1, 150)]
         self.gh["items"] = [pr(2)]
         self.tracker["tickets"] = many + [ticket(T1, "Not started", urls=[gh_url(2)])]
         ev = self.events()[f"status_mismatch:{T1}:open_pr:Not started"]
         self.assertEqual(ev["links"][f"{REPO}#2"], {"ticket": T1, "by": "url", "route": "ticket"})
 
-    def test_only_tickets_assigned_to_the_user_are_read_one_status_at_a_time(self):
+    def test_only_tickets_in_the_scope_view_are_read(self):
         self.gh["items"] = [pr(2), pr(3)]
         self.tracker["tickets"] = [ticket(T1, "Not started", urls=[gh_url(2)]),
-                                   ticket(T2, "Not started", urls=[gh_url(3)], assignee="b" * 32)]
+                                   ticket(T2, "Not started", urls=[gh_url(3)], in_view=False)]
         events = self.events()
         self.assertIn(f"status_mismatch:{T1}:open_pr:Not started", events)
-        self.assertIn(f"ticket_missing:{REPO}#3", events)  # its only link is on someone else's ticket
+        self.assertIn(f"ticket_missing:{REPO}#3", events)  # its only link is on a ticket outside the view
         self.assertFalse(any(T2 in k for k in events))
         lists = [c["payload"] for c in self.calls(self.tr_log) if c["op"] == "list"]
-        self.assertEqual(lists, [{"statuses": [s for s in STATUSES if s != "Archived"],
-                                  "assignee": {"property": "Assignee", "user_id": ASSIGNEE}}])
+        self.assertEqual(lists, [{"view_url": VIEW}])
 
     def test_untracked_status_and_allowed_status_are_quiet(self):
         self.gh["items"] = [pr(2, body=tracker_url(T1)), pr(3, body=tracker_url(T2))]
@@ -611,38 +609,16 @@ class RunTest(BotHome):
         self.tracker["schema"]["status_options"] = ["Not started", "Done", "Archived", "Operating"]
         self.assertStop(14, "schema", "'In progress' is not a status")
 
-    def test_a_status_codex_cannot_page_keeps_its_newest_100_tickets_and_says_so(self):
-        self.tracker["schema"]["properties"]["Created"] = "created_time"
-        self.gh["items"] = [pr(2), pr(3)]
-        newest = [ticket(f"{i:032x}", "In review") for i in range(1, 100)]
-        self.tracker["tickets"] = [ticket(T1, "In review", urls=[gh_url(2)])] + newest + \
-            [ticket(T2, "In review", urls=[gh_url(3)])]  # the 101st, oldest
-        self.tracker["no_next_cursor"] = True
-        r = self.precheck()
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("note: status 'In review': only the newest 100 tickets were read; older ones were not", r.stdout)
-        self.assertEqual(self.read("last-run")["truncated"], [{"status": "In review", "read": 100}])
-        drifts = self.read("seen")["drifts"]
-        self.assertNotIn(f"ticket_missing:{REPO}#2", drifts)
-        self.assertIn(f"ticket_missing:{REPO}#3", drifts)  # only the unread ticket links it
-
-    def test_a_status_codex_cannot_page_without_a_created_time_property_stops_with_15(self):
+    def test_a_view_codex_cannot_page_stops_with_15(self):
         self.tracker["tickets"] = [ticket(f"{i:032x}", "In review") for i in range(1, 102)]
         self.tracker["no_next_cursor"] = True
-        self.assertStop(15, "adapter", "list: status 'In review': notion.query-data-sources says data source "
-                                       "Example DB has more rows after the 100 read, but gives no next_cursor to read "
-                                       "them; the data source has no created_time property")
+        self.assertStop(15, "adapter", "list: notion.query-data-sources says data source Example DB has more rows "
+                                       "after the 100 read, but gives no next_cursor to read them")
 
     def test_a_search_page_without_an_end_cursor_stops_with_12(self):
         self.gh["items"] = [issue(n) for n in range(1, 151)]
         self.gh["no_end_cursor"] = True
         self.assertStop(12, "api", "has more results but gives no endCursor")
-
-    def test_no_assigned_ticket_prints_a_note(self):
-        self.tracker["tickets"] = [ticket(T1, assignee="b" * 32)]
-        r = self.precheck()
-        self.assertIn(f"note: no ticket in Not started, In progress, In review, Done, Operating is assigned to "
-                      f"{ASSIGNEE}; check tracker.scope.assignee_user_id", r.stdout)
 
     def test_a_search_over_githubs_result_cap_stops_with_10(self):
         self.gh["issue_count"] = 1001
@@ -681,17 +657,24 @@ class ExampleConfigTest(unittest.TestCase):
         self.assertEqual(cfg.repositories[0].name, "example-org/example-app")
         self.assertTrue(set(cfg.actions.values()) <= {"notify", "ignore"})
 
-    def test_only_the_notion_adapter_needs_a_uuid_assignee(self):
+    def test_the_notion_adapter_needs_a_view_url_and_another_adapter_takes_any(self):
         sys.path.insert(0, SCRIPTS)
         import harvest
         config = base_config("./tracker")
-        config["tracker"]["scope"]["assignee_user_id"] = "Kx-42"
-        self.assertEqual(harvest.parse_config(config, "/bot").assignee_user_id, "Kx-42")
+        config["tracker"]["scope"]["view_url"] = "board-7"
+        self.assertEqual(harvest.parse_config(config, "/bot").view_url, "board-7")
         config["tracker"]["adapter"] = "notion-codex"
-        config["tracker"]["data_source_id"] = "1234abcd-0000-0000-0000-000000000000"
         with self.assertRaises(harvest.ConfigError) as e:
             harvest.parse_config(config, "/bot")
-        self.assertIn("tracker.scope.assignee_user_id: not a UUID: Kx-42", str(e.exception))
+        self.assertIn("tracker.scope.view_url: not a Notion view URL", str(e.exception))
+        for url in (VIEW, "https://www.notion.so/" + "a" * 32 + "?v=" + "b" * 32,
+                    "https://app.notion.com/p/" + "a" * 32 + "?v=" + "b" * 32 + "&pvs=4"):
+            config["tracker"]["scope"]["view_url"] = url
+            self.assertEqual(harvest.parse_config(config, "/bot").view_url, url)
+        del config["tracker"]["scope"]
+        with self.assertRaises(harvest.ConfigError) as e:
+            harvest.parse_config(config, "/bot")
+        self.assertIn("tracker.scope.view_url: missing", str(e.exception))
 
     def test_flow_style_lists_parse_like_block_lists(self):
         sys.path.insert(0, SCRIPTS)
@@ -701,7 +684,6 @@ class ExampleConfigTest(unittest.TestCase):
         block = harvest.parse_config(harvest.parse_yaml(text), "/bot")
         flow = text.replace('landed_bases:                       # A PR merged into a branch that matches one of these regexes has landed\n'
                             '  - "^main$"\n  - "^release/.+$"\n', 'landed_bases: ["^main$", \'^release/.+$\']\n')
-        flow = flow.replace('    exclude_statuses:\n      - "Archived"\n', '    exclude_statuses: [Archived]\n')
         flow = flow.replace('    # exclude_prs:', '    exclude_prs: []\n    #')
         self.assertNotEqual(flow, text)
         self.assertEqual(harvest.parse_config(harvest.parse_yaml(flow), "/bot"), block)
