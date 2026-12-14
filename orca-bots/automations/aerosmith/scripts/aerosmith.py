@@ -122,9 +122,7 @@ def parse_config(data, home):
     sections = {"": data, "codex": section("codex"), "notion": section("notion"), "jev": section("jev")}
     for name, keys in _KNOWN.items():
         for key in sections[name]:
-            if key == "ask" and not name:
-                problems.append("ask: no longer used; remove it (labels and their actions decide what happens)")
-            elif key not in keys:
+            if key not in keys:
                 problems.append(f"{name + '.' if name else ''}{key}: unknown key")
 
     def text(name, key, required=True, default=""):

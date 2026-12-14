@@ -184,7 +184,6 @@ describe("parseChoice", () => {
     expect(parseChoice({ kind: "off" })).toEqual({ kind: "off" });
     expect(parseChoice({ kind: "unpushed" })).toEqual({ kind: "unpushed" });
     expect(parseChoice({ kind: "pr" })).toEqual({ kind: "pr" });
-    // An older version could store a commit; that choice is gone.
     expect(parseChoice({ kind: "commit", sha: "abc", subject: "s" })).toEqual({ kind: "pr" });
     expect(parseChoice(undefined)).toEqual({ kind: "pr" });
     expect(parseChoice("off")).toEqual({ kind: "pr" });

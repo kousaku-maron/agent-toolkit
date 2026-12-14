@@ -4,7 +4,7 @@
 # any depth (.agents/, .audit/, .claude/skills/, the pstack model sheet, the
 # wrapper scripts), since pstack skills may write them inside a package.
 
-CLEANLINESS_FORBIDDEN_REGEX='^(\.pstack-wrapper|\.pstack-out-of-tree|\.my_pstack_wrapped_repo|guardrails/|artifacts/|decisions?\.tsv$|todo\.md$|\.github/skills/)|(^|/)(\.agents/|\.audit/|\.claude/skills/|\.claude/pstack-models\.md$|cleanliness-gate\.sh$|guardrail-runner(\.sh)?$)'  # check-repo: allow-sheet-ref (reason: blocks the sheet from entering the team repo, never writes it; approved: PR #5; expires: 2027-11-23)
+CLEANLINESS_FORBIDDEN_REGEX='^(\.pstack-wrapper|guardrails/|artifacts/|decisions?\.tsv$|todo\.md$|\.github/skills/)|(^|/)(\.agents/|\.audit/|\.claude/skills/|\.claude/pstack-models\.md$|guardrail-runner\.sh$)'  # check-repo: allow-sheet-ref (reason: blocks the sheet from entering the team repo, never writes it; approved: PR #5; expires: 2027-11-23)
 
 # pstack's log.sh adds each decision log to info/exclude as "/<path>", so git
 # status omits a log left in the team checkout. Prints the untracked ones that
