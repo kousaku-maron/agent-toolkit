@@ -9,8 +9,9 @@ notion.query-data-sources, and notion.search are ever called, so nothing in Noti
     accounts      {}                              -> {"accounts": [{"name", "workspace"}]}
     schema        {}                              -> {"properties": {name: type}, "status_options": [...],
                                                       "url_pattern": regex with an (?P<id>) group}
-    list          {"view_url"}                    -> {"tickets": [Ticket]}: every row of that saved view; more rows
-                                                     than Notion pages fail
+    list          {"view_url", "seconds"?}        -> {"tickets": [Ticket], "complete"}: the rows of that saved view,
+                                                     page by page until done or until the next page would pass
+                                                     `seconds` (complete false); more rows than Notion pages fail
 
 Every op but accounts works on the data source tracker.scope.view_url reads, as Notion names it for that view.
     get           {"ids": [...]}                  -> {"tickets": [Ticket | {"id", "missing": true}]}
@@ -23,6 +24,7 @@ Ticket = {"id": 32 hex, "url", "title", "status", "urls", "updated_at", "in_data
 import json
 import re
 import sys
+import time
 
 import harvest
 from codex_connector import AppServer, ConnectorError, ToolError  # harvest puts orca/lib on sys.path
@@ -98,15 +100,27 @@ class Notion(NotionSession):
                 "updated_at": str(props.get(self.edited_property(), "") if self.edited_property() else ""),
                 "in_data_source": in_data_source}
 
-    def list(self, view_url):
-        """Every row of the saved view, read page by page with next_cursor. The view's own filter is the scope."""
+    def list(self, view_url, seconds=None):
+        """The rows of the saved view, read page by page with next_cursor; the view's own filter is the scope.
+        With `seconds`, paging stops before a page that would end past that budget, and "complete" is false."""
         c = self.cfg
         wanted = [c.title_property, c.status_property] + list(c.url_properties)
         if self.edited_property():
             wanted.append(self.edited_property())
-        rows = self.query_rows({"mode": "view", "view_url": view_url, "page_size": 100, "filter_properties": wanted})
+        rows, complete, started, longest = [], True, time.monotonic(), 0.0
+        pages = self.query_pages({"mode": "view", "view_url": view_url, "page_size": 100, "filter_properties": wanted})
+        while True:
+            asked = time.monotonic()
+            page, more = next(pages)
+            longest = max(longest, time.monotonic() - asked)
+            rows += page
+            if not more:
+                break
+            if seconds is not None and time.monotonic() - started + longest > seconds:
+                complete = False
+                break
         return {"tickets": [self.ticket(normalize_id(r["url"]), r, True)
-                            for r in rows if r.get("url") and normalize_id(r["url"])]}
+                            for r in rows if r.get("url") and normalize_id(r["url"])], "complete": complete}
 
     def page(self, page_id):
         """The fetched text of a page, or None when Notion says it does not exist. Cached for this process.
@@ -196,7 +210,7 @@ def dispatch(n, op, payload):
         except ToolError as e:
             raise Failure("schema", f"cannot read data source {n.data_source_id}: {e}") from None
     if op == "list":
-        return n.list(payload["view_url"])
+        return n.list(payload["view_url"], payload.get("seconds"))
     if op == "get":
         return n.get(payload.get("ids") or [])
     if op == "body":

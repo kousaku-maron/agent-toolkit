@@ -5,7 +5,8 @@
 
 The fixture holds "accounts", "schema" ({"properties", "status_options"}), "tickets" ([{id, title, status,
 urls?, body_urls?, updated_at?, in_data_source?, in_view?}]), "find" ({url: [ids]}), "fail" ({op: {"kind",
-"message"}} or {op: "crash"}), and "no_next_cursor" (true: a view page that has more gives no cursor).
+"message"}} or {op: "crash"}), "no_next_cursor" (true: a view page that has more gives no cursor), and
+"budget_pages" (the time budget runs out after this many pages: `list` returns complete false).
 Each op is appended to the log as {"op", "payload"}. `list` reads the tickets in the view (in_view defaults to
 true) through notion_codex's query_rows, page_size rows at a time.
 """
@@ -45,10 +46,16 @@ class View:
 
 
 def listed(fx, tickets, payload):
-    """Like notion_adapter's list: every ticket in the view, read with the cursor."""
+    """Like notion_adapter's list: the tickets in the view, read with the cursor until done or out of budget."""
     rows = [ticket(t) for t in tickets if t.get("in_view", True) and t.get("in_data_source", True)]
     session = NotionSession(View(rows, fx.get("no_next_cursor")), "Example", DATA_SOURCE, {QUERY})
-    return {"tickets": session.query_rows({"mode": "view", "view_url": payload["view_url"], "page_size": 100})}
+    out, pages = [], 0
+    for page, more in session.query_pages({"mode": "view", "view_url": payload["view_url"], "page_size": 100}):
+        out += page
+        pages += 1
+        if more and pages == fx.get("budget_pages"):
+            return {"tickets": out, "complete": False}
+    return {"tickets": out, "complete": True}
 
 
 def main(argv):

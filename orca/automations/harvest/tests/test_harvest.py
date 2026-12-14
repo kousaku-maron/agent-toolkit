@@ -228,7 +228,7 @@ class StatusTest(BotHome):
         self.assertIn(f"ticket_missing:{REPO}#3", events)  # its only link is on a ticket outside the view
         self.assertFalse(any(T2 in k for k in events))
         lists = [c["payload"] for c in self.calls(self.tr_log) if c["op"] == "list"]
-        self.assertEqual(lists, [{"view_url": VIEW}])
+        self.assertEqual(lists, [{"view_url": VIEW, "seconds": 120}])
 
     def test_untracked_status_and_allowed_status_are_quiet(self):
         self.gh["items"] = [pr(2, body=tracker_url(T1)), pr(3, body=tracker_url(T2))]
@@ -620,9 +620,41 @@ class RunTest(BotHome):
         self.gh["no_end_cursor"] = True
         self.assertStop(12, "api", "has more results but gives no endCursor")
 
-    def test_a_search_over_githubs_result_cap_stops_with_10(self):
+    def test_a_search_over_githubs_result_cap_goes_on_with_a_note(self):
+        self.gh["items"] = [issue(1)]
         self.gh["issue_count"] = 1001
-        self.assertStop(10, "config", "GitHub returns at most 1000")
+        r = self.precheck()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        note = "has 1001 results; GitHub returns the 1000 most recently updated, so older ones were not read"
+        self.assertIn(note, r.stdout)
+        self.assertEqual(sum(note in n for n in self.read("last-run")["notes"]), 4)  # every search of the repository
+        self.assertIn(f"ticket_missing:{REPO}#1", self.read("seen")["drifts"])
+
+    def test_a_view_read_past_its_time_budget_goes_on_without_existence_findings(self):
+        self.baseline()
+        self.gh["items"] = [pr(2), pr(3)]
+        self.tracker["tickets"] = [ticket(f"{i:032x}", "Done") for i in range(1, 101)] + \
+            [ticket(T1, "Not started", urls=[gh_url(3)])]  # past the budget: links #3
+        self.tracker["budget_pages"] = 1
+        events = self.events()
+        self.assertNotIn(f"ticket_missing:{REPO}#2", events)
+        self.assertNotIn(f"ticket_missing:{REPO}#3", events)  # its ticket was not read
+        last = self.read("last-run")
+        self.assertEqual(last["notes"], ["the scope view was read for 120 s: 100 tickets read, the rest were not; "
+                                         "ticket_missing and merged_without_ticket are not reported this run"])
+        list_payload = [c["payload"] for c in self.calls(self.tr_log) if c["op"] == "list"][-1]
+        self.assertEqual(list_payload, {"view_url": VIEW, "seconds": 120})
+
+    def test_an_existence_finding_seen_before_survives_a_short_read_and_does_not_wake_again(self):
+        self.baseline()
+        self.gh["items"] = [pr(2)]
+        self.assertIn(f"ticket_missing:{REPO}#2", self.events())
+        self.tracker["tickets"] = [ticket(f"{i:032x}", "Done") for i in range(1, 102)]
+        self.tracker["budget_pages"] = 1
+        self.assertEqual(self.events(), {})
+        self.assertIn(f"ticket_missing:{REPO}#2", self.read("seen")["drifts"])
+        self.tracker.pop("budget_pages")
+        self.assertEqual(self.events(), {})  # read in full again: the same finding, not a new one
 
     def test_adapter_crash_stops_with_15(self):
         self.tracker["fail"] = {"find_by_url": "crash"}

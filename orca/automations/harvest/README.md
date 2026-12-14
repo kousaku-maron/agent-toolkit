@@ -26,7 +26,7 @@ harvest tracks one saved Notion view, `tracker.scope.view_url`, and compares Git
 
 - Only the view's saved filters decide the tickets. Hiding groups or columns, sorting, and switching between board and table change nothing.
 - Prefer a filter on the assignee alone. A view that leaves out completed tickets cannot catch a ticket marked done while its PR is still open.
-- `list` reads the whole view, 100 rows per Codex call, with Notion's cursor. Each further 100 rows adds one call. To cap growth, add a date filter. If Notion says the view has more rows but gives no cursor, the precheck stops with 15; it never works from part of the view.
+- `list` reads the whole view, 100 rows per Codex call, with Notion's cursor. Each further 100 rows adds one call. To cap growth, add a date filter. When reading runs out of its time budget (see [What one run costs](#what-one-run-costs)), the rows read first are kept, so sort the view with the tickets that matter most first. If Notion says the view has more rows but gives no cursor, the precheck stops with 15; it never works from part of the view.
 - Copy the URL from the browser (`https://...?v=...` or `view://...`). Renaming the view is fine. Deleting or recreating it changes its URL, and the precheck stops with 14 until you update the config.
 
 A ticket outside the view is not listed. The precheck still fetches one when an item's body names it, or when you or the AI linked it. Such a ticket misses these drifts:
@@ -112,7 +112,7 @@ The first real run records every drift there is now as already reported, prints 
 | 0 | Wrote `state/harvest/pending.json` |
 | 1 | Nothing to do, a run is in progress, or the baseline was recorded |
 | 2 | Usage error |
-| 10 | Config error, a configured repository does not exist or is not readable, or a search has more than the 1000 results GitHub returns |
+| 10 | Config error, or a configured repository does not exist or is not readable |
 | 11 | `gh` is not logged in |
 | 12 | `gh` is missing or failed, or GitHub returned an error |
 | 13 | The tracker account: no Notion link in Codex, or the wrong name or workspace |
@@ -133,6 +133,8 @@ When it stops with 10 or above, the reason stays in `state/harvest/stop.json`.
 | Tracker: `get` (linked tickets that `list` left out), `find_by_url` (new items with no link; a miss is asked again the next day), `body` (tickets whose PR links must be checked; read again when the ticket changes) | 0 to 3 |
 
 Measured on one repository with 54 to 80 issues and PRs in scope: one GraphQL call costing 4 rate-limit points, so a run every 15 minutes uses under 400 points a day of the 5000 an hour. Each tracker call starts Codex, so the Automation gives the precheck 300 seconds. The first run is slower: 107 seconds measured on one bot, mostly Codex starting for the tracker calls. `last-run.json` keeps the counts of the last run.
+
+Two limits make a run read less instead of stopping, and each prints a `note:` line that `last-run.json` keeps under `notes`. A GitHub search with more than 1000 results reads the 1000 most recently updated, the most GitHub returns. Reading the scope view gets 120 of the 300 seconds; when the next page would not fit, the run goes on with the tickets read, and does not report `ticket_missing` or `merged_without_ticket`, since an unread ticket may link the item. Those findings seen before are kept, so they do not wake you again later.
 
 ## Enable the Automation
 
@@ -226,7 +228,7 @@ All in `state/harvest/`. Each file has one writer.
 | `pending.json` | the precheck | The events of one run, waiting for the agent |
 | `processing.json` | `state.py claim` | The events the agent is working on |
 | `stop.json` | the precheck | Why it stopped, and whether the agent told you |
-| `last-run.json` | the precheck | Counts, API calls, and time of the last run |
+| `last-run.json` | the precheck | Counts, API calls, time, and `notes` of the last run |
 | `snapshot.jsonl` | `precheck.py --shadow` only | The links, drift, and API counts of the last shadow run (see [Normalized JSONL](#normalized-jsonl)) |
 
 ## Tracker adapters

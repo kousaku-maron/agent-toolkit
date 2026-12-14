@@ -126,6 +126,13 @@ class AdapterTest(unittest.TestCase):
         first, second = [a["data"] for t, a in self.server.calls if t == notion_adapter.QUERY]
         self.assertEqual(second, dict(first, start_cursor="100"))
 
+    def test_list_stops_before_a_page_past_its_time_budget(self):
+        self.server.rows = [{"url": f"https://app.notion.com/p/{i:032x}"} for i in range(1, 251)]
+        listed = self.n.list(VIEW, seconds=0)
+        self.assertEqual((len(listed["tickets"]), listed["complete"]), (100, False))
+        self.assertEqual(sum(t == notion_adapter.QUERY for t, _ in self.server.calls), 1)
+        self.assertEqual((len(self.n.list(VIEW, seconds=600)["tickets"]), self.n.list(VIEW)["complete"]), (250, True))
+
     def test_a_view_codex_cannot_page_fails(self):
         self.server.rows = [{"url": f"https://app.notion.com/p/{i:032x}"} for i in range(1, 102)]
         self.server.next_cursor = False

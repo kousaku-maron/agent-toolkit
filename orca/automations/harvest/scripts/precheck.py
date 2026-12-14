@@ -32,6 +32,8 @@ LIVE, DRY_RUN, SHADOW = "live", "dry-run", "shadow"  # run modes
 STOP_CODES = {"config": 10, "auth": 11, "api": 12, "account": 13, "schema": 14, "adapter": 15, "internal": 16}
 PAGE = 100         # search results per call, newest first
 SEARCH_CAP = 1000  # GitHub returns no more results than this for one search
+NOTION_LIST_SECONDS = 120  # for reading the scope view; the rest of the Automation's 300 s is GitHub and the run
+UNREAD_SCOPE_KINDS = ("ticket_missing", "merged_without_ticket")  # unknowable while part of the view is unread
 BATCH = 50         # aliases per by-number or parent query
 PARENT_DEPTH = 3   # PRs stacked deeper than this are unknown
 BODY_CHARS = 4000  # body copied into an event the agent judges (ai_try)
@@ -61,7 +63,12 @@ class Reader:
     def __init__(self, home, cfg):
         self.home, self.cfg = home, cfg
         self.github_calls = self.github_points = self.tracker_calls = 0
+        self.notes = []  # what the owner should know about this run: printed, and kept in last-run.json
         self.id_pattern = None  # the tracker's ticket URL regex, from `schema`
+
+    def note(self, text):
+        print(f"note: {text}")
+        self.notes.append(text)
 
     def graphql(self, query, variables=None, repo_aliases=None, missing_ok=False):
         self.github_calls += 1
@@ -184,9 +191,9 @@ def read_scope(reader, cfg, today):
         checks, more = "", {}
         for alias, q in pending.items():
             result = data.get(alias) or {}
-            if (result.get("issueCount") or 0) > SEARCH_CAP:
-                raise Stop("config", f"{result['issueCount']} results for {q!r}; GitHub returns at most {SEARCH_CAP}, "
-                                     "so narrow the repository's issues or prs qualifiers")
+            if not after.get(alias) and (result.get("issueCount") or 0) > SEARCH_CAP:
+                reader.note(f"{q!r} has {result['issueCount']} results; GitHub returns the {SEARCH_CAP} most recently "
+                            "updated, so older ones were not read")
             for node in result.get("nodes") or []:
                 if not node or "number" not in node or excluded(cfg, node):
                     continue
@@ -315,17 +322,22 @@ def body_fresh(cached, ticket, today):
 
 
 def list_tickets(reader, cfg, observed, today):
-    """{id: Ticket} of every ticket in the scope view, with the GitHub URLs of its body when they are cached and
-    current."""
+    """({id: Ticket} of the tickets read from the scope view, with the GitHub URLs of their bodies when they are
+    cached and current, whether the whole view was read within NOTION_LIST_SECONDS)."""
     bodies = observed.get("bodies") or {}
     tickets = {}
-    for entry in reader.adapter("list", {"view_url": cfg.view_url}).get("tickets") or []:
+    listed = reader.adapter("list", {"view_url": cfg.view_url, "seconds": NOTION_LIST_SECONDS})
+    complete = listed.get("complete", True)
+    if not complete:
+        reader.note(f"the scope view was read for {NOTION_LIST_SECONDS} s: {len(listed.get('tickets') or [])} tickets "
+                    f"read, the rest were not; {' and '.join(UNREAD_SCOPE_KINDS)} are not reported this run")
+    for entry in listed.get("tickets") or []:
         t = ticket_from(entry, listed=True)
         cached = bodies.get(t.id)
         if body_fresh(cached, t, today):
             t = dataclasses.replace(t, urls=tuple(dict.fromkeys(t.urls + tuple(cached["urls"]))))
         tickets[t.id] = t
-    return tickets
+    return tickets, complete
 
 
 def get_tickets(reader, tickets, ids):
@@ -345,7 +357,7 @@ def could_drift(cfg, item, pr_states):
 
 def plan(reader, cfg, decisions, observed, today):
     """Reads GitHub and the tracker and returns what the run found. Only reads; writes nothing."""
-    tickets = list_tickets(reader, cfg, observed, today)
+    tickets, complete = list_tickets(reader, cfg, observed, today)
     items, bodies = read_universe(reader, cfg, decisions, observed, tickets, today)
     parents = read_parents(reader, cfg, items)
     pr_states = {k: model.pr_state(cfg, it, parents) for k, it in items.items() if it.is_pr}
@@ -390,6 +402,8 @@ def plan(reader, cfg, decisions, observed, today):
         links, conflicts = model.resolve_links(items, tickets, decided, found)
 
     drifts = model.detect(cfg, items, pr_states, tickets, links, conflicts)
+    if not complete:  # an unread ticket may link these items
+        drifts = [d for d in drifts if d.kind not in UNREAD_SCOPE_KINDS]
     kept = {k: it for k, it in items.items() if it.in_scope or (links.get(k) and links[k].ticket)}
     new_observed = {
         "links": {k: {"ticket": link.ticket, "route": link.route} for k, link in sorted(links.items())
@@ -400,7 +414,7 @@ def plan(reader, cfg, decisions, observed, today):
         "ai_tried": {k: v for k, v in (observed.get("ai_tried") or {}).items() if k in kept},
     }
     return {"items": items, "bodies": bodies, "pr_states": pr_states, "tickets": tickets, "links": links,
-            "drifts": drifts, "observed": new_observed}
+            "drifts": drifts, "observed": new_observed, "complete": complete}
 
 
 def event(cfg, found, drift, observed):
@@ -465,12 +479,14 @@ def run(home, cfg, state, mode):
     new_seen = {"baseline_at": (seen or {}).get("baseline_at") or now,
                 "drifts": {d.key: {"first_seen": (previous.get(d.key) or {}).get("first_seen") or now,
                                      "action": cfg.actions[d.kind]} for d in drifts}}
+    if not found["complete"]:  # keep what this run could not judge, so it does not wake anyone again later
+        new_seen["drifts"].update({k: v for k, v in previous.items() if k.split(":", 1)[0] in UNREAD_SCOPE_KINDS})
     if mode == SHADOW:
         new_seen["shadow"] = True
     stats = {"github_calls": reader.github_calls, "github_points": reader.github_points,
              "tracker_calls": reader.tracker_calls}
     last_run = dict(stats, at=now, seconds=round(time.time() - started, 1), items=len(found["items"]),
-                    tickets=len(found["tickets"]), drifts=len(drifts), events=len(events))
+                    tickets=len(found["tickets"]), drifts=len(drifts), events=len(events), notes=reader.notes)
 
     if mode == DRY_RUN:
         for d in drifts:
