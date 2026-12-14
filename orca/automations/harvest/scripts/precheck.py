@@ -320,18 +320,23 @@ def body_fresh(cached, ticket, today):
 
 
 def list_tickets(reader, cfg, observed, today):
-    """{id: Ticket} of every listed ticket, with the GitHub URLs of its body when they are cached and current."""
+    """({id: Ticket} of every listed ticket, with the GitHub URLs of its body when they are cached and current,
+    [{"status", "read"}] of the statuses where only the newest tickets were read)."""
     bodies = observed.get("bodies") or {}
     tickets = {}
     payload = {"statuses": reader.statuses,
                "assignee": {"property": cfg.assignee_property, "user_id": cfg.assignee_user_id}}
-    for entry in reader.adapter("list", payload).get("tickets") or []:
+    listed = reader.adapter("list", payload)
+    truncated = listed.get("truncated") or []
+    for t in truncated:
+        print(f"note: status {t['status']!r}: only the newest {t['read']} tickets were read; older ones were not")
+    for entry in listed.get("tickets") or []:
         t = ticket_from(entry, listed=True)
         cached = bodies.get(t.id)
         if body_fresh(cached, t, today):
             t = dataclasses.replace(t, urls=tuple(dict.fromkeys(t.urls + tuple(cached["urls"]))))
         tickets[t.id] = t
-    return tickets
+    return tickets, truncated
 
 
 def get_tickets(reader, tickets, ids):
@@ -351,7 +356,7 @@ def could_drift(cfg, item, pr_states):
 
 def plan(reader, cfg, decisions, observed, today):
     """Reads GitHub and the tracker and returns what the run found. Only reads; writes nothing."""
-    tickets = list_tickets(reader, cfg, observed, today)
+    tickets, truncated = list_tickets(reader, cfg, observed, today)
     items, bodies = read_universe(reader, cfg, decisions, observed, tickets, today)
     parents = read_parents(reader, cfg, items)
     pr_states = {k: model.pr_state(cfg, it, parents) for k, it in items.items() if it.is_pr}
@@ -406,7 +411,7 @@ def plan(reader, cfg, decisions, observed, today):
         "ai_tried": {k: v for k, v in (observed.get("ai_tried") or {}).items() if k in kept},
     }
     return {"items": items, "bodies": bodies, "pr_states": pr_states, "tickets": tickets, "links": links,
-            "drifts": drifts, "observed": new_observed}
+            "drifts": drifts, "observed": new_observed, "truncated": truncated}
 
 
 def event(cfg, found, drift, observed):
@@ -476,7 +481,8 @@ def run(home, cfg, state, mode):
     stats = {"github_calls": reader.github_calls, "github_points": reader.github_points,
              "tracker_calls": reader.tracker_calls}
     last_run = dict(stats, at=now, seconds=round(time.time() - started, 1), items=len(found["items"]),
-                    tickets=len(found["tickets"]), drifts=len(drifts), events=len(events))
+                    tickets=len(found["tickets"]), drifts=len(drifts), events=len(events),
+                    truncated=found["truncated"])
 
     if mode == DRY_RUN:
         for d in drifts:

@@ -611,11 +611,27 @@ class RunTest(BotHome):
         self.tracker["schema"]["status_options"] = ["Not started", "Done", "Archived", "Operating"]
         self.assertStop(14, "schema", "'In progress' is not a status")
 
-    def test_a_status_over_one_page_codex_cannot_page_stops_with_15(self):
+    def test_a_status_codex_cannot_page_keeps_its_newest_100_tickets_and_says_so(self):
+        self.tracker["schema"]["properties"]["Created"] = "created_time"
+        self.gh["items"] = [pr(2), pr(3)]
+        newest = [ticket(f"{i:032x}", "In review") for i in range(1, 100)]
+        self.tracker["tickets"] = [ticket(T1, "In review", urls=[gh_url(2)])] + newest + \
+            [ticket(T2, "In review", urls=[gh_url(3)])]  # the 101st, oldest
+        self.tracker["no_next_cursor"] = True
+        r = self.precheck()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("note: status 'In review': only the newest 100 tickets were read; older ones were not", r.stdout)
+        self.assertEqual(self.read("last-run")["truncated"], [{"status": "In review", "read": 100}])
+        drifts = self.read("seen")["drifts"]
+        self.assertNotIn(f"ticket_missing:{REPO}#2", drifts)
+        self.assertIn(f"ticket_missing:{REPO}#3", drifts)  # only the unread ticket links it
+
+    def test_a_status_codex_cannot_page_without_a_created_time_property_stops_with_15(self):
         self.tracker["tickets"] = [ticket(f"{i:032x}", "In review") for i in range(1, 102)]
         self.tracker["no_next_cursor"] = True
         self.assertStop(15, "adapter", "list: status 'In review': notion.query-data-sources says data source "
-                                       "Example DB has more rows after the 100 read")
+                                       "Example DB has more rows after the 100 read, but gives no next_cursor to read "
+                                       "them; the data source has no created_time property")
 
     def test_a_search_over_githubs_result_cap_stops_with_10(self):
         self.gh["issue_count"] = 1001

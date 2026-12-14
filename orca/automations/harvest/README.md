@@ -22,9 +22,9 @@ The precheck reads every issue and PR in scope, every one linked to a ticket, an
 
 ## Which tickets are read
 
-`list` reads only the tickets whose `tracker.scope.assignee_property` contains `tracker.scope.assignee_user_id`. It runs one Notion query per status: every status of the data source except `tracker.scope.exclude_statuses`, newest first when the data source has a created time property. When a status has more tickets than one answer holds and Notion gives no cursor for the rest, the precheck stops with 15 and names the status. It never works from part of a status. A status that only grows, such as `Done`, reaches that limit in time; add it to `exclude_statuses` then.
+`list` reads only the tickets whose `tracker.scope.assignee_property` contains `tracker.scope.assignee_user_id`. It runs one Notion query per status: every status of the data source except `tracker.scope.exclude_statuses`, newest first when the data source has a created time property. When a status has more tickets than one answer holds (100) and Notion gives no cursor for the rest, the precheck keeps the newest 100 and goes on. It prints `note: status '<status>': only the newest 100 tickets were read; older ones were not`, and `last-run.json` lists the status under `truncated`. If the data source has no created time property, "newest" is undefined, so the precheck stops with 15 and names the status instead. A status that only grows, such as `Done`, reaches 100 in time; add it to `exclude_statuses` if its older tickets matter less than a clean run.
 
-Tickets assigned to someone else, to no one, or in an excluded status are not listed. The precheck still fetches one when an item's body names it, or when you or the AI linked it. That scope misses these drifts:
+Tickets assigned to someone else, to no one, in an excluded status, or older than the newest 100 of such a status are not listed. The precheck still fetches one when an item's body names it, or when you or the AI linked it. That scope misses these drifts:
 
 - An issue or PR in scope that only such a ticket links, through its URL properties or body, gets no URL link. It shows as `ticket_missing` or `merged_without_ticket`, unless `find_by_url` finds it. Example: your PR is linked only from a teammate's ticket.
 - A ticket that is not listed is not checked for `status_mismatch`, `all_prs_closed`, or `pr_link_missing`, even when one of your items links it. Only `ticket_gone` is checked for it.
@@ -112,7 +112,7 @@ The first real run records every drift there is now as already reported, prints 
 | 12 | `gh` is missing or failed, or GitHub returned an error |
 | 13 | The tracker account: no Notion link in Codex, or the wrong name or workspace |
 | 14 | The data source lacks a configured property or status, or a property has the wrong type |
-| 15 | The adapter or Codex failed, or Notion said a status has more tickets but gave no cursor to read them |
+| 15 | The adapter or Codex failed, or Notion said a status has more tickets, gave no cursor to read them, and the data source has no created time property to choose the newest by |
 | 16 | Anything else, such as a corrupt state file (the traceback goes to stderr) |
 
 When it stops with 10 or above, the reason stays in `state/harvest/stop.json`.

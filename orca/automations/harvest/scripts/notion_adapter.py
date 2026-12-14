@@ -9,8 +9,9 @@ notion.query-data-sources, and notion.search are ever called, so nothing in Noti
     accounts      {}                              -> {"accounts": [{"name", "workspace"}]}
     schema        {}                              -> {"properties": {name: type}, "status_options": [...],
                                                       "url_pattern": regex with an (?P<id>) group}
-    list          {"statuses": [...],             -> {"tickets": [Ticket]} assigned to the user, one query per
-                   "assignee": {"property", "user_id"}}   status; more than one page of a status fails
+    list          {"statuses": [...],             -> {"tickets": [Ticket], "truncated": [{"status", "read"}]}: the
+                   "assignee": {"property", "user_id"}}   user's tickets, one query per status; a status Notion
+                                                     cannot page keeps its newest rows and is named in truncated
     get           {"ids": [...]}                  -> {"tickets": [Ticket | {"id", "missing": true}]}
     body          {"ids": [...]}                  -> {"bodies": {id: {"text", "urls"}}}
     find_by_url   {"urls": [...]}                 -> {"ids": {url: [ticket ids whose page has that URL]}}
@@ -24,8 +25,8 @@ import sys
 
 import harvest
 from codex_connector import AppServer, ConnectorError, ToolError  # harvest puts orca/lib on sys.path
-from notion_codex import (FETCH, QUERY, Failure, NotionSession, emit_error, normalize_id, page_content, page_url,
-                          property_values, tagged_json)
+from notion_codex import (FETCH, QUERY, Failure, NotionSession, Truncated, emit_error, normalize_id, page_content,
+                          page_url, property_values, tagged_json)
 
 SEARCH = "notion.search"
 ALLOWED_TOOLS = frozenset({FETCH, QUERY, SEARCH})
@@ -79,29 +80,37 @@ class Notion(NotionSession):
 
     def list(self, statuses, assignee):
         """The tickets assigned to the user, one rows query per status, newest first when the data source has a
-        created_time property."""
+        created_time property. A status Notion cannot page keeps the newest rows read, named in "truncated";
+        without a created_time property to sort by, "newest" is undefined and it fails instead."""
         c = self.cfg
+        created = self.property_of_type("created_time")
         wanted = [c.title_property, c.status_property] + list(c.url_properties)
         if self.edited_property():
             wanted.append(self.edited_property())
         person = {"type": "property", "property": assignee["property"], "propertyType": "person",
                   "operator": "person_contains", "value": {"type": "exact", "value": f"user://{assignee['user_id']}"}}
-        tickets = []
+        tickets, truncated = [], []
         for status in statuses:
             data = {"mode": "rows", "data_source_url": f"collection://{c.data_source_id}", "limit": 100,
                     "filter_properties": wanted,
                     "filter": {"type": "group", "operator": "and", "filters": [person, {
                         "type": "property", "property": c.status_property, "propertyType": "status",
                         "operator": "status_is", "value": {"type": "is_option", "value": status}}]}}
-            if self.property_of_type("created_time"):
-                data["sort"] = [{"property": self.property_of_type("created_time"), "direction": "descending"}]
+            if created:
+                data["sort"] = [{"property": created, "direction": "descending"}]
             try:
                 rows = self.query_rows(data)
+            except Truncated as e:
+                if not created:
+                    raise Failure(e.kind, f"status {status!r}: {e}; the data source has no created_time property, "
+                                          "so the newest rows cannot be chosen") from None
+                rows = e.rows
+                truncated.append({"status": status, "read": len(rows)})
             except Failure as e:
                 raise Failure(e.kind, f"status {status!r}: {e}") from None
             tickets += [self.ticket(normalize_id(r["url"]), r, True)
                         for r in rows if r.get("url") and normalize_id(r["url"])]
-        return {"tickets": tickets}
+        return {"tickets": tickets, "truncated": truncated}
 
     def page(self, page_id):
         """The fetched text of a page, or None when Notion says it does not exist. Cached for this process.

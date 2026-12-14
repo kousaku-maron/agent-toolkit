@@ -6,6 +6,7 @@
 The fixture holds "accounts", "schema" ({"properties", "status_options"}), "tickets" ([{id, title, status,
 assignee?, urls?, body_urls?, updated_at?, in_data_source?}]), "find" ({url: [ids]}), "fail" ({op: {"kind",
 "message"}} or {op: "crash"}), and "no_next_cursor" (true: a rows page that has more gives no cursor).
+With a created_time property in the schema, tickets are taken as newest first.
 Each op is appended to the log as {"op", "payload"}. `list` reads the tickets assigned to the payload's user,
 one status at a time, through notion_codex's query_rows. A ticket's assignee defaults to ASSIGNEE.
 """
@@ -14,7 +15,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "lib"))
-from notion_codex import QUERY, Failure, NotionSession, emit_error  # noqa: E402
+from notion_codex import QUERY, Failure, NotionSession, Truncated, emit_error  # noqa: E402
 
 DATA_SOURCE = "Example DB"
 ASSIGNEE = "0000000000000000000000000000000a"
@@ -46,16 +47,23 @@ class Rows:
 
 
 def listed(fx, tickets, payload):
-    out = []
+    """Like notion_adapter's list. Tickets are in fixture order, newest first; a status Notion cannot page keeps
+    its newest rows when the schema has a created_time property, and fails without one."""
+    sorted_by_created = "created_time" in fx["schema"]["properties"].values()
+    out, truncated = [], []
     for status in payload["statuses"]:
         rows = [ticket(t) for t in tickets if t.get("in_data_source", True) and t["status"] == status
                 and t.get("assignee", ASSIGNEE) == payload["assignee"]["user_id"]]
         session = NotionSession(Rows(rows, fx.get("no_next_cursor")), "Example", DATA_SOURCE, {QUERY})
         try:
             out += session.query_rows({"mode": "rows", "limit": 100})
-        except Failure as e:
-            raise Failure(e.kind, f"status {status!r}: {e}") from None
-    return out
+        except Truncated as e:
+            if not sorted_by_created:
+                raise Failure(e.kind, f"status {status!r}: {e}; the data source has no created_time property, "
+                                      "so the newest rows cannot be chosen") from None
+            out += e.rows
+            truncated.append({"status": status, "read": len(e.rows)})
+    return {"tickets": out, "truncated": truncated}
 
 
 def main(argv):
@@ -79,7 +87,7 @@ def main(argv):
         out = dict(fx["schema"], url_pattern=URL_PATTERN)
     elif op == "list":
         try:
-            out = {"tickets": listed(fx, list(tickets.values()), payload)}
+            out = listed(fx, list(tickets.values()), payload)
         except Failure as e:
             return emit_error(e.kind, str(e), 1)
     elif op == "get":

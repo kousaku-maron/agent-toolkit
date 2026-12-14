@@ -41,8 +41,6 @@ class FakeServer:
                   "Created": {"name": "Created", "type": "created_time"},
                   "Edited": {"name": "Edited", "type": "last_edited_time"}}
         self.pages = {
-            f"collection://{SOURCE}": json.dumps({"text": f"<data-source-state>{json.dumps({'schema': schema})}"
-                                                          "</data-source-state>"}),
             P1: page("Login fix", "Not started", f"See {PR_URL}"),
             P2: page("Elsewhere", "Done", f"Also {PR_URL}", inside=False),
             P3: page("Unrelated", "Done", "nothing here"),
@@ -51,6 +49,12 @@ class FakeServer:
                       "PR URL": PR_URL, "Edited": "2026-12-01T00:00:00Z"}]
         self.calls = []
         self.next_cursor = True
+        self.set_schema(schema)
+
+    def set_schema(self, schema):
+        self.schema = schema
+        self.pages[f"collection://{SOURCE}"] = json.dumps(
+            {"text": f"<data-source-state>{json.dumps({'schema': schema})}</data-source-state>"})
 
     def links(self, app):
         return [{"link_name": "Example", "link_id": "L1", "profile_workspace_name": "Example Inc."}]
@@ -119,13 +123,23 @@ class AdapterTest(unittest.TestCase):
         first, second = [a["data"] for t, a in self.server.calls if t == notion_adapter.QUERY]
         self.assertEqual(second, dict(first, start_cursor="100"))
 
-    def test_a_status_codex_cannot_page_fails_naming_the_status(self):
+    def test_a_status_codex_cannot_page_keeps_the_newest_rows_read(self):
+        self.server.rows = [{"url": f"https://app.notion.com/p/{i:032x}"} for i in range(1, 102)]
+        self.server.next_cursor = False
+        listed = self.n.list(["Not started"], SCOPE)
+        self.assertEqual([t["id"] for t in listed["tickets"]], [f"{i:032x}" for i in range(1, 101)])
+        self.assertEqual(listed["truncated"], [{"status": "Not started", "read": 100}])
+
+    def test_a_status_codex_cannot_page_fails_without_a_created_time_property(self):
+        self.server.set_schema({k: v for k, v in self.server.schema.items() if k != "Created"})
         self.server.rows = [{"url": f"https://app.notion.com/p/{i:032x}"} for i in range(1, 102)]
         self.server.next_cursor = False
         with self.assertRaises(notion_adapter.Failure) as e:
             self.n.list(["Not started"], SCOPE)
         self.assertIn(f"status 'Not started': notion.query-data-sources says data source {SOURCE} has more rows "
                       "after the 100 read", str(e.exception))
+        self.assertIn("no created_time property", str(e.exception))
+        self.assertNotIn("sort", next(a for t, a in self.server.calls if t == notion_adapter.QUERY)["data"])
 
     def test_get_marks_missing_pages_and_pages_outside_the_data_source(self):
         got = {t["id"]: t for t in self.n.get([P1, P2, "d" * 32])["tickets"]}

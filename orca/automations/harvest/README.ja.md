@@ -22,9 +22,9 @@ precheck は、範囲内の issue・PR、チケットに結びついたもの、
 
 ## 読むチケット
 
-`list` は、`tracker.scope.assignee_property` に `tracker.scope.assignee_user_id` が入っているチケットだけを読む。ステータスごとに Notion へ 1 回問い合わせる。対象は data source のすべてのステータスから `tracker.scope.exclude_statuses` を除いたもの。data source に作成日時のプロパティがあれば、新しい順に並べる。あるステータスのチケットが 1 回の答えに入りきらず、Notion が続きのカーソルを返さないときは、precheck はそのステータスの名前を書いて 15 で止まる。ステータスの一部だけで続けることはない。`Done` のように増える一方のステータスは、いずれこの上限に届く。そのときは `exclude_statuses` に足す。
+`list` は、`tracker.scope.assignee_property` に `tracker.scope.assignee_user_id` が入っているチケットだけを読む。ステータスごとに Notion へ 1 回問い合わせる。対象は data source のすべてのステータスから `tracker.scope.exclude_statuses` を除いたもの。data source に作成日時のプロパティがあれば、新しい順に並べる。あるステータスのチケットが 1 回の答え（100 件）に入りきらず、Notion が続きのカーソルを返さないときは、precheck は新しい 100 件だけを読んで続ける。そのとき `note: status '<status>': only the newest 100 tickets were read; older ones were not` と出力し、`last-run.json` の `truncated` にそのステータスを残す。data source に作成日時のプロパティがないと「新しい順」が決まらないので、その場合は precheck がステータスの名前を書いて 15 で止まる。`Done` のように増える一方のステータスは、いずれ 100 件に届く。古いチケットより毎回の実行の結果を大事にするなら、`exclude_statuses` に足す。
 
-他の人の担当、担当なし、除いたステータスのチケットは一覧に入らない。ただし item の本文が名前を挙げたチケットと、オーナーか AI が結びつけたチケットは、precheck が個別に取りに行く。この範囲では次のずれを見落とす。
+他の人の担当、担当なし、除いたステータスのチケットと、そのように読み切れなかったステータスの 100 件より古いチケットは、一覧に入らない。ただし item の本文が名前を挙げたチケットと、オーナーか AI が結びつけたチケットは、precheck が個別に取りに行く。この範囲では次のずれを見落とす。
 
 - そのようなチケットだけが URL プロパティか本文で結びつけている範囲内の issue・PR は、URL の結びつきができない。`find_by_url` が見つけない限り、`ticket_missing` か `merged_without_ticket` になる。例: オーナーの PR を、同僚のチケットだけがリンクしている。
 - 一覧に入らないチケットは、オーナーの item が結びついていても `status_mismatch`、`all_prs_closed`、`pr_link_missing` を確かめない。確かめるのは `ticket_gone` だけ。
@@ -112,7 +112,7 @@ python3 scripts/harvest/precheck.py --home .             # baseline
 | 12 | `gh` がない・失敗した、または GitHub がエラーを返した |
 | 13 | トラッカーのアカウント: Codex に Notion 連携がない、名前かワークスペースが違う |
 | 14 | data source に設定したプロパティかステータスがない、またはプロパティの型が違う |
-| 15 | adapter か Codex が失敗した。または Notion があるステータスのチケットに続きがあると言ったのに、続きを読むカーソルを返さなかった |
+| 15 | adapter か Codex が失敗した。または Notion があるステータスのチケットに続きがあると言ったのに続きを読むカーソルを返さず、data source に新しい順を決める作成日時のプロパティもない |
 | 16 | それ以外。状態ファイルが壊れたときなど（traceback は stderr に出る） |
 
 10 以上で止まったときは、理由が `state/harvest/stop.json` に残る。
