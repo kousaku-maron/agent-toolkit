@@ -99,7 +99,7 @@ The first real run records every drift there is now as already reported, prints 
 | 12 | `gh` is missing or failed, or GitHub returned an error |
 | 13 | The tracker account: no Notion link in Codex, or the wrong name or workspace |
 | 14 | The data source lacks a configured property or status, or a property has the wrong type |
-| 15 | The adapter or Codex failed |
+| 15 | The adapter or Codex failed, or Notion said the ticket list has more rows but gave no cursor to read them |
 | 16 | Anything else, such as a corrupt state file (the traceback goes to stderr) |
 
 When it stops with 10 or above, the reason stays in `state/harvest/stop.json`.

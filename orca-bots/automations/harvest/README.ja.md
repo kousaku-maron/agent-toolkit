@@ -99,7 +99,7 @@ python3 scripts/harvest/precheck.py --home .             # baseline
 | 12 | `gh` がない・失敗した、または GitHub がエラーを返した |
 | 13 | トラッカーのアカウント: Codex に Notion 連携がない、名前かワークスペースが違う |
 | 14 | data source に設定したプロパティかステータスがない、またはプロパティの型が違う |
-| 15 | adapter か Codex が失敗した |
+| 15 | adapter か Codex が失敗した。または Notion がチケット一覧の続きがあると言ったのに、続きを読むカーソルを返さなかった |
 | 16 | それ以外。状態ファイルが壊れたときなど（traceback は stderr に出る） |
 
 10 以上で止まったときは、理由が `state/harvest/stop.json` に残る。

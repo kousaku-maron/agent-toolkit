@@ -58,7 +58,12 @@ class FakeServer:
                 raise notion_adapter.ToolError("Could not find page")
             return self.pages[args["id"]]
         if tool == notion_adapter.QUERY:
-            return json.dumps({"results": self.rows, "has_more": False})
+            start = int(args["data"].get("start_cursor") or 0)
+            end = start + args["data"]["limit"]
+            out = {"results": self.rows[start:end], "has_more": end < len(self.rows)}
+            if out["has_more"]:
+                out["next_cursor"] = str(end)
+            return json.dumps(out)
         if tool == notion_adapter.SEARCH:
             return json.dumps({"results": [{"id": f"{P2[:8]}-{P2[8:12]}-{P2[12:16]}-{P2[16:20]}-{P2[20:]}"},
                                            {"url": f"https://app.notion.com/p/{P3}"},
@@ -88,6 +93,14 @@ class AdapterTest(unittest.TestCase):
         query = next(a for t, a in self.server.calls if t == notion_adapter.QUERY)["data"]
         self.assertEqual(query["filter"]["filters"][0]["value"], {"type": "is_option", "value": "Archived"})
         self.assertIn("Edited", query["filter_properties"])
+
+    def test_list_reads_every_page_with_the_same_query(self):
+        self.server.rows = [{"url": f"https://app.notion.com/p/{i:032x}", "Name": f"T{i}", "Status": "Not started"}
+                            for i in range(1, 151)]
+        tickets = self.n.list(["Archived"])["tickets"]
+        self.assertEqual([t["id"] for t in tickets], [f"{i:032x}" for i in range(1, 151)])
+        first, second = [a["data"] for t, a in self.server.calls if t == notion_adapter.QUERY]
+        self.assertEqual(second, dict(first, start_cursor="100"))
 
     def test_get_marks_missing_pages_and_pages_outside_the_data_source(self):
         got = {t["id"]: t for t in self.n.get([P1, P2, "d" * 32])["tickets"]}
