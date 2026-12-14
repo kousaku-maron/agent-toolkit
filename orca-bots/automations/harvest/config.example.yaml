@@ -1,0 +1,78 @@
+# harvest config. install.sh copies it to <bot home>/config/harvest.yaml.
+# Every value is an example. Replace each with your own.
+
+repositories:                       # Required. One key per repository (gh's OWNER/REPO)
+  example-org/example-app:
+    issues: "assignee:@me"          # GitHub search qualifiers for the issues in scope ("" reads no issues)
+    prs: "author:@me"               # The same for PRs
+    # exclude_prs:                  # PR numbers never checked
+    #   - "1234"
+    window_days: "14"               # Closed issues and closed or merged PRs this recent are still read
+
+landed_bases:                       # A PR merged into a branch that matches one of these regexes has landed
+  - "^main$"
+  - "^release/.+$"
+follow_parent_pr: "true"            # A PR merged into another PR's branch takes that PR's state
+
+tracker:
+  adapter: "notion-codex"           # The bundled Notion adapter. Or the path of an executable (see README)
+  codex:
+    home: ""                        # CODEX_HOME this bot uses. Empty means Codex's default
+    link_name: "Example"            # Name of Codex's Notion connector
+    workspace_name: "Example Inc."  # That connector's workspace name. Empty skips the check
+  data_source_id: "00000000-0000-0000-0000-000000000000"   # "Example DB"
+  title_property: "Name"
+  status_property: "Status"
+  url_properties:                   # URL properties read for GitHub links
+    - "PR URL"
+  scope:                            # Tickets read for status and existence checks
+    exclude_statuses:
+      - "Archived"
+
+masters:                            # Who is right, per field
+  existence: "github"               # github: every in-scope issue and PR needs a ticket
+                                    # tracker: every in-scope ticket needs an issue or a PR
+  status: "github_pr"               # The ticket status follows its issues and PRs
+  link: "github"                    # The ticket lists the PRs linked to it
+
+status_map:                         # What GitHub says about a ticket -> the statuses allowed for it
+  no_pr:                            # An open issue and no PR
+    allowed:
+      - "Not started"
+      - "Unprioritized"
+      - "In progress"
+    set_to: "Not started"           # Not used yet: the status a later version writes
+  draft:                            # Only draft PRs are open
+    allowed:
+      - "Not started"
+      - "Unprioritized"
+      - "In progress"
+    set_to: "In progress"
+  open_pr:                          # A PR is open for review
+    allowed:
+      - "In progress"
+      - "In review"
+      - "Paused"
+    set_to: "In review"
+  landed:                           # A PR landed, or the issue was closed as completed
+    allowed:
+      - "Done"
+    set_to: "Done"
+untracked_statuses:                 # A ticket in one of these statuses is never checked for status
+  - "Deprioritized"
+  - "Operating"
+
+actions:                            # notify: the agent tells you. ignore: record it and wake nobody
+  ticket_missing: "notify"
+  merged_without_ticket: "notify"
+  issue_missing: "ignore"
+  ticket_gone: "notify"
+  status_mismatch: "notify"
+  all_prs_closed: "notify"
+  issue_left_open: "notify"
+  pr_link_missing: "notify"         # A later version can append the PR link; auto is then recommended
+  link_ai_unconfirmed: "notify"
+  link_conflict: "notify"
+
+ask_from: "2026-12-01"              # merged_without_ticket, all_prs_closed, and issue_left_open skip older items
+state_dir: "state/harvest"          # Relative to the bot's home
