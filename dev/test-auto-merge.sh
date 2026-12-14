@@ -21,7 +21,7 @@ export PATH="$SANDBOX/bin:$PATH" REPO=o/r PR_NUMBER=7 HEAD_SHA=abc123 OWNER=o
 FAILURES=0
 
 # The fake gh prints what the real one prints after --jq. The pull request is
-# FAKE/<field> files: head_sha, author, head_repo, base, draft, needs_review, count
+# FAKE/<field> files: head_sha, author, head_repo, base, draft, opted_out, count
 # (overrides the file count), other_commits (the commits that are not verified
 # Dependabot ones), and files ("<status>\t<lines>\t<path>" lines).
 # FAKE/auto and FAKE/labeled exist while Auto-merge is on and the auto-merge
@@ -41,7 +41,7 @@ case "$*" in
     count=$(get count "$(grep -c . "$FAKE/files" || true)")
     lines=$(awk -F'\t' '{ n += $2 } END { print n + 0 }' "$FAKE/files")
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(get head_sha abc123)" "$(get author o)" "$(get head_repo o/r)" \
-      "$(get base main)" "$(get draft false)" "$(get needs_review false)" \
+      "$(get base main)" "$(get draft false)" "$(get opted_out false)" \
       "$(has labeled)" "$(has auto)" "$count" "$lines"
     ;;
   "api --paginate repos/o/r/pulls/7/files?per_page=100 --jq "*)
@@ -67,7 +67,7 @@ chmod +x "$SANDBOX/bin/gh"
 f() { printf '%s\t%s\t%s\n' "$1" "${3:-1}" "$2"; }
 
 # fresh <files>: a new fake pull request. Each VAR=value in the environment
-# named after a FAKE field (HEAD_SHA_NOW, AUTHOR, OTHER_COMMITS, HEAD_REPO, BASE, DRAFT, NEEDS_REVIEW, COUNT,
+# named after a FAKE field (HEAD_SHA_NOW, AUTHOR, OTHER_COMMITS, HEAD_REPO, BASE, DRAFT, OPTED_OUT, COUNT,
 # RULES) sets that field; AUTO=1 starts with Auto-merge on and the label set.
 fresh() {
   rm -rf "$FAKE"
@@ -79,7 +79,7 @@ fresh() {
   [ -z "${HEAD_REPO:-}" ] || echo "$HEAD_REPO" > "$FAKE/head_repo"
   [ -z "${BASE:-}" ] || echo "$BASE" > "$FAKE/base"
   [ -z "${DRAFT:-}" ] || echo "$DRAFT" > "$FAKE/draft"
-  [ -z "${NEEDS_REVIEW:-}" ] || echo "$NEEDS_REVIEW" > "$FAKE/needs_review"
+  [ -z "${OPTED_OUT:-}" ] || echo "$OPTED_OUT" > "$FAKE/opted_out"
   [ -z "${COUNT:-}" ] || echo "$COUNT" > "$FAKE/count"
   [ -z "${RULES:-}" ] || echo "$RULES" > "$FAKE/rules"
   [ -z "${API_DOWN:-}" ] || touch "$FAKE/api-down"
@@ -154,6 +154,25 @@ allow off "a file only named like a README" "$(f added README.md.sh)"
 allow off "the framework README" "$(f modified overlays/pstack-out-of-tree/README.md)"
 allow off "a recipe README" "$(f modified overlays/pstack-out-of-tree/recipes/ja-pr/README.md)"
 allow off "a README in playbooks/" "$(f added overlays/pstack-out-of-tree/playbooks/README.md)"
+allow on "orca/ automations and lib" "$(f modified orca/automations/harvest/run.sh; f added orca/lib/notify.sh)"
+allow on "tests of orca/ and plugins/mstack/" "$(f modified orca/automations/tests/test-install.sh; f added plugins/mstack/tests/fixtures/a.json)"
+allow on "the framework's tests" "$(f modified overlays/pstack-out-of-tree/tests/test-recipes.sh; f added overlays/pstack-out-of-tree/tests/fixtures/hook.json)"
+allow on "tests of another plugin" "$(f added plugins/other/tests/test-x.sh)"
+allow on "a root test in dev/" "$(f modified dev/test-auto-merge.sh; f added dev/test-new.sh)"
+allow off "dev/check-repo.sh" "$(f modified dev/test-check-repo.sh; f modified dev/check-repo.sh)"
+allow off "dev/run-all.sh" "$(f modified dev/run-all.sh)"
+allow off "dev/japanese-allowlist.txt" "$(f modified dev/japanese-allowlist.txt)"
+allow off "a helper in dev/lib/" "$(f modified dev/lib/check-language.pl)"
+allow off "a test-named file in dev/lib/" "$(f added dev/lib/test-x.sh)"
+allow off "a tests/ folder in dev/lib/" "$(f added dev/lib/tests/test-x.sh)"
+allow off "a file in a test-named folder in dev/" "$(f added dev/test-x/run.sh)"
+allow off "a dev/ file that only starts like a test" "$(f added dev/test-notes.txt)"
+allow off "a framework script beside its tests" "$(f modified overlays/pstack-out-of-tree/tests/test-recipes.sh; f modified overlays/pstack-out-of-tree/scripts/install.sh)"
+allow off "a tests/ folder in the wrapper template" "$(f added overlays/pstack-out-of-tree/wrapper-template/tests/test-x.sh)"
+allow off "a removed test" "$(f removed orca/lib/tests/test-old.sh)"
+allow off "package.json in orca/" "$(f modified orca/automations/harvest/package.json)"
+allow off "AGENTS.md in orca/" "$(f added orca/AGENTS.md)"
+allow off "a dot folder in a tests/ folder" "$(f added plugins/mstack/tests/.claude/settings.json)"
 allow off "no files" ""
 allow on "300 changed lines" "$(f modified README.md 120; f modified vscode-extensions/orca-build/src/a.ts 180)"
 allow off "301 changed lines" "$(f modified README.md 121; f modified vscode-extensions/orca-build/src/a.ts 180)"
@@ -165,7 +184,8 @@ AUTO=1 HEAD_SHA_NOW=def456 expect off "a head that moved after the event" "$READ
 AUTO=1 HEAD_REPO=fork/r expect off "a branch from a fork" "$README"
 AUTO=1 BASE=release expect off "a base other than main" "$README"
 AUTO=1 DRAFT=true expect off "a draft" "$README"
-AUTO=1 NEEDS_REVIEW=true expect off "the needs-review label" "$README"
+AUTO=1 OPTED_OUT=true expect off "the no-auto-merge label" "$README"
+OPTED_OUT=true expect none "the no-auto-merge label: Auto-merge never comes on" "$README"
 AUTO=1 AUTHOR=someone expect off "an author who is neither the owner nor Dependabot" "$README"
 AUTO=1 AUTHOR=o-impostor expect off "an author whose name only starts like the owner's" "$README"
 WORKFLOW="$(f modified .github/workflows/check.yml)"
@@ -174,7 +194,7 @@ AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-minor expect on "Depe
 AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-major expect off "Dependabot: a major update" "$WORKFLOW"
 AUTO=1 AUTHOR='dependabot[bot]' expect off "Dependabot: an update fetch-metadata could not verify" "$WORKFLOW"
 AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch OTHER_COMMITS=def456 expect off "Dependabot: a later commit by someone else" "$WORKFLOW"
-AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch NEEDS_REVIEW=true expect off "Dependabot: the needs-review label" "$WORKFLOW"
+AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch OPTED_OUT=true expect off "Dependabot: the no-auto-merge label" "$WORKFLOW"
 AUTO=1 UPDATE_TYPE=version-update:semver-patch expect off "the owner: an update type does not widen the allowlist" "$WORKFLOW"
 
 # What the gate writes.
@@ -205,6 +225,23 @@ if [ ! -f "$FAKE/auto" ] && [ ! -f "$FAKE/labeled" ]; then
   echo "ok   - a later push: Auto-merge and the label end up off"
 else
   echo "FAIL - a later push: Auto-merge and the label end up off"
+  FAILURES=$((FAILURES + 1))
+fi
+
+# The no-auto-merge label added after Auto-merge came on turns it off.
+fresh "$README"
+run_cmd "$GATE"
+report on "the label added later: the first event turns Auto-merge on"
+echo true > "$FAKE/opted_out"
+run_cmd "$GATE"
+report off "the label added later: the labeled event turns Auto-merge off"
+rm "$FAKE/opted_out"
+run_cmd "$GATE"
+report on "the label removed: the unlabeled event turns Auto-merge on again"
+if grep -qE '^    types: \[.*labeled, unlabeled\]$' "$WF"; then
+  echo "ok   - auto-merge.yml runs on labeled and unlabeled"
+else
+  echo "FAIL - auto-merge.yml runs on labeled and unlabeled"
   FAILURES=$((FAILURES + 1))
 fi
 

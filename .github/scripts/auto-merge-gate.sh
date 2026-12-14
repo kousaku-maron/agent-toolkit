@@ -12,7 +12,7 @@ set -euo pipefail
 # - The owner's changes of at most MAX_LINES lines to the files auto_mergeable
 #   accepts.
 # Both must come from a branch of $REPO, target main, be ready for review, and
-# lack the needs-review label. Any other pull request has Auto-merge turned off
+# lack the no-auto-merge label. Any other pull request has Auto-merge turned off
 # (and the label removed), so a later push that adds another file stops it.
 #
 # Without a required check in main's rules, --auto would merge at once, so then
@@ -26,9 +26,11 @@ MAX_LINES=300
 LABEL="auto-merge"
 
 # auto_mergeable <status> <path>: the allowlist. Only the owner uses what
-# vscode-extensions/orca-build/ and plugins/mstack/ hold, and a README.md or README.ja.md elsewhere
-# is written for people. Dependencies, CI, marketplace settings, agent
-# instructions, and the framework stay with a person.
+# vscode-extensions/orca-build/, plugins/mstack/, and orca/ hold. A test file
+# under a component's tests/ or a dev/test-*.sh runs only in this repository,
+# and a README.md or README.ja.md elsewhere is written for people.
+# Dependencies, CI, marketplace settings, agent instructions, the checks in
+# dev/, and the framework stay with a person.
 auto_mergeable() {
   case "$1" in
     added | modified) ;;
@@ -38,15 +40,23 @@ auto_mergeable() {
     # Dot files and folders: .github/, .claude-plugin/, agent settings,
     # project playbooks, ignore lists.
     .* | */.*) return 1 ;;
-    # Wrappers and agents receive the framework, its READMEs included.
-    overlays/pstack-out-of-tree/*) return 1 ;;
   esac
   case "${2##*/}" in
     AGENTS.md | CLAUDE.md) return 1 ;;
     package.json | package-lock.json | npm-shrinkwrap.json | yarn.lock | pnpm-lock.yaml | bun.lock | bun.lockb) return 1 ;;
   esac
   case "$2" in
-    vscode-extensions/orca-build/* | plugins/mstack/*) return 0 ;;
+    # install.sh links the whole framework into ~/.config, but nothing a
+    # wrapper runs or copies reads its tests/.
+    overlays/pstack-out-of-tree/tests/*) return 0 ;;
+    # Wrappers and agents receive the rest of the framework, its READMEs
+    # included.
+    overlays/pstack-out-of-tree/*) return 1 ;;
+    # dev/ holds the checks themselves (check-repo.sh, run-all.sh, lib/).
+    dev/test-*/*) return 1 ;;
+    dev/test-*.sh) return 0 ;;
+    dev/*) return 1 ;;
+    */tests/* | vscode-extensions/orca-build/* | plugins/mstack/* | orca/*) return 0 ;;
     # Any other plugin under plugins/ ships to people other than the owner.
     plugins/*/*) return 1 ;;
   esac
@@ -94,10 +104,10 @@ dependabot_commits_reason() {
 # A failed call stops the script here (set -e), before anything changes.
 pr=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '[
   .head.sha, .user.login, .head.repo.full_name, .base.ref, .draft,
-  any(.labels[]; .name == "needs-review"), any(.labels[]; .name == "'"$LABEL"'"),
+  any(.labels[]; .name == "no-auto-merge"), any(.labels[]; .name == "'"$LABEL"'"),
   .auto_merge != null, .changed_files, .additions + .deletions
 ] | @tsv')
-IFS="$(printf '\t')" read -r head_sha author head_repo base draft needs_review labeled auto changed_files lines <<EOT
+IFS="$(printf '\t')" read -r head_sha author head_repo base draft opted_out labeled auto changed_files lines <<EOT
 $pr
 EOT
 
@@ -111,8 +121,8 @@ elif [ "$base" != main ]; then
   reason="It targets $base, not main."
 elif [ "$draft" = true ]; then
   reason="It is a draft."
-elif [ "$needs_review" = true ]; then
-  reason="It has the needs-review label."
+elif [ "$opted_out" = true ]; then
+  reason="It has the no-auto-merge label."
 elif [ "$author" = "dependabot[bot]" ]; then
   case "$UPDATE_TYPE" in
     version-update:semver-patch | version-update:semver-minor) reason=$(dependabot_commits_reason) ;;
