@@ -1,0 +1,13 @@
+{
+  "name": "crazy-diamond",
+  "displayName": "Watch my PRs",
+  "trigger": {"schedule": "{schedule}"},
+  "timezone": "{timezone}",
+  "precheck": {"command": "{home}/scripts/crazy-diamond/automation-precheck.sh {home}", "timeoutSeconds": 60},
+  "runsIn": "new",
+  "resultsTo": "none",
+  "inputs": {
+    "schedule": {"description": "when the precheck looks at your PRs: a 5-field cron expression or an RRULE", "default": "* * * * *"},
+    "timezone": {"description": "the IANA timezone the schedule is in, such as Asia/Tokyo"}
+  }
+}

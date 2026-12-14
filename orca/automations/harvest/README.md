@@ -62,13 +62,16 @@ A ticket's state comes from all its items: `open_pr` if any PR is open, else `dr
 
 ## Install
 
+Create the bot in Orca first. Then run this with the bot's home and the bot's name as `orca bot list` shows it.
+
 ```bash
-orca/automations/harvest/install.sh ~/.orca/bots/<bot>
+orca/automations/harvest/install.sh ~/.orca/bots/<bot> --bot "<bot name>" --set timezone=Asia/Tokyo
 ```
 
 - Creates links to this folder at `<bot home>/skills/harvest` and `<bot home>/scripts/harvest`.
 - Copies `config.example.yaml` to `<bot home>/config/harvest.yaml` if that file does not exist.
-- Gives the same result however many times it runs. It never writes where a file other than its link already exists.
+- Registers the Automation "Harvest" on the bot, disabled, from `automation.json` and `prompt.md`: every 15 minutes in the timezone you give, a 300-second precheck (each tracker call starts Codex), and `--results-to none`. `--set schedule=<cron>` changes the schedule.
+- Gives the same result however many times it runs. It never writes where a file other than its link already exists, and it reuses the bot's Automation of the same name instead of adding one. [The installer](../../README.md#install-an-automation) lists its options.
 
 ## Configuration
 
@@ -124,17 +127,14 @@ When it stops with 10 or above, the reason stays in `state/harvest/stop.json`.
 | Tracker: `accounts`, `schema`, `list` (one Notion query per status) | 3 |
 | Tracker: `get` (linked tickets that `list` left out), `find_by_url` (new items with no link; a miss is asked again the next day), `body` (tickets whose PR links must be checked; read again when the ticket changes) | 0 to 3 |
 
-Measured on one repository with 54 to 80 issues and PRs in scope: one GraphQL call costing 4 rate-limit points, so a run every 15 minutes uses under 400 points a day of the 5000 an hour. Each tracker call starts Codex; set the precheck timeout to 300 seconds. The first run is slower: 107 seconds measured on one bot, mostly Codex starting for the tracker calls. `last-run.json` keeps the counts of the last run.
+Measured on one repository with 54 to 80 issues and PRs in scope: one GraphQL call costing 4 rate-limit points, so a run every 15 minutes uses under 400 points a day of the 5000 an hour. Each tracker call starts Codex, so the Automation gives the precheck 300 seconds. The first run is slower: 107 seconds measured on one bot, mostly Codex starting for the tracker calls. `last-run.json` keeps the counts of the last run.
 
-## Register the Automation
+## Enable the Automation
+
+Once the precheck runs by hand as [Configuration](#configuration) shows, enable the Automation the install registered. The install printed its id, and `orca automations list` shows it too.
 
 ```bash
-orca automations create --bot <bot> --name "Harvest" \
-  --trigger "*/15 * * * *" \
-  --precheck-timeout 300 \
-  --precheck "$HOME/.orca/bots/<bot>/scripts/harvest/automation-precheck.sh $HOME/.orca/bots/<bot>" \
-  --results-to none \
-  --prompt "/harvest"
+orca automations edit <id> --enabled
 ```
 
 `automation-precheck.sh` wakes the agent only for new drift, or when the precheck has newly stopped. The agent puts the stop reason once on an item linked to `state/harvest/stop.json`.

@@ -7,6 +7,7 @@
 | フォルダ | 中身 | 最初に読むところ |
 |----------|------|------------------|
 | [`overlays/pstack-out-of-tree/`](./overlays/pstack-out-of-tree/README.ja.md) | [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) を、チームのリポジトリにファイルを足さずに使うためのフレームワーク | [クイックスタート](./overlays/pstack-out-of-tree/README.ja.md#クイックスタート) |
+| [`orca/`](./orca/README.ja.md) | Orca のボットが時刻やイベントで動かす Automation と、それを登録するインストーラー | [Automation を入れる](./orca/README.ja.md#automation-を入れる) |
 | [`plugins/`](./plugins/README.ja.md) | `/mstack:capture` など、どのリポジトリからも使えるスキル | [入れ方](./plugins/README.ja.md#入れ方) |
 | [`vscode-extensions/orca-build/`](./vscode-extensions/orca-build/README.ja.md) | Orca のリポジトリと AI セッションを VS Code のサイドバーに並べる拡張機能 | [入れ方](./vscode-extensions/orca-build/README.ja.md#ゲーミング-pc-の-vs-code-サーバーに入れる) |
 
@@ -26,3 +27,7 @@
 
 - このリポジトリ自身の actions と `vscode-extensions/orca-build/` の npm パッケージに対する Dependabot の patch・minor 更新。major 更新は人がマージします。
 - オーナーが `main` に出した、ドラフトでない PR のうち、差分が 300 行以内で、オーナーにしか届かないファイルの追加・変更だけのもの。対象は `vscode-extensions/orca-build/` と `plugins/mstack/` の下のファイルと、人向けの `README.md`・`README.ja.md` です。依存の一覧とロックファイル、`.github/` や `.claude-plugin/` などのドットフォルダ、`AGENTS.md`、`CLAUDE.md`、`overlays/pstack-out-of-tree/` の下はすべて人がマージします。一覧は `.github/scripts/auto-merge-gate.sh` の `auto_mergeable` にあります。止めたいときは `needs-review` ラベルを付けます。
+
+## 参考にしているリポジトリ
+
+- [posaune0423/pstack-orca](https://github.com/posaune0423/pstack-orca): pstack のスキルと、bot を設計する bot や healthcheck の Automation などの Orca bot テンプレートを、Orca 向けにまとめたリポジトリ。`orca/` に bot を書く前に、完成した bot の構成を見る手本になります。

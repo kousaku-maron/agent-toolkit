@@ -245,7 +245,7 @@ check_hits private-ref "looks like a personal path or a credential" "Replace it 
 # Each line drops its allowed github.com URLs first, so a private URL beside a
 # public one still fails. A <placeholder> owner passes. In a package-lock.json
 # the funding links and deprecation notices npm packages publish are skipped. The brackets keep this file from matching itself.
-PUBLIC_OWNERS='michael-denyer|gitleaks|google|koalaman'
+PUBLIC_OWNERS='michael-denyer|gitleaks|google|koalaman|posaune0423'
 THIS_REPO='kousaku-maron/agent-toolkit(\.git)?'
 MADE_UP_REPOS='(acme/app|me/alpha|me/wrapped|o/r|o/web)(\.git)?'
 check_hits private-ref "names a repository outside the public owner list" "Replace the owner with a placeholder such as <org>, or, for a public upstream, add it to PUBLIC_OWNERS in dev/check-repo.sh" 7 \
