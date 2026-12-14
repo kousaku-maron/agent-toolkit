@@ -9,7 +9,7 @@ name: auto-merge
 # the merge. A base without the script changes nothing.
 on:
   pull_request:
-    # labeled and unlabeled: adding needs-review turns Auto-merge off, and
+    # labeled and unlabeled: adding no-auto-merge turns Auto-merge off, and
     # removing it decides again.
     types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
 
