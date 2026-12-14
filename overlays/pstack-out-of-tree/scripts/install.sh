@@ -135,7 +135,7 @@ sync_wrapper_agents() {
   begins="$(agents_marker_count "$AGENTS_BEGIN" "$file")"
   ends="$(agents_marker_count "$AGENTS_END" "$file")"
   if [[ "$begins" != "1" || "$ends" != "1" ]]; then
-    echo "SKIP: $file must contain exactly one '$AGENTS_BEGIN' line and one '$AGENTS_END' line; fix the markers by hand." >&2
+    echo "SKIP: $file must contain exactly one '$AGENTS_BEGIN' line and one '$AGENTS_END' line. Fix the markers by hand (for a file with neither, add both at the top), then rerun with --force." >&2
     SYNC_SKIPPED="1"
     rm -rf "$tmp"
     return 0

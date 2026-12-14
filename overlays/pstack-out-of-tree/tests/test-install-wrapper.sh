@@ -2,8 +2,9 @@
 set -euo pipefail
 
 # Sandbox regression test for `scripts/install.sh --wrapper`: it sets up a
-# wrapper's shims, AGENTS.md, hooks and playbooks, and rerunning it is a no-op. Runs under mktemp -d with an
-# isolated HOME, so it never touches the developer's real configuration.
+# wrapper's shims, AGENTS.md, hooks and playbooks, and a rerun is a no-op. Runs
+# under mktemp -d with an isolated HOME, so it never touches the developer's
+# real configuration.
 #
 #   ./overlays/pstack-out-of-tree/tests/test-install-wrapper.sh
 
@@ -184,16 +185,23 @@ check "init-wrapper.sh exits 0" test "$rc" -eq 0
 check "new wrapper AGENTS.md has a cksum marker" sh -c "head -1 '$SANDBOX/fresh/AGENTS.md' | grep -q 'cksum=[0-9]'"
 check "new wrapper AGENTS.md names its target repo" grep -q 'git -C ./myapp worktree add' "$SANDBOX/fresh/AGENTS.md"
 check "rerun on the new wrapper changes nothing" rerun_changes_nothing "$SANDBOX/fresh"
+X="$SANDBOX/no-markers-wrapper"
+cp -R "$SANDBOX/fresh" "$X"
+printf '# My notes\n' > "$X/AGENTS.md"
+"$INSTALL" --wrapper "$X" --force >"$SANDBOX/out17.txt" 2>&1 && rc=0 || rc=$?
+check "an AGENTS.md without markers fails, also with --force" test "$rc" -ne 0
+check "an AGENTS.md without markers is reported with the fix" grep -q 'Fix the markers by hand' "$SANDBOX/out17.txt"
+check "an AGENTS.md without markers is kept" grep -qx '# My notes' "$X/AGENTS.md"
 
 # 10. CLAUDE.md must import @AGENTS.md: Claude Code reads only CLAUDE.md.
 check "a missing CLAUDE.md is created as the @AGENTS.md bridge" grep -qx '@AGENTS.md' "$W/CLAUDE.md"
 C="$SANDBOX/claude-wrapper"
 cp -R "$SANDBOX/fresh" "$C"
-printf '# Wrapper Repository Rules\n\n@.claude/pstack-models.md\n\n1. Run `./scripts/guardrail-runner` before a PR.\n' > "$C/CLAUDE.md"
+printf '# Wrapper Repository Rules\n\n@.claude/pstack-models.md\n\n1. Run `./scripts/guardrail-runner.sh` before a PR.\n' > "$C/CLAUDE.md"
 "$INSTALL" --wrapper "$C" >"$SANDBOX/out18.txt" 2>&1 && rc=0 || rc=$?
-check "a CLAUDE.md without @AGENTS.md fails without --force" test "$rc" -ne 0
+check "a CLAUDE.md without @AGENTS.md fails" test "$rc" -ne 0
 check "a CLAUDE.md without @AGENTS.md is reported" grep -q 'does not import @AGENTS.md' "$SANDBOX/out18.txt"
-check "a CLAUDE.md without @AGENTS.md is kept without --force" grep -q 'Wrapper Repository Rules' "$C/CLAUDE.md"
+check "a CLAUDE.md without @AGENTS.md is kept" grep -q 'Wrapper Repository Rules' "$C/CLAUDE.md"
 rm "$C/CLAUDE.md" && ln -s AGENTS.md "$C/CLAUDE.md"
 "$INSTALL" --wrapper "$C" >"$SANDBOX/out21.txt" 2>&1 && rc=0 || rc=$?
 check "a CLAUDE.md symlink to AGENTS.md is accepted" sh -c "test $rc -eq 0 && test -L '$C/CLAUDE.md'"
