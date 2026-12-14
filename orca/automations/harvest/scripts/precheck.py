@@ -30,7 +30,8 @@ BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
 LIVE, DRY_RUN, SHADOW = "live", "dry-run", "shadow"  # run modes
 STOP_CODES = {"config": 10, "auth": 11, "api": 12, "account": 13, "schema": 14, "adapter": 15, "internal": 16}
-PAGE = 100         # search results per kind and repository, newest first
+PAGE = 100         # search results per call, newest first
+SEARCH_CAP = 1000  # GitHub returns no more results than this for one search
 BATCH = 50         # aliases per by-number or parent query
 PARENT_DEPTH = 3   # PRs stacked deeper than this are unknown
 BODY_CHARS = 4000  # body copied into an event the agent judges (ai_try)
@@ -61,6 +62,7 @@ class Reader:
         self.home, self.cfg = home, cfg
         self.github_calls = self.github_points = self.tracker_calls = 0
         self.id_pattern = None  # the tracker's ticket URL regex, from `schema`
+        self.statuses = []      # the statuses `list` reads, from `schema`
 
     def graphql(self, query, variables=None, repo_aliases=None, missing_ok=False):
         self.github_calls += 1
@@ -104,10 +106,12 @@ def check_account(cfg, accounts):
 
 
 def check_schema(cfg, schema):
-    """Raises Stop("schema") unless every configured property and status exists; returns the URL regex."""
+    """Raises Stop("schema") unless every configured property and status exists; returns (the URL regex,
+    the statuses `list` reads: every status of the data source but tracker.scope.exclude_statuses)."""
     props = schema.get("properties") or {}
     problems = []
-    wanted = [("title_property", cfg.title_property, "title"), ("status_property", cfg.status_property, "status")]
+    wanted = [("title_property", cfg.title_property, "title"), ("status_property", cfg.status_property, "status"),
+              ("scope.assignee_property", cfg.assignee_property, "person")]
     wanted += [("url_properties", name, "url") for name in cfg.url_properties]
     for key, name, want in wanted:
         got = props.get(name)
@@ -116,17 +120,20 @@ def check_schema(cfg, schema):
         elif got != want:
             problems.append(f"tracker.{key} {name!r} is a {got} property, not {want}")
     options = schema.get("status_options") or []
-    if options:
-        named = [("status_map", s) for rule in cfg.status_map.values() for s in rule.allowed]
-        named += [("untracked_statuses", s) for s in cfg.untracked_statuses]
-        named += [("tracker.scope.exclude_statuses", s) for s in cfg.exclude_statuses]
-        problems += [f"{where}: {s!r} is not a status of the data source" for where, s in named if s not in options]
+    if not options:
+        problems.append(f"the adapter lists no options for tracker.status_property {cfg.status_property!r}")
+    named = [("status_map", s) for rule in cfg.status_map.values() for s in rule.allowed]
+    named += [("untracked_statuses", s) for s in cfg.untracked_statuses]
+    named += [("tracker.scope.exclude_statuses", s) for s in cfg.exclude_statuses]
+    problems += [f"{where}: {s!r} is not a status of the data source" for where, s in named
+                 if options and s not in options]
     if problems:
         raise Stop("schema", "; ".join(problems))
     try:
-        return re.compile(schema.get("url_pattern") or r"(?!)")
+        pattern = re.compile(schema.get("url_pattern") or r"(?!)")
     except re.error as e:
         raise Stop("adapter", f"schema: url_pattern is not a regex: {e}") from None
+    return pattern, [s for s in options if s not in cfg.exclude_statuses]
 
 
 def ticket_from(entry, listed):
@@ -161,26 +168,41 @@ def searches(cfg, today):
     return out
 
 
+def search_query(qs, after, checks):
+    """(query, variables) running each search in `qs` from its cursor in `after`, or from the first page."""
+    params = [f"${a}: String!" for a in qs] + [f"${a}_after: String!" for a in qs if after.get(a)]
+    found = "".join(f"\n  {a}: search(query: ${a}, type: ISSUE, first: {PAGE}"
+                    f"{f', after: ${a}_after' if after.get(a) else ''}) "
+                    f"{{ issueCount pageInfo {{ hasNextPage endCursor }} nodes {{ {ITEM_FIELDS} }} }}" for a in qs)
+    variables = dict(qs, **{f"{a}_after": after[a] for a in qs if after.get(a)})
+    head = "query(" + ", ".join(params) + ")" if params else "query"
+    return f"{head} {{\n  rateLimit {{ cost }}{checks}{found}\n}}", variables
+
+
 def read_scope(reader, cfg, today):
-    """({key: Item}, {key: body}) of every issue and PR the configured searches return."""
+    """({key: Item}, {key: body}) of every issue and PR the configured searches return, page by page."""
     aliases = {f"r{i}": r.name for i, r in enumerate(cfg.repositories)}
-    qs = searches(cfg, today)
-    params = ", ".join(f"${a}: String!" for a in qs)
     checks = "".join(f"\n  {a}: {repo_ref(r)} {{ nameWithOwner }}" for a, r in aliases.items())
-    found = "".join(f"\n  {a}: search(query: ${a}, type: ISSUE, first: {PAGE}) {{ issueCount nodes {{ {ITEM_FIELDS} }} }}"
-                    for a in qs)
-    query = f"query{f'({params})' if params else ''} {{\n  rateLimit {{ cost }}{checks}{found}\n}}"
-    data = reader.graphql(query, qs, repo_aliases=aliases)
+    pending, after = searches(cfg, today), {}
     items, bodies = {}, {}
-    for alias, q in qs.items():
-        result = data.get(alias) or {}
-        if (result.get("issueCount") or 0) > PAGE:
-            print(f"warning: {result['issueCount']} results for {q!r}; reading the first {PAGE}")
-        for node in result.get("nodes") or []:
-            if not node or "number" not in node or excluded(cfg, node):
-                continue
-            it = reader.item(node, in_scope=True)
-            items[it.key], bodies[it.key] = it, node.get("body") or ""
+    while checks or pending:  # the first call also checks that each repository exists
+        query, variables = search_query(pending, after, checks)
+        data = reader.graphql(query, variables, repo_aliases=aliases if checks else None)
+        checks, more = "", {}
+        for alias, q in pending.items():
+            result = data.get(alias) or {}
+            if (result.get("issueCount") or 0) > SEARCH_CAP:
+                raise Stop("config", f"{result['issueCount']} results for {q!r}; GitHub returns at most {SEARCH_CAP}, "
+                                     "so narrow the repository's issues or prs qualifiers")
+            for node in result.get("nodes") or []:
+                if not node or "number" not in node or excluded(cfg, node):
+                    continue
+                it = reader.item(node, in_scope=True)
+                items[it.key], bodies[it.key] = it, node.get("body") or ""
+            page = result.get("pageInfo") or {}
+            if page.get("hasNextPage"):
+                more[alias], after[alias] = q, page["endCursor"]
+        pending = more
     return items, bodies
 
 
@@ -301,7 +323,9 @@ def list_tickets(reader, cfg, observed, today):
     """{id: Ticket} of every listed ticket, with the GitHub URLs of its body when they are cached and current."""
     bodies = observed.get("bodies") or {}
     tickets = {}
-    for entry in reader.adapter("list", {"exclude_statuses": list(cfg.exclude_statuses)}).get("tickets") or []:
+    payload = {"statuses": reader.statuses,
+               "assignee": {"property": cfg.assignee_property, "user_id": cfg.assignee_user_id}}
+    for entry in reader.adapter("list", payload).get("tickets") or []:
         t = ticket_from(entry, listed=True)
         cached = bodies.get(t.id)
         if body_fresh(cached, t, today):
@@ -429,7 +453,7 @@ def run(home, cfg, state, mode):
     started = time.time()
     reader = Reader(home, cfg)
     check_account(cfg, reader.adapter("accounts").get("accounts") or [])
-    reader.id_pattern = check_schema(cfg, reader.adapter("schema"))
+    reader.id_pattern, reader.statuses = check_schema(cfg, reader.adapter("schema"))
     decisions = harvest.read_json(state.decisions) or {}
     observed = harvest.read_json(state.observed) or {}
     today = harvest.today()

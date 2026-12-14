@@ -4,7 +4,7 @@
 
 An Automation in which an Orca Bot maps tracker tickets (Notion first) to GitHub issues and PRs, finds where the two disagree, and asks you about it on Orca items. The name comes from a swarm that gathers things from many places.
 
-- A precheck (no LLM) runs on a schedule. It reads the issues and PRs in scope with one GitHub GraphQL call, reads the tickets through a tracker adapter, links each issue and PR to at most one ticket, and computes drift in three fields: `existence`, `status`, and `link`.
+- A precheck (no LLM) runs on a schedule. It reads the issues and PRs in scope with GitHub GraphQL searches, page by page to the end, reads the tickets assigned to you through a tracker adapter, links each issue and PR to at most one ticket, and computes drift in three fields: `existence`, `status`, and `link`.
 - The Automation's agent wakes only for new drift. It follows `skills/harvest/SKILL.md`: it tries to link an item that has no ticket with AI, then asks you about the rest on Orca items.
 - This version only reads. It never changes a ticket, an issue, or a PR. Every drift kind's action is `notify` or `ignore`.
 
@@ -19,6 +19,16 @@ A link goes from a GitHub issue or PR to one ticket. A ticket can have many. Tit
 | `url` | The precheck finds it from URLs, every run | `observed.json` |
 
 The precheck reads every issue and PR in scope, every one linked to a ticket, and every one a listed ticket names, even outside the searches. URL routes, strongest first: the item's body has the ticket's URL; the ticket's URL properties or body have the item's URL; the adapter's `find_by_url` found the item's URL in a ticket; the issue is closed by a PR linked to the ticket; the PR closes an issue linked to the ticket. Only rows of the configured data source count. When URLs name two tickets, or disagree with your link, that is a `link_conflict`.
+
+## Which tickets are read
+
+`list` reads only the tickets whose `tracker.scope.assignee_property` contains `tracker.scope.assignee_user_id`. It runs one Notion query per status: every status of the data source except `tracker.scope.exclude_statuses`, newest first when the data source has a created time property. When a status has more tickets than one answer holds and Notion gives no cursor for the rest, the precheck stops with 15 and names the status. It never works from part of a status. A status that only grows, such as `Done`, reaches that limit in time; add it to `exclude_statuses` then.
+
+Tickets assigned to someone else, to no one, or in an excluded status are not listed. The precheck still fetches one when an item's body names it, or when you or the AI linked it. That scope misses these drifts:
+
+- An issue or PR in scope that only such a ticket links, through its URL properties or body, gets no URL link. It shows as `ticket_missing` or `merged_without_ticket`, unless `find_by_url` finds it. Example: your PR is linked only from a teammate's ticket.
+- A ticket that is not listed is not checked for `status_mismatch`, `all_prs_closed`, or `pr_link_missing`, even when one of your items links it. Only `ticket_gone` is checked for it.
+- `issue_missing` (`masters.existence: tracker`) covers only your tickets.
 
 ## Drift kinds
 
@@ -69,7 +79,7 @@ Edit `<bot home>/config/harvest.yaml`. The comments in `config.example.yaml` exp
 | `repositories.<OWNER/REPO>` | none (required) | `issues` and `prs` are search qualifiers for what is in scope (default `assignee:@me` and `author:@me`, `""` reads none), `exclude_prs` lists PR numbers never checked, `window_days` (14) keeps closed issues and closed or merged PRs that recent |
 | `landed_bases` | `^main$` | Regexes for the branches where a merged PR has landed |
 | `follow_parent_pr` | `"true"` | A PR merged into another PR's branch takes that PR's state |
-| `tracker` | none (required) | The adapter, the Codex link, the data source, and the property names. `url_properties` are read for GitHub links. `scope.exclude_statuses` leaves those tickets out |
+| `tracker` | none (required) | The adapter, the Codex link, the data source, and the property names. `url_properties` are read for GitHub links. `scope.assignee_property` (a person property) and `scope.assignee_user_id` (a Notion user id) choose whose tickets are read, and `scope.exclude_statuses` leaves those statuses out (see [Which tickets are read](#which-tickets-are-read)) |
 | `masters` | `github`, `github_pr`, `github` | Who is right for `existence` (`github` or `tracker`), `status`, and `link` |
 | `status_map` | none | For each ticket state (`no_pr`, `draft`, `open_pr`, `landed`, `all_closed`), the statuses allowed. `set_to` is kept for a later version that writes |
 | `untracked_statuses` | none | Tickets in these statuses are never checked for status |
@@ -94,12 +104,12 @@ The first real run records every drift there is now as already reported, prints 
 | 0 | Wrote `state/harvest/pending.json` |
 | 1 | Nothing to do, a run is in progress, or the baseline was recorded |
 | 2 | Usage error |
-| 10 | Config error, or a configured repository does not exist or is not readable |
+| 10 | Config error, a configured repository does not exist or is not readable, or a search has more than the 1000 results GitHub returns |
 | 11 | `gh` is not logged in |
 | 12 | `gh` is missing or failed, or GitHub returned an error |
 | 13 | The tracker account: no Notion link in Codex, or the wrong name or workspace |
 | 14 | The data source lacks a configured property or status, or a property has the wrong type |
-| 15 | The adapter or Codex failed, or Notion said the ticket list has more rows but gave no cursor to read them |
+| 15 | The adapter or Codex failed, or Notion said a status has more tickets but gave no cursor to read them |
 | 16 | Anything else, such as a corrupt state file (the traceback goes to stderr) |
 
 When it stops with 10 or above, the reason stays in `state/harvest/stop.json`.
@@ -108,13 +118,13 @@ When it stops with 10 or above, the reason stays in `state/harvest/stop.json`.
 
 | Call | Count |
 |---|---|
-| GitHub GraphQL: the searches (open and recently closed issues, open and recently closed PRs, 100 each, newest first) and a check that each repository exists | 1 |
+| GitHub GraphQL: the searches (open and recently closed issues, open and recently closed PRs, 100 per page, newest first) and a check that each repository exists | 1, and one more per further page |
 | GitHub GraphQL: issues and PRs the searches did not return (linked or named in a ticket, or closed by an item in scope) that are not already closed in the cache, 50 per call | usually 0 or 1; on the first run, one per 50 such items |
 | GitHub GraphQL: the branch a merged PR went into, per stack level | 0 to 3 |
-| Tracker: `accounts`, `schema`, `list` | 3 |
+| Tracker: `accounts`, `schema`, `list` (one Notion query per status) | 3 |
 | Tracker: `get` (linked tickets that `list` left out), `find_by_url` (new items with no link; a miss is asked again the next day), `body` (tickets whose PR links must be checked; read again when the ticket changes) | 0 to 3 |
 
-Measured on one repository with 54 to 80 issues and PRs in scope: one GraphQL call costing 4 rate-limit points, so a run every 15 minutes uses under 400 points a day of the 5000 an hour. The precheck prints a warning when a search has more than 100 results. Each tracker call starts Codex; set the precheck timeout to 300 seconds. The first run is slower: 107 seconds measured on one bot, mostly Codex starting for the tracker calls. `last-run.json` keeps the counts of the last run.
+Measured on one repository with 54 to 80 issues and PRs in scope: one GraphQL call costing 4 rate-limit points, so a run every 15 minutes uses under 400 points a day of the 5000 an hour. Each tracker call starts Codex; set the precheck timeout to 300 seconds. The first run is slower: 107 seconds measured on one bot, mostly Codex starting for the tracker calls. `last-run.json` keeps the counts of the last run.
 
 ## Register the Automation
 

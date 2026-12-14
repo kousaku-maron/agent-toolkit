@@ -51,6 +51,7 @@ def ticket(tid, status="Not started", urls=(), body_urls=(), **extra):
 
 
 STATUSES = ["Not started", "In progress", "In review", "Done", "Archived", "Operating"]
+ASSIGNEE = "0000000000000000000000000000000a"  # fake_tracker.ASSIGNEE, every ticket's default assignee
 
 
 def base_config(adapter):
@@ -59,7 +60,9 @@ def base_config(adapter):
         "landed_bases": ["^main$", "^release/.+$"],
         "tracker": {"adapter": adapter, "codex": {"link_name": "Example", "workspace_name": "Example Inc."},
                     "data_source_id": "example-db", "title_property": "Name", "status_property": "Status",
-                    "url_properties": ["PR URL"], "scope": {"exclude_statuses": ["Archived"]}},
+                    "url_properties": ["PR URL"],
+                    "scope": {"exclude_statuses": ["Archived"], "assignee_property": "Assignee",
+                              "assignee_user_id": ASSIGNEE}},
         "status_map": {"no_pr": {"allowed": ["Not started", "In progress"], "set_to": "Not started"},
                        "draft": {"allowed": ["Not started", "In progress"], "set_to": "In progress"},
                        "open_pr": {"allowed": ["In progress", "In review"], "set_to": "In review"},
@@ -102,7 +105,8 @@ class BotHome(unittest.TestCase):
         self.write_config()
         self.gh = {"repos": [REPO], "items": [], "cost": 2}
         self.tracker = {"accounts": [{"name": "Example", "workspace": "Example Inc."}],
-                        "schema": {"properties": {"Name": "title", "Status": "status", "PR URL": "url"},
+                        "schema": {"properties": {"Name": "title", "Status": "status", "PR URL": "url",
+                                                  "Assignee": "person"},
                                    "status_options": STATUSES},
                         "tickets": [], "find": {}}
 
@@ -209,12 +213,24 @@ class StatusTest(BotHome):
         self.assertEqual(ev["items"][0]["pr_state"], "open")
         self.assertEqual(ev["links"][f"{REPO}#2"], {"ticket": T1, "by": "url", "route": "item_body"})
 
-    def test_a_ticket_past_row_100_is_listed_and_its_status_checked(self):
-        many = [ticket(f"{i:032x}", "Done") for i in range(1, 150)]
+    def test_a_ticket_past_row_100_of_its_status_is_listed_and_its_status_checked(self):
+        many = [ticket(f"{i:032x}", "Not started") for i in range(1, 150)]
         self.gh["items"] = [pr(2)]
         self.tracker["tickets"] = many + [ticket(T1, "Not started", urls=[gh_url(2)])]
         ev = self.events()[f"status_mismatch:{T1}:open_pr:Not started"]
         self.assertEqual(ev["links"][f"{REPO}#2"], {"ticket": T1, "by": "url", "route": "ticket"})
+
+    def test_only_tickets_assigned_to_the_user_are_read_one_status_at_a_time(self):
+        self.gh["items"] = [pr(2), pr(3)]
+        self.tracker["tickets"] = [ticket(T1, "Not started", urls=[gh_url(2)]),
+                                   ticket(T2, "Not started", urls=[gh_url(3)], assignee="b" * 32)]
+        events = self.events()
+        self.assertIn(f"status_mismatch:{T1}:open_pr:Not started", events)
+        self.assertIn(f"ticket_missing:{REPO}#3", events)  # its only link is on someone else's ticket
+        self.assertFalse(any(T2 in k for k in events))
+        lists = [c["payload"] for c in self.calls(self.tr_log) if c["op"] == "list"]
+        self.assertEqual(lists, [{"statuses": [s for s in STATUSES if s != "Archived"],
+                                  "assignee": {"property": "Assignee", "user_id": ASSIGNEE}}])
 
     def test_untracked_status_and_allowed_status_are_quiet(self):
         self.gh["items"] = [pr(2, body=tracker_url(T1)), pr(3, body=tracker_url(T2))]
@@ -395,6 +411,16 @@ class DecisionTest(BotHome):
 
 
 class ScopeTest(BotHome):
+    def test_a_search_over_one_page_is_read_to_its_end(self):
+        self.baseline()
+        self.gh["items"] = [issue(n) for n in range(1, 151)]
+        events = self.events()
+        self.assertIn(f"ticket_missing:{REPO}#150", events)
+        self.assertEqual(len([k for k in events if k.startswith("ticket_missing:")]), 150)
+        open_issues = [(q, a) for c in self.calls(self.gh_log) for q, a in zip(c["searches"], c["afters"])
+                       if "is:issue" in q and "is:open" in q]
+        self.assertEqual([a for _, a in open_issues], [0, 100])
+
     def test_ignore_records_without_waking(self):
         self.config["actions"] = {"ticket_missing": "ignore"}
         self.write_config()
@@ -585,11 +611,15 @@ class RunTest(BotHome):
         self.tracker["schema"]["status_options"] = ["Not started", "Done", "Archived", "Operating"]
         self.assertStop(14, "schema", "'In progress' is not a status")
 
-    def test_a_list_codex_cannot_page_stops_with_15(self):
-        self.tracker["tickets"] = [ticket(f"{i:032x}") for i in range(1, 102)]
+    def test_a_status_over_one_page_codex_cannot_page_stops_with_15(self):
+        self.tracker["tickets"] = [ticket(f"{i:032x}", "In review") for i in range(1, 102)]
         self.tracker["no_next_cursor"] = True
-        self.assertStop(15, "adapter", "list: notion.query-data-sources says data source Example DB has more rows "
-                                       "after the 100 read")
+        self.assertStop(15, "adapter", "list: status 'In review': notion.query-data-sources says data source "
+                                       "Example DB has more rows after the 100 read")
+
+    def test_a_search_over_githubs_result_cap_stops_with_10(self):
+        self.gh["issue_count"] = 1001
+        self.assertStop(10, "config", "GitHub returns at most 1000")
 
     def test_adapter_crash_stops_with_15(self):
         self.tracker["fail"] = {"find_by_url": "crash"}

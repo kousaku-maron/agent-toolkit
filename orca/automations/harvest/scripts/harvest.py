@@ -83,6 +83,8 @@ class Config:
     status_property: str
     url_properties: tuple
     exclude_statuses: tuple
+    assignee_property: str    # the person property that names whose tickets are read
+    assignee_user_id: str     # that person's Notion user id
     masters: dict             # field -> master
     status_map: dict          # ticket_state -> StatusRule
     untracked_statuses: tuple
@@ -99,7 +101,7 @@ _KNOWN = {
          "untracked_statuses", "actions", "ask_from", "state_dir"},
     "tracker": {"adapter", "codex", "data_source_id", "title_property", "status_property", "url_properties", "scope"},
     "tracker.codex": {"home", "link_name", "workspace_name"},
-    "tracker.scope": {"exclude_statuses"},
+    "tracker.scope": {"exclude_statuses", "assignee_property", "assignee_user_id"},
 }
 
 
@@ -237,6 +239,9 @@ def parse_config(data, home):
         if data_source_id and not re.fullmatch(r"[0-9a-f]{32}", data_source_id.replace("-", "").lower()):
             problems.append(f"tracker.data_source_id: not a UUID: {data_source_id}")
         text("tracker.codex", "link_name", required=True)
+    assignee_user_id = text("tracker.scope", "assignee_user_id", required=True)
+    if assignee_user_id and not re.fullmatch(r"[0-9a-f]{32}", assignee_user_id.replace("-", "").lower()):
+        problems.append(f"tracker.scope.assignee_user_id: not a UUID: {assignee_user_id}")
 
     cfg = Config(
         repositories=tuple(repos),
@@ -251,6 +256,8 @@ def parse_config(data, home):
         status_property=text("tracker", "status_property", required=True),
         url_properties=strings(section("tracker").get("url_properties"), "tracker.url_properties"),
         exclude_statuses=strings(section("tracker.scope").get("exclude_statuses"), "tracker.scope.exclude_statuses"),
+        assignee_property=text("tracker.scope", "assignee_property", required=True),
+        assignee_user_id=assignee_user_id.lower(),
         masters=masters,
         status_map=status_map,
         untracked_statuses=strings(data.get("untracked_statuses"), "untracked_statuses"),

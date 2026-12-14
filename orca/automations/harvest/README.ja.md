@@ -4,7 +4,7 @@
 
 Orca Bot の Automation で、トラッカーのチケット（まずは Notion）と GitHub の issue・PR を結びつけ、食い違っているところ（ずれ）を見つけて、Orca の item でオーナーに聞く。名前は、あちこちから物を集めてくる群れから取った。
 
-- precheck（LLM なし）を定期的に動かす。範囲内の issue と PR を GitHub GraphQL の 1 回の呼び出しで読み、チケットをトラッカーの adapter で読み、issue・PR をそれぞれ高々 1 つのチケットに結びつけ、`existence`・`status`・`link` の 3 つのフィールドでずれを計算する。
+- precheck（LLM なし）を定期的に動かす。範囲内の issue と PR を GitHub GraphQL の検索で最後のページまで読み、オーナー担当のチケットをトラッカーの adapter で読み、issue・PR をそれぞれ高々 1 つのチケットに結びつけ、`existence`・`status`・`link` の 3 つのフィールドでずれを計算する。
 - Automation のエージェントは新しいずれがあるときだけ起きる。`skills/harvest/SKILL.md` に従い、チケットのない item を AI で結びつけてみてから、残りを Orca の item でオーナーに聞く。
 - この版は読むだけ。チケット・issue・PR を変えることはない。ずれの種類ごとの action は `notify` か `ignore` だけ。
 
@@ -19,6 +19,16 @@ Orca Bot の Automation で、トラッカーのチケット（まずは Notion�
 | `url` | precheck が毎回 URL から見つける | `observed.json` |
 
 precheck は、範囲内の issue・PR、チケットに結びついたもの、一覧のチケットが名前を挙げているものを、検索の外でも読む。URL の経路（強い順）: item の本文にチケットの URL がある。チケットの URL プロパティか本文に item の URL がある。adapter の `find_by_url` がチケットの中に item の URL を見つけた。issue を閉じる PR がそのチケットに結びついている。PR が閉じる issue がそのチケットに結びついている。設定した data source の行だけを数える。URL が 2 つのチケットを指すとき、またはオーナーの結びつきと食い違うときは `link_conflict` になる。
+
+## 読むチケット
+
+`list` は、`tracker.scope.assignee_property` に `tracker.scope.assignee_user_id` が入っているチケットだけを読む。ステータスごとに Notion へ 1 回問い合わせる。対象は data source のすべてのステータスから `tracker.scope.exclude_statuses` を除いたもの。data source に作成日時のプロパティがあれば、新しい順に並べる。あるステータスのチケットが 1 回の答えに入りきらず、Notion が続きのカーソルを返さないときは、precheck はそのステータスの名前を書いて 15 で止まる。ステータスの一部だけで続けることはない。`Done` のように増える一方のステータスは、いずれこの上限に届く。そのときは `exclude_statuses` に足す。
+
+他の人の担当、担当なし、除いたステータスのチケットは一覧に入らない。ただし item の本文が名前を挙げたチケットと、オーナーか AI が結びつけたチケットは、precheck が個別に取りに行く。この範囲では次のずれを見落とす。
+
+- そのようなチケットだけが URL プロパティか本文で結びつけている範囲内の issue・PR は、URL の結びつきができない。`find_by_url` が見つけない限り、`ticket_missing` か `merged_without_ticket` になる。例: オーナーの PR を、同僚のチケットだけがリンクしている。
+- 一覧に入らないチケットは、オーナーの item が結びついていても `status_mismatch`、`all_prs_closed`、`pr_link_missing` を確かめない。確かめるのは `ticket_gone` だけ。
+- `issue_missing`（`masters.existence: tracker`）は、オーナー担当のチケットだけが対象になる。
 
 ## ずれの種類
 
@@ -69,7 +79,7 @@ orca/automations/harvest/install.sh ~/.orca/bots/<bot>
 | `repositories.<OWNER/REPO>` | なし（必須） | `issues` と `prs` は範囲を決める検索修飾子（既定は `assignee:@me` と `author:@me`。`""` は読まない）。`exclude_prs` は見ない PR 番号。`window_days`（14）はその日数以内に閉じた issue、閉じた・マージされた PR を読む |
 | `landed_bases` | `^main$` | マージされた PR が landed になるブランチの正規表現 |
 | `follow_parent_pr` | `"true"` | ほかの PR のブランチにマージされた PR は、その PR の状態に従う |
-| `tracker` | なし（必須） | adapter、Codex の連携、data source、プロパティ名。`url_properties` から GitHub のリンクを読む。`scope.exclude_statuses` のチケットは読まない |
+| `tracker` | なし（必須） | adapter、Codex の連携、data source、プロパティ名。`url_properties` から GitHub のリンクを読む。`scope.assignee_property`（person プロパティ）と `scope.assignee_user_id`（Notion のユーザー ID）で、誰のチケットを読むかを決める。`scope.exclude_statuses` のステータスは読まない（[読むチケット](#読むチケット) を参照） |
 | `masters` | `github`、`github_pr`、`github` | `existence`（`github` か `tracker`）、`status`、`link` のそれぞれで、どちらが正しいか |
 | `status_map` | なし | チケットの状態（`no_pr`、`draft`、`open_pr`、`landed`、`all_closed`）ごとに許すステータス。`set_to` は書き込む後の版のために残している |
 | `untracked_statuses` | なし | このステータスのチケットはステータスを見ない |
@@ -94,12 +104,12 @@ python3 scripts/harvest/precheck.py --home .             # baseline
 | 0 | `state/harvest/pending.json` を書いた |
 | 1 | 何もない、処理中、または baseline を記録した |
 | 2 | 使い方の誤り |
-| 10 | 設定の誤り、または設定したリポジトリがない・読めない |
+| 10 | 設定の誤り、設定したリポジトリがない・読めない、または検索の結果が GitHub の返す上限 1000 件を超えた |
 | 11 | `gh` が未ログイン |
 | 12 | `gh` がない・失敗した、または GitHub がエラーを返した |
 | 13 | トラッカーのアカウント: Codex に Notion 連携がない、名前かワークスペースが違う |
 | 14 | data source に設定したプロパティかステータスがない、またはプロパティの型が違う |
-| 15 | adapter か Codex が失敗した。または Notion がチケット一覧の続きがあると言ったのに、続きを読むカーソルを返さなかった |
+| 15 | adapter か Codex が失敗した。または Notion があるステータスのチケットに続きがあると言ったのに、続きを読むカーソルを返さなかった |
 | 16 | それ以外。状態ファイルが壊れたときなど（traceback は stderr に出る） |
 
 10 以上で止まったときは、理由が `state/harvest/stop.json` に残る。
@@ -108,13 +118,13 @@ python3 scripts/harvest/precheck.py --home .             # baseline
 
 | 呼び出し | 回数 |
 |---|---|
-| GitHub GraphQL: 検索（開いた issue、最近閉じた issue、開いた PR、最近閉じた PR。各 100 件、新しい順）と、各リポジトリがあるかの確認 | 1 |
+| GitHub GraphQL: 検索（開いた issue、最近閉じた issue、開いた PR、最近閉じた PR。1 ページ 100 件、新しい順）と、各リポジトリがあるかの確認 | 1。続きのページごとに 1 増える |
 | GitHub GraphQL: 検索に出なかった issue・PR（結びついたもの、チケットが名前を挙げたもの、範囲内の item が閉じるもの）のうち、キャッシュでまだ閉じていないもの。1 回 50 件 | ふつうは 0 か 1。初回は 50 件ごとに 1 |
 | GitHub GraphQL: マージされた PR の行き先のブランチ（積み重ねの 1 段ごと） | 0〜3 |
-| トラッカー: `accounts`、`schema`、`list` | 3 |
+| トラッカー: `accounts`、`schema`、`list`（ステータスごとに Notion へ 1 回問い合わせる） | 3 |
 | トラッカー: `get`（`list` に出ない結びつき先）、`find_by_url`（結びつきのない新しい item。見つからなければ翌日にもう一度）、`body`（PR のリンクを確かめるチケット。チケットが変わったら読み直す） | 0〜3 |
 
-範囲内の issue・PR が 54〜80 件のリポジトリ 1 つで測ると、GraphQL 1 回で 4 ポイントだった。15 分ごとに動かしても 1 日 400 ポイント未満で、上限は 1 時間 5000。検索の結果が 100 件を超えると precheck が警告を出す。トラッカーの呼び出しは毎回 Codex を起動するので、precheck の制限時間は 300 秒にする。初回は遅く、ある bot で 107 秒かかった。ほとんどはトラッカーの呼び出しで Codex が起動する時間。`last-run.json` に直近の実行の回数が残る。
+範囲内の issue・PR が 54〜80 件のリポジトリ 1 つで測ると、GraphQL 1 回で 4 ポイントだった。15 分ごとに動かしても 1 日 400 ポイント未満で、上限は 1 時間 5000。トラッカーの呼び出しは毎回 Codex を起動するので、precheck の制限時間は 300 秒にする。初回は遅く、ある bot で 107 秒かかった。ほとんどはトラッカーの呼び出しで Codex が起動する時間。`last-run.json` に直近の実行の回数が残る。
 
 ## Automation の登録
 

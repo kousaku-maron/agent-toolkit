@@ -4,9 +4,10 @@
     FAKE_TRACKER_FIXTURE=fixture.json FAKE_TRACKER_LOG=calls.jsonl fake_tracker.py --home DIR list
 
 The fixture holds "accounts", "schema" ({"properties", "status_options"}), "tickets" ([{id, title, status,
-urls?, body_urls?, updated_at?, in_data_source?}]), "find" ({url: [ids]}), "fail" ({op: {"kind",
+assignee?, urls?, body_urls?, updated_at?, in_data_source?}]), "find" ({url: [ids]}), "fail" ({op: {"kind",
 "message"}} or {op: "crash"}), and "no_next_cursor" (true: a rows page that has more gives no cursor).
-Each op is appended to the log as {"op", "payload"}. `list` reads its rows through notion_codex's query_rows.
+Each op is appended to the log as {"op", "payload"}. `list` reads the tickets assigned to the payload's user,
+one status at a time, through notion_codex's query_rows. A ticket's assignee defaults to ASSIGNEE.
 """
 import json
 import os
@@ -16,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from notion_codex import QUERY, Failure, NotionSession, emit_error  # noqa: E402
 
 DATA_SOURCE = "Example DB"
+ASSIGNEE = "0000000000000000000000000000000a"
 URL_PATTERN = r"https://tracker\.example/t/(?P<id>[0-9a-f]{32})"
 
 
@@ -43,9 +45,17 @@ class Rows:
         return json.dumps(out)
 
 
-def listed(fx, rows):
-    session = NotionSession(Rows(rows, fx.get("no_next_cursor")), "Example", DATA_SOURCE, {QUERY})
-    return session.query_rows({"mode": "rows", "limit": 100})
+def listed(fx, tickets, payload):
+    out = []
+    for status in payload["statuses"]:
+        rows = [ticket(t) for t in tickets if t.get("in_data_source", True) and t["status"] == status
+                and t.get("assignee", ASSIGNEE) == payload["assignee"]["user_id"]]
+        session = NotionSession(Rows(rows, fx.get("no_next_cursor")), "Example", DATA_SOURCE, {QUERY})
+        try:
+            out += session.query_rows({"mode": "rows", "limit": 100})
+        except Failure as e:
+            raise Failure(e.kind, f"status {status!r}: {e}") from None
+    return out
 
 
 def main(argv):
@@ -69,8 +79,7 @@ def main(argv):
         out = dict(fx["schema"], url_pattern=URL_PATTERN)
     elif op == "list":
         try:
-            out = {"tickets": listed(fx, [ticket(t) for t in tickets.values() if t.get("in_data_source", True)
-                                          and t["status"] not in payload.get("exclude_statuses", [])])}
+            out = {"tickets": listed(fx, list(tickets.values()), payload)}
         except Failure as e:
             return emit_error(e.kind, str(e), 1)
     elif op == "get":

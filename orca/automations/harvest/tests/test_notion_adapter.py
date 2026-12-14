@@ -13,10 +13,13 @@ from notion_codex import Refused  # noqa: E402
 REPO = "example-org/example-app"
 SOURCE = "1234abcd-0000-0000-0000-000000000000"
 P1, P2, P3 = "a" * 32, "b" * 32, "c" * 32
+USER = "0000000000000000000000000000000a"
+SCOPE = {"property": "Assignee", "user_id": USER}
 CFG = harvest.parse_config({
     "repositories": {REPO: {}},
     "tracker": {"codex": {"link_name": "Example"}, "data_source_id": SOURCE, "title_property": "Name",
-                "status_property": "Status", "url_properties": ["PR URL"]},
+                "status_property": "Status", "url_properties": ["PR URL"],
+                "scope": {"assignee_property": "Assignee", "assignee_user_id": USER}},
 }, "/bot")
 PR_URL = f"https://github.com/{REPO}/pull/7"
 
@@ -34,6 +37,8 @@ class FakeServer:
         schema = {"Name": {"name": "Name", "type": "title"},
                   "Status": {"name": "Status", "type": "status", "options": [{"name": "Not started"}, {"name": "Done"}]},
                   "PR URL": {"name": "PR URL", "type": "url"},
+                  "Assignee": {"name": "Assignee", "type": "person"},
+                  "Created": {"name": "Created", "type": "created_time"},
                   "Edited": {"name": "Edited", "type": "last_edited_time"}}
         self.pages = {
             f"collection://{SOURCE}": json.dumps({"text": f"<data-source-state>{json.dumps({'schema': schema})}"
@@ -45,6 +50,7 @@ class FakeServer:
         self.rows = [{"url": f"https://app.notion.com/p/{P1}", "Name": "Login fix", "Status": "Not started",
                       "PR URL": PR_URL, "Edited": "2026-12-01T00:00:00Z"}]
         self.calls = []
+        self.next_cursor = True
 
     def links(self, app):
         return [{"link_name": "Example", "link_id": "L1", "profile_workspace_name": "Example Inc."}]
@@ -61,7 +67,7 @@ class FakeServer:
             start = int(args["data"].get("start_cursor") or 0)
             end = start + args["data"]["limit"]
             out = {"results": self.rows[start:end], "has_more": end < len(self.rows)}
-            if out["has_more"]:
+            if out["has_more"] and self.next_cursor:
                 out["next_cursor"] = str(end)
             return json.dumps(out)
         if tool == notion_adapter.SEARCH:
@@ -86,21 +92,40 @@ class AdapterTest(unittest.TestCase):
             self.assertEqual(harvest.normalize_ticket_id(pattern.search(url).group("id")), P1, url)
 
     def test_list_reads_rows_with_url_properties_and_updated_at(self):
-        tickets = self.n.list(["Archived"])["tickets"]
+        tickets = self.n.list(["Not started"], SCOPE)["tickets"]
         self.assertEqual(tickets, [{"id": P1, "url": f"https://app.notion.com/p/{P1}", "title": "Login fix",
                                     "status": "Not started", "urls": [PR_URL], "updated_at": "2026-12-01T00:00:00Z",
                                     "in_data_source": True}])
         query = next(a for t, a in self.server.calls if t == notion_adapter.QUERY)["data"]
-        self.assertEqual(query["filter"]["filters"][0]["value"], {"type": "is_option", "value": "Archived"})
         self.assertIn("Edited", query["filter_properties"])
+
+    def test_list_queries_each_status_for_the_assignee_newest_first(self):
+        self.n.list(["Not started", "In review"], SCOPE)
+        queries = [a["data"] for t, a in self.server.calls if t == notion_adapter.QUERY]
+        self.assertEqual([q["filter"] for q in queries], [
+            {"type": "group", "operator": "and", "filters": [
+                {"type": "property", "property": "Assignee", "propertyType": "person", "operator": "person_contains",
+                 "value": {"type": "exact", "value": f"user://{USER}"}},
+                {"type": "property", "property": "Status", "propertyType": "status", "operator": "status_is",
+                 "value": {"type": "is_option", "value": status}}]} for status in ("Not started", "In review")])
+        self.assertEqual({json.dumps(q["sort"]) for q in queries},
+                         {json.dumps([{"property": "Created", "direction": "descending"}])})
 
     def test_list_reads_every_page_with_the_same_query(self):
         self.server.rows = [{"url": f"https://app.notion.com/p/{i:032x}", "Name": f"T{i}", "Status": "Not started"}
                             for i in range(1, 151)]
-        tickets = self.n.list(["Archived"])["tickets"]
+        tickets = self.n.list(["Not started"], SCOPE)["tickets"]
         self.assertEqual([t["id"] for t in tickets], [f"{i:032x}" for i in range(1, 151)])
         first, second = [a["data"] for t, a in self.server.calls if t == notion_adapter.QUERY]
         self.assertEqual(second, dict(first, start_cursor="100"))
+
+    def test_a_status_codex_cannot_page_fails_naming_the_status(self):
+        self.server.rows = [{"url": f"https://app.notion.com/p/{i:032x}"} for i in range(1, 102)]
+        self.server.next_cursor = False
+        with self.assertRaises(notion_adapter.Failure) as e:
+            self.n.list(["Not started"], SCOPE)
+        self.assertIn(f"status 'Not started': notion.query-data-sources says data source {SOURCE} has more rows "
+                      "after the 100 read", str(e.exception))
 
     def test_get_marks_missing_pages_and_pages_outside_the_data_source(self):
         got = {t["id"]: t for t in self.n.get([P1, P2, "d" * 32])["tickets"]}

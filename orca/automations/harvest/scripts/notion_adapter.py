@@ -9,7 +9,8 @@ notion.query-data-sources, and notion.search are ever called, so nothing in Noti
     accounts      {}                              -> {"accounts": [{"name", "workspace"}]}
     schema        {}                              -> {"properties": {name: type}, "status_options": [...],
                                                       "url_pattern": regex with an (?P<id>) group}
-    list          {"exclude_statuses": [...]}     -> {"tickets": [Ticket]}
+    list          {"statuses": [...],             -> {"tickets": [Ticket]} assigned to the user, one query per
+                   "assignee": {"property", "user_id"}}   status; more than one page of a status fails
     get           {"ids": [...]}                  -> {"tickets": [Ticket | {"id", "missing": true}]}
     body          {"ids": [...]}                  -> {"bodies": {id: {"text", "urls"}}}
     find_by_url   {"urls": [...]}                 -> {"ids": {url: [ticket ids whose page has that URL]}}
@@ -45,12 +46,14 @@ class Notion(NotionSession):
         super().__init__(server, cfg.link_name, cfg.data_source_id, ALLOWED_TOOLS)
         self.cfg = cfg
         self._pages = {}
-        self._edited = None
+        self._schema = None
 
     def raw_schema(self):
-        page = self.fetch_json(f"collection://{self.data_source_id}")
-        state = tagged_json(page.get("text", ""), "data-source-state") or {}
-        return {p.get("name", name): p for name, p in (state.get("schema") or {}).items()}
+        if self._schema is None:
+            page = self.fetch_json(f"collection://{self.data_source_id}")
+            state = tagged_json(page.get("text", ""), "data-source-state") or {}
+            self._schema = {p.get("name", name): p for name, p in (state.get("schema") or {}).items()}
+        return self._schema
 
     def schema(self):
         props = self.raw_schema()
@@ -58,11 +61,13 @@ class Notion(NotionSession):
         return {"properties": {name: p.get("type") for name, p in props.items()},
                 "status_options": option_names(status), "url_pattern": URL_PATTERN}
 
+    def property_of_type(self, kind):
+        """The name of the data source's first property of this type, or ""."""
+        return next((n for n, p in self.raw_schema().items() if p.get("type") == kind), "")
+
     def edited_property(self):
-        """The name of a last_edited_time property, read as updated_at, or ""."""
-        if self._edited is None:
-            self._edited = next((n for n, p in self.raw_schema().items() if p.get("type") == "last_edited_time"), "")
-        return self._edited
+        """The last_edited_time property, read as updated_at, or ""."""
+        return self.property_of_type("last_edited_time")
 
     def ticket(self, page_id, props, in_data_source, extra_urls=()):
         c = self.cfg
@@ -72,19 +77,31 @@ class Notion(NotionSession):
                 "updated_at": str(props.get(self.edited_property(), "") if self.edited_property() else ""),
                 "in_data_source": in_data_source}
 
-    def list(self, exclude_statuses):
+    def list(self, statuses, assignee):
+        """The tickets assigned to the user, one rows query per status, newest first when the data source has a
+        created_time property."""
         c = self.cfg
-        filters = [{"type": "property", "property": c.status_property, "propertyType": "status",
-                    "operator": "status_is_not", "value": {"type": "is_option", "value": s}} for s in exclude_statuses]
         wanted = [c.title_property, c.status_property] + list(c.url_properties)
         if self.edited_property():
             wanted.append(self.edited_property())
-        data = {"mode": "rows", "data_source_url": f"collection://{c.data_source_id}", "limit": 100,
-                "filter_properties": wanted}
-        if filters:
-            data["filter"] = {"type": "group", "operator": "and", "filters": filters}
-        return {"tickets": [self.ticket(normalize_id(r["url"]), r, True)
-                            for r in self.query_rows(data) if r.get("url") and normalize_id(r["url"])]}
+        person = {"type": "property", "property": assignee["property"], "propertyType": "person",
+                  "operator": "person_contains", "value": {"type": "exact", "value": f"user://{assignee['user_id']}"}}
+        tickets = []
+        for status in statuses:
+            data = {"mode": "rows", "data_source_url": f"collection://{c.data_source_id}", "limit": 100,
+                    "filter_properties": wanted,
+                    "filter": {"type": "group", "operator": "and", "filters": [person, {
+                        "type": "property", "property": c.status_property, "propertyType": "status",
+                        "operator": "status_is", "value": {"type": "is_option", "value": status}}]}}
+            if self.property_of_type("created_time"):
+                data["sort"] = [{"property": self.property_of_type("created_time"), "direction": "descending"}]
+            try:
+                rows = self.query_rows(data)
+            except Failure as e:
+                raise Failure(e.kind, f"status {status!r}: {e}") from None
+            tickets += [self.ticket(normalize_id(r["url"]), r, True)
+                        for r in rows if r.get("url") and normalize_id(r["url"])]
+        return {"tickets": tickets}
 
     def page(self, page_id):
         """The fetched text of a page, or None when Notion says it does not exist. Cached for this process.
@@ -173,7 +190,7 @@ def dispatch(n, op, payload):
         except ToolError as e:
             raise Failure("schema", f"cannot read data source {n.data_source_id}: {e}") from None
     if op == "list":
-        return n.list(payload.get("exclude_statuses") or [])
+        return n.list(payload.get("statuses") or [], payload["assignee"])
     if op == "get":
         return n.get(payload.get("ids") or [])
     if op == "body":
