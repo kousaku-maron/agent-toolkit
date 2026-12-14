@@ -6,29 +6,58 @@
     ledger.py [--home DIR] unlink <item>                     drop the owner's or AI's record; URLs decide again
     ledger.py [--home DIR] ai-link <item> <ticket> <reason>  the agent: clearly the same work
     ledger.py [--home DIR] reject-ai <item>                  the owner: the AI link is wrong; never offer it again
+    ledger.py [--home DIR] import <normalized.jsonl>        another bot's owner and AI links (normalized.py)
     ledger.py [--home DIR] show
 
 <item> is OWNER/REPO#N or a GitHub issue or PR URL. <ticket> is a ticket id or URL.
 A link by the owner or the AI wins over what the precheck finds from URLs.
+import adds the owner and ai links of the file and skips url links, which the precheck finds itself. Only an
+owner link replaces a recorded AI link; it never adds an AI link the owner rejected. Running it again changes nothing.
 """
 import json
-import re
 import sys
 
 import harvest
+import normalized
 
 USAGE = __doc__.split("\n\n", 1)[1]
-
-
-def ticket_ref(text):
-    """A ticket id from an id or a URL: the last 32-hex run when there is one (Notion), else the text."""
-    runs = re.findall(r"[0-9a-f]{32}", text.replace("-", "").lower())
-    return runs[-1] if runs else harvest.normalize_ticket_id(text.strip())
 
 
 def find(links, key):
     """The key decisions.json already uses for this item, compared without case, or key."""
     return next((k for k in links if k.lower() == key.lower()), key)
+
+
+def import_links(state, decisions, path):
+    try:
+        snap = normalized.read(path)
+    except normalized.FormatError as e:
+        print(e, file=sys.stderr)
+        return 2
+    links, rejected = decisions["links"], decisions["rejected"]
+    counts = {"imported": 0, "kept": 0, "differs": 0, "rejected": 0, "url": 0}
+    now = harvest.now_iso()
+    for link in snap.links:
+        key = find(links, link.item)
+        if link.by == "url":
+            counts["url"] += 1
+        elif key in links and not (link.by == "owner" and links[key].get("by") == "ai"):
+            same = links[key].get("ticket") == link.ticket
+            counts["kept" if same else "differs"] += 1
+            if not same:
+                print(f"kept {key} -> {links[key].get('ticket')} ({links[key].get('by')}); "
+                      f"the file says {link.ticket} ({link.by})")
+        elif link.by == "ai" and link.ticket in rejected.get(find(rejected, link.item), []):
+            counts["rejected"] += 1
+        else:
+            links[key] = {"ticket": link.ticket, "by": link.by, "at": now}
+            if link.by == "ai":
+                links[key]["reason"] = link.reason or "imported"
+            counts["imported"] += 1
+    if counts["imported"]:
+        harvest.write_json(state.decisions, decisions)
+    print(json.dumps(counts))
+    return 0
 
 
 def main(argv):
@@ -43,6 +72,8 @@ def main(argv):
     if cmd == "show" and not args:
         print(json.dumps(decisions, ensure_ascii=False, indent=2))
         return 0
+    if cmd == "import" and len(args) == 1:
+        return import_links(state, decisions, args[0])
     arity = {"link": 2, "none": 1, "unlink": 1, "ai-link": 3, "reject-ai": 1}
     if arity.get(cmd) != len(args):
         return harvest.usage_exit(USAGE)
@@ -55,7 +86,7 @@ def main(argv):
     now = harvest.now_iso()
 
     if cmd == "link":
-        links[key] = {"ticket": ticket_ref(args[1]), "by": "owner", "at": now}
+        links[key] = {"ticket": harvest.ticket_ref(args[1]), "by": "owner", "at": now}
     elif cmd == "none":
         links[key] = {"ticket": None, "by": "owner", "at": now}
     elif cmd == "unlink":
@@ -64,7 +95,7 @@ def main(argv):
             return 1
         del links[key]
     elif cmd == "ai-link":
-        ticket = ticket_ref(args[1])
+        ticket = harvest.ticket_ref(args[1])
         if current and current.get("by") == "owner":
             print(f"{key} is linked by the owner; an AI link does not replace it", file=sys.stderr)
             return 1

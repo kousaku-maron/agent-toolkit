@@ -311,6 +311,12 @@ def normalize_ticket_id(value):
     return str(value).replace("-", "").lower()
 
 
+def ticket_ref(text):
+    """A ticket id from an id or a URL: the last 32-hex run when there is one (Notion), else the text."""
+    runs = re.findall(r"[0-9a-f]{32}", text.replace("-", "").lower())
+    return runs[-1] if runs else normalize_ticket_id(text.strip())
+
+
 # ---------------------------------------------------------------- state files
 
 class State:
@@ -320,6 +326,7 @@ class State:
         self.dir = state_dir
         for name in self.FILES:
             setattr(self, name.replace("-", "_"), os.path.join(state_dir, f"{name}.json"))
+        self.snapshot = os.path.join(state_dir, "snapshot.jsonl")  # precheck.py --shadow
 
 
 def read_json(path, default=None):
@@ -330,14 +337,17 @@ def read_json(path, default=None):
         return default
 
 
-def write_json(path, data):
+def write_text(path, text):
     """Writes atomically: a temp file in the same folder, then os.replace."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.write("\n")
+        f.write(text)
     os.replace(tmp, path)
+
+
+def write_json(path, data):
+    write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
 def remove(path):

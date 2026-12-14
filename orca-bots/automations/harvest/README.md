@@ -128,6 +128,48 @@ orca automations create --bot <bot> --name "Harvest" \
 
 `automation-precheck.sh` wakes the agent only for new drift, or when the precheck has newly stopped. The agent tells you the stop reason once.
 
+## Shadow runs and comparison
+
+To check harvest against another bot that does the same job, run it in shadow mode beside that bot and compare the two every day.
+
+```bash
+python3 scripts/harvest/precheck.py --home <bot home> --shadow
+```
+
+- A shadow run reads GitHub and the tracker like a normal run and writes `snapshot.jsonl` in the state dir: the links and the drift there is now, and the API counts of the run.
+- It never writes `pending.json` or `stop.json`, and it never exits 0, so used as the Automation's precheck it never wakes the agent. A stop is printed and exits with its code.
+- Give it its own `state_dir` in `config/harvest.yaml`, such as `state/harvest-shadow`. A shadow run refuses a state dir that live runs use, and a live run refuses one that shadow runs used.
+- The snapshot also has links of items outside the searches that a decision or a ticket names, such as old closed issues.
+- Register it as an Automation with `--precheck "<bot home>/scripts/harvest/precheck.py --home <bot home> --shadow"`. The prompt never runs.
+
+`ledger.py import <file>` adds the `owner` and `ai` links of a normalized file to `decisions.json`, so both bots start from the same decisions. It skips `url` links, which the precheck finds itself. Only an `owner` link replaces a recorded `ai` link. It keeps every other recorded link (it prints each one that differs) and never adds an AI link you rejected, so running it again changes nothing. On a live run, each imported `ai` link is reported once as `link_ai_unconfirmed`.
+
+`compare.py <old.jsonl> <new.jsonl>` prints each side's run time and API counts. For links (item, ticket, `by`) and for drift (kind, subject) it prints the agreement, |common| / |union|, and every entry that only one side has. Drift only the old side has may be drift harvest misses. Drift only the new side has is new detection or a false report. Item keys compare without case, and ticket ids without case or dashes.
+
+### Normalized JSONL
+
+UTF-8, one JSON object per line. Blank lines are skipped and unknown fields are ignored. `scripts/normalized.py` defines it, and both `compare.py` and `ledger.py import` reject a malformed line with its line number.
+
+```json
+{"type": "run", "at": "2026-12-14T01:00:00+00:00", "github_calls": 1, "tracker_calls": 5}
+{"type": "link", "item": "example-org/example-app#34", "ticket": "3f2a...", "by": "url"}
+{"type": "link", "item": "example-org/example-app#35", "ticket": null, "by": "owner"}
+{"type": "link", "item": "example-org/example-app#36", "ticket": "4b1c...", "by": "ai", "reason": "same login fix"}
+{"type": "drift", "kind": "status_mismatch", "subject": "3f2a..."}
+{"type": "drift", "kind": "ticket_missing", "subject": "example-org/example-app#37"}
+```
+
+| Field | Value |
+|---|---|
+| `item` | `OWNER/REPO#N`, or a GitHub issue or PR URL |
+| `ticket` | The ticket id or URL, or `null` only with `by: owner` (the item has no ticket on purpose). One link line per item |
+| `by` | `owner` (a person decided), `ai` (an agent decided), or `url` (found from URLs on every run) |
+| `kind` | One of the [drift kinds](#drift-kinds) |
+| `subject` | The ticket id or URL for `issue_missing`, `ticket_gone`, `status_mismatch`, `all_prs_closed`, and `pr_link_missing`; the item for the other kinds |
+| `run` | At most one line. `compare.py` prints `no run line` without it |
+
+A ticket with several drifts of one kind, such as `pr_link_missing` for two PRs, counts once.
+
 ## pending.json
 
 ```json
@@ -167,6 +209,7 @@ All in `state/harvest/`. Each file has one writer.
 | `processing.json` | `state.py claim` | The events the agent is working on |
 | `stop.json` | the precheck | Why it stopped, and whether the agent told you |
 | `last-run.json` | the precheck | Counts, API calls, and time of the last run |
+| `snapshot.jsonl` | `precheck.py --shadow` only | The links, drift, and API counts of the last shadow run (see [Normalized JSONL](#normalized-jsonl)) |
 
 ## Tracker adapters
 
