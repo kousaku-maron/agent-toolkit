@@ -218,7 +218,7 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
 ## テスト
 
 ```bash
-./dev/test-harvest.sh
+./orca-bots/automations/harvest/tests/test-harvest.sh
 ```
 
 GitHub も Notion も呼ばない。`gh` の代わりに `tests/fake_gh.py`、adapter の代わりに `tests/fake_tracker.py`、Codex の代わりにメモリ上のサーバーを使う。

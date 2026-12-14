@@ -77,23 +77,17 @@ check_hits() {
   done
 }
 
-# The files a commit would carry: tracked plus untracked-but-not-ignored, or
-# every file when <repo-root> is not a git work tree. Symlinks are skipped:
-# their content belongs to the file they point at.
+. "$SCRIPT_DIR/lib/repo-files.sh"
 FILES=()
-if [[ "$(git rev-parse --show-toplevel 2>/dev/null || true)" == "$(pwd -P)" ]]; then
-  list_files() { git -c core.quotePath=false ls-files --cached --others --exclude-standard; }
-else
-  list_files() { find . -name .git -prune -o -type f -print | sed 's|^\./||'; }
-fi
-while IFS= read -r f; do
-  if [[ -f "$f" && ! -L "$f" ]]; then FILES+=("$f"); fi
-done < <(list_files | LC_ALL=C sort -u)
-
+while IFS= read -r f; do FILES+=("$f"); done < <(repo_files)
 if [[ ${#FILES[@]} -eq 0 ]]; then
   echo "check-repo: no files found under $ROOT." >&2
   exit 1
 fi
+TEST_ENTRIES=()
+for f in "${FILES[@]}"; do
+  if [[ "$f" =~ $TEST_ENTRY_RE ]]; then TEST_ENTRIES+=("$f"); fi
+done
 
 # Shell scripts: a .sh name or a bash/sh shebang, in any directory.
 SHELL_FILES=()
@@ -184,31 +178,56 @@ nonportable "(^|[^[:alnum:]_])[d]ate$ARGS(-[a-zA-Z]*d|--date)" "BSD date cannot 
 nonportable '\[\[[[:space:]]+-[v][[:space:]]' "the -v test needs Bash 4.2; test \"\${name+set}\" instead"
 nonportable "(^|[^[:alnum:]_])[s]tat$ARGS-[a-zA-Z]*c" "BSD stat takes a different format flag than GNU stat; read a size with wc, or compare times with find -newer"
 
-# Rule 4: every test-*.sh in dev/ and pstack-out-of-tree/dev/ runs itself, and
+# Rule 4: every test entry point runs itself, and
 # every script it starts through `#!/usr/bin/env bash`, under /bin/bash (Bash 3.2
 # on macOS), even on CI runners where a newer bash comes first on PATH.
-for t in dev/test-*.sh pstack-out-of-tree/dev/test-*.sh; do
-  [[ -f "$t" ]] || continue
+for t in ${TEST_ENTRIES[@]+"${TEST_ENTRIES[@]}"}; do
   grep -qE '^[[:space:]]*(\.|source)[[:space:]].*lib/system-bash\.sh' "$t" \
-    || fail "$t does not run under /bin/bash. Source dev/lib/system-bash.sh through \$SCRIPT_DIR right after it sets SCRIPT_DIR (AGENTS.md rule 4)."
+    || fail "$t does not run under /bin/bash. Source the root dev/lib/system-bash.sh through \$SCRIPT_DIR right after it sets SCRIPT_DIR (AGENTS.md rule 4)."
 done
 
-# Rule 6: a test-*.sh that runs scripts/ works in a mktemp -d sandbox with
+# Rule 6: a test entry point that runs scripts/ works in a mktemp -d sandbox with
 # an isolated HOME. A test that cannot carries an allow-unsandboxed-test
 # exception on any line.
-for t in dev/test-*.sh pstack-out-of-tree/dev/test-*.sh; do
-  [[ -f "$t" ]] || continue
+for t in ${TEST_ENTRIES[@]+"${TEST_ENTRIES[@]}"}; do
   grep -q 'scripts/' "$t" || continue
   if grep -q 'mktemp -d' "$t" && grep -qE '^[[:space:]]*export HOME=' "$t"; then
     continue
   fi
   marker="$(grep -n 'check-repo: allow-unsandboxed-test' "$t" | head -n 1 || true)"
   if [[ -z "$marker" ]]; then
-    fail "$t runs scripts/ without a sandbox. Create it with SANDBOX=\"\$(mktemp -d)\" and isolate HOME with export HOME=\"\$SANDBOX/home\" (copy the setup in pstack-out-of-tree/dev/test-install-wrapper.sh), or, if it never writes outside its sandbox, $(exception_fix unsandboxed-test) (AGENTS.md rule 6)."
+    fail "$t runs scripts/ without a sandbox. Create it with SANDBOX=\"\$(mktemp -d)\" and isolate HOME with export HOME=\"\$SANDBOX/home\" (copy the setup in pstack-out-of-tree/tests/test-install-wrapper.sh), or, if it never writes outside its sandbox, $(exception_fix unsandboxed-test) (AGENTS.md rule 6)."
   else
     status="$(exception_status unsandboxed-test "${marker#*:}")"
     [[ "$status" != none ]] || status="has a malformed allow-unsandboxed-test exception"
     [[ "$status" == ok ]] || fail "$t:${marker%%:*} $status. $(exception_fix unsandboxed-test) (AGENTS.md rule 6)."
+  fi
+done
+
+# Rule 10: test entry points live with what they test. dev/ is only the root
+# one, so no other folder carries that name.
+seen=""
+for f in "${FILES[@]}"; do
+  [[ "$f" == */dev/* ]] || continue
+  d="${f%/dev/*}/dev"
+  case "$seen" in *"|$d|"*) continue ;; esac
+  seen="$seen|$d|"
+  fail "$d/ is a dev/ folder outside the repository root. Move its test-*.sh into ${d%/dev}/tests/ and its tools into the root dev/ (AGENTS.md rule 10)."
+done
+
+# Rule 10: a test in the root dev/ spans the repository. One whose every
+# path through $ROOT or $REPO_ROOT opens a single top-level folder, not a
+# dot folder such as .github or a root file, tests one component.
+for t in ${TEST_ENTRIES[@]+"${TEST_ENTRIES[@]}"}; do
+  [[ "$t" == dev/* ]] || continue
+  paths="$(grep -oE '[$][{]?(REPO_)?ROOT[}]?"?/[A-Za-z0-9_./-]+' "$t" | sed 's#^[^/]*/##; s#/*$##' | grep -vE '^dev(/|$)' || true)"
+  touched="$(printf '%s\n' "$paths" | sed 's#/.*##' | LC_ALL=C sort -u)"
+  if [[ -n "$touched" && "$touched" != *$'\n'* && "$touched" != .* && -d "$touched" ]]; then
+    shared="$(printf '%s\n' "$paths" | awk -F/ '
+      NR == 1 { n = NF; for (i = 1; i <= n; i++) p[i] = $i; next }
+      { for (i = 1; i <= n; i++) if (i > NF || p[i] != $i) { n = i - 1; break } }
+      END { s = p[1]; for (i = 2; i <= n; i++) s = s "/" p[i]; print s }')"
+    fail "$t opens only $shared through \$ROOT, so it tests one component. Move it to that component's tests/ folder, as <component>/tests/${t#dev/}, and keep dev/ for tests that span the repository (AGENTS.md rule 10)."
   fi
 done
 

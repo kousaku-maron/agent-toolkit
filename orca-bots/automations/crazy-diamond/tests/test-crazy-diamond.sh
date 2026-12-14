@@ -6,11 +6,10 @@ set -euo pipefail
 # events, the baseline, closed PRs, its stops and exit codes, the busy rules,
 # state.py's worker slots, the Automation precheck wrapper, and install.sh.
 #
-#   ./dev/test-crazy-diamond.sh
+#   ./orca-bots/automations/crazy-diamond/tests/test-crazy-diamond.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
-. "$SCRIPT_DIR/lib/system-bash.sh"
-ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+. "$SCRIPT_DIR/../../../../dev/lib/system-bash.sh"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 export HOME="$SANDBOX/home"
@@ -19,5 +18,5 @@ export TMPDIR="$SANDBOX"
 export PYTHONDONTWRITEBYTECODE=1
 unset GH_TOKEN GITHUB_TOKEN GH_HOST
 
-cd "$ROOT/orca-bots/automations/crazy-diamond"
+cd "$SCRIPT_DIR/.."
 python3 -m unittest discover -s tests

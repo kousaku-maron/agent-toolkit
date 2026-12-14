@@ -20,7 +20,7 @@ Each installs separately, and none needs the others.
 ./dev/run-all.sh
 ```
 
-It runs the checks for the whole repository and the skills in `dev/`, and the framework's tests in `pstack-out-of-tree/dev/`. It does not build or test `orca-build/`, which has [npm commands of its own](./orca-build/README.md#development). `.github/workflows/orca-build.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
+It runs the checks in `dev/`, the tests that span the repository in `dev/test-*.sh`, and every component's tests in `<component>/tests/test-*.sh`, such as the framework's in `pstack-out-of-tree/tests/`. It does not build or test `orca-build/`, which has [npm commands of its own](./orca-build/README.md#development). `.github/workflows/orca-build.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
 
 `.github/workflows/auto-merge.yml` turns on GitHub's Auto-merge for two kinds of pull request and labels them `auto-merge`. GitHub then merges once the checks that the `main` ruleset (`.github/rulesets/main.json`) requires have passed. On any other pull request, and after a push that takes one out of these kinds, it turns Auto-merge off. It runs only in this repository and does nothing for wrappers.
 

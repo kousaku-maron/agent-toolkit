@@ -152,7 +152,7 @@ worker が終わらずに止まったときは、`python3 scripts/crazy-diamond/
 ## テスト
 
 ```bash
-./dev/test-crazy-diamond.sh
+./orca-bots/automations/crazy-diamond/tests/test-crazy-diamond.sh
 ```
 
 GitHub は呼ばない。`PATH` の先頭に置いた `tests/fake_gh.py` が `gh` の代わりをする。

@@ -20,7 +20,7 @@
 ./dev/run-all.sh
 ```
 
-`dev/` にあるリポジトリ全体とスキルの検査と、`pstack-out-of-tree/dev/` にあるフレームワークのテストが動きます。`orca-build/` のビルドとテストは含みません。[そちらの npm のコマンド](./orca-build/README.ja.md#開発)を使ってください。CI では `.github/workflows/orca-build.yml` がすべての PR で動き、`orca-build/` が変わったときにこれらを実行して、`.vsix` を成果物として残します。
+`dev/` にある検査と、`dev/test-*.sh` にあるリポジトリ全体のテストと、`<部品>/tests/test-*.sh` にある各部品のテスト（たとえば `pstack-out-of-tree/tests/` にあるフレームワークのテスト）が動きます。`orca-build/` のビルドとテストは含みません。[そちらの npm のコマンド](./orca-build/README.ja.md#開発)を使ってください。CI では `.github/workflows/orca-build.yml` がすべての PR で動き、`orca-build/` が変わったときにこれらを実行して、`.vsix` を成果物として残します。
 
 `.github/workflows/auto-merge.yml` は、次の 2 種類の PR で GitHub の Auto-merge をオンにし、`auto-merge` ラベルを付けます。マージは、`main` の ruleset（`.github/rulesets/main.json`）が求めるチェックが通ったあとに GitHub が行います。ほかの PR と、push で次の条件から外れた PR では Auto-merge をオフにします。このリポジトリの中だけで動き、wrapper には関係しません。
 

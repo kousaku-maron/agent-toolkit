@@ -1,7 +1,7 @@
 """Behavior of harvest against a fake gh (tests/fake_gh.py) and a fake tracker adapter (tests/fake_tracker.py).
 
 Every test runs the real scripts as subprocesses in a temporary bot home with the fakes, and asserts exit
-codes, state files, and output. Run: python3 -m unittest discover -s tests (dev/test-harvest.sh).
+codes, state files, and output. Run: python3 -m unittest discover -s tests (tests/test-harvest.sh).
 """
 import json
 import os

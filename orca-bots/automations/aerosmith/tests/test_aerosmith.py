@@ -1,7 +1,7 @@
 """Behavior of aerosmith against a fake Codex app-server (tests/fake_codex.py).
 
 Every test runs the real scripts as subprocesses in a temporary bot home and asserts exit codes,
-state files, and output. Run: python3 -m unittest discover -s tests (dev/test-aerosmith.sh).
+state files, and output. Run: python3 -m unittest discover -s tests (tests/test-aerosmith.sh).
 """
 import http.server
 import json

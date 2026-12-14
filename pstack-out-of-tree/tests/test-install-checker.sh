@@ -9,7 +9,7 @@ set -euo pipefail
 # under mktemp -d with an isolated HOME, so it never touches the developer's
 # real configuration.
 #
-#   ./pstack-out-of-tree/dev/test-install-checker.sh
+#   ./pstack-out-of-tree/tests/test-install-checker.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/../../dev/lib/system-bash.sh"

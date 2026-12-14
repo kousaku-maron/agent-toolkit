@@ -2,7 +2,7 @@
 
 Every test runs the real scripts as subprocesses in a temporary bot home with the fake first on PATH,
 and asserts exit codes, state files, and output. Run: python3 -m unittest discover -s tests
-(dev/test-crazy-diamond.sh).
+(tests/test-crazy-diamond.sh).
 """
 import json
 import os
