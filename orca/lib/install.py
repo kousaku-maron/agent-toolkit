@@ -28,7 +28,9 @@ from typing import Callable, Optional
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 BUILTINS = ("home", "bot")
 RUNS_IN = re.compile(r"^(new|chat|chat:\S+)$")
-RESULTS_TO = re.compile(r"^(chat|thread|none|channel:\S+|linear:\S+)$")
+RESULTS_TO = re.compile(r"^(chat|thread|none|channel:\S+)$")
+CRON = re.compile(r"^\S+(\s+\S+){4}$")
+MAX_PRECHECK_SECONDS = 600
 
 
 class InstallError(Exception):
@@ -118,14 +120,14 @@ def load_automation(folder):
         _keys(precheck, ("command", "timeoutSeconds"), path, "`precheck`")
         command = _string(precheck, "command", path)
         timeout = precheck.get("timeoutSeconds")
-        _require(timeout is None or (type(timeout) is int and timeout > 0), path,
-                 "`precheck.timeoutSeconds` must be a positive integer")
+        _require(timeout is None or (type(timeout) is int and 0 < timeout <= MAX_PRECHECK_SECONDS), path,
+                 f"`precheck.timeoutSeconds` must be a positive integer of at most {MAX_PRECHECK_SECONDS}")
 
     runs_in = spec.get("runsIn", "new")
     _require(isinstance(runs_in, str) and RUNS_IN.match(runs_in), path, "`runsIn` must be new, chat or chat:<id>")
     results_to = spec.get("resultsTo", "chat")
     _require(isinstance(results_to, str) and RESULTS_TO.match(results_to), path,
-             "`resultsTo` must be chat, thread, none, channel:<channel> or linear:<issue>")
+             "`resultsTo` must be chat, thread, none or channel:<channel>")
 
     raw_inputs = spec.get("inputs", {})
     _require(isinstance(raw_inputs, dict), path, "`inputs` must be an object")
@@ -150,6 +152,11 @@ def load_automation(folder):
     a = Automation(folder, name, _string(spec, "displayName", path), schedule, tuple(on or ()),
                    _string(spec, "timezone", path, required=False), command, timeout, runs_in, results_to,
                    prompt, inputs)
+    if schedule is not None and not PLACEHOLDER.search(schedule):
+        try:
+            normal_schedule(schedule)
+        except InstallError as e:
+            raise InstallError(f"{path}: {e}") from None
     used = set()
     for field, text in a.templates().items():
         for ph in PLACEHOLDER.findall(text):
@@ -159,6 +166,19 @@ def load_automation(folder):
     unused = sorted(set(inputs) - used)
     _require(not unused, path, f"inputs {unused} are not used by any field")
     return a
+
+
+def normal_schedule(text):
+    """A cron expression as given, or an RRULE upper-cased, as Orca stores them.
+
+    Orca stores a preset such as `hourly` as an RRULE, so a preset could never
+    match the saved schedule; it is refused."""
+    if CRON.match(text):
+        return text
+    if text.upper().startswith("FREQ="):
+        return text.upper()
+    raise InstallError(f"schedule {text!r} is neither a 5-field cron expression nor an RRULE "
+                       "such as FREQ=DAILY;BYHOUR=9;BYMINUTE=0")
 
 
 def render(text, values):
@@ -226,7 +246,7 @@ SETTINGS = (
 def wanted(a, values):
     """The value of each setting automation.json fixes, or None where it needs an input not given."""
     out = {
-        "schedule": a.schedule and render(a.schedule, values),
+        "schedule": a.schedule and render(a.schedule, values) and normal_schedule(render(a.schedule, values)),
         "timezone": a.timezone and render(a.timezone, values),
         "precheck": a.precheck and render(a.precheck, {k: shlex.quote(v) for k, v in values.items()}),
         "precheck_timeout": str(a.precheck_timeout) if a.precheck_timeout else None,

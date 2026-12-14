@@ -13,6 +13,7 @@ CREATE_FLAGS = {"--bot", "--name", "--trigger", "--on", "--timezone", "--prechec
                 "--runs-in", "--results-to", "--prompt"}
 EDIT_FLAGS = CREATE_FLAGS - {"--bot"}
 SWITCHES = {"--enabled", "--disabled", "--json"}
+PRESETS = {"hourly": "FREQ=HOURLY;BYMINUTE=0", "daily": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0"}
 
 
 def load():
@@ -62,7 +63,9 @@ def apply(record, opts):
     if one(opts, "--prompt") is not None:
         record["prompt"] = one(opts, "--prompt")
     if one(opts, "--trigger") is not None:
-        record["rrule"] = one(opts, "--trigger")
+        trigger = one(opts, "--trigger")
+        # Orca stores a preset as an RRULE and upper-cases an RRULE; a cron string stays as given.
+        record["rrule"] = PRESETS.get(trigger, trigger.upper() if trigger.upper().startswith("FREQ=") else trigger)
     if "--on" in opts:
         record["on"] = [{"rule": r} for r in opts["--on"]]
     if one(opts, "--timezone") is not None:

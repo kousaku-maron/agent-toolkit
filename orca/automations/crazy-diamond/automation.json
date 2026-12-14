@@ -7,7 +7,7 @@
   "runsIn": "new",
   "resultsTo": "none",
   "inputs": {
-    "schedule": {"description": "when the precheck looks at your PRs: cron, a preset such as hourly, or an RRULE", "default": "* * * * *"},
+    "schedule": {"description": "when the precheck looks at your PRs: a 5-field cron expression or an RRULE", "default": "* * * * *"},
     "timezone": {"description": "the IANA timezone the schedule is in, such as Asia/Tokyo"}
   }
 }

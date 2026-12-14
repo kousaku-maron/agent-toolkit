@@ -61,11 +61,11 @@ orca/automations/<名前>/install.sh ~/.orca/bots/<bot> --bot "<ボットの名�
 |---|---|---|
 | `name` | はい | フォルダの名前 |
 | `displayName` | はい | ボットでの Automation の名前。インストーラーはこの名前で既存の Automation を探す |
-| `trigger` | はい | `schedule`（cron 式、`hourly` などのプリセット、RRULE）か `on`（`"github.pr_opened in={repository} from=me"` のようなイベントのルールの一覧）のどちらか 1 つ |
+| `trigger` | はい | `schedule`（5 項目の cron 式か、`FREQ=DAILY;BYHOUR=9;BYMINUTE=0` のような RRULE。`hourly` などのプリセットは、Orca が RRULE に変えて保存し一致しなくなるので受け付けない）か `on`（`"github.pr_opened in={repository} from=me"` のようなイベントのルールの一覧）のどちらか 1 つ |
 | `timezone` | いいえ | スケジュールの IANA タイムゾーン。なければ Orca はホストの時計を使う |
-| `precheck` | いいえ | `command` と `timeoutSeconds`（Orca の既定は 60） |
+| `precheck` | いいえ | `command` と `timeoutSeconds`（Orca の既定は 60、最大 600） |
 | `runsIn` | いいえ | `new`（既定）、`chat`、`chat:<id>` |
-| `resultsTo` | いいえ | `chat`（既定）、`thread`、`none`、`channel:<チャンネル>`、`linear:<issue>` |
+| `resultsTo` | いいえ | `chat`（既定）、`thread`、`none`、`channel:<チャンネル>` |
 | `inputs` | いいえ | インストーラーが聞くもの。`description` と、あれば `default` |
 
 横にある `prompt.md` が Automation のプロンプトになる。`displayName`、`trigger`、`timezone`、`precheck.command` には `{home}`（ボットのホーム）、`{bot}`（ボットの名前）、`{<入力>}` を書ける。`precheck.command` に入れる値はインストーラーがクォートする。入力はすべてどこかで使い、プレースホルダーはすべて入力か `{home}` か `{bot}` にする。このフォルダの `automation.json` は `orca/lib/tests/test_install.py` がすべて検査する。

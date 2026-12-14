@@ -61,11 +61,11 @@ To check what an install would do to an Automation you made by hand, run it with
 |---|---|---|
 | `name` | yes | The folder's name |
 | `displayName` | yes | The Automation's name on the bot. The installer finds an existing Automation by it |
-| `trigger` | yes | Exactly one of `schedule` (a cron expression, a preset such as `hourly`, or an RRULE) or `on` (a list of event rules such as `"github.pr_opened in={repository} from=me"`) |
+| `trigger` | yes | Exactly one of `schedule` (a 5-field cron expression, or an RRULE such as `FREQ=DAILY;BYHOUR=9;BYMINUTE=0`; a preset such as `hourly` is refused, because Orca stores it as an RRULE that would never match) or `on` (a list of event rules such as `"github.pr_opened in={repository} from=me"`) |
 | `timezone` | no | The IANA timezone of the schedule. Without it, Orca uses the host's clock |
-| `precheck` | no | `command`, and `timeoutSeconds` (Orca's default is 60) |
+| `precheck` | no | `command`, and `timeoutSeconds` (Orca's default is 60, at most 600) |
 | `runsIn` | no | `new` (default), `chat`, or `chat:<id>` |
-| `resultsTo` | no | `chat` (default), `thread`, `none`, `channel:<channel>`, or `linear:<issue>` |
+| `resultsTo` | no | `chat` (default), `thread`, `none`, or `channel:<channel>` |
 | `inputs` | no | What the installer asks for: `description`, and `default` when there is one |
 
 `prompt.md`, beside it, is the Automation's prompt. `displayName`, `trigger`, `timezone`, and `precheck.command` may hold `{home}` (the bot's home), `{bot}` (the bot's name), and `{<input>}`. The installer quotes the values it puts in `precheck.command`. Every input must be used, and every placeholder must be an input or `{home}` or `{bot}`. `orca/lib/tests/test_install.py` checks each `automation.json` in this folder.

@@ -107,6 +107,18 @@ class FirstInstall(Sandbox):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.read_state()["automations"][0]["rrule"], "0 9 * * 1-5")
 
+    def test_a_preset_schedule_is_refused_and_an_rrule_settles(self):
+        r = self.install("harvest", "--set", "timezone=UTC", "--set", "schedule=hourly")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("neither a 5-field cron expression nor an RRULE", r.stderr)
+        self.assertEqual(self.snapshot(), {})
+        rrule = "freq=daily;byhour=9;byminute=0"
+        self.assertEqual(self.install("harvest", "--set", "timezone=UTC", "--set", f"schedule={rrule}").returncode, 0)
+        self.calls()
+        r = self.install("harvest", "--set", f"schedule={rrule}", "--update")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.calls(), [], r.stdout)
+
     def test_an_unknown_input_or_bot_fails(self):
         r = self.install("harvest", "--set", "timezone=UTC", "--set", "colour=red")
         self.assertEqual(r.returncode, 1)
@@ -228,11 +240,11 @@ class Schema(unittest.TestCase):
         self.assertIsNone(a.schedule)
 
     def test_rejects_what_the_installer_cannot_use(self):
-        base = {"name": "probe", "displayName": "Probe", "trigger": {"schedule": "hourly"}}
+        base = {"name": "probe", "displayName": "Probe", "trigger": {"schedule": "0 * * * *"}}
         cases = [
             ({**base, "name": "other"}, "not the folder's name"),
             ({**base, "colour": "red"}, "unknown keys ['colour']"),
-            ({**base, "trigger": {"schedule": "hourly", "on": ["x.y"]}}, "exactly one of"),
+            ({**base, "trigger": {"schedule": "0 * * * *", "on": ["x.y"]}}, "exactly one of"),
             ({**base, "trigger": {}}, "exactly one of"),
             ({**base, "trigger": {"on": []}}, "non-empty list"),
             ({**base, "displayName": "Probe {team}"}, "uses {team}"),
@@ -240,6 +252,9 @@ class Schema(unittest.TestCase):
             ({**base, "inputs": {"home": {"description": "x"}}}, "not home or bot"),
             ({**base, "precheck": {"command": "true", "timeoutSeconds": "60"}}, "positive integer"),
             ({**base, "resultsTo": "email"}, "`resultsTo` must be"),
+            ({**base, "resultsTo": "linear:ENG-1"}, "`resultsTo` must be"),
+            ({**base, "precheck": {"command": "true", "timeoutSeconds": 900}}, "at most 600"),
+            ({**base, "trigger": {"schedule": "weekdays"}}, "neither a 5-field cron expression nor an RRULE"),
             ({**base, "runsIn": "later"}, "`runsIn` must be"),
         ]
         for spec, message in cases:

@@ -7,7 +7,7 @@
   "runsIn": "new",
   "resultsTo": "none",
   "inputs": {
-    "schedule": {"description": "when the precheck compares GitHub with the tracker: cron, a preset such as hourly, or an RRULE", "default": "*/15 * * * *"},
+    "schedule": {"description": "when the precheck compares GitHub with the tracker: a 5-field cron expression or an RRULE", "default": "*/15 * * * *"},
     "timezone": {"description": "the IANA timezone the schedule is in, such as Asia/Tokyo"}
   }
 }
