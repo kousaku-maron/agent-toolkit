@@ -204,13 +204,13 @@ expect fail "rule 7: an SSH remote with a real owner" add pstack-out-of-tree/rec
 expect fail "rule 7: a private repository URL beside a public one" add README.md "Fork https://git""hub.com/michael-denyer/pstack-claude into https://git""hub.com/acme-internal/pstack."
 expect pass "rule 7: a public owner and a placeholder owner" add README.md "See https://git""hub.com/michael-denyer/pstack-claude and git@""git""hub.com:<org>/app.git"
 expect fail "rule 7: another repository of this repository's owner" add README.md "See https://git""hub.com/kousaku-maron/acme-internal."
-expect fail "rule 7: a private source in a package-lock.json" put orca-build/package-lock.json '"resolved": "git+ssh://git@''git''hub.com/acme-internal/app.git#1"'
-expect pass "rule 7: a funding link in a package-lock.json" put orca-build/package-lock.json '"url": "https://git''hub.com/sponsors/someone"'
+expect fail "rule 7: a private source in a package-lock.json" put vscode-extensions/orca-build/package-lock.json '"resolved": "git+ssh://git@''git''hub.com/acme-internal/app.git#1"'
+expect pass "rule 7: a funding link in a package-lock.json" put vscode-extensions/orca-build/package-lock.json '"url": "https://git''hub.com/sponsors/someone"'
 expect pass "rule 7: this repository and a made-up repository" add README.md "See https://git""hub.com/kousaku-maron/agent-toolkit.git and git@""git""hub.com:acme/app.git"
 expect fail "rule 7: a home path that starts like the made-up one" add README.md "See /""home/meredith/x."
 expect fail "rule 7: a dotted home path that starts like the made-up one" add README.md "See /""home/me.smith/x."
 expect fail "rule 7: another repository of a made-up owner" add README.md "See https://git""hub.com/acme/real-app."
-expect fail "rule 7: a private dependency in a package-lock.json" put orca-build/package-lock.json '"app": "git+ssh://git@''git''hub.com/acme-internal/app.git#1"'
+expect fail "rule 7: a private dependency in a package-lock.json" put vscode-extensions/orca-build/package-lock.json '"app": "git+ssh://git@''git''hub.com/acme-internal/app.git#1"'
 expect pass "rule 7: the made-up home path" add README.md "See /""home/me/x and /""home/me"
 expect pass "rule 7: placeholders and look-alikes" add README.md "Paths like /""Users/... or ~/x; task-slug-with-many-words-and-more."
 
@@ -226,13 +226,13 @@ expect fail "rule 9: Japanese beside the language switch link" add README.md "[�
 expect fail "rule 9: a hiragana comment in code" put skills/mstack/skills/capture/scripts/probe.mjs "// ここで待つ"
 expect_output "skills/mstack/skills/capture/scripts/probe.mjs:1 has Japanese text"
 expect fail "rule 9: a katakana value in YAML" put .github/workflows/probe.yml "name: テスト"
-expect fail "rule 9: a kanji word in JSON" put orca-build/probe.json '{"title": "設定"}'
+expect fail "rule 9: a kanji word in JSON" put vscode-extensions/orca-build/probe.json '{"title": "設定"}'
 expect fail "rule 9: Japanese in an untracked, unignored doc" put pstack-out-of-tree/docs/notes.md "# メモ"
-expect pass "rule 9: a middle dot, which older perl counts as Han" put orca-build/probe.md "Scope · Search"
-expect fail "rule 9: a katakana middle dot and a long vowel mark" put orca-build/probe.md "A・B ー"
+expect pass "rule 9: a middle dot, which older perl counts as Han" put vscode-extensions/orca-build/probe.md "Scope · Search"
+expect fail "rule 9: a katakana middle dot and a long vowel mark" put vscode-extensions/orca-build/probe.md "A・B ー"
 expect pass "rule 9: Japanese in a .ja.md file" put pstack-out-of-tree/docs/notes.ja.md "# メモ"
-expect pass "rule 9: Japanese in tests and fixtures" sh -c 'mkdir -p orca-build/test/unit pkg/tests pkg/fixtures && echo "// テスト" > orca-build/test/unit/probe.test.ts && echo "# テスト" > pkg/tests/probe.py && echo "日本語" > pkg/fixtures/probe.txt'
-expect pass "rule 9: Japanese bytes in a binary file" sh -c 'printf "\000\343\201\202" > orca-build/resources/probe.bin'
+expect pass "rule 9: Japanese in tests and fixtures" sh -c 'mkdir -p vscode-extensions/orca-build/test/unit pkg/tests pkg/fixtures && echo "// テスト" > vscode-extensions/orca-build/test/unit/probe.test.ts && echo "# テスト" > pkg/tests/probe.py && echo "日本語" > pkg/fixtures/probe.txt'
+expect pass "rule 9: Japanese bytes in a binary file" sh -c 'printf "\000\343\201\202" > vscode-extensions/orca-build/resources/probe.bin'
 expect pass "rule 9: a Japanese SKILL.md description" put skills/mstack/skills/probe/SKILL.md '---' 'name: probe' 'description: 画面を撮る。' '---' '' 'Take a screenshot.'
 expect fail "rule 9: Japanese in a SKILL.md body" put skills/mstack/skills/probe/SKILL.md '---' 'name: probe' 'description: 画面を撮る。' '---' '' '画面を撮る。'
 expect fail "rule 9: Japanese in another SKILL.md frontmatter key" put skills/mstack/skills/probe/SKILL.md '---' 'name: 撮影' 'description: 画面を撮る。' '---'

@@ -8,7 +8,7 @@ Tools for coding agents.
 |--------|---------------|------------|
 | [`pstack-out-of-tree/`](./pstack-out-of-tree/) | A framework for running [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against a team's repository without adding files to it | [Quick Start](./pstack-out-of-tree/README.md#quick-start) |
 | [`skills/`](./skills/) | Agent skills that work from any repository, such as `/mstack:capture` | [Install](./skills/README.md#install) |
-| [`orca-build/`](./orca-build/) | A VS Code extension that lists Orca's repositories and AI sessions in the sidebar | [Install](./orca-build/README.md#install-on-the-gaming-pcs-vs-code-server) |
+| [`vscode-extensions/orca-build/`](./vscode-extensions/orca-build/) | A VS Code extension that lists Orca's repositories and AI sessions in the sidebar | [Install](./vscode-extensions/orca-build/README.md#install-on-the-gaming-pcs-vs-code-server) |
 
 Each installs separately, and none needs the others.
 
@@ -20,9 +20,9 @@ Each installs separately, and none needs the others.
 ./dev/run-all.sh
 ```
 
-It runs the checks in `dev/`, the tests that span the repository in `dev/test-*.sh`, and every component's tests in `<component>/tests/test-*.sh`, such as the framework's in `pstack-out-of-tree/tests/`. It does not build or test `orca-build/`, which has [npm commands of its own](./orca-build/README.md#development). `.github/workflows/orca-build.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
+It runs the checks in `dev/`, the tests that span the repository in `dev/test-*.sh`, and every component's tests in `<component>/tests/test-*.sh`, such as the framework's in `pstack-out-of-tree/tests/`. It does not build or test `vscode-extensions/orca-build/`, which has [npm commands of its own](./vscode-extensions/orca-build/README.md#development). `.github/workflows/orca-build.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
 
 `.github/workflows/auto-merge.yml` turns on GitHub's Auto-merge for two kinds of pull request and labels them `auto-merge`. GitHub then merges once the checks that the `main` ruleset (`.github/rulesets/main.json`) requires have passed. On any other pull request, and after a push that takes one out of these kinds, it turns Auto-merge off. It runs only in this repository and does nothing for wrappers.
 
-- Dependabot's patch and minor updates to this repository's own actions and to the npm packages of `orca-build/`. Major updates are left for a person.
-- The owner's ready pull requests to `main` that change at most 300 lines and only add or edit files that reach no one but the owner: files under `orca-build/` and `skills/mstack/`, and a `README.md` or `README.ja.md` written for people. Dependency lists and lockfiles, dot folders such as `.github/` and `.claude-plugin/`, `AGENTS.md`, `CLAUDE.md`, and all of `pstack-out-of-tree/` stay with a person. `auto_mergeable` in `.github/scripts/auto-merge-gate.sh` holds the list. To stop one from merging, add the `needs-review` label.
+- Dependabot's patch and minor updates to this repository's own actions and to the npm packages of `vscode-extensions/orca-build/`. Major updates are left for a person.
+- The owner's ready pull requests to `main` that change at most 300 lines and only add or edit files that reach no one but the owner: files under `vscode-extensions/orca-build/` and `skills/mstack/`, and a `README.md` or `README.ja.md` written for people. Dependency lists and lockfiles, dot folders such as `.github/` and `.claude-plugin/`, `AGENTS.md`, `CLAUDE.md`, and all of `pstack-out-of-tree/` stay with a person. `auto_mergeable` in `.github/scripts/auto-merge-gate.sh` holds the list. To stop one from merging, add the `needs-review` label.

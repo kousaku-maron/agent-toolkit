@@ -268,7 +268,7 @@ GitHub Pull Requests を入れていて、そのファイルにもあちらの�
 1. `.vsix` を作る（WSL 上で）:
 
    ```sh
-   cd orca-build
+   cd vscode-extensions/orca-build
    npm ci
    npm run package   # → orca-build.vsix
    ```
@@ -294,7 +294,7 @@ GitHub Pull Requests を入れていて、そのファイルにもあちらの�
 ## 開発
 
 ```sh
-cd orca-build              # agent-toolkit の根元から
+cd vscode-extensions/orca-build  # agent-toolkit の根元から
 npm ci
 npm run typecheck          # 型チェック（src・単体テスト・統合テスト）
 npm run lint               # ESLint
