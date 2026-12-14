@@ -16,7 +16,7 @@ import os
 import sys
 import time
 
-import hgp
+import crazy_diamond
 
 BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
@@ -27,13 +27,13 @@ PR_FIELDS = f"""
       repository {{ nameWithOwner }}
       labels(first: 20) {{ nodes {{ name }} }}
       commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state
-        contexts(first: {hgp.MAX_CONTEXTS}) {{ nodes {{ __typename
+        contexts(first: {crazy_diamond.MAX_CONTEXTS}) {{ nodes {{ __typename
           ... on CheckRun {{ name conclusion status detailsUrl }}
           ... on StatusContext {{ context state targetUrl }} }} }} }} }} }} }}
-      comments(last: {hgp.MAX_COMMENTS}) {{ nodes {{ id author {{ login }} updatedAt url }} }}
-      reviews(last: {hgp.MAX_REVIEWS}) {{ nodes {{ id author {{ login }} state body updatedAt url }} }}
-      reviewThreads(last: {hgp.MAX_THREADS}) {{ nodes {{ id isResolved path
-        comments(last: {hgp.MAX_THREAD_COMMENTS}) {{ nodes {{ id author {{ login }} updatedAt url }} }} }} }}"""
+      comments(last: {crazy_diamond.MAX_COMMENTS}) {{ nodes {{ id author {{ login }} updatedAt url }} }}
+      reviews(last: {crazy_diamond.MAX_REVIEWS}) {{ nodes {{ id author {{ login }} state body updatedAt url }} }}
+      reviewThreads(last: {crazy_diamond.MAX_THREADS}) {{ nodes {{ id isResolved path
+        comments(last: {crazy_diamond.MAX_THREAD_COMMENTS}) {{ nodes {{ id author {{ login }} updatedAt url }} }} }} }}"""
 
 
 class Stop(Exception):
@@ -55,7 +55,7 @@ def search_query(cfg):
     checks = "".join(f'\n  {a}: repository(owner: "{split_repo(r)[0]}", name: "{split_repo(r)[1]}") {{ nameWithOwner }}'
                      for a, r in aliases.items())
     query = (f"query($q: String!) {{\n  viewer {{ login }}{checks}\n"
-             f"  search(query: $q, type: ISSUE, first: {hgp.MAX_PRS}) {{\n    issueCount\n"
+             f"  search(query: $q, type: ISSUE, first: {crazy_diamond.MAX_PRS}) {{\n    issueCount\n"
              f"    nodes {{ ... on PullRequest {{{PR_FIELDS}\n    }} }}\n  }}\n}}")
     q = "is:pr is:open author:@me archived:false sort:updated-desc " + " ".join(f"repo:{r}" for r in cfg.repositories)
     return query, q, aliases
@@ -68,7 +68,7 @@ def event(pr, kind, action, discriminator, detail):
 
 def plan(cfg, viewer, seen_prs, prs):
     """(events, new seen prs) from the last seen state and the PRs the search returned. Pure: no I/O."""
-    me = hgp.norm_login(viewer)
+    me = crazy_diamond.norm_login(viewer)
     events, new_seen = [], {}
     for pr in prs:
         prev = seen_prs.get(pr.key) or {}
@@ -91,7 +91,7 @@ def plan(cfg, viewer, seen_prs, prs):
         comments, targets = dict(prev_comments), []
         for c in pr.comments:
             known = prev_comments.get(c.id)
-            author = hgp.norm_login(c.author)
+            author = crazy_diamond.norm_login(c.author)
             wanted = author != me and (not cfg.comment_authors or author in cfg.comment_authors)
             if wanted and (known is None or c.updated_at > known):
                 entry = {"id": c.id, "type": c.type, "author": c.author, "url": c.url, "updated_at": c.updated_at,
@@ -103,9 +103,9 @@ def plan(cfg, viewer, seen_prs, prs):
             digest = hashlib.sha1(",".join(f"{t['id']}@{t['updated_at']}" for t in targets).encode()).hexdigest()
             found.append(("comment", digest[:12], {"comments": targets}))
 
-        if not hgp.is_excluded(cfg, pr):
+        if not crazy_diamond.is_excluded(cfg, pr):
             events += [event(pr, kind, cfg.actions[kind], disc, detail) for kind, disc, detail in found
-                       if cfg.actions[kind] != hgp.IGNORE]
+                       if cfg.actions[kind] != crazy_diamond.IGNORE]
         new_seen[pr.key] = {"url": pr.url, "title": pr.title, "head_sha": pr.head_sha, "mergeable": mergeable,
                             "ci": {"sha": pr.head_sha, "reported": sorted(reported | set(failing))},
                             "comments": comments}
@@ -126,7 +126,7 @@ def confirm_missing(cfg, seen_prs, new_seen):
         return
     fields = "".join(f'\n  p{i}: repository(owner: "{split_repo(repo)[0]}", name: "{split_repo(repo)[1]}") '
                      f"{{ pullRequest(number: {n}) {{ state }} }}" for i, (_, repo, n) in enumerate(asked))
-    data = hgp.graphql(f"query {{{fields}\n}}", missing_ok=True)
+    data = crazy_diamond.graphql(f"query {{{fields}\n}}", missing_ok=True)
     for i, (key, _, _) in enumerate(asked):
         pull = (data.get(f"p{i}") or {}).get("pullRequest")
         if pull and pull.get("state") == "OPEN":
@@ -148,7 +148,7 @@ def busy(state):
     if processing is not None:
         if processing < BUSY_PROCESSING_SECONDS:
             return True
-        hgp.remove(state.processing)
+        crazy_diamond.remove(state.processing)
     pending = age(state.pending)
     return pending is not None and pending < BUSY_PENDING_SECONDS
 
@@ -160,63 +160,63 @@ def run(cfg, state):
         return 1
     query, q, aliases = search_query(cfg)
     try:
-        data = hgp.graphql(query, {"q": q}, repo_aliases=aliases)
+        data = crazy_diamond.graphql(query, {"q": q}, repo_aliases=aliases)
         search = data.get("search") or {}
-        prs = [hgp.parse_pr(n) for n in search.get("nodes") or [] if n and "number" in n]
-        if (search.get("issueCount") or 0) > hgp.MAX_PRS:
-            print(f"warning: {search['issueCount']} open PRs; watching the {hgp.MAX_PRS} most recently updated")
-        seen = hgp.read_json(state.seen)
+        prs = [crazy_diamond.parse_pr(n) for n in search.get("nodes") or [] if n and "number" in n]
+        if (search.get("issueCount") or 0) > crazy_diamond.MAX_PRS:
+            print(f"warning: {search['issueCount']} open PRs; watching the {crazy_diamond.MAX_PRS} most recently updated")
+        seen = crazy_diamond.read_json(state.seen)
         if seen is None:
             _, new_seen = plan(cfg, data["viewer"]["login"], {}, prs)
-            hgp.write_json(state.seen, {"baseline_at": hgp.now_iso(), "prs": new_seen})
+            crazy_diamond.write_json(state.seen, {"baseline_at": crazy_diamond.now_iso(), "prs": new_seen})
             print(f"baseline: recorded {len(new_seen)} PRs; only changes from now on wake the agent")
             return 1
         events, new_seen = plan(cfg, data["viewer"]["login"], seen.get("prs") or {}, prs)
         confirm_missing(cfg, seen.get("prs") or {}, new_seen)
-    except hgp.GhError as e:
+    except crazy_diamond.GhError as e:
         raise Stop(e.kind, e.message) from None
 
-    stale = (hgp.read_json(state.pending) or {}).get("events", [])
+    stale = (crazy_diamond.read_json(state.pending) or {}).get("events", [])
     keys = {e["key"] for e in events}
     events = [e for e in stale if e["key"] not in keys] + events
 
-    workers = hgp.live_workers(hgp.read_json(state.workers, {}) or {}, new_seen)
-    running = sum(1 for r in workers.values() if r.get("state") == hgp.RUNNING)
-    queued = sum(1 for r in workers.values() if r.get("state") == hgp.QUEUED)
+    workers = crazy_diamond.live_workers(crazy_diamond.read_json(state.workers, {}) or {}, new_seen)
+    running = sum(1 for r in workers.values() if r.get("state") == crazy_diamond.RUNNING)
+    queued = sum(1 for r in workers.values() if r.get("state") == crazy_diamond.QUEUED)
     startable = min(queued, max(0, cfg.max_parallel_workers - running))
     seen = dict(seen, prs=new_seen)
     if not events and not startable:
-        hgp.write_json(state.seen, seen)
-        hgp.remove(state.pending)
+        crazy_diamond.write_json(state.seen, seen)
+        crazy_diamond.remove(state.pending)
         print("nothing to do")
         return 1
-    hgp.write_json(state.pending, {"generated_at": hgp.now_iso(), "events": events,
+    crazy_diamond.write_json(state.pending, {"generated_at": crazy_diamond.now_iso(), "events": events,
                                    "workers": {"running": running, "queued": queued,
                                                "max": cfg.max_parallel_workers, "startable": startable}})
-    hgp.write_json(state.seen, seen)  # after pending.json: a crash in between repeats events, never loses them
+    crazy_diamond.write_json(state.seen, seen)  # after pending.json: a crash in between repeats events, never loses them
     print(f"pending: {len(events)} events, {startable} queued to start -> {state.pending}")
     return 0
 
 
 def record_stop(state, stop):
-    previous = hgp.read_json(state.stop) or {}
+    previous = crazy_diamond.read_json(state.stop) or {}
     same = previous.get("code") == stop.code and previous.get("message") == stop.message
-    hgp.write_json(state.stop, {"code": stop.code, "kind": stop.kind, "message": stop.message,
-                                "since": previous["since"] if same else hgp.now_iso(),
+    crazy_diamond.write_json(state.stop, {"code": stop.code, "kind": stop.kind, "message": stop.message,
+                                "since": previous["since"] if same else crazy_diamond.now_iso(),
                                 "reported": bool(previous.get("reported")) if same else False})
 
 
 def main(argv):
-    home, rest = hgp.home_arg(argv)
+    home, rest = crazy_diamond.home_arg(argv)
     if rest:
-        return hgp.usage_exit("usage: precheck.py [--home DIR]")
-    state = hgp.State(os.path.join(home, hgp.DEFAULT_STATE_DIR))
+        return crazy_diamond.usage_exit("usage: precheck.py [--home DIR]")
+    state = crazy_diamond.State(os.path.join(home, crazy_diamond.DEFAULT_STATE_DIR))
     try:
         try:
-            cfg = hgp.load_config(home)
-        except hgp.ConfigError as e:
+            cfg = crazy_diamond.load_config(home)
+        except crazy_diamond.ConfigError as e:
             raise Stop("config", str(e)) from None
-        state = hgp.State(cfg.state_dir)
+        state = crazy_diamond.State(cfg.state_dir)
         code = run(cfg, state)
     except Stop as e:
         record_stop(state, e)
@@ -224,7 +224,7 @@ def main(argv):
         print(line)
         print(line, file=sys.stderr)
         return e.code
-    hgp.remove(state.stop)
+    crazy_diamond.remove(state.stop)
     return code
 
 

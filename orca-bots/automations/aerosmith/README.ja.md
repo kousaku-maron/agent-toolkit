@@ -1,11 +1,13 @@
-# caporegime-notion-ticket
+# aerosmith
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
 Notion のカンバンで自分に割り当てられたチケットを、Orca Bot が受け取って進める Automation。
 
+スタンドのエアロスミスが二酸化炭素レーダーで相手を見つけるように、自分のチケットを見つける。
+
 - precheck（LLM を使わない）が定期的にカンバンを見て、新しいチケットと、作業中のチケットの変化を探す。新しいチケットには、ラベルを1つ付ける（[ラベル](#ラベル)）。
-- やることがあるときだけ Automation のエージェントが起き、`skills/caporegime-notion-ticket/SKILL.md` に従って、ラベルの動きどおりに再現、修正、draft PR まで進める。
+- やることがあるときだけ Automation のエージェントが起き、`skills/aerosmith/SKILL.md` に従って、ラベルの動きどおりに再現、修正、draft PR まで進める。
 - 再現・修正の worker は同時に `max_parallel_workers` 個（既定 2）まで動かす。worker ごとに `/capture` がブラウザを立ち上げるので、マシンが重くならないように抑える。あふれたチケットは「再現待ち」になり、worker が空いたら古い順に始める。
 - Orca の item は、worker を始めるチケットにだけ作る。オーナーには分類を聞かない。
 - worker の作業ごとに、チケットの本文の最後に見出しを1つ足し、再現・修正前後の画像や動画、PR のリンクを書く。元の本文は変えない。
@@ -42,28 +44,28 @@ API キーは `jev.api_key_file`（既定 `~/.config/typesafe/api-key`）に置�
 ボットのホームを渡して実行する。
 
 ```bash
-orca-bots/automations/caporegime-notion-ticket/install.sh ~/.orca/bots/<bot>
+orca-bots/automations/aerosmith/install.sh ~/.orca/bots/<bot>
 ```
 
-- `<bot home>/skills/caporegime-notion-ticket` と `<bot home>/scripts/caporegime-notion-ticket` に、このフォルダへのリンクを作る。
-- `<bot home>/config/caporegime-notion-ticket.yaml` がなければ、`config.example.yaml` をコピーする。
+- `<bot home>/skills/aerosmith` と `<bot home>/scripts/aerosmith` に、このフォルダへのリンクを作る。
+- `<bot home>/config/aerosmith.yaml` がなければ、`config.example.yaml` をコピーする。
 - 何度実行しても同じ結果になる。リンク以外のファイルがすでにある場所には書かない。
 
 ## 設定
 
-`<bot home>/config/caporegime-notion-ticket.yaml` を書き換える。項目の意味は `config.example.yaml` のコメントにある。
+`<bot home>/config/aerosmith.yaml` を書き換える。項目の意味は `config.example.yaml` のコメントにある。
 
 Codex の連携の名前とワークスペースは、次のコマンドで確かめる。
 
 ```bash
 cd ~/.orca/bots/<bot>
-python3 scripts/caporegime-notion-ticket/notion_codex_adapter.py --home . raw links notion
+python3 scripts/aerosmith/notion_codex_adapter.py --home . raw links notion
 ```
 
 確かめたら、基準線を記録する。
 
 ```bash
-python3 scripts/caporegime-notion-ticket/precheck.py --home . --baseline
+python3 scripts/aerosmith/precheck.py --home . --baseline
 ```
 
 基準線は、今オーナーに割り当てられている対象チケットを全部「処理しないチケット」として記録する。ボットが拾うのは、このあとに現れたチケットだけになる。
@@ -77,12 +79,12 @@ python3 scripts/caporegime-notion-ticket/precheck.py --home . --baseline
 基準線を記録したら、precheck を手で実行する。
 
 ```bash
-python3 scripts/caporegime-notion-ticket/precheck.py --home .
+python3 scripts/aerosmith/precheck.py --home .
 ```
 
 | 終了コード | 意味 |
 |---|---|
-| 0 | `state/caporegime-notion-ticket/pending.json` を書いた |
+| 0 | `state/aerosmith/pending.json` を書いた |
 | 1 | やることがない、または実行中 |
 | 10 | 設定の誤り |
 | 11 | Codex の Notion 連携がない、名前かワークスペースが違う |
@@ -91,7 +93,7 @@ python3 scripts/caporegime-notion-ticket/precheck.py --home .
 | 14 | 基準線がまだない（先に `--baseline` を実行する） |
 | 15 | `jev.enabled` が `true` なのに、`jev.api_key_file` に API キーが登録されていない |
 
-10 以上で止まったときは、理由が `state/caporegime-notion-ticket/stop.json` に残る。
+10 以上で止まったときは、理由が `state/aerosmith/stop.json` に残る。
 
 ### 件数を抑える設定
 
@@ -116,9 +118,9 @@ worker が終わらないまま止まったときは、`state.py mark <id> stopp
 ```bash
 orca automations create --bot <bot> --name "Notion のチケットを進める" \
   --trigger "*/30 * * * *" \
-  --precheck "$HOME/.orca/bots/<bot>/scripts/caporegime-notion-ticket/automation-precheck.sh $HOME/.orca/bots/<bot>" \
+  --precheck "$HOME/.orca/bots/<bot>/scripts/aerosmith/automation-precheck.sh $HOME/.orca/bots/<bot>" \
   --precheck-timeout 120 \
-  --prompt "/caporegime-notion-ticket"
+  --prompt "/aerosmith"
 ```
 
 `automation-precheck.sh` は、やることがあるときと、新しく止まったときだけエージェントを起こす。止まった理由はエージェントが1回だけオーナーに伝える。同じ理由で止まっている間は起こさない。
@@ -143,7 +145,7 @@ orca automations create --bot <bot> --name "Notion のチケットを進める" 
 ## テスト
 
 ```bash
-./dev/test-caporegime-notion-ticket.sh
+./dev/test-aerosmith.sh
 ```
 
 本物の Codex、Notion、Jev は使わない。`tests/fake_codex.py` が Codex の app-server の代わりをし、テストの中の小さな HTTP サーバーが Jev と Notion のアップロード先の代わりをする。

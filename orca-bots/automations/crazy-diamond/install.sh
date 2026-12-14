@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Installs hitman-github-pr into an Orca Bot home: links the skill and the
+# Installs crazy-diamond into an Orca Bot home: links the skill and the
 # scripts, and copies the example config when the bot has none. Rerunning it
 # changes nothing; it refuses to replace a path it did not create.
 #
@@ -30,10 +30,10 @@ link() {
   echo "linked  $path -> $target"
 }
 
-link "$HERE/skills/hitman-github-pr" "$BOT_HOME/skills/hitman-github-pr"
-link "$HERE/scripts" "$BOT_HOME/scripts/hitman-github-pr"
+link "$HERE/skills/crazy-diamond" "$BOT_HOME/skills/crazy-diamond"
+link "$HERE/scripts" "$BOT_HOME/scripts/crazy-diamond"
 
-config="$BOT_HOME/config/hitman-github-pr.yaml"
+config="$BOT_HOME/config/crazy-diamond.yaml"
 if [[ -e "$config" ]]; then
   echo "kept    $config"
 else

@@ -1,11 +1,13 @@
-# hitman-github-pr
+# crazy-diamond
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
 自分の open な PR を Orca Bot が見張り、起きたことを worker に片付けさせる Automation。
 
+スタンドのクレイジー・ダイヤモンドが壊れたものを直すように、壊れた PR を直す。
+
 - precheck（LLM を使わない）が定期的に GitHub の GraphQL を1回だけ呼ぶ。設定したリポジトリにある自分の open な PR について、3種類の変化を探す。新しいコンフリクト、head コミットでまだ伝えていない CI 失敗、新しいコメントか編集されたコメント。
-- 変化があるときだけ Automation のエージェントが起き、`skills/hitman-github-pr/SKILL.md` に従って、変化をその PR の worker に渡す。worker は PR ごとに1つ。
+- 変化があるときだけ Automation のエージェントが起き、`skills/crazy-diamond/SKILL.md` に従って、変化をその PR の worker に渡す。worker は PR ごとに1つ。
 - worker は同時に `max_parallel_workers` 個（既定 2）まで動かす。あふれた PR は待ち、worker が空いたら古い順に始める。worker が動いている PR の変化は、その worker に渡す。
 - worker は PR 自身の head ブランチにだけ push し、force-push はしない。返信は自分の pending レビューに下書きとして書き、送るのは自分。PR を開く、マージする、閉じることはしない。
 
@@ -37,16 +39,16 @@ AI レビュアーのコメントの扱い、CI の再実行、レビュアー�
 ボットのホームを渡して実行する。
 
 ```bash
-orca-bots/automations/hitman-github-pr/install.sh ~/.orca/bots/<bot>
+orca-bots/automations/crazy-diamond/install.sh ~/.orca/bots/<bot>
 ```
 
-- `<bot home>/skills/hitman-github-pr` と `<bot home>/scripts/hitman-github-pr` に、このフォルダへのリンクを作る。
-- `<bot home>/config/hitman-github-pr.yaml` がなければ、`config.example.yaml` をコピーする。
+- `<bot home>/skills/crazy-diamond` と `<bot home>/scripts/crazy-diamond` に、このフォルダへのリンクを作る。
+- `<bot home>/config/crazy-diamond.yaml` がなければ、`config.example.yaml` をコピーする。
 - 何度実行しても同じ結果になる。自分のリンク以外のファイルがすでにある場所には書かない。
 
 ## 設定
 
-`<bot home>/config/hitman-github-pr.yaml` を編集する。各キーの説明は `config.example.yaml` のコメントにある。
+`<bot home>/config/crazy-diamond.yaml` を編集する。各キーの説明は `config.example.yaml` のコメントにある。
 
 | 設定 | 既定 | 意味 |
 |---|---|---|
@@ -57,7 +59,7 @@ orca-bots/automations/hitman-github-pr/install.sh ~/.orca/bots/<bot>
 | `comment_authors` | 自分以外の全員 | このログインのコメントだけを数える。`name[bot]` は `name` と同じで、大文字小文字は区別しない。自分のコメントは数えない |
 | `actions` | [アクション](#アクション)のとおり | 変化の種類ごとのアクション |
 | `max_parallel_workers` | 2 | 同時に動かす worker の数 |
-| `state_dir` | `state/hitman-github-pr` | 状態ファイルの置き場所。ボットのホームからの相対パス |
+| `state_dir` | `state/crazy-diamond` | 状態ファイルの置き場所。ボットのホームからの相対パス |
 
 除外した PR も追い続ける。変化は記録し、誰も起こさないので、あとで除外を外しても過去の変化は流れない。
 
@@ -65,21 +67,21 @@ orca-bots/automations/hitman-github-pr/install.sh ~/.orca/bots/<bot>
 
 ```bash
 cd ~/.orca/bots/<bot>
-python3 scripts/hitman-github-pr/precheck.py --home .
+python3 scripts/crazy-diamond/precheck.py --home .
 ```
 
 最初の実行は、今の PR の状態（コンフリクト、失敗しているチェック、コメント）をベースラインとして記録し、誰も起こさない。それより後の変化だけがエージェントを起こす。
 
 | 終了コード | 意味 |
 |---|---|
-| 0 | `state/hitman-github-pr/pending.json` を書いた |
+| 0 | `state/crazy-diamond/pending.json` を書いた |
 | 1 | やることがない、実行中のものがある、またはベースラインを記録した |
 | 2 | 使い方の誤り |
 | 10 | 設定の誤り、または設定したリポジトリが存在しないか読めない |
 | 11 | `gh` がログインしていない |
 | 12 | `gh` がないか失敗した、または GitHub がエラーを返した |
 
-10 以上で止まったときは、理由が `state/hitman-github-pr/stop.json` に残る。
+10 以上で止まったときは、理由が `state/crazy-diamond/stop.json` に残る。
 
 ## 1回の呼び出しで読むもの
 
@@ -103,8 +105,8 @@ python3 scripts/hitman-github-pr/precheck.py --home .
 orca automations create --bot <bot> --name "Watch my PRs" \
   --trigger "* * * * *" \
   --precheck-timeout 60 \
-  --precheck "$HOME/.orca/bots/<bot>/scripts/hitman-github-pr/automation-precheck.sh $HOME/.orca/bots/<bot>" \
-  --prompt "/hitman-github-pr"
+  --precheck "$HOME/.orca/bots/<bot>/scripts/crazy-diamond/automation-precheck.sh $HOME/.orca/bots/<bot>" \
+  --prompt "/crazy-diamond"
 ```
 
 `automation-precheck.sh` がエージェントを起こすのは、変化があるとき、待っている PR のために worker の枠が空いたとき、precheck が新しく止まったときだけ。エージェントは止まった理由を一度だけ伝える。同じ理由で止まっている間は起こさない。
@@ -135,7 +137,7 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 
 ## 状態ファイル
 
-すべて `state/hitman-github-pr/` にある。
+すべて `state/crazy-diamond/` にある。
 
 | ファイル | 書くもの | 中身 |
 |---|---|---|
@@ -145,12 +147,12 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 | `processing.json` | `state.py claim` | エージェントが扱っているイベント |
 | `stop.json` | precheck | 止まった理由と、エージェントが伝えたかどうか |
 
-worker が終わらずに止まったときは、`python3 scripts/hitman-github-pr/state.py --home . done <OWNER/REPO#N>` で枠を空ける。
+worker が終わらずに止まったときは、`python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N>` で枠を空ける。
 
 ## テスト
 
 ```bash
-./dev/test-hitman-github-pr.sh
+./dev/test-crazy-diamond.sh
 ```
 
 GitHub は呼ばない。`PATH` の先頭に置いた `tests/fake_gh.py` が `gh` の代わりをする。

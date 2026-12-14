@@ -1,4 +1,4 @@
-# caporegime-notion-ticket config. install.sh copies it to <bot home>/config/caporegime-notion-ticket.yaml.
+# aerosmith config. install.sh copies it to <bot home>/config/aerosmith.yaml.
 # Every value is an example. Replace each with your own.
 
 codex:
@@ -27,7 +27,7 @@ notion:
   #     - ""                    # Skip tickets with no priority
 
 repository: "example-org/example-app"   # Repository to fix (gh's OWNER/REPO)
-state_dir: "state/caporegime-notion-ticket"  # Relative to the bot's home
+state_dir: "state/aerosmith"  # Relative to the bot's home
 max_parallel_workers: 2         # Reproduce-and-fix workers that run at once. Extra tickets wait as queued and start oldest first
 
 # Labels for tickets and what each does. Omit this to get the four below as defaults. Write it to use only the labels you write.
@@ -35,7 +35,7 @@ max_parallel_workers: 2         # Reproduce-and-fix workers that run at once. Ex
 #   fix:     queue for reproduction; a worker reproduces twice with /capture, fixes, confirms, and opens a PR
 #   improve: queue for reproduction; a worker records the current behavior, changes it, records the result, and opens a PR
 #   skip:    record only (no item and no write to Notion)
-# The descriptions below are the defaults from scripts/caporegime.py, kept in Japanese as Jev receives them.
+# The descriptions below are the defaults from scripts/aerosmith.py, kept in Japanese as Jev receives them.
 # labels:
 #   bug:
 #     description: "意図どおりに動かない: エラー、誤った表示や結果、クラッシュ、フリーズ、以前は動いていたのに壊れた（デグレ）、性能が壊れている"

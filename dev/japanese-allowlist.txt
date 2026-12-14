@@ -12,10 +12,10 @@ pstack-out-of-tree/recipes/ja-pr/ja-pr.md | The playbook tells agents, in Japane
 pstack-out-of-tree/scripts/agent-hooks/pre-tool-use | The guardrail gate matches the Japanese particle and the full-width space.
 orca-build/src/titles.ts | Cleans Japanese quote marks and title labels out of generated session titles.
 orca-build/prompts/session-title.md | The prompt asks for Japanese session titles and shows Japanese examples.
-orca-bots/automations/caporegime-notion-ticket/scripts/caporegime.py | The ticket categories are a prompt for classifying Japanese Notion tickets.
-orca-bots/automations/caporegime-notion-ticket/scripts/jev.py | Writes its question into Japanese Notion tickets.
+orca-bots/automations/aerosmith/scripts/aerosmith.py | The ticket categories are a prompt for classifying Japanese Notion tickets.
+orca-bots/automations/aerosmith/scripts/jev.py | Writes its question into Japanese Notion tickets.
 skills/mstack/skills/pr-summary/scripts/pr-summary.mjs | Prints the pull request summary that the owner reads in Japanese.
-orca-bots/automations/caporegime-notion-ticket/config.example.yaml | Its commented label descriptions repeat the Japanese defaults in scripts/caporegime.py, which a test compares.
+orca-bots/automations/aerosmith/config.example.yaml | Its commented label descriptions repeat the Japanese defaults in scripts/aerosmith.py, which a test compares.
 orca-build/src/ui-text.ts | The Repositories view, its notifications, and its errors show Japanese text, all kept in this one file.
 orca-build/package.json | The extension and settings descriptions VS Code shows are Japanese.
 skills/mstack/skills/capture/scripts/render.mjs | The before and after labels burned into comparison videos are Japanese. | "修正前" : "修正後"

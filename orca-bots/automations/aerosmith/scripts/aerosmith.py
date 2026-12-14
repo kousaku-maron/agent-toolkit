@@ -1,7 +1,7 @@
-"""Shared parts of caporegime-notion-ticket: config, tickets, state files, and the adapter runner.
+"""Shared parts of aerosmith: config, tickets, state files, and the adapter runner.
 
 Python standard library only. Every script takes --home DIR (the bot home, default: the current
-directory) and reads <home>/config/caporegime-notion-ticket.yaml.
+directory) and reads <home>/config/aerosmith.yaml.
 """
 import dataclasses
 import datetime
@@ -18,8 +18,8 @@ sys.path.insert(0, LIB_DIR)
 from notion_codex import normalize_id, normalize_user, property_values  # noqa: E402
 from yaml_subset import YamlError, parse_yaml  # noqa: E402
 
-CONFIG_REL = os.path.join("config", "caporegime-notion-ticket.yaml")
-DEFAULT_STATE_DIR = os.path.join("state", "caporegime-notion-ticket")
+CONFIG_REL = os.path.join("config", "aerosmith.yaml")
+DEFAULT_STATE_DIR = os.path.join("state", "aerosmith")
 BUNDLED_ADAPTER = os.path.join(SCRIPTS_DIR, "notion_codex_adapter.py")
 
 IN_PROGRESS, DONE, STOPPED, SKIPPED = "in_progress", "done", "stopped", "skipped"

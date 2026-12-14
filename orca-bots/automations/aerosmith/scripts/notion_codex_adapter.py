@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The caporegime-notion-ticket adapter, implemented with Codex's Notion connector.
+"""The aerosmith adapter, implemented with Codex's Notion connector.
 
     notion_codex_adapter.py --home DIR accounts|schema|query|get|fetch|bodies|history|append   (JSON in, out)
     notion_codex_adapter.py --home DIR raw links|tools|call ...                    (codex_connector CLI)
@@ -13,8 +13,8 @@ import json
 import re
 import sys
 
-import caporegime
-import codex_connector  # caporegime puts orca-bots/lib on sys.path
+import aerosmith
+import codex_connector  # aerosmith puts orca-bots/lib on sys.path
 from codex_connector import AppServer, ConnectorError, ToolError
 from notion_codex import (FETCH, FILE_UPLOAD, HISTORY, QUERY, UPDATE_PAGE, Failure, NotionSession, Refused,
                           content_refusal, emit_error, files_refusal, page_content, page_url, person_list, tagged_json)
@@ -32,18 +32,18 @@ def append_markdown(heading, text, media):
 
 
 class Notion(NotionSession):
-    """caporegime's view of the configured data source: tickets assigned to the owner."""
+    """aerosmith's view of the configured data source: tickets assigned to the owner."""
 
     def __init__(self, home, cfg, server):
         super().__init__(server, cfg.link_name, cfg.data_source_id, ALLOWED_TOOLS)
         self.home, self.cfg = home, cfg
 
     def filter_values(self, props):
-        return {name: caporegime.property_values(props.get(name)) for name in caporegime.filter_properties(self.cfg)}
+        return {name: aerosmith.property_values(props.get(name)) for name in aerosmith.filter_properties(self.cfg)}
 
     def row_ticket(self, row):
         c = self.cfg
-        return caporegime.Ticket(id=caporegime.normalize_id(row.get("url", "")), url=row.get("url", ""),
+        return aerosmith.Ticket(id=aerosmith.normalize_id(row.get("url", "")), url=row.get("url", ""),
                           title=str(row.get(c.title_property, "")), status=str(row.get(c.status_property, "")),
                           assignees=person_list(row.get(c.assignee_property)), properties=self.filter_values(row))
 
@@ -57,7 +57,7 @@ class Notion(NotionSession):
                             "operator": "status_is_not", "value": {"type": "is_option", "value": status}})
         data = {"mode": "rows", "data_source_url": f"collection://{c.data_source_id}", "limit": 100,
                 "filter_properties": [c.title_property, c.status_property, c.assignee_property]
-                + caporegime.filter_properties(c),
+                + aerosmith.filter_properties(c),
                 "filter": {"type": "group", "operator": "and", "filters": filters}}
         return {"tickets": [self.row_ticket(r).to_dict() for r in self.query_rows(data) if r.get("url")]}
 
@@ -71,7 +71,7 @@ class Notion(NotionSession):
         inside = self.in_data_source(text)
         props = tagged_json(text, "properties") or {}
         c = self.cfg
-        ticket = caporegime.Ticket(id=page_id, url=page_url(page_id), title=str(props.get(c.title_property, page.get("title", ""))),
+        ticket = aerosmith.Ticket(id=page_id, url=page_url(page_id), title=str(props.get(c.title_property, page.get("title", ""))),
                             status=str(props.get(c.status_property, "")),
                             assignees=person_list(props.get(c.assignee_property)),
                             properties=self.filter_values(props))
@@ -80,7 +80,7 @@ class Notion(NotionSession):
     def get(self, ids):
         out = []
         for raw in ids:
-            page_id = caporegime.normalize_id(raw)
+            page_id = aerosmith.normalize_id(raw)
             found = self.page(page_id) if page_id else None
             if found is None:
                 out.append({"id": page_id or raw, "missing": True})
@@ -89,7 +89,7 @@ class Notion(NotionSession):
         return {"tickets": out}
 
     def require_in_data_source(self, raw):
-        page_id = caporegime.normalize_id(raw)
+        page_id = aerosmith.normalize_id(raw)
         found = self.page(page_id) if page_id else None
         if found is None:
             raise Refused(f"{raw}: no such page")
@@ -111,7 +111,7 @@ class Notion(NotionSession):
     def bodies(self, ids):
         out = {}
         for raw_id in ids:
-            page_id = caporegime.normalize_id(raw_id)
+            page_id = aerosmith.normalize_id(raw_id)
             text = self.fetch_json(page_id).get("text", "") if page_id else ""
             if not self.in_data_source(text):
                 raise Refused(f"{raw_id} is not a row of the configured data source")
@@ -125,7 +125,7 @@ class Notion(NotionSession):
             refusal = refusal or "append needs a heading and a text"
         if refusal:
             raise Refused(refusal)
-        page_id = caporegime.normalize_id(raw_id)
+        page_id = aerosmith.normalize_id(raw_id)
         media = [self.upload(path) for path in files]
         self.call(UPDATE_PAGE, {"page_id": page_id, "command": "insert_content",
                                 "content": append_markdown(heading, text, media), "position": {"type": "end"}})
@@ -135,14 +135,14 @@ class Notion(NotionSession):
 
 def append_refusal(notion, raw_page):
     """Why appending to this page is refused, or None. Both the append op and `raw call` use it."""
-    page_id = caporegime.normalize_id(raw_page or "")
+    page_id = aerosmith.normalize_id(raw_page or "")
     if not page_id:
         return "the append names no page_id"
-    record = (caporegime.read_json(caporegime.State(notion.cfg.state_dir).processed, {}) or {}).get(page_id)
-    if not record or record.get("outcome") != caporegime.IN_PROGRESS:
+    record = (aerosmith.read_json(aerosmith.State(notion.cfg.state_dir).processed, {}) or {}).get(page_id)
+    if not record or record.get("outcome") != aerosmith.IN_PROGRESS:
         return f"{page_id} is not the ticket being processed (state.py mark <id> in_progress first)"
     worker = record.get("worker") or {}
-    if worker.get("state") != caporegime.RUNNING:
+    if worker.get("state") != aerosmith.RUNNING:
         return f"{page_id} has no running worker; only a worker's work is written to the ticket"
     if record.get("appended_for") == worker.get("seq"):
         return f"{page_id} already has this worker's section"
@@ -154,11 +154,11 @@ def append_refusal(notion, raw_page):
 
 
 def mark_appended(cfg, page_id):
-    path = caporegime.State(cfg.state_dir).processed
-    processed = caporegime.read_json(path, {}) or {}
+    path = aerosmith.State(cfg.state_dir).processed
+    processed = aerosmith.read_json(path, {}) or {}
     record = processed[page_id]
-    processed[page_id] = dict(record, appended_for=record["worker"]["seq"], updated=caporegime.now_iso())
-    caporegime.write_json(path, processed)
+    processed[page_id] = dict(record, appended_for=record["worker"]["seq"], updated=aerosmith.now_iso())
+    aerosmith.write_json(path, processed)
 
 
 def raw(home, cfg, argv):
@@ -187,7 +187,7 @@ def raw(home, cfg, argv):
             return "page_id must be the ticket's 32-hex page id, not a URL"
         refusal = append_refusal(Notion(home, cfg, server), page_id) or content_refusal(str(args["content"]))
         if refusal is None:
-            appended.append(caporegime.normalize_id(page_id))
+            appended.append(aerosmith.normalize_id(page_id))
         return refusal
 
     code = codex_connector.main(argv, allowed_tools=ALLOWED_TOOLS, guard=guard,
@@ -198,13 +198,13 @@ def raw(home, cfg, argv):
 
 
 def main(argv):
-    home, rest = caporegime.home_arg(argv)
+    home, rest = aerosmith.home_arg(argv)
     ops = ("accounts", "schema", "query", "get", "fetch", "bodies", "history", "append", "raw")
     if not rest or rest[0] not in ops:
-        return caporegime.usage_exit(f"usage: notion_codex_adapter.py --home DIR {'|'.join(ops)}")
+        return aerosmith.usage_exit(f"usage: notion_codex_adapter.py --home DIR {'|'.join(ops)}")
     try:
-        cfg = caporegime.load_config(home)
-    except caporegime.ConfigError as e:
+        cfg = aerosmith.load_config(home)
+    except aerosmith.ConfigError as e:
         return emit_error("config", str(e), 1)
     op = rest[0]
     if op == "raw":
@@ -214,7 +214,7 @@ def main(argv):
     except ValueError as e:
         return emit_error("usage", f"stdin is not JSON: {e}", 2)
     try:
-        with AppServer(codex_home=cfg.codex_home or None, client_name="caporegime-notion-ticket") as server:
+        with AppServer(codex_home=cfg.codex_home or None, client_name="aerosmith") as server:
             n = Notion(home, cfg, server)
             if op == "accounts":
                 result = n.accounts()
