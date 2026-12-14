@@ -10,16 +10,16 @@ pstack-out-of-tree/recipes/ja-pr/README.md | Shows a Japanese pull request that 
 pstack-out-of-tree/recipes/ja-pr/ja-pr-gate.sh | The gate detects Japanese and explains its denials in Japanese.
 pstack-out-of-tree/recipes/ja-pr/ja-pr.md | The playbook tells agents, in Japanese, how to write Japanese pull requests.
 pstack-out-of-tree/scripts/agent-hooks/pre-tool-use | The guardrail gate matches the Japanese particle and the full-width space.
-orca-build/src/titles.ts | Cleans Japanese quote marks and title labels out of generated session titles.
-orca-build/prompts/session-title.md | The prompt asks for Japanese session titles and shows Japanese examples.
+vscode-extensions/orca-build/src/titles.ts | Cleans Japanese quote marks and title labels out of generated session titles.
+vscode-extensions/orca-build/prompts/session-title.md | The prompt asks for Japanese session titles and shows Japanese examples.
 orca-bots/automations/aerosmith/scripts/aerosmith.py | The ticket categories are a prompt for classifying Japanese Notion tickets.
 orca-bots/automations/aerosmith/scripts/jev.py | Writes its question into Japanese Notion tickets.
 skills/mstack/skills/pr-summary/scripts/pr-summary.mjs | Prints the pull request summary that the owner reads in Japanese.
 orca-bots/automations/aerosmith/config.example.yaml | Its commented label descriptions repeat the Japanese defaults in scripts/aerosmith.py, which a test compares.
-orca-build/src/ui-text.ts | The Repositories view, its notifications, and its errors show Japanese text, all kept in this one file.
-orca-build/package.json | The extension and settings descriptions VS Code shows are Japanese.
+vscode-extensions/orca-build/src/ui-text.ts | The Repositories view, its notifications, and its errors show Japanese text, all kept in this one file.
+vscode-extensions/orca-build/package.json | The extension and settings descriptions VS Code shows are Japanese.
 skills/mstack/skills/capture/scripts/render.mjs | The before and after labels burned into comparison videos are Japanese. | "修正前" : "修正後"
 skills/mstack/skills/capture/scripts/timeline.mjs | The fast-forward badge burned into videos is Japanese. | 秒を早送り
 skills/mstack/skills/capture/scripts/shoot.mjs | The caption burned into a trial capture is Japanese. | 試し撮り
-orca-build/src/claude.ts | Labels the request and reply it passes to the Japanese session-title prompt. | "最初の依頼:"
-orca-build/src/claude.ts | Labels the request and reply it passes to the Japanese session-title prompt. | "最後の返事:"
+vscode-extensions/orca-build/src/claude.ts | Labels the request and reply it passes to the Japanese session-title prompt. | "最初の依頼:"
+vscode-extensions/orca-build/src/claude.ts | Labels the request and reply it passes to the Japanese session-title prompt. | "最後の返事:"

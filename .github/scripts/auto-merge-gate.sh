@@ -26,7 +26,7 @@ MAX_LINES=300
 LABEL="auto-merge"
 
 # auto_mergeable <status> <path>: the allowlist. Only the owner uses what
-# orca-build/ and skills/mstack/ hold, and a README.md or README.ja.md elsewhere
+# vscode-extensions/orca-build/ and skills/mstack/ hold, and a README.md or README.ja.md elsewhere
 # is written for people. Dependencies, CI, marketplace settings, agent
 # instructions, and the framework stay with a person.
 auto_mergeable() {
@@ -46,7 +46,7 @@ auto_mergeable() {
     package.json | package-lock.json | npm-shrinkwrap.json | yarn.lock | pnpm-lock.yaml | bun.lock | bun.lockb) return 1 ;;
   esac
   case "$2" in
-    orca-build/* | skills/mstack/*) return 0 ;;
+    vscode-extensions/orca-build/* | skills/mstack/*) return 0 ;;
     # Any other plugin under skills/ ships to people other than the owner.
     skills/*/*) return 1 ;;
   esac

@@ -270,7 +270,7 @@ URI to open: the extension passes `file://<worktree path>` to `vscode.openFolder
 1. Build the `.vsix` (on WSL):
 
    ```sh
-   cd orca-build
+   cd vscode-extensions/orca-build
    npm ci
    npm run package   # → orca-build.vsix
    ```
@@ -296,7 +296,7 @@ If it says `orca` was not found, put the output of `which orca` on WSL in `orcaB
 ## Development
 
 ```sh
-cd orca-build              # from the agent-toolkit root
+cd vscode-extensions/orca-build  # from the agent-toolkit root
 npm ci
 npm run typecheck          # Type check (src, unit tests, integration tests)
 npm run lint               # ESLint
