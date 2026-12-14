@@ -145,7 +145,7 @@ orca automations create --bot <bot> --name "Notion のチケットを進める" 
 ## テスト
 
 ```bash
-./dev/test-aerosmith.sh
+./orca-bots/automations/aerosmith/tests/test-aerosmith.sh
 ```
 
 本物の Codex、Notion、Jev は使わない。`tests/fake_codex.py` が Codex の app-server の代わりをし、テストの中の小さな HTTP サーバーが Jev と Notion のアップロード先の代わりをする。

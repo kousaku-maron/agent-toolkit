@@ -71,6 +71,13 @@ put() {
   mkdir -p "$(dirname "$f")"
   printf '%s\n' "$@" > "$f"
 }
+# expect_output <text>: the last case printed <text>.
+expect_output() {
+  if ! grep -qF "$1" "$SANDBOX/out.txt"; then
+    echo "FAIL - the output above does not name $1"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
 # add <path> <line>: appends one line.
 add() { printf '%s\n' "$2" >> "$1"; }
 # gate_marker <body>: rewrites the allow-sheet-ref exception in the gate.
@@ -153,14 +160,15 @@ expect pass "rule 4: portable look-alikes" script pstack-out-of-tree/recipes/dra
   "s""ed -n p f | tr -d x; g""rep -q x f && ls -P"
 expect fail "rule 4: syntax error in a file with a non-ASCII name" script "pstack-out-of-tree/recipes/draft-pr/caf$(printf '\303\251').sh" "if then"
 
-# Rule 4: every dev/test-*.sh runs under /bin/bash.
+# Rule 4: every test entry point runs under /bin/bash.
 expect fail "rule 4: a dev test that skips lib/system-bash.sh" script dev/test-new.sh "echo hi"
-expect fail "rule 4: a framework test that skips lib/system-bash.sh" script pstack-out-of-tree/dev/test-new.sh "echo hi"
+expect fail "rule 4: a framework test that skips lib/system-bash.sh" script pstack-out-of-tree/tests/test-new.sh "echo hi"
+expect fail "rule 4: a nested component test that skips lib/system-bash.sh" script orca-bots/automations/probe/tests/test-new.sh "echo hi"
 
 # Rule 6: a dev test that runs scripts/ has a mktemp -d sandbox and its own HOME.
 expect fail "rule 6: a dev test that runs scripts/ with the real HOME" put dev/test-new.sh '#!/usr/bin/env bash' \
   'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'SANDBOX="$(mktemp -d)"' '"$SCRIPT_DIR/../pstack-out-of-tree/scripts/install.sh"'
-expect fail "rule 6: a framework test that runs scripts/ with the real HOME" put pstack-out-of-tree/dev/test-new.sh '#!/usr/bin/env bash' \
+expect fail "rule 6: a framework test that runs scripts/ with the real HOME" put pstack-out-of-tree/tests/test-new.sh '#!/usr/bin/env bash' \
   'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/../../dev/lib/system-bash.sh"' 'SANDBOX="$(mktemp -d)"' '"$SCRIPT_DIR/../scripts/install.sh"'
 expect pass "rule 6: the same test with an isolated HOME" put dev/test-new.sh '#!/usr/bin/env bash' \
   'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'SANDBOX="$(mktemp -d)"' 'export HOME="$SANDBOX/home"' '"$SCRIPT_DIR/../pstack-out-of-tree/scripts/install.sh"'
@@ -168,6 +176,18 @@ expect pass "rule 6: the same test with a complete exception" put dev/test-new.s
   "# check-repo: allow-unsandboxed-test ($OK_EXCEPTION)" 'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' '"$SCRIPT_DIR/../pstack-out-of-tree/scripts/install.sh" --help'
 expect fail "rule 6: the same test with an exception missing approved" put dev/test-new.sh '#!/usr/bin/env bash' \
   "# check-repo: allow-unsandboxed-test (reason: x; expires: 2999-12-31)" 'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' '"$SCRIPT_DIR/../pstack-out-of-tree/scripts/install.sh" --help'
+
+# Rule 10: test entry points live with what they test, and dev/ is only the root one.
+expect fail "rule 10: a framework dev/ folder" script pstack-out-of-tree/dev/test-new.sh ". lib/system-bash.sh"
+expect_output "pstack-out-of-tree/tests/"
+expect fail "rule 10: a nested dev/ folder without tests" put skills/mstack/skills/capture/dev/notes.md "notes"
+expect fail "rule 10: a root dev test of one component" put dev/test-probe.sh '#!/usr/bin/env bash' \
+  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'ROOT="$SCRIPT_DIR/.."' '. "$ROOT/dev/lib/repo-files.sh"' 'cd "$ROOT/orca-bots/automations/aerosmith"'
+expect_output "opens only orca-bots/automations/aerosmith through"
+expect pass "rule 10: a root dev test of a component and a dot folder" put dev/test-probe.sh '#!/usr/bin/env bash' \
+  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'REPO_ROOT="$SCRIPT_DIR/.."' 'cat "$REPO_ROOT/.github/x" "${REPO_ROOT}/skills/x"'
+expect pass "rule 10: a root dev test of a component and a root file" put dev/test-probe.sh '#!/usr/bin/env bash' \
+  'SCRIPT_DIR="$(dirname "$0")"' '. "$SCRIPT_DIR/lib/system-bash.sh"' 'ROOT="$SCRIPT_DIR/.."' 'cat "$ROOT"/README.md "$ROOT/skills/x"'
 
 # Rule 7: no personal paths or credentials in any file a commit carries.
 fake36="$(printf 'a%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36)"
@@ -178,7 +198,7 @@ expect fail "rule 7: an API key" add pstack-out-of-tree/recipes/README.md "key: 
 expect fail "rule 7: a path in an untracked, unignored file" put notes/todo.md "/""Users/alice/x"
 expect pass "rule 7: a path in an ignored file" put .env "/""Users/alice/x"
 expect pass "rule 7: a path with a complete exception" add README.md "/""Users/alice/x  <!-- check-repo: allow-private-ref ($OK_EXCEPTION) -->"
-expect pass "rule 7: a home directory inside a test sandbox" add pstack-out-of-tree/dev/test-install-wrapper.sh 'mkdir -p "$SANDBOX/home/alice" "${S}/home/bob"'
+expect pass "rule 7: a home directory inside a test sandbox" add pstack-out-of-tree/tests/test-install-wrapper.sh 'mkdir -p "$SANDBOX/home/alice" "${S}/home/bob"'
 expect fail "rule 7: a private repository URL" add README.md "Clone https://git""hub.com/acme-internal/app first."
 expect fail "rule 7: an SSH remote with a real owner" add pstack-out-of-tree/recipes/README.md "git clone git@""git""hub.com:acme-internal/app.git"
 expect fail "rule 7: a private repository URL beside a public one" add README.md "Fork https://git""hub.com/michael-denyer/pstack-claude into https://git""hub.com/acme-internal/pstack."
@@ -196,13 +216,6 @@ expect pass "rule 7: placeholders and look-alikes" add README.md "Paths like /""
 
 # Rule 9: README.md and README.ja.md come in pairs, and Japanese text stays in
 # *.ja.md files, tests, a SKILL.md description: line, and the allowlist.
-# expect_output <text>: the last case printed <text>.
-expect_output() {
-  if ! grep -qF "$1" "$SANDBOX/out.txt"; then
-    echo "FAIL - the output above does not name $1"
-    FAILURES=$((FAILURES + 1))
-  fi
-}
 ALLOW=dev/japanese-allowlist.txt
 expect fail "rule 9: README.md without README.ja.md" put docs/README.md "# Docs"
 expect_output "docs/README.ja.md is missing"

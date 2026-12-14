@@ -5,11 +5,10 @@ set -euo pipefail
 # (tests/fake_gh.py), a fake tracker adapter (tests/fake_tracker.py), and an
 # in-memory Codex app-server, never the real GitHub or Notion.
 #
-#   ./dev/test-harvest.sh
+#   ./orca-bots/automations/harvest/tests/test-harvest.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
-. "$SCRIPT_DIR/lib/system-bash.sh"
-ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+. "$SCRIPT_DIR/../../../../dev/lib/system-bash.sh"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 export HOME="$SANDBOX/home"
@@ -18,5 +17,5 @@ export TMPDIR="$SANDBOX"
 export PYTHONDONTWRITEBYTECODE=1
 unset GH_TOKEN GITHUB_TOKEN GH_HOST CODEX_HOME CODEX_BIN
 
-cd "$ROOT/orca-bots/automations/harvest"
+cd "$SCRIPT_DIR/.."
 python3 -m unittest discover -s tests

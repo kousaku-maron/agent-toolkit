@@ -6,11 +6,10 @@ set -euo pipefail
 # which tickets the precheck picks, its stops and exit codes, the busy rules,
 # state.py, labeling with a fake Jev, the append guard, the Automation precheck wrapper, and install.sh.
 #
-#   ./dev/test-aerosmith.sh
+#   ./orca-bots/automations/aerosmith/tests/test-aerosmith.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
-. "$SCRIPT_DIR/lib/system-bash.sh"
-ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+. "$SCRIPT_DIR/../../../../dev/lib/system-bash.sh"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 export HOME="$SANDBOX/home"
@@ -19,5 +18,5 @@ export TMPDIR="$SANDBOX"
 export PYTHONDONTWRITEBYTECODE=1
 unset CODEX_HOME CODEX_BIN
 
-cd "$ROOT/orca-bots/automations/aerosmith"
+cd "$SCRIPT_DIR/.."
 python3 -m unittest discover -s tests

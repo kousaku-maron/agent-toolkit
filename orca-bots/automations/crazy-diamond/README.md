@@ -152,7 +152,7 @@ When a worker stops without finishing, run `python3 scripts/crazy-diamond/state.
 ## Tests
 
 ```bash
-./dev/test-crazy-diamond.sh
+./orca-bots/automations/crazy-diamond/tests/test-crazy-diamond.sh
 ```
 
 They never call GitHub. `tests/fake_gh.py` stands in for `gh`, first on `PATH`.

@@ -7,7 +7,7 @@ set -euo pipefail
 # Builds a throwaway team repo and wrapper under mktemp -d with an isolated
 # HOME, so it never touches the developer's real configuration.
 #
-#   ./pstack-out-of-tree/dev/test-guardrail-runner.sh
+#   ./pstack-out-of-tree/tests/test-guardrail-runner.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/../../dev/lib/system-bash.sh"

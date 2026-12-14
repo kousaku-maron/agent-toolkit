@@ -175,7 +175,7 @@ All in `state/harvest/`. Each file has one writer.
 ## Tests
 
 ```bash
-./dev/test-harvest.sh
+./orca-bots/automations/harvest/tests/test-harvest.sh
 ```
 
 They never call GitHub or Notion. `tests/fake_gh.py` stands in for `gh`, `tests/fake_tracker.py` for the adapter, and an in-memory server for Codex.

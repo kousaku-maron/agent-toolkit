@@ -7,7 +7,7 @@ set -euo pipefail
 # tool called directly, and one that Code Mode's execute calls), inside a
 # wrapper made by init-wrapper.sh under mktemp -d with an isolated HOME.
 #
-#   ./pstack-out-of-tree/dev/test-opencode-plugin.sh
+#   ./pstack-out-of-tree/tests/test-opencode-plugin.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/../../dev/lib/system-bash.sh"

@@ -4,7 +4,7 @@ set -euo pipefail
 # Tests the hooks under recipes/ with the JSON each harness sends them. They
 # read stdin and files under a mktemp -d dir, with an isolated HOME.
 #
-#   ./pstack-out-of-tree/dev/test-recipes.sh
+#   ./pstack-out-of-tree/tests/test-recipes.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/../../dev/lib/system-bash.sh"

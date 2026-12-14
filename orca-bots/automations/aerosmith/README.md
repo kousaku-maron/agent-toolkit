@@ -145,7 +145,7 @@ A ticket is `{"id", "url", "title", "status", "assignees", "properties"}`. `id` 
 ## Tests
 
 ```bash
-./dev/test-aerosmith.sh
+./orca-bots/automations/aerosmith/tests/test-aerosmith.sh
 ```
 
 They use no real Codex, Notion, or Jev. `tests/fake_codex.py` stands in for Codex's app-server, and a small HTTP server inside the tests stands in for Jev and for Notion's upload endpoint.

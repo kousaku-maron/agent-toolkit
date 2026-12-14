@@ -6,12 +6,12 @@ set -euo pipefail
 # it prints, the defaults for repository, author, and trunks, and that it only
 # reads from GitHub.
 #
-#   ./dev/test-pr-summary.sh
+#   ./skills/mstack/tests/test-pr-summary.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
-. "$SCRIPT_DIR/lib/system-bash.sh"
-ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
-SKILL="$ROOT/skills/mstack/skills/pr-summary"
+. "$SCRIPT_DIR/../../../dev/lib/system-bash.sh"
+PLUGIN="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+SKILL="$PLUGIN/skills/pr-summary"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 export HOME="$SANDBOX/home"
