@@ -27,3 +27,7 @@ It runs the checks in `dev/`, the tests that span the repository in `dev/test-*.
 
 - Dependabot's patch and minor updates to this repository's own actions and to the npm packages of `vscode-extensions/orca-build/`. Major updates are left for a person.
 - The owner's ready pull requests to `main` that change at most 300 lines and only add or edit files that reach no one but the owner: files under `vscode-extensions/orca-build/` and `plugins/mstack/`, and a `README.md` or `README.ja.md` written for people. Dependency lists and lockfiles, dot folders such as `.github/` and `.claude-plugin/`, `AGENTS.md`, `CLAUDE.md`, and all of `overlays/pstack-out-of-tree/` stay with a person. `auto_mergeable` in `.github/scripts/auto-merge-gate.sh` holds the list. To stop one from merging, add the `needs-review` label.
+
+## Related projects
+
+- [posaune0423/pstack-orca](https://github.com/posaune0423/pstack-orca): pstack skills and Orca bot templates, such as a bot designer and healthcheck automations, packaged for Orca. Read it to see how a finished bot is laid out before you write one under `orca/`.
