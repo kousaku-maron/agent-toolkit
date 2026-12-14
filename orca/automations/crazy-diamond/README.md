@@ -36,15 +36,16 @@ For behavior specific to your project, such as handling an AI reviewer's comment
 
 ## Install
 
-Run it with the bot's home.
+Create the bot in Orca first. Then run this with the bot's home and the bot's name as `orca bot list` shows it.
 
 ```bash
-orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot>
+orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot> --bot "<bot name>" --set timezone=Asia/Tokyo
 ```
 
 - Creates links to this folder at `<bot home>/skills/crazy-diamond` and `<bot home>/scripts/crazy-diamond`.
 - Copies `config.example.yaml` to `<bot home>/config/crazy-diamond.yaml` if that file does not exist.
-- Gives the same result however many times it runs. It never writes where a file other than its link already exists.
+- Registers the Automation "Watch my PRs" on the bot, disabled, from `automation.json` and `prompt.md`: every minute in the timezone you give, a 60-second precheck, and `--results-to none`. `--set schedule=<cron>` changes the schedule.
+- Gives the same result however many times it runs. It never writes where a file other than its link already exists, and it reuses the bot's Automation of the same name instead of adding one. [The installer](../../README.md#install-an-automation) lists its options.
 
 ## Configuration
 
@@ -97,17 +98,12 @@ Each run is one GraphQL call that costs about 7 rate-limit points, so a run ever
 
 A new comment is always among the newest, so the caps miss one only when more than the cap arrive between two runs. A cancelled check is not a failure. A review counts as a comment only when it has a body.
 
-## Register the Automation
+## Enable the Automation
 
-Create an Automation that runs as the bot.
+Once the precheck runs by hand as [Configuration](#configuration) shows, enable the Automation the install registered. The install printed its id, and `orca automations list` shows it too.
 
 ```bash
-orca automations create --bot <bot> --name "Watch my PRs" \
-  --trigger "* * * * *" \
-  --precheck-timeout 60 \
-  --precheck "$HOME/.orca/bots/<bot>/scripts/crazy-diamond/automation-precheck.sh $HOME/.orca/bots/<bot>" \
-  --results-to none \
-  --prompt "/crazy-diamond"
+orca automations edit <id> --enabled
 ```
 
 `automation-precheck.sh` wakes the agent only when there is a change, when a worker slot frees up for a waiting PR, or when the precheck has newly stopped. The agent puts the stop reason once on an item linked to `state/crazy-diamond/stop.json`. While it stays stopped for the same reason, it does not wake the agent.

@@ -602,20 +602,7 @@ class RunTest(BotHome):
         self.assertIsNone(self.read("stop"))
 
 
-class InstallTest(unittest.TestCase):
-    def test_install_links_and_copies_once(self):
-        home = tempfile.mkdtemp(prefix="harvest-install.")
-        self.addCleanup(shutil.rmtree, home)
-        install = os.path.join(AUTOMATION, "install.sh")
-        first = subprocess.run([install, home], capture_output=True, text=True)
-        self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertEqual(os.path.realpath(os.path.join(home, "scripts", "harvest")), os.path.realpath(SCRIPTS))
-        self.assertTrue(os.path.exists(os.path.join(home, "skills", "harvest", "SKILL.md")))
-        self.assertTrue(os.path.exists(os.path.join(home, "config", "harvest.yaml")))
-        second = subprocess.run([install, home], capture_output=True, text=True)
-        self.assertEqual(second.returncode, 0)
-        self.assertIn("kept", second.stdout)
-
+class ExampleConfigTest(unittest.TestCase):
     def test_the_example_config_parses(self):
         sys.path.insert(0, SCRIPTS)
         import harvest

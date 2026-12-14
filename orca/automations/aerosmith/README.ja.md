@@ -41,15 +41,16 @@ API キーは `jev.api_key_file`（既定 `~/.config/typesafe/api-key`）に置�
 
 ## インストール
 
-ボットのホームを渡して実行する。
+先に Orca でボットを作る。そのあと、ボットのホームと、`orca bot list` に出るボットの名前を渡して実行する。
 
 ```bash
-orca/automations/aerosmith/install.sh ~/.orca/bots/<bot>
+orca/automations/aerosmith/install.sh ~/.orca/bots/<bot> --bot "<ボットの名前>" --set timezone=Asia/Tokyo
 ```
 
 - `<bot home>/skills/aerosmith` と `<bot home>/scripts/aerosmith` に、このフォルダへのリンクを作る。
 - `<bot home>/config/aerosmith.yaml` がなければ、`config.example.yaml` をコピーする。
-- 何度実行しても同じ結果になる。リンク以外のファイルがすでにある場所には書かない。
+- `automation.json` と `prompt.md` から、Automation「Work Notion tickets」を無効の状態でボットに登録する。渡したタイムゾーンで 30 分ごとに動き、precheck の制限時間は 120 秒（precheck は Codex を数回起動する）、`--results-to none`。`--set schedule=<cron>` で時刻を変えられる。
+- 何度実行しても同じ結果になる。リンク以外のファイルがすでにある場所には書かない。ボットに同じ名前の Automation があれば、新しく足さずにそれを使う。オプションは[インストーラー](../../README.ja.md#automation-を入れる)にある。
 
 ## 設定
 
@@ -111,17 +112,12 @@ worker が終わらないまま止まったときは、`state.py mark <id> stopp
 
 ステータスが開発中やレビュー中で PR が付いているチケットは、ほかの人が直している、または既存の PR がある、という止める条件で扱う。
 
-## Automation に登録する
+## Automation を有効にする
 
-ボットとして動く Automation を作る。precheck は Codex を数回起動するので、時間の上限を 120 秒にする。
+[設定](#設定)のとおり precheck を手で動かせたら、インストールが登録した Automation を有効にする。id はインストールが表示したもので、`orca automations list` でも見られる。
 
 ```bash
-orca automations create --bot <bot> --name "Notion のチケットを進める" \
-  --trigger "*/30 * * * *" \
-  --precheck "$HOME/.orca/bots/<bot>/scripts/aerosmith/automation-precheck.sh $HOME/.orca/bots/<bot>" \
-  --precheck-timeout 120 \
-  --results-to none \
-  --prompt "/aerosmith"
+orca automations edit <id> --enabled
 ```
 
 `automation-precheck.sh` は、やることがあるときと、新しく止まったときだけエージェントを起こす。止まった理由はエージェントが1回だけ、`state/aerosmith/stop.json` にリンクした item に書く。終了コード 14（baseline がまだない）のときは、baseline を記録するかを聞く。同じ理由で止まっている間は起こさない。

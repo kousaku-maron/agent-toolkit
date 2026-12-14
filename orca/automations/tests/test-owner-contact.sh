@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tests how every automation in orca/automations/ tells its owner things.
-# Its Automation runs with `--results-to none`, so a run's final message
-# reaches no one. Each skill must end runs with NO_REPLY and reach the owner
-# only through Orca items it finds again by their link, and each README pair
-# must show the Automation command with `--results-to none`.
+# Tests how every automation in orca/automations/ whose automation.json says
+# `"resultsTo": "none"` tells its owner things. A run's final message then
+# reaches no one, so its skill must end runs with NO_REPLY and reach the owner
+# only through Orca items it finds again by their link. Every automation must
+# have an automation.json.
 #
 #   ./orca/automations/tests/test-owner-contact.sh [automations dir]
 #
@@ -35,6 +35,10 @@ for bot_dir in "$DIR"/*/; do
   bot="$(basename "$bot_dir")"
   skill="$bot_dir/skills/$bot/SKILL.md"
   [[ -f "$skill" ]] || continue
+  spec="$bot_dir/automation.json"
+  [[ -f "$spec" ]] || { fail "$bot_dir has no automation.json. Copy one from another automation and edit it."; continue; }
+  results_to="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("resultsTo", "chat"))' "$spec")"
+  [[ "$results_to" == none ]] || continue
   bots=$((bots + 1))
 
   for needle in 'NO_REPLY' 'orca bot item list --link' 'orca bot item add --title' '--status needs-you' '--ask ' '--option '; do
@@ -54,15 +58,9 @@ $hits"
   [[ -z "$hits" ]] || fail "$bot_dir/README.ja.md tells the agent to reach the owner directly, which --results-to none drops. Say it writes to the case's Orca item instead:
 $hits"
 
-  for readme in "$bot_dir/README.md" "$bot_dir/README.ja.md"; do
-    block="$(awk '/orca automations create/ { on = 1 } on { print } on && !/\\$/ { exit }' "$readme")"
-    [[ -n "$block" ]] || { fail "$readme shows no \`orca automations create\` command."; continue; }
-    printf '%s\n' "$block" | grep -qF -- '--results-to none' \
-      || fail "$readme's \`orca automations create\` command lacks \`--results-to none\`."
-  done
 done
 
-[[ "$bots" -gt 0 ]] || fail "found no automation with skills/<name>/SKILL.md under $DIR"
+[[ "$bots" -gt 0 ]] || fail "found no automation with skills/<name>/SKILL.md and \"resultsTo\": \"none\" under $DIR"
 if [[ "$failures" -gt 0 ]]; then
   echo "test-owner-contact: $failures failures" >&2
   exit 1

@@ -907,36 +907,16 @@ class AppendGuard(BotHome):
         self.assertEqual(json.loads(r.stdout), {"bodies": {A: "body of ticket a"}})
 
 
-class Install(unittest.TestCase):
+class ExampleConfig(unittest.TestCase):
     def setUp(self):
         self.bot = tempfile.mkdtemp(prefix="aerosmith-bot.")
         self.addCleanup(shutil.rmtree, self.bot)
 
-    def install(self):
-        return subprocess.run([os.path.join(AUTOMATION, "install.sh"), self.bot], capture_output=True, text=True)
-
-    def test_links_copies_and_keeps_an_edited_config(self):
-        r = self.install()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        skill = os.path.join(self.bot, "skills", "aerosmith")
-        scripts = os.path.join(self.bot, "scripts", "aerosmith")
-        self.assertEqual(os.path.realpath(skill), os.path.realpath(os.path.join(AUTOMATION, "skills", "aerosmith")))
-        self.assertEqual(os.path.realpath(scripts), os.path.realpath(SCRIPTS))
-        self.assertTrue(os.path.isfile(os.path.join(skill, "SKILL.md")))
-        config = os.path.join(self.bot, "config", "aerosmith.yaml")
-        with open(config) as f, open(os.path.join(AUTOMATION, "config.example.yaml")) as g:
-            self.assertEqual(f.read(), g.read())
-        with open(config, "a") as f:
-            f.write("# edited\n")
-        r = self.install()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        with open(config) as f:
-            self.assertTrue(f.read().endswith("# edited\n"))
-
-    def test_the_example_config_parses_and_the_linked_scripts_run(self):
-        self.install()
+    def test_the_example_config_parses_and_the_scripts_run(self):
+        os.makedirs(os.path.join(self.bot, "config"))
+        shutil.copyfile(os.path.join(AUTOMATION, "config.example.yaml"), os.path.join(self.bot, "config", "aerosmith.yaml"))
         env = dict(os.environ, CODEX_BIN="/nonexistent/codex")
-        r = subprocess.run([sys.executable, os.path.join(self.bot, "scripts", "aerosmith", "precheck.py"),
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "precheck.py"),
                             "--home", self.bot], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 13, r.stdout + r.stderr)
         self.assertIn("cannot start /nonexistent/codex", r.stdout)
@@ -954,12 +934,6 @@ class Install(unittest.TestCase):
         self.assertEqual(aerosmith.parse_config(example, self.bot).labels, defaults.labels)
         self.assertEqual([lab.action for lab in defaults.labels], ["fix", "improve", "skip", "skip"])
         self.assertFalse(defaults.jev.enabled, "Jev is off by default")
-
-    def test_refuses_to_replace_a_path_it_did_not_create(self):
-        os.makedirs(os.path.join(self.bot, "skills", "aerosmith"))
-        r = self.install()
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("is not a link", r.stderr)
 
 
 if __name__ == "__main__":

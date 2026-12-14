@@ -52,13 +52,16 @@ PR は `draft`、`open`、`closed`、`landed`（`landed_bases` に合うブラ�
 
 ## インストール
 
+先に Orca でボットを作る。そのあと、ボットのホームと、`orca bot list` に出るボットの名前を渡して実行する。
+
 ```bash
-orca/automations/harvest/install.sh ~/.orca/bots/<bot>
+orca/automations/harvest/install.sh ~/.orca/bots/<bot> --bot "<ボットの名前>" --set timezone=Asia/Tokyo
 ```
 
 - `<bot home>/skills/harvest` と `<bot home>/scripts/harvest` に、このフォルダへのリンクを作る。
-- `<bot home>/config/harvest.yaml` がなければ `config.example.yaml` をコピーする。
-- 何度実行しても結果は同じ。自分のリンク以外のファイルがある場所には書かない。
+- `<bot home>/config/harvest.yaml` がなければ、`config.example.yaml` をコピーする。
+- `automation.json` と `prompt.md` から、Automation「Harvest」を無効の状態でボットに登録する。渡したタイムゾーンで 15 分ごとに動き、precheck の制限時間は 300 秒（トラッカーの呼び出しは毎回 Codex を起動する）、`--results-to none`。`--set schedule=<cron>` で時刻を変えられる。
+- 何度実行しても同じ結果になる。リンク以外のファイルがすでにある場所には書かない。ボットに同じ名前の Automation があれば、新しく足さずにそれを使う。オプションは[インストーラー](../../README.ja.md#automation-を入れる)にある。
 
 ## 設定
 
@@ -114,17 +117,14 @@ python3 scripts/harvest/precheck.py --home .             # baseline
 | トラッカー: `accounts`、`schema`、`list` | 3 |
 | トラッカー: `get`（`list` に出ない結びつき先）、`find_by_url`（結びつきのない新しい item。見つからなければ翌日にもう一度）、`body`（PR のリンクを確かめるチケット。チケットが変わったら読み直す） | 0〜3 |
 
-範囲内の issue・PR が 54〜80 件のリポジトリ 1 つで測ると、GraphQL 1 回で 4 ポイントだった。15 分ごとに動かしても 1 日 400 ポイント未満で、上限は 1 時間 5000。検索の結果が 100 件を超えると precheck が警告を出す。トラッカーの呼び出しは毎回 Codex を起動するので、precheck の制限時間は 300 秒にする。初回は遅く、ある bot で 107 秒かかった。ほとんどはトラッカーの呼び出しで Codex が起動する時間。`last-run.json` に直近の実行の回数が残る。
+範囲内の issue・PR が 54〜80 件のリポジトリ 1 つで測ると、GraphQL 1 回で 4 ポイントだった。15 分ごとに動かしても 1 日 400 ポイント未満で、上限は 1 時間 5000。検索の結果が 100 件を超えると precheck が警告を出す。トラッカーの呼び出しは毎回 Codex を起動するので、Automation は precheck に 300 秒を与える。初回は遅く、ある bot で 107 秒かかった。ほとんどはトラッカーの呼び出しで Codex が起動する時間。`last-run.json` に直近の実行の回数が残る。
 
-## Automation の登録
+## Automation を有効にする
+
+[設定](#設定)のとおり precheck を手で動かせたら、インストールが登録した Automation を有効にする。id はインストールが表示したもので、`orca automations list` でも見られる。
 
 ```bash
-orca automations create --bot <bot> --name "Harvest" \
-  --trigger "*/15 * * * *" \
-  --precheck-timeout 300 \
-  --precheck "$HOME/.orca/bots/<bot>/scripts/harvest/automation-precheck.sh $HOME/.orca/bots/<bot>" \
-  --results-to none \
-  --prompt "/harvest"
+orca automations edit <id> --enabled
 ```
 
 `automation-precheck.sh` は、新しいずれがあるとき、または precheck が新しく止まったときだけエージェントを起こす。止まった理由はエージェントが 1 回だけ、`state/harvest/stop.json` にリンクした item に書く。
