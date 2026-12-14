@@ -234,14 +234,15 @@ def parse_config(data, home):
 
     data_source_id = text("tracker", "data_source_id", required=True)
     adapter = text("tracker", "adapter", default="notion-codex")
+    assignee_user_id = text("tracker.scope", "assignee_user_id", required=True)
     if adapter == "notion-codex":
         adapter = ""
         if data_source_id and not re.fullmatch(r"[0-9a-f]{32}", data_source_id.replace("-", "").lower()):
             problems.append(f"tracker.data_source_id: not a UUID: {data_source_id}")
         text("tracker.codex", "link_name", required=True)
-    assignee_user_id = text("tracker.scope", "assignee_user_id", required=True)
-    if assignee_user_id and not re.fullmatch(r"[0-9a-f]{32}", assignee_user_id.replace("-", "").lower()):
-        problems.append(f"tracker.scope.assignee_user_id: not a UUID: {assignee_user_id}")
+        if assignee_user_id and not re.fullmatch(r"[0-9a-f]{32}", assignee_user_id.replace("-", "").lower()):
+            problems.append(f"tracker.scope.assignee_user_id: not a UUID: {assignee_user_id}")
+        assignee_user_id = assignee_user_id.lower()
 
     cfg = Config(
         repositories=tuple(repos),
@@ -257,7 +258,7 @@ def parse_config(data, home):
         url_properties=strings(section("tracker").get("url_properties"), "tracker.url_properties"),
         exclude_statuses=strings(section("tracker.scope").get("exclude_statuses"), "tracker.scope.exclude_statuses"),
         assignee_property=text("tracker.scope", "assignee_property", required=True),
-        assignee_user_id=assignee_user_id.lower(),
+        assignee_user_id=assignee_user_id,
         masters=masters,
         status_map=status_map,
         untracked_statuses=strings(data.get("untracked_statuses"), "untracked_statuses"),

@@ -201,6 +201,8 @@ def read_scope(reader, cfg, today):
                 items[it.key], bodies[it.key] = it, node.get("body") or ""
             page = result.get("pageInfo") or {}
             if page.get("hasNextPage"):
+                if not page.get("endCursor"):
+                    raise Stop("api", f"GitHub says {q!r} has more results but gives no endCursor to read them")
                 more[alias], after[alias] = q, page["endCursor"]
         pending = more
     return items, bodies
@@ -330,6 +332,9 @@ def list_tickets(reader, cfg, observed, today):
     truncated = listed.get("truncated") or []
     for t in truncated:
         print(f"note: status {t['status']!r}: only the newest {t['read']} tickets were read; older ones were not")
+    if not listed.get("tickets"):
+        print(f"note: no ticket in {', '.join(reader.statuses)} is assigned to {cfg.assignee_user_id}; "
+              "check tracker.scope.assignee_user_id")
     for entry in listed.get("tickets") or []:
         t = ticket_from(entry, listed=True)
         cached = bodies.get(t.id)

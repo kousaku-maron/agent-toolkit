@@ -5,7 +5,7 @@
 
 The fixture holds "repos" (repositories that exist), "items" (Issue and PullRequest nodes in GraphQL shape),
 "hidden" (item keys no search returns), "cost" (rateLimit cost per call), "issue_count" (the issueCount every
-search reports, instead of its real count), and "fail" ({"exit", "stdout"?, "stderr"?}, returned for every call).
+search reports, instead of its real count), "no_end_cursor" (true: pages give no endCursor), and "fail" ({"exit", "stdout"?, "stderr"?}, returned for every call).
 A search honors repo:, is:issue/is:pr, and is:open/is:closed only, and pages by `first` and `after`.
 Each call is appended to the log as {"searches", "afters", "numbers", "parents"}.
 """
@@ -66,7 +66,8 @@ def main(argv):
         nodes = [n for n in fx.get("items", []) if matches(n, q) and key(n) not in fx.get("hidden", [])]
         end = start + int(first)
         data[alias] = {"issueCount": fx.get("issue_count", len(nodes)), "nodes": nodes[start:end],
-                       "pageInfo": {"hasNextPage": end < len(nodes), "endCursor": str(end)}}
+                       "pageInfo": {"hasNextPage": end < len(nodes),
+                                    "endCursor": None if fx.get("no_end_cursor") else str(end)}}
     if "rateLimit" in query:
         data["rateLimit"] = {"cost": fx.get("cost", 1)}
     with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as f:

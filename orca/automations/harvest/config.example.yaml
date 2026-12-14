@@ -27,7 +27,7 @@ tracker:
     - "PR URL"
   scope:                            # Tickets read for status and existence checks: one query per status
     assignee_property: "Assignee"   # Person property; only tickets assigned to this user are read
-    assignee_user_id: "00000000-0000-0000-0000-000000000000"   # That user's Notion user id (the owner)
+    assignee_user_id: "00000000-0000-0000-0000-000000000000"   # Your Notion user id, the <id> in user://<id>
     exclude_statuses:               # Statuses never queried
       - "Archived"
 

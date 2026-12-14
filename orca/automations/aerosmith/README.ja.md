@@ -90,7 +90,7 @@ python3 scripts/aerosmith/precheck.py --home .
 | 10 | 設定の誤り |
 | 11 | Codex の Notion 連携がない、名前かワークスペースが違う |
 | 12 | データソースにプロパティがない、または型が違う |
-| 13 | adapter か Codex の失敗 |
+| 13 | adapter か Codex の失敗。または Notion が返した分より多くのチケットがあると言ったのに、続きを読むカーソルを返さなかった |
 | 14 | 基準線がまだない（先に `--baseline` を実行する） |
 | 15 | `jev.enabled` が `true` なのに、`jev.api_key_file` に API キーが登録されていない |
 

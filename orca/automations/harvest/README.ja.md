@@ -22,9 +22,9 @@ precheck は、範囲内の issue・PR、チケットに結びついたもの、
 
 ## 読むチケット
 
-`list` は、`tracker.scope.assignee_property` に `tracker.scope.assignee_user_id` が入っているチケットだけを読む。ステータスごとに Notion へ 1 回問い合わせる。対象は data source のすべてのステータスから `tracker.scope.exclude_statuses` を除いたもの。data source に作成日時のプロパティがあれば、新しい順に並べる。あるステータスのチケットが 1 回の答え（100 件）に入りきらず、Notion が続きのカーソルを返さないときは、precheck は新しい 100 件だけを読んで続ける。そのとき `note: status '<status>': only the newest 100 tickets were read; older ones were not` と出力し、`last-run.json` の `truncated` にそのステータスを残す。data source に作成日時のプロパティがないと「新しい順」が決まらないので、その場合は precheck がステータスの名前を書いて 15 で止まる。`Done` のように増える一方のステータスは、いずれ 100 件に届く。古いチケットより毎回の実行の結果を大事にするなら、`exclude_statuses` に足す。
+`list` は、`tracker.scope.assignee_property` に `tracker.scope.assignee_user_id` が入っているチケットだけを読む。この ID は、Notion の person プロパティの値 `user://<id>` の `<id>` の部分。一致するチケットが 1 つもないときは、ID の誤りが空の一覧に見えるので、precheck が note を出す。ステータスごとに Notion へ 1 回問い合わせる。対象は data source のすべてのステータスから `tracker.scope.exclude_statuses` を除いたもの。data source に作成日時のプロパティがあれば、新しい順に並べる。あるステータスのチケットが 1 回の答え（100 件）に入りきらず、Notion が続きのカーソルを返さないときは、precheck は読めた分（1 回の答えで 100 件）の新しいチケットだけで続ける。そのとき `note: status '<status>': only the newest <n> tickets were read; older ones were not` と出力し、`last-run.json` の `truncated` にそのステータスを残す。data source に作成日時のプロパティがないと「新しい順」が決まらないので、その場合は precheck がステータスの名前を書いて 15 で止まる。`Done` のように増える一方のステータスは、いずれ 100 件に届く。古いチケットより毎回の実行の結果を大事にするなら、`exclude_statuses` に足す。
 
-他の人の担当、担当なし、除いたステータスのチケットと、そのように読み切れなかったステータスの 100 件より古いチケットは、一覧に入らない。ただし item の本文が名前を挙げたチケットと、オーナーか AI が結びつけたチケットは、precheck が個別に取りに行く。この範囲では次のずれを見落とす。
+他の人の担当、担当なし、除いたステータスのチケットと、そのように読み切れなかったステータスで読めた分より古いチケットは、一覧に入らない。ただし item の本文が名前を挙げたチケットと、オーナーか AI が結びつけたチケットは、precheck が個別に取りに行く。この範囲では次のずれを見落とす。
 
 - そのようなチケットだけが URL プロパティか本文で結びつけている範囲内の issue・PR は、URL の結びつきができない。`find_by_url` が見つけない限り、`ticket_missing` か `merged_without_ticket` になる。例: オーナーの PR を、同僚のチケットだけがリンクしている。
 - 一覧に入らないチケットは、オーナーの item が結びついていても `status_mismatch`、`all_prs_closed`、`pr_link_missing` を確かめない。確かめるのは `ticket_gone` だけ。
@@ -226,7 +226,7 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
 
 ## トラッカーの adapter
 
-`tracker.adapter: notion-codex` は `scripts/notion_adapter.py` を使い、Codex 経由で Notion の読み取りツールだけを呼ぶ。ほかのトラッカーには、`--home DIR <op>` を受け取り、stdin で JSON を読み、stdout に JSON を書く実行ファイルを用意する。失敗したら exit 1 と `{"error": {"kind", "message"}}` を返す。`kind` が `account` なら precheck は 13、`schema` なら 14、それ以外なら 15 で止まる。op と形は `scripts/notion_adapter.py` の docstring にある。`schema` は、GitHub の本文からチケット ID を見つける `id` グループ付きの正規表現 `url_pattern` を返す。チケット ID は大文字小文字とハイフンを無視して比べる。
+`tracker.adapter: notion-codex` は `scripts/notion_adapter.py` を使い、Codex 経由で Notion の読み取りツールだけを呼ぶ。ほかのトラッカーには、`--home DIR <op>` を受け取り、stdin で JSON を読み、stdout に JSON を書く実行ファイルを用意する。失敗したら exit 1 と `{"error": {"kind", "message"}}` を返す。`kind` が `account` なら precheck は 13、`schema` なら 14、それ以外なら 15 で止まる。op と形は `scripts/notion_adapter.py` の docstring にある。`schema` は、GitHub の本文からチケット ID を見つける `id` グループ付きの正規表現 `url_pattern`、ステータスのプロパティの選択肢（ないと precheck は 14 で止まる）、担当者のプロパティの型 `person` を返す。`list` は、読むステータスと、設定に書いたとおりの担当者 `{"property", "user_id"}` を受け取り、チケットと、新しい分しか読めなかったステータスの一覧 `truncated` を返す。チケット ID は大文字小文字とハイフンを無視して比べる。
 
 ## テスト
 

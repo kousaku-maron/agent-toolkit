@@ -633,6 +633,17 @@ class RunTest(BotHome):
                                        "Example DB has more rows after the 100 read, but gives no next_cursor to read "
                                        "them; the data source has no created_time property")
 
+    def test_a_search_page_without_an_end_cursor_stops_with_12(self):
+        self.gh["items"] = [issue(n) for n in range(1, 151)]
+        self.gh["no_end_cursor"] = True
+        self.assertStop(12, "api", "has more results but gives no endCursor")
+
+    def test_no_assigned_ticket_prints_a_note(self):
+        self.tracker["tickets"] = [ticket(T1, assignee="b" * 32)]
+        r = self.precheck()
+        self.assertIn(f"note: no ticket in Not started, In progress, In review, Done, Operating is assigned to "
+                      f"{ASSIGNEE}; check tracker.scope.assignee_user_id", r.stdout)
+
     def test_a_search_over_githubs_result_cap_stops_with_10(self):
         self.gh["issue_count"] = 1001
         self.assertStop(10, "config", "GitHub returns at most 1000")
@@ -669,6 +680,18 @@ class ExampleConfigTest(unittest.TestCase):
             cfg = harvest.parse_config(harvest.parse_yaml(f.read()), "/bot")
         self.assertEqual(cfg.repositories[0].name, "example-org/example-app")
         self.assertTrue(set(cfg.actions.values()) <= {"notify", "ignore"})
+
+    def test_only_the_notion_adapter_needs_a_uuid_assignee(self):
+        sys.path.insert(0, SCRIPTS)
+        import harvest
+        config = base_config("./tracker")
+        config["tracker"]["scope"]["assignee_user_id"] = "Kx-42"
+        self.assertEqual(harvest.parse_config(config, "/bot").assignee_user_id, "Kx-42")
+        config["tracker"]["adapter"] = "notion-codex"
+        config["tracker"]["data_source_id"] = "1234abcd-0000-0000-0000-000000000000"
+        with self.assertRaises(harvest.ConfigError) as e:
+            harvest.parse_config(config, "/bot")
+        self.assertIn("tracker.scope.assignee_user_id: not a UUID: Kx-42", str(e.exception))
 
     def test_flow_style_lists_parse_like_block_lists(self):
         sys.path.insert(0, SCRIPTS)
