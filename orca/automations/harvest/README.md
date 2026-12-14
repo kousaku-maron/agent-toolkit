@@ -47,13 +47,13 @@ A ticket's state comes from all its items: `open_pr` if any PR is open, else `dr
 
 - Python 3 (standard library only)
 - The GitHub CLI (`gh`), logged in with `gh auth login` as you
-- Codex with a Notion connector, for the bundled adapter (see `orca-bots/lib/codex_connector`)
+- Codex with a Notion connector, for the bundled adapter (see `orca/lib/codex_connector`)
 - The Orca CLI (`orca`)
 
 ## Install
 
 ```bash
-orca-bots/automations/harvest/install.sh ~/.orca/bots/<bot>
+orca/automations/harvest/install.sh ~/.orca/bots/<bot>
 ```
 
 - Creates links to this folder at `<bot home>/skills/harvest` and `<bot home>/scripts/harvest`.
@@ -221,7 +221,7 @@ All in `state/harvest/`. Each file has one writer.
 ## Tests
 
 ```bash
-./orca-bots/automations/harvest/tests/test-harvest.sh
+./orca/automations/harvest/tests/test-harvest.sh
 ```
 
 They never call GitHub or Notion. `tests/fake_gh.py` stands in for `gh`, `tests/fake_tracker.py` for the adapter, and an in-memory server for Codex.

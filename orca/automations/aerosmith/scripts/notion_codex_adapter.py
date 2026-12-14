@@ -14,7 +14,7 @@ import re
 import sys
 
 import aerosmith
-import codex_connector  # aerosmith puts orca-bots/lib on sys.path
+import codex_connector  # aerosmith puts orca/lib on sys.path
 from codex_connector import AppServer, ConnectorError, ToolError
 from notion_codex import (FETCH, FILE_UPLOAD, HISTORY, QUERY, UPDATE_PAGE, Failure, NotionSession, Refused,
                           content_refusal, emit_error, files_refusal, page_content, page_url, person_list, tagged_json)

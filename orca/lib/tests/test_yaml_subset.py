@@ -1,4 +1,4 @@
-"""Tests for orca-bots/lib/yaml_subset.py."""
+"""Tests for orca/lib/yaml_subset.py."""
 import os
 import sys
 import unittest

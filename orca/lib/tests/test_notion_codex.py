@@ -1,4 +1,4 @@
-"""Tests for orca-bots/lib/notion_codex.py against an in-memory stand-in for Codex's app-server."""
+"""Tests for orca/lib/notion_codex.py against an in-memory stand-in for Codex's app-server."""
 import json
 import os
 import sys

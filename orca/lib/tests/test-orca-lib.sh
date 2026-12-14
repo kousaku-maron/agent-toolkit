@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tests the shared modules in orca-bots/lib that bots import (notion_codex, yaml_subset),
+# Tests the shared modules in orca/lib that bots import (notion_codex, yaml_subset),
 # against in-memory stand-ins, never the real Codex or Notion.
 #
-#   ./orca-bots/lib/tests/test-orca-bots-lib.sh
+#   ./orca/lib/tests/test-orca-lib.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/../../../dev/lib/system-bash.sh"
