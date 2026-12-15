@@ -603,9 +603,9 @@ class History:
 def plan_fixes(reader, cfg, found, new_keys, observed, decisions, seen_drifts, history):
     """{drift key: Fix} for each fixable drift with a set_to, and for each one with no set_to whose cause is an ignored
     setter. A new drift's cause is decided now from the status the last run saw; an older one keeps what seen.json
-    recorded. An ignored setter's Fix has mode ignore: it never writes and tells no one, on this run and later ones. A drift written once (observed writes) is never
-    written again. An answer whose status or set_to no longer holds is not acted on: the drift's event asks again,
-    once per answer (observed outdated), with the status as it is now."""
+    recorded. An ignored setter's Fix has mode ignore: it never writes and tells no one, on this run and later ones.
+    A drift written once (observed writes) is never written again. An answer whose status or set_to no longer holds
+    is not acted on: the drift's event asks again, once per answer (observed outdated), with the status as it is now."""
     statuses = observed.get("statuses") or {}
     written = observed.get("writes") or {}
     told = observed.get("outdated") or {}
@@ -854,8 +854,8 @@ def run(home, cfg, state, mode):
     stats = {"github_calls": reader.github_calls, "github_points": reader.github_points,
              "tracker_calls": reader.tracker_calls}
     last_run = dict(stats, at=now, seconds=round(time.time() - started, 1), items=len(found["items"]),
-                    tickets=len(found["tickets"]), drifts=len(drifts), events=len(events) + len(hooks), notes=reader.notes,
-                    writes=records)
+                    tickets=len(found["tickets"]), drifts=len(drifts), events=len(events) + len(hooks),
+                    notes=reader.notes, writes=records)
 
     if mode == DRY_RUN:
         for d in drifts:
