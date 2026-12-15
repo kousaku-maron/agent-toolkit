@@ -1,5 +1,7 @@
 # hierophant-green
 
+![hierophant-green のヒーロー画像](./assets/hero.webp)
+
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
 コマンドで登録した Slack のスレッドに、しばらくのあいだ Orca Bot が代わりに答える Automation。
