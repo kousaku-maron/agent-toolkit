@@ -2,12 +2,19 @@
 # Every value is an example. Replace each with your own.
 
 slack:
-  adapter: "codex"                  # codex: Codex's Slack connector, as the owner
+  codex:
+    home: ""                        # CODEX_HOME the codex adapter starts. Empty means Codex's default
+  workspaces:                       # Required. One entry per workspace you register threads in, by the host
+                                    # of its thread links. /emerald-splash refuses a thread in any other
+    example.slack.com:              # workspace unless it names --adapter
+      adapter: "codex"              # codex: Codex's Slack connector, as the owner
                                     # orca: `orca slack`, as the bot, only in threads the bot is in
                                     # Or the path of an executable (see README)
-  codex:
-    home: ""                        # CODEX_HOME this bot uses. Empty means Codex's default
-    link_name: ""                   # Name of Codex's Slack connector. Empty uses Codex's only account
+      link_name: "Example"          # codex: the name of Codex's Slack account for this workspace.
+                                    # Empty uses Codex's only account
+    example-two.slack.com:
+      adapter: "codex"
+      link_name: "Example Two"
 
 owner_ids:                          # Required. The owner's Slack user ids
   - "U00000000"

@@ -13,11 +13,16 @@ newer, and only when the thread is due:
 A rate limit ends this run's reads; the next run goes on, least recently read thread first. A thread whose
 first read of a run was refused twice in a row backs off (poll.quiet_every, doubling, at most 30 minutes).
 
+Any other failed read is recorded in progress `error`. A failure that retrying cannot fix (such as
+channel_not_found, not_in_channel, or a revoked token), or the MAX_FAILURES-th failed run in a row, stops the
+registration: progress `stopped` holds when and why, it is neither read nor posted to again, and it wakes the
+agent once to tell the owner, until /emerald-splash registers the thread again.
+
 A thread wakes the agent when its mirror is complete and holds a new message: one posted after the thread was
 registered and after the last message the agent handled, from anyone, the owner too, but not a reply the agent
 posted (its ts is in progress `posted`), one from config ignore_users, or, unless reply_to_owner holds for the
-registration, one from config owner_ids. An expired registration whose expiry the
-agent has not reported wakes it too. Writes state/hierophant-green/pending.json and exits 0 when there is
+registration, one from config owner_ids. An expired or stopped registration whose end the agent has not reported
+wakes it too. Writes state/hierophant-green/pending.json and exits 0 when there is
 anything; exits 1 when there is nothing, when another precheck holds the lock, when a run is still working on
 pending.json, or on a problem (printed on stderr).
 """
@@ -77,7 +82,7 @@ def due(cfg, p, at):
 
 def read_due(home, cfg, threads, progress, at):
     """Reads the due threads, least recently read first, until Slack's rate limit stops the run."""
-    regs = [r for r in threads if hierophant.is_active(r, at) and due(cfg, progress.get(r["id"], {}), at)]
+    regs = [r for r in threads if live(r, progress, at) and due(cfg, progress.get(r["id"], {}), at)]
     regs.sort(key=lambda r: progress.get(r["id"], {}).get("read_at", ""))
     first = True
     for reg in regs:
@@ -85,7 +90,7 @@ def read_due(home, cfg, threads, progress, at):
         pages, added, done, error = hierophant.refresh(home, cfg, reg, MAX_PAGES)
         p.update(hierophant.read_fields(at, pages, added, done))
         p = {k: v for k, v in p.items() if v is not None}
-        if error and error.kind == hierophant.RATE_LIMITED:
+        if error and hierophant.classify(error) == hierophant.RATE_LIMITED:
             if first and not pages:  # this thread's own read was refused, not one after another's
                 p["rate_limited"] = p.get("rate_limited", 0) + 1
                 if p["rate_limited"] >= 2:
@@ -97,9 +102,18 @@ def read_due(home, cfg, threads, progress, at):
             return
         if error:
             p["error"] = f"{hierophant.iso(at)} {error}"
-            print(f"{reg['url']}: read_thread failed: {error}", file=sys.stderr)
+            p["failures"] = p.get("failures", 0) + 1
+            if hierophant.classify(error) == hierophant.PERMANENT or p["failures"] >= hierophant.MAX_FAILURES:
+                p["stopped"] = {"at": hierophant.iso(at), "reason": str(error)}
+                print(f"{reg['url']}: stopped: {error}", file=sys.stderr)
+            else:
+                print(f"{reg['url']}: read_thread failed: {error}", file=sys.stderr)
         progress[reg["id"]] = p
         first = False
+
+
+def live(reg, progress, at):
+    return hierophant.is_active(reg, at) and not progress.get(reg["id"], {}).get("stopped")
 
 
 def drop_unregistered_mirrors(home, threads):
@@ -120,12 +134,15 @@ def run(home):
     progress_path = hierophant.state_path(home, "progress.json")
     progress = {k: v for k, v in hierophant.load_progress(home).items() if hierophant.find(threads, k)}
     read_due(home, cfg, threads, progress, at)
-    expired = [r for r in threads if not hierophant.is_active(r, at)
+    expired = [r for r in threads if not hierophant.is_active(r, at) and not progress.get(r["id"], {}).get("stopped")
                and progress.get(r["id"], {}).get("expiry_reported") != r["expires_at"]]
+    stopped = [{"id": r["id"], "registration": r, **progress[r["id"]]["stopped"]} for r in threads
+               if progress.get(r["id"], {}).get("stopped")
+               and progress[r["id"]].get("stop_reported") != progress[r["id"]]["stopped"]["at"]]
     woke = []
     for reg in threads:
         p = progress.get(reg["id"], {})
-        if not hierophant.is_active(reg, at) or not p.get("complete") or after(p, "consult_until", at):
+        if not live(reg, progress, at) or not p.get("complete") or after(p, "consult_until", at):
             continue
         messages = hierophant.mirrored(home, reg["id"])
         claim_own_reply(p, messages)
@@ -136,11 +153,13 @@ def run(home):
             p["woke_ts"] = new[-1]["ts"]
     hierophant.write_json(progress_path, progress)
     drop_unregistered_mirrors(home, threads)
-    if not woke and not expired:
+    if not woke and not expired and not stopped:
         print("nothing new")
         return 1
-    hierophant.write_json(pending_path, {"created_at": hierophant.iso(at), "threads": woke, "expired": expired})
-    print(f"pending: {len(woke)} thread(s) to answer, {len(expired)} expiry(ies) to report")
+    hierophant.write_json(pending_path, {"created_at": hierophant.iso(at), "threads": woke, "expired": expired,
+                                         "stopped": stopped})
+    print(f"pending: {len(woke)} thread(s) to answer, {len(expired)} expiry(ies) and {len(stopped)} stop(s) to "
+          "report")
     return 0
 
 

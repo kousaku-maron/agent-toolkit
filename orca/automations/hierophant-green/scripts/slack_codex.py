@@ -3,14 +3,15 @@
 
     slack_codex.py --home DIR read_thread|post_reply   (JSON in, JSON out)
 
-    read_thread  {"channel", "thread_ts", "cursor", "limit", ...}
+    read_thread  {"channel", "thread_ts", "link_name", "cursor", "limit", ...}
                  -> {"messages": [{"ts", "user", "text"}], "next_cursor"}: up to `limit` messages newer than the ts
                     `cursor` ("" from the start), oldest first; next_cursor is the ts to go on from, "" at the end
-    post_reply   {"channel", "thread_ts", "text", ...}  -> {"ok": true, "ts"}: ts of the reply, "" if Slack's answer
+    post_reply   {"channel", "thread_ts", "link_name", "text", ...}  -> {"ok": true, "ts"}: ts of the reply, "" if Slack's answer
                                                            names none
 
+link_name names Codex's Slack account for the thread's workspace; "" uses Codex's only one.
 Exit 0 with the result; exit 1 with {"error": {"kind", "message"}}, kind "rate_limited" when Slack refused for
-its rate limit. It calls only slack.slack_read_thread and
+its rate limit, and "permanent" when retrying cannot help, such as channel_not_found. It calls only slack.slack_read_thread and
 slack.slack_send_message, and post_reply sends only when hierophant.post_refusal allows the thread.
 """
 import json
@@ -44,12 +45,12 @@ def parse_thread(text):
     return messages
 
 
-def run(server, cfg, home, op, payload):
-    link = {}
-    if cfg.link_name:
-        link_id = resolve_link(server, "slack", cfg.link_name)
+def run(server, home, op, payload):
+    link, name = {}, payload.get("link_name") or ""
+    if name:
+        link_id = resolve_link(server, "slack", name)
         if not link_id:
-            raise ConnectorError(f"Codex has no Slack account named {cfg.link_name} (slack.codex.link_name)")
+            raise ConnectorError(f"Codex has no Slack account named {name} (link_name in slack.workspaces)")
         link = {"link_id": link_id}
     if op == "read_thread":
         args = dict(link, channel_id=payload["channel"], message_ts=payload["thread_ts"], limit=payload["limit"])
@@ -77,7 +78,7 @@ def main(argv):
         cfg = hierophant.load_config(home)
         payload = json.loads(sys.stdin.read() or "{}")
         with AppServer(codex_home=cfg.codex_home or None, client_name="hierophant-green") as server:
-            out = run(server, cfg, home, rest[0], payload)
+            out = run(server, home, rest[0], payload)
     except PermissionError as e:
         return hierophant.emit_error("refused", str(e))
     except (hierophant.Problem, ValueError, KeyError) as e:

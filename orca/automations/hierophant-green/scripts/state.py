@@ -6,6 +6,7 @@
     state.py [--home DIR] consult <id> [<hours>] do not wake for this thread while you wait on the consult
                                                  bot (default 2 hours); slack.py post or handled ends it
     state.py [--home DIR] ack-expired <id>       the owner has been told this registration expired
+    state.py [--home DIR] ack-stopped <id>       the owner has been told why reading this thread stopped
     state.py [--home DIR] done                   deletes pending.json at the end of a run
 """
 import datetime
@@ -75,6 +76,13 @@ def main(argv):
         if len(rest) == 2 and rest[0] == "ack-expired":
             reg = registration(home, rest[1])
             print(json.dumps(update_progress(home, rest[1], expiry_reported=reg["expires_at"])))
+            return 0
+        if len(rest) == 2 and rest[0] == "ack-stopped":
+            registration(home, rest[1])
+            stopped = hierophant.load_progress(home).get(rest[1], {}).get("stopped")
+            if not stopped:
+                raise Problem(f"{rest[1]}: not stopped; it was registered again")
+            print(json.dumps(update_progress(home, rest[1], stop_reported=stopped["at"])))
             return 0
         if rest == ["done"]:
             hierophant.remove(hierophant.state_path(home, "pending.json"))

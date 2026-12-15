@@ -4,8 +4,8 @@ Python standard library only. Every script takes --home DIR (the bot home, defau
 reads <home>/config/hierophant-green.yaml, and keeps its files in <home>/state/hierophant-green/:
 
     threads.json    the registrations. Only register.py writes it
-    progress.json   per registration: when it was read, when it last changed, what was answered, and the ts of
-                    each reply it posted, so that its own replies never wake it
+    progress.json   per registration: when it was read, when it last changed, what was answered, the ts of
+                    each reply it posted, so that its own replies never wake it, and why reading it stopped
     mirror/<id>.json  the thread's messages read so far; each read asks only for newer ones, PAGE at a time
     pending.json    what the precheck woke the agent for; state.py done deletes it
     lock            held by whoever reads Slack into a mirror, so that two never overlap
@@ -35,14 +35,20 @@ DEFAULT_QUIET_EVERY = datetime.timedelta(minutes=5)  # a quiet thread is read th
 PAGE = 15  # messages per read: the most Slack gives an app outside its Marketplace in one call
 POSTED_KEPT = 20  # the ts of the latest replies posted, which never wake the agent
 RATE_LIMITED = "rate_limited"  # the error kind an adapter gives when Slack refuses for its rate limit
+PERMANENT = "permanent"  # the error kind of a failure that retrying does not fix
+MAX_FAILURES = 5  # failed runs in a row, other than rate limits, after which a registration stops
 TS_FIELD = re.compile(r"""["']ts["']\s*:\s*["'](\d{10}\.\d{6})["']""")
 TS_TEXT = re.compile(r"\d+\.\d+")
 RATE_LIMIT_TEXT = re.compile(r"rate.?limit|ratelimited|too many requests|\b429\b", re.I)  # how errors say so
+PERMANENT_TEXT = re.compile(r"channel_not_found|not_in_channel|is_archived|thread_not_found|invalid_auth|not_authed|"
+                            r"token_revoked|token_expired|account_inactive|missing_scope|no_permission|"
+                            r"access_denied|team_access_not_granted|no Slack account named", re.I)
 
 THREAD_LINK = re.compile(r"https://(?P<workspace>[A-Za-z0-9-]+)\.slack\.com/archives/(?P<channel>[A-Z0-9]+)/"
                          r"p(?P<sec>\d{10})(?P<frac>\d{6})(?P<query>\?\S*)?")
 THREAD_TS_PARAM = re.compile(r"[?&]thread_ts=(\d{10}\.\d{6})")
 DURATION = re.compile(r"(\d+)([mhd])")
+WORKSPACE_HOST = re.compile(r"[a-z0-9-]+\.slack\.com")
 
 
 class Problem(Exception):
@@ -86,13 +92,19 @@ def remaining(expires_at, at):
 # ---------------------------------------------------------------- config
 
 @dataclasses.dataclass(frozen=True)
+class Link:
+    """How hierophant-green reads and posts in one workspace."""
+    adapter: str    # "codex", "orca", or an executable's path
+    link_name: str  # the codex adapter's Slack account in Codex; "" uses Codex's only one
+
+
+@dataclasses.dataclass(frozen=True)
 class Config:
-    adapter: str             # "codex", "orca", or an executable's path
+    workspaces: dict         # workspace host, such as example.slack.com -> Link
     ignore_users: frozenset  # Slack user ids whose messages never wake the agent, such as the bot's own
     owner_ids: frozenset     # the owner's Slack user ids
     reply_to_owner: bool     # whether the owner's own messages wake the agent; a registration can override it
     codex_home: str
-    link_name: str
     max_active: int
     quiet_after: datetime.timedelta
     quiet_every: datetime.timedelta
@@ -129,6 +141,55 @@ def reply_to_owner(cfg, reg):
     return cfg.reply_to_owner if reg.get("reply_to_owner") is None else reg["reply_to_owner"]
 
 
+def link(adapter, link_name, where):
+    """A Link, or Problem when the adapter is missing or a link_name is given to the orca adapter."""
+    if not adapter:
+        raise Problem(f"{where}adapter: missing (codex, orca, or an executable's path)")
+    if link_name and adapter == "orca":
+        raise Problem(f"{where}link_name: the orca adapter posts as the bot and takes none")
+    return Link(adapter, link_name)
+
+
+def parse_workspaces(data, problems):
+    links = {}
+    for host, entry in data.items():
+        where = f"slack.workspaces.{host}"
+        if not WORKSPACE_HOST.fullmatch(host):
+            problems.append(f"{where}: not a workspace host, such as example.slack.com")
+        if not isinstance(entry, dict):
+            problems.append(f"{where}: must be a mapping of adapter and link_name")
+            continue
+        problems += [f"{where}.{k}: unknown key" for k in entry if k not in ("adapter", "link_name")]
+        try:
+            links[host] = link(entry.get("adapter") or "", entry.get("link_name") or "", f"{where}.")
+        except Problem as e:
+            problems.append(str(e))
+    if not links and not problems:
+        problems.append("slack.workspaces: missing; name the adapter of each workspace you register threads in")
+    return links
+
+
+def workspace_host(reg):
+    return f"{reg['workspace'].lower()}.slack.com"
+
+
+def slack_link(cfg, reg):
+    """The Link a registration reads and posts with: its own --adapter and --link-name over config
+    slack.workspaces for its workspace. Problem, telling what to add to the config, when neither names one."""
+    host, own = workspace_host(reg), reg.get("slack") or {}
+    base = cfg.workspaces.get(host)
+    adapter = own.get("adapter") or (base.adapter if base else "")
+    if not adapter:
+        raise Problem(f"{host}: no Slack link for this workspace. Add it to config/hierophant-green.yaml, such as "
+                      f"slack: workspaces: {host}: adapter: codex, link_name: <the name of Codex's Slack account "
+                      "for it>; or register with --adapter")
+    if "link_name" in own:
+        link_name = own["link_name"]
+    else:
+        link_name = base.link_name if base and base.adapter == adapter else ""
+    return link(adapter, link_name, "")
+
+
 def load_config(home):
     path = os.path.join(home, CONFIG_REL)
     try:
@@ -144,17 +205,15 @@ def load_config(home):
     problems = [f"{k}: unknown key" for k in data if k not in known]
     slack, poll = section(data, "slack", problems), section(data, "poll", problems)
     codex = section(slack, "codex", problems, "slack.")
-    problems += [f"slack.{k}: unknown key" for k in slack if k not in ("adapter", "codex")]
-    problems += [f"slack.codex.{k}: unknown key" for k in codex if k not in ("home", "link_name")]
+    problems += [f"slack.{k}: unknown key" for k in slack if k not in ("codex", "workspaces")]
+    problems += [f"slack.codex.{k}: unknown key" for k in codex if k not in ("home",)]
+    workspaces = parse_workspaces(section(slack, "workspaces", problems, "slack."), problems)
     ignore, owners = user_ids(data, "ignore_users", problems), user_ids(data, "owner_ids", problems, required=True)
     try:
         to_owner = parse_yes_no(data.get("reply_to_owner") or "false", "reply_to_owner")
     except Problem as e:
         problems.append(str(e))
         to_owner = False
-    adapter = slack.get("adapter") or ""
-    if not adapter:
-        problems.append("slack.adapter: missing (codex, orca, or an executable's path)")
     try:
         max_active = int(data.get("max_active") or DEFAULT_MAX_ACTIVE)
     except ValueError:
@@ -169,7 +228,7 @@ def load_config(home):
             problems.append(f"poll.{key}: {e}")
     if problems:
         raise Problem(f"{path}: " + "; ".join(problems))
-    return Config(adapter, ignore, owners, to_owner, codex.get("home") or "", codex.get("link_name") or "", max_active,
+    return Config(workspaces, ignore, owners, to_owner, codex.get("home") or "", max_active,
                   quiet.get("quiet_after", DEFAULT_QUIET_AFTER), quiet.get("quiet_every", DEFAULT_QUIET_EVERY))
 
 
@@ -252,7 +311,7 @@ def find(threads, reg_id):
 
 def post_refusal(home, channel, thread_ts, at=None):
     """Why a post to (channel, thread_ts) is refused, or None when it is a reply in a registered thread whose
-    deadline has not passed. Every adapter's post_reply calls this right before it sends; a bot's own connector
+    deadline has not passed and whose reading has not stopped. Every adapter's post_reply calls this right before it sends; a bot's own connector
     guard can call it too."""
     if not channel or not thread_ts:
         return "hierophant-green posts only replies in a registered thread (channel and thread_ts)"
@@ -265,6 +324,12 @@ def post_refusal(home, channel, thread_ts, at=None):
         return f"thread {channel} {thread_ts} is not registered with /emerald-splash"
     if not is_active(reg, at or now()):
         return f"thread {channel} {thread_ts}: the registration expired at {reg['expires_at']}"
+    try:
+        stopped = load_progress(home).get(reg["id"], {}).get("stopped")
+    except Problem as e:
+        return f"cannot read the progress: {e}"
+    if stopped:
+        return f"thread {channel} {thread_ts}: stopped at {stopped['at']}: {stopped['reason']}"
     return None
 
 
@@ -276,17 +341,22 @@ class AdapterError(Exception):
         self.kind = kind
 
 
-def adapter_command(home, cfg):
-    bundled = BUNDLED_ADAPTERS.get(cfg.adapter)
+def adapter_command(home, adapter):
+    bundled = BUNDLED_ADAPTERS.get(adapter)
     if bundled:
         return [sys.executable, os.path.join(SCRIPTS_DIR, bundled)]
-    path = cfg.adapter if os.path.isabs(cfg.adapter) else os.path.join(home, cfg.adapter)
-    return [path]
+    return [adapter if os.path.isabs(adapter) else os.path.join(home, adapter)]
 
 
-def run_adapter(home, cfg, op, payload):
-    """Runs `<adapter> --home DIR <op>` with JSON on stdin; returns its JSON or raises AdapterError."""
-    cmd = adapter_command(home, cfg) + ["--home", home, op]
+def run_adapter(home, cfg, reg, op, payload):
+    """Runs the registration's adapter as `<adapter> --home DIR <op>`, with JSON on stdin and the Link's link_name
+    in it; returns its JSON or raises AdapterError."""
+    try:
+        chosen = slack_link(cfg, reg)
+    except Problem as e:
+        raise AdapterError(PERMANENT, str(e)) from None
+    payload = dict(thread_payload(reg), link_name=chosen.link_name, **payload)
+    cmd = adapter_command(home, chosen.adapter) + ["--home", home, op]
     try:
         p = subprocess.run(cmd, input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True,
                            timeout=120)
@@ -306,8 +376,16 @@ def run_adapter(home, cfg, op, payload):
 
 
 def error_kind(message):
-    """The kind of a failed Slack call, from its message: rate_limited, or slack."""
-    return RATE_LIMITED if RATE_LIMIT_TEXT.search(message) else "slack"
+    """The kind of a failed Slack call, from its message: rate_limited, permanent, or slack."""
+    if RATE_LIMIT_TEXT.search(message):
+        return RATE_LIMITED
+    return PERMANENT if PERMANENT_TEXT.search(message) else "slack"
+
+
+def classify(error):
+    """rate_limited, permanent, or slack for an AdapterError: its kind, or else what its message names, for an
+    adapter of your own that does not tell the kinds apart."""
+    return error.kind if error.kind in (RATE_LIMITED, PERMANENT) else error_kind(str(error))
 
 
 def emit_error(kind, message):
@@ -363,8 +441,9 @@ def update_progress(home, reg_id, **fields):
 
 def read_fields(at, pages, added, done):
     """The progress fields a refresh() sets: when the thread was read, whether its mirror is complete, and
-    when a new message was last seen. A successful read also ends a rate-limit backoff."""
-    fields = dict(read_at=iso(at), complete=done, rate_limited=None, backoff_until=None) if pages else {}
+    when a new message was last seen. A successful read also ends a rate-limit backoff and the count of failures."""
+    fields = dict(read_at=iso(at), complete=done, rate_limited=None, backoff_until=None, failures=None) if pages \
+        else {}
     return dict(fields, changed_at=iso(at)) if added else fields
 
 
@@ -387,7 +466,7 @@ def refresh(home, cfg, reg, max_pages):
     pages, added, error = 0, 0, None
     while pages < max_pages:
         try:
-            out = run_adapter(home, cfg, "read_thread", dict(thread_payload(reg), cursor=cursor, limit=PAGE))
+            out = run_adapter(home, cfg, reg, "read_thread", dict(cursor=cursor, limit=PAGE))
             page, next_cursor = checked_page(out, cursor)
         except AdapterError as e:
             error = e
