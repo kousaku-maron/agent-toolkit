@@ -382,10 +382,10 @@ def error_kind(message):
     return PERMANENT if PERMANENT_TEXT.search(message) else "slack"
 
 
-def permanent(error):
-    """Whether retrying an AdapterError cannot fix it: its kind says so, or its message names a Slack error such
-    as channel_not_found, for an adapter of your own that does not tell the kinds apart."""
-    return error.kind in (PERMANENT, "usage") or error_kind(str(error)) == PERMANENT
+def classify(error):
+    """rate_limited, permanent, or slack for an AdapterError: its kind, or else what its message names, for an
+    adapter of your own that does not tell the kinds apart."""
+    return error.kind if error.kind in (RATE_LIMITED, PERMANENT) else error_kind(str(error))
 
 
 def emit_error(kind, message):

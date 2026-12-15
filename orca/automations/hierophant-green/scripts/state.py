@@ -79,7 +79,10 @@ def main(argv):
             return 0
         if len(rest) == 2 and rest[0] == "ack-stopped":
             registration(home, rest[1])
-            print(json.dumps(update_progress(home, rest[1], stop_reported=True)))
+            stopped = hierophant.load_progress(home).get(rest[1], {}).get("stopped")
+            if not stopped:
+                raise Problem(f"{rest[1]}: not stopped; it was registered again")
+            print(json.dumps(update_progress(home, rest[1], stop_reported=stopped["at"])))
             return 0
         if rest == ["done"]:
             hierophant.remove(hierophant.state_path(home, "pending.json"))

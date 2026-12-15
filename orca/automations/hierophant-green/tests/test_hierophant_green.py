@@ -777,6 +777,25 @@ class Stops(Home):
         self.assertEqual(self.precheck().returncode, 0)
         self.assertIn("timed out", self.state("pending.json")["stopped"][0]["reason"])
 
+    def test_an_ack_from_before_registering_again_does_not_hide_the_next_stop(self):
+        self.fail_op("read_thread", message="channel_not_found", times=1)
+        self.precheck()
+        self.ok("register.py", "add", LINK)  # the owner registers again before the agent acks
+        r = self.run_script("state.py", "ack-stopped", ID)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not stopped", r.stderr)
+        self.ok("state.py", "done")
+        self.fail_op("read_thread", message="channel_not_found", times=1)
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([s["id"] for s in self.state("pending.json")["stopped"]], [ID])
+
+    def test_a_usage_error_or_a_custom_adapters_429_counts_but_does_not_stop_at_once(self):
+        for kind, message in (("usage", "Expecting value: line 1 column 1"), ("adapter", "HTTP 429 Too Many Requests")):
+            self.fail_op("read_thread", kind=kind, message=message, times=1)
+            self.precheck()
+            self.assertNotIn("stopped", self.state("progress.json")[ID], kind)
+        self.assertEqual(self.state("progress.json")[ID].get("failures"), 1)  # the 429 is a rate limit, not a failure
+
     def test_a_rate_limit_never_stops_it(self):
         self.fail_op("read_thread", kind="rate_limited", message="ratelimited")
         for _ in range(8):

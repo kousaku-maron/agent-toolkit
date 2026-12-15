@@ -90,7 +90,7 @@ def read_due(home, cfg, threads, progress, at):
         pages, added, done, error = hierophant.refresh(home, cfg, reg, MAX_PAGES)
         p.update(hierophant.read_fields(at, pages, added, done))
         p = {k: v for k, v in p.items() if v is not None}
-        if error and error.kind == hierophant.RATE_LIMITED:
+        if error and hierophant.classify(error) == hierophant.RATE_LIMITED:
             if first and not pages:  # this thread's own read was refused, not one after another's
                 p["rate_limited"] = p.get("rate_limited", 0) + 1
                 if p["rate_limited"] >= 2:
@@ -103,7 +103,7 @@ def read_due(home, cfg, threads, progress, at):
         if error:
             p["error"] = f"{hierophant.iso(at)} {error}"
             p["failures"] = p.get("failures", 0) + 1
-            if hierophant.permanent(error) or p["failures"] >= hierophant.MAX_FAILURES:
+            if hierophant.classify(error) == hierophant.PERMANENT or p["failures"] >= hierophant.MAX_FAILURES:
                 p["stopped"] = {"at": hierophant.iso(at), "reason": str(error)}
                 print(f"{reg['url']}: stopped: {error}", file=sys.stderr)
             else:
@@ -137,7 +137,8 @@ def run(home):
     expired = [r for r in threads if not hierophant.is_active(r, at) and not progress.get(r["id"], {}).get("stopped")
                and progress.get(r["id"], {}).get("expiry_reported") != r["expires_at"]]
     stopped = [{"id": r["id"], "registration": r, **progress[r["id"]]["stopped"]} for r in threads
-               if progress.get(r["id"], {}).get("stopped") and not progress[r["id"]].get("stop_reported")]
+               if progress.get(r["id"], {}).get("stopped")
+               and progress[r["id"]].get("stop_reported") != progress[r["id"]]["stopped"]["at"]]
     woke = []
     for reg in threads:
         p = progress.get(reg["id"], {})
