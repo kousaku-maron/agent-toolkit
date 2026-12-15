@@ -47,6 +47,7 @@ dev/test-check-repo.sh
 dev/test-a.sh
 orca/automations/aerosmith/tests/test-aerosmith.sh
 overlays/pstack-out-of-tree/tests/test-pre-tool-use.sh
+orca/automations/harvest/tests/test-harvest.sh
 some/component/tests/test-b.sh"
 for t in $STANDINS; do
   mkdir -p "$REPO/$(dirname "$t")"
