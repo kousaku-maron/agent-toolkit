@@ -30,6 +30,30 @@ CFG = harvest.parse_config({
                 "scope": {"view_url": VIEW}},
 }, "/bot")
 PR_URL = f"https://github.com/{REPO}/pull/7"
+OWNER_USER, OTHER_USER = "user://0123abcd-0000-0000-0000-000000000000", "user://4567cdef-0000-0000-0000-000000000000"
+
+
+def history_answer(**extra):
+    """notion-get-version-changes on the data source, shaped as Notion answered it for a test database: one record
+    per changed row with its contributors and only the changed properties before and after, plus records of other
+    kinds."""
+    by = lambda user, source=None: dict({"author": user}, **({"source": source, "source_name": "ChatGPT"}
+                                                            if source else {}))
+    row = lambda page_id, contributors, before, after: {
+        "contributors": contributors, "first_edit_time": "2026-12-15T08:49:40.275Z",
+        "last_edit_time": "2026-12-15T08:49:43.335Z", "type": "properties", "url": f"https://app.notion.com/p/{page_id}",
+        "action": "edited", "title": "t", "data_source_url": f"collection://{SOURCE}", "before": before, "after": after}
+    changes = [
+        row(P1, [by(OWNER_USER, "mcp"), by(OTHER_USER)], {"Status": "Not started", "Name": "a"},
+            {"Status": "Done", "Name": "b"}),
+        row(P2, [by(OWNER_USER)], {"Edited": "2026-12-15T08:49:36Z"}, {"Edited": "2026-12-15T08:50:17Z"}),
+        {"contributors": [by(OTHER_USER)], "type": "block", "action": "added", "after": "a line"},
+        {"contributors": [by(OWNER_USER)], "type": "data_source", "url": f"collection://{SOURCE}", "action": "edited",
+         "before": {"schema": {}}, "after": {"schema": {}}},
+    ]
+    return dict({"type": "changes", "url": "https://app.notion.com/p/" + "d" * 32,
+                 "start_time": "2026-12-15T08:48:22.000Z", "end_time": "2026-12-15T08:50:31.081Z",
+                 "authors": [{"url": OWNER_USER, "name": "Owner"}], "changes": changes}, **extra)
 
 
 def page(title, status, body, inside=True, pr_url=""):
@@ -57,6 +81,7 @@ class FakeServer:
         self.calls = []
         self.next_cursor = True
         self.fail_update = False
+        self.history = history_answer()
         self.set_schema(schema)
 
     def set_schema(self, schema):
@@ -89,6 +114,10 @@ class FakeServer:
         if tool == notion_adapter.SELF:
             return json.dumps({"workspace": {"id": "w", "name": "Example Inc."},
                                "user": {"type": "person", "id": "0123abcd-0000-0000-0000-000000000000"}})
+        if tool == notion_adapter.HISTORY:
+            if isinstance(self.history, Exception):
+                raise self.history
+            return json.dumps(self.history)
         if tool == notion_adapter.UPDATE_PAGE:
             if self.fail_update:
                 raise notion_adapter.ToolError("validation error")
@@ -123,7 +152,7 @@ class AdapterTest(unittest.TestCase):
         tickets = self.n.list(VIEW)["tickets"]
         self.assertEqual(tickets, [{"id": P1, "url": f"https://app.notion.com/p/{P1}", "title": "Login fix",
                                     "status": "Not started", "urls": [PR_URL], "updated_at": "2026-12-01T00:00:00Z",
-                                    "edited_by": "", "in_data_source": True}])
+                                    "in_data_source": True}])
         query = next(a for t, a in self.server.calls if t == notion_adapter.QUERY)["data"]
         self.assertEqual(query, {"mode": "view", "view_url": VIEW, "page_size": 100,
                                  "filter_properties": ["Name", "Status", "PR URL", "Edited"]})
@@ -204,12 +233,37 @@ class AdapterTest(unittest.TestCase):
     def test_body_returns_github_urls(self):
         self.assertEqual(self.n.body([P1, P2])["bodies"], {P1: {"text": f"See {PR_URL}", "urls": [PR_URL]}})
 
-    def test_list_reads_the_last_editor_when_the_data_source_has_that_property(self):
-        self.server.set_schema(dict(self.server.schema, By={"name": "By", "type": "last_edited_by"}))
-        self.server.rows[0]["By"] = '["user://ABCD-1234"]'
-        self.assertEqual(self.n.list(VIEW)["tickets"][0]["edited_by"], "abcd-1234")
-        query = [a for t, a in self.server.calls if t == notion_adapter.QUERY][-1]["data"]
-        self.assertEqual(query["filter_properties"], ["Name", "Status", "PR URL", "Edited", "By"])
+    def test_history_reads_the_data_source_once_and_gives_each_rows_status_and_editors(self):
+        got = notion_adapter.dispatch(self.n, "history", {"since": "2026-12-15T08:48:22.000+00:00"})
+        self.assertEqual(got, {"since": "2026-12-15T08:48:22.000Z", "tickets": {
+            P1: {"status": "Done", "editors": sorted([OWNER_USER, OTHER_USER])},
+            P2: {"status": None, "editors": [OWNER_USER]}}})  # edited, with the status as it began
+        calls = [a for t, a in self.server.calls if t == notion_adapter.HISTORY]
+        self.assertEqual(calls, [{"page": f"collection://{SOURCE}", "start_time": "2026-12-15T08:48:22.000+00:00",
+                                  "link_id": "L1"}])
+
+    def test_history_without_edit_access_or_past_the_plan_gives_the_reason_and_no_changes(self):
+        self.server.history = notion_adapter.ToolError(
+            'notion.notion-get-version-changes: {"code":"validation_error","message":"You need edit access to read '
+            'this page\'s history."}')
+        got = self.n.history("2026-12-15T08:48:22Z")
+        self.assertEqual(got["since"], "")
+        self.assertIn("You need edit access", got["reason"])
+        self.server.history = {"type": "unavailable", "reason": "plan_retention",
+                               "message": "start_time is older than the version history this workspace's plan keeps."}
+        self.assertEqual(self.n.history("2026-11-01T00:00:00Z"), {
+            "since": "", "reason": "notion.notion-get-version-changes: start_time is older than the version history "
+                                   "this workspace's plan keeps."})
+
+    def test_history_counts_an_edit_with_no_author_as_someone_who_is_not_the_owner(self):
+        self.server.history["changes"][1]["contributors"] = [{"source": "database_automation"}]
+        self.assertEqual(self.n.history("2026-12-15T08:48:22Z")["tickets"][P2]["editors"],
+                         ["no author (database_automation)"])
+
+    def test_history_longer_than_one_call_starts_where_notion_stopped(self):
+        self.server.history = history_answer(older_changes_end_time="2026-12-08T08:50:31.081Z",
+                                             message="Changes before this are in an older range.")
+        self.assertEqual(self.n.history("2026-12-01T00:00:00Z")["since"], "2026-12-08T08:50:31.081Z")
 
     def test_self_is_the_user_of_the_codex_link(self):
         self.assertEqual(notion_adapter.dispatch(self.n, "self", {}), {"user_id": "0123abcd-0000-0000-0000-000000000000"})
@@ -239,8 +293,8 @@ class AdapterTest(unittest.TestCase):
 
     def test_the_only_tools_are_reads_get_self_and_update_page(self):
         self.assertEqual(notion_adapter.ALLOWED_TOOLS,
-                         {notion_adapter.FETCH, notion_adapter.QUERY, notion_adapter.SEARCH, notion_adapter.SELF,
-                          notion_adapter.UPDATE_PAGE})
+                         {notion_adapter.FETCH, notion_adapter.HISTORY, notion_adapter.QUERY, notion_adapter.SEARCH,
+                          notion_adapter.SELF, notion_adapter.UPDATE_PAGE})
         with self.assertRaises(Refused):
             self.n.call("notion.notion-create-comment", {"page_id": P1})
 

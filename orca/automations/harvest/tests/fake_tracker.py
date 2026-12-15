@@ -4,15 +4,21 @@
     FAKE_TRACKER_FIXTURE=fixture.json FAKE_TRACKER_LOG=calls.jsonl fake_tracker.py --home DIR list
 
 The fixture holds "accounts", "schema" ({"properties", "status_options"}), "tickets" ([{id, title, status,
-urls?, body_urls?, updated_at?, edited_by?, in_data_source?, in_view?}]), "find" ({url: [ids]}), "self" (the
+urls?, body_urls?, updated_at?, in_data_source?, in_view?}]), "find" ({url: [ids]}), "self" (the
 owner's user id), "moved" ({id: status}: what set_status reads again just before writing, when it differs
-from the listed status), "fail" ({op: {"kind",
-"message"}} or {op: "crash"}), "no_next_cursor" (true: a view page that has more gives no cursor), and
+from the listed status), "edits" ([{id, at, by, from?, status?}]: the version history of people's property edits,
+with the status before and after for a status edit), "history_from" (the earliest time `history` reads back to;
+a `since` before it gets that as "since"), "history_unreadable" (a reason: `history` gives no changes), "fail"
+({op: {"kind", "message"}} or {op: "crash"}), "no_next_cursor" (true: a view page that has more gives no cursor),
 "budget_pages" (the time budget runs out after this many pages: `list` returns complete false), and
-"kill_after_write" (true: a set_status that writes kills the process that called it, as a crash would).
-Each op is appended to the log as {"op", "payload"}. `list` reads the tickets in the view (in_view defaults to
-true) through notion_codex's query_rows, page_size rows at a time.
+"kill_after_write" (true: a set_status that writes kills the process that called it, as a crash would), and
+"write_lost" (true: a set_status that writes leaves nothing in the version history, as a write Notion never took).
+Each op is appended to the log as {"op", "payload", "at"}, and a set_status that writes as {"op": "wrote"} too:
+the owner's edit in the version history. A write never changes a listed status; a test does that.
+`list` reads the tickets in the view (in_view defaults to true) through notion_codex's query_rows, page_size rows at
+a time.
 """
+import datetime
 import json
 import signal
 import os
@@ -28,7 +34,7 @@ URL_PATTERN = r"https://tracker\.example/t/(?P<id>[0-9a-f]{32})"
 def ticket(t):
     return {"id": t["id"], "url": f"https://tracker.example/t/{t['id']}", "title": t["title"],
             "status": t["status"], "urls": t.get("urls", []), "updated_at": t.get("updated_at", "1"),
-            "edited_by": t.get("edited_by", ""), "in_data_source": t.get("in_data_source", True)}
+            "in_data_source": t.get("in_data_source", True)}
 
 
 class View:
@@ -62,13 +68,48 @@ def listed(fx, tickets, payload):
     return {"tickets": out, "complete": True}
 
 
+def stamp():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
+
+
+def when(value):
+    return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def history(fx, since):
+    """Like notion_adapter's history: each ticket with an edit after `since`, the status it ended with when that
+    differs from the status it began with, and its editors. harvest's writes are the owner's edits."""
+    if fx.get("history_unreadable"):
+        return {"since": "", "reason": fx["history_unreadable"]}
+    start = max(when(since), when(fx.get("history_from") or since))
+    edits = list(fx.get("edits", []))
+    if os.path.exists(os.environ["FAKE_TRACKER_LOG"]):
+        with open(os.environ["FAKE_TRACKER_LOG"], encoding="utf-8") as f:
+            for line in f:
+                call = json.loads(line)
+                if call["op"] == "wrote":
+                    p = call["payload"]
+                    edits.append({"id": p["id"], "at": call["at"], "by": fx.get("self", ""), "from": p["from"],
+                                  "status": p["status"]})
+    tickets = {}
+    for e in sorted((e for e in edits if when(e["at"]) > start), key=lambda e: when(e["at"])):
+        row = tickets.setdefault(e["id"], {"began": None, "status": None, "editors": set()})
+        row["editors"].add(e["by"])
+        if "status" in e:
+            row["began"] = e["from"] if row["began"] is None else row["began"]
+            row["status"] = e["status"]
+    return {"since": start.isoformat(),
+            "tickets": {i: {"status": r["status"] if r["status"] != r["began"] else None,
+                            "editors": sorted(r["editors"])} for i, r in tickets.items()}}
+
+
 def main(argv):
     op = argv[-1]
     payload = json.loads(sys.stdin.read() or "{}")
     with open(os.environ["FAKE_TRACKER_FIXTURE"], encoding="utf-8") as f:
         fx = json.load(f)
     with open(os.environ["FAKE_TRACKER_LOG"], "a", encoding="utf-8") as f:
-        f.write(json.dumps({"op": op, "payload": payload}) + "\n")
+        f.write(json.dumps({"op": op, "payload": payload, "at": stamp()}) + "\n")
     fail = fx.get("fail", {}).get(op)
     if fail == "crash":
         print("Traceback: boom", file=sys.stderr)
@@ -95,9 +136,14 @@ def main(argv):
         out = {"ids": {u: fx.get("find", {}).get(u, []) for u in payload["urls"]}}
     elif op == "self":
         out = {"user_id": fx.get("self", "")}
+    elif op == "history":
+        out = history(fx, payload["since"])
     elif op == "set_status":
         now = fx.get("moved", {}).get(payload["id"], tickets[payload["id"]]["status"])
         out = {"ok": True} if now == payload["from"] else {"ok": False, "status": now}
+        if out["ok"] and not fx.get("write_lost"):
+            with open(os.environ["FAKE_TRACKER_LOG"], "a", encoding="utf-8") as f:
+                f.write(json.dumps({"op": "wrote", "payload": payload, "at": stamp()}) + "\n")
         if out["ok"] and fx.get("kill_after_write"):
             os.kill(os.getppid(), signal.SIGKILL)
     else:

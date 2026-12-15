@@ -3,6 +3,7 @@
 Every test runs the real scripts as subprocesses in a temporary bot home with the fakes, and asserts exit
 codes, state files, and output. Run: python3 -m unittest discover -s tests (tests/test-harvest.sh).
 """
+import datetime
 import fcntl
 import json
 import os
@@ -718,11 +719,14 @@ class RunTest(BotHome):
 
 
 OWNER, OTHER = "a" * 32, "b" * 32
-LATER = "2099-01-01T00:00:00.000Z"  # an edit after any write harvest makes in a test
 
 
-class FixStatusTest(BotHome):
-    """The three causes of a status drift, each set to auto, ask, or notify (fix_status)."""
+def stamp():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
+
+
+class FixStatusHome(BotHome):
+    """A baseline with T1 linked to a draft PR, and the steps the status tests take."""
 
     def setUp(self):
         super().setUp()
@@ -743,8 +747,25 @@ class FixStatusTest(BotHome):
     def written(self):
         return [{k: w[k] for k in ("id", "status")} for w in self.writes()]
 
-    def edit(self, status, by, at=LATER):
-        self.tracker["tickets"][0].update(status=status, edited_by=by, updated_at=at)
+    def edit(self, status, by):
+        """A person sets the status: the ticket shows it, and the version history has the edit."""
+        t = self.tracker["tickets"][0]
+        self.tracker.setdefault("edits", []).append({"id": T1, "at": stamp(), "by": by, "from": t["status"],
+                                                     "status": status})
+        t["status"] = status
+
+    def edit_title(self, by):
+        """A person edits another property: the version history has the edit, with no status change."""
+        self.tracker.setdefault("edits", []).append({"id": T1, "at": stamp(), "by": by})
+
+    def landed(self, status):
+        """harvest's write shows on the ticket; the fake's version history already has it as the owner's edit."""
+        self.tracker["tickets"][0]["status"] = status
+
+
+
+class FixStatusTest(FixStatusHome):
+    """The three causes of a status drift, each set to auto, ask, or notify (fix_status)."""
 
     # GitHub moved on: the status is the one the last run saw
 
@@ -753,7 +774,7 @@ class FixStatusTest(BotHome):
         self.assertEqual(self.events(), {})
         self.assertEqual(self.written(), [{"id": T1, "status": "Done"}])
         record = self.read("observed")["statuses"][T1]
-        self.assertEqual((record["status"], record["by"]), ("Done", "harvest"))
+        self.assertEqual(record["status"], "Done")
         self.assertEqual(self.read("last-run")["writes"][f"status_mismatch:{T1}:landed:In progress"]["status"], "Done")
 
     def test_github_moved_on_ask_and_notify_write_nothing(self):
@@ -767,7 +788,7 @@ class FixStatusTest(BotHome):
         self.assertEqual((ev["action"], ev["cause"], ev["set_to"]), ("notify", "github_moved", "Done"))
         self.assertEqual(self.writes(), [])
 
-    # A person changed the status since the last run: the page's last editor says who
+    # A person changed the status since the last run: the version history says who
 
     def test_the_owner_changed_it_asks_and_writes_only_after_the_owner_answers_fix(self):
         self.edit("In review", OWNER)
@@ -788,7 +809,7 @@ class FixStatusTest(BotHome):
         self.events()
         self.ledger("fix", key)
         self.events()
-        self.edit("In progress", OWNER)  # what harvest wrote: the drift goes away
+        self.landed("In progress")  # what harvest wrote: the drift goes away
         self.events()
         self.edit("In review", OWNER)  # the owner sets it again: the same drift, a new question
         ev = self.events()[key]
@@ -827,8 +848,8 @@ class FixStatusTest(BotHome):
         self.set_fix(other_changed="notify")
         self.assertEqual(self.events()[f"status_mismatch:{T1}:draft:In review"]["cause"], "other_changed")
 
-    def test_an_edit_of_the_body_alone_is_not_a_person_changing_the_status(self):
-        self.edit("In progress", OTHER)  # the last editor changed, the status did not
+    def test_an_edit_of_another_property_alone_is_not_a_person_changing_the_status(self):
+        self.edit_title(OTHER)  # the version history has an edit, but not of the status
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
         self.assertEqual(self.events(), {})
         self.assertEqual(self.written(), [{"id": T1, "status": "Done"}])
@@ -845,41 +866,77 @@ class FixStatusTest(BotHome):
 
     def test_an_unknown_cause_is_notify_when_no_cause_fixes(self):
         self.set_fix(github_moved="notify", owner_changed="notify", other_changed="notify")
-        self.edit("In review", "")
+        self.tracker["history_unreadable"] = "You need edit access to read this page's history."
+        self.edit("In review", OWNER)
         ev = self.events()[f"status_mismatch:{T1}:draft:In review"]
         self.assertEqual((ev["action"], ev["cause"]), ("notify", "unknown"))
 
-    def test_without_a_last_editor_a_changed_status_is_asked_even_under_auto(self):
+    def test_without_the_version_history_a_changed_status_is_asked_even_under_auto(self):
         self.set_fix(github_moved="auto", owner_changed="auto", other_changed="auto")
-        self.edit("In review", "")
-        ev = self.events()[f"status_mismatch:{T1}:draft:In review"]
-        self.assertEqual((ev["action"], ev["cause_detail"]), ("ask", "the data source has no last edited by property"))
-        self.assertEqual(self.writes(), [])
-
-    def test_without_the_owner_user_a_changed_status_is_asked(self):
-        self.tracker["fail"] = {"self": {"kind": "adapter", "message": "get-self failed"}}
+        self.tracker["history_unreadable"] = "You need edit access to read this page's history."
         self.edit("In review", OWNER)
         ev = self.events()[f"status_mismatch:{T1}:draft:In review"]
+        self.assertEqual((ev["action"], ev["cause_detail"]), (
+            "ask", "the version history cannot be read: You need edit access to read this page's history."))
+        self.assertEqual(self.writes(), [])
+        self.assertIn("cannot read the version history", " ".join(self.read("last-run")["notes"]))
+
+    def test_a_version_history_that_does_not_reach_back_to_the_last_run_is_asked(self):
+        self.edit("In review", OWNER)
+        self.tracker["history_from"] = stamp()  # Notion reads no further back than now, after the last run
+        ev = self.events()[f"status_mismatch:{T1}:draft:In review"]
+        self.assertEqual((ev["action"], ev["cause_detail"]),
+                         ("ask", "the version history does not reach back to the last run"))
+
+    def test_a_failing_history_call_is_asked_and_does_not_stop_the_run(self):
+        self.tracker["fail"] = {"history": {"kind": "connector", "message": "app-server exited"}}
+        self.edit("In review", OTHER)
+        ev = self.events()[f"status_mismatch:{T1}:draft:In review"]
         self.assertEqual((ev["action"], ev["cause"]), ("ask", "unknown"))
-        self.assertIn("cannot tell who the owner is", " ".join(self.read("last-run")["notes"]))
+        self.assertIsNone(self.read("stop"))
+
+    def test_the_owner_and_someone_else_both_editing_is_asked(self):
+        self.set_fix(github_moved="auto", owner_changed="auto", other_changed="auto")
+        self.edit("In review", OWNER)
+        self.edit_title(OTHER)  # someone else edited another property in the same span
+        ev = self.events()[f"status_mismatch:{T1}:draft:In review"]
+        self.assertEqual((ev["action"], ev["cause_detail"]),
+                         ("ask", "the owner and someone else both edited the ticket since the last run"))
+        self.assertEqual(self.writes(), [])
+
+    def test_a_status_the_version_history_does_not_show_changing_is_asked(self):
+        self.tracker["tickets"][0]["status"] = "In review"  # no edit in the version history says so
+        ev = self.events()[f"status_mismatch:{T1}:draft:In review"]
+        self.assertEqual((ev["action"], ev["cause_detail"]),
+                         ("ask", "the version history shows no change to this status since the last run"))
+
+    def test_the_history_is_read_only_when_a_status_changed(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.events()  # GitHub moved on: no person to name
+        self.assertNotIn("history", [c["op"] for c in self.calls(self.tr_log)])
+        self.landed("Done")
+        self.edit("In review", OTHER)
+        self.events()
+        self.assertEqual([c["op"] for c in self.calls(self.tr_log)].count("history"), 1)
 
     # harvest's own write is the owner's edit in Notion, but never counts as the owner's change
 
     def test_harvests_own_write_is_not_the_owner_changing_the_status(self):
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
         self.events()
-        self.edit("Done", OWNER)  # what harvest wrote, under the owner's name
+        self.landed("Done")
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z"), pr(4)]
         self.tracker["tickets"][0]["urls"].append(gh_url(4))
         self.assertEqual(self.events(), {})  # GitHub moved on again: auto, not the owner's ask
         self.assertEqual(self.written(), [{"id": T1, "status": "Done"}, {"id": T1, "status": "In review"}])
 
-    def test_a_status_other_than_harvests_write_with_no_later_edit_is_asked(self):
+    def test_someone_else_setting_it_back_right_after_harvests_write_is_someone_else(self):
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
         self.events()
-        self.edit("Archived", OWNER, at="2020-01-01T00:00:00Z")
+        self.landed("Done")
+        self.edit("Archived", OTHER)  # before the next run: harvest's own edit is before what it reads now
         ev = self.events()[f"status_mismatch:{T1}:landed:Archived"]
-        self.assertEqual((ev["action"], ev["cause_detail"]), ("ask", "the last edit may be harvest's own write"))
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "other_changed"))
 
     # Failure and dry runs
 
@@ -889,7 +946,7 @@ class FixStatusTest(BotHome):
         ev = self.events()[f"status_mismatch:{T1}:landed:In progress"]
         self.assertEqual(ev["action"], "notify")
         self.assertIn("validation error", ev["not_fixed"])
-        self.assertEqual(self.read("observed")["statuses"][T1], {"status": "In progress"})
+        self.assertEqual(self.read("observed")["statuses"][T1]["status"], "In progress")
         self.assertEqual(self.events(), {})
         self.assertEqual(len(self.writes()), 1)
 
@@ -975,20 +1032,20 @@ class FixStatusTest(BotHome):
         self.precheck()
         self.assertEqual(self.written(), [{"id": T1, "status": "Archived"}])
         del self.tracker["kill_after_write"]
-        self.edit("Archived", OWNER)  # harvest's write, under the owner's name
+        self.landed("Archived")
         self.set_fix(github_moved="auto", owner_changed="auto", other_changed="ask")
         self.assertEqual(self.events(), {})
         self.assertEqual(len(self.writes()), 1)
 
     def test_a_run_that_dies_before_notion_takes_the_write_writes_on_the_next_run(self):
         self.write_config()
-        self.tracker["kill_after_write"] = True
+        self.tracker.update(kill_after_write=True, write_lost=True)
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
         self.precheck()
-        del self.tracker["kill_after_write"]  # Notion still shows In progress: the write never landed
+        del self.tracker["kill_after_write"], self.tracker["write_lost"]  # Notion shows In progress: never landed
         self.assertEqual(self.events(), {})
         self.assertEqual(self.written(), [{"id": T1, "status": "Done"}] * 2)
-        self.assertEqual(self.read("observed")["statuses"][T1]["by"], "harvest")
+        self.assertEqual(self.read("observed")["statuses"][T1]["status"], "Done")
 
     # Crashes and overlapping runs
 
@@ -1009,9 +1066,10 @@ class FixStatusTest(BotHome):
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
         self.precheck()
         del self.tracker["kill_after_write"]
+        self.landed("Done")
         self.edit("In progress", OTHER)  # after harvest wrote Done, someone set it back
         ev = self.events()[f"status_mismatch:{T1}:landed:In progress"]
-        # the same as a write that never landed and an edit of the body, so it names no one
+        # the same as a write that never landed and an edit of another property, so it names no one
         self.assertEqual((ev["action"], ev["cause"]), ("ask", "unknown"))
         self.assertEqual(len(self.writes()), 1)
 
@@ -1020,7 +1078,7 @@ class FixStatusTest(BotHome):
         r = self.precheck_dying_after("observed.json")  # the pending record, before set_status
         self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
         self.assertEqual(self.writes(), [])
-        self.edit("In progress", OTHER)  # someone edits the body: the status is still the one before the write
+        self.edit_title(OTHER)  # the status is still the one before the write
         ev = self.events()[f"status_mismatch:{T1}:landed:In progress"]
         self.assertEqual((ev["action"], ev["cause"], ev["cause_detail"]),
                          ("ask", "unknown", "the write may not have landed, or someone set it back"))
@@ -1041,6 +1099,7 @@ class FixStatusTest(BotHome):
     def test_a_write_changed_back_before_the_next_run_is_a_new_drift(self):
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
         self.assertEqual(self.events(), {})
+        self.landed("Done")
         self.edit("In progress", OTHER)  # someone set it back before harvest ran again
         ev = self.events()[f"status_mismatch:{T1}:landed:In progress"]
         self.assertEqual((ev["action"], ev["cause"]), ("ask", "other_changed"))
@@ -1067,6 +1126,39 @@ class FixStatusTest(BotHome):
         self.assertEqual(ev["action"], "notify")
         self.assertNotIn("cause", ev)
         self.assertEqual(self.writes(), [])
+
+
+
+class OtherTicketsTest(FixStatusHome):
+    """FixStatusTest with a second ticket in the view, whose status record is from another time than T1's: each
+    ticket's version history starts at its own record's time."""
+
+    def setUp(self):
+        BotHome.setUp(self)
+        self.config["fix_status"] = {"github_moved": "auto", "owner_changed": "ask", "other_changed": "ask"}
+        self.write_config()
+        self.tracker["self"] = "AAAAAAAA-" + "a" * 24
+        self.gh["items"] = [pr(2, draft=True)]
+        self.tracker["tickets"] = [ticket(T1, "In progress", urls=[gh_url(2)]), ticket(T2, "Not started")]
+        self.baseline()
+
+    def test_someone_else_setting_it_back_after_harvests_write_is_someone_else(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.events()
+        self.landed("Done")
+        self.edit("Archived", OTHER)
+        ev = self.events()[f"status_mismatch:{T1}:landed:Archived"]
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "other_changed"))
+
+    def test_a_lost_write_after_an_edit_before_its_run_is_written_again(self):
+        self.edit_title(OTHER)  # before the run that dies
+        self.write_config()
+        self.tracker.update(kill_after_write=True, write_lost=True)
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.precheck()
+        del self.tracker["kill_after_write"], self.tracker["write_lost"]
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.written(), [{"id": T1, "status": "Done"}] * 2)
 
 
 class ExampleConfigTest(unittest.TestCase):
