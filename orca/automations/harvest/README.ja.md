@@ -1,5 +1,7 @@
 # harvest
 
+![harvest のヒーロー画像](./assets/hero.webp)
+
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
 Orca Bot の Automation で、トラッカーのチケット（まずは Notion）と GitHub の issue・PR を結びつけ、食い違っているところ（ずれ）を見つけて、Orca の item でオーナーに聞く。名前は、あちこちから物を集めてくる群れから取った。

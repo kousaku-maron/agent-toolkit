@@ -1,5 +1,7 @@
 # aerosmith
 
+![aerosmith hero image](./assets/hero.webp)
+
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
 An Automation in which an Orca Bot takes the tickets assigned to you on a Notion kanban board and works them.

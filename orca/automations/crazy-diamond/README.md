@@ -1,5 +1,7 @@
 # crazy-diamond
 
+![crazy-diamond hero image](./assets/hero.webp)
+
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
 An Automation in which an Orca Bot watches your own open PRs and has workers handle what comes up on them.
