@@ -31,7 +31,7 @@ harvest tracks one saved Notion view, `tracker.scope.view_url`, and compares Git
 - `list` reads the whole view, 100 rows per Codex call, with Notion's cursor. Each further 100 rows adds one call. To cap growth, add a date filter. When reading runs out of its time budget (see [What one run costs](#what-one-run-costs)), the rows read first are kept, so sort the view with the tickets that matter most first. If Notion says the view has more rows but gives no cursor, the precheck stops with 15; it never works from part of the view.
 - Copy the URL from the browser (`https://...?v=...` or `view://...`). Renaming the view is fine. Deleting or recreating it changes its URL, and the precheck stops with 14 until you update the config.
 
-A ticket outside the view is not listed. The precheck still fetches one when an item's body names it, or when you or the AI linked it. Such a ticket misses these drifts:
+A ticket outside the view is not listed. The precheck still fetches one when an item's body names it, when `find_by_url` found an item's URL in it, or when you or the AI linked it. Such a ticket misses these drifts:
 
 - An issue or PR in scope that only such a ticket links, through its URL properties or body, gets no URL link. It shows as `ticket_missing` or `merged_without_ticket`, unless `find_by_url` finds it. Example: your PR is linked only from a teammate's ticket.
 - A ticket that is not listed is not checked for `status_mismatch`, `all_prs_closed`, or `pr_link_missing`, even when one of your items links it. Only `ticket_gone` is checked for it.
