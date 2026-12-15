@@ -79,10 +79,10 @@ The header of `CrazyDiamond.tla` maps each action to the code. Code that the mod
 - `scripts/state.py`: `claim`, `route` (the queue and `hold_expired`), `next_worker`, `done`, `hold`, `release`, and `main` (which commands take the lock, and `finish`)
 - `skills/crazy-diamond/SKILL.md`: step 3 (start one worker per `next`), step 4 (the start check, and no pull and push again), step 5 (`done`, then `next`)
 
-Sync commit: `9ed0d35` ("Document crazy-diamond's quiet window, holds, and worker start check"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
+Sync commit: `a3a8b7b` ("Make crazy-diamond workers skip events someone already handled"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
 
 ```bash
-git log --oneline 9ed0d35..HEAD -- orca/automations/crazy-diamond/scripts/ orca/automations/crazy-diamond/skills/
+git log --oneline a3a8b7b..HEAD -- orca/automations/crazy-diamond/scripts/ orca/automations/crazy-diamond/skills/
 ```
 
 Every commit this prints may need the model updated.
