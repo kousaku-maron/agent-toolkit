@@ -8,6 +8,8 @@
 |------------|--------|----------|
 | `mstack` | [`capture`](./mstack/skills/capture/) | 動いているアプリの画面を、操作の動画、スクリーンショット、修正前後の比較にします。PR の作業中なら、自分で確かめてから、確認を待たずに PR の説明に付けます。「付けないで」と言えば、手元に残すだけにします。 |
 | `mstack` | [`pr-summary`](./mstack/skills/pr-summary/) | 自分が出した open の PR を全部、何を待っているかで分け、積み上げは下から順に、1本ずつ1行の状況つきで並べます。今いるリポジトリか、`--repo OWNER/NAME` で指定したリポジトリを読み、GitHub には書きません。 |
+| `mstack` | [`openai-image`](./mstack/skills/openai-image/) | OpenAI の画像 API で、文章から画像を作るか、手元の画像を直して、PNG で保存します。ファイルを上書きすることはありません。 |
+| `mstack` | [`nano-banana`](./mstack/skills/nano-banana/) | Gemini API の Nano Banana のモデルで、文章から画像を作るか、手元の画像を直して、PNG で保存します。ファイルを上書きすることはありません。 |
 
 `mstack` のスキルはどれも、名前を指定して呼んだときだけ動きます。エージェントが自分で起動することはありません。
 
@@ -23,7 +25,7 @@ claude plugin marketplace add kousaku-maron/agent-toolkit --scope user
 claude plugin install mstack@agent-toolkit --scope user
 ```
 
-新しいセッションを開き、`/mstack:capture` か `/mstack:pr-summary` と打ちます。
+新しいセッションを開き、`/mstack:capture` や `/mstack:openai-image` のように、`/mstack:` に続けてスキル名を打ちます。
 
 使う人に合わせて範囲を選び、2つのコマンドに同じ `--scope` を付けます。
 
@@ -87,7 +89,7 @@ git clone https://github.com/kousaku-maron/agent-toolkit.git ~/agent-toolkit
 agy plugin install ~/agent-toolkit/plugins/mstack
 ```
 
-新しいセッションを開き、`/capture` か `/pr-summary` と打ちます。
+新しいセッションを開き、`/capture` や `/openai-image` のように、`/` に続けてスキル名を打ちます。
 
 更新するには、`git -C ~/agent-toolkit pull` と `agy plugin uninstall mstack` を実行し、`agy plugin install` の行をもう一度実行します。
 
@@ -104,7 +106,7 @@ grok plugin install ~/agent-toolkit/plugins/mstack --trust
 grok plugin enable mstack
 ```
 
-新しいセッションを開き、`/capture` か `/pr-summary` と打ちます。
+新しいセッションを開き、`/capture` や `/openai-image` のように、`/` に続けてスキル名を打ちます。
 
 更新するには、Grok Build を終了し、`git -C ~/agent-toolkit pull` と `grok plugin uninstall mstack --keep-data` を実行してから、入れ方の最後の2行をもう一度実行します。フォルダから入れたプラグインは、`grok plugin update` では新しくなりません。
 
@@ -121,7 +123,7 @@ OpenCode 2 で次を実行します。
 opencode plugin add 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'
 ```
 
-新しいセッションを開き、メッセージの中で `@mstack-capture` か `@mstack-pr-summary` とスキルを指定します。
+新しいセッションを開き、メッセージの中で `@mstack-capture` や `@mstack-openai-image` のように、`@mstack-` に続けてスキル名を書きます。
 
 OpenCode は、起動したときと24時間ごとに新しい版を確かめます。すぐに更新するには、`opencode plugin update 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'` を実行します。
 
@@ -136,6 +138,8 @@ Claude Code 以外では、`$mstack:pr-summary --repo OWNER/NAME` のように�
 `capture` には、Node.js 18 以上と、Google Chrome か Playwright の Chromium が要ります。Playwright がなければ、最初の実行で `~/.cache/agent-toolkit/capture` に入れるコマンドを表示します。動画を PR に付けるには `gh` 2.99.0 以上が要ります。`mstack` を外すときは、`rm -rf ~/.cache/agent-toolkit/capture` も実行します。
 
 `pr-summary` には、Node.js 18.11 以上と、そのリポジトリを読めるアカウントで `gh auth login` した `gh` が要ります。
+
+`openai-image` と `nano-banana` には、Node.js 18.11 以上と API キーが要ります。`openai-image` は `OPENAI_API_KEY` かファイル `~/.config/mstack/openai-api-key` から、`nano-banana` は `GEMINI_API_KEY` か `~/.config/mstack/gemini-api-key` からキーを読みます。キーをファイルに置くときは、`chmod 600` で自分だけが読めるようにします。実行するたびに、API の提供元がキーのアカウントに料金を請求します。
 
 ## アプリごとの設定
 

@@ -6,7 +6,7 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "mstack",
-    "shortDescription": "Screen captures and an open pull request summary",
+    "shortDescription": "Screen captures, image generation, and an open pull request summary",
     "category": "Developer Tools",
     "capabilities": ["Interactive", "Read", "Write"]
   }

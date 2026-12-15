@@ -8,6 +8,8 @@ Skills for coding agents, grouped into plugins in this repository's plugin marke
 |--------|-------|--------------|
 | `mstack` | [`capture`](./mstack/skills/capture/) | Turns a running app into a screen recording, a screenshot, or a before/after comparison. When you are working on a pull request, it checks the result and attaches it to the description without asking first. Say "do not attach" to keep the file on your machine. Its instructions and captions are in Japanese. |
 | `mstack` | [`pr-summary`](./mstack/skills/pr-summary/) | Lists every open pull request you authored, grouped by what each one waits on, with stacks in order from the bottom and a one-line status under each. It reads the repository you are in, or each `--repo OWNER/NAME` you pass, and never writes to GitHub. Its output is in Japanese. |
+| `mstack` | [`openai-image`](./mstack/skills/openai-image/) | Makes images from a text description, or edits local images, through the OpenAI Images API, and saves them as PNG files. It never overwrites a file. |
+| `mstack` | [`nano-banana`](./mstack/skills/nano-banana/) | Makes images from a text description, or edits local images, through the Nano Banana models in the Gemini API, and saves them as PNG files. It never overwrites a file. |
 
 Every `mstack` skill runs only when you call it by name. The agent never starts one on its own.
 
@@ -23,7 +25,7 @@ claude plugin marketplace add kousaku-maron/agent-toolkit --scope user
 claude plugin install mstack@agent-toolkit --scope user
 ```
 
-Start a new session and type `/mstack:capture` or `/mstack:pr-summary`.
+Start a new session and type `/mstack:` and the skill name, such as `/mstack:capture` or `/mstack:openai-image`.
 
 Pick the scope by who needs the skill, and give both commands the same one:
 
@@ -87,7 +89,7 @@ git clone https://github.com/kousaku-maron/agent-toolkit.git ~/agent-toolkit
 agy plugin install ~/agent-toolkit/plugins/mstack
 ```
 
-Start a new session and type `/capture` or `/pr-summary`.
+Start a new session and type `/` and the skill name, such as `/capture` or `/openai-image`.
 
 To update, run `git -C ~/agent-toolkit pull` and `agy plugin uninstall mstack`, then run the `agy plugin install` line again.
 
@@ -104,7 +106,7 @@ grok plugin install ~/agent-toolkit/plugins/mstack --trust
 grok plugin enable mstack
 ```
 
-Start a new session and type `/capture` or `/pr-summary`.
+Start a new session and type `/` and the skill name, such as `/capture` or `/openai-image`.
 
 To update, quit Grok Build, run `git -C ~/agent-toolkit pull` and `grok plugin uninstall mstack --keep-data`, then run the last two install lines again. `grok plugin update` does not refresh a plugin installed from a folder.
 
@@ -121,7 +123,7 @@ With OpenCode 2:
 opencode plugin add 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'
 ```
 
-Start a new session and mention a skill in your message as `@mstack-capture` or `@mstack-pr-summary`.
+Start a new session and mention a skill in your message as `@mstack-` and its name, such as `@mstack-capture` or `@mstack-openai-image`.
 
 OpenCode checks for a new version when it starts and every 24 hours. To update now, run `opencode plugin update 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'`.
 
@@ -136,6 +138,8 @@ Outside Claude Code, write what you want in the same message as the skill name, 
 `capture` needs Node.js 18 or later, and Google Chrome or Playwright's Chromium. On the first run it prints the command that installs Playwright under `~/.cache/agent-toolkit/capture`. Attaching a video needs `gh` 2.99.0 or later. When you uninstall `mstack`, also run `rm -rf ~/.cache/agent-toolkit/capture`.
 
 `pr-summary` needs Node.js 18.11 or later and `gh`, signed in with `gh auth login` to an account that can read the repositories.
+
+`openai-image` and `nano-banana` need Node.js 18.11 or later and an API key. `openai-image` reads the key from `OPENAI_API_KEY` or the file `~/.config/mstack/openai-api-key`, and `nano-banana` from `GEMINI_API_KEY` or `~/.config/mstack/gemini-api-key`. If you keep the key in a file, run `chmod 600` on it so that only you can read it. The API's vendor bills each run to the account that owns the key.
 
 ## Set up an app
 
