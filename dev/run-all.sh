@@ -11,9 +11,11 @@ set -euo pipefail
 #   ./dev/run-all.sh --group <name>  # only the entry points of one group
 #   ./dev/run-all.sh --groups        # prints the group names
 #   ./dev/run-all.sh --list [--group <name>]  # prints entry points, runs none
+#   ./dev/run-all.sh [--parallel] <entry point>...  # only the entry points named
 #
-# CI runs --parallel, so the slowest group, not the sum, sets how long a run
-# takes. Each test works in its own mktemp -d, so the groups share no files.
+# CI runs --parallel with the entry points dev/select-tests.sh picks, so the
+# slowest group, not the sum, sets how long a run takes. Each test works in its
+# own mktemp -d, so the groups share no files.
 
 TEST_GROUPS=(test-check-repo aerosmith-pre-tool-use other)
 
@@ -30,11 +32,11 @@ group_of() {
 }
 
 usage() {
-  echo "usage: $0 [--parallel | --list | --group <$(IFS='|'; echo "${TEST_GROUPS[*]}")> | --list --group <name> | --groups]" >&2
+  echo "usage: $0 [--parallel | --list | --group <$(IFS='|'; echo "${TEST_GROUPS[*]}")> | --list --group <name> | --groups] [<entry point>...]" >&2
   exit 2
 }
 
-group="" list="" parallel=""
+group="" list="" parallel="" only=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --group)
@@ -54,7 +56,11 @@ while [[ $# -gt 0 ]]; do
       parallel=1
       shift
       ;;
-    *) usage ;;
+    -*) usage ;;
+    *)
+      only="$only $1 "
+      shift
+      ;;
   esac
 done
 if [[ -n "$parallel" && -n "$group$list" ]]; then usage; fi
@@ -65,6 +71,15 @@ fi
 
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 
+. dev/lib/repo-files.sh
+ALL=$(echo dev/check-repo.sh; repo_files | grep -E "$TEST_ENTRY_RE")
+for t in $only; do
+  if ! printf '%s\n' "$ALL" | grep -qxF "$t"; then
+    echo "run-all: '$t' is not a test entry point. ./dev/run-all.sh --list prints them." >&2
+    exit 2
+  fi
+done
+
 if [[ -n "$parallel" ]]; then
   # Each group's lines print as they come, prefixed with [<group>], so a run
   # cut off by a timeout still shows how far each group got. A group passed
@@ -72,7 +87,8 @@ if [[ -n "$parallel" ]]; then
   STATUS="$(mktemp -d)"
   trap 'rm -rf "$STATUS"' EXIT
   for g in "${TEST_GROUPS[@]}"; do
-    { ./dev/run-all.sh --group "$g" 2>&1; echo "$?" > "$STATUS/$g"; } |
+    # shellcheck disable=SC2086 # entry points hold no spaces
+    { ./dev/run-all.sh --group "$g" $only 2>&1; echo "$?" > "$STATUS/$g"; } |
       awk -v p="[$g] " '{ print p $0; fflush() }' &
   done
   wait
@@ -88,11 +104,17 @@ if [[ -n "$parallel" ]]; then
   exit 0
 fi
 
-. dev/lib/repo-files.sh
 ENTRIES=()
 while IFS= read -r t; do
+  if [[ -n "$only" && "$only" != *" $t "* ]]; then continue; fi
   if [[ -z "$group" || "$(group_of "$t")" == "$group" ]]; then ENTRIES+=("$t"); fi
-done < <(echo dev/check-repo.sh; repo_files | grep -E "$TEST_ENTRY_RE")
+done <<EOF
+$ALL
+EOF
+if [[ ${#ENTRIES[@]} -eq 0 && -n "$only" ]]; then
+  echo "run-all: no entry point named is in this group."
+  exit 0
+fi
 if [[ ${#ENTRIES[@]} -eq 0 ]]; then
   echo "run-all: group '$group' has no entry points. Remove it from TEST_GROUPS and group_of in dev/run-all.sh." >&2
   exit 1
