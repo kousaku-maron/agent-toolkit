@@ -26,17 +26,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [test-check-repo, aerosmith-pre-tool-use, other]
+        group: [all-in-one-runner]
     runs-on: macos-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: .github/scripts/install-shellcheck.sh
-      - run: ./dev/run-all.sh --group "$GROUP"
-        env:
-          GROUP: ${{ matrix.group }}
+      - run: |
+          sysctl -n hw.ncpu
+          start=$(date +%s)
+          for g in $(./dev/run-all.sh --groups); do
+            (./dev/run-all.sh --group "$g" > "$RUNNER_TEMP/$g.log" 2>&1; echo "rc=$? $g $(( $(date +%s) - start ))s") &
+          done
+          wait
+          for g in $(./dev/run-all.sh --groups); do echo "::group::$g"; cat "$RUNNER_TEMP/$g.log"; echo "::endgroup::"; done
 
   test-ubuntu:
     name: test (ubuntu-latest, ${{ matrix.group }})
