@@ -108,7 +108,7 @@ python3 scripts/crazy-diamond/state.py --home . release example-org/example-app 
 - `--for` takes minutes, hours, or days (`30m`, `2h`, `1d`) and is required. Holding the same target again sets a new end time.
 - `hold` exits 3 and lists the PRs when a crazy-diamond worker is already running on one of them. The hold is recorded anyway; wait for that worker to report, then run `hold` again before you start.
 - `hold` exits 2 for a repository that is not in `repositories`, and for a missing or bad `--for`.
-- A hold that reaches its end time without a `release` is removed, and the agent tells you once on an item linked to `state/crazy-diamond/holds.json`. From then on the PRs are handled as usual, so a conflict that is still there gets a worker.
+- A hold that reaches its end time without a `release` is removed, and the agent writes that once on an Orca item linked to `state/crazy-diamond/holds.json`. From then on the PRs are handled as usual, so a conflict that is still there gets a worker.
 
 When you give another worker a task on your PRs, put both steps in its spec: hold first, with the bot's home as `--home`, and release last, also when the work fails. `python3 scripts/crazy-diamond/state.py --home . show` prints the holds and when each PR last moved.
 

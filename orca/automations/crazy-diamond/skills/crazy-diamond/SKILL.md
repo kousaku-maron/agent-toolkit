@@ -64,7 +64,7 @@ Repeat `python3 S/state.py next` until its exit code is 1. Each time it exits 0,
 
 These rules hold for every action:
 
-- Before you change anything, check that the PR's head branch is still at `head_sha`: `git fetch origin <head_ref>`, then compare `git rev-parse origin/<head_ref>` with `head_sha`. If they differ, someone else is working on the branch. Change nothing, and report that the branch moved.
+- Before you change anything, check that the PR's head branch is still at `head_sha` (when the record has no `head_sha`, use the commit `gh pr view <number> --json headRefOid` prints when you start): `git fetch origin <head_ref>`, then compare `git rev-parse origin/<head_ref>` with `head_sha`. If they differ, someone else is working on the branch. Change nothing, and report that the branch moved.
 - Push only to the PR's own head branch. Never force-push. Right before each push, fetch again and check that `origin/<head_ref>` is still the commit you built on. If it moved, or the push is rejected, do not pull and push again. Stop, and report that someone else pushed to the branch.
 - Write replies as drafts in the owner's one pending review on that PR. Never submit it; the owner sends it.
 - Never open a PR, merge, submit a review, close a PR, or rerun anything the action does not name.
@@ -73,9 +73,9 @@ These rules hold for every action:
 
 `merge_base`: if the PR no longer conflicts (`gh pr view <number> --json mergeable`), change nothing and report that. Otherwise fetch, and merge the PR's base branch into the head branch (merge, not rebase). Keep the intent of both sides, run the repository's checks, and push. If resolving needs a design or spec decision, run `git merge --abort` and report the files and lines and what each side meant.
 
-`fix_ci`: read the failed logs (`gh run view <run> --log-failed`), find the cause, fix it, run the related checks, and push. If the PR did not cause the failure (an outage or a flaky test), do not change code; report it.
+`fix_ci`: if the event's `detail.sha` is not `head_sha`, or the checks it names no longer fail on `head_sha`, change nothing and report that. Otherwise read the failed logs (`gh run view <run> --log-failed`), find the cause, fix it, run the related checks, and push. If the PR did not cause the failure (an outage or a flaky test), do not change code; report it.
 
-`triage_comments`: sort each thread into "act" (bugs, typos, missing tests, rule mismatches: small and easy to revert) or "wait" (direction, design, scope, or anything ambiguous). Fix the "act" threads and push. For both, draft a reply into the owner's pending review: create it once with GraphQL `addPullRequestReview` without `event`, reuse it if it exists, and reply to threads with `addPullRequestReviewThreadReply`. A review created without a body cannot get one later. A comment that only agrees (LGTM, thanks) gets a thumbs-up reaction (`addReaction` with `THUMBS_UP`) and no draft.
+`triage_comments`: skip a comment that is already resolved or already has a reply after it, and report which you skipped. Sort each other thread into "act" (bugs, typos, missing tests, rule mismatches: small and easy to revert) or "wait" (direction, design, scope, or anything ambiguous). Fix the "act" threads and push. For both, draft a reply into the owner's pending review: create it once with GraphQL `addPullRequestReview` without `event`, reuse it if it exists, and reply to threads with `addPullRequestReviewThreadReply`. A review created without a body cannot get one later. A comment that only agrees (LGTM, thanks) gets a thumbs-up reaction (`addReaction` with `THUMBS_UP`) and no draft.
 
 `skill:<name>`: load that project skill and follow it for the event, under the same rules.
 

@@ -109,7 +109,7 @@ def next_worker(cfg, state):
     workers[key].update(state=crazy_diamond.RUNNING, started_at=now.isoformat())
     crazy_diamond.write_json(state.workers, workers)
     head = heads.get(key) or {}
-    return emit(dict(workers[key], key=key, **{k: head.get(k, "") for k in ("head_sha", "base_ref", "base_sha")}))
+    return emit(dict(workers[key], key=key, **{k: head[k] for k in ("head_sha", "base_ref", "base_sha") if k in head}))
 
 
 def started(state, args):
