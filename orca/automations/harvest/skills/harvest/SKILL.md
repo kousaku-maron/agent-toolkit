@@ -36,7 +36,7 @@ The Automation runs with `--results-to none`, so your final message reaches no o
 
 Run `python3 S/state.py claim`. Its JSON output has `events`. Each event has a `key`, a `kind`, a `field` (`existence`, `status`, or `link`), an `action` (`notify` or `ask`), the `ticket` (`id`, `url`, `title`, `status`) when there is one, the `items` (`key`, `url`, `title`, `state`, and for a PR `pr_state` and `base`), and the `links` that tie them (`by` is `owner`, `ai`, or `url`). A status event that harvest can fix has `set_to` and a `cause`: `github_moved` (GitHub moved on), `owner_changed` (the owner changed the status), `other_changed` (someone else did), or `unknown` with `cause_detail`. An event about a write harvest did not make has `not_fixed` with the reason. A status event has `answer_outdated` when the owner answered fix and the case changed before harvest wrote it; it is an `ask` about the status as it is now. A drift event has `hooks` (`name`, `option`) when a hook is offered for its kind; `ticket_missing` and `merged_without_ticket` have the `ticket_state` and `set_to` a new ticket would take.
 
-Two kinds of event are about hook runs, not drifts. `hook_due` (`action` `run`) has the `run` id, the `hook` (`name`, `when`, `skill`, `args`, `then`), the `drift` it is for (`key`, `kind`, `ticket`, `items`, `links`, and the drift's detail), the owner's `answer` (`at`, `note`), and for an `after_hook` hook the `parent` run (`run`, `hook`, `result`). `hook_outdated` (`action` `notify`) has the `run`, the `hook` name, the `drift_key`, and the `reason` nothing was run.
+Two kinds of event are about hook runs, not drifts. Each has the `subject`, the link of the case's Orca item. `hook_due` (`action` `run`) has the `run` id, the `hook` (`name`, `when`, `skill`, `args`, `then`), the `drift` it is for (`key`, `kind`, `ticket`, `items`, `links`, and the drift's detail), the owner's `answer` (`at`, `note`), and for an `after_hook` hook the `parent` run (`run`, `hook`, `result`). `hook_outdated` (`action` `notify`) has the `run`, the `hook` name, the `drift_key`, and the `reason` nothing was run.
 
 ## 2. Link with AI
 
@@ -48,14 +48,14 @@ For each event with `"ai_try": true` (a `ticket_missing` or `merged_without_tick
 
 ## 3. Run hooks
 
-The case's Orca item of a hook event is the one its `drift` (or `drift_key`) links, as in "Telling the owner".
+The case's Orca item of a hook event is the one that links its `subject` (`orca bot item list --link <subject>`).
 
 For each `hook_due` event:
 
-1. Run `python3 S/ledger.py hook-start <run>`. Exit code 1 means the run is done: skip it. `"resume": true` means an earlier run started the skill and may have done part of its work.
+1. Run `python3 S/ledger.py hook-start <run>`. `"resume": true` means an earlier run started the skill and may have done part of its work. `"done": true` means an earlier run finished the skill and may have died before it updated the Orca item: go straight to step 4 with the `result` it prints.
 2. Read `skills/<hook.skill>/SKILL.md` in the home and follow it with the event as its input.
 3. End with `python3 S/ledger.py hook-done <run> '<result>'`, whatever happened. The result is JSON: `{"ok": true or false, "summary": "...", "link": {"item": "<item>", "ticket": "<ticket>"}, "draft": "...", "error": "..."}`, with only `ok` required. A `link` is recorded as the owner's link, so the drift it settles goes away on the next run.
-4. Update the case's Orca item:
+4. Update the case's Orca item. This step is safe to repeat: when the case has no open Orca item, an earlier run closed it, so add none.
    - `ok` and the hook has a `then`: set Needs you with the `summary` and the `draft`, offer the `then` hook's `option` from `config/harvest.yaml`, and end the comment with a line `run: <run>`.
    - `ok` and no `then`: close the Orca item with `orca bot item done <n> --force --reason '<summary>'`.
    - not `ok`: set Needs you with the `error`. harvest never runs this run again.

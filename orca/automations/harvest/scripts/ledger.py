@@ -13,7 +13,8 @@ status, and the hook runs the owner chose. The only writer of decisions.json.
     ledger.py [--home DIR] keep <event key>                  the owner: leave the ticket's status as it is
     ledger.py [--home DIR] answer <event key> <hook> [note]  the owner: run this answer hook for this drift
     ledger.py [--home DIR] answer <run> <hook> [note]        the owner: run this after_hook hook after that run
-    ledger.py [--home DIR] hook-start <run>                  the agent: starting the hook's skill; prints resume
+    ledger.py [--home DIR] hook-start <run>                  the agent: starting the hook's skill; prints resume,
+                                                             or done and the result when it already ended
     ledger.py [--home DIR] hook-done <run> <result JSON>     the agent: the skill ended with this result
     ledger.py [--home DIR] show
 
@@ -21,11 +22,15 @@ status, and the hook runs the owner chose. The only writer of decisions.json.
 A link by the owner or the AI wins over what the precheck finds from URLs.
 import adds the owner and ai links of the file and skips url links, which the precheck finds itself. Only an
 owner link replaces a recorded AI link; it never adds an AI link the owner rejected. Running it again changes nothing.
-answer records a hook run once: the same answer prints the same run. The precheck then tells the agent hook_due
-while the drift is still the one answered. <result JSON> is {"ok": bool, "summary"?, "link"?: {"item", "ticket"},
-"draft"?, "error"?}; a link is recorded as the owner's.
+answer records a hook run once: the same answer prints the same run, with the drift's subject (the link of the
+case's Orca item). The precheck then tells the agent hook_due while the drift is still the one answered.
+hook-start keeps the drift view of the run's hook_due event (from processing.json) as the run's view, which an
+after_hook run is told, and marks processing.json as worked on from now. On a done run it prints the result.
+<result JSON> is {"ok": bool, "summary"?, "link"?: {"item", "ticket"}, "draft"?, "error"?}; a link is recorded as
+the owner's.
 """
 import json
+import os
 import sys
 
 import harvest
@@ -108,7 +113,7 @@ def answer_hook(home, state, decisions, target, name, note=""):
             print(f"{target} is not an open drift", file=sys.stderr)
             return 2
         rid = harvest.hook_run_id(name, target, seen["first_seen"])
-        record = {"hook": name, "drift": target, "first_seen": seen["first_seen"]}
+        record = {"hook": name, "drift": target, "first_seen": seen["first_seen"], "subject": seen["subject"]}
     else:
         parent = runs.get(target)
         if parent is None or harvest.hook_phase(parent) != harvest.DONE or not parent["result"].get("ok"):
@@ -119,7 +124,8 @@ def answer_hook(home, state, decisions, target, name, note=""):
             print(f"{parent['hook']} is not followed by {name} (then: {then or 'none'})", file=sys.stderr)
             return 2
         rid = harvest.hook_run_id(name, target)
-        record = {"hook": name, "drift": parent["drift"], "first_seen": parent["first_seen"], "parent": target}
+        record = {"hook": name, "drift": parent["drift"], "first_seen": parent["first_seen"], "parent": target,
+                  "subject": parent["subject"]}
     if rid not in runs:
         runs[rid] = dict(record, at=harvest.now_iso(), **({"note": note} if note else {}))
         harvest.write_json(state.decisions, decisions)
@@ -153,11 +159,39 @@ def parse_result(text):
     return result, ""
 
 
+def still_working(state):
+    """Refreshes processing.json's mtime, so a skill that runs long does not look like an agent that died."""
+    try:
+        os.utime(state.processing)
+    except FileNotFoundError:
+        pass
+
+
+def due_view(state, rid):
+    """The drift view of the run's hook_due event in processing.json, or None."""
+    events = (harvest.read_json(state.processing) or {}).get("events") or []
+    return next((e.get("drift") for e in events if e.get("key") == f"hook_due:{rid}"), None)
+
+
 def start_run(state, decisions, rid, run, resume):
-    if not resume:
+    still_working(state)
+    changed = not resume
+    if changed:
         run["started_at"] = harvest.now_iso()
+    view = None if "view" in run else due_view(state, rid)
+    if view is not None:
+        run["view"] = view
+        changed = True
+    if changed:
         harvest.write_json(state.decisions, decisions)
     print(json.dumps({"run": rid, "resume": resume}))
+    return 0
+
+
+def report_done(state, decisions, rid, run):
+    """An agent that died after hook-done gets the event again: it only updates the Orca item with the result."""
+    still_working(state)
+    print(json.dumps({"run": rid, "done": True, "result": run["result"]}, ensure_ascii=False))
     return 0
 
 
@@ -181,7 +215,7 @@ HOOK_STEPS = {
     "hook-start": {
         harvest.ANSWERED: lambda st, d, rid, run: start_run(st, d, rid, run, resume=False),
         harvest.STARTED: lambda st, d, rid, run: start_run(st, d, rid, run, resume=True),
-        harvest.DONE: "already done; skip it",
+        harvest.DONE: report_done,
     },
     "hook-done": {
         harvest.ANSWERED: "not started; run hook-start first",

@@ -1376,6 +1376,17 @@ class HookHome(BotHome):
         self.assertEqual(self.ledger("hook-start", run).returncode, 0)
         self.done(run, **result)
 
+    def claim(self):
+        """The agent claims pending.json: {key: event}."""
+        r = self.script("state.py", "claim")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return {e["key"]: e for e in json.loads(r.stdout)["events"]}
+
+    def age_processing(self):
+        """processing.json looks like an agent that died two hours ago."""
+        old = time.time() - 2 * 60 * 60
+        os.utime(os.path.join(self.state, "processing.json"), (old, old))
+
 
 class HookTest(HookHome):
     def test_a_drift_event_carries_its_hooks_and_the_state_a_new_ticket_would_have(self):
@@ -1414,7 +1425,6 @@ class HookTest(HookHome):
         self.tracker["tickets"] = [ticket(T1, "Not started")]  # the ticket the skill made
         self.assertEqual(self.events(), {})
         self.assertNotIn(self.key, self.read("seen")["drifts"])
-        self.assertEqual(self.ledger("hook-start", run).returncode, 1)  # done: the agent skips it
 
     def test_an_answer_whose_drift_went_away_is_outdated_once(self):
         self.events()
@@ -1500,9 +1510,11 @@ class HookTest(HookHome):
     def test_then_asks_for_the_next_hook_with_the_draft(self):
         self.events()
         run = self.answer(self.key, "create-ticket")
-        due = self.events()[f"hook_due:{run}"]
+        self.assertEqual(self.precheck().returncode, 0)
+        due = self.claim()[f"hook_due:{run}"]
         self.run_hook(run, ok=True, draft="New ticket: Issue 3",
                       link={"item": f"{REPO}#3", "ticket": T1})
+        self.script("state.py", "release")
         self.tracker["tickets"] = [ticket(T1, "Not started")]
         self.assertEqual(self.events(), {})
         then = self.answer(run, "announce")
@@ -1514,6 +1526,54 @@ class HookTest(HookHome):
                          (run, "create-ticket", "New ticket: Issue 3"))
         self.run_hook(then, ok=True, summary="posted")
         self.assertEqual(self.events(), {})
+
+    def test_an_agent_that_dies_after_hook_done_gets_the_result_back(self):
+        self.events()
+        run = self.answer(self.key, "create-ticket")
+        self.assertEqual(self.precheck().returncode, 0)
+        self.claim()
+        self.ledger("hook-start", run)
+        self.age_processing()  # the skill runs long
+        self.assertEqual(json.loads(self.ledger("hook-start", run).stdout), {"run": run, "resume": True})
+        self.assertIn("busy", self.precheck().stdout)  # hook-start marked processing.json as still worked on
+        self.done(run, ok=True, draft="D", link={"item": f"{REPO}#3", "ticket": T1})
+        self.age_processing()  # the agent dies before it updates the Orca item
+        self.tracker["tickets"] = [ticket(T1, "Not started")]
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual(list(self.claim()), [f"hook_due:{run}"])
+        r = self.ledger("hook-start", run)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout), {"run": run, "done": True, "result": {
+            "ok": True, "draft": "D", "link": {"item": f"{REPO}#3", "ticket": T1}}})
+
+    def test_an_after_hook_run_gets_the_parents_drift_after_a_precheck_died(self):
+        self.events()
+        run = self.answer(self.key, "create-ticket")
+        self.precheck_dying_after("pending.json")  # observed.json never records what the run was told
+        due = self.claim()[f"hook_due:{run}"]
+        self.run_hook(run, ok=True, draft="D", link={"item": f"{REPO}#3", "ticket": T1})
+        self.script("state.py", "release")
+        self.tracker["tickets"] = [ticket(T1, "Not started")]
+        self.assertEqual(self.events(), {})
+        then = self.answer(run, "announce")
+        self.assertEqual(self.events()[f"hook_due:{then}"]["drift"], due["drift"])
+        self.assertEqual(self.read("observed")["hooks"][then], {"told": "due"})  # the view lives in decisions.json
+
+    def test_every_hook_event_carries_the_subject_its_orca_item_links(self):
+        self.events()
+        subject = gh_url(3, "issues")
+        self.assertEqual(self.read("seen")["drifts"][self.key]["subject"], subject)
+        run = self.answer(self.key, "create-ticket")
+        self.assertEqual(self.events()[f"hook_due:{run}"]["subject"], subject)
+        self.run_hook(run, ok=True, link={"item": f"{REPO}#3", "ticket": T1})
+        then = self.answer(run, "announce")
+        self.assertEqual(self.events()[f"hook_due:{then}"]["subject"], subject)
+        self.tracker["tickets"] = [ticket(T1, "Not started")]
+        self.ledger("unlink", f"{REPO}#3")  # a new case, answered, then gone before the precheck runs
+        self.events()
+        note = self.answer(self.key, "note")
+        self.ledger("none", f"{REPO}#3")
+        self.assertEqual(self.events()[f"hook_outdated:{note}"]["subject"], subject)
 
     def test_refusals(self):
         self.events()
@@ -1528,11 +1588,30 @@ class HookTest(HookHome):
             self.assertEqual(self.ledger("hook-done", run, bad).returncode, 2, bad)
         self.done(run, ok=False, error="x")
         self.assertEqual(self.ledger("answer", run, "announce").returncode, 2)  # the parent did not succeed
-        self.assertEqual(self.ledger("hook-start", run).returncode, 1)  # done
-        self.assertEqual(self.ledger("hook-done", run, '{"ok": true}').returncode, 1)
+        self.assertEqual(self.ledger("hook-done", run, '{"ok": true}').returncode, 1)  # done
         note = self.answer(self.key, "note")
         self.run_hook(note, ok=True)
         self.assertEqual(self.ledger("answer", note, "announce").returncode, 2)  # note has no then
+
+
+class HookOnStatusTest(FixStatusHome):
+    def test_a_short_read_keeps_a_status_hook_waiting(self):
+        os.makedirs(os.path.join(self.home, "skills", "example-note"))
+        with open(os.path.join(self.home, "skills", "example-note", "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write("# example-note\n")
+        self.config["hooks"] = {"note": {"when": "answer", "kinds": ["status_mismatch"], "option": "Leave a note",
+                                         "skill": "example-note"}}
+        self.write_config()
+        self.edit("In review", OWNER)
+        key = f"status_mismatch:{T1}:draft:In review"
+        self.assertIn(key, self.events())
+        run = json.loads(self.ledger("answer", key, "note").stdout)["run"]
+        self.tracker["tickets"] = [ticket(f"{i:032x}", "Done") for i in range(4, 104)] + self.tracker["tickets"]
+        self.tracker["budget_pages"] = 1  # T1 is past the time budget: its drift is not found this run
+        self.assertEqual(self.events(), {})
+        self.tracker.pop("budget_pages")
+        ev = self.events()[f"hook_due:{run}"]
+        self.assertEqual(ev["subject"], tracker_url(T1))
 
 
 TEAMMATE = "c" * 32

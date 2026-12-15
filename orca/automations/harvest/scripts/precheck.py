@@ -445,6 +445,19 @@ def drift_view(found, drift):
     return view
 
 
+# Kinds whose case is about a ticket: their Orca item links the ticket. Every other kind's links its first item.
+TICKET_SUBJECT_KINDS = ("issue_missing", "ticket_gone", "status_mismatch", "all_prs_closed", "pr_link_missing")
+
+
+def subject(found, drift):
+    """The link of the drift's case, which its Orca item links (skills/harvest/SKILL.md), or "" when unknown."""
+    if drift.kind in TICKET_SUBJECT_KINDS:
+        ticket = found["tickets"].get(drift.ticket)
+        return ticket.url if ticket else ""
+    item = found["items"].get(drift.items[0]) if drift.items else None
+    return item.url if item else ""
+
+
 def event(cfg, found, drift, observed, fix=None):
     ev = drift_view(found, drift)
     ev["action"] = cfg.actions[drift.kind]
@@ -479,14 +492,16 @@ OUTDATED_DRIFT = "the drift went away or changed before the hook ran; nothing wa
 
 def hook_events(cfg, decisions, observed, found, first_seen):
     """(events, told): what to tell about the hook runs the owner answered (ledger.py answer), and observed.json's
-    `hooks`, {run: {"told": "due" | "outdated", "drift"}}, kept while the run is in decisions.json.
+    `hooks`, {run: {"told": "due" | "outdated"}}, kept while the run is in decisions.json.
 
     A run is judged once, while it is answered and not yet told:
     - an answer run is due while its drift is there with the first_seen it was answered on; else it is outdated.
-      A drift this run could not read (an existence drift on a short read) waits for a run that can.
-    - an after_hook run is due once its parent is done with ok (ledger.py refuses it otherwise), with the drift the
-      parent was due on.
+      On a short read of the scope view, a run whose drift this run did not find waits for a run that reads it all:
+      an unread ticket hides drifts of every field (model.detect skips the tickets it did not get).
+    - an after_hook run is due once its parent is done with ok (ledger.py refuses it otherwise), with the drift view
+      the parent's hook_due event had (the parent's `view`, which ledger.py hook-start copies from processing.json).
     - a run whose hook left the config is outdated.
+    Each event carries the run's `subject`, the link of the case's Orca item.
     A due run the agent started (ledger.py hook-start) is never told again: an agent that dies in the skill leaves
     processing.json, whose events a later run reports again, and hook-start then says resume."""
     runs = decisions.get("hooks") or {}
@@ -499,10 +514,10 @@ def hook_events(cfg, decisions, observed, found, first_seen):
         hook = cfg.hooks.get(run["hook"])
         parent = runs.get(run.get("parent") or "")
         if parent is not None:
-            view = (told.get(run["parent"]) or {}).get("drift") or {"key": run["drift"]}
+            view = parent.get("view") or {"key": run["drift"]}
             ok = bool((parent.get("result") or {}).get("ok"))
         else:
-            if not found["complete"] and run["drift"].split(":", 1)[0] in UNREAD_SCOPE_KINDS:
+            if not found["complete"] and run["drift"] not in drifts:
                 continue
             d = drifts.get(run["drift"])
             ok = d is not None and first_seen.get(d.key) == run["first_seen"]
@@ -513,16 +528,18 @@ def hook_events(cfg, decisions, observed, found, first_seen):
             reason = OUTDATED_DRIFT
         else:
             ev = {"key": f"hook_due:{rid}", "kind": "hook_due", "action": "run", "run": rid,
+                  "subject": run["subject"],
                   "hook": {"name": hook.name, "when": hook.when, "skill": hook.skill, "args": hook.args,
                            "then": hook.then},
                   "drift": view, "answer": {"at": run["at"], "note": run.get("note", "")}}
             if parent is not None:
                 ev["parent"] = {"run": run["parent"], "hook": parent["hook"], "result": parent.get("result")}
             events.append(ev)
-            told[rid] = {"told": "due", "drift": view}
+            told[rid] = {"told": "due"}
             continue
         events.append({"key": f"hook_outdated:{rid}", "kind": "hook_outdated", "action": harvest.NOTIFY, "run": rid,
-                       "hook": {"name": run["hook"]}, "drift_key": run["drift"], "reason": reason})
+                       "subject": run["subject"], "hook": {"name": run["hook"]}, "drift_key": run["drift"],
+                       "reason": reason})
         told[rid] = {"told": "outdated"}
     return events, dict(sorted(told.items()))
 
@@ -836,7 +853,7 @@ def run(home, cfg, state, mode):
     new_observed["outdated"] = told_outdated(fixes, observed, decisions)
     new_seen = {"baseline_at": (seen or {}).get("baseline_at") or now,
                 "drifts": {d.key: dict({"first_seen": (previous.get(d.key) or {}).get("first_seen") or now,
-                                          "action": cfg.actions[d.kind]},
+                                          "action": cfg.actions[d.kind], "subject": subject(found, d)},
                                          **({"fix": fixes[d.key].context()} if d.key in fixes else {}))
                            for d in drifts if not (d.key in fixes and fixes[d.key].deferred)}}
     if not found["complete"]:  # an unread ticket hides findings this run cannot judge; keep them so none wakes again

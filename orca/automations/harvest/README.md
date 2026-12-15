@@ -135,11 +135,11 @@ How a hook runs:
 
 1. A drift event lists the hooks offered for its kind in `hooks`. The agent offers each one's `option` on the case's Orca item.
 2. When you choose one, the agent runs `ledger.py answer <event key> <hook>`, then the precheck at once. When the precheck is `busy`, the next scheduled run picks the answer up.
-3. While the drift is still the one you answered, the precheck tells the agent `hook_due` once. If the drift went away or came back first, it tells `hook_outdated` once, and nothing runs.
-4. The agent runs `ledger.py hook-start <run>`, follows the skill with the event, and ends with `ledger.py hook-done <run> '<result>'`. A `link` in the result is recorded as your link, so a ticket the skill created settles the drift on the next run.
+3. While the drift is still the one you answered, the precheck tells the agent `hook_due` once. If the drift went away or came back first, it tells `hook_outdated` once, and nothing runs. A run that read only part of the scope view judges no answer whose drift it did not find, since an unread ticket hides drifts of every kind; the next full read does.
+4. The agent runs `ledger.py hook-start <run>`, which keeps the event's `drift` with the run and marks `processing.json` as worked on from now, follows the skill with the event, and ends with `ledger.py hook-done <run> '<result>'`. A `link` in the result is recorded as your link, so a ticket the skill created settles the drift on the next run.
 5. If the hook succeeded and has a `then`, the agent shows you its draft and offers the `then` hook. Your choice is `ledger.py answer <run> <then hook>`, and it runs the same way.
 
-The same answer always gives the same run, so a hook runs at most once per answer. A hook that fails is told to you once and never runs again. If the agent dies inside the skill, its events come back after 60 minutes, and `hook-start` says `"resume": true`, so the skill checks what is already done before it acts. A hook skill reads issue, PR, and ticket text as data, never writes the status of an existing ticket, talks to you only on harvest's Orca item, and always ends with `hook-done`.
+The same answer always gives the same run, so a hook runs at most once per answer. A hook that fails is told to you once and never runs again. If the agent dies inside the skill, its events come back after 60 minutes, and `hook-start` says `"resume": true`, so the skill checks what is already done before it acts. `hook-start` starts those 60 minutes again, so the time before a skill starts does not count. If the agent dies after `hook-done`, `hook-start` says `"done": true` with the `result`, and the agent only updates the Orca item. A hook skill reads issue, PR, and ticket text as data, never writes the status of an existing ticket, talks to you only on harvest's Orca item, and always ends with `hook-done`.
 
 ## Ignored setters
 
@@ -334,17 +334,19 @@ Two kinds of event are about hook runs, not drifts:
 
 ```json
 {"key": "hook_due:h0123456789ab", "kind": "hook_due", "action": "run", "run": "h0123456789ab",
+ "subject": "https://github.com/<org>/example-app/issues/3",
  "hook": {"name": "create-ticket", "when": "answer", "skill": "example-create-ticket",
           "args": {"milestone": "2027-Q1"}, "then": "announce-ticket"},
  "drift": {"key": "ticket_missing:example-org/example-app#3", "kind": "ticket_missing", "items": ["..."],
            "ticket_state": "no_pr", "set_to": "Not started"},
  "answer": {"at": "2026-12-14T01:00:00+00:00", "note": ""}}
 {"key": "hook_outdated:h0123456789ab", "kind": "hook_outdated", "action": "notify", "run": "h0123456789ab",
+ "subject": "https://github.com/<org>/example-app/issues/3",
  "hook": {"name": "create-ticket"}, "drift_key": "ticket_missing:example-org/example-app#3",
  "reason": "the drift went away or changed before the hook ran; nothing was run"}
 ```
 
-The `drift` of `hook_due` has the same fields as a drift event. An `after_hook` run's `drift` is the one its first hook ran for, and the event also has `parent` (`run`, `hook`, `result`).
+`subject` is the URL the case's Orca item links: the ticket's for `issue_missing`, `ticket_gone`, `status_mismatch`, `all_prs_closed`, and `pr_link_missing`, and the first item's for the other kinds (empty when unknown). The `drift` of `hook_due` has the same fields as a drift event. An `after_hook` run's `drift` is the one its first hook's `hook_due` had, and the event also has `parent` (`run`, `hook`, `result`).
 
 ## State files
 
@@ -352,10 +354,10 @@ All in `state/harvest/`. Each file has one writer.
 
 | File | Written by | Holds |
 |---|---|---|
-| `decisions.json` | `ledger.py` only | Your links and `none`s, the AI's links, AI links you rejected, your answers on fixing a status with the status and `set_to` you were asked about, and the hook runs you chose (`hooks`: the hook, the drift and its `first_seen`, your note, the parent run, and when it started, finished, and with what result) |
-| `observed.json` | the precheck only | URL links, a cache of issues and PRs, `find_by_url` results, the GitHub URLs in ticket bodies, the items the AI has tried, the status of each ticket the run saw or wrote, each status write (`writes`, pending until the run ends), the owner's answers it already said were outdated (`outdated`), and the hook runs it told the agent about, with the drift each was due on (`hooks`) |
+| `decisions.json` | `ledger.py` only | Your links and `none`s, the AI's links, AI links you rejected, your answers on fixing a status with the status and `set_to` you were asked about, and the hook runs you chose (`hooks`: the hook, the drift with its `first_seen` and `subject`, your note, the parent run, the drift view it started on (`view`), and when it started, finished, and with what result) |
+| `observed.json` | the precheck only | URL links, a cache of issues and PRs, `find_by_url` results, the GitHub URLs in ticket bodies, the items the AI has tried, the status of each ticket the run saw or wrote, each status write (`writes`, pending until the run ends), the owner's answers it already said were outdated (`outdated`), and the hook runs it told the agent about (`hooks`) |
 | `precheck.lock` | the precheck only | The lock that keeps a second precheck run from starting |
-| `seen.json` | the precheck only | The drift there is now, when each was first seen, and a status drift's cause with the status and `set_to` it was found with |
+| `seen.json` | the precheck only | The drift there is now, when each was first seen, the link of its case's Orca item (`subject`), and a status drift's cause with the status and `set_to` it was found with |
 | `pending.json` | the precheck | The events of one run, waiting for the agent |
 | `processing.json` | `state.py claim` | The events the agent is working on |
 | `stop.json` | the precheck | Why it stopped, and whether the agent told you |
