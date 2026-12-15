@@ -1,5 +1,7 @@
 # aerosmith
 
+![aerosmith のヒーロー画像](./assets/hero.webp)
+
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
 Notion のカンバンで自分に割り当てられたチケットを、Orca Bot が受け取って進める Automation。

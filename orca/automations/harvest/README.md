@@ -1,5 +1,7 @@
 # harvest
 
+![harvest hero image](./assets/hero.webp)
+
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
 An Automation in which an Orca Bot maps tracker tickets (Notion first) to GitHub issues and PRs, finds where the two disagree, and asks you about it on Orca items. The name comes from a swarm that gathers things from many places.

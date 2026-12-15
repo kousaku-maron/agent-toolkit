@@ -1,5 +1,7 @@
 # crazy-diamond
 
+![crazy-diamond のヒーロー画像](./assets/hero.webp)
+
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
 自分の open な PR を Orca Bot が見張り、起きたことを worker に片付けさせる Automation。
