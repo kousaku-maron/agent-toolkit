@@ -13,8 +13,8 @@ a `since` before it gets that as "since"), "history_unreadable" (a reason: `hist
 "budget_pages" (the time budget runs out after this many pages: `list` returns complete false),
 "kill_after_write" (true: a set_status that writes kills the process that called it, as a crash would),
 "write_lost" (true: a set_status that writes leaves nothing in the version history, as a write Notion never took),
-"late_edit" ({"id", "by", "status"}: a person sets the status after the view was read, as the first `history` call
-sees it; the listed status stays, so pair it with "moved"), and "edit_at_write" ({"by", "status", "when"}: a person
+"late_edit" ({"id", "by", "status", "late"}: a person sets the status after the view was read, as the first
+`history` call sees it, once for each value of "late"; the listed status stays, so pair it with "moved"), and "edit_at_write" ({"by", "status", "when"}: a person
 sets the status of the ticket a set_status writes, "before" its write and after its read again, or "after" its write
 and before it returns).
 Each op is appended to the log as {"op", "payload", "at"}, a set_status that writes as {"op": "wrote"} too:
@@ -91,9 +91,9 @@ def history(fx, since):
     with open(os.environ["FAKE_TRACKER_LOG"], encoding="utf-8") as f:
         calls = [json.loads(line) for line in f]
     late = fx.get("late_edit")
-    if late and not any(c["op"] == "edited" and c["payload"].get("late") for c in calls):
+    if late and not any(c["op"] == "edited" and c["payload"].get("late") == late["late"] for c in calls):
         listed = next(t["status"] for t in fx["tickets"] if t["id"] == late["id"])
-        call = {"op": "edited", "payload": dict(late, **{"from": listed, "late": True}), "at": stamp()}
+        call = {"op": "edited", "payload": dict(late, **{"from": listed}), "at": stamp()}
         calls.append(call)
         with open(os.environ["FAKE_TRACKER_LOG"], "a", encoding="utf-8") as f:
             f.write(json.dumps(call) + "\n")

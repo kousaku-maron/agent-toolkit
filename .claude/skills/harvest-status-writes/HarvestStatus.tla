@@ -60,6 +60,8 @@ SetTo(g)   == IF g = "open" THEN "InReview" ELSE "Done"
 Keys   == {k \in Gh \X Statuses : k[2] \notin Allowed(k[1])}
 NoKey  == <<"-", "-">>
 KeyOf(g, s) == IF s \in Allowed(g) THEN NoKey ELSE <<g, s>>
+\* the version history reads a run may get: readable, or unreadable when HistoryFails
+HistoryOk == IF HistoryFails THEN {TRUE, FALSE} ELSE {TRUE}
 Causes == {"github_moved", "owner_changed", "other_changed", "ignored_setter", "unknown"}
 \* model.fix_mode: an unknown cause asks when any cause fixes, else notifies;
 \* an ignored setter is ignore: no write and no event
@@ -228,7 +230,7 @@ SettledStatus(w, at, s, prev, prevAt) ==
 \* run's status does not show
 ReadGitHub(i) ==
     /\ pc[i] = "readGitHub"
-    /\ \E ok \in IF HistoryFails THEN {TRUE, FALSE} ELSE {TRUE} :
+    /\ \E ok \in HistoryOk :
        LET m      == r[i]
            g      == gh
            h      == hist

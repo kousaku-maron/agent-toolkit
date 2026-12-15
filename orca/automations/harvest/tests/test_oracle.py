@@ -160,7 +160,8 @@ class Recorder:
         if moved:  # set_status reads the page again and finds it
             h.tracker["moved"] = {T1: REAL_STATUS[moved[1]]}
         if moved and moved[2] == "before_history":
-            h.tracker["late_edit"] = {"id": T1, "by": PEOPLE[moved[0]], "status": REAL_STATUS[moved[1]]}
+            h.tracker["late_edit"] = {"id": T1, "by": PEOPLE[moved[0]], "status": REAL_STATUS[moved[1]],
+                                      "late": len(self.trace)}
         if unreadable:
             h.tracker["history_unreadable"] = "You need edit access to read this page's history."
         if write_fails:
@@ -188,7 +189,7 @@ class Recorder:
         for w in wrote:  # Notion shows what harvest wrote
             h.tracker["tickets"][0]["status"] = w["status"]
         # a late edit is in the version history already, from the fake's log
-        if any(c["op"] == "edited" and c["payload"].get("late") for c in calls):
+        if any(c["op"] == "edited" and "late" in c["payload"] for c in calls):
             h.tracker["tickets"][0]["status"] = REAL_STATUS[moved[1]]
         elif moved:
             moved = (moved[0], moved[1], "after_reads")
@@ -306,13 +307,13 @@ def check(trace, scenario, jar):
             "CrashAt": '{"reread", "rereadAndWrite", "commitPending", "commitSeen", "commitObserved"}',
             "MaxStatusEdits": str(status_edits),
             "MaxPropEdits": str(sum(1 for s in trace if s["op"] == "edit_property")),
-            "HistoryFails": tla(any(s["unreadable"] for s in runs)),
+            "HistoryFails": "FALSE",
             "Ignored": '{"ignored"}' if scenario.ignored else "{}",
             "StatusSetters": people, "OncePerPerson": "FALSE", "PropEditors": people,
             "ModeGithubMoved": tla(scenario.modes[0]), "ModeOwnerChanged": tla(scenario.modes[1]),
             "ModeOtherChanged": tla(scenario.modes[2])}
         with open(os.path.join(work, "TraceRun.cfg"), "w", encoding="utf-8") as f:
-            f.write("INIT TraceInit\nNEXT TraceNext\nCONSTANTS\n    Trace <- TraceDef\n"
+            f.write("INIT TraceInit\nNEXT TraceNext\nCONSTANTS\n    Trace <- TraceDef\n    HistoryOk <- TraceHistoryOk\n"
                     + "".join(f"    {k} = {v}\n" for k, v in constants.items())
                     + "INVARIANT TraceNotDone\nCONSTRAINT Furthest\n")
         # its own tmpdir: TLC unpacks its standard modules there, and parallel runs would share them
@@ -352,17 +353,21 @@ def validate(seeds, scripts, jar, stop_at_first=False):
         accepted, matched = check(trace, scenario, jar)
         return None if accepted else explain(scenario, trace, matched)
     rejected = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 1))) as pool:
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 1)))
+    try:
         for found in pool.map(one, seeds):
             if found:
                 rejected.append(found)
                 if stop_at_first:
                     break
+    finally:
+        pool.shutdown(cancel_futures=True)
     return rejected
 
 
-# Broken copies of the code: (name, file, the text, its broken form). Each must make some scenario's trace one the
-# model rejects; one that never does is a break the oracle cannot see.
+# Broken copies of the code: (name, file, the text, its broken form). Each must make some trace of MUTANT_SEEDS one
+# the model rejects; one that never does is a break the oracle cannot see. MUTANT_SEEDS stays fixed, whatever the
+# environment asks the other test for, so a smaller sweep cannot hide a blind spot or invent one.
 MUTANTS = [
     ("a person's edit taken for GitHub moving on: no check that the status changed", "model.py",
      'if ticket.status == previous.get("status"):', "if True:"),
@@ -373,6 +378,9 @@ MUTANTS = [
     ("a failed write is reported as written", "precheck.py",
      '**({"not_fixed": fix.not_fixed} if fix.not_fixed else {}))', "**{})"),
 ]
+
+
+MUTANT_SEEDS = range(1, 25)
 
 
 def seeds():
@@ -405,7 +413,7 @@ class OracleTest(unittest.TestCase):
                 self.assertEqual(code.count(text), 1, f"{file} no longer has the text this mutant breaks")
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(code.replace(text, broken))
-                self.assertTrue(validate(seeds(), scripts, self.jar, stop_at_first=True),
+                self.assertTrue(validate(MUTANT_SEEDS, scripts, self.jar, stop_at_first=True),
                                 "no scenario tells this broken copy from the code")
 
 

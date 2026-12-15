@@ -20,6 +20,7 @@
 (*       <<who, to, when>>: a person sets the status while the run is on,  *)
 (*       when "before_history" between its read of the scope view and of   *)
 (*       the version history, when "after_reads" after both.               *)
+(*       unreadable says whether the fake's version history failed for it. *)
 (*       out is what the run left: the status, seen.json (a set of         *)
 (*       <<key, cause>>), observed.json writes (a set of <<key, record>>)  *)
 (*       and status, the event of the run's drift, and its write result.   *)
@@ -44,12 +45,17 @@ CrashPc(c) == CASE c = "after_journal" -> {"reread", "rereadAndWrite"}
                 [] c = "after_pending" -> {"commitSeen"}
                 [] c = "after_seen"    -> {"commitObserved"}
 
+\* replaces HistoryOk (the config says so): only a run the test made unreadable
+\* finds the version history unreadable
+TraceHistoryOk == IF l <= Len(Trace) /\ Step.op = "run" /\ Step.unreadable THEN {FALSE} ELSE {TRUE}
+
 \* a set of <<key, value>> pairs as a function of every key, "-" for the rest
 AsMap(pairs) == [k \in Keys |-> IF \E p \in pairs : p[1] = k THEN (CHOOSE p \in pairs : p[1] = k)[2] ELSE "-"]
 
 \* what the run left matches what the code left: the files and the ticket after
 \* the run's last step, and the event and write the run made
 Shows(out) ==
+    /\ \A p \in out.seen \cup out.writes : p[1] \in Keys
     /\ status' = out.status
     /\ seen' = AsMap(out.seen)
     /\ obsWrites' = AsMap(out.writes)

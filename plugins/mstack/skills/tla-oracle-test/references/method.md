@@ -40,5 +40,5 @@ In this example the default run is 24 scenarios and four broken copies, each cha
 - TLC processes run in parallel shared `/tmp/TLC.tla` and failed to parse at random. Give each its own `java.io.tmpdir`.
 - A crash the test asks for may not happen: a run that writes nothing is never killed after its write. Record where the run died, from its exit code and the files it left.
 - A fake that never applies a write leaves the next run reading the old status. The recorder makes the fake show what the real service would.
-- A constant left wide (any read of the history may fail) lets the model explain a wrong cause away. Turn it on only in a trace that has a failed read.
+- A choice left open (any run's read of the history may fail) lets the model explain a wrong cause away. The model names the choice (`HistoryOk`), and the trace module replaces it with one that is "unreadable" only in the run the test made fail.
 - A broken copy that no scenario caught showed an interleaving the fake could not play: an edit between the run's two reads. The fake gained `late_edit`.

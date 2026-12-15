@@ -1,6 +1,6 @@
 # The trace module
 
-A trace module extends the model and accepts exactly the behaviors that take the recorded steps. Copy this shape and fill in the model's own actions. `<Model>` is the model's module name; `PersonEdits`, `OwnerAnswers`, `RunStep(1)`, `pc`, and the fields of `out` stand for whatever the model calls them. A run ends where the model's run goes back to idle.
+A trace module extends the model and accepts exactly the behaviors that take the recorded steps. Copy this shape and fill in the model's own actions. `<Model>` is the model's module name; `PersonEdits`, `OwnerAnswers`, `RunStep(1)`, `pc`, and the fields of `out` stand for whatever the model calls them, and `NotOpen(k)` for the model's form of the reason the code gives when it refuses (in harvest, `seen[k] = "-"`). A run ends where the model's run goes back to idle.
 
 ```tla
 ------------------------------ MODULE <Model>Trace ------------------------------
@@ -26,8 +26,8 @@ Env ==
     /\ l <= Len(Trace)
     /\ \/ Step.op = "edit" /\ PersonEdits(Step.who, Step.to)
        \/ Step.op = "answer" /\ Step.accepted /\ OwnerAnswers(Step.key)
-       \* the code refused the step: the model's state must say why, and nothing changes
-       \/ Step.op = "answer" /\ ~Step.accepted /\ ~ENABLED OwnerAnswers(Step.key) /\ UNCHANGED vars
+       \* the code refused the step: the model's state must hold the code's reason, and nothing changes
+       \/ Step.op = "answer" /\ ~Step.accepted /\ NotOpen(Step.key) /\ UNCHANGED vars
     /\ l' = l + 1
 
 InRun == l <= Len(Trace) /\ Step.op = "run"
@@ -74,6 +74,8 @@ TLC reads modules from the folder of the root module. Copy the model, the trace 
 
 More that the module may need:
 
+- **A choice the run makes that the test controls**, such as whether a read fails. If the model draws it from an expression inline, give that expression a name in the model (a change that alters nothing else), and replace it in the config with one that reads the trace: `HistoryOk <- TraceHistoryOk`.
+- **Keys outside the model.** When `out` maps keys to values, check in `Shows` that every key is one the model has, or a key it lacks disappears from the comparison.
 - **A crash.** A run step with `crash` ends with the model's crash action at the step where the code died, instead of the run's last step.
 - **An edit while the code runs.** Allow the edit once, only at the model steps between the two code steps it fell between, and require that it happened by the end of the run.
 - **A value the run reports but the model drops**, such as the message it sent or the result of a write: keep it in a variable of the trace module, and give it a value in every action of `TraceNext`. Clear it when the run starts, set it on the model step that hands the value to the outside (the commit of a message, not the step that first plans it, since later steps may change the plan), keep it otherwise, and compare it in `Shows`.

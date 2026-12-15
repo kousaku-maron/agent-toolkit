@@ -32,13 +32,15 @@ check "Codex starts it only by name" grep -qx '  allow_implicit_invocation: fals
 
 # links: every relative Markdown link in the skill's files opens a file
 for doc in "$SKILL/SKILL.md" "$SKILL"/references/*.md; do
-  for link in $(grep -o '](\([^)#]*\))' "$doc" | sed -e 's/^](//' -e 's/)$//' | grep -v '^https\?:' || true); do
+  for link in $(grep -oE '\]\([^)#]*\)' "$doc" | sed -e 's/^](//' -e 's/)$//' | grep -vE '^https?:' || true); do
     check "$(basename "$doc") links to $link" test -e "$(dirname "$doc")/$link"
   done
 done
 
 # the harvest example: every repository path in backquotes that names a file
-for path in $(cat "$SKILL/SKILL.md" "$SKILL"/references/*.md | grep -o '`\(\.claude\|orca\)/[^`]*\.\(tla\|py\)`' | tr -d '`' | sort -u); do
+paths="$(cat "$SKILL/SKILL.md" "$SKILL"/references/*.md | grep -oE '`(\.claude|orca)/[^`]*\.(tla|py)`' | tr -d '`' | sort -u || true)"
+check "the skill names the files of its example" test -n "$paths"
+for path in $paths; do
   check "the example file $path exists" test -f "$ROOT/$path"
 done
 
