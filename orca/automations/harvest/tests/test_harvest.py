@@ -632,6 +632,12 @@ class RunTest(BotHome):
         self.write_config()
         self.assertStop(10, "config", "holds: not available")
 
+    def test_a_hook_whose_skill_is_not_in_the_home_stops_with_10(self):
+        self.config["hooks"] = {"create-ticket": {"when": "answer", "kinds": ["ticket_missing"],
+                                                  "option": "Create a ticket", "skill": "example-create-ticket"}}
+        self.write_config()
+        self.assertStop(10, "config", "hooks.create-ticket.skill:")
+
     def test_a_missing_repository_stops_with_10(self):
         self.gh["repos"] = []
         self.assertStop(10, "config", "repository not found")
@@ -1197,15 +1203,37 @@ class OtherTicketsTest(FixStatusHome):
         self.assertEqual(self.written(), [{"id": T1, "status": "Done"}] * 2)
 
 
+def skill_home(*skills):
+    """A bot home holding these skill folders, removed after the test."""
+    home = tempfile.mkdtemp(prefix="harvest-skills.")
+    for name in skills:
+        os.makedirs(os.path.join(home, "skills", name))
+        with open(os.path.join(home, "skills", name, "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write(f"# {name}\n")
+    return home
+
+
+EXAMPLE_SKILLS = ("example-create-ticket", "example-announce")
+
+
 class ExampleConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.home = skill_home(*EXAMPLE_SKILLS)
+        self.addCleanup(shutil.rmtree, self.home)
+
     def test_the_example_config_parses(self):
         sys.path.insert(0, SCRIPTS)
         import harvest
         with open(os.path.join(AUTOMATION, "config.example.yaml"), encoding="utf-8") as f:
-            cfg = harvest.parse_config(harvest.parse_yaml(f.read()), "/bot")
+            cfg = harvest.parse_config(harvest.parse_yaml(f.read()), self.home)
         self.assertEqual(cfg.repositories[0].name, "example-org/example-app")
         self.assertTrue(set(cfg.actions.values()) <= {"notify", "ignore"})
         self.assertEqual(cfg.fix_status, {"github_moved": "auto", "owner_changed": "ask", "other_changed": "ask"})
+        self.assertEqual({h.name: (h.when, h.skill, h.then) for h in cfg.hooks.values()},
+                         {"create-ticket": ("answer", "example-create-ticket", "announce-ticket"),
+                          "announce-ticket": ("after_hook", "example-announce", "")})
+        self.assertEqual([(i.label, i.user, i.kinds) for i in cfg.ignored_setters],
+                         [("teammate", "0" * 32, ("status_mismatch",))])
 
     def test_the_notion_adapter_needs_a_view_url_and_another_adapter_takes_any(self):
         sys.path.insert(0, SCRIPTS)
@@ -1231,12 +1259,346 @@ class ExampleConfigTest(unittest.TestCase):
         import harvest
         with open(os.path.join(AUTOMATION, "config.example.yaml"), encoding="utf-8") as f:
             text = f.read()
-        block = harvest.parse_config(harvest.parse_yaml(text), "/bot")
+        block = harvest.parse_config(harvest.parse_yaml(text), self.home)
         flow = text.replace('landed_bases:                       # A PR merged into a branch that matches one of these regexes has landed\n'
                             '  - "^main$"\n  - "^release/.+$"\n', 'landed_bases: ["^main$", \'^release/.+$\']\n')
         flow = flow.replace('    # exclude_prs:', '    exclude_prs: []\n    #')
         self.assertNotEqual(flow, text)
-        self.assertEqual(harvest.parse_config(harvest.parse_yaml(flow), "/bot"), block)
+        self.assertEqual(harvest.parse_config(harvest.parse_yaml(flow), self.home), block)
+
+
+class HookConfigTest(unittest.TestCase):
+    """What parse_config refuses in hooks, ignored_setters, actions, and the reserved keys (exit 10)."""
+
+    def setUp(self):
+        sys.path.insert(0, SCRIPTS)
+        import harvest
+        self.harvest = harvest
+        self.home = skill_home("example-create-ticket", "example-announce")
+        self.addCleanup(shutil.rmtree, self.home)
+
+    def problems(self, **extra):
+        config = dict(base_config("./tracker"), **extra)
+        with self.assertRaises(self.harvest.ConfigError) as e:
+            self.harvest.parse_config(config, self.home)
+        return str(e.exception)
+
+    def hook(self, **fields):
+        return dict({"when": "answer", "kinds": ["ticket_missing"], "option": "Create a ticket",
+                     "skill": "example-create-ticket"}, **fields)
+
+    def test_a_good_hook_chain_parses(self):
+        config = dict(base_config("./tracker"), hooks={
+            "create-ticket": self.hook(then="announce", args={"milestone": "2027-Q1", "labels": ["a", "b"]}),
+            "announce": {"when": "after_hook", "option": "Post it", "skill": "example-announce"}})
+        hooks = self.harvest.parse_config(config, self.home).hooks
+        self.assertEqual(hooks["create-ticket"].args, {"milestone": "2027-Q1", "labels": ["a", "b"]})
+        self.assertEqual(hooks["announce"].kinds, ())
+
+    def test_a_missing_skill_folder(self):
+        self.assertIn("hooks.h.skill: " + os.path.join(self.home, "skills", "nowhere", "SKILL.md") + " does not exist",
+                      self.problems(hooks={"h": self.hook(skill="nowhere")}))
+
+    def test_detect_and_after_write_are_not_available(self):
+        for when in ("detect", "after_write"):
+            self.assertIn(f"hooks.h.when: {when} is not available in this version",
+                          self.problems(hooks={"h": self.hook(when=when)}))
+
+    def test_missing_fields_unknown_keys_and_kinds(self):
+        text = self.problems(hooks={"h": {"when": "answer", "kinds": ["no_such_kind"], "extra": "x"}})
+        for want in ("hooks.h.option: missing", "hooks.h.skill: missing", "hooks.h.extra: unknown key",
+                     "hooks.h.kinds: no_such_kind is not one of"):
+            self.assertIn(want, text)
+        self.assertIn("hooks.h.kinds: list at least one drift kind", self.problems(hooks={"h": self.hook(kinds=[])}))
+        self.assertIn("hooks.a.kinds: an after_hook hook runs after another hook",
+                      self.problems(hooks={"a": self.hook(when="after_hook")}))
+
+    def test_a_bad_then(self):
+        self.assertIn("hooks.h.then: nowhere is not an after_hook hook", self.problems(hooks={"h": self.hook(then="nowhere")}))
+        self.assertIn("hooks.h.then: g is not an after_hook hook",
+                      self.problems(hooks={"h": self.hook(then="g"), "g": self.hook()}))
+        after = {"when": "after_hook", "option": "Post it", "skill": "example-announce"}
+        self.assertIn("the chain comes back to",
+                      self.problems(hooks={"h": self.hook(then="a"), "a": dict(after, then="b"), "b": dict(after, then="a")}))
+
+    def test_actions_take_no_skill(self):
+        self.assertIn("actions.ticket_missing: skill:example is not one of notify, ignore",
+                      self.problems(actions={"ticket_missing": "skill:example"}))
+
+    def test_reserved_keys(self):
+        for key in ("create", "holds", "digest"):
+            self.assertIn(f"{key}: not available in this version", self.problems(**{key: {"x": "y"}}))
+
+    def test_ignored_setters(self):
+        config = dict(base_config("./tracker"), ignored_setters={"teammate": {"user": "user://CCCCCCCC-" + "c" * 24}})
+        setter = self.harvest.parse_config(config, self.home).ignored_setters[0]
+        self.assertEqual((setter.user, setter.kinds, setter.ticket_states, setter.statuses),
+                         ("c" * 32, ("status_mismatch", "all_prs_closed"), (), ()))
+        text = self.problems(ignored_setters={"t": {"kinds": ["ticket_missing"], "ticket_states": ["merged"],
+                                                    "sources": ["mcp"]}})
+        for want in ("ignored_setters.t.user: missing", "ignored_setters.t.kinds: ticket_missing is not one of",
+                     "ignored_setters.t.ticket_states: merged is not one of", "ignored_setters.t.sources: unknown key"):
+            self.assertIn(want, text)
+
+
+class HookHome(BotHome):
+    """A baseline with an answer hook that creates a ticket, its after_hook announcement, and an answer hook with no
+    then, each skill folder in the home."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ("example-create-ticket", "example-announce", "example-note"):
+            os.makedirs(os.path.join(self.home, "skills", name))
+            with open(os.path.join(self.home, "skills", name, "SKILL.md"), "w", encoding="utf-8") as f:
+                f.write(f"# {name}\n")
+        self.config["hooks"] = {
+            "create-ticket": {"when": "answer", "kinds": ["ticket_missing", "merged_without_ticket"],
+                              "option": "Create a ticket", "skill": "example-create-ticket",
+                              "args": {"milestone": "2027-Q1"}, "then": "announce"},
+            "announce": {"when": "after_hook", "option": "Post the announcement", "skill": "example-announce"},
+            "note": {"when": "answer", "kinds": ["ticket_missing"], "option": "Leave a note", "skill": "example-note"},
+        }
+        self.write_config()
+        self.baseline()
+        self.gh["items"] = [issue(3)]
+        self.key = f"ticket_missing:{REPO}#3"
+
+    def answer(self, target, hook, *note):
+        r = self.ledger("answer", target, hook, *note)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)["run"]
+
+    def step(self, *args):
+        return self.ledger(*args)
+
+    def done(self, run, **result):
+        r = self.ledger("hook-done", run, json.dumps(result))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def run_hook(self, run, **result):
+        self.assertEqual(self.ledger("hook-start", run).returncode, 0)
+        self.done(run, **result)
+
+
+class HookTest(HookHome):
+    def test_a_drift_event_carries_its_hooks_and_the_state_a_new_ticket_would_have(self):
+        ev = self.events()[self.key]
+        self.assertEqual(ev["hooks"], [{"name": "create-ticket", "option": "Create a ticket"},
+                                       {"name": "note", "option": "Leave a note"}])
+        self.assertEqual((ev["ticket_state"], ev["set_to"]), ("no_pr", "Not started"))
+        self.gh["items"] = [issue(3), pr(4, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        ev = self.events()[f"merged_without_ticket:{REPO}#4"]
+        self.assertEqual((ev["ticket_state"], ev["set_to"]), ("landed", "Done"))
+        self.assertEqual([h["name"] for h in ev["hooks"]], ["create-ticket"])
+        self.gh["items"] = [issue(3), pr(4, state="MERGED", merged_at="2026-12-12T00:00:00Z"), pr(5, state="CLOSED")]
+        self.tracker["tickets"] = [ticket(T1, "In review", urls=[gh_url(5)])]
+        self.assertNotIn("hooks", next(e for k, e in self.events().items() if k.startswith("all_prs_closed:")))
+
+    def test_an_answer_runs_its_hook_once_and_the_link_it_returns_closes_the_drift(self):
+        self.events()
+        run = self.answer(self.key, "create-ticket", "use the Q1 milestone")
+        decisions = self.read("decisions")
+        self.assertEqual(self.answer(self.key, "create-ticket"), run)  # the same answer: the same run, unchanged
+        self.assertEqual(self.read("decisions"), decisions)
+        events = self.events()
+        self.assertEqual(list(events), [f"hook_due:{run}"])
+        ev = events[f"hook_due:{run}"]
+        self.assertEqual((ev["action"], ev["run"]), ("run", run))
+        self.assertEqual(ev["hook"], {"name": "create-ticket", "when": "answer", "skill": "example-create-ticket",
+                                      "args": {"milestone": "2027-Q1"}, "then": "announce"})
+        self.assertEqual((ev["drift"]["key"], ev["drift"]["ticket_state"], ev["drift"]["items"][0]["key"]),
+                         (self.key, "no_pr", f"{REPO}#3"))
+        self.assertEqual(ev["answer"]["note"], "use the Q1 milestone")
+        self.assertNotIn("ai_try", ev["drift"])
+        self.assertEqual(self.events(), {})  # told once
+        self.assertEqual(json.loads(self.ledger("hook-start", run).stdout), {"run": run, "resume": False})
+        self.done(run, ok=True, summary="created", link={"item": gh_url(3, "issues"), "ticket": tracker_url(T1)})
+        self.assertEqual(self.read("decisions")["links"][f"{REPO}#3"]["by"], "owner")
+        self.tracker["tickets"] = [ticket(T1, "Not started")]  # the ticket the skill made
+        self.assertEqual(self.events(), {})
+        self.assertNotIn(self.key, self.read("seen")["drifts"])
+        self.assertEqual(self.ledger("hook-start", run).returncode, 1)  # done: the agent skips it
+
+    def test_an_answer_whose_drift_went_away_is_outdated_once(self):
+        self.events()
+        run = self.answer(self.key, "create-ticket")
+        self.ledger("none", f"{REPO}#3")  # the drift goes away before the precheck runs
+        ev = self.events()[f"hook_outdated:{run}"]
+        self.assertEqual((ev["action"], ev["drift_key"], ev["hook"]), ("notify", self.key, {"name": "create-ticket"}))
+        self.assertEqual(self.events(), {})
+
+    def test_a_failed_hook_is_never_due_again(self):
+        self.events()
+        run = self.answer(self.key, "create-ticket")
+        self.events()
+        self.run_hook(run, ok=False, error="the tracker refused the new ticket")
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.answer(self.key, "create-ticket"), run)
+        self.assertEqual(self.events(), {})
+
+    def test_a_drift_that_comes_back_is_a_new_run(self):
+        self.events()
+        first = self.answer(self.key, "create-ticket")
+        self.events()
+        self.run_hook(first, ok=False, error="x")
+        self.ledger("none", f"{REPO}#3")
+        self.events()
+        self.ledger("unlink", f"{REPO}#3")  # the same drift comes back
+        self.assertIn(self.key, self.events())
+        second = self.answer(self.key, "create-ticket")
+        self.assertNotEqual(second, first)
+        self.assertEqual(list(self.events()), [f"hook_due:{second}"])
+
+    def test_an_agent_that_dies_in_the_skill_gets_the_event_again_and_resumes(self):
+        self.events()
+        run = self.answer(self.key, "create-ticket")
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual(self.script("state.py", "claim").returncode, 0)
+        self.assertEqual(json.loads(self.ledger("hook-start", run).stdout)["resume"], False)
+        processing = os.path.join(self.state, "processing.json")  # the agent dies here
+        old = time.time() - 2 * 60 * 60
+        os.utime(processing, (old, old))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([e["key"] for e in self.read("pending")["events"]], [f"hook_due:{run}"])
+        self.assertEqual(json.loads(self.ledger("hook-start", run).stdout), {"run": run, "resume": True})
+
+    def test_a_precheck_that_dies_after_pending_tells_the_hook_once(self):
+        self.events()
+        run = self.answer(self.key, "create-ticket")
+        self.precheck_dying_after("pending.json")
+        pending = os.path.join(self.state, "pending.json")
+        old = time.time() - 30 * 60
+        os.utime(pending, (old, old))
+        self.assertEqual([e["key"] for e in self.events().values()], [f"hook_due:{run}"])
+        self.assertEqual(self.events(), {})
+
+    def test_a_run_started_after_a_precheck_died_is_not_told_again(self):
+        self.events()
+        run = self.answer(self.key, "create-ticket")
+        self.precheck_dying_after("pending.json")  # observed.json does not yet say the run was told
+        self.assertEqual(self.script("state.py", "claim").returncode, 0)
+        self.ledger("hook-start", run)
+        self.script("state.py", "release")
+        self.assertEqual(self.events(), {})
+
+    def test_an_answer_counts_only_for_the_drift_it_was_given_to(self):
+        self.events()
+        run = self.answer(self.key, "create-ticket")
+        self.ledger("none", f"{REPO}#3")
+        self.precheck_dying_after("seen.json")  # seen.json drops the drift; observed.json does not say it was told
+        os.utime(os.path.join(self.state, "pending.json"), (time.time() - 30 * 60,) * 2)
+        self.ledger("unlink", f"{REPO}#3")  # the same drift comes back, with a new first_seen
+        events = self.events()
+        self.assertIn(f"hook_outdated:{run}", events)
+        self.assertNotIn(f"hook_due:{run}", events)
+
+    def test_a_dry_run_prints_the_hook_and_records_nothing(self):
+        self.events()
+        run = self.answer(self.key, "create-ticket")
+        r = self.precheck("--dry-run")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn(f"hook due {run}", r.stdout)
+        self.assertEqual(list(self.events()), [f"hook_due:{run}"])
+
+    def test_then_asks_for_the_next_hook_with_the_draft(self):
+        self.events()
+        run = self.answer(self.key, "create-ticket")
+        due = self.events()[f"hook_due:{run}"]
+        self.run_hook(run, ok=True, draft="New ticket: Issue 3",
+                      link={"item": f"{REPO}#3", "ticket": T1})
+        self.tracker["tickets"] = [ticket(T1, "Not started")]
+        self.assertEqual(self.events(), {})
+        then = self.answer(run, "announce")
+        self.assertEqual(self.answer(run, "announce"), then)
+        ev = self.events()[f"hook_due:{then}"]
+        self.assertEqual(ev["hook"]["skill"], "example-announce")
+        self.assertEqual(ev["drift"], due["drift"])  # the drift the first hook ran for, though it is gone now
+        self.assertEqual((ev["parent"]["run"], ev["parent"]["hook"], ev["parent"]["result"]["draft"]),
+                         (run, "create-ticket", "New ticket: Issue 3"))
+        self.run_hook(then, ok=True, summary="posted")
+        self.assertEqual(self.events(), {})
+
+    def test_refusals(self):
+        self.events()
+        self.assertEqual(self.ledger("answer", self.key, "nothing").returncode, 2)  # not a hook
+        self.assertEqual(self.ledger("answer", f"ticket_missing:{REPO}#9", "create-ticket").returncode, 2)  # no drift
+        self.assertEqual(self.ledger("answer", f"status_mismatch:{T1}:draft:Done", "note").returncode, 2)  # wrong kind
+        run = self.answer(self.key, "create-ticket")
+        self.assertEqual(self.ledger("answer", run, "announce").returncode, 2)  # the parent is not done
+        self.assertEqual(self.ledger("hook-done", run, '{"ok": true}').returncode, 1)  # not started
+        self.ledger("hook-start", run)
+        for bad in ("{", '{"ok": "yes"}', '{"ok": true, "extra": 1}', '{"ok": true, "link": {"item": "x", "ticket": "y"}}'):
+            self.assertEqual(self.ledger("hook-done", run, bad).returncode, 2, bad)
+        self.done(run, ok=False, error="x")
+        self.assertEqual(self.ledger("answer", run, "announce").returncode, 2)  # the parent did not succeed
+        self.assertEqual(self.ledger("hook-start", run).returncode, 1)  # done
+        self.assertEqual(self.ledger("hook-done", run, '{"ok": true}').returncode, 1)
+        note = self.answer(self.key, "note")
+        self.run_hook(note, ok=True)
+        self.assertEqual(self.ledger("answer", note, "announce").returncode, 2)  # note has no then
+
+
+TEAMMATE = "c" * 32
+
+
+class IgnoredSetterTest(FixStatusHome):
+    """FixStatusHome with a teammate whose status edits harvest stays silent about."""
+
+    def setUp(self):
+        super().setUp()
+        self.ignore()
+
+    def ignore(self, **filters):
+        self.config["ignored_setters"] = {"teammate": dict({"user": "user://CCCCCCCC-" + "c" * 24}, **filters)}
+        self.write_config()
+
+    def test_an_ignored_setter_is_silent_writes_nothing_and_stays_silent(self):
+        self.edit("In review", TEAMMATE)
+        key = f"status_mismatch:{T1}:draft:In review"
+        self.assertEqual(self.events(), {})
+        seen = self.read("seen")["drifts"][key]
+        self.assertEqual((seen["action"], seen["fix"]["cause"]), ("notify", "ignored_setter"))
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.writes(), [])
+
+    def test_an_ignored_setter_and_the_owner_both_editing_is_asked(self):
+        self.edit("In review", TEAMMATE)
+        self.edit_title(OWNER)
+        ev = self.events()[f"status_mismatch:{T1}:draft:In review"]
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "unknown"))
+        self.assertIn("an ignored setter and someone else", ev["cause_detail"])
+        self.assertEqual(self.writes(), [])
+
+    def test_an_ignored_setter_and_someone_else_both_editing_is_unknown(self):
+        self.edit("In review", TEAMMATE)
+        self.edit_title(OTHER)
+        ev = self.events()[f"status_mismatch:{T1}:draft:In review"]
+        self.assertEqual(ev["cause"], "unknown")
+
+    def test_filters_that_do_not_match_leave_the_edit_to_someone_else(self):
+        for filters in ({"statuses": ["Done"]}, {"ticket_states": ["open_pr"]}, {"kinds": ["all_prs_closed"]}):
+            self.ignore(**filters)
+            self.edit("In review", TEAMMATE)
+            r = self.precheck("--dry-run")
+            self.assertIn(f"event ask status_mismatch:{T1}:draft:In review", r.stdout, filters)
+            self.tracker["tickets"][0]["status"] = "In progress"
+            self.tracker["edits"] = []
+        self.ignore(statuses=["In review"], ticket_states=["draft"], kinds=["status_mismatch"])
+        self.edit("In review", TEAMMATE)
+        self.assertEqual(self.events(), {})
+
+    def test_a_drift_with_no_set_to_is_silent_for_an_ignored_setter(self):
+        self.gh["items"] = [pr(2, state="CLOSED")]
+        self.edit("In review", TEAMMATE)
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.writes(), [])
+
+    def test_a_drift_with_no_set_to_set_by_someone_else_is_notify_without_a_cause(self):
+        self.gh["items"] = [pr(2, state="CLOSED")]
+        self.edit("In review", OTHER)
+        ev = next(e for k, e in self.events().items() if k.startswith("all_prs_closed:"))
+        self.assertEqual(ev["action"], "notify")
+        self.assertNotIn("cause", ev)
 
 
 if __name__ == "__main__":

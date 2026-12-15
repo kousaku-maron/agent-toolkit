@@ -5,7 +5,10 @@
 
 A live run also fixes status drift: it writes status_map[<ticket state>].set_to to the ticket when fix_status
 says auto for the drift's cause, or when the owner answered fix (ledger.py fix). Each drift is written at most once.
---dry-run computes everything, prints one line per drift, per event, and per write it would make, and writes nothing.
+It tells the agent once about each hook run the owner answered (ledger.py answer): hook_due to run its skill, or
+hook_outdated when the drift went away first.
+--dry-run computes everything, prints one line per drift, per event, per hook run, and per write it would make, and
+writes nothing.
 --shadow runs beside another bot: it keeps its own state, writes <state>/snapshot.jsonl (normalized.py),
 never writes pending.json or stop.json, and never exits 0. A shadow and a live run refuse each other's state.
 The first run records every drift there is as already reported and wakes nobody.
@@ -135,6 +138,7 @@ def check_schema(cfg, schema):
     if options:
         named = [("status_map", s) for rule in cfg.status_map.values() for s in rule.allowed]
         named += [("untracked_statuses", s) for s in cfg.untracked_statuses]
+        named += [(f"ignored_setters.{i.label}.statuses", s) for i in cfg.ignored_setters for s in i.statuses]
         problems += [f"{where}: {s!r} is not a status of the data source" for where, s in named if s not in options]
     if problems:
         raise Stop("schema", "; ".join(problems))
@@ -424,9 +428,26 @@ def plan(reader, cfg, decisions, observed, today):
             "drifts": drifts, "observed": new_observed, "complete": complete}
 
 
-def event(cfg, found, drift, observed, fix=None):
+def drift_view(found, drift):
+    """What an event says about a drift: its ticket, its items, the links that tie them, and the drift's detail."""
     items, tickets = found["items"], found["tickets"]
-    ev = {"key": drift.key, "kind": drift.kind, "field": drift.field, "action": cfg.actions[drift.kind]}
+    view = {"key": drift.key, "kind": drift.kind, "field": drift.field}
+    if drift.ticket and drift.ticket in tickets:
+        view["ticket"] = tickets[drift.ticket].summary()
+    elif drift.ticket:
+        view["ticket"] = {"id": drift.ticket}
+    view["items"] = [items[k].summary(found["pr_states"].get(k)) for k in drift.items if k in items]
+    for k in drift.items:
+        link = found["links"].get(k)
+        if link:
+            view.setdefault("links", {})[k] = {"ticket": link.ticket, "by": link.by, "route": link.route}
+    view.update({name: list(v) if isinstance(v, tuple) else v for name, v in drift.detail})
+    return view
+
+
+def event(cfg, found, drift, observed, fix=None):
+    ev = drift_view(found, drift)
+    ev["action"] = cfg.actions[drift.kind]
     if fix:
         ev["action"] = harvest.ASK if (fix.mode == harvest.ASK or fix.outdated) and not fix.not_fixed else harvest.NOTIFY
         ev["cause"] = fix.cause
@@ -436,25 +457,74 @@ def event(cfg, found, drift, observed, fix=None):
             ev["not_fixed"] = fix.not_fixed
         if fix.outdated:
             ev["answer_outdated"] = fix.outdated
-    if drift.ticket and drift.ticket in tickets:
-        ev["ticket"] = tickets[drift.ticket].summary()
-    elif drift.ticket:
-        ev["ticket"] = {"id": drift.ticket}
-    ev["items"] = [items[k].summary(found["pr_states"].get(k)) for k in drift.items if k in items]
-    for k in drift.items:
-        link = found["links"].get(k)
-        if link:
-            ev.setdefault("links", {})[k] = {"ticket": link.ticket, "by": link.by, "route": link.route}
-    ev.update({name: list(v) if isinstance(v, tuple) else v for name, v in drift.detail})
+    offered = [{"name": h.name, "option": h.option} for h in cfg.hooks.values()
+               if h.when == harvest.ANSWER and drift.kind in h.kinds]
+    if offered:
+        ev["hooks"] = offered
     if drift.kind in AI_KINDS:
         key = drift.items[0]
-        it = items[key]
+        it = found["items"][key]
         if observed["ai_tried"].get(key) != it.body_hash:
             ev["ai_try"] = True
             ev["items"][0]["body"] = found["bodies"].get(key, "")[:BODY_CHARS]
             observed["ai_tried"][key] = it.body_hash
     ev["reason"] = "new"
     return ev
+
+
+# ---------------------------------------------------------------- hook runs
+
+OUTDATED_DRIFT = "the drift went away or changed before the hook ran; nothing was run"
+
+
+def hook_events(cfg, decisions, observed, found, first_seen):
+    """(events, told): what to tell about the hook runs the owner answered (ledger.py answer), and observed.json's
+    `hooks`, {run: {"told": "due" | "outdated", "drift"}}, kept while the run is in decisions.json.
+
+    A run is judged once, while it is answered and not yet told:
+    - an answer run is due while its drift is there with the first_seen it was answered on; else it is outdated.
+      A drift this run could not read (an existence drift on a short read) waits for a run that can.
+    - an after_hook run is due once its parent is done with ok (ledger.py refuses it otherwise), with the drift the
+      parent was due on.
+    - a run whose hook left the config is outdated.
+    A due run the agent started (ledger.py hook-start) is never told again: an agent that dies in the skill leaves
+    processing.json, whose events a later run reports again, and hook-start then says resume."""
+    runs = decisions.get("hooks") or {}
+    told = {r: v for r, v in (observed.get("hooks") or {}).items() if r in runs}
+    drifts = {d.key: d for d in found["drifts"]}
+    events = []
+    for rid, run in sorted(runs.items()):
+        if rid in told or harvest.hook_phase(run) != harvest.ANSWERED:
+            continue
+        hook = cfg.hooks.get(run["hook"])
+        parent = runs.get(run.get("parent") or "")
+        if parent is not None:
+            view = (told.get(run["parent"]) or {}).get("drift") or {"key": run["drift"]}
+            ok = bool((parent.get("result") or {}).get("ok"))
+        else:
+            if not found["complete"] and run["drift"].split(":", 1)[0] in UNREAD_SCOPE_KINDS:
+                continue
+            d = drifts.get(run["drift"])
+            ok = d is not None and first_seen.get(d.key) == run["first_seen"]
+            view = drift_view(found, d) if ok else None
+        if hook is None:
+            reason = f"the hook {run['hook']} is no longer in the config; nothing was run"
+        elif not ok:
+            reason = OUTDATED_DRIFT
+        else:
+            ev = {"key": f"hook_due:{rid}", "kind": "hook_due", "action": "run", "run": rid,
+                  "hook": {"name": hook.name, "when": hook.when, "skill": hook.skill, "args": hook.args,
+                           "then": hook.then},
+                  "drift": view, "answer": {"at": run["at"], "note": run.get("note", "")}}
+            if parent is not None:
+                ev["parent"] = {"run": run["parent"], "hook": parent["hook"], "result": parent.get("result")}
+            events.append(ev)
+            told[rid] = {"told": "due", "drift": view}
+            continue
+        events.append({"key": f"hook_outdated:{rid}", "kind": "hook_outdated", "action": harvest.NOTIFY, "run": rid,
+                       "hook": {"name": run["hook"]}, "drift_key": run["drift"], "reason": reason})
+        told[rid] = {"told": "outdated"}
+    return events, dict(sorted(told.items()))
 
 
 # ---------------------------------------------------------------- fixing status
@@ -467,7 +537,7 @@ class Fix:
     set_to: str
     cause: str
     detail: str        # why the cause is unknown, or ""
-    mode: str          # auto | ask | notify, from fix_status
+    mode: str          # auto | ask | notify, from fix_status; ignore for an ignored setter
     write: bool        # this run writes set_to: auto on a new drift, or the owner answered fix
     not_fixed: str = ""   # why this run did not write, for the owner: a failed write
     outdated: str = ""    # why the owner's answer of fix no longer holds; the event asks again
@@ -490,7 +560,7 @@ class Owner:
     def __call__(self):
         if self.value is None:
             try:
-                self.value = model.user_id(self.reader.adapter("self").get("user_id"))
+                self.value = harvest.user_id(self.reader.adapter("self").get("user_id"))
             except Stop as e:
                 self.reader.note(f"cannot tell who the owner is: {e.message}")
                 self.value = ""
@@ -531,8 +601,9 @@ class History:
 
 
 def plan_fixes(reader, cfg, found, new_keys, observed, decisions, seen_drifts, history):
-    """{drift key: Fix} for each fixable drift with a set_to. A new drift's cause is decided now from the status
-    the last run saw; an older one keeps what seen.json recorded. A drift written once (observed writes) is never
+    """{drift key: Fix} for each fixable drift with a set_to, and for each one with no set_to whose cause is an ignored
+    setter. A new drift's cause is decided now from the status the last run saw; an older one keeps what seen.json
+    recorded. An ignored setter's Fix has mode ignore: it never writes and tells no one, on this run and later ones. A drift written once (observed writes) is never
     written again. An answer whose status or set_to no longer holds is not acted on: the drift's event asks again,
     once per answer (observed outdated), with the status as it is now."""
     statuses = observed.get("statuses") or {}
@@ -548,18 +619,28 @@ def plan_fixes(reader, cfg, found, new_keys, observed, decisions, seen_drifts, h
     owner = Owner(reader)
     fixes = {}
     for d in found["drifts"]:
-        set_to = dict(d.detail).get("set_to")
-        if d.kind not in harvest.FIXABLE or not set_to or cfg.actions[d.kind] == harvest.IGNORE:
+        if d.kind not in harvest.FIXABLE or cfg.actions[d.kind] == harvest.IGNORE:
             continue
+        detail = dict(d.detail)
+        set_to = detail.get("set_to")
         ticket = found["tickets"][d.ticket]
+        ignored = frozenset(s.user for s in cfg.ignored_setters
+                            if s.matches(d.kind, detail.get("ticket_state"), ticket.status))
+        if not set_to and not ignored:
+            continue
         if d.key in new_keys:
-            cause, why = model.fix_cause(ticket, statuses.get(d.ticket), owner, history)
+            cause, why = model.fix_cause(ticket, statuses.get(d.ticket), owner, history, ignored)
             status = ticket.status
         else:
             seen = (seen_drifts.get(d.key) or {}).get("fix") or {}
             cause, why = seen.get("cause", harvest.UNKNOWN_CAUSE), seen.get("cause_detail", "")
             status = seen.get("status", ticket.status)
+        if not set_to and cause != harvest.IGNORED_SETTER:
+            continue
         fix = Fix(d.ticket, status, set_to, cause, why, model.fix_mode(cfg, cause), write=False)
+        if fix.mode == harvest.IGNORE:
+            fixes[d.key] = fix
+            continue
         # an answer counts only for the drift it was given to: one that went away and came back is asked again
         answer = answers.get(d.key) or {}
         if d.key in new_keys or answer.get("at", "") < (seen_drifts.get(d.key) or {}).get("first_seen", ""):
@@ -746,8 +827,8 @@ def run(home, cfg, state, mode):
     events = []
     for d in drifts:
         fix = fixes.get(d.key)
-        if fix and (fix.done or fix.deferred or (fix.write and not fix.not_fixed)):
-            continue  # written, or to decide again next run: nothing for the owner now
+        if fix and (fix.done or fix.deferred or fix.mode == harvest.IGNORE or (fix.write and not fix.not_fixed)):
+            continue  # written, an ignored setter's, or to decide again next run: nothing for the owner now
         if seen is not None and ((d.key in new_keys and cfg.actions[d.kind] != harvest.IGNORE)
                                  or (fix and (fix.not_fixed or fix.outdated))):
             events.append(event(cfg, found, d, new_observed, fix))
@@ -763,12 +844,17 @@ def run(home, cfg, state, mode):
     # a write is kept while its drift is, including one an incomplete run could not read
     new_observed["writes"] = {k: v for k, v in sorted(dict(observed.get("writes") or {}, **records).items())
                               if k in new_seen["drifts"] or k in {d.key for d in drifts}}
+    if seen is not None and mode != SHADOW:
+        hooks, new_observed["hooks"] = hook_events(
+            cfg, decisions, observed, found, {k: v["first_seen"] for k, v in new_seen["drifts"].items()})
+    else:
+        hooks, new_observed["hooks"] = [], {}
     if mode == SHADOW:
         new_seen["shadow"] = True
     stats = {"github_calls": reader.github_calls, "github_points": reader.github_points,
              "tracker_calls": reader.tracker_calls}
     last_run = dict(stats, at=now, seconds=round(time.time() - started, 1), items=len(found["items"]),
-                    tickets=len(found["tickets"]), drifts=len(drifts), events=len(events), notes=reader.notes,
+                    tickets=len(found["tickets"]), drifts=len(drifts), events=len(events) + len(hooks), notes=reader.notes,
                     writes=records)
 
     if mode == DRY_RUN:
@@ -776,11 +862,13 @@ def run(home, cfg, state, mode):
             print(f"drift {'new ' if d in new else 'seen'} {d.key}")
         for ev in events:
             print(f"event {ev['action']} {ev['key']}")
+        for ev in hooks:
+            print(f"hook {ev['kind'].split('_', 1)[1]} {ev['run']}")
         for key, fix in sorted(fixes.items()):
             if fix.write:
                 print(f"write {key} -> {fix.set_to!r} ({fix.cause})")
         print("stats " + json.dumps(last_run))
-        return 0 if events else 1
+        return 0 if events or hooks else 1
 
     harvest.write_json(state.last_run, last_run)
     if seen is None and not found["complete"]:
@@ -800,6 +888,7 @@ def run(home, cfg, state, mode):
         print(f"baseline: recorded {len(drifts)} drifts as reported ({detail}); only new ones wake the agent")
         return 1
 
+    events += hooks
     fresh = {e["key"] for e in events}
     stale = carried + (harvest.read_json(state.pending) or {}).get("events", [])
     events = [e for e in {e["key"]: e for e in stale}.values() if e["key"] not in fresh] + events

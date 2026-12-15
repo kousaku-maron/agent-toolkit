@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The owner's and the agent's links between GitHub items and tickets, and the owner's answers on fixing a
-ticket's status. The only writer of decisions.json.
+"""The owner's and the agent's links between GitHub items and tickets, the owner's answers on fixing a ticket's
+status, and the hook runs the owner chose. The only writer of decisions.json.
 
     ledger.py [--home DIR] link <item> <ticket>              the owner: this item belongs to this ticket
     ledger.py [--home DIR] none <item>                       the owner: this item has no ticket, on purpose
@@ -11,12 +11,19 @@ ticket's status. The only writer of decisions.json.
     ledger.py [--home DIR] fix <event key>                   the owner: fix this status drift; the next run writes
                                                              set_to if the status is still the one asked about
     ledger.py [--home DIR] keep <event key>                  the owner: leave the ticket's status as it is
+    ledger.py [--home DIR] answer <event key> <hook> [note]  the owner: run this answer hook for this drift
+    ledger.py [--home DIR] answer <run> <hook> [note]        the owner: run this after_hook hook after that run
+    ledger.py [--home DIR] hook-start <run>                  the agent: starting the hook's skill; prints resume
+    ledger.py [--home DIR] hook-done <run> <result JSON>     the agent: the skill ended with this result
     ledger.py [--home DIR] show
 
 <item> is OWNER/REPO#N or a GitHub issue or PR URL. <ticket> is a ticket id or URL.
 A link by the owner or the AI wins over what the precheck finds from URLs.
 import adds the owner and ai links of the file and skips url links, which the precheck finds itself. Only an
 owner link replaces a recorded AI link; it never adds an AI link the owner rejected. Running it again changes nothing.
+answer records a hook run once: the same answer prints the same run. The precheck then tells the agent hook_due
+while the drift is still the one answered. <result JSON> is {"ok": bool, "summary"?, "link"?: {"item", "ticket"},
+"draft"?, "error"?}; a link is recorded as the owner's.
 """
 import json
 import sys
@@ -78,6 +85,124 @@ def answer_fix(state, decisions, answer, key):
     return 0
 
 
+def answer_hook(home, state, decisions, target, name, note=""):
+    """Records the owner's choice of a hook: for an answer hook, on an open drift (target is its event key), with
+    the drift's first_seen; for an after_hook hook, after the run (target) whose hook's `then` names it, once that
+    run is done with ok."""
+    try:
+        cfg = harvest.load_config(home)
+    except harvest.ConfigError as e:
+        print(e, file=sys.stderr)
+        return 10
+    hook = cfg.hooks.get(name)
+    if hook is None:
+        print(f"{name} is not a hook in the config", file=sys.stderr)
+        return 2
+    runs = decisions.setdefault("hooks", {})
+    if hook.when == harvest.ANSWER:
+        seen = ((harvest.read_json(state.seen) or {}).get("drifts") or {}).get(target)
+        if target.split(":", 1)[0] not in hook.kinds:
+            print(f"{name} is not offered for {target}", file=sys.stderr)
+            return 2
+        if not seen:
+            print(f"{target} is not an open drift", file=sys.stderr)
+            return 2
+        rid = harvest.hook_run_id(name, target, seen["first_seen"])
+        record = {"hook": name, "drift": target, "first_seen": seen["first_seen"]}
+    else:
+        parent = runs.get(target)
+        if parent is None or harvest.hook_phase(parent) != harvest.DONE or not parent["result"].get("ok"):
+            print(f"{target} is not a hook run that is done with ok", file=sys.stderr)
+            return 2
+        then = getattr(cfg.hooks.get(parent["hook"]), "then", "")
+        if then != name:
+            print(f"{parent['hook']} is not followed by {name} (then: {then or 'none'})", file=sys.stderr)
+            return 2
+        rid = harvest.hook_run_id(name, target)
+        record = {"hook": name, "drift": parent["drift"], "first_seen": parent["first_seen"], "parent": target}
+    if rid not in runs:
+        runs[rid] = dict(record, at=harvest.now_iso(), **({"note": note} if note else {}))
+        harvest.write_json(state.decisions, decisions)
+    print(json.dumps(dict(runs[rid], run=rid), ensure_ascii=False))
+    return 0
+
+
+def parse_result(text):
+    """(result, "") from hook-done's result JSON, or (None, why)."""
+    try:
+        result = json.loads(text)
+    except ValueError as e:
+        return None, f"the result is not JSON: {e}"
+    if not isinstance(result, dict):
+        return None, "the result must be a JSON object"
+    unknown = sorted(set(result) - {"ok", "summary", "link", "draft", "error"})
+    if unknown:
+        return None, f"unknown result keys: {', '.join(unknown)}"
+    if not isinstance(result.get("ok"), bool):
+        return None, "the result needs ok: true or false"
+    bad = [k for k in ("summary", "draft", "error") if k in result and not isinstance(result[k], str)]
+    if bad:
+        return None, f"{', '.join(bad)} must be strings"
+    if "link" in result:
+        link = result["link"]
+        item = harvest.parse_item_ref(str(link.get("item", ""))) if isinstance(link, dict) else None
+        ticket = link.get("ticket") if isinstance(link, dict) else None
+        if not item or not isinstance(ticket, str) or not ticket.strip() or set(link) != {"item", "ticket"}:
+            return None, "link must be {\"item\": OWNER/REPO#N or URL, \"ticket\": id or URL}"
+        result["link"] = {"item": item, "ticket": harvest.ticket_ref(ticket)}
+    return result, ""
+
+
+def start_run(state, decisions, rid, run, resume):
+    if not resume:
+        run["started_at"] = harvest.now_iso()
+        harvest.write_json(state.decisions, decisions)
+    print(json.dumps({"run": rid, "resume": resume}))
+    return 0
+
+
+def finish_run(state, decisions, rid, run, text):
+    result, why = parse_result(text)
+    if result is None:
+        print(why, file=sys.stderr)
+        return 2
+    now = harvest.now_iso()
+    if "link" in result:
+        links = decisions["links"]
+        links[find(links, result["link"]["item"])] = {"ticket": result["link"]["ticket"], "by": "owner", "at": now}
+    run.update(done_at=now, result=result)
+    harvest.write_json(state.decisions, decisions)
+    print(json.dumps(dict(run, run=rid), ensure_ascii=False))
+    return 0
+
+
+# What hook-start and hook-done do in each phase of a run: a step, or why they refuse (exit 1).
+HOOK_STEPS = {
+    "hook-start": {
+        harvest.ANSWERED: lambda st, d, rid, run: start_run(st, d, rid, run, resume=False),
+        harvest.STARTED: lambda st, d, rid, run: start_run(st, d, rid, run, resume=True),
+        harvest.DONE: "already done; skip it",
+    },
+    "hook-done": {
+        harvest.ANSWERED: "not started; run hook-start first",
+        harvest.STARTED: finish_run,
+        harvest.DONE: "already done",
+    },
+}
+
+
+def hook_step(state, decisions, cmd, rid, *rest):
+    run = (decisions.get("hooks") or {}).get(rid)
+    if run is None:
+        print(f"{rid} is not a hook run", file=sys.stderr)
+        return 2
+    step = HOOK_STEPS[cmd][harvest.hook_phase(run)]
+    if isinstance(step, str):
+        print(f"{rid}: {step}", file=sys.stderr)
+        return 1
+    return step(state, decisions, rid, run, *rest)
+
+
 def main(argv):
     home, rest = harvest.home_arg(argv)
     if not rest:
@@ -94,6 +219,10 @@ def main(argv):
         return import_links(state, decisions, args[0])
     if cmd in ("fix", "keep") and len(args) == 1:
         return answer_fix(state, decisions, cmd, args[0])
+    if cmd == "answer" and len(args) in (2, 3):
+        return answer_hook(home, state, decisions, *args)
+    if (cmd, len(args)) in (("hook-start", 1), ("hook-done", 2)):
+        return hook_step(state, decisions, cmd, *args)
     arity = {"link": 2, "none": 1, "unlink": 1, "ai-link": 3, "reject-ai": 1}
     if arity.get(cmd) != len(args):
         return harvest.usage_exit(USAGE)

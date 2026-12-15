@@ -80,5 +80,33 @@ fix_status:                         # status_mismatch and all_prs_closed, by cau
   owner_changed: "ask"              # The status changed since the last run, and only you edited the ticket since
   other_changed: "ask"              # The status changed since the last run, and only others edited the ticket since
 
+hooks:                              # Your bot home skills, offered to you on a drift. See "Hooks" in the README
+  create-ticket:                    # The hook's name, used by ledger.py answer and by then
+    when: "answer"                  # answer: you pick its option on a drift. after_hook: you pick it after a then
+    kinds:                          # The drift kinds it is offered for (answer only)
+      - "ticket_missing"
+      - "merged_without_ticket"
+    option: "Create a ticket"       # The choice put on the case's Orca item
+    skill: "example-create-ticket"  # <bot home>/skills/example-create-ticket/SKILL.md must exist
+    args:                           # Passed to the skill as they are: strings or lists of strings
+      milestone: "2027-Q1"
+    then: "announce-ticket"         # Offered after this hook succeeds, with the draft it returns
+  announce-ticket:
+    when: "after_hook"
+    option: "Post the announcement"
+    skill: "example-announce"
+    args:
+      channel: "#example-dev"
+
+ignored_setters:                    # Status edits harvest stays silent about. See "Ignored setters" in the README
+  teammate:                         # A label for you
+    user: "user://00000000-0000-0000-0000-000000000000"  # The Notion user
+    kinds:                          # status_mismatch, all_prs_closed, or both (the default)
+      - "status_mismatch"
+    ticket_states:                  # Only while the ticket is in one of these states. Leave it out for any
+      - "draft"
+    statuses:                       # Only when the ticket's status is one of these. Leave it out for any
+      - "In review"
+
 ask_from: "2026-12-01"              # merged_without_ticket, all_prs_closed, and issue_left_open skip older items
 state_dir: "state/harvest"          # Relative to the bot's home
