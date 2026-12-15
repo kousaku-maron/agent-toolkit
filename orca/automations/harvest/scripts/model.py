@@ -372,6 +372,12 @@ def _time(stamp):
         return None
 
 
+def edited_after(ticket, stamp):
+    """True when the ticket's last edit is known to be later than `stamp`."""
+    edited, then = _time(ticket.updated_at), _time(stamp)
+    return bool(edited and then and edited > then)
+
+
 def fix_cause(ticket, previous, owner):
     """(cause, detail): why a ticket's status drifted, from `previous`, the status the last run saw
     ({"status", "by": "harvest", "at"} when harvest wrote it), and `owner`, a function that returns the owner's
@@ -383,8 +389,7 @@ def fix_cause(ticket, previous, owner):
     if ticket.status == previous.get("status"):
         return harvest.GITHUB_MOVED, ""
     if previous.get("by") == "harvest":
-        edited, wrote = _time(ticket.updated_at), _time(previous.get("at"))
-        if not edited or not wrote or edited <= wrote:
+        if not edited_after(ticket, previous.get("at")):
             return harvest.UNKNOWN_CAUSE, "the last edit may be harvest's own write"
     if not ticket.edited_by:
         return harvest.UNKNOWN_CAUSE, "the data source has no last edited by property"

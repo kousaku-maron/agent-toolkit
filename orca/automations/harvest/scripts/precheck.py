@@ -17,6 +17,7 @@ and written to <state>/stop.json.
 """
 import dataclasses
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -597,18 +598,43 @@ def journal_to(path):
 
 def settle(observed, found):
     """observed with each pending write a dead run left settled by the ticket as this run reads it: written when
-    the status is the one it wrote, else never made, with the status before it back. An unread ticket's stays."""
+    the status is the one it wrote or the page was edited after the write began (a person may have changed it
+    since), else never made, with the status before it back. An unread ticket's stays."""
     writes, statuses = dict(observed.get("writes") or {}), dict(observed.get("statuses") or {})
     for key, rec in list(writes.items()):
         t = found["tickets"].get(rec["ticket"])
         if not rec.get("pending") or not t or not t.listed:
             continue
-        if t.status == rec["status"]:
+        if t.status == rec["status"] or model.edited_after(t, rec["at"]):
             writes[key] = {k: v for k, v in rec.items() if k not in ("pending", "from")}
         else:
             del writes[key]
             statuses[rec["ticket"]] = {"status": rec["from"]}
     return dict(observed, writes=writes, statuses=statuses)
+
+
+def undone(observed, found):
+    """The drift keys whose write landed and whose ticket now has another status: a person changed it back.
+    Each is a new drift again, with its write record dropped, so its cause is decided anew (by the last editor)."""
+    keys = {d.key for d in found["drifts"]}
+    out = set()
+    for key, rec in (observed.get("writes") or {}).items():
+        t = found["tickets"].get(rec["ticket"])
+        if key in keys and not rec.get("not_fixed") and t and t.listed and t.status != rec["status"]:
+            out.add(key)
+    return out
+
+
+def state_lock(state):
+    """An exclusive lock on the state dir for one precheck run, or None when another run holds it."""
+    os.makedirs(state.dir, exist_ok=True)
+    f = open(os.path.join(state.dir, "precheck.lock"), "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
 
 
 def next_statuses(found, previous, records):
@@ -654,13 +680,15 @@ def run(home, cfg, state, mode):
     found = plan(reader, cfg, decisions, observed, today)
     drifts = found["drifts"]
     new_observed = found["observed"]
-    previous = (seen or {}).get("drifts") or {}
+    observed = settle(observed, found)
+    reverted = undone(observed, found)
+    observed = dict(observed, writes={k: v for k, v in (observed.get("writes") or {}).items() if k not in reverted})
+    previous = {k: v for k, v in ((seen or {}).get("drifts") or {}).items() if k not in reverted}
     # a drift is new when it was not there, or was there under ignore and is now reported
     new = [d for d in drifts if d.key not in previous
            or (previous[d.key].get("action") == harvest.IGNORE and cfg.actions[d.kind] != harvest.IGNORE)]
     now = harvest.now_iso()
     new_keys = {d.key for d in new}
-    observed = settle(observed, found)
     fixes = plan_fixes(reader, cfg, found, new_keys, observed, decisions, previous) \
         if seen is not None and mode != SHADOW else {}
     records = apply_fixes(reader, fixes, now, journal_to(state.observed)) if mode == LIVE else {}
@@ -709,13 +737,11 @@ def run(home, cfg, state, mode):
         return 1
     if mode == SHADOW:
         normalized.write(state.snapshot, found["links"], drifts, last_run)
-        harvest.write_json(state.observed, new_observed)
-        harvest.write_json(state.seen, new_seen)
+        save(state, new_seen, new_observed)
         print(f"shadow: {len(found['links'])} links, {len(drifts)} drifts, {len(events)} events -> {state.snapshot}")
         return 1
     if seen is None:
-        harvest.write_json(state.observed, new_observed)
-        harvest.write_json(state.seen, new_seen)
+        save(state, new_seen, new_observed)
         counts = {}
         for d in drifts:
             counts[d.kind] = counts.get(d.kind, 0) + 1
@@ -727,17 +753,23 @@ def run(home, cfg, state, mode):
     stale = carried + (harvest.read_json(state.pending) or {}).get("events", [])
     events = [e for e in {e["key"]: e for e in stale}.values() if e["key"] not in fresh] + events
     if not events:
-        harvest.write_json(state.observed, new_observed)
-        harvest.write_json(state.seen, new_seen)
+        save(state, new_seen, new_observed)
         harvest.remove(state.pending)
         print("nothing to do")
         return 1
     harvest.write_json(state.pending, {"generated_at": now, "events": events, "stats": stats})
     # after pending.json: a crash in between repeats events, never loses them
-    harvest.write_json(state.observed, new_observed)
-    harvest.write_json(state.seen, new_seen)
+    save(state, new_seen, new_observed)
     print(f"pending: {len(events)} events -> {state.pending}")
     return 0
+
+
+def save(state, seen, observed):
+    """seen.json before observed.json. A run that dies in between leaves the drift it reported in seen with the
+    statuses of the run before, so the next run neither reports it again nor decides its cause from a status that
+    already shows the drift."""
+    harvest.write_json(state.seen, seen)
+    harvest.write_json(state.observed, observed)
 
 
 def record_stop(state, stop):
@@ -761,6 +793,10 @@ def main(argv):
         except harvest.ConfigError as e:
             raise Stop("config", str(e)) from None
         state = harvest.State(cfg.state_dir)
+        lock = state_lock(state) if mode != DRY_RUN else None
+        if mode != DRY_RUN and lock is None:
+            print("busy: another precheck run holds the state lock")
+            return 1
         try:
             code = run(home, cfg, state, mode)
         except Stop:

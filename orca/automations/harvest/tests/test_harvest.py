@@ -3,9 +3,11 @@
 Every test runs the real scripts as subprocesses in a temporary bot home with the fakes, and asserts exit
 codes, state files, and output. Run: python3 -m unittest discover -s tests (tests/test-harvest.sh).
 """
+import fcntl
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -118,6 +120,7 @@ class BotHome(unittest.TestCase):
         env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"],
                    FAKE_GH_FIXTURE=self.gh_fixture, FAKE_GH_LOG=self.gh_log,
                    FAKE_TRACKER_FIXTURE=self.tr_fixture, FAKE_TRACKER_LOG=self.tr_log)
+        env.update(getattr(self, "extra_env", {}))
         return env
 
     def script(self, name, *args, stdin=None):
@@ -129,6 +132,14 @@ class BotHome(unittest.TestCase):
 
     def precheck(self, *args):
         return self.script("precheck.py", *args)
+
+    def precheck_dying_after(self, *names):
+        """A live run that dies right after it writes the first of these state files."""
+        self.extra_env = {"PYTHONPATH": os.path.join(HERE, "crash_hook"), "HARVEST_DIE_AFTER": ",".join(names)}
+        try:
+            return self.precheck()
+        finally:
+            self.extra_env = {}
 
     def ledger(self, *args):
         return self.script("ledger.py", *args)
@@ -978,6 +989,49 @@ class FixStatusTest(BotHome):
         self.assertEqual(self.events(), {})
         self.assertEqual(self.written(), [{"id": T1, "status": "Done"}] * 2)
         self.assertEqual(self.read("observed")["statuses"][T1]["by"], "harvest")
+
+    # Crashes and overlapping runs
+
+    def test_a_run_that_dies_between_its_state_files_does_not_take_its_own_ask_for_github_moving_on(self):
+        self.edit("In review", OWNER)
+        key = f"status_mismatch:{T1}:draft:In review"
+        r = self.precheck_dying_after("seen.json", "observed.json")
+        self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
+        ev = {e["key"]: e for e in self.read("pending")["events"]}[key]  # written before the state files
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "owner_changed"))
+        os.remove(os.path.join(self.state, "pending.json"))  # the agent took it
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.writes(), [])
+
+    def test_a_status_changed_after_a_write_whose_run_died_is_not_written_again(self):
+        self.write_config()
+        self.tracker["kill_after_write"] = True
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.precheck()
+        del self.tracker["kill_after_write"]
+        self.edit("In progress", OTHER)  # after harvest wrote Done, someone set it back
+        ev = self.events()[f"status_mismatch:{T1}:landed:In progress"]
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "other_changed"))
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_a_run_waits_for_no_other_run_and_writes_nothing_while_one_holds_the_state(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        with open(os.path.join(self.state, "precheck.lock"), "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            r = self.precheck()
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("busy", r.stdout)
+            self.assertEqual(self.calls(self.tr_log) if os.path.exists(self.tr_log) else [], [])
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.written(), [{"id": T1, "status": "Done"}])
+
+    def test_a_write_changed_back_before_the_next_run_is_a_new_drift(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.assertEqual(self.events(), {})
+        self.edit("In progress", OTHER)  # someone set it back before harvest ran again
+        ev = self.events()[f"status_mismatch:{T1}:landed:In progress"]
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "other_changed"))
+        self.assertEqual(len(self.writes()), 1)
 
     def test_dry_run_prints_the_write_and_writes_nothing(self):
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]

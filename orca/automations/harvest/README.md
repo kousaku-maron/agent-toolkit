@@ -89,8 +89,10 @@ Timing and retries:
 - Just before writing, the adapter reads the ticket again. It writes only while the status is still the one the cause was decided on. Otherwise it writes nothing, and the next run decides again. Notion has no conditional write, so an edit in the moment between that read and the write can still be overwritten.
 - An answer counts only for the drift it was given to. A drift that goes away and comes back is asked about again.
 - `ledger.py fix` records your answer with the status and `set_to` you were asked about. If either changed before the next run, harvest writes nothing. The case's Orca item says that the case changed (`answer_outdated`) and asks again about the status as it is now, once per answer.
-- harvest writes each drift at most once. A failed write is reported once as `notify`, with the reason in `not_fixed`, and is never tried again.
-- Before each write, harvest saves it in `observed.json` as pending. If the run dies, the next run reads the ticket: the status `set_to` means the write landed, and any other status means it did not, so that run decides again.
+- harvest writes each drift at most once. A failed write is reported once as `notify`, with the reason in `not_fixed`, and is never tried again. When someone changes a status harvest wrote, the drift is new again, and its cause comes from the last editor.
+- Before each write, harvest saves it in `observed.json` as pending. If the run dies, the next run reads the ticket. The status `set_to`, or an edit after the write began, means the write landed. Any other status means it did not, so that run decides again.
+- A run writes `seen.json` before `observed.json`, so a run that dies between them never takes its own report for GitHub moving on.
+- One precheck runs at a time. A run takes an exclusive lock on `precheck.lock` in the state dir, and a run that cannot take it prints `busy` and exits 1 at once.
 - Only a live run writes. `--dry-run` prints a `write` line for each write it would make, a shadow run never writes, and the first run (the baseline) only records the statuses it saw.
 - `auto` acts on new drift only. A drift reported before you switch its cause to `auto` stays reported.
 
@@ -264,6 +266,7 @@ All in `state/harvest/`. Each file has one writer.
 |---|---|---|
 | `decisions.json` | `ledger.py` only | Your links and `none`s, the AI's links, AI links you rejected, and your answers on fixing a status with the status and `set_to` you were asked about |
 | `observed.json` | the precheck only | URL links, a cache of issues and PRs, `find_by_url` results, the GitHub URLs in ticket bodies, the items the AI has tried, the status of each ticket the run saw or wrote, each status write (`writes`, pending until the run ends), and the owner's answers it already said were outdated (`outdated`) |
+| `precheck.lock` | the precheck only | The lock that keeps a second precheck run from starting |
 | `seen.json` | the precheck only | The drift there is now, when each was first seen, and a status drift's cause with the status and `set_to` it was found with |
 | `pending.json` | the precheck | The events of one run, waiting for the agent |
 | `processing.json` | `state.py claim` | The events the agent is working on |
