@@ -33,7 +33,8 @@ def make_home(registered=True, expired=False):
     home = tempfile.mkdtemp()
     os.makedirs(os.path.join(home, "config"))
     with open(os.path.join(home, "config", "hierophant-green.yaml"), "w") as f:
-        f.write('slack:\n  adapter: "codex"\n  codex:\n    link_name: "Example"\nowner_ids:\n  - "UOWNER"\n')
+        f.write('slack:\n  workspaces:\n    example.slack.com:\n      adapter: "codex"\n      link_name: "Example"\n'
+                'owner_ids:\n  - "UOWNER"\n')
     if registered:
         at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=-1 if expired else 1)
         hierophant.write_json(hierophant.state_path(home, "threads.json"), {"threads": [
@@ -64,7 +65,7 @@ class Codex(unittest.TestCase):
     def run_op(self, home, op, payload):
         self.addCleanup(shutil.rmtree, home)
         server = FakeServer()
-        return server, slack_codex.run(server, hierophant.load_config(home), home, op, payload)
+        return server, slack_codex.run(server, home, op, dict(payload, link_name="Example"))
 
     def test_reads_a_thread_into_messages(self):
         server, out = self.run_op(make_home(), "read_thread", {"channel": CH, "thread_ts": TS, "cursor": "",
@@ -98,7 +99,7 @@ class Codex(unittest.TestCase):
                 self.addCleanup(shutil.rmtree, home)
                 server = FakeServer()
                 with self.assertRaises(PermissionError):
-                    slack_codex.run(server, hierophant.load_config(home), home, "post_reply", dict(payload, text="x"))
+                    slack_codex.run(server, home, "post_reply", dict(payload, text="x", link_name="Example"))
                 self.assertEqual(server.calls, [])
 
     def test_the_reply_ts_is_never_one_from_the_posted_text(self):

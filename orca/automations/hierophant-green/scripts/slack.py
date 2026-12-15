@@ -60,8 +60,7 @@ def main(argv):
                 text = f.read().strip()
             if not text:
                 raise Problem(f"{rest[3]} is empty")
-            out = hierophant.run_adapter(home, hierophant.load_config(home), "post_reply",
-                                      dict(hierophant.thread_payload(reg), text=text))
+            out = hierophant.run_adapter(home, hierophant.load_config(home), reg, "post_reply", {"text": text})
             state.mark_handled(home, reg["id"], str(out.get("ts") or ""), text)
             print(json.dumps(out, ensure_ascii=False))
             return 0

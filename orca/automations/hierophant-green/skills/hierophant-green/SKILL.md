@@ -1,6 +1,6 @@
 ---
 name: hierophant-green
-description: hierophant-green の Automation が起こしたとき、登録された Slack スレッドを読み、前回から増えた書き込みのうち質問や依頼など明確に答えるべきものにだけ、オーナーの代わりにまとめて1つ返信する。期限で止めた登録をオーナーに知らせる。
+description: hierophant-green の Automation が起こしたとき、登録された Slack スレッドを読み、前回から増えた書き込みのうち質問や依頼など明確に答えるべきものにだけ、オーナーの代わりにまとめて1つ返信する。期限で切れた登録と、読めずに止まった登録をオーナーに知らせる。
 disable-model-invocation: true
 ---
 
@@ -16,11 +16,13 @@ The Automation runs with `--results-to none`, so your final message reaches no o
 
 Run `python3 S/state.py show`. If `pending` is null (a manual Run now does not run the precheck), run `python3 S/precheck.py --home .`. Exit 1 means nothing to do: finish. Exit 0: run `show` again.
 
-`pending` has `threads` (each with its `id`, its `registration`, the new messages as `new`, and `reply_to_owner`) and `expired` (registrations whose deadline passed).
+`pending` has `threads` (each with its `id`, its `registration`, the new messages as `new`, and `reply_to_owner`), `expired` (registrations whose deadline passed), and `stopped` (registrations whose thread could not be read, each with its `id`, `registration`, `at`, and `reason`).
 
-## 1. Report each expiry once
+## 1. Report each expiry and stop once
 
 For each registration in `expired`, find its Orca item with `orca bot item list --link <url>` and reuse the open one it prints. Only when it prints none, run `orca bot item add --title 'hierophant-green: <url>' --done-means 'The owner knows it stopped' --link <url>`. Comment `orca bot item comment <n> --text 'hierophant-green stopped answering this thread at its deadline <expires_at>. /emerald-splash <url> registers it again.'`, then run `python3 S/state.py ack-expired <id>`.
+
+For each entry in `stopped`, find or add its Orca item the same way. Run `orca bot item set <n> --status needs-you --comment 'hierophant-green stopped answering this thread at <at>, because reading it failed: <reason>. Fix the cause, such as the Slack link for its workspace in config/hierophant-green.yaml (slack.workspaces), then /emerald-splash <url> registers it again.'`, then run `python3 S/state.py ack-stopped <id>`.
 
 ## 2. Read the whole thread
 
