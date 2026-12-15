@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from codex_connector import resolve_link
+from codex_connector import ToolError, resolve_link
 
 FETCH = "notion.fetch"
 QUERY = "notion.query-data-sources"
@@ -196,6 +196,23 @@ class NotionSession:
                                          f"{read} read, but gives no next_cursor to read them")
             yield rows, True
             data = dict(data, start_cursor=result["next_cursor"])
+
+    def version_changes(self, page, since):
+        """notion-get-version-changes of a page or data source from `since` (exclusive) to now: {"since", "changes"},
+        where "since" is the start of what the changes cover. Notion lists each changed record once, with its
+        "contributors", "before", and "after". A range longer than one call reads ends at "older_changes_end_time",
+        which then is "since". Raises Failure("history") when Notion gives no changes: no edit access, a range older
+        than the plan keeps, or any other error."""
+        try:
+            got = json.loads(self.call(HISTORY, {"page": page, "start_time": since}))
+        except ToolError as e:
+            raise Failure("history", str(e)) from None
+        except ValueError as e:
+            raise Failure("history", f"{HISTORY} answered no JSON: {e}") from None
+        if not isinstance(got, dict) or got.get("type") != "changes" or not got.get("start_time"):
+            got = got if isinstance(got, dict) else {}
+            raise Failure("history", f"{HISTORY}: {got.get('message') or got.get('reason') or 'no changes'}")
+        return {"since": got.get("older_changes_end_time") or got["start_time"], "changes": got.get("changes") or []}
 
     def query_rows(self, data):
         """Every row of a notion-query-data-sources request (see query_pages)."""

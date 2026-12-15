@@ -77,8 +77,8 @@ actions:                            # notify: Needs you on an Orca item. ignore:
 fix_status:                         # status_mismatch and all_prs_closed, by cause: auto writes set_to, ask asks you
                                     # first, notify only puts it on an Orca item. See "Fixing ticket status" in the README
   github_moved: "auto"              # The status is the one the last run saw: GitHub moved on
-  owner_changed: "ask"              # The status changed since the last run, and you edited the page last
-  other_changed: "ask"              # The status changed since the last run, and someone else edited it last
+  owner_changed: "ask"              # The status changed since the last run, and only you edited the ticket since
+  other_changed: "ask"              # The status changed since the last run, and only others edited the ticket since
 
 ask_from: "2026-12-01"              # merged_without_ticket, all_prs_closed, and issue_left_open skip older items
 state_dir: "state/harvest"          # Relative to the bot's home

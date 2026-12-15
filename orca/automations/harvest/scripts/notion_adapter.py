@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The harvest tracker adapter for Notion, through Codex's Notion connector, as the owner's Notion account.
 
-    notion_adapter.py --home DIR accounts|schema|list|get|body|find_by_url|search|self|set_status   (JSON in, out)
+    notion_adapter.py --home DIR accounts|schema|list|get|body|find_by_url|search|self|history|set_status
+                                                                                            (JSON in, JSON out)
 
 Exit 0 with the result; exit 1 with {"error": {"kind", "message"}}. Only the tools in ALLOWED_TOOLS are called.
 The one write is set_status: the status property of one row of the data source, set to one of its options,
@@ -21,12 +22,19 @@ can still be overwritten.
     find_by_url   {"urls": [...]}                 -> {"ids": {url: [ticket ids whose page has that URL]}}
     search        {"query", "limit"}              -> {"tickets": [Ticket]}
     self          {}                              -> {"user_id"}: the Notion user of the Codex link (the owner)
+    history       {"since"}                       -> {"since", "tickets": {id: {"status", "editors"}}}: one
+                                                     notion-get-version-changes call on the data source from `since`
+                                                     to now, as far back as Notion reads in one call ("since" is
+                                                     where it starts). Each row with a property edited in that range
+                                                     has the status it ended with, or null when the status ended as
+                                                     it began, and the users who edited its properties. When Notion
+                                                     gives no changes (no edit access, a range older than the plan
+                                                     keeps): {"since": "", "reason"}
     set_status    {"id", "status", "from"}        -> {"ok": true}, or {"ok": false, "status": the status now} when
                                                      the page, read again just before writing, is no longer `from`
 
-Ticket = {"id": 32 hex, "url", "title", "status", "urls", "updated_at", "edited_by", "in_data_source"}.
-updated_at and edited_by come from the data source's last_edited_time and last_edited_by properties; each is ""
-when the data source has no such property.
+Ticket = {"id": 32 hex, "url", "title", "status", "urls", "updated_at", "in_data_source"}.
+updated_at comes from the data source's last_edited_time property, or is "" when it has none.
 Every op but accounts works on the data source tracker.scope.view_url reads, as Notion names it for that view.
 """
 import json
@@ -36,11 +44,11 @@ import time
 
 import harvest
 from codex_connector import AppServer, ConnectorError, ToolError  # harvest puts orca/lib on sys.path
-from notion_codex import (FETCH, QUERY, SELF, UPDATE_PAGE, Failure, NotionSession, Refused, emit_error, normalize_id,
-                          page_content, page_url, person_list, property_values, tagged_json)
+from notion_codex import (FETCH, HISTORY, QUERY, SELF, UPDATE_PAGE, Failure, NotionSession, Refused, emit_error,
+                          normalize_id, page_content, page_url, property_values, tagged_json)
 
 SEARCH = "notion.search"
-ALLOWED_TOOLS = frozenset({FETCH, QUERY, SEARCH, SELF, UPDATE_PAGE})
+ALLOWED_TOOLS = frozenset({FETCH, HISTORY, QUERY, SEARCH, SELF, UPDATE_PAGE})
 ID = r"[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}"
 URL_PATTERN = rf"https?://(?:[\w-]+\.)?notion\.(?:so|site|com)/[^\s)\]>\"'|]*?(?P<id>{ID})"
 VIEW_ID = re.compile(r"(?:view://|[?&]v=)([0-9a-fA-F-]{32,36})")
@@ -104,25 +112,20 @@ class Notion(NotionSession):
         """The last_edited_time property, read as updated_at, or ""."""
         return self.typed_property("last_edited_time")
 
-    def editor_property(self):
-        """The last_edited_by property, read as edited_by, or ""."""
-        return self.typed_property("last_edited_by")
-
     def ticket(self, page_id, props, in_data_source, extra_urls=()):
         c = self.cfg
         urls = [u for name in c.url_properties for u in property_values(props.get(name))]
-        editors = person_list(props.get(self.editor_property())) if self.editor_property() else ()
         return {"id": page_id, "url": page_url(page_id), "title": str(props.get(c.title_property, "")),
                 "status": str(props.get(c.status_property, "")), "urls": list(dict.fromkeys(urls + list(extra_urls))),
                 "updated_at": str(props.get(self.edited_property(), "") if self.edited_property() else ""),
-                "edited_by": editors[0] if editors else "", "in_data_source": in_data_source}
+                "in_data_source": in_data_source}
 
     def list(self, view_url, seconds=None):
         """The rows of the saved view, read page by page with next_cursor; the view's own filter is the scope.
         With `seconds`, paging stops before a page that would end past that budget, and "complete" is false."""
         c = self.cfg
         wanted = [c.title_property, c.status_property] + list(c.url_properties)
-        wanted += [p for p in (self.edited_property(), self.editor_property()) if p]
+        wanted += [p for p in (self.edited_property(),) if p]
         rows, complete, started, longest = [], True, time.monotonic(), 0.0
         pages = self.query_pages({"mode": "view", "view_url": view_url, "page_size": 100, "filter_properties": wanted})
         while True:
@@ -219,6 +222,28 @@ class Notion(NotionSession):
             raise Failure("adapter", f"{SELF} named no user")
         return {"user_id": user}
 
+    def history(self, since):
+        """What changed in the data source's rows from `since`: for each row with a property edited, the status it
+        ended with when the status changed, and who edited (see the module docstring)."""
+        try:
+            got = self.version_changes(f"collection://{self.data_source_id}", since)
+        except Failure as e:
+            if e.kind != "history":
+                raise
+            return {"since": "", "reason": str(e)}
+        status, tickets = self.cfg.status_property, {}
+        for change in got["changes"]:
+            page_id = normalize_id(change.get("url") or "") if change.get("type") == "properties" else None
+            if not page_id:
+                continue
+            after = change.get("after") or {}
+            row = tickets.setdefault(page_id, {"status": None, "editors": []})
+            if status in after:
+                row["status"] = str(after[status] or "")
+            authors = [str(c.get("author")) for c in change.get("contributors") or [] if c.get("author")]
+            row["editors"] = sorted(set(row["editors"]) | set(authors))
+        return {"since": got["since"], "tickets": tickets}
+
     def set_status(self, raw_id, status, expected):
         """Sets the status property of one row of the data source to one of its options, if the page, read now,
         still has the status `expected`. Only that property changes: no other property, no content, no comment."""
@@ -245,7 +270,7 @@ def harvest_urls(text):
     return [m.group(0) for m in harvest.GITHUB_URL.finditer(text or "")]
 
 
-OPS = ("accounts", "schema", "list", "get", "body", "find_by_url", "search", "self", "set_status")
+OPS = ("accounts", "schema", "list", "get", "body", "find_by_url", "search", "self", "history", "set_status")
 
 
 def dispatch(n, op, payload):
@@ -267,6 +292,8 @@ def dispatch(n, op, payload):
         return n.body(payload.get("ids") or [])
     if op == "find_by_url":
         return n.find_by_url(payload.get("urls") or [])
+    if op == "history":
+        return n.history(str(payload.get("since") or ""))
     if op == "set_status":
         return n.set_status(str(payload.get("id") or ""), str(payload.get("status") or ""),
                             str(payload.get("from") or ""))

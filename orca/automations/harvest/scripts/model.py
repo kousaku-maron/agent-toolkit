@@ -81,7 +81,6 @@ class Ticket:
     listed: bool           # returned by `list` (in scope); False when only fetched with `get`
     in_data_source: bool = True
     missing: bool = False
-    edited_by: str = ""    # the user who last edited the page, as user_id() spells it; "" when unknown
 
     def summary(self):
         return {"id": self.id, "url": self.url, "title": self.title, "status": self.status}
@@ -361,44 +360,58 @@ def needs_body(cfg, items, pr_states, links, ticket_id):
 # ---------------------------------------------------------------- fixing status
 
 def user_id(value):
-    """A Notion user id without user://, dashes, or case, so get-self and a last_edited_by value compare."""
+    """A Notion user id without user://, dashes, or case, so get-self and a version history author compare."""
     return str(value or "").replace("user://", "").replace("-", "").lower()
 
 
-def _time(stamp):
+def parse_time(stamp):
     try:
         return datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
     except ValueError:
         return None
 
 
-def edited_after(ticket, stamp):
-    """True when the ticket's last edit is known to be later than `stamp`."""
-    edited, then = _time(ticket.updated_at), _time(stamp)
-    return bool(edited and then and edited > then)
+def changes_since(history, ticket_id, since):
+    """(row, why): what the tracker's version history says about a ticket since `since`, or (None, why it cannot).
+    `history` is the adapter's `history` answer: {"since", "tickets": {id: {"status", "editors"}}}, read from a
+    time at or before `since`, or {"since": "", "reason"} when it could not be read. A ticket it does not list had no
+    property edited: {"status": None, "editors": []}."""
+    if not history.get("since"):
+        return None, f"the version history cannot be read: {history.get('reason') or 'no reason given'}"
+    covered, start = parse_time(history["since"]), parse_time(since)
+    if not (covered and start and covered <= start):
+        return None, "the version history does not reach back to the last run"
+    return (history.get("tickets") or {}).get(ticket_id) or {"status": None, "editors": []}, ""
 
 
-def fix_cause(ticket, previous, owner):
-    """(cause, detail): why a ticket's status drifted, from `previous`, the status the last run saw
-    ({"status", "by": "harvest", "at"} when harvest wrote it), and `owner`, a function that returns the owner's
-    user_id or "", called only when the last editor decides.
-    The status the last run saw means GitHub moved on. A changed status is the owner's or another person's by
-    the page's last editor. Anything this cannot decide is UNKNOWN_CAUSE, with the reason as the detail."""
+def fix_cause(ticket, previous, owner, history):
+    """(cause, detail): why a ticket's status drifted, from `previous`, the status the last run saw and when
+    ({"status", "at"}), `owner`, a function that returns the owner's user_id or "", and `history`, a function that
+    returns the version history (changes_since). Both are called only when a person may have changed the status.
+    The status the last run saw means GitHub moved on. A changed status was set by someone who edited the ticket
+    since then, so when every editor in the version history since then is the owner, the owner changed it, and when
+    none is, someone else did. harvest writes as the owner, so its own write counts as the owner's edit.
+    Anything this cannot decide is UNKNOWN_CAUSE, with the reason as the detail."""
     if not previous:
         return harvest.UNKNOWN_CAUSE, "no status from an earlier run"
     if previous.get("uncertain"):
         return harvest.UNKNOWN_CAUSE, "the write may not have landed, or someone set it back"
     if ticket.status == previous.get("status"):
         return harvest.GITHUB_MOVED, ""
-    if previous.get("by") == "harvest":
-        if not edited_after(ticket, previous.get("at")):
-            return harvest.UNKNOWN_CAUSE, "the last edit may be harvest's own write"
-    if not ticket.edited_by:
-        return harvest.UNKNOWN_CAUSE, "the data source has no last edited by property"
+    row, why = changes_since(history(), ticket.id, previous.get("at"))
+    if row is None:
+        return harvest.UNKNOWN_CAUSE, why
+    if row["status"] != ticket.status or not row["editors"]:
+        return harvest.UNKNOWN_CAUSE, "the version history shows no change to this status since the last run"
     me = owner()
     if not me:
         return harvest.UNKNOWN_CAUSE, "the owner's Notion user is unknown"
-    return (harvest.OWNER_CHANGED if user_id(ticket.edited_by) == me else harvest.OTHER_CHANGED), ""
+    editors = {user_id(u) for u in row["editors"]}
+    if editors == {me}:
+        return harvest.OWNER_CHANGED, ""
+    if me not in editors:
+        return harvest.OTHER_CHANGED, ""
+    return harvest.UNKNOWN_CAUSE, "the owner and someone else both edited the ticket since the last run"
 
 
 def fix_mode(cfg, cause):
