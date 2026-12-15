@@ -7,8 +7,8 @@
 スタンドのハイエロファントグリーンが体を細い糸のようにして本体から遠くまで伸ばすように、留守のあいだも Slack のスレッドに居続ける。スレッドを登録するコマンドは、その技の名前からエメラルドスプラッシュと呼ぶ。
 
 - `/emerald-splash <スレッドのリンク>` でスレッドを登録する。登録は期限（既定 5 時間、最長 14 日）か、止めたときに終わる。
-- precheck（LLM を使わない）は1分おきに動く。動きのあるスレッドは毎回読み、静かになったら5分おきに読む。登録より後の、エージェントがまだ答えていない書き込みがあれば、誰のもの（自分のものも）でもエージェントを起こす。
-- エージェントはスレッド全体を読み、新しい書き込みすべてに、自分の名前でまとめて1つ返信する。質問かどうかで選り分けはしない。お礼や了解だけでも、必要に応じて短く返す。
+- precheck（LLM を使わない）は1分おきに動く。動きのあるスレッドは毎回読み、静かになったら5分おきに読む。登録より後の、エージェントがまだ答えていない書き込みがあれば、誰のものでもエージェントを起こす。自分の書き込みは、`reply_to_owner` を有効にしたときだけ数える。
+- エージェントはスレッド全体を読み、新しい書き込みのうち、質問や依頼など明確に答えるべきものにだけ、自分の名前でまとめて1つ返信する。お礼、了解、報告、ほかの人どうしの会話には返信せず、答え済みにする。
 - 自分の返信では起きない。adapter が返信ごとの ts を返し、precheck はその書き込みを数えない。Slack の答えに ts がなければ、投稿した時刻までの書き込みを答え済みにし、そのあと本文が返信と同じ最初の書き込みを数えない。
 - 投稿するのは、登録済みで期限内のスレッドへの返信だけ。投稿の直前に毎回、`scripts/hierophant.py` の関数 `post_refusal` 1つがこれを判定する。
 
@@ -29,6 +29,7 @@
 | 期限 | 5 時間 | 長さ（`90m`、`3h`、`2d`）か日時。最長 14 日 |
 | メモ | なし | このスレッドでの答え方を上書きする。口調、触れない話題、分担など |
 | 相談先の Bot | なし | 記録で答えられないときに聞く Bot（`bot:<id>`） |
+| 自分への返信 | 設定の `reply_to_owner` | このスレッドで自分の書き込みに答えるか。コマンドで言えば、`--reply-to-owner yes\|no` が設定を上書きする。どちらが効いているかは `list` に出る |
 
 同じスレッドをもう一度登録すると登録が置き換わるので、延長もこれで行う。延長しても登録した時刻は変わらないので、その前の書き込みを取りこぼさない。有効な登録が `max_active` 件（既定 5）あるあいだは、新しいスレッドの登録を断る。`list` は登録ごとに残り時間を示す。
 
@@ -36,7 +37,7 @@
 
 エージェントは `skills/hierophant-green/SKILL.md` に従う。登録のメモは、次の既定を上書きする。
 
-- 新しい書き込みすべてに1つの返信で答える。聞かれたことにだけ端的に答え、Bot や AI の存在には触れない。
+- 答えるべき書き込みに1つの返信で答える。聞かれたことにだけ端的に答え、Bot や AI の存在には触れない。自分の書き込みは、そのスレッドで `reply_to_owner` が有効なとき（既定は無効）だけ、エージェントを起こし、答える対象になる。無効なら、自分が書いた質問はほかの人に向けたものと見なす。
 - オーナーの判断が要ること、記録にないこと、日程の約束、分担の変更には、確認して後ほど回答するとだけ返す。そのうえで、質問をスレッドの Orca item に Needs you として書く。
 - 分からず、登録に相談先の Bot があれば、その Bot に聞き、返事が来てから答える。待つあいだ（2 時間）、precheck はそのスレッドでエージェントを起こさない。
 - 登録が期限で切れたら、スレッドの Orca item で一度だけ知らせる。
@@ -51,7 +52,7 @@ precheck は登録したスレッドごとに、写しを `state/hierophant-gree
 - **重ならない。** precheck は `state/hierophant-green/lock` を取り、ほかが持っていればすぐ終える。ロックはプロセスが終わると外れる。
 - **読みかけでは起こさない。** スレッドの写しを最後まで読んでから、エージェントを起こす。
 
-写しは、すでに持っている書き込みの編集や削除を反映しない。投稿が Slack に届いたのに答えが失われたとき（タイムアウトなど）は何も記録されず、次の回にもう一度投稿する。
+写しは、すでに持っている書き込みの編集や削除を反映しない。投稿が Slack に届いたのに答えが失われたとき（タイムアウトなど）は何も記録されず、次の回にもう一度投稿する。`codex` adapter では Slack が返信の末尾に `Sent using @ChatGPT` のような行を付けるので、ts のない返信を本文で見分けるときはこの行を除いて比べる。
 
 ## 必要なもの
 
@@ -83,6 +84,8 @@ Bot のホームで `python3 scripts/hierophant-green/precheck.py` を手で動�
 | `slack.adapter` | なし（必須） | `codex`、`orca`、または自作の adapter のパス |
 | `slack.codex.home` | Codex の既定 | `codex` adapter が起動する Codex の `CODEX_HOME` |
 | `slack.codex.link_name` | Codex に1つだけある Slack アカウント | Codex の Slack コネクターのアカウント名 |
+| `owner_ids` | なし（必須） | 自分の Slack の user id |
+| `reply_to_owner` | `"false"` | `"true"` なら、自分の書き込みでもエージェントを起こし、明確に答えるべきものには答える。登録ごとに上書きできる |
 | `ignore_users` | なし | 書き込みでエージェントを起こさない Slack の user id。`orca` adapter では Bot の user id を入れる。`orca slack post` は返信に ts が付く前に答えることがあるため |
 | `max_active` | `"5"` | 同時に有効にできる登録の数 |
 | `poll.quiet_after` | `"5m"` | この長さ新しい書き込みを見ていないスレッドを、静かと見なす |
@@ -120,7 +123,7 @@ refusal = post_refusal(BOT_HOME, args.get("channel_id"), args.get("thread_ts"))
 
 | ファイル | 書くもの | 中身 |
 |---|---|---|
-| `threads.json` | `/emerald-splash`（`scripts/register.py`）だけ | 登録。`id`、`workspace`、`channel`、`thread_ts`、`url`、`expires_at`、`note`、`consult`、`created_at`（登録した時刻。それより前の書き込みには答えない） |
+| `threads.json` | `/emerald-splash`（`scripts/register.py`）だけ | 登録。`id`、`workspace`、`channel`、`thread_ts`、`url`、`expires_at`、`note`、`consult`、`reply_to_owner`（`null` なら設定に従う）、`created_at`（登録した時刻。それより前の書き込みには答えない） |
 | `progress.json` | `lock` を持った precheck と、エージェントの `state.py`・`slack.py` | 登録ごとに `read_at`、`changed_at`（新しい書き込みを最後に見た時刻）、`complete`、`rate_limited`、`backoff_until`、`error`、`woke_ts`（エージェントを起こした最新の書き込み）、`handled_ts`、`posted`（最近の自分の返信の ts）、`unmatched_reply`（ts なしで投稿した返信。読んで見つかるまで）、`consult_until`、`expiry_reported` |
 | `mirror/<id>.json` | `lock` を持った precheck と `slack.py read` | ここまでに読んだスレッドの書き込み |
 | `pending.json` | precheck。`state.py done` が消す | エージェントを起こしたスレッド（起こした書き込みつき）と、期限の切れた登録。できてから 20 分未満のあいだ、precheck は誰も起こさない。`slack.py read` と `post` が触れて時刻を更新するので、長い回が止まったと見なされない |

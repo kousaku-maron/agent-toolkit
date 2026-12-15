@@ -33,7 +33,7 @@ def make_home(registered=True, expired=False):
     home = tempfile.mkdtemp()
     os.makedirs(os.path.join(home, "config"))
     with open(os.path.join(home, "config", "hierophant-green.yaml"), "w") as f:
-        f.write('slack:\n  adapter: "codex"\n  codex:\n    link_name: "Example"\n')
+        f.write('slack:\n  adapter: "codex"\n  codex:\n    link_name: "Example"\nowner_ids:\n  - "UOWNER"\n')
     if registered:
         at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=-1 if expired else 1)
         hierophant.write_json(hierophant.state_path(home, "threads.json"), {"threads": [
@@ -115,6 +115,15 @@ class Codex(unittest.TestCase):
         text = THREAD_TEXT.replace("Alice (UALICE)", "Alice (W0ALICE)") + \
             "\n\n--- Reply 2 of 2 ---\nFrom: Some App (B0APP)\nMessage TS: 1700000090.000300\n> done"
         self.assertEqual([m["user"] for m in slack_codex.parse_thread(text)], ["UOWNER", "W0ALICE", "B0APP"])
+
+    def test_a_reply_matches_with_or_without_the_line_slack_adds_for_an_app(self):
+        posted = "**Friday**, see the doc"
+        for read in ("*Friday*, see the doc", "*Friday*, see the doc\nSent using @ChatGPT",
+                     "*Friday*, see the doc\n\n  Sent using @Some App \n\n"):
+            self.assertTrue(hierophant.same_text(read, posted), read)
+        self.assertFalse(hierophant.same_text("Sent using @ChatGPT", posted))
+        self.assertFalse(hierophant.same_text("*Friday*, see the doc\nSent using email", posted))
+        self.assertFalse(hierophant.same_text("Sent using @ChatGPT is how I post\n*Friday*, see the doc", posted))
 
     def test_post_refusal_is_the_one_check(self):
         home = make_home()

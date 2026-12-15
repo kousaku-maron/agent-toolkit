@@ -15,7 +15,8 @@ first read of a run was refused twice in a row backs off (poll.quiet_every, doub
 
 A thread wakes the agent when its mirror is complete and holds a new message: one posted after the thread was
 registered and after the last message the agent handled, from anyone, the owner too, but not a reply the agent
-posted (its ts is in progress `posted`) or one from config ignore_users. An expired registration whose expiry the
+posted (its ts is in progress `posted`), one from config ignore_users, or, unless reply_to_owner holds for the
+registration, one from config owner_ids. An expired registration whose expiry the
 agent has not reported wakes it too. Writes state/hierophant-green/pending.json and exits 0 when there is
 anything; exits 1 when there is nothing, when another precheck holds the lock, when a run is still working on
 pending.json, or on a problem (printed on stderr).
@@ -51,11 +52,12 @@ def claim_own_reply(p, messages):
 
 def new_messages(cfg, reg, messages, p):
     """The messages the agent has not answered: after the registration and the last handled message, and
-    neither a reply it posted nor from an ignored user."""
+    neither a reply it posted, nor from an ignored user, nor from the owner unless the agent replies to the owner
+    in this thread."""
     since = max(hierophant.parse_iso(reg["created_at"]).timestamp(), float(p.get("handled_ts") or 0))
     posted = set(p.get("posted") or ())
-    return [m for m in messages if float(m["ts"]) > since and m["ts"] not in posted
-            and m.get("user") not in cfg.ignore_users]
+    skip = cfg.ignore_users if hierophant.reply_to_owner(cfg, reg) else cfg.ignore_users | cfg.owner_ids
+    return [m for m in messages if float(m["ts"]) > since and m["ts"] not in posted and m.get("user") not in skip]
 
 
 def after(p, key, at):
@@ -129,7 +131,8 @@ def run(home):
         claim_own_reply(p, messages)
         new = new_messages(cfg, reg, messages, p)
         if new:
-            woke.append({"id": reg["id"], "registration": reg, "new": new})
+            woke.append({"id": reg["id"], "registration": reg, "new": new,
+                         "reply_to_owner": hierophant.reply_to_owner(cfg, reg)})
             p["woke_ts"] = new[-1]["ts"]
     hierophant.write_json(progress_path, progress)
     drop_unregistered_mirrors(home, threads)
