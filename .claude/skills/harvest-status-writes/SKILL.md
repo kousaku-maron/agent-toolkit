@@ -33,7 +33,7 @@ Read every result with the `/statechart` skill, and pass it `view.mjs` as the vi
 | `RightPerson` | The cause names the person who changed the status | The other person's status is handled under the owner's `fix_status` |
 | `DriftNotLeft` | A drift goes away, or the owner is told about it | The ticket stays wrong and nobody knows |
 
-A person who sets the status back to what harvest last saw, with no write of harvest's in between, does not count as a fresh edit. A write that sets the value the ticket already shows does not count as an overwrite. `DriftNotLeft` assumes weak fairness for each run's own steps: a run that can take its next step eventually does. People, GitHub, the owner, crashes, and a failing write get no fairness, because they may never act.
+A person who sets the status back to what harvest last saw, with no write of harvest's in between, does not count as a fresh edit. A write that sets the value the ticket already shows does not count as an overwrite. A write on the owner's answer is the owner's decision, so `NoStaleAnswer` checks it, not `NoOverwriteOfFreshEdit`. For `DriftNotLeft`, the owner stays told about a drift until a run sees it gone or harvest writes, so a person who changes the status and changes it back between two runs does not undo the telling. `DriftNotLeft` assumes weak fairness for each run's own steps: a run that can take its next step eventually does. People, GitHub, the owner, crashes, and a failing write get no fairness, because they may never act.
 
 ## Configs and bounds
 
@@ -41,41 +41,41 @@ Every config has one ticket, one PR that can land once (`open` to `landed`), and
 
 | Config | What it adds | Status edits by people |
 |---|---|---|
-| `Base` | One run at a time, no gap, no crash | 2 |
+| `Base` | One run, no gap, no crash | 2 |
 | `Gap` | An edit can land between `set_status`'s read again and its write | 1 |
 | `NoGap` | `Gap` without the gap | 1 |
-| `CrashBetweenFiles` | One crash after `observed.json` is written and before `seen.json` | 1 |
+| `CrashBetweenFiles` | One crash after `seen.json` is written and before `observed.json` | 1 |
 | `CrashAfterWrite` | One crash after the Notion write and before any state file | 1 |
-| `Overlap` | Two runs that can overlap; only the three rules it breaks (a full search passes 15 million states) | 1 |
-| `OverlapGap` | Two overlapping runs with the gap; no `DriftNotLeft` | 0 |
+| `CrashAnywhere` | One crash before any step, and one body edit | 1 |
+| `Overlap` | Two runs started together; `precheck.lock` lets one through | 1 |
+| `OverlapGap` | `Overlap` with the gap; no `DriftNotLeft` | 0 |
 | `Editor` | One edit by a person to something other than the status | 1 |
 
-The bounds keep each config under 25,000 states and a few seconds, except `Overlap`, which takes about 40 seconds to find its three paths. A rule that holds under a config holds only within its bounds.
+Each config stays under 40,000 states and 30 seconds. A rule that holds under a config holds only within its bounds.
 
 ## What the current code breaks (`expected.tsv`)
 
-Each line below is a `breaks` row of `expected.tsv`, at the sync commit.
+Each line below is a `breaks` row of `expected.tsv`, at the sync commit. Every config without the gap holds every other rule.
 
 - **The gap** (`Gap`: `NoOverwriteOfFreshEdit`). The PR lands. harvest reads In review and decides to write Done. It reads the page again and sees In review. Someone sets Blocked. harvest writes Done over it. `NoGap` holds the same rule, so the gap alone causes this. This is a known limit: Notion has no conditional write.
-- **A revert right after harvest's write is never reported** (every config with `DriftNotLeft`). The PR lands, and harvest writes Done. Before harvest's next run, someone sets In review back. Every later run finds the drift in `seen.json` with a write recorded in `observed.json`, so it neither writes nor tells anyone. The owner never learns, even when someone else reverted the write.
-- **A crash between `observed.json` and `seen.json`** (`CrashBetweenFiles`: `NoOverwriteOfFreshEdit`). The owner sets Done while the PR is open. harvest reads it, puts an ask on the Orca item, and writes `observed.json` with Done as the status it saw. It dies before it writes `seen.json`. The next run finds the drift new, and the status equal to the one saw, so the cause is `github_moved`, which is `auto`. It writes In review over the owner's Done, while the owner's ask is still open.
-- **A crash after the write, then a revert** (`CrashAfterWrite`: `NoOverwriteOfFreshEdit`). The PR lands. harvest writes Done and dies before it saves anything. Someone sets In review back. `settle` sees a status other than Done and takes the write as never made. The cause is `github_moved` again, and harvest writes Done a second time over the person's In review.
-- **Overlapping runs** (`Overlap`: `NoOverwriteOfFreshEdit`, `NoStaleAnswer`, `NoSelfAsPerson`; `OverlapGap`: `NoDoubleWrite`). A run reads `seen.json` at its start and `observed.json` later, so a second run's files can land between the two reads. Then the shortest paths show the same `github_moved` overwrite as above, and harvest's own write taken as the owner's edit. A run that decided on the owner's fix can stall before its write while the other run writes In review, sees the PR land, and writes Done. The stalled run reads Done again, the status it decided on, and writes In review over a landed PR. With the gap, two runs both write the same drift. A manual Run now makes the agent run `precheck.py` itself (step 0 of the harvest skill), so it can overlap a scheduled precheck.
-- **The last editor is not the status editor** (`Editor`: `RightPerson`). Someone else sets In review, and the owner edits the page body. `last_edited_by` names the owner, so the cause is `owner_changed`. The README documents this limit.
+- **A write that never landed, then a body edit** (`CrashAnywhere`: `NoSelfAsPerson`). harvest notes a write in `observed.json` and dies before `set_status`. Someone edits the page body. `settle` sees an edit after the write began and takes the write as landed, and `undone` then takes the status, still the one before the write, as set back by a person. The cause names the body's editor, and harvest asks instead of writing. This is the safe side, but the cause is wrong: when harvest wrote the status before, harvest asks about its own write. A write that landed and was then set back looks the same to the code.
+- **The last editor is not the status editor** (`Editor` and `CrashAnywhere`: `RightPerson`). Someone else sets In review, and the owner edits the page body. `last_edited_by` names the owner, so the cause is `owner_changed`. The README documents this limit.
+
+Fixed at `2277e3e`, each shown by a check that breaks when the fix is taken out of the model: the crash between `seen.json` and `observed.json` (`save`), the crash after the write and a revert (`model.edited_after` in `settle`), overlapping runs (`state_lock`), and a revert right after harvest's write that nobody was told about (`undone`).
 
 ## Code map and coverage
 
 The header of `HarvestStatus.tla` maps each action to the code. Code that the model covers:
 
-- `orca/automations/harvest/scripts/precheck.py`: `run`, `plan_fixes`, `apply_fixes`, `journal_to`, `settle`, `next_statuses`, and the reads in `plan` and `list_tickets`
-- `orca/automations/harvest/scripts/model.py`: `detect` (the `status_mismatch` key), `fix_cause`, `fix_mode`
+- `orca/automations/harvest/scripts/precheck.py`: `main` (the lock), `state_lock`, `run`, `save`, `plan_fixes`, `apply_fixes`, `journal_to`, `settle`, `undone`, `next_statuses`, and the reads in `plan` and `list_tickets`
+- `orca/automations/harvest/scripts/model.py`: `detect` (the `status_mismatch` key), `edited_after`, `fix_cause`, `fix_mode`
 - `orca/automations/harvest/scripts/ledger.py`: `answer_fix`
 - `orca/automations/harvest/scripts/notion_adapter.py`: `Notion.set_status`
 
-Sync commit: `c1a6ae9` ("Count an owner's fix answer only for the drift it was given to"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
+Sync commit: `2277e3e` ("Close four races in harvest's status writes found by the TLA+ model"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
 
 ```bash
-git log --oneline c1a6ae9..HEAD -- orca/automations/harvest/scripts/
+git log --oneline 2277e3e..HEAD -- orca/automations/harvest/scripts/
 ```
 
 Every commit this prints may need the model updated.
@@ -89,7 +89,7 @@ When a verdict changes, replay the shortest path against the real code before yo
 - A whole run is `self.events()`, and `OwnerAnswers` is `self.ledger("fix", key)`.
 - A Notion write that landed is `self.edit(set_to, OWNER, <a time after the run>)`, because the fake tracker never changes a status itself.
 - `CrashAfterWrite` is `self.tracker["kill_after_write"] = True`.
-- `CrashBetweenFiles`, and a second run that read `seen.json` before the first saved it, are both "`seen.json` keeps its content from before the run": copy the file before `self.events()` and write the copy back after it.
+- A crash right after a state file is written is `self.precheck_dying_after("<file>.json")`. The first `observed.json` a run writes is the journal, before `set_status`.
 
 If the real code does not do what the path says, the model is wrong until you prove otherwise. Fix the model, not the property.
 
@@ -97,7 +97,12 @@ If the real code does not do what the path says, the model is wrong until you pr
 
 - Change the model when the code changes. Never weaken a property or a bound to make a rule hold.
 - An intended fix turns a `breaks` row into `holds`. Edit `expected.tsv` in the same change, and say which path the fix closes.
-- Check that a property can still fail. For example, in `ReadGitHub`, drop `~new` and the `fixesOcc` check from `fix`, the state before `c1a6ae9`. `Base` then breaks `NoOverwriteOfFreshEdit` and `NoStaleAnswer`: an old answer of fix writes again when the same drift comes back.
+- Check that a property can still fail. Each of these takes one fix back out of the model, and the config named after it breaks:
+  - drop `~new` and the `fixesOcc` check from `fix` (before `c1a6ae9`): `Base` breaks `NoStaleAnswer`;
+  - drop `e > at[k]` from `Landed` (no `edited_after`): `CrashAfterWrite` breaks `NoOverwriteOfFreshEdit`;
+  - drop the `Others(i)` line from `Start` (no lock): `Overlap` breaks `NoOverwriteOfFreshEdit`, `NoSelfAsPerson`, and `NoStaleAnswer` within seconds, and then searches past 10 million states for the rest, so stop it there;
+  - set `undone` to `FALSE`: `NoGap` breaks `DriftNotLeft`;
+  - commit `observed.json` before `seen.json`, with the `ackVer` lines on the run's last step, and crash before `commitSeen`: `CrashBetweenFiles` breaks `NoOverwriteOfFreshEdit`.
 
 ## Left out
 
@@ -105,5 +110,6 @@ If the real code does not do what the path says, the model is wrong until you pr
 - Unknown causes: a new ticket, no `last_edited_by` property, an unknown owner, and the "last edit may be harvest's own write" branch of `fix_cause`. The model assumes that a status that differs from one harvest recorded was edited after it.
 - Incomplete scope reads, the baseline run, `--dry-run`, `--shadow`, `ignore` actions, and `busy` (it only delays a run).
 - The agent's own steps: claiming `pending.json`, Orca items, and telling an outdated answer once. A committed `ask` event is an open ask.
-- `first_seen` is a token, not a time. An answer counts when it was given to the `seen.json` entry the run read. In the code, it counts when its time is at or after that entry's `first_seen`. These differ only for overlapping runs.
+- `first_seen` is a token, not a time. An answer counts when it was given to the `seen.json` entry the run read. In the code, it counts when its time is at or after that entry's `first_seen`.
+- `last_edited_time` is a count of page edits. `edited_after` compares it with the count when the run took `now`, so an edit in the same second as `now` counts as later.
 - Bounds: at most 2 status edits by people, 1 body edit, 1 crash, and 2 runs.
