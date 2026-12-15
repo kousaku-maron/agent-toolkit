@@ -8,7 +8,7 @@
 //   node live.mjs reset <state folder>              reloads and replays the kept steps, after a step failed halfway
 //   node live.mjs save <state folder> <scenario.mjs> --form video --about "<line 1>" [--mask "#a,#b"]   writes the scenario and stops
 //   node live.mjs stop <state folder>
-// A failed step is not kept. Each step is its own scope, so declare the locators a step needs inside it.
+// A failed step is not kept. Each step is its own scope, so declare the locators a step needs inside it (save declares a repeated one once).
 // Tools act at once in the live page: wait() and cover() do nothing, say() only records, zoom() and frame() check that the element is visible.
 import { spawn } from "node:child_process"
 import { existsSync, rmSync } from "node:fs"
@@ -237,6 +237,19 @@ function scenario({ form, about, mask, kept, viewport }) {
 		return lines.map((l) => (l.trim() ? `\t\t${l.slice(cut)}` : "")).join("\n")
 	}
 	const block = (code) => `\t\t{\n${indent(code).replace(/^/gm, "\t")}\n\t\t}`
+	// Steps run in their own scopes. When every step that declares a name declares it the same way, declare it once at the top
+	// and join the steps without braces, as a hand-written scenario reads.
+	const DECLARE = /^\s*const (\w+) = (.+)$/
+	const declared = new Map()
+	for (const line of kept.run.flatMap((code) => code.split("\n"))) {
+		const [, name, value] = line.match(DECLARE) ?? []
+		if (name) declared.set(name, (declared.get(name) ?? new Set()).add(value.trim()))
+	}
+	const flat = [...declared.values()].every((values) => values.size === 1)
+	const hoisted = [...declared].map(([name, values]) => `const ${name} = ${[...values][0]}`)
+	const body = flat
+		? [hoisted.join("\n"), ...kept.run.map((code) => code.split("\n").filter((l) => !DECLARE.test(l)).join("\n"))].filter((c) => c.trim()).map(indent).join("\n\n")
+		: kept.run.map(block).join("\n\n")
 	const used = TOOLS.filter((t) => kept.run.some((code) => new RegExp(`\\b${t}\\(`).test(code)))
 	const size = viewport.width === 1280 && viewport.height === 720 ? "" : `\tviewport: ${JSON.stringify(viewport)},\n`
 	return `// ${about}
@@ -246,7 +259,7 @@ ${size}${mask.length ? `\tmask: ${JSON.stringify(mask)},\n` : ""}	async open({ p
 ${kept.open.map(indent).join("\n")}
 	},
 	async run({ ${["page", ...used].join(", ")} }) {
-${kept.run.map(block).join("\n\n")}
+${body}
 	},
 }
 `
