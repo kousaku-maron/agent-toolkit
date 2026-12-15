@@ -9,7 +9,8 @@
 (*   LoadFiles      precheck.run: read decisions.json and observed.json    *)
 (*   ReadNotion     precheck.list_tickets: the scope view (status, editor) *)
 (*   ReadGitHub     precheck.read_universe, then the pure part of the run: *)
-(*                  model.detect, settle (model.edited_after), undone,     *)
+(*                  model.detect, settle (model.edited_after, uncertain),  *)
+(*                  undone,                                                *)
 (*                  plan_fixes, model.fix_cause, model.fix_mode            *)
 (*   Journal        precheck.journal_to: pending write into observed.json  *)
 (*   ReRead         notion_adapter.set_status: read the page again         *)
@@ -47,16 +48,21 @@ SetTo(g)   == IF g = "open" THEN "InReview" ELSE "Done"
 Keys   == {k \in Gh \X Statuses : k[2] \notin Allowed(k[1])}
 NoKey  == <<"-", "-">>
 KeyOf(g, s) == IF s \in Allowed(g) THEN NoKey ELSE <<g, s>>
-Causes == {"github_moved", "owner_changed", "other_changed"}
+Causes == {"github_moved", "owner_changed", "other_changed", "unknown"}
+\* model.fix_mode: an unknown cause asks when any cause fixes, else notifies
 Mode(c) == CASE c = "github_moved"  -> ModeGithubMoved
              [] c = "owner_changed" -> ModeOwnerChanged
              [] c = "other_changed" -> ModeOtherChanged
+             [] c = "unknown"       -> IF {ModeGithubMoved, ModeOwnerChanged, ModeOtherChanged} = {"notify"}
+                                       THEN "notify" ELSE "ask"
 CauseOf(p) == IF p = "owner" THEN "owner_changed" ELSE "other_changed"
+PersonCauses == {"owner_changed", "other_changed"}
 
-\* model.fix_cause. The "last edit may be harvest's own write" branch is left
-\* out: a status that differs from one harvest recorded was edited after it.
-FixCause(s, prev, editor) ==
-    IF s = prev THEN "github_moved" ELSE CauseOf(editor)
+\* model.fix_cause. An uncertain status record (settle) gives unknown. The "last
+\* edit may be harvest's own write" branch is left out: a status that differs
+\* from one harvest recorded was edited after it.
+FixCause(s, prev, uncertain, editor) ==
+    IF uncertain THEN "unknown" ELSE IF s = prev THEN "github_moved" ELSE CauseOf(editor)
 
 VARIABLES
     status, editor, edits, gh,   \* Notion (edits: last_edited_time as a count) and GitHub
@@ -168,10 +174,12 @@ ReadNotion(i) ==
                        ![i].setter = setter]
     /\ UNCHANGEDExceptRun
 
-\* precheck.settle: a pending write is done when the ticket shows its status or
-\* the page was edited after the write began (model.edited_after), else it never
-\* happened and the status before it comes back
-Landed(w, at, s, e, k) == s = SetTo(k[1]) \/ e > at[k]
+\* precheck.settle: a pending write is done when the ticket shows its status, or
+\* another status after an edit since the write began (model.edited_after; undone
+\* then takes it as set back). Otherwise the status before it comes back; when the
+\* page was edited since, the write is uncertain: it may never have landed.
+Landed(w, at, s, e, k) == s = SetTo(k[1]) \/ (e > at[k] /\ s # k[2])
+Uncertain(w, at, s, e) == {k \in Keys : w[k] = "pending" /\ ~Landed(w, at, s, e, k) /\ e > at[k]}
 Settled(w, at, s, e) == [k \in Keys |-> IF w[k] = "pending" THEN (IF Landed(w, at, s, e, k) THEN "done" ELSE "-")
                                          ELSE w[k]]
 SettledStatus(w, at, s, e, prev) ==
@@ -186,14 +194,16 @@ ReadGitHub(i) ==
            k      == KeyOf(g, m.s)
            settled == Settled(m.obsWrites, m.obsAt, m.s, m.edits)
            prev   == SettledStatus(m.obsWrites, m.obsAt, m.s, m.edits, m.obsStatus)
+           unsure == Uncertain(m.obsWrites, m.obsAt, m.s, m.edits)
            \* precheck.undone: a written drift that is back means a person changed the
-           \* status back; its write record and its seen entry go, so it is new again
+           \* status back. It and each uncertain drift lose their write record and
+           \* seen entry, so they are new again.
            undone == k # NoKey /\ settled[k] = "done"
            wrote  == IF undone THEN [settled EXCEPT ![k] = "-"] ELSE settled
-           seenR  == IF undone THEN [m.seen EXCEPT ![k] = "-"] ELSE m.seen
+           seenR  == [j \in Keys |-> IF (undone /\ j = k) \/ j \in unsure THEN "-" ELSE m.seen[j]]
            new    == k # NoKey /\ seenR[k] = "-"
            cause  == IF k = NoKey THEN "github_moved"
-                     ELSE IF new THEN FixCause(m.s, prev, m.e) ELSE seenR[k]
+                     ELSE IF new THEN FixCause(m.s, prev, unsure # {}, m.e) ELSE seenR[k]
            \* plan_fixes: an answer of fix for a drift that is gone
            gone   == \E j \in Keys : j # k /\ m.fixes[j] = "fix" /\ seenR[j] # "-" /\ wrote[j] = "-"
            done   == k # NoKey /\ wrote[k] # "-"
@@ -213,8 +223,9 @@ ReadGitHub(i) ==
                                     !.event = event,
                                     !.wroteK = IF k = NoKey THEN "-" ELSE wrote[k]]]
           /\ pc' = [pc EXCEPT ![i] = IF write THEN "journal" ELSE "commitPending"]
-          /\ selfAsPerson' = (selfAsPerson \/ (new /\ cause # "github_moved" /\ m.setter = "harvest"))
-          /\ wrongPerson' = (wrongPerson \/ (new /\ cause # "github_moved" /\ m.setter \in People
+          \* only a cause that names a person: unknown names no one
+          /\ selfAsPerson' = (selfAsPerson \/ (new /\ cause \in PersonCauses /\ m.setter = "harvest"))
+          /\ wrongPerson' = (wrongPerson \/ (new /\ cause \in PersonCauses /\ m.setter \in People
                                                  /\ cause # CauseOf(m.setter)))
     /\ UNCHANGED <<notion, files, crashes, statusEdits, bodyEdits,
                    ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, lastWriteKey, toldKey,

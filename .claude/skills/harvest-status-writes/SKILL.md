@@ -29,7 +29,7 @@ Read every result with the `/statechart` skill, and pass it `view.mjs` as the vi
 | `NoOverwriteOfFreshEdit` | harvest does not replace a status a person set since harvest last looked, unless `fix_status` is `auto` for that person's cause | A person's decision is undone without anyone being asked |
 | `NoStaleAnswer` | A write made on the owner's answer lands only on the status the answer was about, with no write by harvest since | An old "fix" undoes a later edit |
 | `NoDoubleWrite` | harvest writes one drift once | The same fix is written twice |
-| `NoSelfAsPerson` | harvest never takes its own write for a person's edit | harvest asks about its own write, or under `auto` writes again |
+| `NoSelfAsPerson` | harvest never takes its own write for a person's edit; an `unknown` cause names no one | harvest asks about its own write, or under `auto` writes again |
 | `RightPerson` | The cause names the person who changed the status | The other person's status is handled under the owner's `fix_status` |
 | `DriftNotLeft` | A drift goes away, or the owner is told about it | The ticket stays wrong and nobody knows |
 
@@ -58,24 +58,23 @@ Each config stays under 40,000 states and 30 seconds. A rule that holds under a 
 Each line below is a `breaks` row of `expected.tsv`, at the sync commit. Every config without the gap holds every other rule.
 
 - **The gap** (`Gap`: `NoOverwriteOfFreshEdit`). The PR lands. harvest reads In review and decides to write Done. It reads the page again and sees In review. Someone sets Blocked. harvest writes Done over it. `NoGap` holds the same rule, so the gap alone causes this. This is a known limit: Notion has no conditional write.
-- **A write that never landed, then a body edit** (`CrashAnywhere`: `NoSelfAsPerson`). harvest notes a write in `observed.json` and dies before `set_status`. Someone edits the page body. `settle` sees an edit after the write began and takes the write as landed, and `undone` then takes the status, still the one before the write, as set back by a person. The cause names the body's editor, and harvest asks instead of writing. This is the safe side, but the cause is wrong: when harvest wrote the status before, harvest asks about its own write. A write that landed and was then set back looks the same to the code.
 - **The last editor is not the status editor** (`Editor` and `CrashAnywhere`: `RightPerson`). Someone else sets In review, and the owner edits the page body. `last_edited_by` names the owner, so the cause is `owner_changed`. The README documents this limit.
 
-Fixed at `2277e3e`, each shown by a check that breaks when the fix is taken out of the model: the crash between `seen.json` and `observed.json` (`save`), the crash after the write and a revert (`model.edited_after` in `settle`), overlapping runs (`state_lock`), and a revert right after harvest's write that nobody was told about (`undone`).
+Fixed at `2277e3e`, each shown by a check that breaks when the fix is taken out of the model: the crash between `seen.json` and `observed.json` (`save`), the crash after the write and a revert (`model.edited_after` in `settle`), overlapping runs (`state_lock`), and a revert right after harvest's write that nobody was told about (`undone`). Fixed at `f84856c`: a write that never landed, then a body edit. The ticket still shows the status before the write, so `settle` cannot tell a write that never landed from one set back, and the cause is `unknown` instead of the body's editor.
 
 ## Code map and coverage
 
 The header of `HarvestStatus.tla` maps each action to the code. Code that the model covers:
 
-- `orca/automations/harvest/scripts/precheck.py`: `main` (the lock), `state_lock`, `run`, `save`, `plan_fixes`, `apply_fixes`, `journal_to`, `settle`, `undone`, `next_statuses`, and the reads in `plan` and `list_tickets`
+- `orca/automations/harvest/scripts/precheck.py`: `main` (the lock), `state_lock`, `run`, `save`, `plan_fixes`, `apply_fixes`, `journal_to`, `settle` (with its uncertain writes), `undone`, `next_statuses`, and the reads in `plan` and `list_tickets`
 - `orca/automations/harvest/scripts/model.py`: `detect` (the `status_mismatch` key), `edited_after`, `fix_cause`, `fix_mode`
 - `orca/automations/harvest/scripts/ledger.py`: `answer_fix`
 - `orca/automations/harvest/scripts/notion_adapter.py`: `Notion.set_status`
 
-Sync commit: `2277e3e` ("Close four races in harvest's status writes found by the TLA+ model"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
+Sync commit: `f84856c` ("Name no one when a dead run's write cannot be told from a revert"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
 
 ```bash
-git log --oneline 2277e3e..HEAD -- orca/automations/harvest/scripts/
+git log --oneline f84856c..HEAD -- orca/automations/harvest/scripts/
 ```
 
 Every commit this prints may need the model updated.
@@ -99,7 +98,8 @@ If the real code does not do what the path says, the model is wrong until you pr
 - An intended fix turns a `breaks` row into `holds`. Edit `expected.tsv` in the same change, and say which path the fix closes.
 - Check that a property can still fail. Each of these takes one fix back out of the model, and the config named after it breaks:
   - drop `~new` and the `fixesOcc` check from `fix` (before `c1a6ae9`): `Base` breaks `NoStaleAnswer`;
-  - drop `e > at[k]` from `Landed` (no `edited_after`): `CrashAfterWrite` breaks `NoOverwriteOfFreshEdit`;
+  - drop the `e > at[k]` clause from `Landed` and make `Uncertain` empty (`settle` before `2277e3e`): `CrashAfterWrite` breaks `NoOverwriteOfFreshEdit`. Either change alone still holds, because the other path asks;
+  - make `Landed` count any edit since the write began (`s = SetTo(k[1]) \/ e > at[k]`, before `f84856c`): `CrashAnywhere` breaks `NoSelfAsPerson`;
   - drop the `Others(i)` line from `Start` (no lock): `Overlap` breaks `NoOverwriteOfFreshEdit`, `NoSelfAsPerson`, and `NoStaleAnswer` within seconds, and then searches past 10 million states for the rest, so stop it there;
   - set `undone` to `FALSE`: `NoGap` breaks `DriftNotLeft`;
   - commit `observed.json` before `seen.json`, with the `ackVer` lines on the run's last step, and crash before `commitSeen`: `CrashBetweenFiles` breaks `NoOverwriteOfFreshEdit`.
