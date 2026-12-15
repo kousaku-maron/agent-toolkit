@@ -7,8 +7,8 @@ An Automation in which an Orca Bot answers a Slack thread for you, for a while, 
 Like the stand Hierophant Green, which stretches a thin thread of itself far from its user, it stays in a Slack thread while you are away. The command that registers a thread is named after its attack, Emerald Splash.
 
 - You register a thread with `/emerald-splash <thread link>`. A registration ends at its deadline (default 5 hours, at most 14 days), or when you stop it.
-- A precheck (no LLM) runs every minute. It reads a thread on every run while the thread is busy, and every 5 minutes once it goes quiet. It wakes the agent when the thread has a message posted after the registration that the agent has not answered, from anyone, you included.
-- The agent reads the whole thread and answers, as you, only the new messages that clearly call for an answer, such as a question or a request, all in one reply. It posts nothing for thanks, an acknowledgment, a report, people talking among themselves, or your own messages, and marks them handled.
+- A precheck (no LLM) runs every minute. It reads a thread on every run while the thread is busy, and every 5 minutes once it goes quiet. It wakes the agent when the thread has a message posted after the registration that the agent has not answered, from anyone. Your own messages count only when `reply_to_owner` is on.
+- The agent reads the whole thread and answers, as you, only the new messages that clearly call for an answer, such as a question or a request, all in one reply. It posts nothing for thanks, an acknowledgment, a report, or people talking among themselves, and marks them handled.
 - Its own replies never wake it. The adapter returns the ts of each reply, and the precheck skips those messages. When Slack's answer names no ts, it handles every message up to the post's time, and skips the first later message whose text matches the reply.
 - It posts only as a reply in a registered thread before its deadline. One function, `post_refusal` in `scripts/hierophant.py`, decides this right before every post.
 
@@ -29,6 +29,7 @@ The owner types these in the bot's chat. The model never runs the skill by itsel
 | Deadline | 5 hours | A duration (`90m`, `3h`, `2d`) or a date and time. At most 14 days |
 | Note | none | Overrides how it answers in this thread, such as a tone, a topic to leave alone, or who handles what |
 | Consult bot | none | A bot to ask when the records do not answer a question (`bot:<id>`) |
+| Replies to the owner | config `reply_to_owner` | Whether your own messages are answered in this thread. Say so in the command; `--reply-to-owner yes\|no` overrides the config. `list` shows which holds |
 
 Registering a thread again replaces its registration, so that is how you extend one. An extension keeps the registration time, so no message posted before it is skipped. A new thread is refused while `max_active` registrations (default 5) are active. `list` shows each registration and the time left.
 
@@ -36,7 +37,7 @@ Registering a thread again replaces its registration, so that is how you extend 
 
 The agent follows `skills/hierophant-green/SKILL.md`. A registration's note overrides these defaults.
 
-- It answers the messages that call for an answer in one reply: only what was asked, briefly, and never mentioning a bot or an AI. A question you post yourself is for someone else, so it does not answer it.
+- It answers the messages that call for an answer in one reply: only what was asked, briefly, and never mentioning a bot or an AI. Your own messages wake it and get an answer only when `reply_to_owner` is on for the thread (it is off by default). Off, a question you post is taken as one for someone else.
 - For what needs your judgment, is not in any record, promises a date, or changes who does what, it replies only that you will check and answer later. It then puts the question on the thread's Orca item as Needs you.
 - When it does not know and the registration has a consult bot, it asks that bot and answers after the reply arrives. The precheck does not wake it for that thread while it waits (2 hours).
 - When a registration expires, it comments once on the thread's Orca item.
@@ -83,6 +84,8 @@ Edit `<bot home>/config/hierophant-green.yaml`. The comments in `config.example.
 | `slack.adapter` | none (required) | `codex`, `orca`, or the path of your own adapter |
 | `slack.codex.home` | Codex's default | The `CODEX_HOME` of the Codex the `codex` adapter starts |
 | `slack.codex.link_name` | Codex's only Slack account | The name of Codex's Slack connector account |
+| `owner_ids` | none (required) | Your Slack user ids |
+| `reply_to_owner` | `"false"` | `"true"`: your own messages wake the agent too, and it answers those that clearly call for an answer. A registration can override it |
 | `ignore_users` | none | Slack user ids whose messages never wake the agent. With the `orca` adapter, put the bot's user id here: `orca slack post` may answer before the reply has a ts |
 | `max_active` | `"5"` | The most registrations that can be active at once |
 | `poll.quiet_after` | `"5m"` | A thread with no new message seen for this long is quiet |
@@ -120,7 +123,7 @@ All are in `<bot home>/state/hierophant-green/`.
 
 | File | Written by | Holds |
 |---|---|---|
-| `threads.json` | `/emerald-splash` (`scripts/register.py`) only | The registrations: `id`, `workspace`, `channel`, `thread_ts`, `url`, `expires_at`, `note`, `consult`, `created_at` (the registration time; messages before it are never answered) |
+| `threads.json` | `/emerald-splash` (`scripts/register.py`) only | The registrations: `id`, `workspace`, `channel`, `thread_ts`, `url`, `expires_at`, `note`, `consult`, `reply_to_owner` (`null` follows the config), `created_at` (the registration time; messages before it are never answered) |
 | `progress.json` | the precheck and the agent's `state.py` and `slack.py`, holding `lock` | Per registration: `read_at`, `changed_at` (when a new message was last seen), `complete`, `rate_limited`, `backoff_until`, `error`, `woke_ts` (the newest message that woke the agent), `handled_ts`, `posted` (the ts of its latest replies), `unmatched_reply` (a reply posted with no ts, until a read shows it), `consult_until`, `expiry_reported` |
 | `mirror/<id>.json` | the precheck and `slack.py read`, holding `lock` | The thread's messages read so far |
 | `pending.json` | the precheck; `state.py done` deletes it | The threads that woke the agent, with the messages that woke it, and the registrations that expired. While it is younger than 20 minutes, the precheck wakes nobody. `slack.py read` and `post` touch it, so a long run is not taken for dead |

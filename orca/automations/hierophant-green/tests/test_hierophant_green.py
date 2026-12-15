@@ -44,9 +44,10 @@ class Home(unittest.TestCase):
         self.config(max_active=5)
         self.threads({})
 
-    def config(self, max_active):
+    def config(self, max_active, reply_to_owner="true"):
         with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
             f.write(f'slack:\n  adapter: "{os.path.join(HERE, "fake_slack.py")}"\nignore_users:\n  - "{BOT}"\n'
+                    f'owner_ids:\n  - "{OWNER}"\nreply_to_owner: "{reply_to_owner}"\n'
                     f'max_active: "{max_active}"\n')
 
     def threads(self, threads, no_ts=False):
@@ -328,7 +329,7 @@ sys.exit(subprocess.run([sys.executable, {os.path.join(HERE, "fake_slack.py")!r}
 """)
         os.chmod(bad, 0o755)
         with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
-            f.write(f'slack:\n  adapter: "{bad}"\n')
+            f.write(f'slack:\n  adapter: "{bad}"\nowner_ids:\n  - "{OWNER}"\n')
         self.ok("register.py", "add", link(1))
         self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
         woke, r = self.woke()
@@ -346,7 +347,7 @@ print(json.dumps({{"messages": [], "next_cursor": "1700000000.000100"}}))
 """)
         os.chmod(stuck, 0o755)
         with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
-            f.write(f'slack:\n  adapter: "{stuck}"\n')
+            f.write(f'slack:\n  adapter: "{stuck}"\nowner_ids:\n  - "{OWNER}"\n')
         r = self.precheck()
         self.assertIn("does not move", r.stderr)
 
@@ -419,6 +420,45 @@ print(json.dumps({{"messages": [], "next_cursor": "1700000000.000100"}}))
         self.ok("state.py", "ack-expired", ID)
         self.assertEqual(self.state("threads.json"), expired)
         self.assertNotEqual(before, expired)
+
+
+class ReplyToOwner(Home):
+    """config reply_to_owner (default false) and /emerald-splash --reply-to-owner decide whether the owner's own
+    messages wake the agent."""
+
+    def owner_writes(self):
+        self.threads({ID: [PARENT, msg(1, OWNER, "Can someone check the numbers?")]})
+        return self.precheck().returncode == 0
+
+    def test_by_default_the_owners_messages_wake_nobody_but_the_others_do(self):
+        self.config(max_active=5, reply_to_owner="false")
+        self.ok("register.py", "add", LINK)
+        self.assertFalse(self.owner_writes())
+        self.assertIn("replies to the owner: no (config)", self.ok("register.py", "list").stdout)
+        self.threads({ID: [PARENT, msg(1, OWNER, "Can someone check?"), msg(2, ALICE, "Which ones?")]})
+        self.assertEqual(self.precheck().returncode, 0)
+        [entry] = self.state("pending.json")["threads"]
+        self.assertEqual(([m["text"] for m in entry["new"]], entry["reply_to_owner"]), (["Which ones?"], False))
+
+    def test_a_registration_can_turn_it_on(self):
+        self.config(max_active=5, reply_to_owner="false")
+        self.ok("register.py", "add", LINK, "--reply-to-owner", "yes")
+        self.assertTrue(self.owner_writes())
+        self.assertTrue(self.state("pending.json")["threads"][0]["reply_to_owner"])
+        self.assertRegex(self.ok("register.py", "list").stdout, r"(?m)replies to the owner: yes$")  # not "(config)"
+
+    def test_a_registration_can_turn_it_off(self):
+        self.ok("register.py", "add", LINK, "--reply-to-owner", "no")
+        self.assertFalse(self.owner_writes())
+        self.ok("register.py", "add", LINK)  # registered again without it: the config's true applies
+        self.assertTrue(self.owner_writes())
+
+    def test_refuses_a_value_that_is_not_yes_or_no(self):
+        r = self.run_script("register.py", "add", LINK, "--reply-to-owner", "maybe")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("yes or no", r.stderr)
+        self.config(max_active=5, reply_to_owner="sometimes")
+        self.assertIn("reply_to_owner: yes or no", self.precheck().stderr)
 
 
 class Config(Home):

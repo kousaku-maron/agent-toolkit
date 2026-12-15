@@ -9,6 +9,12 @@ slack:
     home: ""                        # CODEX_HOME this bot uses. Empty means Codex's default
     link_name: ""                   # Name of Codex's Slack connector. Empty uses Codex's only account
 
+owner_ids:                          # Required. The owner's Slack user ids
+  - "U00000000"
+reply_to_owner: "false"             # "true": the owner's own messages wake the agent too, and it answers those
+                                    # that clearly call for an answer. /emerald-splash ... --reply-to-owner
+                                    # yes|no overrides it for one thread
+
 ignore_users: []                    # Slack user ids whose messages never wake the agent.
                                     # With the orca adapter, put the bot's user id here, such as:
                                     # ignore_users:

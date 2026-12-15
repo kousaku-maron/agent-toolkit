@@ -89,6 +89,8 @@ def remaining(expires_at, at):
 class Config:
     adapter: str             # "codex", "orca", or an executable's path
     ignore_users: frozenset  # Slack user ids whose messages never wake the agent, such as the bot's own
+    owner_ids: frozenset     # the owner's Slack user ids
+    reply_to_owner: bool     # whether the owner's own messages wake the agent; a registration can override it
     codex_home: str
     link_name: str
     max_active: int
@@ -104,6 +106,29 @@ def section(data, key, problems, prefix=""):
     return value
 
 
+def user_ids(data, key, problems, required=False):
+    value = data.get(key) or []
+    if not isinstance(value, list) or not all(isinstance(u, str) and u for u in value) or (required and not value):
+        problems.append(f"{key}: a list of {'one or more ' if required else ''}Slack user ids")
+        return frozenset()
+    return frozenset(value)
+
+
+def parse_yes_no(value, what):
+    """True or False from a config or command value: true/false or yes/no."""
+    text = str(value).strip().lower()
+    if text in ("true", "yes"):
+        return True
+    if text in ("false", "no"):
+        return False
+    raise Problem(f"{what}: yes or no (true or false), not {value!r}")
+
+
+def reply_to_owner(cfg, reg):
+    """Whether the owner's own messages in this registration's thread wake the agent and may be answered."""
+    return cfg.reply_to_owner if reg.get("reply_to_owner") is None else reg["reply_to_owner"]
+
+
 def load_config(home):
     path = os.path.join(home, CONFIG_REL)
     try:
@@ -115,15 +140,18 @@ def load_config(home):
         raise Problem(f"{path}: {e}") from None
     if not isinstance(data, dict):
         raise Problem(f"{path}: not a mapping")
-    problems = [f"{k}: unknown key" for k in data if k not in ("slack", "max_active", "poll", "ignore_users")]
+    known = ("slack", "max_active", "poll", "ignore_users", "owner_ids", "reply_to_owner")
+    problems = [f"{k}: unknown key" for k in data if k not in known]
     slack, poll = section(data, "slack", problems), section(data, "poll", problems)
     codex = section(slack, "codex", problems, "slack.")
     problems += [f"slack.{k}: unknown key" for k in slack if k not in ("adapter", "codex")]
     problems += [f"slack.codex.{k}: unknown key" for k in codex if k not in ("home", "link_name")]
-    ignore = data.get("ignore_users") or []
-    if not isinstance(ignore, list) or not all(isinstance(u, str) and u for u in ignore):
-        problems.append("ignore_users: a list of Slack user ids")
-        ignore = []
+    ignore, owners = user_ids(data, "ignore_users", problems), user_ids(data, "owner_ids", problems, required=True)
+    try:
+        to_owner = parse_yes_no(data.get("reply_to_owner") or "false", "reply_to_owner")
+    except Problem as e:
+        problems.append(str(e))
+        to_owner = False
     adapter = slack.get("adapter") or ""
     if not adapter:
         problems.append("slack.adapter: missing (codex, orca, or an executable's path)")
@@ -141,7 +169,7 @@ def load_config(home):
             problems.append(f"poll.{key}: {e}")
     if problems:
         raise Problem(f"{path}: " + "; ".join(problems))
-    return Config(adapter, frozenset(ignore), codex.get("home") or "", codex.get("link_name") or "", max_active,
+    return Config(adapter, ignore, owners, to_owner, codex.get("home") or "", codex.get("link_name") or "", max_active,
                   quiet.get("quiet_after", DEFAULT_QUIET_AFTER), quiet.get("quiet_every", DEFAULT_QUIET_EVERY))
 
 

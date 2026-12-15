@@ -16,7 +16,7 @@ The Automation runs with `--results-to none`, so your final message reaches no o
 
 Run `python3 S/state.py show`. If `pending` is null (a manual Run now does not run the precheck), run `python3 S/precheck.py --home .`. Exit 1 means nothing to do: finish. Exit 0: run `show` again.
 
-`pending` has `threads` (each with its `id`, its `registration`, and the new messages as `new`) and `expired` (registrations whose deadline passed).
+`pending` has `threads` (each with its `id`, its `registration`, the new messages as `new`, and `reply_to_owner`) and `expired` (registrations whose deadline passed).
 
 ## 1. Report each expiry once
 
@@ -28,7 +28,7 @@ For each entry in `threads`, run `python3 S/slack.py read <id>`. It prints the w
 
 ## 3. Decide what to answer, and write one reply
 
-Answer only the messages in `new` that clearly call for an answer from the owner, such as a question or a request. Do not answer thanks, an acknowledgment, a report, or people talking among themselves. Do not answer the owner's own messages either: a question the owner posts is for someone else, not for you to answer.
+Answer only the messages in `new` that clearly call for an answer from the owner, such as a question or a request. Do not answer thanks, an acknowledgment, a report, or people talking among themselves. Answer the owner's own messages only when the entry's `reply_to_owner` is true, and then only those that clearly call for an answer. When it is false, `new` holds none of them, and a question the owner posts is for someone else, not for you.
 
 - When nothing in `new` calls for an answer, post nothing. Run `python3 S/state.py handled <id>` so that those messages do not wake you again, and go to the next thread.
 - When several messages call for one, answer them together in one reply, as the owner would.

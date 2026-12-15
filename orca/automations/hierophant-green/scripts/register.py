@@ -2,12 +2,14 @@
 """The registrations behind /emerald-splash. The only writer of state/hierophant-green/threads.json.
 
     register.py [--home DIR] add <thread link> [--for 5h | --until ISO-8601] [--note TEXT] [--consult bot:<id>]
+                                               [--reply-to-owner yes|no]
     register.py [--home DIR] stop <thread link>
     register.py [--home DIR] list
 
 add registers a thread, or replaces its registration, until --for from now (default 5h, at most 14d) or
 --until. The agent answers the messages posted after the thread was registered; replacing a registration that
-is still active keeps that time. It refuses a new thread when max_active registrations are active.
+is still active keeps that time. It refuses a new thread when max_active registrations are active. --reply-to-owner overrides config
+reply_to_owner for this thread.
 Registrations that expired more than a day ago are dropped when this writes. Exit 0 done; 1 refused; 2 usage.
 """
 import datetime
@@ -59,7 +61,7 @@ def kept(threads, at):
 
 def add(home, args, at):
     cfg = hierophant.load_config(home)
-    opts, rest = options(args, ("--for", "--until", "--note", "--consult"))
+    opts, rest = options(args, ("--for", "--until", "--note", "--consult", "--reply-to-owner"))
     if len(rest) != 1:
         raise Problem("add takes one thread link")
     workspace, channel, thread_ts = hierophant.parse_thread_link(rest[0])
@@ -72,6 +74,8 @@ def add(home, args, at):
     reg = {"id": reg_id, "workspace": workspace, "channel": channel, "thread_ts": thread_ts,
            "url": f"https://{workspace}.slack.com/archives/{channel}/p{thread_ts.replace('.', '')}",
            "expires_at": hierophant.iso(deadline(opts, at)), "note": opts.get("--note", ""), "consult": consult,
+           "reply_to_owner": (hierophant.parse_yes_no(opts["--reply-to-owner"], "--reply-to-owner")
+                              if "--reply-to-owner" in opts else None),
            "created_at": old["created_at"] if old and hierophant.is_active(old, at) else hierophant.iso(at)}
     threads = [r for r in threads if r["id"] != reg_id]
     active = [r for r in threads if hierophant.is_active(r, at)]
@@ -98,12 +102,15 @@ def stop(home, args, at):
 
 
 def show(home, at):
+    cfg = hierophant.load_config(home)
     threads = hierophant.load_threads(home)
     if not threads:
         print("no thread is registered")
     for r in threads:
         left = hierophant.remaining(r["expires_at"], at)
+        owner = "yes" if hierophant.reply_to_owner(cfg, r) else "no"
         print(f"{r['url']}  {left if left == 'expired' else left + ' left'} (until {r['expires_at']})"
+              + f"  replies to the owner: {owner}{'' if r.get('reply_to_owner') is not None else ' (config)'}"
               + (f"  consult: {r['consult']}" if r.get("consult") else "")
               + (f"  note: {r['note']}" if r.get("note") else ""))
     return 0

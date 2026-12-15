@@ -33,7 +33,7 @@ def make_home(registered=True, expired=False):
     home = tempfile.mkdtemp()
     os.makedirs(os.path.join(home, "config"))
     with open(os.path.join(home, "config", "hierophant-green.yaml"), "w") as f:
-        f.write('slack:\n  adapter: "codex"\n  codex:\n    link_name: "Example"\n')
+        f.write('slack:\n  adapter: "codex"\n  codex:\n    link_name: "Example"\nowner_ids:\n  - "UOWNER"\n')
     if registered:
         at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=-1 if expired else 1)
         hierophant.write_json(hierophant.state_path(home, "threads.json"), {"threads": [
