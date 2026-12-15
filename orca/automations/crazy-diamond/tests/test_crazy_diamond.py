@@ -4,6 +4,8 @@ Every test runs the real scripts as subprocesses in a temporary bot home with th
 and asserts exit codes, state files, and output. Run: python3 -m unittest discover -s tests
 (tests/test-crazy-diamond.sh).
 """
+import datetime
+import fcntl
 import json
 import os
 import shutil
@@ -21,7 +23,13 @@ OTHER_REPO = "example-org/example-lib"
 
 
 def base_config():
-    return {"repositories": [REPO], "max_parallel_workers": "2", "state_dir": "state/crazy-diamond"}
+    return {"repositories": [REPO], "max_parallel_workers": "2", "quiet_minutes": "0",
+            "state_dir": "state/crazy-diamond"}
+
+
+def minutes_ago(n):
+    return (datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+            - datetime.timedelta(minutes=n)).isoformat()
 
 
 def to_yaml(value, indent=0):
@@ -49,11 +57,11 @@ def check(name, conclusion="FAILURE"):
 
 
 def pr_node(number, repo=REPO, sha="sha1", mergeable="MERGEABLE", checks=(), comments=(), reviews=(), threads=(),
-            labels=(), draft=False, head=None):
+            labels=(), draft=False, head=None, base_sha="base1"):
     return {
         "number": number, "url": f"https://github.com/{repo}/pull/{number}", "title": f"PR {number}",
         "isDraft": draft, "mergeable": mergeable, "headRefName": head or f"feature/{number}", "headRefOid": sha,
-        "baseRefName": "main", "repository": {"nameWithOwner": repo},
+        "baseRefName": "main", "baseRef": {"target": {"oid": base_sha}}, "repository": {"nameWithOwner": repo},
         "labels": {"nodes": [{"name": n} for n in labels]},
         "commits": {"nodes": [{"commit": {"oid": sha, "statusCheckRollup": {
             "state": "FAILURE" if checks else "SUCCESS", "contexts": {"nodes": list(checks)}}}}]},
@@ -123,7 +131,7 @@ class BotHome(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         claimed = self.run_script("state.py", "claim")
         self.assertEqual(claimed.returncode, 0, claimed.stderr)
-        self.run_script("state.py", "release")
+        self.run_script("state.py", "finish")
         return json.loads(claimed.stdout)["events"]
 
     def assert_quiet(self):
@@ -131,6 +139,36 @@ class BotHome(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIsNone(self.state_file("pending.json"))
         return r
+
+    def edit_state(self, name, change):
+        data = self.state_file(name)
+        change(data)
+        with open(os.path.join(self.state, name), "w") as f:
+            json.dump(data, f)
+
+    def route_all(self):
+        claimed = self.run_script("state.py", "claim")
+        self.assertEqual(claimed.returncode, 0, claimed.stderr)
+        routes = []
+        for ev in json.loads(claimed.stdout)["events"]:
+            r = self.run_script("state.py", "route", ev["key"])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            routes.append(json.loads(r.stdout))
+        self.run_script("state.py", "finish")
+        return routes
+
+    def start_all(self):
+        started = []
+        while True:
+            r = self.run_script("state.py", "next")
+            if r.returncode == 1:
+                return started
+            self.assertEqual(r.returncode, 0, r.stderr)
+            rec = json.loads(r.stdout)
+            n = len(started) + 1
+            ok = self.run_script("state.py", "started", rec["key"], "--item", str(n), "--dispatch", f"ctx_{n}")
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            started.append(rec)
 
 
 class Events(BotHome):
@@ -335,6 +373,8 @@ class Stops(BotHome):
                     dict(base_config(), actions={"conflict": "rebase"}),
                     dict(base_config(), actions={"deploy": "notify"}),
                     dict(base_config(), max_parallel_workers="0"),
+                    dict(base_config(), quiet_minutes="-1"),
+                    dict(base_config(), quiet_minutes="x"),
                     dict(base_config(), exclude={"drafts": "maybe"})):
             self.write_config(cfg)
             r = self.precheck()
@@ -343,6 +383,7 @@ class Stops(BotHome):
         os.remove(os.path.join(self.home, "config", "crazy-diamond.yaml"))
         self.assertEqual(self.precheck().returncode, 10)
         self.assertEqual(self.run_script("state.py", "next").returncode, 10)
+        self.assertEqual(self.run_script("state.py", "hold", REPO, "1", "--for", "1h").returncode, 10)
 
 
 class Busy(BotHome):
@@ -380,29 +421,6 @@ class Busy(BotHome):
 
 class Workers(BotHome):
     """max_parallel_workers is 2."""
-
-    def route_all(self):
-        claimed = self.run_script("state.py", "claim")
-        self.assertEqual(claimed.returncode, 0, claimed.stderr)
-        routes = []
-        for ev in json.loads(claimed.stdout)["events"]:
-            r = self.run_script("state.py", "route", ev["key"])
-            self.assertEqual(r.returncode, 0, r.stderr)
-            routes.append(json.loads(r.stdout))
-        self.run_script("state.py", "release")
-        return routes
-
-    def start_all(self):
-        started = []
-        while True:
-            r = self.run_script("state.py", "next")
-            if r.returncode == 1:
-                return started
-            rec = json.loads(r.stdout)
-            n = len(started) + 1
-            ok = self.run_script("state.py", "started", rec["key"], "--item", str(n), "--dispatch", f"ctx_{n}")
-            self.assertEqual(ok.returncode, 0, ok.stderr)
-            started.append(rec)
 
     def test_two_of_three_start_and_the_third_waits_until_one_is_done(self):
         self.set_prs(*(pr_node(n, mergeable="CONFLICTING") for n in (1, 2, 3)))
@@ -454,6 +472,208 @@ class Workers(BotHome):
         self.assertEqual(self.run_script("state.py", "route", "nope").returncode, 1)
         self.assertEqual(self.run_script("state.py", "done", f"{REPO}#9").returncode, 1)
         self.assertEqual(self.run_script("state.py", "started", f"{REPO}#9").returncode, 2)
+
+
+class QuietWindow(BotHome):
+    """quiet_minutes is 15, and PR 1 and PR 2 have been still for longer."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(dict(base_config(), quiet_minutes="15"))
+        self.settle()
+
+    def settle(self):
+        """Backdates every PR's last move past the quiet window."""
+        def backdate(heads):
+            for entry in heads["prs"].values():
+                entry["moved_at"] = minutes_ago(16)
+        self.edit_state("heads.json", backdate)
+
+    def test_a_conflict_on_a_moving_head_fires_once_it_settles(self):
+        self.set_prs(pr_node(1, sha="sha2", mergeable="CONFLICTING"), pr_node(2))
+        self.assert_quiet()
+        self.assertEqual(self.state_file("heads.json")["prs"][f"{REPO}#1"]["head_sha"], "sha2")
+        self.assert_quiet()
+        self.settle()
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["pr"]["key"], ev["pr"]["head_sha"]), ("conflict", f"{REPO}#1", "sha2"))
+        self.assert_quiet()
+
+    def test_a_base_move_defers_too(self):
+        self.set_prs(pr_node(1, base_sha="base2", mergeable="CONFLICTING"), pr_node(2))
+        self.assert_quiet()
+        self.settle()
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["pr"]["base_sha"]), ("conflict", "base2"))
+
+    def test_a_comment_and_a_ci_failure_on_a_moving_pr_fire_after_it_settles(self):
+        self.set_prs(pr_node(1, sha="sha2", comments=[comment("C1")], checks=[check("lint")]), pr_node(2))
+        self.assert_quiet()
+        self.settle()
+        self.assertEqual(sorted(e["kind"] for e in self.events()), ["ci_failed", "comment"])
+
+    def test_a_conflict_that_cleared_while_moving_does_not_fire(self):
+        self.set_prs(pr_node(1, sha="sha2", mergeable="CONFLICTING"), pr_node(2))
+        self.assert_quiet()
+        self.set_prs(pr_node(1, sha="sha3"), pr_node(2))
+        self.assert_quiet()
+        self.settle()
+        self.assert_quiet()
+
+    def test_a_conflict_that_clears_while_moving_is_recorded_clear(self):
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2))
+        self.events()
+        self.set_prs(pr_node(1, sha="sha2"), pr_node(2))
+        self.assert_quiet()
+        self.assertEqual(self.state_file("seen.json")["prs"][f"{REPO}#1"]["mergeable"], "MERGEABLE")
+        self.settle()
+        self.set_prs(pr_node(1, sha="sha2", mergeable="CONFLICTING"), pr_node(2))
+        [ev] = self.events()
+        self.assertEqual(ev["kind"], "conflict")
+
+    def test_a_new_pr_is_deferred(self):
+        self.set_prs(pr_node(1), pr_node(2), pr_node(3, mergeable="CONFLICTING"))
+        self.assert_quiet()
+        self.settle()
+        [ev] = self.events()
+        self.assertEqual(ev["pr"]["key"], f"{REPO}#3")
+
+    def test_next_skips_a_moving_pr_and_starts_it_once_it_settles(self):
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2, mergeable="CONFLICTING"))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.set_prs(pr_node(1, sha="sha2", mergeable="CONFLICTING"), pr_node(2, mergeable="CONFLICTING"))
+        self.assertEqual(self.precheck().returncode, 0, "PR 2 can start")
+        self.assertEqual(self.state_file("pending.json")["workers"],
+                         {"running": 0, "queued": 2, "max": 2, "startable": 1})
+        self.run_script("state.py", "claim")
+        self.run_script("state.py", "finish")
+        self.assertEqual([r["key"] for r in self.start_all()], [f"{REPO}#2"])
+        r = self.run_script("state.py", "next")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("1 queued, none can start: 0 held, 1 moving", r.stderr)
+        self.settle()
+        [rec] = self.start_all()
+        self.assertEqual((rec["key"], rec["head_sha"], rec["base_ref"], rec["base_sha"]),
+                         (f"{REPO}#1", "sha2", "main", "base1"))
+
+
+class Holds(BotHome):
+    def hold(self, *args):
+        return self.run_script("state.py", "hold", *args)
+
+    def release(self, *args):
+        r = self.run_script("state.py", "release", *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_a_hold_by_number_defers_events_until_released(self):
+        r = self.hold(REPO, "#1", "--for", "2h")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["held"], f"{REPO} 1")
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2, mergeable="CONFLICTING"))
+        self.assertEqual([e["pr"]["key"] for e in self.events()], [f"{REPO}#2"])
+        self.assert_quiet()
+        self.assertEqual(self.release(REPO, "1"), {"released": f"{REPO} 1", "existed": True})
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["pr"]["key"]), ("conflict", f"{REPO}#1"))
+        self.assertEqual(self.release(REPO, "1"), {"released": f"{REPO} 1", "existed": False})
+
+    def test_a_hold_by_branch_glob_defers_only_matching_prs(self):
+        self.assertEqual(self.hold(REPO, "stack/*", "--for", "30m").returncode, 0)
+        self.set_prs(pr_node(1, head="stack/a", mergeable="CONFLICTING"), pr_node(2, mergeable="CONFLICTING"))
+        self.assertEqual([e["pr"]["key"] for e in self.events()], [f"{REPO}#2"])
+
+    def test_a_hold_blocks_next_until_released(self):
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2, mergeable="CONFLICTING"))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.assertEqual(self.hold(REPO, "1", "--for", "1d").returncode, 0)
+        self.assertEqual([r["key"] for r in self.start_all()], [f"{REPO}#2"])
+        r = self.run_script("state.py", "next")
+        self.assertIn("1 queued, none can start: 1 held, 0 moving", r.stderr)
+        self.release(REPO, "1")
+        self.assertEqual([r["key"] for r in self.start_all()], [f"{REPO}#1"])
+
+    def test_bad_hold_arguments_exit_2(self):
+        for args in ((REPO, "1"), (REPO, "1", "--for", "0m"), (REPO, "1", "--for", "5w"), (REPO, "1", "--for", "h"),
+                     (REPO, "#x", "--for", "1h"), ("not-a-repo", "1", "--for", "1h"),
+                     (OTHER_REPO, "1", "--for", "1h")):
+            r = self.hold(*args)
+            self.assertEqual(r.returncode, 2, (args, r.stdout, r.stderr))
+        self.assertIsNone(self.state_file("holds.json"))
+
+    def test_a_hold_on_a_pr_with_a_running_worker_exits_3_and_stays_recorded(self):
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_all()
+        r = self.hold(REPO, "feature/*", "--for", "1h")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["running"], [{"key": f"{REPO}#1", "item": 1}])
+        self.assertIn(f"{REPO} feature/*", self.state_file("holds.json")["holds"])
+        self.set_prs(pr_node(1, mergeable="CONFLICTING", comments=[comment("C1")]), pr_node(2))
+        self.assert_quiet()
+
+
+class HoldExpiry(BotHome):
+    def expire(self):
+        def backdate(holds):
+            for hold in holds["holds"].values():
+                hold["until"] = minutes_ago(1)
+        self.edit_state("holds.json", backdate)
+
+    def route(self, key):
+        r = self.run_script("state.py", "route", key)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)["to"]
+
+    def test_an_expired_hold_tells_the_owner_once_and_lets_the_conflict_fire(self):
+        self.assertEqual(self.run_script("state.py", "hold", REPO, "1", "--for", "1h").returncode, 0)
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2))
+        self.assert_quiet()
+        self.expire()
+        self.assertEqual(self.precheck().returncode, 0)
+        claimed = json.loads(self.run_script("state.py", "claim").stdout)["events"]
+        [expired] = [e for e in claimed if e["kind"] == "hold_expired"]
+        self.assertEqual((expired["action"], expired["hold"]["repo"], expired["hold"]["target"]), ("notify", REPO, "1"))
+        self.assertNotIn("pr", expired)
+        self.assertEqual([e["kind"] for e in claimed if e is not expired], ["conflict"])
+        self.assertEqual(self.route(expired["key"]), "owner")
+        self.assertEqual(self.state_file("holds.json")["holds"], {})
+        self.assertEqual(self.route(expired["key"]), "none")
+        self.run_script("state.py", "finish")
+        self.assert_quiet()
+
+    def test_a_hold_released_or_renewed_before_routing_routes_to_none(self):
+        for target in ("1", "2"):
+            self.assertEqual(self.run_script("state.py", "hold", REPO, target, "--for", "1h").returncode, 0)
+        self.expire()
+        self.assertEqual(self.precheck().returncode, 0)
+        claimed = json.loads(self.run_script("state.py", "claim").stdout)["events"]
+        self.assertEqual(sorted(e["hold"]["target"] for e in claimed), ["1", "2"])
+        self.run_script("state.py", "release", REPO, "1")
+        self.assertEqual(self.run_script("state.py", "hold", REPO, "2", "--for", "1h").returncode, 0)
+        self.assertEqual([self.route(e["key"]) for e in claimed], ["none", "none"])
+        self.assertEqual(list(self.state_file("holds.json")["holds"]), [f"{REPO} 2"])
+        self.run_script("state.py", "finish")
+        self.set_prs(pr_node(1), pr_node(2, mergeable="CONFLICTING"))
+        self.assert_quiet()
+
+
+class Lock(BotHome):
+    def test_state_py_waits_for_the_state_lock(self):
+        with open(os.path.join(self.state, "state.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            p = subprocess.Popen([sys.executable, os.path.join(SCRIPTS, "state.py"), "--home", self.home, "next"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.addCleanup(p.kill)
+            time.sleep(0.5)
+            self.assertIsNone(p.poll(), "state.py next ran while another process held the lock")
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            _, err = p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("no PR is queued", err)
 
 
 class ExampleConfig(unittest.TestCase):

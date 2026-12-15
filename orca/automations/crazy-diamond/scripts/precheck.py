@@ -7,6 +7,9 @@ One `gh api graphql` call reads the newest open PRs you authored in the configur
 a CI failure not reported yet for the head commit, and a new or edited comment each become an event with the
 action the config names. The first run records what is there now and wakes nobody.
 
+A PR that is held (state.py hold) or whose head or base moved within quiet_minutes wakes nobody: its changes
+stay unrecorded and fire on the first run after it settles. A hold that has run out becomes a hold_expired event.
+
 Exit codes: 0 wrote pending.json; 1 nothing to do, busy, or baseline recorded; 2 usage; 10 config;
 11 gh auth; 12 GitHub API or gh failure. A stop (10 and up) is printed as `stopped (<code> <kind>): <message>`
 and written to <state>/stop.json.
@@ -23,7 +26,7 @@ BUSY_PENDING_SECONDS = 15 * 60
 STOP_CODES = {"config": 10, "auth": 11, "api": 12}
 
 PR_FIELDS = f"""
-      number url title isDraft mergeable headRefName headRefOid baseRefName
+      number url title isDraft mergeable headRefName headRefOid baseRefName baseRef {{ target {{ oid }} }}
       repository {{ nameWithOwner }}
       labels(first: 20) {{ nodes {{ name }} }}
       commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state
@@ -66,8 +69,26 @@ def event(pr, kind, action, discriminator, detail):
             "detail": detail}
 
 
-def plan(cfg, viewer, seen_prs, prs):
-    """(events, new seen prs) from the last seen state and the PRs the search returned. Pure: no I/O."""
+def track_heads(prev_heads, prs, now):
+    """heads.json's prs for the PRs the search returned: moved_at is when this triple was first seen."""
+    heads = {}
+    for pr in prs:
+        entry = {"head_sha": pr.head_sha, "base_ref": pr.base_ref, "base_sha": pr.base_sha}
+        prev = prev_heads.get(pr.key) or {}
+        same = all(prev.get(k) == v for k, v in entry.items())
+        heads[pr.key] = dict(entry, moved_at=prev["moved_at"] if same else now.isoformat())
+    return heads
+
+
+def expired_holds(holds, now):
+    return [{"key": f"hold_expired:{hid}@{hold['until']}", "kind": "hold_expired", "action": crazy_diamond.NOTIFY,
+             "hold": {k: hold[k] for k in ("repo", "target", "until", "held_at")}}
+            for hid, hold in sorted(holds.items()) if crazy_diamond.parse_iso(hold["until"]) <= now]
+
+
+def plan(cfg, viewer, seen_prs, prs, blocked=frozenset()):
+    """(events, new seen prs) from the last seen state and the PRs the search returned. A PR key in blocked
+    fires nothing and leaves what would have fired unrecorded. Pure: no I/O."""
     me = crazy_diamond.norm_login(viewer)
     events, new_seen = [], {}
     for pr in prs:
@@ -103,7 +124,12 @@ def plan(cfg, viewer, seen_prs, prs):
             digest = hashlib.sha1(",".join(f"{t['id']}@{t['updated_at']}" for t in targets).encode()).hexdigest()
             found.append(("comment", digest[:12], {"comments": targets}))
 
-        if not crazy_diamond.is_excluded(cfg, pr):
+        excluded = crazy_diamond.is_excluded(cfg, pr)
+        if not excluded and pr.key in blocked:
+            if mergeable == "CONFLICTING":
+                mergeable = prev.get("mergeable", "UNKNOWN")
+            failing, comments = [], prev_comments
+        elif not excluded:
             events += [event(pr, kind, cfg.actions[kind], disc, detail) for kind, disc, detail in found
                        if cfg.actions[kind] != crazy_diamond.IGNORE]
         new_seen[pr.key] = {"url": pr.url, "title": pr.title, "head_sha": pr.head_sha, "mergeable": mergeable,
@@ -158,6 +184,7 @@ def run(cfg, state):
     if busy(state):
         print("busy: a run is in progress or about to start")
         return 1
+    now = crazy_diamond.utcnow()
     query, q, aliases = search_query(cfg)
     try:
         data = crazy_diamond.graphql(query, {"q": q}, repo_aliases=aliases)
@@ -166,15 +193,22 @@ def run(cfg, state):
         if (search.get("issueCount") or 0) > crazy_diamond.MAX_PRS:
             print(f"warning: {search['issueCount']} open PRs; watching the {crazy_diamond.MAX_PRS} most recently updated")
         seen = crazy_diamond.read_json(state.seen)
+        prev_heads = (crazy_diamond.read_json(state.heads) or {}).get("prs") or {}
+        heads = track_heads(prev_heads, prs, now)
+        holds = (crazy_diamond.read_json(state.holds) or {}).get("holds") or {}
         if seen is None:
             _, new_seen = plan(cfg, data["viewer"]["login"], {}, prs)
-            crazy_diamond.write_json(state.seen, {"baseline_at": crazy_diamond.now_iso(), "prs": new_seen})
+            write_heads(state, heads, new_seen)
+            crazy_diamond.write_json(state.seen, {"baseline_at": now.isoformat(), "prs": new_seen})
             print(f"baseline: recorded {len(new_seen)} PRs; only changes from now on wake the agent")
             return 1
-        events, new_seen = plan(cfg, data["viewer"]["login"], seen.get("prs") or {}, prs)
+        blocked = {pr.key for pr in prs if crazy_diamond.blocked(cfg, pr.key, pr.head_ref, heads[pr.key], holds, now)}
+        events, new_seen = plan(cfg, data["viewer"]["login"], seen.get("prs") or {}, prs, blocked)
         confirm_missing(cfg, seen.get("prs") or {}, new_seen)
     except crazy_diamond.GhError as e:
         raise Stop(e.kind, e.message) from None
+    heads = {**prev_heads, **heads}  # a PR the search missed that is still open keeps its entry
+    events += expired_holds(holds, now)
 
     stale = (crazy_diamond.read_json(state.pending) or {}).get("events", [])
     keys = {e["key"] for e in events}
@@ -182,20 +216,28 @@ def run(cfg, state):
 
     workers = crazy_diamond.live_workers(crazy_diamond.read_json(state.workers, {}) or {}, new_seen)
     running = sum(1 for r in workers.values() if r.get("state") == crazy_diamond.RUNNING)
-    queued = sum(1 for r in workers.values() if r.get("state") == crazy_diamond.QUEUED)
-    startable = min(queued, max(0, cfg.max_parallel_workers - running))
+    queued = {k: r for k, r in workers.items() if r.get("state") == crazy_diamond.QUEUED}
+    ready = [k for k, r in queued.items()
+             if not crazy_diamond.blocked(cfg, k, r["head_ref"], heads.get(k), holds, now)]
+    startable = min(len(ready), max(0, cfg.max_parallel_workers - running))
     seen = dict(seen, prs=new_seen)
+    # heads.json first: a crash before seen.json must not leave state.py next gating on an older moved_at
+    write_heads(state, heads, new_seen)
     if not events and not startable:
         crazy_diamond.write_json(state.seen, seen)
         crazy_diamond.remove(state.pending)
         print("nothing to do")
         return 1
     crazy_diamond.write_json(state.pending, {"generated_at": crazy_diamond.now_iso(), "events": events,
-                                   "workers": {"running": running, "queued": queued,
+                                   "workers": {"running": running, "queued": len(queued),
                                                "max": cfg.max_parallel_workers, "startable": startable}})
     crazy_diamond.write_json(state.seen, seen)  # after pending.json: a crash in between repeats events, never loses them
     print(f"pending: {len(events)} events, {startable} queued to start -> {state.pending}")
     return 0
+
+
+def write_heads(state, heads, new_seen):
+    crazy_diamond.write_json(state.heads, {"prs": {k: heads[k] for k in new_seen if k in heads}})
 
 
 def record_stop(state, stop):

@@ -3,8 +3,10 @@
 Python standard library only. Every script takes --home DIR (the bot home, default: the current
 directory) and reads <home>/config/crazy-diamond.yaml.
 """
+import contextlib
 import dataclasses
 import datetime
+import fcntl
 import fnmatch
 import json
 import os
@@ -20,6 +22,7 @@ from yaml_subset import YamlError, parse_yaml  # noqa: E402
 CONFIG_REL = os.path.join("config", "crazy-diamond.yaml")
 DEFAULT_STATE_DIR = os.path.join("state", "crazy-diamond")
 DEFAULT_MAX_PARALLEL_WORKERS = 2
+DEFAULT_QUIET_MINUTES = 15
 QUEUED, RUNNING = "queued", "running"  # workers.json record["state"]
 
 KINDS = ("conflict", "ci_failed", "comment")
@@ -56,10 +59,13 @@ class Config:
     comment_authors: tuple   # normalized logins; empty = everyone but the viewer
     actions: dict            # kind -> action
     max_parallel_workers: int
+    quiet_minutes: int       # a PR whose head or base moved this recently wakes nobody; 0 = off
     state_dir: str
 
 
-_KNOWN = {"repositories", "exclude", "comment_authors", "actions", "max_parallel_workers", "state_dir"}
+_KNOWN = {"repositories", "exclude", "comment_authors", "actions", "max_parallel_workers", "quiet_minutes",
+          "state_dir"}
+REPO_RE = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 
 
 def norm_login(login):
@@ -94,7 +100,7 @@ def parse_config(data, home):
     if not repos:
         problems.append("repositories: list at least one OWNER/REPO")
     problems.extend(f"repositories: not OWNER/REPO: {r}" for r in repos
-                    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", r))
+                    if not re.fullmatch(REPO_RE, r))
 
     exclude = mapping("exclude", ("labels", "branches", "drafts"))
     drafts = exclude.get("drafts") or "false"
@@ -113,6 +119,11 @@ def parse_config(data, home):
         problems.append(f"max_parallel_workers: must be a whole number of 1 or more, not {max_workers}")
         max_workers = str(DEFAULT_MAX_PARALLEL_WORKERS)
 
+    quiet = data.get("quiet_minutes") or str(DEFAULT_QUIET_MINUTES)
+    if not isinstance(quiet, str) or not quiet.isdigit():
+        problems.append(f"quiet_minutes: must be a whole number of 0 or more, not {quiet}")
+        quiet = str(DEFAULT_QUIET_MINUTES)
+
     state_dir = data.get("state_dir") or DEFAULT_STATE_DIR
     if not isinstance(state_dir, str):
         problems.append("state_dir: must be a path")
@@ -128,6 +139,7 @@ def parse_config(data, home):
         comment_authors=tuple(norm_login(a) for a in strings(data.get("comment_authors"), "comment_authors")),
         actions=actions,
         max_parallel_workers=int(max_workers),
+        quiet_minutes=int(quiet),
         state_dir=os.path.join(home, state_dir),
     )
 
@@ -186,6 +198,7 @@ class PR:
     head_ref: str
     head_sha: str
     base_ref: str
+    base_sha: str    # the base branch's tip; empty when GitHub returns no baseRef
     labels: tuple
     failing: tuple   # Check, sorted by name, failing on head_sha
     comments: tuple  # Comment
@@ -193,7 +206,7 @@ class PR:
     def to_dict(self):
         return {"key": self.key, "repo": self.repo, "number": self.number, "url": self.url, "title": self.title,
                 "head_ref": self.head_ref, "base_ref": self.base_ref, "head_sha": self.head_sha,
-                "is_draft": self.is_draft}
+                "base_sha": self.base_sha, "is_draft": self.is_draft}
 
 
 def _nodes(value):
@@ -234,6 +247,7 @@ def parse_pr(node):
               title=node.get("title", ""), is_draft=bool(node.get("isDraft")),
               mergeable=node.get("mergeable") or "UNKNOWN", head_ref=node.get("headRefName", ""),
               head_sha=node.get("headRefOid", ""), base_ref=node.get("baseRefName", ""),
+              base_sha=((node.get("baseRef") or {}).get("target") or {}).get("oid") or "",
               labels=tuple(n.get("name", "") for n in _nodes(node.get("labels"))),
               failing=_failing(node), comments=_comments(node))
 
@@ -242,6 +256,37 @@ def is_excluded(cfg, pr):
     return (any(lab in cfg.exclude_labels for lab in pr.labels)
             or any(fnmatch.fnmatchcase(pr.head_ref, glob) for glob in cfg.exclude_branches)
             or (cfg.exclude_drafts and pr.is_draft))
+
+
+# ---------------------------------------------------------------- holds and the quiet window
+
+def hold_id(repo, target):
+    return f"{repo} {target}"
+
+
+def parse_target(text):
+    """A hold target: a PR number (a leading # dropped) or a glob on the head branch; None when empty."""
+    if text.startswith("#"):
+        return text[1:] if text[1:].isdigit() else None
+    return text or None
+
+
+def hold_matches(hold, repo, number, head_ref):
+    target = hold["target"]
+    return hold["repo"] == repo and (str(number) == target if target.isdigit()
+                                     else fnmatch.fnmatchcase(head_ref, target))
+
+
+def blocked(cfg, pr_key, head_ref, heads_entry, holds, now):
+    """Why no worker may start on this PR now, or None. holds is holds.json's {id: hold}; heads_entry is
+    the PR's heads.json entry (None when there is none)."""
+    repo, number = pr_key.rsplit("#", 1)
+    for _, hold in sorted(holds.items()):
+        if now < parse_iso(hold["until"]) and hold_matches(hold, repo, number, head_ref):
+            return f"held: {hold['repo']} {hold['target']} until {hold['until']}"
+    if heads_entry and now < parse_iso(heads_entry["moved_at"]) + datetime.timedelta(minutes=cfg.quiet_minutes):
+        return f"moving: head or base moved at {heads_entry['moved_at']}"
+    return None
 
 
 # ---------------------------------------------------------------- gh
@@ -296,8 +341,21 @@ def graphql(query, variables=None, repo_aliases=None, missing_ok=False):
 class State:
     def __init__(self, state_dir):
         self.dir = state_dir
-        for name in ("seen", "workers", "pending", "processing", "stop"):
+        for name in FILES:
             setattr(self, name, os.path.join(state_dir, f"{name}.json"))
+        self.lock = os.path.join(state_dir, "state.lock")
+
+
+FILES = ("seen", "heads", "holds", "workers", "pending", "processing", "stop")
+
+
+@contextlib.contextmanager
+def locked(state):
+    """Holds <state>/state.lock exclusively: state.py's read-modify-write of workers.json and holds.json."""
+    os.makedirs(state.dir, exist_ok=True)
+    with open(state.lock, "a", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def read_json(path, default=None):
@@ -325,8 +383,16 @@ def remove(path):
         pass
 
 
+def utcnow():
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+
+
 def now_iso():
-    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
+    return utcnow().isoformat()
+
+
+def parse_iso(text):
+    return datetime.datetime.fromisoformat(text)
 
 
 def live_workers(workers, seen_prs):
