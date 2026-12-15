@@ -8,6 +8,8 @@ set -euo pipefail
 # TLC action names, in order.
 #
 #   check.sh [CONFIG ...]    (default: every config, such as Base or Gap)
+#   check.sh --jar           prints the path of tla2tools.jar, downloaded if
+#                            missing, and runs nothing (test_oracle.py uses it)
 #
 # TLC is tla2tools.jar TLA_VERSION, downloaded once into <repo>/.cache/tla/
 # (gitignored) and checked against TLA_SHA256. Needs java on PATH.
@@ -44,6 +46,11 @@ fetch_tlc() {
 }
 
 command -v java >/dev/null 2>&1 || { echo "java is not on PATH; install a JDK 11 or later" >&2; exit 1; }
+if [[ "${1:-}" == --jar ]]; then
+  fetch_tlc >&2
+  echo "$JAR"
+  exit 0
+fi
 fetch_tlc
 
 WORK="$(mktemp -d)"

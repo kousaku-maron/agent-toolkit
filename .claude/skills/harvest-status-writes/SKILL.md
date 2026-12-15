@@ -105,6 +105,7 @@ If the real code does not do what the path says, the model is wrong until you pr
 ## Changing the model
 
 - Change the model when the code changes. Never weaken a property or a bound to make a rule hold.
+- Then run `orca/automations/harvest/tests/test-harvest.sh`. Its `test_oracle.py` runs the real code in random scenarios and asks TLC whether this model can take the same steps (`orca/automations/harvest/tests/oracle/HarvestStatusTrace.tla` maps them). A trace it rejects is a difference between the model and the code.
 - An intended fix turns a `breaks` row into `holds`. Edit `expected.tsv` in the same change, and say which path the fix closes.
 - Check that a property can still fail. Each of these takes one guard back out of the model, and the config named after it breaks:
   - drop `~new` and the `fixesOcc` check from `fix` (before `c1a6ae9`): `Base` breaks `NoStaleAnswer`;

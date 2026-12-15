@@ -10,11 +10,16 @@ from the listed status), "edits" ([{id, at, by, from?, status?}]: the version hi
 with the status before and after for a status edit), "history_from" (the earliest time `history` reads back to;
 a `since` before it gets that as "since"), "history_unreadable" (a reason: `history` gives no changes), "fail"
 ({op: {"kind", "message"}} or {op: "crash"}), "no_next_cursor" (true: a view page that has more gives no cursor),
-"budget_pages" (the time budget runs out after this many pages: `list` returns complete false), and
-"kill_after_write" (true: a set_status that writes kills the process that called it, as a crash would), and
-"write_lost" (true: a set_status that writes leaves nothing in the version history, as a write Notion never took).
-Each op is appended to the log as {"op", "payload", "at"}, and a set_status that writes as {"op": "wrote"} too:
-the owner's edit in the version history. A write never changes a listed status; a test does that.
+"budget_pages" (the time budget runs out after this many pages: `list` returns complete false),
+"kill_after_write" (true: a set_status that writes kills the process that called it, as a crash would),
+"write_lost" (true: a set_status that writes leaves nothing in the version history, as a write Notion never took),
+"late_edit" ({"id", "by", "status"}: a person sets the status after the view was read, as the first `history` call
+sees it; the listed status stays, so pair it with "moved"), and "edit_at_write" ({"by", "status", "when"}: a person
+sets the status of the ticket a set_status writes, "before" its write and after its read again, or "after" its write
+and before it returns).
+Each op is appended to the log as {"op", "payload", "at"}, a set_status that writes as {"op": "wrote"} too:
+the owner's edit in the version history, and the edit of a late_edit or an edit_at_write as {"op": "edited"}.
+A write never changes a listed status; a test does that.
 `list` reads the tickets in the view (in_view defaults to true) through notion_codex's query_rows, page_size rows at
 a time.
 """
@@ -83,14 +88,22 @@ def history(fx, since):
         return {"since": "", "reason": fx["history_unreadable"]}
     start = max(when(since), when(fx.get("history_from") or since))
     edits = list(fx.get("edits", []))
-    if os.path.exists(os.environ["FAKE_TRACKER_LOG"]):
-        with open(os.environ["FAKE_TRACKER_LOG"], encoding="utf-8") as f:
-            for line in f:
-                call = json.loads(line)
-                if call["op"] == "wrote":
-                    p = call["payload"]
-                    edits.append({"id": p["id"], "at": call["at"], "by": fx.get("self", ""), "from": p["from"],
-                                  "status": p["status"]})
+    with open(os.environ["FAKE_TRACKER_LOG"], encoding="utf-8") as f:
+        calls = [json.loads(line) for line in f]
+    late = fx.get("late_edit")
+    if late and not any(c["op"] == "edited" and c["payload"].get("late") for c in calls):
+        listed = next(t["status"] for t in fx["tickets"] if t["id"] == late["id"])
+        call = {"op": "edited", "payload": dict(late, **{"from": listed, "late": True}), "at": stamp()}
+        calls.append(call)
+        with open(os.environ["FAKE_TRACKER_LOG"], "a", encoding="utf-8") as f:
+            f.write(json.dumps(call) + "\n")
+    for call in calls:
+        p = call["payload"]
+        if call["op"] == "wrote":
+            edits.append({"id": p["id"], "at": call["at"], "by": fx.get("self", ""), "from": p["from"],
+                          "status": p["status"]})
+        elif call["op"] == "edited":
+            edits.append({"id": p["id"], "at": call["at"], "by": p["by"], "from": p["from"], "status": p["status"]})
     tickets = {}
     for e in sorted((e for e in edits if when(e["at"]) > start), key=lambda e: when(e["at"])):
         row = tickets.setdefault(e["id"], {"began": None, "status": None, "editors": set()})
@@ -142,8 +155,16 @@ def main(argv):
         now = fx.get("moved", {}).get(payload["id"], tickets[payload["id"]]["status"])
         out = {"ok": True} if now == payload["from"] else {"ok": False, "status": now}
         if out["ok"] and not fx.get("write_lost"):
+            edit = fx.get("edit_at_write")
+            person = edit and {"id": payload["id"], "by": edit["by"], "status": edit["status"]}
+            steps = [{"op": "wrote", "payload": payload}]
+            if edit and edit["when"] == "before":
+                steps.insert(0, {"op": "edited", "payload": dict(person, **{"from": payload["from"]})})
+            elif edit:
+                steps.append({"op": "edited", "payload": dict(person, **{"from": payload["status"]})})
             with open(os.environ["FAKE_TRACKER_LOG"], "a", encoding="utf-8") as f:
-                f.write(json.dumps({"op": "wrote", "payload": payload, "at": stamp()}) + "\n")
+                for step in steps:
+                    f.write(json.dumps(dict(step, at=stamp())) + "\n")
         if out["ok"] and fx.get("kill_after_write"):
             os.kill(os.getppid(), signal.SIGKILL)
     else:

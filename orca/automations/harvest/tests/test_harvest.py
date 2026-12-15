@@ -859,6 +859,24 @@ class FixStatusTest(FixStatusHome):
         self.assertEqual((ev["action"], ev["cause"]), ("ask", "owner_changed"))
         self.assertEqual(len(self.writes()), 1)
 
+    # precheck.plan_fixes compares times in whole seconds; the model compares first_seen tokens
+    @unittest.expectedFailure
+    def test_an_answer_given_in_the_second_the_drift_came_back_does_not_carry_over(self):
+        self.edit("In review", OWNER)
+        key = f"status_mismatch:{T1}:draft:In review"
+        self.events()
+        self.ledger("fix", key)
+        self.edit("In progress", OTHER)  # the drift goes away before the write
+        self.events()
+        self.edit("In review", OWNER)  # and comes back: a new drift, a new question
+        self.events()
+        decisions = self.read("decisions")  # as when all of it happens within one second
+        decisions["fixes"][key]["at"] = self.read("seen")["drifts"][key]["first_seen"]
+        with open(os.path.join(self.state, "decisions.json"), "w", encoding="utf-8") as f:
+            json.dump(decisions, f)
+        self.events()
+        self.assertEqual(self.writes(), [])
+
     def test_the_owner_answering_keep_writes_nothing(self):
         self.edit("In review", OWNER)
         key = f"status_mismatch:{T1}:draft:In review"
@@ -1017,6 +1035,29 @@ class FixStatusTest(FixStatusHome):
         ev = self.events()[f"status_mismatch:{T1}:landed:In review"]
         self.assertEqual((ev["action"], ev["cause"]), ("ask", "other_changed"))
         self.assertEqual(len(self.writes()), 1)
+
+    # the Gap row of .claude/skills/harvest-status-writes/expected.tsv: Notion has no conditional write
+    @unittest.expectedFailure
+    def test_a_status_set_between_the_read_again_and_the_write_is_not_lost_silently(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.tracker["edit_at_write"] = {"by": OTHER, "status": "Archived", "when": "before"}
+        self.assertEqual(self.events(), {})
+        del self.tracker["edit_at_write"]
+        self.landed("Done")  # harvest's write lands last, over Archived
+        self.assertTrue(self.events(), "Archived was overwritten with Done, and nobody was told")
+
+    def test_a_status_set_between_the_write_and_its_record_names_no_one(self):
+        # HarvestStatus.tla's counterexample when FixCause does not check that the history shows the status:
+        # the write's record time misses the owner's edit, and the edit after the record is someone else's
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.tracker["edit_at_write"] = {"by": OWNER, "status": "Archived", "when": "after"}
+        self.assertEqual(self.events(), {})
+        del self.tracker["edit_at_write"]
+        self.landed("Archived")
+        self.edit_title(OTHER)
+        ev = self.events()[f"status_mismatch:{T1}:landed:Archived"]
+        self.assertEqual((ev["action"], ev["cause"], ev.get("cause_detail")),
+                         ("ask", "unknown", "the version history shows no change to this status since the last run"))
 
     def test_an_answer_given_after_the_status_changed_is_not_acted_on(self):
         self.config["status_map"]["all_closed"] = {"allowed": ["Archived"], "set_to": "Archived"}
