@@ -114,7 +114,7 @@ harvest は `status_mismatch` と `all_prs_closed` を、チケットのステ�
 orca/automations/harvest/install.sh ~/.orca/bots/<bot> --bot "<ボットの名前>" --set timezone=Asia/Tokyo
 ```
 
-- `<bot home>/skills/harvest` と `<bot home>/scripts/harvest` に、このフォルダへのリンクを作る。
+- このフォルダの `skills/harvest/SKILL.md` を読ませる `<bot home>/skills/harvest/SKILL.md` を書き、`<bot home>/scripts/harvest` にこのフォルダの `scripts/` へのリンクを作る。
 - `<bot home>/config/harvest.yaml` がなければ、`config.example.yaml` をコピーする。
 - `automation.json` と `prompt.md` から、Automation「Harvest」を無効の状態でボットに登録する。渡したタイムゾーンで 15 分ごとに動き、precheck の制限時間は 300 秒（トラッカーの呼び出しは毎回 Codex を起動する）、`--results-to none`。`--set schedule=<cron>` で時刻を変えられる。
 - 何度実行しても同じ結果になる。リンク以外のファイルがすでにある場所には書かない。ボットに同じ名前の Automation があれば、新しく足さずにそれを使う。オプションは[インストーラー](../../README.ja.md#automation-を入れる)にある。

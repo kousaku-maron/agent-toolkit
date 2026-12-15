@@ -55,6 +55,22 @@ class Sandbox(unittest.TestCase):
         return subprocess.run([os.path.join(AUTOMATIONS, part, "install.sh"), self.home, "--bot", BOT, *args],
                               capture_output=True, text=True, env=self.env, stdin=stdin)
 
+    def assert_skill_stub(self, source):
+        """Orca offers a bot a skill only when its folder and SKILL.md are real, not links."""
+        folder = os.path.join(self.home, "skills", os.path.basename(source))
+        stub = os.path.join(folder, "SKILL.md")
+        self.assertFalse(os.path.islink(folder), folder)
+        self.assertTrue(os.path.isdir(folder), folder)
+        self.assertFalse(os.path.islink(stub), stub)
+        self.assertTrue(os.path.isfile(stub), stub)
+        with open(os.path.join(source, "SKILL.md")) as f:
+            original = f.read()
+        with open(stub) as f:
+            text = f.read()
+        frontmatter = original[:original.index("\n---\n") + 5]
+        self.assertTrue(text.startswith(frontmatter), text)
+        self.assertIn(f"Read `{os.path.join(source, 'SKILL.md')}` and follow it.", text)
+
     def snapshot(self):
         out = {}
         for root, dirs, files in os.walk(self.home):
@@ -75,7 +91,7 @@ class FirstInstall(Sandbox):
             self.assertEqual(r.returncode, 0, r.stderr)
             a = install.load_automation(os.path.join(AUTOMATIONS, part))
             for skill in os.listdir(os.path.join(AUTOMATIONS, part, "skills")):
-                self.assertTrue(os.path.isfile(os.path.join(self.home, "skills", skill, "SKILL.md")))
+                self.assert_skill_stub(os.path.join(AUTOMATIONS, part, "skills", skill))
             self.assertEqual(os.path.realpath(os.path.join(self.home, "scripts", part)),
                              os.path.realpath(os.path.join(AUTOMATIONS, part, "scripts")))
             self.assertTrue(os.path.isfile(os.path.join(self.home, "config", f"{part}.yaml")))
@@ -140,7 +156,15 @@ class FirstInstall(Sandbox):
         os.makedirs(os.path.join(self.home, "skills", "aerosmith"))
         r = self.install("aerosmith", "--set", "timezone=UTC")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("is not a link", r.stderr)
+        self.assertIn("is not a skill stub this installer wrote", r.stderr)
+
+    def test_refuses_to_replace_a_linked_skill(self):
+        os.makedirs(os.path.join(self.home, "skills"))
+        os.symlink(os.path.join(AUTOMATIONS, "aerosmith", "skills", "aerosmith"),
+                   os.path.join(self.home, "skills", "aerosmith"))
+        r = self.install("aerosmith", "--set", "timezone=UTC")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is not a skill stub this installer wrote", r.stderr)
 
 
 class Reinstall(Sandbox):
@@ -160,6 +184,20 @@ class Reinstall(Sandbox):
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.read_state(), state)
+
+    def test_a_changed_frontmatter_is_rewritten_and_the_rest_kept(self):
+        self.assertEqual(self.install("hierophant-green", "--set", "timezone=UTC").returncode, 0)
+        stub = os.path.join(self.home, "skills", "emerald-splash", "SKILL.md")
+        with open(stub) as f:
+            current = f.read()
+        with open(stub, "w") as f:
+            f.write(current.replace("description:", "description: old", 1))
+        r = self.install("hierophant-green")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"updated       {stub}", r.stdout)
+        with open(stub) as f:
+            self.assertEqual(f.read(), current)
+        self.assertIn(f"ok            {os.path.join(self.home, 'skills', 'hierophant-green', 'SKILL.md')}", r.stdout)
 
     def hand_made(self, **fields):
         record = {"id": "hand-1", "name": "Notion tickets, by hand", "prompt": "/aerosmith\nAlso read the notes.",
