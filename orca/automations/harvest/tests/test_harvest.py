@@ -1218,7 +1218,7 @@ def skill_home(*skills):
     return home
 
 
-EXAMPLE_SKILLS = ("example-create-ticket", "example-announce")
+EXAMPLE_SKILLS = ("example-create-ticket", "example-announce", "example-draft-status-fix")
 
 
 class ExampleConfigTest(unittest.TestCase):
@@ -1236,7 +1236,9 @@ class ExampleConfigTest(unittest.TestCase):
         self.assertEqual(cfg.fix_status, {"github_moved": "auto", "owner_changed": "ask", "other_changed": "ask"})
         self.assertEqual({h.name: (h.when, h.skill, h.then) for h in cfg.hooks.values()},
                          {"create-ticket": ("answer", "example-create-ticket", "announce-ticket"),
-                          "announce-ticket": ("after_hook", "example-announce", "")})
+                          "announce-ticket": ("after_hook", "example-announce", ""),
+                          "draft-status-fix": ("after_write", "example-draft-status-fix", "announce-status-fix"),
+                          "announce-status-fix": ("after_hook", "example-announce", "")})
         self.assertEqual([(i.label, i.user, i.kinds) for i in cfg.ignored_setters],
                          [("teammate", "0" * 32, ("status_mismatch",))])
 
