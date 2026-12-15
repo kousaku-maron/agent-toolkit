@@ -5,6 +5,7 @@ directory) and reads <home>/config/harvest.yaml.
 """
 import dataclasses
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -42,11 +43,19 @@ FIXABLE = ("status_mismatch", "all_prs_closed")
 # Why a fixable drift is there, decided against the status the last run saw (model.fix_cause).
 GITHUB_MOVED, OWNER_CHANGED, OTHER_CHANGED, UNKNOWN_CAUSE = "github_moved", "owner_changed", "other_changed", "unknown"
 FIX_CAUSES = (GITHUB_MOVED, OWNER_CHANGED, OTHER_CHANGED)
+# Only an ignored setter (ignored_setters) edited the ticket: harvest writes nothing and tells no one.
+IGNORED_SETTER = "ignored_setter"
 AUTO, ASK = "auto", "ask"
 FIX_MODES = (AUTO, ASK, NOTIFY)
 MASTERS = {"existence": ("github", "tracker"), "status": ("github_pr",), "link": ("github",)}
 DEFAULT_MASTERS = {"existence": "github", "status": "github_pr", "link": "github"}
-LATER_KEYS = ("ignored_setters", "create", "hooks", "holds", "digest")
+LATER_KEYS = ("create", "holds", "digest")
+# When a hook runs: after the owner picks its option on a drift, or after the hook whose `then` names it succeeded
+# and the owner picked its option on that hook's draft.
+ANSWER, AFTER_HOOK = "answer", "after_hook"
+HOOK_WHENS = (ANSWER, AFTER_HOOK)
+LATER_HOOK_WHENS = ("detect", "after_write")
+NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
 AUTH_MARKS = ("gh auth login", "HTTP 401", "Bad credentials")  # read on stderr only: stdout carries bodies
 
@@ -77,6 +86,32 @@ class StatusRule:
 
 
 @dataclasses.dataclass(frozen=True)
+class Hook:
+    """A bot home skill the agent runs for a drift once the owner picks `option` (ledger.py answer)."""
+    name: str
+    when: str          # ANSWER | AFTER_HOOK
+    kinds: tuple       # the drift kinds it is offered for (ANSWER only)
+    option: str        # the --option the agent offers the owner
+    skill: str         # <home>/skills/<skill>/SKILL.md
+    args: dict         # passed through to the skill
+    then: str          # "" or the name of an AFTER_HOOK hook, offered after this one succeeds
+
+
+@dataclasses.dataclass(frozen=True)
+class IgnoredSetter:
+    """Someone whose status edits harvest stays silent about, for the drift its filters match."""
+    label: str
+    user: str            # user_id()
+    kinds: tuple         # a subset of FIXABLE
+    ticket_states: tuple  # () matches any
+    statuses: tuple      # () matches any; the ticket's status now
+
+    def matches(self, kind, ticket_state, status):
+        return (kind in self.kinds and (not self.ticket_states or ticket_state in self.ticket_states)
+                and (not self.statuses or status in self.statuses))
+
+
+@dataclasses.dataclass(frozen=True)
 class Config:
     repositories: tuple       # Repo
     landed_bases: tuple       # compiled regexes
@@ -96,6 +131,8 @@ class Config:
     fix_status: dict          # FIX_CAUSES -> auto | ask | notify
     ask_from: str             # YYYY-MM-DD or ""
     state_dir: str
+    hooks: dict               # name -> Hook
+    ignored_setters: tuple    # IgnoredSetter
 
     def repo(self, name):
         return next((r for r in self.repositories if r.name.lower() == name.lower()), None)
@@ -103,7 +140,7 @@ class Config:
 
 _KNOWN = {
     "": {"repositories", "landed_bases", "follow_parent_pr", "tracker", "masters", "status_map",
-         "untracked_statuses", "actions", "fix_status", "ask_from", "state_dir"},
+         "untracked_statuses", "actions", "fix_status", "ask_from", "state_dir", "hooks", "ignored_setters"},
     "tracker": {"adapter", "codex", "title_property", "status_property", "url_properties", "scope"},
     "tracker.codex": {"home", "link_name", "workspace_name"},
     "tracker.scope": {"view_url"},
@@ -230,8 +267,6 @@ def parse_config(data, home):
             actions[kind] = action
         elif action in (AUTO, ASK):
             problems.append(f"actions.{kind}: {action} is not an action; fix_status chooses auto or ask for status drift")
-        elif isinstance(action, str) and action.startswith("skill:"):
-            problems.append(f"actions.{kind}: {action} is not available in this version; use notify or ignore")
         else:
             problems.append(f"actions.{kind}: {action} is not one of {', '.join(ACTIONS)}")
 
@@ -256,6 +291,9 @@ def parse_config(data, home):
         if view_url and not NOTION_VIEW.fullmatch(view_url):
             problems.append(f"tracker.scope.view_url: not a Notion view URL (view://... or a URL with ?v=): {view_url}")
 
+    hooks = parse_hooks(section("hooks"), home, problems)
+    ignored = parse_ignored_setters(section("ignored_setters"), problems)
+
     cfg = Config(
         repositories=tuple(repos),
         landed_bases=tuple(landed),
@@ -275,10 +313,104 @@ def parse_config(data, home):
         fix_status=fix_status,
         ask_from=ask_from,
         state_dir=os.path.join(home, text("", "state_dir", default=DEFAULT_STATE_DIR)),
+        hooks=hooks,
+        ignored_setters=ignored,
     )
     if problems:
         raise ConfigError("; ".join(problems))
     return cfg
+
+
+def _entry(where, entry, keys, problems):
+    """A hook's or an ignored setter's mapping, with a problem for each key it does not know."""
+    if not isinstance(entry, dict):
+        problems.append(f"{where}: must be a mapping")
+        return {}
+    problems.extend(f"{where}.{k}: unknown key" for k in entry if k not in keys)
+    return entry
+
+
+def _strings(entry, key, where, problems, allowed=None):
+    value = entry.get(key)
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        problems.append(f"{where}.{key}: must be a list of strings")
+        return ()
+    if allowed is not None:
+        problems.extend(f"{where}.{key}: {v} is not one of {', '.join(allowed)}" for v in value if v not in allowed)
+    return tuple(value)
+
+
+def parse_hooks(raw, home, problems):
+    """{name: Hook}. Each hook's skill folder must be in the home; a `then` names an after_hook hook, with no cycle."""
+    hooks = {}
+    for name, entry in raw.items():
+        where = f"hooks.{name}"
+        entry = _entry(where, entry, ("when", "kinds", "option", "skill", "args", "then"), problems)
+        if not NAME_RE.fullmatch(name):
+            problems.append(f"{where}: a hook name is letters, digits, '_', '.', and '-'")
+        when = entry.get("when")
+        if when in LATER_HOOK_WHENS:
+            problems.append(f"{where}.when: {when} is not available in this version")
+        elif when not in HOOK_WHENS:
+            problems.append(f"{where}.when: {when} is not one of {', '.join(HOOK_WHENS)}")
+        kinds = _strings(entry, "kinds", where, problems, allowed=tuple(KINDS))
+        if when == ANSWER and not kinds:
+            problems.append(f"{where}.kinds: list at least one drift kind")
+        if when == AFTER_HOOK and "kinds" in entry:
+            problems.append(f"{where}.kinds: an after_hook hook runs after another hook, not for drift kinds")
+        texts = {}
+        for key in ("option", "skill", "then"):
+            value = entry.get(key) or ""
+            if not isinstance(value, str):
+                problems.append(f"{where}.{key}: must be a string")
+                value = ""
+            if not value and key != "then":
+                problems.append(f"{where}.{key}: missing")
+            texts[key] = value
+        skill = texts["skill"]
+        if skill and not NAME_RE.fullmatch(skill):
+            problems.append(f"{where}.skill: a skill folder name is letters, digits, '_', '.', and '-'")
+        elif skill and not os.path.isfile(os.path.join(home, "skills", skill, "SKILL.md")):
+            problems.append(f"{where}.skill: {os.path.join(home, 'skills', skill, 'SKILL.md')} does not exist")
+        args = entry.get("args") or {}
+        if not isinstance(args, dict) or not all(
+                isinstance(v, str) or (isinstance(v, list) and all(isinstance(x, str) for x in v))
+                for v in args.values()):
+            problems.append(f"{where}.args: must be a mapping of strings or lists of strings")
+            args = {}
+        hooks[name] = Hook(name=name, when=when, kinds=kinds, option=texts["option"], skill=skill, args=args,
+                           then=texts["then"])
+    for hook in hooks.values():
+        if hook.then and (hook.then not in hooks or hooks[hook.then].when != AFTER_HOOK):
+            problems.append(f"hooks.{hook.name}.then: {hook.then} is not an after_hook hook")
+            continue
+        seen, step = {hook.name}, hook
+        while step.then in hooks:
+            step = hooks[step.then]
+            if step.name in seen:
+                problems.append(f"hooks.{hook.name}.then: the chain comes back to {step.name}")
+                break
+            seen.add(step.name)
+    return hooks
+
+
+def parse_ignored_setters(raw, problems):
+    out = []
+    for label, entry in raw.items():
+        where = f"ignored_setters.{label}"
+        entry = _entry(where, entry, ("user", "kinds", "ticket_states", "statuses"), problems)
+        user = entry.get("user")
+        if not isinstance(user, str) or not user_id(user):
+            problems.append(f"{where}.user: missing")
+            user = ""
+        out.append(IgnoredSetter(
+            label=label, user=user_id(user),
+            kinds=_strings(entry, "kinds", where, problems, allowed=FIXABLE) or FIXABLE,
+            ticket_states=_strings(entry, "ticket_states", where, problems, allowed=TICKET_STATES),
+            statuses=_strings(entry, "statuses", where, problems)))
+    return tuple(out)
 
 
 def load_config(home):
@@ -322,6 +454,25 @@ def parse_item_ref(text):
 def github_keys(texts):
     """Lowercased OWNER/REPO#N of every GitHub issue or PR URL in the texts."""
     return {item_key(f"{o}/{r}", int(n)).lower() for t in texts for o, r, n in GITHUB_URL.findall(t or "")}
+
+
+def user_id(value):
+    """A Notion user id without user://, dashes, or case, so get-self, a version history author, and
+    ignored_setters compare."""
+    return str(value or "").replace("user://", "").replace("-", "").lower()
+
+
+def hook_run_id(hook, *parts):
+    """A hook run's id: from (drift key, first_seen) for an answer hook, from the parent run for an after_hook one.
+    The same answer gives the same id; a drift that went away and came back has another first_seen."""
+    return "h" + hashlib.sha1("|".join((hook,) + parts).encode()).hexdigest()[:12]
+
+
+ANSWERED, STARTED, DONE = "answered", "started", "done"  # a hook run's phase in decisions.json
+
+
+def hook_phase(run):
+    return DONE if run.get("done_at") else STARTED if run.get("started_at") else ANSWERED
 
 
 def normalize_ticket_id(value):

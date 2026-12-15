@@ -8,7 +8,8 @@ Orca Bot の Automation で、トラッカーのチケット（まずは Notion�
 
 - precheck（LLM なし）を定期的に動かす。範囲内の issue と PR を GitHub GraphQL の検索で最後のページまで読み、スコープのビューにあるチケットをトラッカーの adapter で読み、issue・PR をそれぞれ高々 1 つのチケットに結びつけ、`existence`・`status`・`link` の 3 つのフィールドでずれを計算する。
 - Automation のエージェントは新しいずれがあるときだけ起きる。`skills/harvest/SKILL.md` に従い、チケットのない item を AI で結びつけてみてから、残りを Orca の item でオーナーに聞く。
-- 書き込むのはチケットのステータスだけ。ステータスのずれの原因ごとに `fix_status` がそう決めているとき、`status_map[<チケットの状態>].set_to` に直す（[チケットのステータスを直す](#チケットのステータスを直す)）。issue・PR や、チケットのほかの部分は変えない。ずれの種類ごとの action は `notify` か `ignore` だけ。
+- harvest 自身が書き込むのはチケットのステータスだけ。ステータスのずれの原因ごとに `fix_status` がそう決めているとき、`status_map[<チケットの状態>].set_to` に直す（[チケットのステータスを直す](#チケットのステータスを直す)）。issue・PR や、チケットのほかの部分は変えない。ずれの種類ごとの action は `notify` か `ignore` だけ。
+- ずれに答えた後のほかの作業（チケットを作るなど）は、bot の home にあるスキルをフックとして名前で指定し、そのスキルが行う（[フック](#フック)）。`ignored_setters` に書いた人のステータスの編集には、harvest は何も言わない（[黙る相手](#黙る相手)）。
 
 ## 結びつき
 
@@ -99,6 +100,72 @@ harvest は `status_mismatch` と `all_prs_closed` を、チケットのステ�
 - 書くのは通常の実行だけ。`--dry-run` は書くはずのものを `write` の行で出力し、shadow 実行は書かない。最初の実行（ベースライン）は見たステータスを記録するだけ。
 - `auto` が働くのは新しいずれだけ。原因を `auto` に変える前に知らせたずれは、知らせたままにする。
 
+## フック
+
+フックは、オーナーが選んだ後にエージェントがずれについて動かす、bot の home のスキル。harvest は汎用の部分だけを持つ。選んだことを記録し、ずれがまだあるかを確かめ、エージェントに 1 度だけ伝える。チケットを作る、チケットに PR のリンクを足す、issue を閉じる、お知らせを投稿する、といった作業はスキルが行う。
+
+```yaml
+hooks:
+  create-ticket:
+    when: "answer"
+    kinds:
+      - "ticket_missing"
+      - "merged_without_ticket"
+    option: "Create a ticket"
+    skill: "example-create-ticket"
+    args:
+      milestone: "2027-Q1"
+    then: "announce-ticket"
+  announce-ticket:
+    when: "after_hook"
+    option: "Post the announcement"
+    skill: "example-announce"
+```
+
+| キー | 意味 |
+|---|---|
+| `when` | `answer`: 種類が `kinds` にあるずれで選択肢に出る。`after_hook`: `then` でこのフックを指すフックが成功した後に選択肢に出る。`detect` と `after_write` はこの版では使えない |
+| `kinds` | `answer` のフックを出すずれの種類。`after_hook` のフックには書かない |
+| `option` | エージェントが案件の Orca item に出す選択肢 |
+| `skill` | `<bot home>/skills/<skill>/SKILL.md` のフォルダ名。ないと precheck は exit code 10 で止まる |
+| `args` | 文字列か文字列の並び。そのままスキルに渡す |
+| `then` | このフックが成功した後に、返した下書きと一緒に出す `after_hook` のフック |
+
+フックの動き方:
+
+1. ずれのイベントの `hooks` に、その種類で出すフックが並ぶ。エージェントは、それぞれの `option` を案件の Orca item に出す。
+2. オーナーが選ぶと、エージェントは `ledger.py answer <event key> <hook>` を記録し、すぐに precheck を動かす。precheck が `busy` なら、次の定期実行が答えを拾う。
+3. ずれが答えたときのままなら、precheck はエージェントに `hook_due` を 1 度伝える。先にずれが消えたか、消えてまた出てきたなら、`hook_outdated` を 1 度伝え、何も動かさない。スコープのビューを一部しか読めなかった実行は、見つからなかったずれへの答えを判定しない。読めなかったチケットは、どの種類のずれも隠すため。全部読めた次の実行が判定する。
+4. エージェントは `ledger.py hook-start <run>` を呼び（イベントの `drift` を実行に残し、`processing.json` を今から作業中にする）、イベントを入力としてスキルに従い、`ledger.py hook-done <run> '<result>'` で終える。結果の `link` はオーナーの結びつきとして記録するので、スキルが作ったチケットで、次の実行からそのずれは消える。
+5. フックが成功し `then` があれば、エージェントは下書きを見せて `then` のフックを出す。選ぶと `ledger.py answer <run> <then のフック>` を記録し、同じように動く。
+
+同じ答えはいつも同じ実行になるので、1 つの答えでフックが動くのは高々 1 度。失敗したフックはオーナーに 1 度伝え、二度と動かさない。スキルの途中でエージェントが止まると、そのイベントは 60 分後にまた届き、`hook-start` は `"resume": true` を返す。スキルは、もう済んだことを確かめてから動く。`hook-start` はこの 60 分を数え直すので、スキルを始めるまでの時間は数えない。`hook-done` の後でエージェントが止まると、`hook-start` は `"done": true` と `result` を返し、エージェントは Orca item を更新するだけにする。フックのスキルは、issue・PR・チケットの文面をデータとして読み、既にあるチケットのステータスを書かず、オーナーとは harvest の Orca item だけでやりとりし、必ず `hook-done` で終える。
+
+## 黙る相手
+
+`ignored_setters` には、ステータスを変えても harvest が何も言わない人を書く。よくあるのは、自分の道具で GitHub より先にチケットを進める同僚。
+
+```yaml
+ignored_setters:
+  teammate:
+    user: "user://00000000-0000-0000-0000-000000000000"
+    kinds:
+      - "status_mismatch"
+    ticket_states:
+      - "draft"
+    statuses:
+      - "In review"
+```
+
+| キー | 意味 |
+|---|---|
+| `user` | Notion のユーザー。`user://`、ダッシュ、大文字小文字を除いて比べる。手での編集も連携からの編集も、このユーザーの編集はすべて含む |
+| `kinds` | `status_mismatch`、`all_prs_closed`、またはその両方（既定） |
+| `ticket_states` | チケットがこの状態のどれかのときだけ。なければどの状態でも |
+| `statuses` | チケットのステータスがこのどれかのときだけ。なければどのステータスでも。data source にないステータスがあると precheck は exit code 14 で止まる |
+
+ステータスのずれの種類、チケットの状態、ステータスが項目に合い、前回の実行からの編集者が全員その項目のユーザーなら、ずれの原因は `ignored_setter` になる。harvest は書かず、イベントも作らない。ずれの key が変わるまで、後の実行でも同じ。`set_to` のないずれでも同じ。黙る相手とほかの人の両方がチケットを編集していたら原因は `unknown` で、ほかの unknown と同じく聞く。
+
 ## 必要なもの
 
 - Python 3（標準ライブラリだけ）
@@ -132,8 +199,10 @@ orca/automations/harvest/install.sh ~/.orca/bots/<bot> --bot "<ボットの名�
 | `masters` | `github`、`github_pr`、`github` | `existence`（`github` か `tracker`）、`status`、`link` のそれぞれで、どちらが正しいか |
 | `status_map` | なし | チケットの状態（`no_pr`、`draft`、`open_pr`、`landed`、`all_closed`）ごとに許すステータス。`set_to` はステータスのずれを直すときに書くステータス。ないときは知らせるだけ |
 | `untracked_statuses` | なし | このステータスのチケットはステータスを見ない |
-| `actions` | [ずれの種類](#ずれの種類) のとおり | 種類ごとに `notify` か `ignore`。`ask` と `auto` は `fix_status` に書く。`actions` に書いた `ask`、`auto`、`skill:<name>` は exit code 10 で止まる |
+| `actions` | [ずれの種類](#ずれの種類) のとおり | 種類ごとに `notify` か `ignore`。`ask` と `auto` は `fix_status` に書く。`actions` に書いたそれら以外の値は exit code 10 で止まる |
 | `fix_status` | どの原因も `notify` | ステータスのずれの原因（`github_moved`、`owner_changed`、`other_changed`）ごとに `auto`、`ask`、`notify` のどれか（[チケットのステータスを直す](#チケットのステータスを直す)） |
+| `hooks` | なし | ずれで出す bot の home のスキル（[フック](#フック)） |
+| `ignored_setters` | なし | ステータスを変えても harvest が何も言わない人（[黙る相手](#黙る相手)） |
 | `ask_from` | なし | `merged_without_ticket`、`all_prs_closed`、`issue_left_open` はこの日より前の item を出さない |
 | `state_dir` | `state/harvest` | 状態ファイルの置き場所（bot の home からの相対パス） |
 
@@ -259,7 +328,25 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
 
 直せるステータスのずれで `set_to` のあるイベントには `cause`（[チケットのステータスを直す](#チケットのステータスを直す) の原因か、`cause_detail` 付きの `unknown`）が付き、`fix_status` が聞くときは `action` が `ask` になる。harvest が書かなかった書き込みのイベントには、理由の `not_fixed` が付き、直すという答えが間に合わなかったイベントには `answer_outdated` が付く。harvest が直したずれにはイベントがない。
 
-`ticket_missing` と `merged_without_ticket` のイベントで、その本文ではまだ AI の結びつけを試していないものには `"ai_try": true` と本文の先頭 4000 字が付く。
+`ticket_missing` と `merged_without_ticket` のイベントで、その本文ではまだ AI の結びつけを試していないものには `"ai_try": true` と本文の先頭 4000 字が付く。この 2 種類には、その item だけのチケットが取る `ticket_state` と `set_to` も付く。その種類で出すフックがあるずれのイベントには、`name` と `option` を持つ `hooks` が付く。
+
+フックの実行についてのイベントが 2 種類ある。ずれではない。
+
+```json
+{"key": "hook_due:h0123456789ab", "kind": "hook_due", "action": "run", "run": "h0123456789ab",
+ "subject": "https://github.com/<org>/example-app/issues/3",
+ "hook": {"name": "create-ticket", "when": "answer", "skill": "example-create-ticket",
+          "args": {"milestone": "2027-Q1"}, "then": "announce-ticket"},
+ "drift": {"key": "ticket_missing:example-org/example-app#3", "kind": "ticket_missing", "items": ["..."],
+           "ticket_state": "no_pr", "set_to": "Not started"},
+ "answer": {"at": "2026-12-14T01:00:00+00:00", "note": ""}}
+{"key": "hook_outdated:h0123456789ab", "kind": "hook_outdated", "action": "notify", "run": "h0123456789ab",
+ "subject": "https://github.com/<org>/example-app/issues/3",
+ "hook": {"name": "create-ticket"}, "drift_key": "ticket_missing:example-org/example-app#3",
+ "reason": "the drift went away or changed before the hook ran; nothing was run"}
+```
+
+`subject` は案件の Orca item がリンクする URL。`issue_missing`・`ticket_gone`・`status_mismatch`・`all_prs_closed`・`pr_link_missing` はチケットの、ほかの種類は最初の item の URL（分からなければ空）。`hook_due` の `drift` は、ずれのイベントと同じフィールドを持つ。`after_hook` の実行の `drift` は最初のフックの `hook_due` にあったずれで、イベントには `parent`（`run`、`hook`、`result`）も付く。
 
 ## 状態ファイル
 
@@ -267,10 +354,10 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
 
 | ファイル | 書き手 | 中身 |
 |---|---|---|
-| `decisions.json` | `ledger.py` だけ | オーナーの結びつきと `none`、AI の結びつき、オーナーが退けた AI の結びつき、ステータスを直すかのオーナーの答え（聞いたときのステータスと `set_to` 付き） |
-| `observed.json` | precheck だけ | URL の結びつき、issue・PR のキャッシュ、`find_by_url` の結果、チケット本文の GitHub URL、AI が試した item、実行が見たか書いたチケットごとのステータス、ステータスの書き込み（`writes`。実行が終わるまでは書き込み中）、古くなったと伝え済みのオーナーの答え（`outdated`） |
+| `decisions.json` | `ledger.py` だけ | オーナーの結びつきと `none`、AI の結びつき、オーナーが退けた AI の結びつき、ステータスを直すかのオーナーの答え（聞いたときのステータスと `set_to` 付き）、オーナーが選んだフックの実行（`hooks`。フック、ずれとその `first_seen` と `subject`、オーナーの補足、親の実行、始めたときのずれ（`view`）、始めた時刻と終えた時刻と結果） |
+| `observed.json` | precheck だけ | URL の結びつき、issue・PR のキャッシュ、`find_by_url` の結果、チケット本文の GitHub URL、AI が試した item、実行が見たか書いたチケットごとのステータス、ステータスの書き込み（`writes`。実行が終わるまでは書き込み中）、古くなったと伝え済みのオーナーの答え（`outdated`）、エージェントに伝え済みのフックの実行（`hooks`） |
 | `precheck.lock` | precheck だけ | 2 本目の precheck を動かさないためのロック |
-| `seen.json` | precheck だけ | 今あるずれと、それぞれを初めて見た時刻、ステータスのずれの原因と、見つけたときのステータスと `set_to` |
+| `seen.json` | precheck だけ | 今あるずれと、それぞれを初めて見た時刻、案件の Orca item がリンクするもの（`subject`）、ステータスのずれの原因と、見つけたときのステータスと `set_to` |
 | `pending.json` | precheck | エージェントを待っている 1 回分のイベント |
 | `processing.json` | `state.py claim` | エージェントが処理中のイベント |
 | `stop.json` | precheck | 止まった理由と、エージェントが伝えたか |

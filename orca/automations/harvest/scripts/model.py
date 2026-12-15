@@ -285,10 +285,15 @@ def detect(cfg, items, pr_states, tickets, links, conflicts):
     for key, item in items.items():
         link = links.get(key)
         if cfg.masters["existence"] == "github" and item.in_scope and link is None:
+            # the state and status a ticket made for this item alone would have, for a hook that creates one
+            state = ticket_state([item], pr_states)
+            rule = cfg.status_map.get(state)
+            made = (("ticket_state", state), ("set_to", rule.set_to if rule else ""))
             if (not item.is_pr and item.state == "OPEN") or pr_states.get(key) in (OPEN, DRAFT):
-                drifts.append(Drift(f"ticket_missing:{key}", "ticket_missing", items=(key,)))
+                drifts.append(Drift(f"ticket_missing:{key}", "ticket_missing", items=(key,), detail=made))
             elif pr_states.get(key) == LANDED and _after(item.merged_at, cfg.ask_from):
-                drifts.append(Drift(f"merged_without_ticket:{key}", "merged_without_ticket", items=(key,)))
+                drifts.append(Drift(f"merged_without_ticket:{key}", "merged_without_ticket", items=(key,),
+                                    detail=made))
         if link and link.ticket and link.ticket in tickets:
             t = tickets[link.ticket]
             if t.missing or not t.in_data_source:
@@ -359,11 +364,6 @@ def needs_body(cfg, items, pr_states, links, ticket_id):
 
 # ---------------------------------------------------------------- fixing status
 
-def user_id(value):
-    """A Notion user id without user://, dashes, or case, so get-self and a version history author compare."""
-    return str(value or "").replace("user://", "").replace("-", "").lower()
-
-
 def parse_time(stamp):
     try:
         return datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
@@ -384,14 +384,16 @@ def changes_since(history, ticket_id, since):
     return (history.get("tickets") or {}).get(ticket_id) or {"status": None, "editors": []}, ""
 
 
-def fix_cause(ticket, previous, owner, history):
+def fix_cause(ticket, previous, owner, history, ignored=frozenset()):
     """(cause, detail): why a ticket's status drifted, from `previous`, the status the last run saw and when
-    ({"status", "at"}), `owner`, a function that returns the owner's user_id or "", and `history`, a function that
-    returns the version history read from a time
-    (changes_since). Both are called only when a person may have changed the status.
+    ({"status", "at"}), `owner`, a function that returns the owner's user_id or "", `history`, a function that
+    returns the version history read from a time (changes_since), and `ignored`, the user_ids of the ignored setters
+    whose filters match this drift. `owner` and `history` are called only when a person may have changed the status.
     The status the last run saw means GitHub moved on. A changed status was set by someone who edited the ticket
-    since then, so when every editor in the version history since then is the owner, the owner changed it, and when
-    none is, someone else did. harvest writes as the owner, so its own write counts as the owner's edit.
+    since then. When every editor in the version history since then is an ignored setter, harvest stays silent;
+    when one is and someone else edited too, it cannot tell who set the status. Otherwise, when every editor is the
+    owner, the owner changed it, and when none is, someone else did. harvest writes as the owner, so its own write
+    counts as the owner's edit.
     Anything this cannot decide is UNKNOWN_CAUSE, with the reason as the detail."""
     if not previous:
         return harvest.UNKNOWN_CAUSE, "no status from an earlier run"
@@ -404,10 +406,14 @@ def fix_cause(ticket, previous, owner, history):
         return harvest.UNKNOWN_CAUSE, why
     if row["status"] != ticket.status or not row["editors"]:
         return harvest.UNKNOWN_CAUSE, "the version history shows no change to this status since the last run"
+    editors = {harvest.user_id(u) for u in row["editors"]}
+    if ignored and editors <= ignored:
+        return harvest.IGNORED_SETTER, ""
+    if editors & ignored:
+        return harvest.UNKNOWN_CAUSE, "an ignored setter and someone else both edited the ticket since the last run"
     me = owner()
     if not me:
         return harvest.UNKNOWN_CAUSE, "the owner's Notion user is unknown"
-    editors = {user_id(u) for u in row["editors"]}
     if editors == {me}:
         return harvest.OWNER_CHANGED, ""
     if me not in editors:
@@ -416,8 +422,10 @@ def fix_cause(ticket, previous, owner, history):
 
 
 def fix_mode(cfg, cause):
-    """auto | ask | notify for a cause. An unknown cause takes the safe side: ask when any cause is set to fix
-    (auto or ask), else notify."""
+    """auto | ask | notify | ignore for a cause. An ignored setter's is ignore. An unknown cause takes the safe side:
+    ask when any cause is set to fix (auto or ask), else notify."""
+    if cause == harvest.IGNORED_SETTER:
+        return harvest.IGNORE
     if cause in cfg.fix_status:
         return cfg.fix_status[cause]
     return harvest.ASK if any(m != harvest.NOTIFY for m in cfg.fix_status.values()) else harvest.NOTIFY

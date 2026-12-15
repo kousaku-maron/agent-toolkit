@@ -5,7 +5,7 @@ description: harvest がチケットのステータスを書くときに、人�
 
 # harvest status writes
 
-`HarvestStatus.tla` models one ticket while harvest's precheck fixes its Notion status. People, the PR on GitHub, the owner's late answer, crashes, and a second run all act in any order. TLC checks every order within the bounds of each config in `configs/`.
+`HarvestStatus.tla` models one ticket while harvest's precheck fixes its Notion status. People, a person `ignored_setters` names, a hook's skill, the PR on GitHub, the owner's late answer, crashes, and a second run all act in any order. TLC checks every order within the bounds of each config in `configs/`.
 
 ## When to use
 
@@ -14,7 +14,7 @@ Run it when a change touches a function in the coverage record below, or the ord
 ## Run
 
 ```bash
-.claude/skills/harvest-status-writes/check.sh            # every config, about 4 minutes
+.claude/skills/harvest-status-writes/check.sh            # every config, about 5 minutes
 .claude/skills/harvest-status-writes/check.sh Gap NoGap  # some configs
 ```
 
@@ -30,14 +30,15 @@ Read every result with the `/statechart` skill, and pass it `view.mjs` as the vi
 | `NoStaleAnswer` | A write made on the owner's answer lands only on the status the answer was about, with no write by harvest since | An old "fix" undoes a later edit |
 | `NoDoubleWrite` | harvest writes one drift once | The same fix is written twice |
 | `NoSelfAsPerson` | harvest never takes its own write for a person's edit; an `unknown` cause names no one | harvest asks about its own write, or under `auto` writes again |
-| `RightPerson` | The cause names the person who changed the status | The other person's status is handled under the owner's `fix_status` |
-| `DriftNotLeft` | A drift goes away, or the owner is told about it | The ticket stays wrong and nobody knows |
+| `RightPerson` | The cause names the person who changed the status | The other person's status is handled under the owner's `fix_status`, or harvest keeps silent about it |
+| `NoSilenceOfOthers` | harvest keeps silent about a drift only when an ignored setter changed its status | A status the owner or someone else set is neither written nor told |
+| `DriftNotLeft` | A drift goes away, or the owner is told about it, or harvest keeps silent about it because only an ignored setter changed it | The ticket stays wrong and nobody knows |
 
-A person who sets the status back to what harvest last saw, with no write of harvest's in between, does not count as a fresh edit. A write that sets the value the ticket already shows does not count as an overwrite. A write on the owner's answer is the owner's decision, so `NoStaleAnswer` checks it, not `NoOverwriteOfFreshEdit`. For `DriftNotLeft`, the owner stays told about a drift until a run sees it gone or harvest writes, so a person who changes the status and changes it back between two runs does not undo the telling. `DriftNotLeft` assumes weak fairness for each run's own steps: a run that can take its next step eventually does. People, GitHub, the owner, crashes, and a failing write get no fairness, because they may never act.
+A person who sets the status back to what harvest last saw, with no write of harvest's in between, does not count as a fresh edit. A write that sets the value the ticket already shows does not count as an overwrite. A write on the owner's answer is the owner's decision, so `NoStaleAnswer` checks it, not `NoOverwriteOfFreshEdit`. The cause `ignored_setter` is never written, so a write over a status an ignored setter just set breaks `NoOverwriteOfFreshEdit`. For `DriftNotLeft`, a drift is silent while `seen.json` holds its cause as `ignored_setter`, and the owner stays told about a drift until a run sees it gone or harvest writes, so a person who changes the status and changes it back between two runs does not undo the telling. `DriftNotLeft` assumes weak fairness for each run's own steps: a run that can take its next step eventually does. People, GitHub, the owner, crashes, and a failing write get no fairness, because they may never act.
 
 ## Configs and bounds
 
-Every config has one ticket, one PR that can land once (`open` to `landed`), and the statuses `InReview`, `Done`, and `Blocked`. `open` allows only `InReview` and sets it; `landed` allows only `Done` and sets it; no state allows `Blocked`. `fix_status` is the example config's: `github_moved: auto`, `owner_changed: ask`, `other_changed: ask`.
+Every config has one ticket, one PR that can land once (`open` to `landed`), and the statuses `InReview`, `Done`, and `Blocked`. `open` allows only `InReview` and sets it; `landed` allows only `Done` and sets it; no state allows `Blocked`. `fix_status` is the example config's: `github_moved: auto`, `owner_changed: ask`, `other_changed: ask`. The owner and someone else set the status and edit other properties, any number of times up to the bounds, and nobody is an ignored setter, unless the table says otherwise.
 
 | Config | What it adds | Status edits by people |
 |---|---|---|
@@ -51,8 +52,10 @@ Every config has one ticket, one PR that can land once (`open` to `landed`), and
 | `OverlapGap` | `Overlap` with the gap; no `DriftNotLeft` | 0 |
 | `Editor` | One edit by a person to a property other than the status | 1 |
 | `NoHistory` | `CrashAfterWrite` where any run may find the version history unreadable, and one edit of another property | 1 |
+| `HookEdits` | Two edits of another property by the owner, as a hook's skill makes them, at any step, between `Journal` and the write included | 1 |
+| `IgnoredSetter` | One person `ignored_setters` names, for every drift. The ignored person and the owner each set the status at most once; the ignored person edits another property once; nobody else edits | 2 |
 
-Each config stays under 120,000 states and 70 seconds; `CrashAnywhere` and `NoHistory` are the largest. A rule that holds under a config holds only within its bounds.
+Each config stays under 120,000 states and 70 seconds; `CrashAnywhere`, `IgnoredSetter`, and `NoHistory` are the largest. A rule that holds under a config holds only within its bounds.
 
 ## What the current code breaks (`expected.tsv`)
 
@@ -60,7 +63,7 @@ Each line below is a `breaks` row of `expected.tsv`, at the sync commit. Every c
 
 - **The gap** (`Gap`: `NoOverwriteOfFreshEdit`). The PR lands. harvest reads In review and decides to write Done. It reads the page again and sees In review. Someone sets Blocked. harvest writes Done over it. `NoGap` holds the same rule, so the gap alone causes this. This is a known limit: Notion has no conditional write.
 
-`RightPerson` holds in every config. The cause comes from everyone who edited the ticket in the version history since the status the last run saw, and the person who set the status now is always among them, so a cause that names one side is right. It broke (`Editor` and `CrashAnywhere`) while the cause came from the page's last editor (`last_edited_by`).
+`RightPerson` holds in every config. The cause comes from everyone who edited the ticket in the version history since the status the last run saw, and the person who set the status now is always among them, so a cause that names one side is right. The same holds for `ignored_setter`, which needs every editor to be an ignored setter; an ignored setter among other editors gives `unknown`, and the owner is asked. It broke (`Editor` and `CrashAnywhere`) while the cause came from the page's last editor (`last_edited_by`).
 
 Fixed at `2277e3e`, each shown by a check that breaks when the fix is taken out of the model: the crash between `seen.json` and `observed.json` (`save`), the crash after the write and a revert (the edit check in `settle`), overlapping runs (`state_lock`), and a revert right after harvest's write that nobody was told about (`undone`). Fixed at `f84856c`: a write that never landed, then a body edit. The ticket still shows the status before the write, so `settle` cannot tell a write that never landed from one set back, and the cause is `unknown` instead of the body's editor.
 
@@ -70,16 +73,17 @@ Kept by checks that break when the guard is taken out of the model (see Changing
 
 The header of `HarvestStatus.tla` maps each action to the code. Code that the model covers:
 
-- `orca/automations/harvest/scripts/precheck.py`: `main` (the lock), `state_lock`, `run` (with `read_at`), `stamp`, `save`, `History`, `plan_fixes`, `apply_fixes`, `journal_to`, `settle` (with its uncertain writes), `undone`, `next_statuses`, and the reads in `plan` and `list_tickets`
-- `orca/automations/harvest/scripts/model.py`: `detect` (the `status_mismatch` key), `changes_since`, `fix_cause`, `fix_mode`
+- `orca/automations/harvest/scripts/precheck.py`: `main` (the lock), `state_lock`, `run` (with `read_at`, and no event for an ignored setter's drift), `stamp`, `save`, `History`, `plan_fixes` (with the ignore mode of an ignored setter), `apply_fixes`, `journal_to`, `settle` (with its uncertain writes), `undone`, `next_statuses`, and the reads in `plan` and `list_tickets`
+- `orca/automations/harvest/scripts/model.py`: `detect` (the `status_mismatch` key), `changes_since`, `fix_cause` (with the ignored setters), `fix_mode`
+- `orca/automations/harvest/scripts/harvest.py`: `user_id`, `IgnoredSetter.matches`
 - `orca/automations/harvest/scripts/ledger.py`: `answer_fix`
 - `orca/automations/harvest/scripts/notion_adapter.py`: `Notion.history`, `Notion.set_status`
 - `orca/lib/notion_codex.py`: `NotionSession.version_changes`
 
-Sync commit: `9d1ca08` ("Read each ticket's version history from its own record's time"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
+Sync commit: `8d252b3` ("Fix the harvest hook run lifecycle"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
 
 ```bash
-git log --oneline 9d1ca08..HEAD -- orca/automations/harvest/scripts/ orca/lib/notion_codex.py
+git log --oneline 8d252b3..HEAD -- orca/automations/harvest/scripts/ orca/lib/notion_codex.py
 ```
 
 Every commit this prints may need the model updated.
@@ -88,7 +92,7 @@ Every commit this prints may need the model updated.
 
 When a verdict changes, replay the shortest path against the real code before you trust it. `FixStatusTest` in `orca/automations/harvest/tests/test_harvest.py` runs the real precheck against a fake tracker. In a scratch test, take one step per action:
 
-- `PersonSetsStatus` is `self.edit(status, OWNER or OTHER)`, and `PersonEditsProperty` is `self.edit_title(OWNER or OTHER)`. Each adds an entry to the fake tracker's version history.
+- `PersonSetsStatus` is `self.edit(status, OWNER or OTHER)`, and `PersonEditsProperty` is `self.edit_title(OWNER or OTHER)`. Each adds an entry to the fake tracker's version history. The person `"ignored"` is a user that the test config's `ignored_setters` names, in an entry with no filters.
 - `GitHubMoves` sets `self.gh["items"]` to a merged PR.
 - A whole run is `self.events()`, and `OwnerAnswers` is `self.ledger("fix", key)`.
 - A Notion write that landed is `self.landed(set_to)`, because the fake tracker never changes a status itself. Its version history already has the write as the owner's edit, unless `self.tracker["write_lost"]` is set.
@@ -106,6 +110,7 @@ If the real code does not do what the path says, the model is wrong until you pr
   - drop `~new` and the `fixesOcc` check from `fix` (before `c1a6ae9`): `Base` breaks `NoStaleAnswer`;
   - make `Uncertain` empty, so a write whose ticket still shows the status before it is never made (`settle` without its edit check): `CrashAfterWrite` breaks `NoOverwriteOfFreshEdit`;
   - make `FixCause` name the owner whenever the owner is among the editors (no mixed case): `Editor` and `Base` break `RightPerson`;
+  - make `FixCause` give `ignored_setter` whenever an ignored setter is among the editors (`Editors(h, prevAt) \cap Ignored # {}` in place of `\subseteq Ignored`): `IgnoredSetter` breaks `RightPerson` and `NoSilenceOfOthers`, through the ignored person setting the status and then the owner setting it, both before a run;
   - drop `EndStatus(h, prevAt) # s` from `FixCause` (no check that the history shows the status the run read): `Base`, `Editor`, and `CrashAnywhere` break `RightPerson`, through a status edit right after harvest's write that the write's record time misses;
   - drop the `Others(i)` line from `Start` (no lock): `Overlap` breaks `NoOverwriteOfFreshEdit`, `NoSelfAsPerson`, and `NoStaleAnswer` within seconds, and then searches past 10 million states for the rest, so stop it there;
   - set `undone` to `FALSE`: `NoGap` breaks `DriftNotLeft`;
@@ -114,6 +119,8 @@ If the real code does not do what the path says, the model is wrong until you pr
 ## Left out
 
 - One ticket, one drift kind (`status_mismatch`), one PR that only lands, and three statuses. `all_prs_closed` follows the same write path.
+- One `ignored_setters` entry that matches every drift. An entry whose `kinds`, `ticket_states`, or `statuses` do not match leaves its user an ordinary person, as `other` is. Every state has a `set_to`, so the cause that `plan_fixes` decides for a drift with no `set_to` is not in the model.
+- A hook's skill writes no status of a ticket that exists, so it is an edit of another property by the owner. The ledger of hook runs (`answer`, `hook-start`, `hook-done`) writes no status, and the tests in `orca/automations/harvest/tests/` cover it.
 - Unknown causes other than an unreadable version history: a new ticket, an unknown owner, and a history that does not reach back to the last run (one call reads at most 7 days).
 - Incomplete scope reads, the baseline run, `--dry-run`, `--shadow`, `ignore` actions, and `busy` (it only delays a run).
 - The agent's own steps: claiming `pending.json`, Orca items, and telling an outdated answer once. A committed `ask` event is an open ask.
@@ -121,4 +128,4 @@ If the real code does not do what the path says, the model is wrong until you pr
 - The version history is a sequence of property edits, and a time is its length then. The run's `read_at` is the length when it reads the view, with no skew between this machine's clock and Notion's. A write's record time is taken as late as the run's last step, a superset of the moment between the write and `stamp()` in which the code can miss an edit.
 - One ticket. The code reads the history once for each distinct record time a run needs, so each ticket's row starts at its own record's time, as in the model. Notion merges a row's editors over the whole range of a call, so one call from the earliest time would add editors from before a ticket's own record.
 - Edits to the page body are not in the version history of a data source, so the model has none.
-- Bounds: at most 2 status edits by people, 1 body edit, 1 crash, and 2 runs.
+- Bounds: at most 2 status edits by people, 2 edits of another property, 1 crash, and 2 runs.

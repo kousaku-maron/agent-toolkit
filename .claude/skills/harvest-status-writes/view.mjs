@@ -13,11 +13,12 @@ export const title = "harvest and a ticket's status";
 const ALLOWED = { open: "InReview", landed: "Done" };
 const key = (g, s) => JSON.stringify({ 1: g, 2: s });
 
-// For a drift: whether the owner was told, or harvest counts it as written already
+// For a drift: whether the owner was told, harvest keeps silent, or harvest counts it as written already
 const drift = (v) => {
   if (ALLOWED[v.gh] === v.status) return "";
   const k = key(v.gh, v.status);
   if (v.toldKey["1"] === v.gh && v.toldKey["2"] === v.status) return ", owner told";
+  if (v.seen[k] === "ignored_setter") return ", silent: an ignored setter";
   if (v.obsWrites[k] === "done" && v.seen[k] !== "-") return ", harvest counts it written";
   return ", not told";
 };
@@ -27,7 +28,7 @@ export const state = (v) => {
   return `PR ${v.gh}, ticket ${STATUS[v.status]}${drift(v)}${p ? ` (${p})` : ""}`;
 };
 
-const who = (p) => (p === "owner" ? "the owner" : "someone else");
+const who = (p) => ({ owner: "the owner", ignored: "an ignored setter" })[p] ?? "someone else";
 const last = (v) => v.hist[v.hist.length - 1].who;
 
 export const step = (action, from, to) => {

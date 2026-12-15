@@ -15,7 +15,7 @@ set -euo pipefail
 # CI runs --parallel, so the slowest group, not the sum, sets how long a run
 # takes. Each test works in its own mktemp -d, so the groups share no files.
 
-TEST_GROUPS=(test-check-repo aerosmith-pre-tool-use other)
+TEST_GROUPS=(test-check-repo aerosmith-pre-tool-use harvest other)
 
 # group_of <entry point>: prints the group the entry point runs in. Every entry
 # point not named here is in "other", so a new test runs without an edit. Name
@@ -25,6 +25,7 @@ group_of() {
     dev/test-check-repo.sh) echo test-check-repo ;;
     orca/automations/aerosmith/tests/test-aerosmith.sh | overlays/pstack-out-of-tree/tests/test-pre-tool-use.sh)
       echo aerosmith-pre-tool-use ;;
+    orca/automations/harvest/tests/test-harvest.sh) echo harvest ;;
     *) echo other ;;
   esac
 }
