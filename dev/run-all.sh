@@ -66,19 +66,19 @@ fi
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 
 if [[ -n "$parallel" ]]; then
-  LOGS="$(mktemp -d)"
-  trap 'rm -rf "$LOGS"' EXIT
-  pids=()
+  # Each group's lines print as they come, prefixed with [<group>], so a run
+  # cut off by a timeout still shows how far each group got. A group passed
+  # only if it wrote 0 to its status file.
+  STATUS="$(mktemp -d)"
+  trap 'rm -rf "$STATUS"' EXIT
   for g in "${TEST_GROUPS[@]}"; do
-    ./dev/run-all.sh --group "$g" > "$LOGS/$g" 2>&1 &
-    pids+=("$!")
+    { ./dev/run-all.sh --group "$g" 2>&1; echo "$?" > "$STATUS/$g"; } |
+      awk -v p="[$g] " '{ print p $0; fflush() }' &
   done
-  failed="" i=0
+  wait
+  failed=""
   for g in "${TEST_GROUPS[@]}"; do
-    wait "${pids[$i]}" || failed="$failed $g"
-    i=$((i + 1))
-    echo "=== group $g"
-    cat "$LOGS/$g"
+    [[ "$(cat "$STATUS/$g" 2>/dev/null)" == 0 ]] || failed="$failed $g"
   done
   if [[ -n "$failed" ]]; then
     echo "run-all: failed groups:$failed (${SECONDS}s)" >&2

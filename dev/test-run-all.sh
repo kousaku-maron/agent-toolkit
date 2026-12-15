@@ -25,8 +25,16 @@ check() {
 }
 
 all=$("$ROOT/dev/run-all.sh" --list | LC_ALL=C sort)
-grouped=$(for g in $("$ROOT/dev/run-all.sh" --groups); do "$ROOT/dev/run-all.sh" --list --group "$g"; done | LC_ALL=C sort)
-check "the groups hold every entry point exactly once" "$all" "$grouped"
+grouped="" empty=""
+for g in $("$ROOT/dev/run-all.sh" --groups); do
+  if entries=$("$ROOT/dev/run-all.sh" --list --group "$g" 2>/dev/null); then
+    grouped="$grouped$entries"$'\n'
+  else
+    empty="$empty $g"
+  fi
+done
+check "every group has an entry point" "" "$empty"
+check "the groups hold every entry point exactly once" "$all" "$(printf '%s' "$grouped" | LC_ALL=C sort)"
 
 # A sandbox repository whose entry points stand in for the real ones: each
 # appends its own path to $RAN and exits with the code in $FAILS/<name>, or 0.
