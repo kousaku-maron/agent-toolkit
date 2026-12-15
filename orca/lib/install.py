@@ -3,9 +3,10 @@
     install.py automation <automation dir> <bot home> --bot <name>
         [--name <automation name>] [--set <input>=<value>]... [--update] [--dry-run]
 
-It links the automation's skills and scripts into the bot home, copies its
-example config when the bot has none, and registers its Automation on the bot,
-disabled, from automation.json and prompt.md. Run it again and nothing changes:
+It writes a stub of each of the automation's skills into the bot home, links
+its scripts there, copies its example config when the bot has none, and
+registers its Automation on the bot, disabled, from automation.json and
+prompt.md. Run it again and nothing changes:
 an Automation with the same name on that bot is reused, never duplicated. A
 reused Automation is left as it is, and each setting that differs from
 automation.json is printed; --update edits those settings, except one that
@@ -284,6 +285,34 @@ class Home:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             os.symlink(target, path)
 
+    def skill(self, source, rel):
+        """Writes <rel>/SKILL.md: source's frontmatter, and a body that sends the agent to source.
+
+        Orca offers a bot only the skills whose folder and SKILL.md are real, not links.
+        The body names the checkout's SKILL.md, so a pull brings new skill text with no
+        reinstall; a changed frontmatter is rewritten here on the next install."""
+        path = os.path.join(self.path, rel)
+        stub = os.path.join(path, "SKILL.md")
+        text = skill_stub(source)
+        body = text.partition("\n---\n")[2]
+        if os.path.lexists(path):
+            real = (not os.path.islink(path) and os.path.isdir(path) and os.listdir(path) == ["SKILL.md"]
+                    and not os.path.islink(stub) and os.path.isfile(stub))
+            current = _read(stub) if real else None
+            if current is None or current.partition("\n---\n")[2] != body:
+                raise InstallError(f"{path} exists and is not a skill stub this installer wrote; "
+                                   "move it away and rerun")
+            if current == text:
+                self.say("ok", stub)
+                return
+            self.say("edit", stub)
+        else:
+            self.say("create", stub)
+        if not self.dry_run:
+            os.makedirs(path, exist_ok=True)
+            with open(stub, "w", encoding="utf-8") as f:
+                f.write(text)
+
     def seed(self, source, rel, note=""):
         path = os.path.join(self.path, rel)
         if os.path.lexists(path):
@@ -293,6 +322,24 @@ class Home:
         if not self.dry_run:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             shutil.copyfile(source, path)
+
+
+def _read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def skill_stub(source):
+    """The SKILL.md that stands in the bot home for <source>/SKILL.md."""
+    path = os.path.join(source, "SKILL.md")
+    try:
+        text = _read(path)
+    except FileNotFoundError:
+        raise InstallError(f"{path}: missing") from None
+    head, sep, _ = text.partition("\n---\n")
+    if not text.startswith("---\n") or not sep:
+        raise InstallError(f"{path}: must start with a frontmatter block between --- lines")
+    return f"{head}\n---\n\nRead `{path}` and follow it. It is this skill's full text.\n"
 
 
 def resolve_inputs(a, given, ask):
@@ -365,7 +412,7 @@ def install_automation(a, home, bot_name, given, ask, name=None, update=False):
 
     skills = os.path.join(a.folder, "skills")
     for skill in sorted(os.listdir(skills)) if os.path.isdir(skills) else ():
-        home.link(os.path.join(skills, skill), os.path.join("skills", skill))
+        home.skill(os.path.join(skills, skill), os.path.join("skills", skill))
     if os.path.isdir(os.path.join(a.folder, "scripts")):
         home.link(os.path.join(a.folder, "scripts"), os.path.join("scripts", a.name))
     example = os.path.join(a.folder, "config.example.yaml")

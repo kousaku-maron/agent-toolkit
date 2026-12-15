@@ -25,7 +25,7 @@ orca/automations/<name>/install.sh ~/.orca/bots/<bot> --bot "<bot name>" --set t
 ```
 
 1. It checks `automation.json`, finds the bot, and looks for an Automation of the same name on it with `orca automations list`. It stops before it changes anything when an input is missing, the bot does not exist, or the bot has two Automations of that name.
-2. It links each folder in `skills/` to `<bot home>/skills/<skill>`, links `scripts/` to `<bot home>/scripts/<name>`, and copies `config.example.yaml` to `<bot home>/config/<name>.yaml` when that file does not exist. It never replaces a file that is not its own link.
+2. For each folder in `skills/`, it writes `<bot home>/skills/<skill>/SKILL.md` as a real file in a real folder, because Orca offers a bot only those skills, not links. The file holds the skill's frontmatter and tells the agent to read the skill's `SKILL.md` in this checkout. A pull brings new skill text with no reinstall. After a frontmatter change, such as a new `description`, run `install.sh` again to rewrite the file. It links `scripts/` to `<bot home>/scripts/<name>`, and copies `config.example.yaml` to `<bot home>/config/<name>.yaml` when that file does not exist. It never replaces a file that it did not write or link.
 3. With no Automation of that name, it creates one with `orca automations create --bot <bot> ... --disabled`. Enable it after you check the precheck by hand: `orca automations edit <id> --enabled`.
 4. With one, it reuses it and changes nothing. It prints each setting that differs from `automation.json`.
 

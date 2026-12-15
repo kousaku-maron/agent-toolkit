@@ -114,7 +114,7 @@ Create the bot in Orca first. Then run this with the bot's home and the bot's na
 orca/automations/harvest/install.sh ~/.orca/bots/<bot> --bot "<bot name>" --set timezone=Asia/Tokyo
 ```
 
-- Creates links to this folder at `<bot home>/skills/harvest` and `<bot home>/scripts/harvest`.
+- Writes `<bot home>/skills/harvest/SKILL.md`, which sends the agent to this folder's `skills/harvest/SKILL.md`, and links `<bot home>/scripts/harvest` to this folder's `scripts/`.
 - Copies `config.example.yaml` to `<bot home>/config/harvest.yaml` if that file does not exist.
 - Registers the Automation "Harvest" on the bot, disabled, from `automation.json` and `prompt.md`: every 15 minutes in the timezone you give, a 300-second precheck (each tracker call starts Codex), and `--results-to none`. `--set schedule=<cron>` changes the schedule.
 - Gives the same result however many times it runs. It never writes where a file other than its link already exists, and it reuses the bot's Automation of the same name instead of adding one. [The installer](../../README.md#install-an-automation) lists its options.

@@ -69,7 +69,7 @@ Create the bot in Orca first. Then run this with the bot's home and the bot's na
 orca/automations/hierophant-green/install.sh ~/.orca/bots/<bot> --bot "<bot name>" --set timezone=Asia/Tokyo
 ```
 
-- Creates links to this folder's skills at `<bot home>/skills/emerald-splash` and `<bot home>/skills/hierophant-green`, and to `scripts/` at `<bot home>/scripts/hierophant-green`.
+- Writes `<bot home>/skills/emerald-splash/SKILL.md` and `<bot home>/skills/hierophant-green/SKILL.md`, which send the agent to this folder's skills, and links `<bot home>/scripts/hierophant-green` to this folder's `scripts/`.
 - Copies `config.example.yaml` to `<bot home>/config/hierophant-green.yaml` if that file does not exist.
 - Registers the Automation on the bot, disabled, from `automation.json` and `prompt.md`: "Hierophant Green", every minute, at any hour, with a 300-second precheck and `--results-to none`. `--set schedule=<cron>` changes the schedule, and `--name "<name>"` gives the Automation a name of your own; pass it on every later install too. [The installer](../../README.md#install-an-automation) lists its options.
 

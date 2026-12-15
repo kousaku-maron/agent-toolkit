@@ -44,7 +44,7 @@ AI レビュアーのコメントの扱い、CI の再実行、レビュアー�
 orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot> --bot "<ボットの名前>" --set timezone=Asia/Tokyo
 ```
 
-- `<bot home>/skills/crazy-diamond` と `<bot home>/scripts/crazy-diamond` に、このフォルダへのリンクを作る。
+- このフォルダの `skills/crazy-diamond/SKILL.md` を読ませる `<bot home>/skills/crazy-diamond/SKILL.md` を書き、`<bot home>/scripts/crazy-diamond` にこのフォルダの `scripts/` へのリンクを作る。
 - `<bot home>/config/crazy-diamond.yaml` がなければ、`config.example.yaml` をコピーする。
 - `automation.json` と `prompt.md` から、Automation「Watch my PRs」を無効の状態でボットに登録する。渡したタイムゾーンで 1 分ごとに動き、precheck の制限時間は 60 秒、`--results-to none`。`--set schedule=<cron>` で時刻を変えられる。
 - 何度実行しても同じ結果になる。リンク以外のファイルがすでにある場所には書かない。ボットに同じ名前の Automation があれば、新しく足さずにそれを使う。オプションは[インストーラー](../../README.ja.md#automation-を入れる)にある。

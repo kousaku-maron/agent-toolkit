@@ -49,7 +49,7 @@ API キーは `jev.api_key_file`（既定 `~/.config/typesafe/api-key`）に置�
 orca/automations/aerosmith/install.sh ~/.orca/bots/<bot> --bot "<ボットの名前>" --set timezone=Asia/Tokyo
 ```
 
-- `<bot home>/skills/aerosmith` と `<bot home>/scripts/aerosmith` に、このフォルダへのリンクを作る。
+- このフォルダの `skills/aerosmith/SKILL.md` を読ませる `<bot home>/skills/aerosmith/SKILL.md` を書き、`<bot home>/scripts/aerosmith` にこのフォルダの `scripts/` へのリンクを作る。
 - `<bot home>/config/aerosmith.yaml` がなければ、`config.example.yaml` をコピーする。
 - `automation.json` と `prompt.md` から、Automation「Work Notion tickets」を無効の状態でボットに登録する。渡したタイムゾーンで 30 分ごとに動き、precheck の制限時間は 120 秒（precheck は Codex を数回起動する）、`--results-to none`。`--set schedule=<cron>` で時刻を変えられる。
 - 何度実行しても同じ結果になる。リンク以外のファイルがすでにある場所には書かない。ボットに同じ名前の Automation があれば、新しく足さずにそれを使う。オプションは[インストーラー](../../README.ja.md#automation-を入れる)にある。
