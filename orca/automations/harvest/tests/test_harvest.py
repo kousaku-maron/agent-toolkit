@@ -1204,13 +1204,17 @@ class OtherTicketsTest(FixStatusHome):
         self.assertEqual(self.written(), [{"id": T1, "status": "Done"}] * 2)
 
 
-def skill_home(*skills):
-    """A bot home holding these skill folders, removed after the test."""
-    home = tempfile.mkdtemp(prefix="harvest-skills.")
-    for name in skills:
+def write_skills(home, *names):
+    for name in names:
         os.makedirs(os.path.join(home, "skills", name))
         with open(os.path.join(home, "skills", name, "SKILL.md"), "w", encoding="utf-8") as f:
             f.write(f"# {name}\n")
+
+
+def skill_home(*skills):
+    """A bot home holding these skill folders, removed after the test."""
+    home = tempfile.mkdtemp(prefix="harvest-skills.")
+    write_skills(home, *skills)
     return home
 
 
@@ -1300,10 +1304,26 @@ class HookConfigTest(unittest.TestCase):
         self.assertIn("hooks.h.skill: " + os.path.join(self.home, "skills", "nowhere", "SKILL.md") + " does not exist",
                       self.problems(hooks={"h": self.hook(skill="nowhere")}))
 
-    def test_detect_and_after_write_are_not_available(self):
-        for when in ("detect", "after_write"):
-            self.assertIn(f"hooks.h.when: {when} is not available in this version",
-                          self.problems(hooks={"h": self.hook(when=when)}))
+    def test_detect_is_not_available(self):
+        self.assertIn("hooks.h.when: detect is not available in this version",
+                      self.problems(hooks={"h": self.hook(when="detect")}))
+
+    def test_an_after_write_hook_takes_fixable_kinds_and_no_option(self):
+        after = {"when": "after_hook", "option": "Post it", "skill": "example-announce"}
+        config = dict(base_config("./tracker"), hooks={
+            "tell": {"when": "after_write", "skill": "example-create-ticket", "then": "announce"},
+            "closed": {"when": "after_write", "kinds": ["all_prs_closed"], "skill": "example-create-ticket"},
+            "announce": after})
+        hooks = self.harvest.parse_config(config, self.home).hooks
+        self.assertEqual((hooks["tell"].kinds, hooks["tell"].option), (("status_mismatch", "all_prs_closed"), ""))
+        self.assertEqual(hooks["closed"].kinds, ("all_prs_closed",))
+        self.assertIn("hooks.w.option: an after_write hook runs on its own; it has no option",
+                      self.problems(hooks={"w": {"when": "after_write", "option": "Tell", "skill": "example-announce"}}))
+        self.assertIn("hooks.w.kinds: ticket_missing is not one of status_mismatch, all_prs_closed",
+                      self.problems(hooks={"w": {"when": "after_write", "kinds": ["ticket_missing"],
+                                                 "skill": "example-announce"}}))
+        self.assertIn("hooks.h.then: w is not an after_hook hook", self.problems(hooks={
+            "h": self.hook(then="w"), "w": {"when": "after_write", "skill": "example-announce"}}))
 
     def test_missing_fields_unknown_keys_and_kinds(self):
         text = self.problems(hooks={"h": {"when": "answer", "kinds": ["no_such_kind"], "extra": "x"}})
@@ -1342,27 +1362,8 @@ class HookConfigTest(unittest.TestCase):
             self.assertIn(want, text)
 
 
-class HookHome(BotHome):
-    """A baseline with an answer hook that creates a ticket, its after_hook announcement, and an answer hook with no
-    then, each skill folder in the home."""
-
-    def setUp(self):
-        super().setUp()
-        for name in ("example-create-ticket", "example-announce", "example-note"):
-            os.makedirs(os.path.join(self.home, "skills", name))
-            with open(os.path.join(self.home, "skills", name, "SKILL.md"), "w", encoding="utf-8") as f:
-                f.write(f"# {name}\n")
-        self.config["hooks"] = {
-            "create-ticket": {"when": "answer", "kinds": ["ticket_missing", "merged_without_ticket"],
-                              "option": "Create a ticket", "skill": "example-create-ticket",
-                              "args": {"milestone": "2027-Q1"}, "then": "announce"},
-            "announce": {"when": "after_hook", "option": "Post the announcement", "skill": "example-announce"},
-            "note": {"when": "answer", "kinds": ["ticket_missing"], "option": "Leave a note", "skill": "example-note"},
-        }
-        self.write_config()
-        self.baseline()
-        self.gh["items"] = [issue(3)]
-        self.key = f"ticket_missing:{REPO}#3"
+class HookSteps:
+    """What the agent does with hook runs, through ledger.py and state.py, in a BotHome."""
 
     def answer(self, target, hook, *note):
         r = self.ledger("answer", target, hook, *note)
@@ -1387,6 +1388,26 @@ class HookHome(BotHome):
         """processing.json looks like an agent that died two hours ago."""
         old = time.time() - 2 * 60 * 60
         os.utime(os.path.join(self.state, "processing.json"), (old, old))
+
+
+class HookHome(HookSteps, BotHome):
+    """A baseline with an answer hook that creates a ticket, its after_hook announcement, and an answer hook with no
+    then, each skill folder in the home."""
+
+    def setUp(self):
+        super().setUp()
+        write_skills(self.home, "example-create-ticket", "example-announce", "example-note")
+        self.config["hooks"] = {
+            "create-ticket": {"when": "answer", "kinds": ["ticket_missing", "merged_without_ticket"],
+                              "option": "Create a ticket", "skill": "example-create-ticket",
+                              "args": {"milestone": "2027-Q1"}, "then": "announce"},
+            "announce": {"when": "after_hook", "option": "Post the announcement", "skill": "example-announce"},
+            "note": {"when": "answer", "kinds": ["ticket_missing"], "option": "Leave a note", "skill": "example-note"},
+        }
+        self.write_config()
+        self.baseline()
+        self.gh["items"] = [issue(3)]
+        self.key = f"ticket_missing:{REPO}#3"
 
 
 class HookTest(HookHome):
@@ -1597,9 +1618,7 @@ class HookTest(HookHome):
 
 class HookOnStatusTest(FixStatusHome):
     def test_a_short_read_keeps_a_status_hook_waiting(self):
-        os.makedirs(os.path.join(self.home, "skills", "example-note"))
-        with open(os.path.join(self.home, "skills", "example-note", "SKILL.md"), "w", encoding="utf-8") as f:
-            f.write("# example-note\n")
+        write_skills(self.home, "example-note")
         self.config["hooks"] = {"note": {"when": "answer", "kinds": ["status_mismatch"], "option": "Leave a note",
                                          "skill": "example-note"}}
         self.write_config()
@@ -1613,6 +1632,172 @@ class HookOnStatusTest(FixStatusHome):
         self.tracker.pop("budget_pages")
         ev = self.events()[f"hook_due:{run}"]
         self.assertEqual(ev["subject"], tracker_url(T1))
+
+
+MERGED = "2026-12-12T00:00:00Z"
+
+
+class AfterWriteTest(HookSteps, FixStatusHome):
+    """FixStatusHome with T2 on a second draft PR, an after_write hook told every write with an after_hook
+    announcement as its then, and an after_write hook told only all_prs_closed writes."""
+
+    def setUp(self):
+        BotHome.setUp(self)
+        write_skills(self.home, "example-tell-fix", "example-announce")
+        self.config["fix_status"] = {"github_moved": "auto", "owner_changed": "ask", "other_changed": "ask"}
+        self.config["status_map"]["all_closed"] = {"allowed": ["Archived"], "set_to": "Archived"}
+        self.config["hooks"] = {
+            "tell-fix": {"when": "after_write", "skill": "example-tell-fix", "args": {"channel": "kanban"},
+                         "then": "announce"},
+            "tell-closed": {"when": "after_write", "kinds": ["all_prs_closed"], "skill": "example-tell-fix"},
+            "announce": {"when": "after_hook", "option": "Post the announcement", "skill": "example-announce"},
+        }
+        self.write_config()
+        self.tracker["self"] = "AAAAAAAA-" + "a" * 24
+        self.gh["items"] = [pr(2, draft=True), pr(3, draft=True)]
+        self.tracker["tickets"] = [ticket(T1, "In progress", urls=[gh_url(2)]),
+                                   ticket(T2, "In progress", urls=[gh_url(3)])]
+        self.baseline()
+
+    def told(self, events):
+        """{hook name: hook_due event} of the after_write hooks among {key: event}."""
+        return {e["hook"]["name"]: e for e in events.values()
+                if e["kind"] == "hook_due" and e["hook"]["when"] == "after_write"}
+
+    def tell_and_run(self):
+        """PR 2 merges, harvest writes Done to T1, and the agent runs tell-fix with a draft; returns its event."""
+        self.gh["items"] = [pr(2, state="MERGED", merged_at=MERGED), pr(3, draft=True)]
+        self.assertEqual(self.precheck().returncode, 0)
+        due = self.told(self.claim())["tell-fix"]
+        self.run_hook(due["run"], ok=True, draft="T1 is Done now")
+        self.script("state.py", "release")
+        self.landed("Done")
+        return due
+
+    def test_a_write_tells_the_after_write_hooks_of_its_kind_once(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at=MERGED), pr(3, draft=True)]
+        self.assertNotIn("hook due", self.precheck("--dry-run").stdout)
+        events = self.events()
+        told = self.told(events)
+        self.assertEqual(list(told), ["tell-fix"])  # tell-closed names no status_mismatch
+        ev = told["tell-fix"]
+        self.assertEqual(list(events), [ev["key"]])
+        self.assertEqual((ev["action"], ev["subject"]), ("run", tracker_url(T1)))
+        self.assertEqual(ev["hook"], {"name": "tell-fix", "when": "after_write", "skill": "example-tell-fix",
+                                      "args": {"channel": "kanban"}, "then": "announce"})
+        key = f"status_mismatch:{T1}:landed:In progress"
+        [w] = ev["writes"]
+        self.assertEqual((w["key"], w["kind"], w["from"], w["to"], w["cause"]),
+                         (key, "status_mismatch", "In progress", "Done", "github_moved"))
+        self.assertEqual((w["ticket"]["id"], w["ticket"]["title"], w["ticket"]["url"]), (T1, "Ticket 1", tracker_url(T1)))
+        self.assertEqual([i["key"] for i in w["items"]], [f"{REPO}#2"])
+        self.assertEqual(ev["written_at"], self.read("last-run")["writes"][key]["at"])
+        self.assertNotIn("drift", ev)
+        self.assertNotIn("answer", ev)
+        self.assertIsNone(self.read("decisions"))  # recorded only when the agent starts it
+        self.landed("Done")
+        self.assertEqual(self.events(), {})
+
+    def test_one_run_tells_all_its_writes_in_one_event(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at=MERGED), pr(3, state="MERGED", merged_at=MERGED)]
+        ev = self.told(self.events())["tell-fix"]
+        self.assertEqual([(w["ticket"]["id"], w["to"]) for w in ev["writes"]], [(T1, "Done"), (T2, "Done")])
+        self.assertEqual(ev["subject"], tracker_url(T1))
+
+    def test_a_hook_is_told_only_the_writes_of_the_kinds_it_names(self):
+        self.gh["items"] = [pr(2, state="CLOSED"), pr(3, draft=True)]
+        told = self.told(self.events())
+        self.assertEqual([w["kind"] for w in told["tell-fix"]["writes"]], ["all_prs_closed", "status_mismatch"])
+        self.assertEqual([(w["kind"], w["to"]) for w in told["tell-closed"]["writes"]], [("all_prs_closed", "Archived")])
+        self.assertEqual(self.written(), [{"id": T1, "status": "Archived"}])  # one write for both drifts
+
+    def test_a_failed_or_deferred_write_tells_nothing(self):
+        self.tracker["fail"] = {"set_status": {"kind": "write", "message": "validation error"}}
+        self.gh["items"] = [pr(2, state="MERGED", merged_at=MERGED), pr(3, draft=True)]
+        events = self.events()
+        self.assertIn("validation error", events[f"status_mismatch:{T1}:landed:In progress"]["not_fixed"])
+        self.assertEqual(self.told(events), {})
+        del self.tracker["fail"]
+        self.tracker["moved"] = {T2: "In review"}  # someone set In review after the list was read
+        self.gh["items"] = [pr(2, state="MERGED", merged_at=MERGED), pr(3, state="MERGED", merged_at=MERGED)]
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.writes()[-1], {"id": T2, "status": "Done", "from": "In progress"})
+
+    def test_a_write_whose_run_died_before_its_state_files_is_never_told(self):
+        self.tracker["kill_after_write"] = True
+        self.gh["items"] = [pr(2, state="MERGED", merged_at=MERGED), pr(3, draft=True)]
+        r = self.precheck()
+        self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
+        self.assertEqual(self.written(), [{"id": T1, "status": "Done"}])
+        del self.tracker["kill_after_write"]
+        self.landed("Done")  # the write landed, but the next run cannot tell it from a person's same edit
+        self.assertEqual(self.events(), {})
+
+    def test_a_precheck_that_dies_after_pending_tells_the_after_write_hook_once(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at=MERGED), pr(3, draft=True)]
+        r = self.precheck_dying_after("pending.json")
+        self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
+        os.utime(os.path.join(self.state, "pending.json"), (time.time() - 30 * 60,) * 2)
+        self.landed("Done")
+        events = self.events()
+        self.assertEqual(list(events), [self.told(events)["tell-fix"]["key"]])
+        self.assertEqual(self.events(), {})
+
+    def test_the_agent_starts_the_run_and_its_then_hook_is_due_with_the_writes(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at=MERGED), pr(3, draft=True)]
+        self.assertEqual(self.precheck().returncode, 0)
+        due = self.told(self.claim())["tell-fix"]
+        run = due["run"]
+        self.assertEqual(self.ledger("hook-start", "h" + "0" * 12).returncode, 2)  # in no event
+        self.assertEqual(json.loads(self.ledger("hook-start", run).stdout), {"run": run, "resume": False})
+        record = self.read("decisions")["hooks"][run]
+        self.assertEqual((record["hook"], record["subject"], record["writes"], record["at"]),
+                         ("tell-fix", tracker_url(T1), due["writes"], due["written_at"]))
+        self.assertEqual(json.loads(self.ledger("hook-start", run).stdout), {"run": run, "resume": True})
+        self.done(run, ok=True, draft="T1 is Done now")
+        self.script("state.py", "release")
+        self.landed("Done")
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.ledger("answer", run, "tell-fix").returncode, 2)  # never answered
+        then = self.answer(run, "announce")
+        ev = self.events()[f"hook_due:{then}"]
+        self.assertEqual(ev["writes"], due["writes"])
+        self.assertNotIn("drift", ev)
+        self.assertEqual((ev["parent"]["run"], ev["parent"]["hook"], ev["parent"]["result"]["draft"]),
+                         (run, "tell-fix", "T1 is Done now"))
+        self.run_hook(then, ok=True, summary="posted")
+        self.assertEqual(self.events(), {})
+
+    def test_each_run_that_writes_is_a_new_hook_run(self):
+        first = self.tell_and_run()
+        self.gh["items"] = [pr(2, state="MERGED", merged_at=MERGED), pr(3, state="MERGED", merged_at=MERGED)]
+        self.assertEqual(self.precheck().returncode, 0)
+        second = self.told(self.claim())["tell-fix"]
+        self.assertNotEqual(second["run"], first["run"])
+        self.assertEqual([w["ticket"]["id"] for w in second["writes"]], [T2])
+        self.assertEqual(json.loads(self.ledger("hook-start", second["run"]).stdout),
+                         {"run": second["run"], "resume": False})
+
+    def test_a_status_set_back_before_the_then_hook_is_due_makes_it_outdated(self):
+        due = self.tell_and_run()
+        then = self.answer(due["run"], "announce")
+        self.edit("Operating", OTHER)  # someone moves T1 off what harvest wrote before the precheck runs
+        events = self.events()
+        self.assertNotIn(f"hook_due:{then}", events)
+        ev = events[f"hook_outdated:{then}"]
+        self.assertEqual(ev["reason"], "a status harvest wrote changed before this hook ran; nothing was run")
+        self.assertEqual(ev["writes"], due["writes"])
+        self.assertEqual(self.events(), {})
+
+    def test_a_short_read_keeps_the_then_hook_waiting_and_a_ticket_that_left_the_view_does_not(self):
+        due = self.tell_and_run()
+        then = self.answer(due["run"], "announce")
+        self.tracker["tickets"] = [ticket(f"{i:032x}", "Done") for i in range(4, 104)] + self.tracker["tickets"]
+        self.tracker["budget_pages"] = 1  # T1 is past the time budget
+        self.assertEqual(self.events(), {})
+        del self.tracker["budget_pages"]
+        self.tracker["tickets"][-2]["in_view"] = False  # T1 leaves the view
+        self.assertIn(f"hook_due:{then}", self.events())
 
 
 TEAMMATE = "c" * 32
