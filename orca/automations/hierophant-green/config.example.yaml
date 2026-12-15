@@ -8,7 +8,6 @@ slack:
                                     # of its thread links. /emerald-splash refuses a thread in any other
     example.slack.com:              # workspace unless it names --adapter
       adapter: "codex"              # codex: Codex's Slack connector, as the owner
-                                    # orca: `orca slack`, as the bot, only in threads the bot is in
                                     # Or the path of an executable (see README)
       link_name: "Example"          # codex: the name of Codex's Slack account for this workspace.
                                     # Empty uses Codex's only account
@@ -16,14 +15,12 @@ slack:
       adapter: "codex"
       link_name: "Example Two"
 
-owner_ids:                          # Required. The owner's Slack user ids
-  - "U00000000"
+                                    # The owner's Slack user id comes from each account itself
 reply_to_owner: "false"             # "true": the owner's own messages wake the agent too, and it answers those
                                     # that clearly call for an answer. /emerald-splash ... --reply-to-owner
                                     # yes|no overrides it for one thread
 
-ignore_users: []                    # Slack user ids whose messages never wake the agent.
-                                    # With the orca adapter, put the bot's user id here, such as:
+ignore_users: []                    # Slack user ids whose messages never wake the agent, such as:
                                     # ignore_users:
                                     #   - "U00000000"
 

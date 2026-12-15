@@ -51,7 +51,7 @@ class Home(unittest.TestCase):
     def config(self, max_active, reply_to_owner="true"):
         with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
             f.write(slack_config(os.path.join(HERE, "fake_slack.py")) + f'ignore_users:\n  - "{BOT}"\n'
-                    f'owner_ids:\n  - "{OWNER}"\nreply_to_owner: "{reply_to_owner}"\n'
+                    f'reply_to_owner: "{reply_to_owner}"\n'
                     f'max_active: "{max_active}"\n')
 
     def threads(self, threads, no_ts=False):
@@ -333,7 +333,7 @@ sys.exit(subprocess.run([sys.executable, {os.path.join(HERE, "fake_slack.py")!r}
 """)
         os.chmod(bad, 0o755)
         with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
-            f.write(slack_config(bad) + f'owner_ids:\n  - "{OWNER}"\n')
+            f.write(slack_config(bad))
         self.ok("register.py", "add", link(1))
         self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
         woke, r = self.woke()
@@ -347,11 +347,12 @@ sys.exit(subprocess.run([sys.executable, {os.path.join(HERE, "fake_slack.py")!r}
             f.write(f"""#!{sys.executable}
 import json, sys
 sys.stdin.read()
-print(json.dumps({{"messages": [], "next_cursor": "1700000000.000100"}}))
+print(json.dumps({{"user": "UOWNER"}} if sys.argv[-1] == "own_user" else
+                 {{"messages": [], "next_cursor": "1700000000.000100"}}))
 """)
         os.chmod(stuck, 0o755)
         with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
-            f.write(slack_config(stuck) + f'owner_ids:\n  - "{OWNER}"\n')
+            f.write(slack_config(stuck))
         r = self.precheck()
         self.assertIn("does not move", r.stderr)
 
@@ -465,6 +466,69 @@ class ReplyToOwner(Home):
         self.assertIn("reply_to_owner: yes or no", self.precheck().stderr)
 
 
+class Owner(Home):
+    """The precheck learns the owner's Slack user id from each Slack link's own_user, the first time it reads a
+    thread through that link, and keeps it in owners.json. A link that cannot tell it stops its registrations."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(max_active=5, reply_to_owner="false")
+        self.ok("register.py", "add", LINK)
+
+    def set_owner(self, owner):
+        with open(self.fixture) as f:
+            fx = json.load(f)
+        fx["owner"] = owner
+        with open(self.fixture, "w") as f:
+            json.dump(fx, f)
+
+    def test_learns_the_owner_from_the_link_once_and_skips_only_their_messages(self):
+        self.threads({ID: [PARENT, msg(1, "UME", "Can someone check?"), msg(2, OWNER, "Which ones?")]})
+        self.set_owner("UME")
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([m["text"] for m in self.state("pending.json")["threads"][0]["new"]], ["Which ones?"])
+        [ask] = self.calls("own_user")
+        self.assertEqual((ask["payload"]["channel"], ask["payload"]["link_name"]), (CH, ""))
+        self.assertEqual(list(self.state("owners.json").values()), ["UME"])
+        self.ok("state.py", "handled", ID)
+        self.ok("state.py", "done")
+        self.precheck()
+        self.assertEqual(len(self.calls("own_user")), 1)  # kept, never asked again
+
+    def test_a_link_that_cannot_tell_the_owner_stops_the_registration_and_tells_the_owner(self):
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
+        for setup in (lambda: self.fail_op("own_user", kind="permanent", message="no profile"),
+                      lambda: self.set_owner("")):
+            with self.subTest(setup=setup):
+                setup()
+                r = self.precheck()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                pending = self.state("pending.json")
+                self.assertEqual(pending["threads"], [])
+                [stop] = pending["stopped"]
+                self.assertIn("the owner's Slack user id", stop["reason"])
+                self.assertEqual(self.calls("read_thread"), [])
+                self.assertIsNone(self.state("owners.json"))
+                self.ok("state.py", "ack-stopped", ID)
+                self.ok("state.py", "done")
+                self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
+                self.ok("register.py", "add", LINK)
+
+    def test_a_failure_that_may_pass_counts_like_a_failed_read(self):
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
+        self.fail_op("own_user", message="timed out", times=1)
+        self.assertEqual(self.precheck().returncode, 1)
+        p = self.state("progress.json")[ID]
+        self.assertEqual(p["failures"], 1)
+        self.assertNotIn("stopped", p)
+        self.assertEqual(self.precheck().returncode, 0)
+
+    def test_owner_ids_is_no_longer_a_setting(self):
+        with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "a") as f:
+            f.write(f'owner_ids:\n  - "{OWNER}"\n')
+        self.assertIn("owner_ids: unknown key", self.precheck().stderr)
+
+
 class Config(Home):
     def test_a_malformed_config_or_state_is_a_problem_not_a_traceback(self):
         self.ok("register.py", "add", LINK)
@@ -481,6 +545,12 @@ class Config(Home):
             f.write("[]")
         r = self.precheck()
         self.assertIn("not a mapping of registrations", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        os.remove(os.path.join(self.home, "state", "hierophant-green", "progress.json"))
+        with open(os.path.join(self.home, "state", "hierophant-green", "owners.json"), "w") as f:
+            f.write("[]")
+        r = self.precheck()
+        self.assertIn("owners.json: not a mapping", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
 
 
@@ -650,7 +720,7 @@ sys.exit(subprocess.run([sys.executable, {os.path.join(HERE, "fake_slack.py")!r}
         with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
             f.write(f'slack:\n  workspaces:\n    example.slack.com:\n      adapter: "{os.path.join(HERE, "fake_slack.py")}"\n'
                     f'      link_name: "First"\n    other-ws.slack.com:\n      adapter: "{self.second}"\n'
-                    f'      link_name: "Second"\nowner_ids:\n  - "{OWNER}"\n')
+                    '      link_name: "Second"\n')
 
     def tags(self):
         with open(self.tagged) as f:
@@ -664,7 +734,7 @@ sys.exit(subprocess.run([sys.executable, {os.path.join(HERE, "fake_slack.py")!r}
         self.assertEqual(self.precheck().returncode, 0)
         reads = {c["payload"]["channel"]: c["payload"]["link_name"] for c in self.calls("read_thread")}
         self.assertEqual(reads, {CH: "First", "C0SECOND": "Second"})
-        self.assertEqual(self.tags(), [("second", "C0SECOND")])  # only the second workspace's adapter ran it
+        self.assertEqual(self.tags(), [("second", "C0SECOND")] * 2)  # only the second workspace's adapter ran it
         self.assertEqual(self.post(reg_id=OTHER_ID).returncode, 0)
         self.assertEqual(self.calls("post_reply")[0]["payload"]["link_name"], "Second")
         self.assertEqual(self.tags()[-1], ("second", "C0SECOND"))
@@ -685,16 +755,21 @@ sys.exit(subprocess.run([sys.executable, {os.path.join(HERE, "fake_slack.py")!r}
         self.precheck()
         reads = {c["payload"]["channel"]: c["payload"]["link_name"] for c in self.calls("read_thread")}
         self.assertEqual(reads, {CH: "Override", "C0SECOND": "Mine"})
-        self.assertEqual(self.tags(), [("second", "C0SECOND")])
-        r = self.run_script("register.py", "add", OTHER_LINK, "--adapter", "orca", "--link-name", "Mine")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("orca adapter", r.stderr)
+        self.assertEqual(self.tags(), [("second", "C0SECOND"), ("second", "C0SECOND")])  # own_user, read_thread
+
+    def test_each_slack_account_is_asked_once_for_the_owners_id(self):
+        self.two_workspaces()
+        for reg_link in (LINK, link(1), OTHER_LINK):
+            self.ok("register.py", "add", reg_link)
+        self.precheck()
+        self.assertEqual(sorted(c["payload"]["link_name"] for c in self.calls("own_user")), ["First", "Second"])
+        self.assertEqual(sorted(self.state("owners.json").values()), [OWNER, OWNER])
 
     def test_a_config_with_no_workspace_or_the_old_single_link_is_a_problem(self):
         path = os.path.join(self.home, "config", "hierophant-green.yaml")
-        for text, words in ((f'owner_ids:\n  - "{OWNER}"\n', "slack.workspaces: missing"),
-                            (f'slack:\n  adapter: "codex"\nowner_ids:\n  - "{OWNER}"\n', "slack.adapter: unknown key"),
-                            (f'slack:\n  workspaces:\n    example:\n      adapter: "codex"\nowner_ids:\n  - "{OWNER}"\n',
+        for text, words in (('max_active: "5"\n', "slack.workspaces: missing"),
+                            ('slack:\n  adapter: "codex"\n', "slack.adapter: unknown key"),
+                            ('slack:\n  workspaces:\n    example:\n      adapter: "codex"\n',
                              "not a workspace host")):
             with open(path, "w") as f:
                 f.write(text)
@@ -807,8 +882,7 @@ class Stops(Home):
 
     def test_a_workspace_dropped_from_the_config_stops_its_registrations(self):
         with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
-            f.write(slack_config(os.path.join(HERE, "fake_slack.py"), "elsewhere.slack.com")
-                    + f'owner_ids:\n  - "{OWNER}"\n')
+            f.write(slack_config(os.path.join(HERE, "fake_slack.py"), "elsewhere.slack.com"))
         self.assertEqual(self.precheck().returncode, 0)
         self.assertIn("example.slack.com: no Slack link", self.state("pending.json")["stopped"][0]["reason"])
         self.assertEqual(self.calls("read_thread"), [])

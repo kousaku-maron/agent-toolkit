@@ -5,9 +5,9 @@
 
 The fixture holds "threads" ({"<channel>-<thread_ts>": [{"ts", "user", "text"}]}) and "fail" ({op: {"kind",
 "message", "skip", "times"}}: after `skip` more calls succeed, the op fails `times` times, or always). Each
-call is appended to the log as {"op", "payload"}. read_thread returns up to `limit` messages newer than
-`cursor`, as Slack pages. post_reply appends the reply to the thread as "UOWNER", as the owner's account posts, and returns its ts
-unless "no_ts" is true.
+call is appended to the log as {"op", "payload"}. own_user returns the fixture's "owner" (default "UOWNER").
+read_thread returns up to `limit` messages newer than `cursor`, as Slack pages. post_reply appends the reply to the
+thread as "UOWNER", as the owner's account posts, and returns its ts unless "no_ts" is true.
 """
 import json
 import os
@@ -36,6 +36,9 @@ def main(argv):
                 json.dump(fx, f)
         print(json.dumps({"error": {"kind": fail["kind"], "message": fail["message"]}}))
         return 1
+    if op == "own_user":
+        print(json.dumps({"user": fx.get("owner", "UOWNER")}))
+        return 0
     key = f"{payload['channel']}-{payload['thread_ts']}"
     if op == "read_thread":
         newer = [m for m in fx["threads"].get(key, []) if float(m["ts"]) > float(payload["cursor"] or 0)]

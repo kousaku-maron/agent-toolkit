@@ -7,6 +7,7 @@ reads <home>/config/hierophant-green.yaml, and keeps its files in <home>/state/h
     progress.json   per registration: when it was read, when it last changed, what was answered, the ts of
                     each reply it posted, so that its own replies never wake it, and why reading it stopped
     mirror/<id>.json  the thread's messages read so far; each read asks only for newer ones, PAGE at a time
+    owners.json     the owner's Slack user id per Slack link, as its adapter's own_user told it
     pending.json    what the precheck woke the agent for; state.py done deletes it
     lock            held by whoever reads Slack into a mirror, so that two never overlap
 """
@@ -25,7 +26,7 @@ from yaml_subset import YamlError, parse_yaml  # noqa: E402
 
 CONFIG_REL = os.path.join("config", "hierophant-green.yaml")
 STATE_REL = os.path.join("state", "hierophant-green")
-BUNDLED_ADAPTERS = {"codex": "slack_codex.py", "orca": "slack_orca.py"}
+BUNDLED_ADAPTERS = {"codex": "slack_codex.py"}
 
 DEFAULT_FOR = datetime.timedelta(hours=5)
 MAX_FOR = datetime.timedelta(days=14)
@@ -39,6 +40,7 @@ PERMANENT = "permanent"  # the error kind of a failure that retrying does not fi
 MAX_FAILURES = 5  # failed runs in a row, other than rate limits, after which a registration stops
 TS_FIELD = re.compile(r"""["']ts["']\s*:\s*["'](\d{10}\.\d{6})["']""")
 TS_TEXT = re.compile(r"\d+\.\d+")
+USER_ID = re.compile(r"[UW][A-Z0-9]+")
 RATE_LIMIT_TEXT = re.compile(r"rate.?limit|ratelimited|too many requests|\b429\b", re.I)  # how errors say so
 PERMANENT_TEXT = re.compile(r"channel_not_found|not_in_channel|is_archived|thread_not_found|invalid_auth|not_authed|"
                             r"token_revoked|token_expired|account_inactive|missing_scope|no_permission|"
@@ -94,15 +96,14 @@ def remaining(expires_at, at):
 @dataclasses.dataclass(frozen=True)
 class Link:
     """How hierophant-green reads and posts in one workspace."""
-    adapter: str    # "codex", "orca", or an executable's path
+    adapter: str    # "codex" or an executable's path
     link_name: str  # the codex adapter's Slack account in Codex; "" uses Codex's only one
 
 
 @dataclasses.dataclass(frozen=True)
 class Config:
     workspaces: dict         # workspace host, such as example.slack.com -> Link
-    ignore_users: frozenset  # Slack user ids whose messages never wake the agent, such as the bot's own
-    owner_ids: frozenset     # the owner's Slack user ids
+    ignore_users: frozenset  # Slack user ids whose messages never wake the agent
     reply_to_owner: bool     # whether the owner's own messages wake the agent; a registration can override it
     codex_home: str
     max_active: int
@@ -118,10 +119,10 @@ def section(data, key, problems, prefix=""):
     return value
 
 
-def user_ids(data, key, problems, required=False):
+def user_ids(data, key, problems):
     value = data.get(key) or []
-    if not isinstance(value, list) or not all(isinstance(u, str) and u for u in value) or (required and not value):
-        problems.append(f"{key}: a list of {'one or more ' if required else ''}Slack user ids")
+    if not isinstance(value, list) or not all(isinstance(u, str) and u for u in value):
+        problems.append(f"{key}: a list of Slack user ids")
         return frozenset()
     return frozenset(value)
 
@@ -142,11 +143,9 @@ def reply_to_owner(cfg, reg):
 
 
 def link(adapter, link_name, where):
-    """A Link, or Problem when the adapter is missing or a link_name is given to the orca adapter."""
+    """A Link, or Problem when the adapter is missing."""
     if not adapter:
-        raise Problem(f"{where}adapter: missing (codex, orca, or an executable's path)")
-    if link_name and adapter == "orca":
-        raise Problem(f"{where}link_name: the orca adapter posts as the bot and takes none")
+        raise Problem(f"{where}adapter: missing (codex or an executable's path)")
     return Link(adapter, link_name)
 
 
@@ -201,14 +200,14 @@ def load_config(home):
         raise Problem(f"{path}: {e}") from None
     if not isinstance(data, dict):
         raise Problem(f"{path}: not a mapping")
-    known = ("slack", "max_active", "poll", "ignore_users", "owner_ids", "reply_to_owner")
+    known = ("slack", "max_active", "poll", "ignore_users", "reply_to_owner")
     problems = [f"{k}: unknown key" for k in data if k not in known]
     slack, poll = section(data, "slack", problems), section(data, "poll", problems)
     codex = section(slack, "codex", problems, "slack.")
     problems += [f"slack.{k}: unknown key" for k in slack if k not in ("codex", "workspaces")]
     problems += [f"slack.codex.{k}: unknown key" for k in codex if k not in ("home",)]
     workspaces = parse_workspaces(section(slack, "workspaces", problems, "slack."), problems)
-    ignore, owners = user_ids(data, "ignore_users", problems), user_ids(data, "owner_ids", problems, required=True)
+    ignore = user_ids(data, "ignore_users", problems)
     try:
         to_owner = parse_yes_no(data.get("reply_to_owner") or "false", "reply_to_owner")
     except Problem as e:
@@ -228,7 +227,7 @@ def load_config(home):
             problems.append(f"poll.{key}: {e}")
     if problems:
         raise Problem(f"{path}: " + "; ".join(problems))
-    return Config(workspaces, ignore, owners, to_owner, codex.get("home") or "", max_active,
+    return Config(workspaces, ignore, to_owner, codex.get("home") or "", max_active,
                   quiet.get("quiet_after", DEFAULT_QUIET_AFTER), quiet.get("quiet_every", DEFAULT_QUIET_EVERY))
 
 
@@ -339,6 +338,7 @@ class AdapterError(Exception):
     def __init__(self, kind, message):
         super().__init__(f"{kind}: {message}")
         self.kind = kind
+        self.message = message
 
 
 def adapter_command(home, adapter):
@@ -373,6 +373,46 @@ def run_adapter(home, cfg, reg, op, payload):
         raise AdapterError(err.get("kind", "adapter"), err.get("message", ""))
     detail = (p.stderr or p.stdout or "").strip().splitlines()
     raise AdapterError("adapter", f"{op} exited {p.returncode}: {detail[-1] if detail else 'no output'}")
+
+
+def owner_key(cfg, reg):
+    """The owners.json key of the Slack link a registration reads with; Problem as slack_link gives it."""
+    chosen = slack_link(cfg, reg)
+    return f"{workspace_host(reg)} {chosen.adapter} {chosen.link_name}"
+
+
+def known_owner(home, cfg, reg):
+    """The owner's Slack user id through this registration's Slack link, or None when not learned yet."""
+    try:
+        key = owner_key(cfg, reg)
+    except Problem:
+        return None
+    return load_owners(home).get(key)
+
+
+def load_owners(home):
+    path = state_path(home, "owners.json")
+    owners = read_json(path, {})
+    if not isinstance(owners, dict):
+        raise Problem(f"{path}: not a mapping of Slack links to user ids")
+    return owners
+
+
+def learn_owner(home, cfg, reg):
+    """The owner's Slack user id through this registration's Slack link: from owners.json, or else from the
+    adapter's own_user, kept in owners.json. Hold lock() first. AdapterError when the adapter cannot tell it."""
+    owner = known_owner(home, cfg, reg)
+    if owner:
+        return owner
+    try:
+        out = run_adapter(home, cfg, reg, "own_user", {})
+    except AdapterError as e:
+        raise AdapterError(e.kind, f"cannot learn the owner's Slack user id: {e.message}") from None
+    owner = out.get("user")
+    if not isinstance(owner, str) or not USER_ID.fullmatch(owner):
+        raise AdapterError(PERMANENT, f"cannot learn the owner's Slack user id: own_user answered {owner!r}")
+    write_json(state_path(home, "owners.json"), dict(load_owners(home), **{owner_key(cfg, reg): owner}))
+    return owner
 
 
 def error_kind(message):

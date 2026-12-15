@@ -21,10 +21,11 @@ agent once to tell the owner, until /emerald-splash registers the thread again.
 A thread wakes the agent when its mirror is complete and holds a new message: one posted after the thread was
 registered and after the last message the agent handled, from anyone, the owner too, but not a reply the agent
 posted (its ts is in progress `posted`), one from config ignore_users, or, unless reply_to_owner holds for the
-registration, one from config owner_ids. An expired or stopped registration whose end the agent has not reported
-wakes it too. Writes state/hierophant-green/pending.json and exits 0 when there is
-anything; exits 1 when there is nothing, when another precheck holds the lock, when a run is still working on
-pending.json, or on a problem (printed on stderr).
+registration, one from the owner. The owner is the user its Slack link's adapter names with own_user, asked the
+first time a thread is read through that link and kept in owners.json; a link that cannot name it fails the read
+as above. An expired or stopped registration whose end the agent has not reported wakes it too. Writes
+state/hierophant-green/pending.json and exits 0 when there is anything; exits 1 when there is nothing, when
+another precheck holds the lock, when a run is still working on pending.json, or on a problem (printed on stderr).
 """
 import datetime
 import os
@@ -55,13 +56,13 @@ def claim_own_reply(p, messages):
             return
 
 
-def new_messages(cfg, reg, messages, p):
+def new_messages(cfg, reg, owner, messages, p):
     """The messages the agent has not answered: after the registration and the last handled message, and
     neither a reply it posted, nor from an ignored user, nor from the owner unless the agent replies to the owner
     in this thread."""
     since = max(hierophant.parse_iso(reg["created_at"]).timestamp(), float(p.get("handled_ts") or 0))
     posted = set(p.get("posted") or ())
-    skip = cfg.ignore_users if hierophant.reply_to_owner(cfg, reg) else cfg.ignore_users | cfg.owner_ids
+    skip = cfg.ignore_users if hierophant.reply_to_owner(cfg, reg) else cfg.ignore_users | {owner}
     return [m for m in messages if float(m["ts"]) > since and m["ts"] not in posted and m.get("user") not in skip]
 
 
@@ -87,7 +88,11 @@ def read_due(home, cfg, threads, progress, at):
     first = True
     for reg in regs:
         p = progress.get(reg["id"], {})
-        pages, added, done, error = hierophant.refresh(home, cfg, reg, MAX_PAGES)
+        try:
+            hierophant.learn_owner(home, cfg, reg)
+            pages, added, done, error = hierophant.refresh(home, cfg, reg, MAX_PAGES)
+        except hierophant.AdapterError as e:
+            pages, added, done, error = 0, 0, False, e
         p.update(hierophant.read_fields(at, pages, added, done))
         p = {k: v for k, v in p.items() if v is not None}
         if error and hierophant.classify(error) == hierophant.RATE_LIMITED:
@@ -107,7 +112,7 @@ def read_due(home, cfg, threads, progress, at):
                 p["stopped"] = {"at": hierophant.iso(at), "reason": str(error)}
                 print(f"{reg['url']}: stopped: {error}", file=sys.stderr)
             else:
-                print(f"{reg['url']}: read_thread failed: {error}", file=sys.stderr)
+                print(f"{reg['url']}: read failed: {error}", file=sys.stderr)
         progress[reg["id"]] = p
         first = False
 
@@ -142,11 +147,12 @@ def run(home):
     woke = []
     for reg in threads:
         p = progress.get(reg["id"], {})
-        if not live(reg, progress, at) or not p.get("complete") or after(p, "consult_until", at):
+        owner = hierophant.known_owner(home, cfg, reg)
+        if not live(reg, progress, at) or not p.get("complete") or not owner or after(p, "consult_until", at):
             continue
         messages = hierophant.mirrored(home, reg["id"])
         claim_own_reply(p, messages)
-        new = new_messages(cfg, reg, messages, p)
+        new = new_messages(cfg, reg, owner, messages, p)
         if new:
             woke.append({"id": reg["id"], "registration": reg, "new": new,
                          "reply_to_owner": hierophant.reply_to_owner(cfg, reg)})
