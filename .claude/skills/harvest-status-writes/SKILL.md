@@ -73,16 +73,17 @@ Kept by checks that break when the guard is taken out of the model (see Changing
 
 The header of `HarvestStatus.tla` maps each action to the code. Code that the model covers:
 
-- `orca/automations/harvest/scripts/precheck.py`: `main` (the lock), `state_lock`, `run` (with `read_at`), `stamp`, `save`, `History`, `plan_fixes`, `apply_fixes`, `journal_to`, `settle` (with its uncertain writes), `undone`, `next_statuses`, and the reads in `plan` and `list_tickets`
-- `orca/automations/harvest/scripts/model.py`: `detect` (the `status_mismatch` key), `changes_since`, `fix_cause`, `fix_mode`
+- `orca/automations/harvest/scripts/precheck.py`: `main` (the lock), `state_lock`, `run` (with `read_at`, and no event for an ignored setter's drift), `stamp`, `save`, `History`, `plan_fixes` (with the ignore mode of an ignored setter), `apply_fixes`, `journal_to`, `settle` (with its uncertain writes), `undone`, `next_statuses`, and the reads in `plan` and `list_tickets`
+- `orca/automations/harvest/scripts/model.py`: `detect` (the `status_mismatch` key), `changes_since`, `fix_cause` (with the ignored setters), `fix_mode`
+- `orca/automations/harvest/scripts/harvest.py`: `user_id`, `IgnoredSetter.matches`
 - `orca/automations/harvest/scripts/ledger.py`: `answer_fix`
 - `orca/automations/harvest/scripts/notion_adapter.py`: `Notion.history`, `Notion.set_status`
 - `orca/lib/notion_codex.py`: `NotionSession.version_changes`
 
-Sync commit: `9d1ca08` ("Read each ticket's version history from its own record's time"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
+Sync commit: `5479870` ("Rewrap two long lines in the harvest precheck"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
 
 ```bash
-git log --oneline 9d1ca08..HEAD -- orca/automations/harvest/scripts/ orca/lib/notion_codex.py
+git log --oneline 5479870..HEAD -- orca/automations/harvest/scripts/ orca/lib/notion_codex.py
 ```
 
 Every commit this prints may need the model updated.
