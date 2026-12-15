@@ -502,35 +502,33 @@ HISTORY_DAYS = 7  # notion-get-version-changes reads at most this far back in on
 
 
 class History:
-    """The tracker's version history since the earliest status record a run may need, asked of the adapter once a
-    run and only when a cause or a dead run's write needs it. {"since": "", "reason"} when it cannot be read."""
+    """The tracker's version history, read from a status record's time: history(since) is the adapter's `history`
+    answer for that time, or {"since": "", "reason"} when it cannot be read. Notion merges each ticket's editors over
+    the whole range a call reads, so a ticket's row is right only from its own record's time: one call per distinct
+    time, asked only when a cause or a dead run's write needs it. A run's records share a few times (read_at, and the
+    time its writes returned), so a run makes one or two calls. A time older than one call reads back is read from
+    as far back as it can, which model.changes_since then refuses."""
 
-    def __init__(self, reader, since):
-        self.reader, self.since, self.value = reader, since, None
+    def __init__(self, reader, now):
+        self.reader, self.answers = reader, {}
+        self.floor = model.parse_time(now) - datetime.timedelta(days=HISTORY_DAYS) + datetime.timedelta(minutes=10)
 
-    def __call__(self):
-        if self.value is None:
+    def __call__(self, since):
+        start = model.parse_time(since)
+        if not start:
+            return {"since": "", "reason": f"no time for the status the last run saw: {since!r}"}
+        since = max(start, self.floor).isoformat(timespec="milliseconds")
+        if since not in self.answers:
             try:
-                got = self.reader.adapter("history", {"since": self.since})
-                self.value = dict(got, tickets={harvest.normalize_ticket_id(k): v
-                                                for k, v in (got.get("tickets") or {}).items()})
+                got = self.reader.adapter("history", {"since": since})
+                answer = dict(got, tickets={harvest.normalize_ticket_id(k): v
+                                            for k, v in (got.get("tickets") or {}).items()})
             except Stop as e:
-                self.value = {"since": "", "reason": e.message}
-            if not self.value.get("since"):
-                self.reader.note(f"cannot read the version history: {self.value.get('reason')}")
-        return self.value
-
-
-def history_since(observed, found, now):
-    """The earliest `at` of the status records and pending writes of the tickets this run read, but no earlier than
-    the version history reads in one call. A record older than that gets an unknown cause (model.changes_since)."""
-    listed = {tid for tid, t in found["tickets"].items() if t.listed}
-    stamps = [r.get("at") or "" for tid, r in (observed.get("statuses") or {}).items() if tid in listed]
-    stamps += [r.get("at") or "" for r in (observed.get("writes") or {}).values()
-               if r.get("pending") and r["ticket"] in listed]
-    floor = model.parse_time(now) - datetime.timedelta(days=HISTORY_DAYS) + datetime.timedelta(minutes=10)
-    times = [t for t in map(model.parse_time, stamps) if t]
-    return max(min(times, default=floor), floor).isoformat()
+                answer = {"since": "", "reason": e.message}
+            if not answer.get("since"):
+                self.reader.note(f"cannot read the version history from {since}: {answer.get('reason')}")
+            self.answers[since] = answer
+        return self.answers[since]
 
 
 def plan_fixes(reader, cfg, found, new_keys, observed, decisions, seen_drifts, history):
@@ -600,7 +598,8 @@ def apply_fixes(reader, fixes, now, journal):
     only while its status is still fix.status; otherwise the Fix is deferred and nothing is recorded, so the next
     run decides again. Returns {drift key: record}: a write or a failed write, each reported once. Before each write,
     journal(records) saves it as pending at `now`, so a run that dies around the write is settled by the next (settle).
-    A write's record is at the time it returned, so the next run's version history starts after harvest's own edit."""
+    The records of writes that landed are at the time the last write returned, so the next run reads the version
+    history from after harvest's own edits, with one call for all of them."""
     done, records = {}, {}
     for key, fix in sorted(fixes.items()):
         if fix.write:
@@ -609,19 +608,20 @@ def apply_fixes(reader, fixes, now, journal):
                          for k, f in fixes.items() if f.write and f.ticket == fix.ticket})
                 try:
                     result = reader.adapter("set_status", {"id": fix.ticket, "status": fix.set_to, "from": fix.status})
-                    done[fix.ticket] = ("", None, stamp()) if result.get("ok") else ("", result.get("status", ""), now)
+                    done[fix.ticket] = ("", None) if result.get("ok") else ("", result.get("status", ""))
                 except Stop as e:
-                    done[fix.ticket] = (e.message, None, now)
-            fix.not_fixed, moved, at = done[fix.ticket]
+                    done[fix.ticket] = (e.message, None)
+            fix.not_fixed, moved = done[fix.ticket]
             if moved is not None:
                 fix.deferred = True
                 reader.note(f"{key}: the status is {moved!r} now, not {fix.status!r}; not written, the next run decides again")
                 continue
         else:
             continue
-        records[key] = dict({"ticket": fix.ticket, "status": fix.set_to, "at": at},
+        records[key] = dict({"ticket": fix.ticket, "status": fix.set_to, "at": now},
                             **({"not_fixed": fix.not_fixed} if fix.not_fixed else {}))
-    return records
+    returned = stamp()
+    return {k: dict(r, at=returned) if not r.get("not_fixed") else r for k, r in records.items()}
 
 
 def journal_to(path):
@@ -655,7 +655,7 @@ def settle(observed, found, history):
         if t.status != rec["from"]:
             writes[key] = {k: v for k, v in rec.items() if k not in ("pending", "from")}
             continue
-        row, _ = model.changes_since(history(), t.id, rec["at"])
+        row, _ = model.changes_since(history(rec["at"]), t.id, rec["at"])
         edited = row is None or bool(row["editors"])
         del writes[key]
         statuses[rec["ticket"]] = dict({"status": rec["from"], "at": rec["at"]}, **({"uncertain": True} if edited else {}))
@@ -732,7 +732,7 @@ def run(home, cfg, state, mode):
     found = plan(reader, cfg, decisions, observed, today)
     drifts = found["drifts"]
     new_observed = found["observed"]
-    history = History(reader, history_since(observed, found, read_at))
+    history = History(reader, read_at)
     observed, uncertain = settle(observed, found, history)
     reverted = undone(observed, found) | uncertain
     observed = dict(observed, writes={k: v for k, v in (observed.get("writes") or {}).items() if k not in reverted})

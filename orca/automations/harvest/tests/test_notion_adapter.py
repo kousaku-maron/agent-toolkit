@@ -255,6 +255,11 @@ class AdapterTest(unittest.TestCase):
             "since": "", "reason": "notion.notion-get-version-changes: start_time is older than the version history "
                                    "this workspace's plan keeps."})
 
+    def test_history_counts_an_edit_with_no_author_as_someone_who_is_not_the_owner(self):
+        self.server.history["changes"][1]["contributors"] = [{"source": "database_automation"}]
+        self.assertEqual(self.n.history("2026-12-15T08:48:22Z")["tickets"][P2]["editors"],
+                         ["no author (database_automation)"])
+
     def test_history_longer_than_one_call_starts_where_notion_stopped(self):
         self.server.history = history_answer(older_changes_end_time="2026-12-08T08:50:31.081Z",
                                              message="Changes before this are in an older range.")

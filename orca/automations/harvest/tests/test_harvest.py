@@ -725,8 +725,8 @@ def stamp():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
 
 
-class FixStatusTest(BotHome):
-    """The three causes of a status drift, each set to auto, ask, or notify (fix_status)."""
+class FixStatusHome(BotHome):
+    """A baseline with T1 linked to a draft PR, and the steps the status tests take."""
 
     def setUp(self):
         super().setUp()
@@ -761,6 +761,11 @@ class FixStatusTest(BotHome):
     def landed(self, status):
         """harvest's write shows on the ticket; the fake's version history already has it as the owner's edit."""
         self.tracker["tickets"][0]["status"] = status
+
+
+
+class FixStatusTest(FixStatusHome):
+    """The three causes of a status drift, each set to auto, ask, or notify (fix_status)."""
 
     # GitHub moved on: the status is the one the last run saw
 
@@ -905,7 +910,7 @@ class FixStatusTest(BotHome):
         self.assertEqual((ev["action"], ev["cause_detail"]),
                          ("ask", "the version history shows no change to this status since the last run"))
 
-    def test_the_history_is_read_once_a_run_and_only_when_a_status_changed(self):
+    def test_the_history_is_read_only_when_a_status_changed(self):
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
         self.events()  # GitHub moved on: no person to name
         self.assertNotIn("history", [c["op"] for c in self.calls(self.tr_log)])
@@ -1121,6 +1126,39 @@ class FixStatusTest(BotHome):
         self.assertEqual(ev["action"], "notify")
         self.assertNotIn("cause", ev)
         self.assertEqual(self.writes(), [])
+
+
+
+class OtherTicketsTest(FixStatusHome):
+    """FixStatusTest with a second ticket in the view, whose status record is from another time than T1's: each
+    ticket's version history starts at its own record's time."""
+
+    def setUp(self):
+        BotHome.setUp(self)
+        self.config["fix_status"] = {"github_moved": "auto", "owner_changed": "ask", "other_changed": "ask"}
+        self.write_config()
+        self.tracker["self"] = "AAAAAAAA-" + "a" * 24
+        self.gh["items"] = [pr(2, draft=True)]
+        self.tracker["tickets"] = [ticket(T1, "In progress", urls=[gh_url(2)]), ticket(T2, "Not started")]
+        self.baseline()
+
+    def test_someone_else_setting_it_back_after_harvests_write_is_someone_else(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.events()
+        self.landed("Done")
+        self.edit("Archived", OTHER)
+        ev = self.events()[f"status_mismatch:{T1}:landed:Archived"]
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "other_changed"))
+
+    def test_a_lost_write_after_an_edit_before_its_run_is_written_again(self):
+        self.edit_title(OTHER)  # before the run that dies
+        self.write_config()
+        self.tracker.update(kill_after_write=True, write_lost=True)
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.precheck()
+        del self.tracker["kill_after_write"], self.tracker["write_lost"]
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.written(), [{"id": T1, "status": "Done"}] * 2)
 
 
 class ExampleConfigTest(unittest.TestCase):

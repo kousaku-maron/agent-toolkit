@@ -70,7 +70,7 @@ Kept by checks that break when the guard is taken out of the model (see Changing
 
 The header of `HarvestStatus.tla` maps each action to the code. Code that the model covers:
 
-- `orca/automations/harvest/scripts/precheck.py`: `main` (the lock), `state_lock`, `run` (with `read_at`), `stamp`, `save`, `History`, `history_since`, `plan_fixes`, `apply_fixes`, `journal_to`, `settle` (with its uncertain writes), `undone`, `next_statuses`, and the reads in `plan` and `list_tickets`
+- `orca/automations/harvest/scripts/precheck.py`: `main` (the lock), `state_lock`, `run` (with `read_at`), `stamp`, `save`, `History`, `plan_fixes`, `apply_fixes`, `journal_to`, `settle` (with its uncertain writes), `undone`, `next_statuses`, and the reads in `plan` and `list_tickets`
 - `orca/automations/harvest/scripts/model.py`: `detect` (the `status_mismatch` key), `changes_since`, `fix_cause`, `fix_mode`
 - `orca/automations/harvest/scripts/ledger.py`: `answer_fix`
 - `orca/automations/harvest/scripts/notion_adapter.py`: `Notion.history`, `Notion.set_status`
@@ -119,6 +119,6 @@ If the real code does not do what the path says, the model is wrong until you pr
 - The agent's own steps: claiming `pending.json`, Orca items, and telling an outdated answer once. A committed `ask` event is an open ask.
 - `first_seen` is a token, not a time. An answer counts when it was given to the `seen.json` entry the run read. In the code, it counts when its time is at or after that entry's `first_seen`.
 - The version history is a sequence of property edits, and a time is its length then. The run's `read_at` is the length when it reads the view, with no skew between this machine's clock and Notion's. A write's record time is taken as late as the run's last step, a superset of the moment between the write and `stamp()` in which the code can miss an edit.
-- One ticket, so the history is read from that ticket's own record time. In the code, one call reads from the earliest record of the tickets a run needs, which can only add editors and make a cause unknown.
+- One ticket. The code reads the history once for each distinct record time a run needs, so each ticket's row starts at its own record's time, as in the model. Notion merges a row's editors over the whole range of a call, so one call from the earliest time would add editors from before a ticket's own record.
 - Edits to the page body are not in the version history of a data source, so the model has none.
 - Bounds: at most 2 status edits by people, 1 body edit, 1 crash, and 2 runs.

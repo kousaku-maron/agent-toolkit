@@ -27,7 +27,8 @@ can still be overwritten.
                                                      to now, as far back as Notion reads in one call ("since" is
                                                      where it starts). Each row with a property edited in that range
                                                      has the status it ended with, or null when the status ended as
-                                                     it began, and the users who edited its properties. When Notion
+                                                     it began, and the users who edited its properties ("no author
+                                                     (<source>)" for an edit Notion names no user for). When Notion
                                                      gives no changes (no edit access, a range older than the plan
                                                      keeps): {"since": "", "reason"}
     set_status    {"id", "status", "from"}        -> {"ok": true}, or {"ok": false, "status": the status now} when
@@ -240,7 +241,8 @@ class Notion(NotionSession):
             row = tickets.setdefault(page_id, {"status": None, "editors": []})
             if status in after:
                 row["status"] = str(after[status] or "")
-            authors = [str(c.get("author")) for c in change.get("contributors") or [] if c.get("author")]
+            authors = [str(c.get("author") or f"no author ({c.get('source') or 'unknown'})")
+                       for c in change.get("contributors") or []]
             row["editors"] = sorted(set(row["editors"]) | set(authors))
         return {"since": got["since"], "tickets": tickets}
 

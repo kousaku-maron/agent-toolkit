@@ -387,7 +387,8 @@ def changes_since(history, ticket_id, since):
 def fix_cause(ticket, previous, owner, history):
     """(cause, detail): why a ticket's status drifted, from `previous`, the status the last run saw and when
     ({"status", "at"}), `owner`, a function that returns the owner's user_id or "", and `history`, a function that
-    returns the version history (changes_since). Both are called only when a person may have changed the status.
+    returns the version history read from a time
+    (changes_since). Both are called only when a person may have changed the status.
     The status the last run saw means GitHub moved on. A changed status was set by someone who edited the ticket
     since then, so when every editor in the version history since then is the owner, the owner changed it, and when
     none is, someone else did. harvest writes as the owner, so its own write counts as the owner's edit.
@@ -398,7 +399,7 @@ def fix_cause(ticket, previous, owner, history):
         return harvest.UNKNOWN_CAUSE, "the write may not have landed, or someone set it back"
     if ticket.status == previous.get("status"):
         return harvest.GITHUB_MOVED, ""
-    row, why = changes_since(history(), ticket.id, previous.get("at"))
+    row, why = changes_since(history(previous.get("at")), ticket.id, previous.get("at"))
     if row is None:
         return harvest.UNKNOWN_CAUSE, why
     if row["status"] != ticket.status or not row["editors"]:
