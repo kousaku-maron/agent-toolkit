@@ -13,7 +13,7 @@
 (*                  with the version history read once (History,           *)
 (*                  notion_adapter.history): model.detect, settle          *)
 (*                  (model.changes_since, uncertain), undone, plan_fixes,  *)
-(*                  model.fix_cause, model.fix_mode                        *)
+(*                  model.fix_cause (with ignored_setters), model.fix_mode *)
 (*   Journal        precheck.journal_to: pending write into observed.json  *)
 (*   ReRead         notion_adapter.set_status: read the page again         *)
 (*   Write, WriteFails  notion_adapter.set_status: notion-update-page,     *)
@@ -24,7 +24,10 @@
 (*   CommitObserved precheck.save: then observed.json (next_statuses; a    *)
 (*                  write's record is at the time apply_fixes saw it end)  *)
 (*   Crash          the run dies before a step in CrashAt (300 s timeout)  *)
-(*   PersonSetsStatus, PersonEditsProperty   a person edits the ticket     *)
+(*   PersonSetsStatus, PersonEditsProperty   a person edits the ticket;    *)
+(*                  a person in Ignored is one ignored_setters names. A    *)
+(*                  hook's skill edits the ticket as the owner and never   *)
+(*                  its status: PersonEditsProperty("owner")               *)
 (*   GitHubMoves    the linked PR lands                                    *)
 (*   OwnerAnswers   ledger.py fix|keep <key>, any time after the ask       *)
 (***************************************************************************)
@@ -38,11 +41,15 @@ CONSTANTS
     MaxStatusEdits,   \* status edits by people
     MaxPropEdits,     \* edits by people to a property other than the status
     HistoryFails,     \* TRUE: a run may find the version history unreadable
+    Ignored,          \* {}: no ignored_setters. {"ignored"}: one person every entry matches
+    StatusSetters,    \* the people who may set the status
+    OncePerPerson,    \* TRUE: each of them sets it at most once
+    PropEditors,      \* the people who may edit another property
     ModeGithubMoved,  \* fix_status.github_moved: "auto" | "ask" | "notify"
     ModeOwnerChanged, \* fix_status.owner_changed
     ModeOtherChanged  \* fix_status.other_changed
 
-People   == {"owner", "other"}
+People   == {"owner", "other"} \cup Ignored
 Statuses == {"InReview", "Done", "Blocked"}
 Gh       == {"open", "landed"}
 \* status_map: open_pr allows In review and sets it; landed allows Done and sets it.
@@ -53,15 +60,17 @@ SetTo(g)   == IF g = "open" THEN "InReview" ELSE "Done"
 Keys   == {k \in Gh \X Statuses : k[2] \notin Allowed(k[1])}
 NoKey  == <<"-", "-">>
 KeyOf(g, s) == IF s \in Allowed(g) THEN NoKey ELSE <<g, s>>
-Causes == {"github_moved", "owner_changed", "other_changed", "unknown"}
-\* model.fix_mode: an unknown cause asks when any cause fixes, else notifies
-Mode(c) == CASE c = "github_moved"  -> ModeGithubMoved
-             [] c = "owner_changed" -> ModeOwnerChanged
-             [] c = "other_changed" -> ModeOtherChanged
-             [] c = "unknown"       -> IF {ModeGithubMoved, ModeOwnerChanged, ModeOtherChanged} = {"notify"}
-                                       THEN "notify" ELSE "ask"
-CauseOf(p) == IF p = "owner" THEN "owner_changed" ELSE "other_changed"
-PersonCauses == {"owner_changed", "other_changed"}
+Causes == {"github_moved", "owner_changed", "other_changed", "ignored_setter", "unknown"}
+\* model.fix_mode: an unknown cause asks when any cause fixes, else notifies;
+\* an ignored setter is ignore: no write and no event
+Mode(c) == CASE c = "github_moved"   -> ModeGithubMoved
+             [] c = "owner_changed"  -> ModeOwnerChanged
+             [] c = "other_changed"  -> ModeOtherChanged
+             [] c = "ignored_setter" -> "ignore"
+             [] c = "unknown"        -> IF {ModeGithubMoved, ModeOwnerChanged, ModeOtherChanged} = {"notify"}
+                                        THEN "notify" ELSE "ask"
+CauseOf(p) == IF p = "owner" THEN "owner_changed" ELSE IF p \in Ignored THEN "ignored_setter" ELSE "other_changed"
+PersonCauses == {"owner_changed", "other_changed", "ignored_setter"}
 
 \* The version history: one entry per property edit, oldest first, with who
 \* Notion names (harvest writes as the owner) and the status after it. A run
@@ -75,11 +84,14 @@ EndStatus(h, from) == IF StatusAt(h, Len(h)) = StatusAt(h, from) THEN "none" ELS
 
 \* model.fix_cause. An uncertain status record (settle) or an unreadable history
 \* gives unknown. Otherwise the status must show as changed in the history since
-\* the record's time, and everyone who edited since must be one side.
+\* the record's time, and everyone who edited since must be one side: all
+\* ignored setters, else none of them and then all the owner or none the owner.
 FixCause(s, prev, prevAt, uncertain, ok, h) ==
     IF uncertain THEN "unknown"
     ELSE IF s = prev THEN "github_moved"
     ELSE IF ~ok \/ EndStatus(h, prevAt) # s \/ Editors(h, prevAt) = {} THEN "unknown"
+    ELSE IF Editors(h, prevAt) \subseteq Ignored THEN "ignored_setter"
+    ELSE IF Editors(h, prevAt) \cap Ignored # {} THEN "unknown"
     ELSE IF Editors(h, prevAt) = {"owner"} THEN "owner_changed"
     ELSE IF "owner" \notin Editors(h, prevAt) THEN "other_changed"
     ELSE "unknown"
@@ -92,15 +104,16 @@ VARIABLES
     fixes, fixesOcc, asked,      \* decisions.json fixes, and the first_seen each answered; open asks
     pc, r,                       \* each run's step and what it holds in memory
     crashes, statusEdits, propEdits,
+    setBy,                       \* the people who set the status, when OncePerPerson
     \* ghosts: the truth the code cannot see
     ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, lastWriteKey, toldKey,
-    overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson
+    overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther
 
 notion  == <<status, hist, gh>>
 files   == <<seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsAt, fixes, fixesOcc, asked>>
 ghosts  == <<ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, lastWriteKey, toldKey,
-             overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson>>
-vars    == <<notion, files, pc, r, crashes, statusEdits, propEdits, ghosts>>
+             overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther>>
+vars    == <<notion, files, pc, r, crashes, statusEdits, propEdits, setBy, ghosts>>
 
 Blank == [seen |-> [k \in Keys |-> "-"], seenOcc |-> [k \in Keys |-> 0],
           fixes |-> [k \in Keys |-> "-"], fixesOcc |-> [k \in Keys |-> 0],
@@ -119,12 +132,12 @@ Init ==
     /\ asked = {}
     /\ pc = [i \in Runs |-> "idle"]
     /\ r = [i \in Runs |-> Blank]
-    /\ crashes = 0 /\ statusEdits = 0 /\ propEdits = 0
+    /\ crashes = 0 /\ statusEdits = 0 /\ propEdits = 0 /\ setBy = {}
     /\ ver = 0 /\ setter = "init" /\ ackVer = 0 /\ ackStatus = "InReview" /\ harvestVer = 0
     /\ askVer = [k \in Keys |-> 0] /\ ansVer = [k \in Keys |-> 0]
     /\ lastWriteKey = NoKey /\ toldKey = NoKey
     /\ overwroteFresh = FALSE /\ staleAnswer = FALSE /\ doubleWrite = FALSE
-    /\ selfAsPerson = FALSE /\ wrongPerson = FALSE
+    /\ selfAsPerson = FALSE /\ wrongPerson = FALSE /\ silencedOther = FALSE
 
 CurKey == KeyOf(gh, status)
 Drift  == CurKey # NoKey
@@ -133,27 +146,29 @@ Drift  == CurKey # NoKey
 \* The other actors
 
 PersonSetsStatus(p, s) ==
-    /\ statusEdits < MaxStatusEdits /\ s # status
+    /\ statusEdits < MaxStatusEdits /\ s # status /\ p \notin setBy
+    \* stays empty unless OncePerPerson, so it adds no state to the other configs
+    /\ setBy' = IF OncePerPerson THEN setBy \cup {p} ELSE setBy
     /\ status' = s /\ hist' = Append(hist, Entry(p, s))
     /\ statusEdits' = statusEdits + 1
     /\ ver' = ver + 1 /\ setter' = p
     /\ lastWriteKey' = NoKey
     /\ UNCHANGED <<gh, files, pc, r, crashes, propEdits, ackVer, ackStatus, harvestVer, askVer, ansVer, toldKey,
-                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson>>
+                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther>>
 
 \* an edit of another property (such as the title) is in the version history;
 \* an edit of the body is not, so it changes nothing harvest reads
 PersonEditsProperty(p) ==
     /\ propEdits < MaxPropEdits
     /\ hist' = Append(hist, Entry(p, status)) /\ propEdits' = propEdits + 1
-    /\ UNCHANGED <<status, gh, files, pc, r, crashes, statusEdits, ghosts>>
+    /\ UNCHANGED <<status, gh, files, pc, r, crashes, statusEdits, setBy, ghosts>>
 
 GitHubMoves ==
     /\ gh = "open" /\ gh' = "landed"
     /\ lastWriteKey' = NoKey
     /\ UNCHANGED <<status, hist, files, pc, r, crashes, statusEdits, propEdits,
                    ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, toldKey,
-                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson>>
+                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy>>
 
 \* ledger.answer_fix refuses a key that seen.json no longer holds; the answer's
 \* `at` is after that drift's first_seen
@@ -165,13 +180,13 @@ OwnerAnswers(k, a) ==
     /\ ansVer' = [ansVer EXCEPT ![k] = askVer[k]]
     /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsAt, pc, r, crashes,
                    statusEdits, propEdits, ver, setter, ackVer, ackStatus, harvestVer, askVer, lastWriteKey, toldKey,
-                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson>>
+                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy>>
 
 ------------------------------------------------------------------------------
 \* One precheck run
 
 Others(i) == Runs \ {i}
-UNCHANGEDExceptRun == UNCHANGED <<notion, files, crashes, statusEdits, propEdits, ghosts>>
+UNCHANGEDExceptRun == UNCHANGED <<notion, files, crashes, statusEdits, propEdits, setBy, ghosts>>
 
 \* precheck.state_lock: one run holds precheck.lock; another exits busy. A run
 \* that dies lets the lock go.
@@ -238,7 +253,9 @@ ReadGitHub(i) ==
            fix    == k # NoKey /\ ~new /\ m.fixes[k] = "fix" /\ m.fixesOcc[k] = m.seenOcc[k]
            write  == k # NoKey /\ ~done /\ (fix \/ (new /\ Mode(cause) = "auto"))
            outdtd == new /\ gone /\ ~write
-           event  == IF k = NoKey \/ done \/ write THEN "none"
+           \* an ignored setter's drift gets no write and no event, an outdated
+           \* answer included
+           event  == IF k = NoKey \/ done \/ write \/ Mode(cause) = "ignore" THEN "none"
                      ELSE IF new \/ outdtd
                           THEN (IF Mode(cause) = "ask" \/ outdtd THEN "ask" ELSE "notify")
                           ELSE "none"
@@ -253,9 +270,10 @@ ReadGitHub(i) ==
           /\ selfAsPerson' = (selfAsPerson \/ (new /\ cause \in PersonCauses /\ m.setter = "harvest"))
           /\ wrongPerson' = (wrongPerson \/ (new /\ cause \in PersonCauses /\ m.setter \in People
                                                  /\ cause # CauseOf(m.setter)))
+          /\ silencedOther' = (silencedOther \/ (new /\ Mode(cause) = "ignore" /\ m.setter \in People \ Ignored))
     /\ UNCHANGED <<notion, files, crashes, statusEdits, propEdits,
                    ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, lastWriteKey, toldKey,
-                   overwroteFresh, staleAnswer, doubleWrite>>
+                   overwroteFresh, staleAnswer, doubleWrite, setBy>>
 
 \* journal_to merges into observed.json as it is on disk now, at read_at
 Journal(i) ==
@@ -264,7 +282,7 @@ Journal(i) ==
     /\ obsAt' = [obsAt EXCEPT ![r[i].key] = r[i].n]
     /\ obsStatus' = SetTo(r[i].g) /\ obsStatusAt' = r[i].n
     /\ pc' = [pc EXCEPT ![i] = IF Gap THEN "reread" ELSE "rereadAndWrite"]
-    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, fixes, fixesOcc, asked, r, crashes, statusEdits, propEdits, ghosts>>
+    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, fixes, fixesOcc, asked, r, crashes, statusEdits, propEdits, setBy, ghosts>>
 
 Deferred(i) ==
     /\ pc' = [pc EXCEPT ![i] = "commitPending"]
@@ -295,7 +313,7 @@ Lands(i) ==
     /\ r' = [r EXCEPT ![i].result = "done"]
     /\ pc' = [pc EXCEPT ![i] = "commitPending"]
     /\ UNCHANGED <<gh, files, crashes, statusEdits, propEdits, ackVer, ackStatus, askVer, ansVer,
-                   selfAsPerson, wrongPerson>>
+                   selfAsPerson, wrongPerson, silencedOther, setBy>>
 
 Write(i) == pc[i] = "write" /\ Lands(i)
 
@@ -323,7 +341,7 @@ CommitPending(i) ==
     /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsAt, fixes, fixesOcc, r,
                    crashes, statusEdits, propEdits,
                    ver, setter, ackVer, ackStatus, harvestVer, ansVer, lastWriteKey,
-                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson>>
+                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy>>
 
 \* precheck.save writes seen.json first. A deferred drift is left out, so the
 \* next run decides it again.
@@ -337,7 +355,7 @@ CommitSeen(i) ==
        /\ nextOcc' = IF m.key # NoKey /\ m.new /\ m.result # "deferred" THEN (nextOcc % 3) + 1 ELSE nextOcc
     /\ pc' = [pc EXCEPT ![i] = "commitObserved"]
     /\ UNCHANGED <<notion, obsStatus, obsStatusAt, obsWrites, obsAt, fixes, fixesOcc, asked, r, crashes,
-                   statusEdits, propEdits, ghosts>>
+                   statusEdits, propEdits, setBy, ghosts>>
 
 \* then observed.json: next_statuses and the writes kept while their drift is,
 \* the whole file, from what this run read at its start plus its own records.
@@ -361,14 +379,14 @@ CommitObserved(i) ==
     /\ r' = [r EXCEPT ![i] = Blank]
     /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, fixes, fixesOcc, asked, crashes, statusEdits, propEdits,
                    ver, setter, harvestVer, askVer, ansVer, lastWriteKey,
-                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson>>
+                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy>>
 
 Crash(i) ==
     /\ pc[i] \in CrashAt /\ crashes < MaxCrashes
     /\ pc' = [pc EXCEPT ![i] = "idle"]
     /\ crashes' = crashes + 1
     /\ r' = [r EXCEPT ![i] = Blank]
-    /\ UNCHANGED <<notion, files, statusEdits, propEdits, ghosts>>
+    /\ UNCHANGED <<notion, files, statusEdits, propEdits, setBy, ghosts>>
 
 RunStep(i) ==
     \/ Start(i) \/ LoadFiles(i) \/ ReadNotion(i) \/ ReadGitHub(i) \/ Journal(i)
@@ -377,8 +395,8 @@ RunStep(i) ==
 
 Next ==
     \/ \E i \in Runs : RunStep(i) \/ Crash(i)
-    \/ \E p \in People, s \in Statuses : PersonSetsStatus(p, s)
-    \/ \E p \in People : PersonEditsProperty(p)
+    \/ \E p \in StatusSetters, s \in Statuses : PersonSetsStatus(p, s)
+    \/ \E p \in PropEditors : PersonEditsProperty(p)
     \/ GitHubMoves
     \/ \E k \in Keys, a \in {"fix", "keep"} : OwnerAnswers(k, a)
 
@@ -406,8 +424,12 @@ NoDoubleWrite == ~doubleWrite
 NoSelfAsPerson == ~selfAsPerson
 \* 3c. a person's cause names the person who changed the status
 RightPerson == ~wrongPerson
-\* 4. a drift is fixed, or the owner is told about it
-DriftNotLeft == \A k \in Keys : [](CurKey = k => <>(CurKey # k \/ toldKey = k))
+\* 3d. a drift whose status the owner or someone not ignored set is never silenced
+NoSilenceOfOthers == ~silencedOther
+\* 4. a drift is fixed, or the owner is told about it, or harvest keeps silent
+\*    about it because only an ignored setter changed it (its seen.json cause)
+Silenced(k) == seen[k] = "ignored_setter"
+DriftNotLeft == \A k \in Keys : [](CurKey = k => <>(CurKey # k \/ toldKey = k \/ Silenced(k)))
 
 TypeOK ==
     /\ status \in Statuses /\ gh \in Gh /\ \A j \in 1..Len(hist) : hist[j].who \in People
