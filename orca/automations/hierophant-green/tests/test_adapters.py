@@ -116,6 +116,15 @@ class Codex(unittest.TestCase):
             "\n\n--- Reply 2 of 2 ---\nFrom: Some App (B0APP)\nMessage TS: 1700000090.000300\n> done"
         self.assertEqual([m["user"] for m in slack_codex.parse_thread(text)], ["UOWNER", "W0ALICE", "B0APP"])
 
+    def test_a_reply_matches_with_or_without_the_line_slack_adds_for_an_app(self):
+        posted = "**Friday**, see the doc"
+        for read in ("*Friday*, see the doc", "*Friday*, see the doc\nSent using @ChatGPT",
+                     "*Friday*, see the doc\n\n  Sent using @Some App \n\n"):
+            self.assertTrue(hierophant.same_text(read, posted), read)
+        self.assertFalse(hierophant.same_text("Sent using @ChatGPT", posted))
+        self.assertFalse(hierophant.same_text("*Friday*, see the doc\nSent using email", posted))
+        self.assertFalse(hierophant.same_text("Sent using @ChatGPT is how I post\n*Friday*, see the doc", posted))
+
     def test_post_refusal_is_the_one_check(self):
         home = make_home()
         self.addCleanup(shutil.rmtree, home)

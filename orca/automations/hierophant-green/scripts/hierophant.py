@@ -301,10 +301,14 @@ def posted_ts(text, channel, thread_ts):
     return ""
 
 
+SIGNATURE = re.compile(r"\s*\n\s*Sent using @[^\n]*\s*$")  # the line Slack adds to a post an app makes
+
+
 def same_text(a, b):
-    """Whether two message texts are the same reply, after Slack's formatting: only letters and digits compared."""
+    """Whether two message texts are the same reply, after Slack's formatting and the "Sent using @..." line it
+    adds at the end of a post made through an app: only letters and digits compared."""
     def plain(text):
-        return re.sub(r"\W+", "", text or "").lower()
+        return re.sub(r"\W+", "", SIGNATURE.sub("", text or "")).lower()
     return bool(plain(a)) and plain(a) == plain(b)
 
 

@@ -263,12 +263,18 @@ class Precheck(Home):
         self.assertFalse(self.woke()[0])
 
     def test_a_reply_with_no_ts_is_told_apart_by_its_text_when_slacks_clock_runs_ahead(self):
+        self.reply_with_no_ts_is_told_apart("*Friday*, see the doc")
+
+    def test_a_reply_with_no_ts_is_told_apart_with_the_line_slack_adds_for_an_app(self):
+        self.reply_with_no_ts_is_told_apart("*Friday*, see the doc\n\nSent using @ChatGPT  \n")
+
+    def reply_with_no_ts_is_told_apart(self, slack_text):
         self.threads({ID: [PARENT, msg(1, ALICE, "question?")]}, no_ts=True)
         self.assertTrue(self.woke()[0])
         self.assertEqual(self.post("**Friday**, see the doc").returncode, 0)
         with open(self.fixture) as f:  # Slack's clock is ahead, and it rewrote the formatting
             fx = json.load(f)
-        fx["threads"][ID][-1].update(ts=f"{NOW + 600}.000100", text="*Friday*, see the doc")
+        fx["threads"][ID][-1].update(ts=f"{NOW + 600}.000100", text=slack_text)
         with open(self.fixture, "w") as f:
             json.dump(fx, f)
         self.ok("state.py", "done")

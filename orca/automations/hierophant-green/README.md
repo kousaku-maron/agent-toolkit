@@ -51,7 +51,7 @@ The precheck keeps a copy of each registered thread in `state/hierophant-green/m
 - **No overlap.** The precheck takes `state/hierophant-green/lock` and exits at once when another holds it. The lock ends with its process.
 - **Partial reads wake nobody.** A thread wakes the agent only when its copy is read to the end.
 
-The copy does not see edits or deletions of messages it already holds. When a post reaches Slack but its answer is lost, such as on a timeout, nothing is marked and the next run posts again.
+The copy does not see edits or deletions of messages it already holds. When a post reaches Slack but its answer is lost, such as on a timeout, nothing is marked and the next run posts again. With the `codex` adapter, Slack adds a line such as `Sent using @ChatGPT` to the end of each reply, which is ignored when a reply with no ts is matched by its text.
 
 ## Requirements
 
