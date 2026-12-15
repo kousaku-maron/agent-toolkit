@@ -6,7 +6,7 @@ An Automation in which an Orca Bot maps tracker tickets (Notion first) to GitHub
 
 - A precheck (no LLM) runs on a schedule. It reads the issues and PRs in scope with GitHub GraphQL searches, page by page to the end, reads the tickets in your scope view through a tracker adapter, links each issue and PR to at most one ticket, and computes drift in three fields: `existence`, `status`, and `link`.
 - The Automation's agent wakes only for new drift. It follows `skills/harvest/SKILL.md`: it tries to link an item that has no ticket with AI, then asks you about the rest on Orca items.
-- This version only reads. It never changes a ticket, an issue, or a PR. Every drift kind's action is `notify` or `ignore`.
+- The one write is a ticket's status, set to `status_map[<ticket state>].set_to` when `fix_status` says so for the cause of a status drift (see [Fixing ticket status](#fixing-ticket-status)). It never changes an issue, a PR, or anything else on a ticket. Every drift kind's action is `notify` or `ignore`.
 
 ## Links
 
@@ -58,6 +58,41 @@ A PR is `draft`, `open`, `closed`, or `landed` (merged into a branch that matche
 
 A ticket's state comes from all its items: `open_pr` if any PR is open, else `draft` if any PR is a draft, else no state if any is `unknown`, else `landed` if any landed, else `all_closed` if it has PRs. With no PR, an open issue makes `no_pr` and an issue closed as completed makes `landed`. AI links count here.
 
+## Fixing ticket status
+
+harvest fixes `status_mismatch` and `all_prs_closed` by writing `status_map[<ticket state>].set_to` to the ticket's status (for `all_prs_closed`, the `set_to` of `all_closed`). A state with no `set_to` is never written, and its drift is reported as before. `issue_left_open` is about the issue, so harvest never writes for it.
+
+Each new status drift gets a cause. harvest compares the ticket's status with the status the last run saw, which `observed.json` keeps:
+
+| Cause | When |
+|---|---|
+| `github_moved` | The status is the one the last run saw, so GitHub moved on |
+| `owner_changed` | The status changed since the last run, and you edited the page last |
+| `other_changed` | The status changed since the last run, and someone else edited the page last |
+
+`fix_status` sets each cause to one of these:
+
+- `auto`: harvest writes `set_to` and tells no one.
+- `ask`: the agent asks you on the case's Orca item whether to fix the status. When you answer fix, the next run writes `set_to`.
+- `notify`: the agent puts the drift on the case's Orca item, and harvest writes nothing.
+
+How harvest decides:
+
+- Only the status counts. An edit to the body or another property is not a change by a person.
+- The last editor comes from a `last_edited_by` property of the data source, read with the view at no extra cost. With no such property, a changed status has an unknown cause. You are the Notion user of the Codex link (`notion-get-self`), asked at most once a run, and only when a cause needs it.
+- The last editor is the last person to edit anything on the page, who may not be the one who changed the status.
+- An unknown cause takes the safe side: `ask` when any cause is `auto` or `ask`, else `notify`. The event's `cause_detail` says why: no status from an earlier run (a ticket new to the view), no `last_edited_by` property, the owner's user could not be read, or the last edit may be harvest's own write.
+- harvest writes through Codex as you, with no comment and no mark, so its write is your edit in Notion. It records the status it wrote and when in `observed.json`, so the next run takes that status as the one it saw, not as your change.
+
+Timing and retries:
+
+- Just before writing, the adapter reads the ticket again. It writes only while the status is still the one the cause was decided on. Otherwise it writes nothing, and the next run decides again. Notion has no conditional write, so an edit in the moment between that read and the write can still be overwritten.
+- `ledger.py fix` records your answer with the status and `set_to` you were asked about. If either changed before the next run, harvest writes nothing. The case's Orca item says that the case changed (`answer_outdated`) and asks again about the status as it is now, once per answer.
+- harvest writes each drift at most once. A failed write is reported once as `notify`, with the reason in `not_fixed`, and is never tried again.
+- Before each write, harvest saves it in `observed.json` as pending. If the run dies, the next run reads the ticket: the status `set_to` means the write landed, and any other status means it did not, so that run decides again.
+- Only a live run writes. `--dry-run` prints a `write` line for each write it would make, a shadow run never writes, and the first run (the baseline) only records the statuses it saw.
+- `auto` acts on new drift only. A drift reported before you switch its cause to `auto` stays reported.
+
 ## Requirements
 
 - Python 3 (standard library only)
@@ -89,9 +124,10 @@ Edit `<bot home>/config/harvest.yaml`. The comments in `config.example.yaml` exp
 | `follow_parent_pr` | `"true"` | A PR merged into another PR's branch takes that PR's state |
 | `tracker` | none (required) | The adapter, the Codex link, and the property names. `url_properties` are read for GitHub links. `scope.view_url` is the Notion view whose rows are the tickets (see [Which tickets are read](#which-tickets-are-read)) |
 | `masters` | `github`, `github_pr`, `github` | Who is right for `existence` (`github` or `tracker`), `status`, and `link` |
-| `status_map` | none | For each ticket state (`no_pr`, `draft`, `open_pr`, `landed`, `all_closed`), the statuses allowed. `set_to` is kept for a later version that writes |
+| `status_map` | none | For each ticket state (`no_pr`, `draft`, `open_pr`, `landed`, `all_closed`), the statuses allowed. `set_to` is the status written to fix a status drift; with none, the drift is only reported |
 | `untracked_statuses` | none | Tickets in these statuses are never checked for status |
-| `actions` | as in [Drift kinds](#drift-kinds) | `notify` or `ignore` per kind. `ask`, `auto`, and `skill:<name>` stop the precheck with exit code 10 in this version |
+| `actions` | as in [Drift kinds](#drift-kinds) | `notify` or `ignore` per kind. `ask` and `auto` belong in `fix_status`; they and `skill:<name>` stop the precheck with exit code 10 |
+| `fix_status` | `notify` for each cause | `auto`, `ask`, or `notify` for each cause of a status drift: `github_moved`, `owner_changed`, `other_changed` (see [Fixing ticket status](#fixing-ticket-status)) |
 | `ask_from` | none | `merged_without_ticket`, `all_prs_closed`, and `issue_left_open` skip items older than this date |
 | `state_dir` | `state/harvest` | Where the state files go, relative to the bot's home |
 
@@ -131,6 +167,7 @@ When it stops with 10 or above, the reason stays in `state/harvest/stop.json`.
 | GitHub GraphQL: the branch a merged PR went into, per stack level | 0 to 3 |
 | Tracker: `accounts`, `schema`, `list` (one Notion call per 100 rows of the view) | 3 |
 | Tracker: `get` (linked tickets that `list` left out), `find_by_url` (new items with no link; a miss is asked again the next day), `body` (tickets whose PR links must be checked; read again when the ticket changes) | 0 to 3 |
+| Tracker: `self` (a run where a status changed and the last editor decides the cause), `set_status` (one per ticket written; each reads the page again first) | usually 0 |
 
 Measured on one repository with 54 to 80 issues and PRs in scope: one GraphQL call costing 4 rate-limit points, so a run every 15 minutes uses under 400 points a day of the 5000 an hour. Each tracker call starts Codex, so the Automation gives the precheck 300 seconds. The first run is slower: 107 seconds measured on one bot, mostly Codex starting for the tracker calls. `last-run.json` keeps the counts of the last run.
 
@@ -146,7 +183,7 @@ orca automations edit <id> --enabled
 
 `automation-precheck.sh` wakes the agent only for new drift, or when the precheck has newly stopped. The agent puts the stop reason once on an item linked to `state/harvest/stop.json`.
 
-`--results-to none` keeps run results out of the bot's home and chat, so the agent's final message reaches no one and it ends every run with `NO_REPLY`. It writes to you only on Orca items, one per drift subject (the ticket, or the issue or PR, as `subject` in [Normalized JSONL](#normalized-jsonl) says), so one case keeps one item as its drift kind changes. It finds a case's item again with `orca bot item list --link <subject URL>` before it adds one, so a new run on the same case writes to the same item. When you have something to check or decide (every `notify` event, a stop), the item turns Needs you with a question and options. A run with nothing for you writes nothing.
+`--results-to none` keeps run results out of the bot's home and chat, so the agent's final message reaches no one and it ends every run with `NO_REPLY`. It writes to you only on Orca items, one per drift subject (the ticket, or the issue or PR, as `subject` in [Normalized JSONL](#normalized-jsonl) says), so one case keeps one item as its drift kind changes. It finds a case's item again with `orca bot item list --link <subject URL>` before it adds one, so a new run on the same case writes to the same item. When you have something to check or decide (every `notify` or `ask` event, a stop), the item turns Needs you with a question and options. A run with nothing for you writes nothing.
 
 ## Shadow runs and comparison
 
@@ -200,19 +237,21 @@ A ticket with several drifts of one kind, such as `pr_link_missing` for two PRs,
       "key": "status_mismatch:3f2a...:open_pr:Not started",
       "kind": "status_mismatch",
       "field": "status",
-      "action": "notify",
+      "action": "ask",
       "ticket": {"id": "3f2a...", "url": "...", "title": "Fix login timeout", "status": "Not started"},
       "items": [{"key": "example-org/example-app#34", "url": "...", "title": "...", "state": "OPEN",
                  "pr_state": "open", "base": "main"}],
       "links": {"example-org/example-app#34": {"ticket": "3f2a...", "by": "url", "route": "item_body"}},
       "ticket_state": "open_pr", "allowed": ["In progress", "In review", "Paused"], "set_to": "In review",
-      "by_ai": false,
+      "by_ai": false, "cause": "owner_changed",
       "reason": "new"
     }
   ],
   "stats": {"github_calls": 1, "github_points": 4, "tracker_calls": 4}
 }
 ```
+
+A fixable status event with a `set_to` has `cause` (one of the causes in [Fixing ticket status](#fixing-ticket-status), or `unknown` with `cause_detail`), and `action` `ask` when `fix_status` asks. An event about a write harvest did not make has `not_fixed` with the reason, and one whose earlier answer of fix came too late has `answer_outdated`. A drift that harvest fixed has no event.
 
 A `ticket_missing` or `merged_without_ticket` event whose item the agent has not tried to link with this body has `"ai_try": true` and the first 4000 characters of the body.
 
@@ -222,9 +261,9 @@ All in `state/harvest/`. Each file has one writer.
 
 | File | Written by | Holds |
 |---|---|---|
-| `decisions.json` | `ledger.py` only | Your links and `none`s, the AI's links, and AI links you rejected |
-| `observed.json` | the precheck only | URL links, a cache of issues and PRs, `find_by_url` results, the GitHub URLs in ticket bodies, and the items the AI has tried |
-| `seen.json` | the precheck only | The drift there is now, and when each was first seen |
+| `decisions.json` | `ledger.py` only | Your links and `none`s, the AI's links, AI links you rejected, and your answers on fixing a status with the status and `set_to` you were asked about |
+| `observed.json` | the precheck only | URL links, a cache of issues and PRs, `find_by_url` results, the GitHub URLs in ticket bodies, the items the AI has tried, the status of each ticket the run saw or wrote, each status write (`writes`, pending until the run ends), and the owner's answers it already said were outdated (`outdated`) |
+| `seen.json` | the precheck only | The drift there is now, when each was first seen, and a status drift's cause with the status and `set_to` it was found with |
 | `pending.json` | the precheck | The events of one run, waiting for the agent |
 | `processing.json` | `state.py claim` | The events the agent is working on |
 | `stop.json` | the precheck | Why it stopped, and whether the agent told you |
@@ -233,7 +272,7 @@ All in `state/harvest/`. Each file has one writer.
 
 ## Tracker adapters
 
-`tracker.adapter: notion-codex` uses `scripts/notion_adapter.py`, which calls only Notion's read tools through Codex. Another tracker needs an executable that takes `--home DIR <op>`, reads JSON on stdin, and writes JSON on stdout. On failure it exits 1 with `{"error": {"kind", "message"}}`; `kind` `account` stops the precheck with 13, `schema` with 14, anything else with 15. The ops and their shapes are in the docstring of `scripts/notion_adapter.py`. `schema` returns a `url_pattern` regex whose `id` group finds a ticket id in a GitHub body, and the options of the status property. `list` gets `{"view_url", "seconds"}`: the view as written in the config and a time budget. It returns `{"tickets", "complete"}`, every ticket in that scope, or with `complete` false the ones read before the budget ran out. Ticket ids compare without case or dashes.
+`tracker.adapter: notion-codex` uses `scripts/notion_adapter.py`, which calls only Notion's read tools, `notion-get-self`, and `notion-update-page` through Codex. `notion-update-page` sets only the status property, to one of its options, on a row of the data source. Another tracker needs an executable that takes `--home DIR <op>`, reads JSON on stdin, and writes JSON on stdout. On failure it exits 1 with `{"error": {"kind", "message"}}`; `kind` `account` stops the precheck with 13, `schema` with 14, anything else with 15. The ops and their shapes are in the docstring of `scripts/notion_adapter.py`. `schema` returns a `url_pattern` regex whose `id` group finds a ticket id in a GitHub body, and the options of the status property. `list` gets `{"view_url", "seconds"}`: the view as written in the config and a time budget. It returns `{"tickets", "complete"}`, every ticket in that scope, or with `complete` false the ones read before the budget ran out. A ticket's `updated_at` and `edited_by` are the last edit's time and user, or `""`. `self` returns `{"user_id"}`, the owner's tracker user. `set_status` gets `{"id", "status", "from"}`, reads the ticket again, and sets the status only while it is still `from`: it returns `{"ok": true}`, or `{"ok": false, "status"}` with the status it found. Ticket ids compare without case or dashes.
 
 ## Tests
 

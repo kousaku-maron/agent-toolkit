@@ -17,6 +17,7 @@ FETCH = "notion.fetch"
 QUERY = "notion.query-data-sources"
 HISTORY = "notion.notion-get-version-changes"
 UPDATE_PAGE = "notion.notion-update-page"
+SELF = "notion.notion-get-self"
 FILE_UPLOAD = "notion.notion-create-file-upload"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # notion-create-file-upload's single-part limit
 # Notion-flavored Markdown tags that name an existing page, database, or data source; placing one in

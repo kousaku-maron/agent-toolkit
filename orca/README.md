@@ -13,7 +13,7 @@ Parts for Orca bots. An automation is a reusable part that a bot runs on a sched
 |---|---|
 | [`aerosmith`](./automations/aerosmith/README.md) | Takes the tickets assigned to you on a Notion board and works them |
 | [`crazy-diamond`](./automations/crazy-diamond/README.md) | Watches your open PRs and has workers handle new conflicts, CI failures, and comments |
-| [`harvest`](./automations/harvest/README.md) | Finds where tracker tickets and GitHub issues and PRs disagree |
+| [`harvest`](./automations/harvest/README.md) | Finds where tracker tickets and GitHub issues and PRs disagree, and fixes a ticket's status when you allow it |
 
 ## Install an automation
 

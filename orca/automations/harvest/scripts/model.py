@@ -4,6 +4,7 @@ An item is a GitHub issue or PR, keyed OWNER/REPO#N. A link goes from an item to
 a ticket has any number of items. Item keys compare without case (link_index), as do ticket ids.
 """
 import dataclasses
+import datetime
 import hashlib
 import re
 
@@ -80,6 +81,7 @@ class Ticket:
     listed: bool           # returned by `list` (in scope); False when only fetched with `get`
     in_data_source: bool = True
     missing: bool = False
+    edited_by: str = ""    # the user who last edited the page, as user_id() spells it; "" when unknown
 
     def summary(self):
         return {"id": self.id, "url": self.url, "title": self.title, "status": self.status}
@@ -337,7 +339,9 @@ def detect(cfg, items, pr_states, tickets, links, conflicts):
                 and _after(closed_at, cfg.ask_from)):
             prs = ",".join(i.key for i in linked if i.is_pr)
             digest = hashlib.sha1(prs.encode()).hexdigest()[:12]
-            drifts.append(Drift(f"all_prs_closed:{tid}:{digest}", "all_prs_closed", tid, keys))
+            closed_rule = cfg.status_map.get("all_closed")
+            drifts.append(Drift(f"all_prs_closed:{tid}:{digest}", "all_prs_closed", tid, keys,
+                                (("ticket_state", state), ("set_to", closed_rule.set_to if closed_rule else ""))))
         if cfg.masters["link"] == "github":
             present = harvest.github_keys(t.urls)
             for i in linked:
@@ -352,3 +356,47 @@ def needs_body(cfg, items, pr_states, links, ticket_id):
     return cfg.masters["link"] == "github" and any(
         link.ticket == ticket_id and link.by != AI and items[key].is_pr
         and pr_states.get(key) in (OPEN, DRAFT, LANDED) for key, link in links.items())
+
+
+# ---------------------------------------------------------------- fixing status
+
+def user_id(value):
+    """A Notion user id without user://, dashes, or case, so get-self and a last_edited_by value compare."""
+    return str(value or "").replace("user://", "").replace("-", "").lower()
+
+
+def _time(stamp):
+    try:
+        return datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def fix_cause(ticket, previous, owner):
+    """(cause, detail): why a ticket's status drifted, from `previous`, the status the last run saw
+    ({"status", "by": "harvest", "at"} when harvest wrote it), and `owner`, a function that returns the owner's
+    user_id or "", called only when the last editor decides.
+    The status the last run saw means GitHub moved on. A changed status is the owner's or another person's by
+    the page's last editor. Anything this cannot decide is UNKNOWN_CAUSE, with the reason as the detail."""
+    if not previous:
+        return harvest.UNKNOWN_CAUSE, "no status from an earlier run"
+    if ticket.status == previous.get("status"):
+        return harvest.GITHUB_MOVED, ""
+    if previous.get("by") == "harvest":
+        edited, wrote = _time(ticket.updated_at), _time(previous.get("at"))
+        if not edited or not wrote or edited <= wrote:
+            return harvest.UNKNOWN_CAUSE, "the last edit may be harvest's own write"
+    if not ticket.edited_by:
+        return harvest.UNKNOWN_CAUSE, "the data source has no last edited by property"
+    me = owner()
+    if not me:
+        return harvest.UNKNOWN_CAUSE, "the owner's Notion user is unknown"
+    return (harvest.OWNER_CHANGED if user_id(ticket.edited_by) == me else harvest.OTHER_CHANGED), ""
+
+
+def fix_mode(cfg, cause):
+    """auto | ask | notify for a cause. An unknown cause takes the safe side: ask when any cause is set to fix
+    (auto or ask), else notify."""
+    if cause in cfg.fix_status:
+        return cfg.fix_status[cause]
+    return harvest.ASK if any(m != harvest.NOTIFY for m in cfg.fix_status.values()) else harvest.NOTIFY

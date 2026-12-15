@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The owner's and the agent's links between GitHub items and tickets. The only writer of decisions.json.
+"""The owner's and the agent's links between GitHub items and tickets, and the owner's answers on fixing a
+ticket's status. The only writer of decisions.json.
 
     ledger.py [--home DIR] link <item> <ticket>              the owner: this item belongs to this ticket
     ledger.py [--home DIR] none <item>                       the owner: this item has no ticket, on purpose
@@ -7,6 +8,9 @@
     ledger.py [--home DIR] ai-link <item> <ticket> <reason>  the agent: clearly the same work
     ledger.py [--home DIR] reject-ai <item>                  the owner: the AI link is wrong; never offer it again
     ledger.py [--home DIR] import <normalized.jsonl>        another bot's owner and AI links (normalized.py)
+    ledger.py [--home DIR] fix <event key>                   the owner: fix this status drift; the next run writes
+                                                             set_to if the status is still the one asked about
+    ledger.py [--home DIR] keep <event key>                  the owner: leave the ticket's status as it is
     ledger.py [--home DIR] show
 
 <item> is OWNER/REPO#N or a GitHub issue or PR URL. <ticket> is a ticket id or URL.
@@ -60,6 +64,20 @@ def import_links(state, decisions, path):
     return 0
 
 
+def answer_fix(state, decisions, answer, key):
+    """Records the owner's answer to an ask event with the status and set_to it asked about (from seen.json). The
+    precheck writes on its next run only while that drift is there with that status and set_to."""
+    asked = (((harvest.read_json(state.seen) or {}).get("drifts") or {}).get(key) or {}).get("fix")
+    if not asked:
+        print(f"{key} is not an open {' or '.join(harvest.FIXABLE)} drift with a set_to", file=sys.stderr)
+        return 2
+    record = {"answer": answer, "status": asked["status"], "set_to": asked["set_to"], "at": harvest.now_iso()}
+    decisions.setdefault("fixes", {})[key] = record
+    harvest.write_json(state.decisions, decisions)
+    print(json.dumps(dict(record, key=key), ensure_ascii=False))
+    return 0
+
+
 def main(argv):
     home, rest = harvest.home_arg(argv)
     if not rest:
@@ -74,6 +92,8 @@ def main(argv):
         return 0
     if cmd == "import" and len(args) == 1:
         return import_links(state, decisions, args[0])
+    if cmd in ("fix", "keep") and len(args) == 1:
+        return answer_fix(state, decisions, cmd, args[0])
     arity = {"link": 2, "none": 1, "unlink": 1, "ai-link": 3, "reject-ai": 1}
     if arity.get(cmd) != len(args):
         return harvest.usage_exit(USAGE)
