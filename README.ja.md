@@ -15,13 +15,27 @@
 
 ## このリポジトリの開発
 
-ルールは [`AGENTS.md`](./AGENTS.md) にあります。PR を出す前に、CI と同じコマンドですべての検査とテストを実行してください。
+ルールは [`AGENTS.md`](./AGENTS.md) にあります。PR を出す前に、すべての検査とテストを実行してください。
 
 ```bash
 ./dev/run-all.sh
 ```
 
 `dev/` にある検査と、`dev/test-*.sh` にあるリポジトリ全体のテストと、`<部品>/tests/test-*.sh` にある各部品のテスト（たとえば `overlays/pstack-out-of-tree/tests/` にあるフレームワークのテスト）が動きます。`vscode-extensions/orca-build/` のビルドとテストは含みません。[そちらの npm のコマンド](./vscode-extensions/orca-build/README.ja.md#開発)を使ってください。CI では `.github/workflows/orca-build.yml` がすべての PR で動き、`vscode-extensions/orca-build/` が変わったときにこれらを実行して、`.vsix` を成果物として残します。
+
+`.github/workflows/check.yml` は Ubuntu と macOS で `./dev/run-all.sh --parallel` を実行します。`main` への push と、毎日 03:00（日本時間）の定期実行では、両方ですべてのテストを実行します。PR では、`dev/select-tests.sh` が決めるとおり、`dev/check-repo.sh` と、変わった部品のテストだけを実行します。
+
+| PR が変えるもの | 実行するもの | macOS |
+|---|---|---|
+| `orca/automations/<Bot>/` | その Bot のテストと `orca/automations/tests/` | 飛ばす |
+| `orca/lib/` | そのテストと `orca/automations/` の下のすべてのテスト | 飛ばす |
+| `orca/` の下のそれ以外 | `orca/` の下のすべてのテスト | 飛ばす |
+| `overlays/pstack-out-of-tree/` | そのテスト | 実行する |
+| `plugins/mstack/` | そのテストと `dev/test-marketplace.sh` | 実行する |
+| `vscode-extensions/orca-build/` | `dev/check-repo.sh` だけ | 実行する |
+| それ以外のファイル（`dev/`、`.github/`、リポジトリ直下のファイルなど） | すべてのテスト | 実行する |
+
+変えたファイルがすべて `orca/` の下にある PR では macOS を飛ばします。Bot は Linux でしか動かないためです。飛ばした `check-repo (macos-latest)` のジョブは Ubuntu の runner で動き、何も実行せずに成功するので、macOS の runner を待ちません。
 
 `.github/workflows/auto-merge.yml` は、次の 2 種類の PR で GitHub の Auto-merge をオンにし、`auto-merge` ラベルを付けます。マージは、`main` の ruleset（`.github/rulesets/main.json`）が求めるチェックが通ったあとに GitHub が行います。ほかの PR と、push で次の条件から外れた PR では Auto-merge をオフにします。このリポジトリの中だけで動き、wrapper には関係しません。
 

@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Every day at 03:00 JST, so a change that a pull request's selection missed
+  # fails within a day.
+  schedule:
+    - cron: "0 18 * * *"
 
 permissions:
   contents: read
@@ -16,19 +20,53 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # dev/select-tests.sh decides, per system, the runner and the entry points:
+  # a pull request runs the tests of the components it changes, and macOS
+  # runs on ubuntu-latest and runs nothing when the pull request changes only
+  # orca/. Any other event runs everything on both systems.
+  select:
+    name: Select tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      runners: ${{ steps.select.outputs.runners }}
+      tests: ${{ steps.select.outputs.tests }}
+    steps:
+      # A pull request checks out its merge commit, whose first parent is the
+      # base, so two commits are enough to list what it changes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: select
+        env:
+          EVENT: ${{ github.event_name }}
+        run: ./dev/select-tests.sh --event "$EVENT" | tee -a "$GITHUB_OUTPUT"
+
+  # The main ruleset requires check-repo (macos-latest) and
+  # check-repo (ubuntu-latest), so both jobs always run and pass when they
+  # have nothing to run.
   check-repo:
+    needs: select
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    # Looked up by matrix.os, so the job names the ruleset requires stay fixed.
+    runs-on: ${{ fromJSON(needs.select.outputs.runners)[matrix.os] }} # zizmor: ignore[obfuscation]
     timeout-minutes: 15
+    env:
+      TESTS: ${{ fromJSON(needs.select.outputs.tests)[matrix.os] }} # zizmor: ignore[obfuscation]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: env.TESTS == ''
+        run: echo "::notice::This pull request changes only orca/, whose bots run only on Linux, so this job runs nothing."
+      - if: env.TESTS != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Pinned so a new release cannot add warnings that fail this check.
       - name: Install shellcheck 0.11.0
+        if: env.TESTS != ''
         run: |
           case "$RUNNER_OS-$RUNNER_ARCH" in
             Linux-X64) platform=linux.x86_64 sha256=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6 ;;
@@ -42,5 +80,8 @@ jobs:
           printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 --check
           tar -xzf "$archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/shellcheck-v0.11.0" >> "$GITHUB_PATH"
-      - run: shellcheck --version
-      - run: ./dev/run-all.sh --parallel
+      - if: env.TESTS != ''
+        run: shellcheck --version
+      # Entry points hold no spaces, so $TESTS splits into one per word.
+      - if: env.TESTS != ''
+        run: ./dev/run-all.sh --parallel $TESTS

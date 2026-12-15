@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Tests that dev/select-tests.sh, which .github/workflows/check.yml runs, picks
+# the entry points each kind of change needs: a pull request runs the tests of
+# the components it changes and skips macOS when it changes only orca/, while a
+# push to main, the daily schedule, and a change it cannot place run every
+# entry point on both systems.
+#
+#   ./dev/test-select-tests.sh
+
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+. "$SCRIPT_DIR/lib/system-bash.sh"
+ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+SANDBOX="$(mktemp -d)"
+trap 'rm -rf "$SANDBOX"' EXIT
+export HOME="$SANDBOX/home"
+mkdir -p "$HOME"
+export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com \
+  GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
+FAILURES=0
+
+check() {
+  if [[ "$2" == "$3" ]]; then
+    echo "ok   - $1"
+  else
+    printf 'FAIL - %s\n  want: %s\n  got:  %s\n' "$1" "$2" "$3"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+# A sandbox repository with stand-ins for this repository's entry points.
+REPO="$SANDBOX/repo"
+mkdir -p "$REPO/dev/lib"
+cp "$ROOT/dev/run-all.sh" "$ROOT/dev/select-tests.sh" "$REPO/dev/"
+cp "$ROOT/dev/lib/repo-files.sh" "$REPO/dev/lib/"
+for t in dev/check-repo.sh dev/test-check-repo.sh dev/test-marketplace.sh \
+  orca/lib/tests/test-lib.sh \
+  orca/automations/tests/test-owner-contact.sh \
+  orca/automations/bot-a/tests/test-bot-a.sh \
+  orca/automations/bot-b/tests/test-bot-b.sh \
+  overlays/pstack-out-of-tree/tests/test-framework.sh \
+  plugins/mstack/tests/test-mstack.sh; do
+  mkdir -p "$REPO/$(dirname "$t")"
+  printf '#!/usr/bin/env bash\n' > "$REPO/$t"
+  chmod +x "$REPO/$t"
+done
+ALL="dev/check-repo.sh dev/test-check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-mstack.sh"
+git -C "$REPO" init -q -b main
+git -C "$REPO" add -A
+git -C "$REPO" commit -qm base
+
+# outputs <ubuntu tests> <macOS tests>: the lines select-tests.sh prints when
+# Linux runs the first list and macOS the second, an empty one meaning skipped.
+outputs() {
+  local mac_runner="macos-latest"
+  [[ -n "$2" ]] || mac_runner="ubuntu-latest"
+  echo "runners={\"ubuntu-latest\":\"ubuntu-latest\",\"macos-latest\":\"$mac_runner\"}"
+  echo "tests={\"ubuntu-latest\":\"$1\",\"macos-latest\":\"$2\"}"
+}
+
+# changed <what> <ubuntu tests> <macOS tests> <path>...: checks a pull request
+# that changes the paths.
+changed() {
+  local what="$1" ubuntu="$2" mac="$3"
+  shift 3
+  check "$what" "$(outputs "$ubuntu" "$mac")" "$(printf '%s\n' "$@" | "$REPO/dev/select-tests.sh" --changed)"
+}
+
+BOT_A="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh"
+ORCA="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh"
+MSTACK="dev/check-repo.sh dev/test-marketplace.sh plugins/mstack/tests/test-mstack.sh"
+FRAMEWORK="dev/check-repo.sh overlays/pstack-out-of-tree/tests/test-framework.sh"
+
+changed "one bot: its tests and the shared bot test, Linux only" "$BOT_A" "" \
+  orca/automations/bot-a/scripts/run.py orca/automations/bot-a/README.md
+changed "the shared bot test: itself, Linux only" "dev/check-repo.sh orca/automations/tests/test-owner-contact.sh" "" \
+  orca/automations/tests/test-owner-contact.sh
+changed "orca/lib: every bot and orca/lib, Linux only" "$ORCA" "" orca/lib/install.py
+changed "the orca/ README: every orca/ test, Linux only" "$ORCA" "" orca/README.md
+changed "plugins/mstack: its tests and the marketplace test, both systems" "$MSTACK" "$MSTACK" \
+  plugins/mstack/skills/capture/SKILL.md
+changed "the framework: its tests, both systems" "$FRAMEWORK" "$FRAMEWORK" \
+  overlays/pstack-out-of-tree/scripts/install.sh
+changed "orca-build: dev/check-repo.sh, both systems" dev/check-repo.sh dev/check-repo.sh \
+  vscode-extensions/orca-build/src/extension.ts
+changed "orca/ and plugins/mstack together: both sets, both systems" \
+  "dev/check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh plugins/mstack/tests/test-mstack.sh" \
+  "dev/check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh plugins/mstack/tests/test-mstack.sh" \
+  orca/automations/bot-a/x plugins/mstack/y
+for path in dev/run-all.sh .github/workflows/check.yml AGENTS.md README.md plugins/README.md vscode-extensions/other/a newfolder/a; do
+  changed "$path: everything, both systems" "$ALL" "$ALL" orca/lib/install.py "$path"
+done
+changed "no change: dev/check-repo.sh, Linux only" dev/check-repo.sh ""
+
+for event in push schedule workflow_dispatch; do
+  check "a $event run: everything, both systems" "$(outputs "$ALL" "$ALL")" "$("$REPO/dev/select-tests.sh" --event "$event")"
+done
+check "a pull request with no parent to diff: everything, both systems" "$(outputs "$ALL" "$ALL")" \
+  "$("$REPO/dev/select-tests.sh" --event pull_request 2> /dev/null)"
+
+# A pull request run checks out the merge commit, whose first parent is the base.
+git -C "$REPO" switch -q -c topic
+echo change >> "$REPO/orca/automations/bot-b/tests/test-bot-b.sh"
+git -C "$REPO" commit -qam "change bot-b"
+git -C "$REPO" switch -q main
+echo change >> "$REPO/plugins/mstack/tests/test-mstack.sh"
+git -C "$REPO" commit -qam "change main"
+git -C "$REPO" merge -q --no-ff -m merge topic
+check "a pull request run reads what the merge commit adds to the base" \
+  "$(outputs "dev/check-repo.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh" "")" \
+  "$("$REPO/dev/select-tests.sh" --event pull_request)"
+
+if [[ "$FAILURES" -gt 0 ]]; then
+  echo "test-select-tests: $FAILURES failure(s)." >&2
+  exit 1
+fi
+echo "test-select-tests: all passed."
