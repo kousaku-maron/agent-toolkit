@@ -8,8 +8,8 @@ says auto for the drift's cause, or when the owner answered fix (ledger.py fix).
 It tells the agent once about each hook run the owner answered (ledger.py answer): hook_due to run its skill, or
 hook_outdated when the drift went away first. A run that writes also tells hook_due once for each after_write hook,
 with the writes of that run whose kinds it names.
---dry-run computes everything, prints one line per drift, per event, per hook run, and per write it would make, and
-writes nothing.
+--dry-run computes everything, prints one line per drift, per event, per answered hook run, and per write it would
+make, and writes nothing.
 --shadow runs beside another bot: it keeps its own state, writes <state>/snapshot.jsonl (normalized.py),
 never writes pending.json or stop.json, and never exits 0. A shadow and a live run refuse each other's state.
 The first run records every drift there is as already reported and wakes nobody.
@@ -517,17 +517,20 @@ def after_write_events(cfg, found, fixes, records, read_at):
     return events
 
 
+def written_tickets(decisions, observed):
+    """The ticket ids of the writes that answered runs not yet told carry (hook_events judges them)."""
+    told = observed.get("hooks") or {}
+    return {w["ticket"]["id"] for rid, run in (decisions.get("hooks") or {}).items()
+            if "writes" in run and rid not in told and harvest.hook_phase(run) == harvest.ANSWERED
+            for w in run["writes"]}
+
+
 def writes_hold(found, writes):
-    """Whether every written ticket this run read still shows the status harvest wrote: False when one shows
-    another, None when this short read missed one, else True. A full read that did not read a ticket (it left the
-    view) does not hold the run back."""
-    shown = [(found["tickets"].get(w["ticket"]["id"]), w["to"]) for w in writes]
-    read = [(t, to) for t, to in shown if t and not t.missing]
-    if any(t.status != to for t, to in read):
-        return False
-    if not found["complete"] and len(read) < len(writes):
-        return None
-    return True
+    """Whether every written ticket still shows the status harvest wrote. The run reads each one the scope view left
+    out (written_tickets), so a ticket that left the view is judged too; a deleted one does not hold."""
+    tickets = found["tickets"]
+    return all(tickets.get(w["ticket"]["id"]) and not tickets[w["ticket"]["id"]].missing
+               and tickets[w["ticket"]["id"]].status == w["to"] for w in writes)
 
 
 def hook_events(cfg, decisions, observed, found, first_seen):
@@ -541,7 +544,7 @@ def hook_events(cfg, decisions, observed, found, first_seen):
     - an after_hook run is due once its parent is done with ok (ledger.py refuses it otherwise), with the drift view
       the parent's hook_due event had (the parent's `view`, which ledger.py hook-start copies from processing.json).
       One whose chain began at an after_write run carries that run's `writes` instead, and is due only while every
-      written ticket shows the status harvest wrote (writes_hold); a short read that missed one waits.
+      written ticket shows the status harvest wrote (writes_hold).
     - a run whose hook left the config is outdated.
     Each event carries the run's `subject`, the link of the case's Orca item.
     A due run the agent started (ledger.py hook-start) is never told again: an agent that dies in the skill leaves
@@ -557,8 +560,6 @@ def hook_events(cfg, decisions, observed, found, first_seen):
         parent = runs.get(run.get("parent") or "")
         if "writes" in run:
             ok = writes_hold(found, run["writes"])
-            if ok is None:
-                continue
         elif parent is not None:
             view = parent.get("view") or {"key": run["drift"]}
             ok = bool((parent.get("result") or {}).get("ok"))
@@ -913,6 +914,7 @@ def run(home, cfg, state, mode):
     new_observed["writes"] = {k: v for k, v in sorted(dict(observed.get("writes") or {}, **records).items())
                               if k in new_seen["drifts"] or k in {d.key for d in drifts}}
     if seen is not None and mode != SHADOW:
+        get_tickets(reader, found["tickets"], written_tickets(decisions, observed))
         hooks, new_observed["hooks"] = hook_events(
             cfg, decisions, observed, found, {k: v["first_seen"] for k, v in new_seen["drifts"].items()})
     else:

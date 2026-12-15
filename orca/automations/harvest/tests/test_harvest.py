@@ -1791,15 +1791,24 @@ class AfterWriteTest(HookSteps, FixStatusHome):
         self.assertEqual(ev["writes"], due["writes"])
         self.assertEqual(self.events(), {})
 
-    def test_a_short_read_keeps_the_then_hook_waiting_and_a_ticket_that_left_the_view_does_not(self):
+    def test_a_written_ticket_the_view_left_out_is_read_to_judge_the_then_hook(self):
         due = self.tell_and_run()
         then = self.answer(due["run"], "announce")
         self.tracker["tickets"] = [ticket(f"{i:032x}", "Done") for i in range(4, 104)] + self.tracker["tickets"]
         self.tracker["budget_pages"] = 1  # T1 is past the time budget
-        self.assertEqual(self.events(), {})
-        del self.tracker["budget_pages"]
-        self.tracker["tickets"][-2]["in_view"] = False  # T1 leaves the view
         self.assertIn(f"hook_due:{then}", self.events())
+
+    def test_a_written_ticket_that_left_the_view_and_moved_makes_the_then_hook_outdated(self):
+        due = self.tell_and_run()
+        then = self.answer(due["run"], "announce")
+        self.tracker["tickets"][-2].update(in_view=False, status="Archived")
+        self.assertIn(f"hook_outdated:{then}", self.events())
+
+    def test_a_deleted_written_ticket_makes_the_then_hook_outdated(self):
+        due = self.tell_and_run()
+        then = self.answer(due["run"], "announce")
+        del self.tracker["tickets"][-2]
+        self.assertIn(f"hook_outdated:{then}", self.events())
 
 
 TEAMMATE = "c" * 32

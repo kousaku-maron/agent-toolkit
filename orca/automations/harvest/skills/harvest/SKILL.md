@@ -48,11 +48,11 @@ For each event with `"ai_try": true` (a `ticket_missing` or `merged_without_tick
 
 ## 3. Run hooks
 
-The case's Orca item of a hook event is the one that links its `subject` (`orca bot item list --link <subject>`). For an event with `writes`, the `subject` is the first written ticket's URL; when you add its Orca item, give one `--link` for each written ticket's URL.
+The case's Orca item of a hook event is the one that links its `subject` (`orca bot item list --link <subject>`). For an event with `writes`, the `subject` is the first written ticket's URL.
 
 For each `hook_due` event:
 
-1. Run `python3 S/ledger.py hook-start <run>`. For an `after_write` hook it also records the run. `"resume": true` means an earlier run started the skill and may have done part of its work. `"done": true` means an earlier run finished the skill and may have died before it updated the Orca item: go straight to step 4 with the `result` it prints.
+1. Run `python3 S/ledger.py hook-start <run>`. For an `after_write` hook it also records the run, and unless it prints `"done": true`, the case may have no Orca item yet, since a write under `auto` tells no one: when `orca bot item list --link <subject>` prints no open Orca item, add one with `orca bot item add --title '<the statuses harvest fixed>' --done-means '<what closes it>'` and one `--link` for each written ticket's URL. `"resume": true` means an earlier run started the skill and may have done part of its work. `"done": true` means an earlier run finished the skill and may have died before it updated the Orca item: go straight to step 4 with the `result` it prints.
 2. Read `skills/<hook.skill>/SKILL.md` in the home and follow it with the event as its input.
 3. End with `python3 S/ledger.py hook-done <run> '<result>'`, whatever happened. The result is JSON: `{"ok": true or false, "summary": "...", "link": {"item": "<item>", "ticket": "<ticket>"}, "draft": "...", "error": "..."}`, with only `ok` required. A `link` is recorded as the owner's link, so the drift it settles goes away on the next run.
 4. Update the case's Orca item. This step is safe to repeat: when the case has no open Orca item, an earlier run closed it, so add none.
