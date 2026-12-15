@@ -129,7 +129,8 @@ class BotHome(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(data, f)
         cmd = [sys.executable, os.path.join(SCRIPTS, name), "--home", self.home, *args]
-        return subprocess.run(cmd, capture_output=True, text=True, env=self.env(), input=stdin)
+        # a hung script fails its test with the command, instead of running into the CI job's time limit
+        return subprocess.run(cmd, capture_output=True, text=True, env=self.env(), input=stdin, timeout=120)
 
     def precheck(self, *args):
         return self.script("precheck.py", *args)
