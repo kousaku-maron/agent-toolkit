@@ -8,7 +8,7 @@ Like the stand Hierophant Green, which stretches a thin thread of itself far fro
 
 - You register a thread with `/emerald-splash <thread link>`. A registration ends at its deadline (default 5 hours, at most 14 days), or when you stop it.
 - A precheck (no LLM) runs every minute. It reads a thread on every run while the thread is busy, and every 5 minutes once it goes quiet. It wakes the agent when the thread has a message posted after the registration that the agent has not answered, from anyone, you included.
-- The agent reads the whole thread and posts one reply, as you, to every new message at once. It does not sort out questions first: thanks or an acknowledgment gets a short reply when the thread calls for one.
+- The agent reads the whole thread and answers, as you, only the new messages that clearly call for an answer, such as a question or a request, all in one reply. It posts nothing for thanks, an acknowledgment, a report, people talking among themselves, or your own messages, and marks them handled.
 - Its own replies never wake it. The adapter returns the ts of each reply, and the precheck skips those messages. When Slack's answer names no ts, it handles every message up to the post's time, and skips the first later message whose text matches the reply.
 - It posts only as a reply in a registered thread before its deadline. One function, `post_refusal` in `scripts/hierophant.py`, decides this right before every post.
 
@@ -36,7 +36,7 @@ Registering a thread again replaces its registration, so that is how you extend 
 
 The agent follows `skills/hierophant-green/SKILL.md`. A registration's note overrides these defaults.
 
-- It answers every new message in one reply: only what was asked, briefly, and never mentioning a bot or an AI.
+- It answers the messages that call for an answer in one reply: only what was asked, briefly, and never mentioning a bot or an AI. A question you post yourself is for someone else, so it does not answer it.
 - For what needs your judgment, is not in any record, promises a date, or changes who does what, it replies only that you will check and answer later. It then puts the question on the thread's Orca item as Needs you.
 - When it does not know and the registration has a consult bot, it asks that bot and answers after the reply arrives. The precheck does not wake it for that thread while it waits (2 hours).
 - When a registration expires, it comments once on the thread's Orca item.

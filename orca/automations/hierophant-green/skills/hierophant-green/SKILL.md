@@ -1,6 +1,6 @@
 ---
 name: hierophant-green
-description: hierophant-green の Automation が起こしたとき、登録された Slack スレッドを読み、前回から増えた書き込みすべてにオーナーの代わりにまとめて1つ返信する。期限で止めた登録をオーナーに知らせる。
+description: hierophant-green の Automation が起こしたとき、登録された Slack スレッドを読み、前回から増えた書き込みのうち質問や依頼など明確に答えるべきものにだけ、オーナーの代わりにまとめて1つ返信する。期限で止めた登録をオーナーに知らせる。
 disable-model-invocation: true
 ---
 
@@ -26,9 +26,14 @@ For each registration in `expired`, find its Orca item with `orca bot item list 
 
 For each entry in `threads`, run `python3 S/slack.py read <id>`. It prints the whole thread as `messages`, and reads from Slack only what is newer than its last read. When it prints `"complete": false`, Slack's rate limit stopped it: wait a minute and run it again, and it goes on where it stopped.
 
-## 3. Write one reply to all of `new`
+## 3. Decide what to answer, and write one reply
 
-Answer every message in `new` together, in one reply, as the owner would. Do not judge whether each is a question: thanks or an acknowledgment gets a short reply when the thread calls for one. When nothing in `new` calls for a reply at all, run `python3 S/state.py handled <id>` instead of posting, so that those messages do not wake you again. The registration's `note` overrides these defaults where they disagree.
+Answer only the messages in `new` that clearly call for an answer from the owner, such as a question or a request. Do not answer thanks, an acknowledgment, a report, or people talking among themselves. Do not answer the owner's own messages either: a question the owner posts is for someone else, not for you to answer.
+
+- When nothing in `new` calls for an answer, post nothing. Run `python3 S/state.py handled <id>` so that those messages do not wake you again, and go to the next thread.
+- When several messages call for one, answer them together in one reply, as the owner would.
+
+The registration's `note` overrides these defaults where they disagree.
 
 - Answer only what was asked, briefly. Add no update, suggestion, or extra detail nobody asked for.
 - Write in the thread's language. Never mention a bot, an AI, or this automation.

@@ -20,6 +20,6 @@ Read the owner's words after the link as:
 - **consult**: a bot the owner names to ask when the records do not answer a question becomes `--consult bot:<id>`, with the id `orca bot list` shows.
 - **note**: the rest, as is, in `--note`. It overrides how hierophant-green answers in that thread, such as a tone, a topic to leave alone, or who handles what.
 
-hierophant-green answers every message posted in the thread after it was registered, the owner's too. Registering a thread that is already registered replaces its registration, so it is also how the owner extends or changes one. `add` refuses a new thread while `max_active` (config, default 5) registrations are active.
+hierophant-green reads every message posted in the thread after it was registered, and answers those that clearly call for an answer from the owner, such as a question or a request. Registering a thread that is already registered replaces its registration, so it is also how the owner extends or changes one. `add` refuses a new thread while `max_active` (config, default 5) registrations are active.
 
 Tell the owner what the command printed, in one or two lines. When it refused, say why and what to do, such as stopping a thread first.

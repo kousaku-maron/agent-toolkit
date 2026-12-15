@@ -291,6 +291,18 @@ class Precheck(Home):
         self.ok("state.py", "done")
         self.assertFalse(self.woke()[0])
 
+    def test_the_owners_own_question_wakes_it_and_once_handled_with_no_reply_stays_quiet(self):
+        self.threads({ID: [PARENT, msg(1, OWNER, "@alice, can you check the numbers?")]})
+        self.assertTrue(self.woke()[0])
+        self.ok("state.py", "handled", ID)
+        self.ok("state.py", "done")
+        for _ in range(2):
+            self.assertFalse(self.woke()[0])
+        self.assertEqual(self.calls("post_reply"), [])
+        self.threads({ID: [PARENT, msg(1, OWNER, "@alice, can you check the numbers?"), msg(2, ALICE, "Which ones?")]})
+        self.assertEqual([m["text"] for m in (self.woke()[1] and self.state("pending.json"))["threads"][0]["new"]],
+                         ["Which ones?"])
+
     def test_reading_or_posting_keeps_a_long_run_from_being_taken_for_dead(self):
         self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
         self.assertTrue(self.woke()[0])
