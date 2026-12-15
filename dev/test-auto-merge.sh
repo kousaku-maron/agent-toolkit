@@ -285,14 +285,7 @@ RULESET="$ROOT/.github/rulesets/main.json"
 contexts=$(grep -o '"context": "[^"]*"' "$RULESET" | sed 's/^"context": "//; s/"$//')
 missing=""
 while IFS= read -r ctx; do
-  case "$ctx" in
-    "check-repo ("*")")
-      os="${ctx#check-repo (}"
-      os="${os%)}"
-      grep -E '^ +os: \[' "$ROOT/.github/workflows/check.yml" | grep -qF "$os" || missing="$missing $ctx;"
-      ;;
-    *) grep -qxF "    name: $ctx" "$ROOT"/.github/workflows/*.yml || missing="$missing $ctx;" ;;
-  esac
+  grep -qxF "    name: $ctx" "$ROOT"/.github/workflows/*.yml || missing="$missing $ctx;"
 done <<EOT
 $contexts
 EOT
