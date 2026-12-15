@@ -56,6 +56,7 @@ class FakeServer:
                       "PR URL": PR_URL, "Edited": "2026-12-01T00:00:00Z"}]
         self.calls = []
         self.next_cursor = True
+        self.fail_update = False
         self.set_schema(schema)
 
     def set_schema(self, schema):
@@ -85,6 +86,13 @@ class FakeServer:
             return json.dumps({"results": [{"id": f"{P2[:8]}-{P2[8:12]}-{P2[12:16]}-{P2[16:20]}-{P2[20:]}"},
                                            {"url": f"https://app.notion.com/p/{P3}"},
                                            {"url": f"https://app.notion.com/p/{P1}"}]})
+        if tool == notion_adapter.SELF:
+            return json.dumps({"workspace": {"id": "w", "name": "Example Inc."},
+                               "user": {"type": "person", "id": "0123abcd-0000-0000-0000-000000000000"}})
+        if tool == notion_adapter.UPDATE_PAGE:
+            if self.fail_update:
+                raise notion_adapter.ToolError("validation error")
+            return json.dumps({"page_id": args["page_id"]})
         raise AssertionError(f"{tool} is not allowed")
 
 
@@ -115,7 +123,7 @@ class AdapterTest(unittest.TestCase):
         tickets = self.n.list(VIEW)["tickets"]
         self.assertEqual(tickets, [{"id": P1, "url": f"https://app.notion.com/p/{P1}", "title": "Login fix",
                                     "status": "Not started", "urls": [PR_URL], "updated_at": "2026-12-01T00:00:00Z",
-                                    "in_data_source": True}])
+                                    "edited_by": "", "in_data_source": True}])
         query = next(a for t, a in self.server.calls if t == notion_adapter.QUERY)["data"]
         self.assertEqual(query, {"mode": "view", "view_url": VIEW, "page_size": 100,
                                  "filter_properties": ["Name", "Status", "PR URL", "Edited"]})
@@ -196,13 +204,45 @@ class AdapterTest(unittest.TestCase):
     def test_body_returns_github_urls(self):
         self.assertEqual(self.n.body([P1, P2])["bodies"], {P1: {"text": f"See {PR_URL}", "urls": [PR_URL]}})
 
-    def test_only_read_tools_are_allowed(self):
-        self.assertEqual(notion_adapter.ALLOWED_TOOLS,
-                         {notion_adapter.FETCH, notion_adapter.QUERY, notion_adapter.SEARCH})
-        with self.assertRaises(Refused):
-            self.n.call("notion.notion-update-page", {"page_id": P1})
-        self.assertFalse(any(t == "notion.notion-update-page" for t, _ in self.server.calls))
+    def test_list_reads_the_last_editor_when_the_data_source_has_that_property(self):
+        self.server.set_schema(dict(self.server.schema, By={"name": "By", "type": "last_edited_by"}))
+        self.server.rows[0]["By"] = '["user://ABCD-1234"]'
+        self.assertEqual(self.n.list(VIEW)["tickets"][0]["edited_by"], "abcd-1234")
+        query = [a for t, a in self.server.calls if t == notion_adapter.QUERY][-1]["data"]
+        self.assertEqual(query["filter_properties"], ["Name", "Status", "PR URL", "Edited", "By"])
 
+    def test_self_is_the_user_of_the_codex_link(self):
+        self.assertEqual(notion_adapter.dispatch(self.n, "self", {}), {"user_id": "0123abcd-0000-0000-0000-000000000000"})
+
+    def test_set_status_writes_only_the_status_property_of_a_row(self):
+        self.assertEqual(self.n.set_status(P1, "Done", "Not started"), {"ok": True})
+        writes = [a for t, a in self.server.calls if t == notion_adapter.UPDATE_PAGE]
+        self.assertEqual(writes, [{"page_id": P1, "command": "update_properties", "properties": {"Status": "Done"},
+                                   "link_id": "L1"}])
+
+    def test_set_status_refuses_an_unknown_status_and_a_page_outside_the_data_source(self):
+        for page_id, status in ((P1, "Shipped"), (P2, "Done"), ("d" * 32, "Done"), ("", "Done")):
+            with self.assertRaises(Refused, msg=(page_id, status)):
+                self.n.set_status(page_id, status, "Not started")
+        self.assertFalse(any(t == notion_adapter.UPDATE_PAGE for t, _ in self.server.calls))
+
+    def test_a_failed_write_is_a_write_failure(self):
+        self.server.fail_update = True
+        with self.assertRaises(notion_adapter.Failure) as e:
+            self.n.set_status(P1, "Done", "Not started")
+        self.assertEqual(e.exception.kind, "write")
+
+    def test_set_status_reads_the_page_again_and_writes_nothing_when_its_status_moved(self):
+        self.assertEqual(self.n.set_status(P1, "Done", "In review"), {"ok": False, "status": "Not started"})
+        self.assertEqual([t for t, _ in self.server.calls if t == notion_adapter.UPDATE_PAGE], [])
+        self.assertIn((notion_adapter.FETCH, {"id": P1, "link_id": "L1"}), self.server.calls)
+
+    def test_the_only_tools_are_reads_get_self_and_update_page(self):
+        self.assertEqual(notion_adapter.ALLOWED_TOOLS,
+                         {notion_adapter.FETCH, notion_adapter.QUERY, notion_adapter.SEARCH, notion_adapter.SELF,
+                          notion_adapter.UPDATE_PAGE})
+        with self.assertRaises(Refused):
+            self.n.call("notion.notion-create-comment", {"page_id": P1})
 
 if __name__ == "__main__":
     unittest.main()

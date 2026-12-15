@@ -4,13 +4,17 @@
     FAKE_TRACKER_FIXTURE=fixture.json FAKE_TRACKER_LOG=calls.jsonl fake_tracker.py --home DIR list
 
 The fixture holds "accounts", "schema" ({"properties", "status_options"}), "tickets" ([{id, title, status,
-urls?, body_urls?, updated_at?, in_data_source?, in_view?}]), "find" ({url: [ids]}), "fail" ({op: {"kind",
+urls?, body_urls?, updated_at?, edited_by?, in_data_source?, in_view?}]), "find" ({url: [ids]}), "self" (the
+owner's user id), "moved" ({id: status}: what set_status reads again just before writing, when it differs
+from the listed status), "fail" ({op: {"kind",
 "message"}} or {op: "crash"}), "no_next_cursor" (true: a view page that has more gives no cursor), and
-"budget_pages" (the time budget runs out after this many pages: `list` returns complete false).
+"budget_pages" (the time budget runs out after this many pages: `list` returns complete false), and
+"kill_after_write" (true: a set_status that writes kills the process that called it, as a crash would).
 Each op is appended to the log as {"op", "payload"}. `list` reads the tickets in the view (in_view defaults to
 true) through notion_codex's query_rows, page_size rows at a time.
 """
 import json
+import signal
 import os
 import sys
 
@@ -24,7 +28,7 @@ URL_PATTERN = r"https://tracker\.example/t/(?P<id>[0-9a-f]{32})"
 def ticket(t):
     return {"id": t["id"], "url": f"https://tracker.example/t/{t['id']}", "title": t["title"],
             "status": t["status"], "urls": t.get("urls", []), "updated_at": t.get("updated_at", "1"),
-            "in_data_source": t.get("in_data_source", True)}
+            "edited_by": t.get("edited_by", ""), "in_data_source": t.get("in_data_source", True)}
 
 
 class View:
@@ -89,6 +93,13 @@ def main(argv):
                           for i in payload["ids"] if i in tickets}}
     elif op == "find_by_url":
         out = {"ids": {u: fx.get("find", {}).get(u, []) for u in payload["urls"]}}
+    elif op == "self":
+        out = {"user_id": fx.get("self", "")}
+    elif op == "set_status":
+        now = fx.get("moved", {}).get(payload["id"], tickets[payload["id"]]["status"])
+        out = {"ok": True} if now == payload["from"] else {"ok": False, "status": now}
+        if out["ok"] and fx.get("kill_after_write"):
+            os.kill(os.getppid(), signal.SIGKILL)
     else:
         print(json.dumps({"error": {"kind": "usage", "message": f"no op {op}"}}))
         return 1

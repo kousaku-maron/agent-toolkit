@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # harvest
 
-This runs in the bot's home (the folder that holds `config/harvest.yaml`). Below, `S` is `scripts/harvest`. Run every command from the home. This version only reads: it never changes a ticket, an issue, or a PR.
+This runs in the bot's home (the folder that holds `config/harvest.yaml`). Below, `S` is `scripts/harvest`. Run every command from the home. Never change a ticket, an issue, or a PR yourself. The precheck alone writes, and only a ticket's status: on its own when `fix_status` says `auto`, or after the owner answers fix.
 
 ```bash
 python3 S/state.py show                       # pending, processing, stop, and the last run's counts
@@ -21,7 +21,7 @@ The Automation runs with `--results-to none`, so your final message reaches no o
 
 - **Every run ends with a final message of only `NO_REPLY`.** A run that leaves the owner nothing to do (no event left after linking, a rerun that settled it) writes nothing anywhere.
 - **One Orca item per case, found by its link.** An event's Orca item links its subject, which stays the same as the case moves from kind to kind: the `ticket` URL for `issue_missing`, `ticket_gone`, `status_mismatch`, `all_prs_closed`, and `pr_link_missing`, and the `url` of the first entry in `items` for every other kind; a precheck stop's Orca item links `$PWD/state/harvest/stop.json`. Run `orca bot item list --link <link>` first and reuse the open Orca item it prints. Only when it prints none, run `orca bot item add --title '<title>' --done-means '<what closes it>' --link <link>`.
-- **The owner must check or decide something** (every `notify` event): `orca bot item set <n> --status needs-you --comment '<what happened, with URLs>' --ask '<one question>?' --option '<choice>' --option '<choice>'`.
+- **The owner must check or decide something** (every `notify` and `ask` event): `orca bot item set <n> --status needs-you --comment '<what happened, with URLs>' --ask '<one question>?' --option '<choice>' --option '<choice>'`.
 - Write item text in the language the bot's own rules set. Do not count or report repeated failures; Orca's watch-health covers them.
 
 ## 0. Check why you woke
@@ -34,7 +34,7 @@ The Automation runs with `--results-to none`, so your final message reaches no o
 
 ## 1. Claim
 
-Run `python3 S/state.py claim`. Its JSON output has `events`. Each event has a `key`, a `kind`, a `field` (`existence`, `status`, or `link`), an `action` (`notify`), the `ticket` (`id`, `url`, `title`, `status`) when there is one, the `items` (`key`, `url`, `title`, `state`, and for a PR `pr_state` and `base`), and the `links` that tie them (`by` is `owner`, `ai`, or `url`).
+Run `python3 S/state.py claim`. Its JSON output has `events`. Each event has a `key`, a `kind`, a `field` (`existence`, `status`, or `link`), an `action` (`notify` or `ask`), the `ticket` (`id`, `url`, `title`, `status`) when there is one, the `items` (`key`, `url`, `title`, `state`, and for a PR `pr_state` and `base`), and the `links` that tie them (`by` is `owner`, `ai`, or `url`). A status event that harvest can fix has `set_to` and a `cause`: `github_moved` (GitHub moved on), `owner_changed` (the owner changed the status), `other_changed` (someone else did), or `unknown` with `cause_detail`. An event about a write harvest did not make has `not_fixed` with the reason. A status event has `answer_outdated` when the owner answered fix and the case changed before harvest wrote it; it is an `ask` about the status as it is now.
 
 ## 2. Link with AI
 
@@ -54,12 +54,14 @@ For each event left, put it on its case's Orca item with Needs you (see "Telling
 | `merged_without_ticket` | A PR landed with no ticket |
 | `issue_missing` | A ticket has no issue or PR |
 | `ticket_gone` | A linked ticket was deleted or left the data source (`reason`) |
-| `status_mismatch` | The ticket's status is not in `allowed` for `ticket_state`; say "via an AI link" when `by_ai` is true |
+| `status_mismatch` | The ticket's status is not in `allowed` for `ticket_state`; say "via an AI link" when `by_ai` is true, and who changed it when `cause` says |
 | `all_prs_closed` | Every PR on the ticket closed without merging, and the ticket is not done |
 | `issue_left_open` | A PR that says it closes the issue landed, and the issue is still open |
 | `pr_link_missing` | The ticket does not mention a PR linked to it |
 | `link_ai_unconfirmed` | An AI link; ask the owner to say if it is wrong |
 | `link_conflict` | URLs name more than one ticket (`candidates`), or disagree with the owner's link |
+
+For an `ask` event, ask whether to set the ticket's status to `set_to`, with the options "Fix it to <set_to>" and "Leave it", and end the comment with a line `key: <event key>`; the answer needs that key. For an event with `not_fixed` or `answer_outdated`, say that harvest did not change the status, and why.
 
 ## 4. Finish
 
@@ -75,5 +77,7 @@ The owner's answer arrives in your mail as a comment on the case's Orca item, or
 | "It has no ticket" | `python3 S/ledger.py none <item>` |
 | "The AI link is wrong" | `python3 S/ledger.py reject-ai <item>` |
 | "Forget what I said about it" | `python3 S/ledger.py unlink <item>` |
+| "Fix it to <set_to>" | `python3 S/ledger.py fix <event key>`; the next run writes the status, if it is still the one asked about |
+| "Leave it" | `python3 S/ledger.py keep <event key>` |
 
-`<item>` is `OWNER/REPO#N` or its URL; `<ticket>` is the ticket's id or URL.
+`<item>` is `OWNER/REPO#N` or its URL; `<ticket>` is the ticket's id or URL; `<event key>` is the `key:` line of the Orca item's question.

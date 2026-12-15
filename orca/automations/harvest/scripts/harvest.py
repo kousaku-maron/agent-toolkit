@@ -37,7 +37,13 @@ KINDS = {
 }
 NOTIFY, IGNORE = "notify", "ignore"
 ACTIONS = (NOTIFY, IGNORE)
-LATER_ACTIONS = ("ask", "auto")  # and skill:<name>; they come with the write step
+# Status drift harvest can fix by writing status_map[<ticket state>].set_to to the ticket.
+FIXABLE = ("status_mismatch", "all_prs_closed")
+# Why a fixable drift is there, decided against the status the last run saw (model.fix_cause).
+GITHUB_MOVED, OWNER_CHANGED, OTHER_CHANGED, UNKNOWN_CAUSE = "github_moved", "owner_changed", "other_changed", "unknown"
+FIX_CAUSES = (GITHUB_MOVED, OWNER_CHANGED, OTHER_CHANGED)
+AUTO, ASK = "auto", "ask"
+FIX_MODES = (AUTO, ASK, NOTIFY)
 MASTERS = {"existence": ("github", "tracker"), "status": ("github_pr",), "link": ("github",)}
 DEFAULT_MASTERS = {"existence": "github", "status": "github_pr", "link": "github"}
 LATER_KEYS = ("ignored_setters", "create", "hooks", "holds", "digest")
@@ -87,6 +93,7 @@ class Config:
     status_map: dict          # ticket_state -> StatusRule
     untracked_statuses: tuple
     actions: dict             # kind -> notify | ignore
+    fix_status: dict          # FIX_CAUSES -> auto | ask | notify
     ask_from: str             # YYYY-MM-DD or ""
     state_dir: str
 
@@ -96,7 +103,7 @@ class Config:
 
 _KNOWN = {
     "": {"repositories", "landed_bases", "follow_parent_pr", "tracker", "masters", "status_map",
-         "untracked_statuses", "actions", "ask_from", "state_dir"},
+         "untracked_statuses", "actions", "fix_status", "ask_from", "state_dir"},
     "tracker": {"adapter", "codex", "title_property", "status_property", "url_properties", "scope"},
     "tracker.codex": {"home", "link_name", "workspace_name"},
     "tracker.scope": {"view_url"},
@@ -122,7 +129,7 @@ def parse_config(data, home):
         for key in section(path):
             dotted = f"{path + '.' if path else ''}{key}"
             if not path and key in LATER_KEYS:
-                problems.append(f"{key}: not available in this version (it comes with ask and auto); remove it")
+                problems.append(f"{key}: not available in this version; remove it")
             elif key not in keys:
                 problems.append(f"{dotted}: unknown key")
 
@@ -221,10 +228,21 @@ def parse_config(data, home):
             problems.append(f"actions.{kind}: unknown kind (one of {', '.join(KINDS)})")
         elif action in ACTIONS:
             actions[kind] = action
-        elif action in LATER_ACTIONS or (isinstance(action, str) and action.startswith("skill:")):
+        elif action in (AUTO, ASK):
+            problems.append(f"actions.{kind}: {action} is not an action; fix_status chooses auto or ask for status drift")
+        elif isinstance(action, str) and action.startswith("skill:"):
             problems.append(f"actions.{kind}: {action} is not available in this version; use notify or ignore")
         else:
             problems.append(f"actions.{kind}: {action} is not one of {', '.join(ACTIONS)}")
+
+    fix_status = {cause: NOTIFY for cause in FIX_CAUSES}
+    for cause, mode in section("fix_status").items():
+        if cause not in FIX_CAUSES:
+            problems.append(f"fix_status.{cause}: unknown cause (one of {', '.join(FIX_CAUSES)})")
+        elif mode not in FIX_MODES:
+            problems.append(f"fix_status.{cause}: {mode} is not one of {', '.join(FIX_MODES)}")
+        else:
+            fix_status[cause] = mode
 
     ask_from = text("", "ask_from")
     if ask_from and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", ask_from):
@@ -254,6 +272,7 @@ def parse_config(data, home):
         status_map=status_map,
         untracked_statuses=strings(data.get("untracked_statuses"), "untracked_statuses"),
         actions=actions,
+        fix_status=fix_status,
         ask_from=ask_from,
         state_dir=os.path.join(home, text("", "state_dir", default=DEFAULT_STATE_DIR)),
     )
