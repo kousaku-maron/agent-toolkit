@@ -11,6 +11,11 @@ live() { node "$HERE/live.mjs" "$@"; }
 trap 'live stop "$WORK/s" >/dev/null 2>&1 || true' EXIT
 
 live start "$WORK/s" --url "$URL" >/dev/null
+# open() starts on a blank page in the real capture, so an open step that never goes to url must fail here too.
+if live open "$WORK/s" 'await page.getByRole("button", { name: "Save", exact: true }).waitFor({ timeout: 1000 })' >/dev/null; then
+  echo "FAIL: live.mjs kept an open step that never goes to url" >&2
+  exit 1
+fi
 live open "$WORK/s" 'await page.goto(url)' >/dev/null
 live run "$WORK/s" 'const state = page.locator("#state")
 await say("The changes are not saved yet")

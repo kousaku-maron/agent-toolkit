@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Prototype: write a capture scenario by driving a live browser one step at a time, then save the steps that worked as the scenario.
 // Each step runs at once on the open page and prints the page's accessibility tree, so you see the result before writing the next step.
-//   node live.mjs start <state folder> --url <URL> [--viewport 1280x720]   opens the page, prints the tree and a screenshot path
-//   node live.mjs open <state folder> '<code>'      code for the scenario's open(): log in, go to the starting screen. Gets page, url
+//   node live.mjs start <state folder> --url <URL> [--viewport 1280x720]   shows the page at URL: prints the tree and a screenshot path
+//   node live.mjs open <state folder> '<code>'      code for the scenario's open(), from a blank page: go to url, log in, reach the starting screen
 //   node live.mjs run <state folder> '<code>' [--shot]   one scene of run(): say(...) then its actions. Gets page and every run tool
 //   node live.mjs look <state folder> [--shot]      prints the tree again
-//   node live.mjs reset <state folder>              reloads and replays the kept steps, after a step failed halfway
+//   node live.mjs reset <state folder>              replays the kept steps from a blank page, after a step failed halfway; undo also drops the last kept step
 //   node live.mjs save <state folder> <scenario.mjs> --form video --about "<line 1>" [--mask "#a,#b"]   writes the scenario and stops
 //   node live.mjs stop <state folder>
 // A failed step is not kept. Each step is its own scope, so declare the locators a step needs inside it (save declares a repeated one once).
@@ -35,7 +35,7 @@ const socket = join(state, "live.sock")
 
 if (command === "serve") await serve()
 else if (command === "start") await start()
-else if (["open", "run", "look", "reset", "save", "stop"].includes(command)) await call(command)
+else if (["open", "run", "look", "reset", "undo", "save", "stop"].includes(command)) await call(command)
 else usage()
 
 function usage() {
@@ -177,11 +177,12 @@ async function serve() {
 		look: async ({ shot }) => ({ ok: true, text: await look(shot) }),
 		open: (req) => step("open", req),
 		run: (req) => step("run", req),
-		reset: async () => {
-			resetView()
-			await page.goto(url)
-			for (const kind of ["open", "run"]) for (const code of kept[kind]) await exec(kind, code)
-			return { ok: true, text: `replayed ${kept.open.length + kept.run.length} kept steps\n${await look(false)}` }
+		reset: async () => ({ ok: true, text: await replayKept() }),
+		undo: async () => {
+			const kind = kept.run.length ? "run" : "open"
+			const dropped = kept[kind].pop()
+			if (!dropped) return { ok: false, text: "no kept steps" }
+			return { ok: true, text: `dropped the last ${kind} step\n${await replayKept()}` }
 		},
 		save: async ({ file, form, about, mask }) => {
 			if (!file || !form || !about) return { ok: false, text: 'save needs <scenario.mjs> --form <form> --about "<line 1>"' }
@@ -196,8 +197,19 @@ async function serve() {
 			return { ok: true, text: "stopped" }
 		},
 	}
+	// The real capture starts each open() on a blank page, so the kept steps start there too.
+	async function replayKept() {
+		resetView()
+		await page.goto("about:blank")
+		for (const kind of ["open", "run"]) for (const code of kept[kind]) await exec(kind, code)
+		return `replayed ${kept.open.length + kept.run.length} kept steps\n${await look(false)}`
+	}
 	async function step(kind, { code, shot }) {
 		if (!code) return { ok: false, text: `${kind} needs code` }
+		if (kind === "open" && !kept.open.length) {
+			resetView()
+			await page.goto("about:blank")
+		}
 		const before = { crop, framed }
 		try {
 			await exec(kind, code)
