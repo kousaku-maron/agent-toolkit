@@ -1,5 +1,5 @@
 {
   "name": "mstack",
-  "description": "Development skills, such as capture, which turns a running app into a screen recording, a screenshot, or a before/after comparison, and pr-summary, which lists your open pull requests",
+  "description": "Development skills, such as capture, which turns a running app into a screen recording, a screenshot, or a before/after comparison, pr-summary, which lists your open pull requests, and tla-oracle-test, which tests code against its TLA+ model",
   "skills": ["./skills"]
 }
