@@ -8,9 +8,9 @@
     post_reply   {"url", "channel", "thread_ts", "text", ...} -> {"ok": true, "ts"}   (`orca slack post <url> --json`)
                  ts of the reply when the answer names it, else ""
 
-Exit 0 with the result; exit 1 with {"error": {"kind", "message"}}, kind "rate_limited" when orca says so. post_reply sends only when
-hierophant.post_refusal allows the thread. `orca slack post` may send after it answers, before the reply has a
-ts, so put the bot's user id in config ignore_users: its replies then never wake the agent.
+Exit 0 with the result; exit 1 with {"error": {"kind", "message"}}, kind "rate_limited" when orca says so.
+post_reply sends only when hierophant.post_refusal allows the thread. `orca slack post` may send after it
+answers, before the reply has a ts, so put the bot's user id in config ignore_users: its replies then never wake the agent.
 """
 import json
 import os
@@ -70,15 +70,16 @@ def main(argv):
             newer = [m for m in page if float(m["ts"]) > float(payload.get("cursor") or 0)]
             out = {"messages": newer, "next_cursor": ""}
         else:
-            refusal = hierophant.post_refusal(home, payload.get("channel"), payload.get("thread_ts"))
+            _, channel, thread_ts = hierophant.parse_thread_link(payload["url"])  # where orca posts
+            refusal = hierophant.post_refusal(home, channel, thread_ts)
             if refusal:
                 return hierophant.emit_error("refused", refusal)
             answer = orca("post", payload["url"], "--text-file", "-", "--json", text=payload["text"])
-            out = {"ok": True, "ts": hierophant.posted_ts(answer, payload["thread_ts"])}
-    except (ValueError, KeyError) as e:
+            out = {"ok": True, "ts": hierophant.posted_ts(answer, channel, thread_ts)}
+    except (ValueError, KeyError, hierophant.Problem) as e:
         return hierophant.emit_error("usage", str(e))
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-        return hierophant.emit_error(hierophant.RATE_LIMITED if hierophant.RATE_LIMIT_TEXT.search(str(e)) else "slack", str(e))
+        return hierophant.emit_error(hierophant.error_kind(str(e)), str(e))
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

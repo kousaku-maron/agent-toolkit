@@ -262,6 +262,76 @@ class Precheck(Home):
         self.ok("state.py", "done")
         self.assertFalse(self.woke()[0])
 
+    def test_a_reply_with_no_ts_is_told_apart_by_its_text_when_slacks_clock_runs_ahead(self):
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?")]}, no_ts=True)
+        self.assertTrue(self.woke()[0])
+        self.assertEqual(self.post("**Friday**, see the doc").returncode, 0)
+        with open(self.fixture) as f:  # Slack's clock is ahead, and it rewrote the formatting
+            fx = json.load(f)
+        fx["threads"][ID][-1].update(ts=f"{NOW + 600}.000100", text="*Friday*, see the doc")
+        with open(self.fixture, "w") as f:
+            json.dump(fx, f)
+        self.ok("state.py", "done")
+        for _ in range(2):
+            woke, r = self.woke()
+            self.assertFalse(woke, r.stdout)
+        p = self.state("progress.json")[ID]
+        self.assertEqual((p["posted"], "unmatched_reply" in p), ([f"{NOW + 600}.000100"], False))
+
+    def test_nothing_to_post_is_marked_handled_and_does_not_wake_again(self):
+        self.threads({ID: [PARENT, msg(1, ALICE, "thanks")]})
+        self.assertTrue(self.woke()[0])
+        self.ok("state.py", "handled", ID)
+        self.ok("state.py", "done")
+        self.assertFalse(self.woke()[0])
+
+    def test_reading_or_posting_keeps_a_long_run_from_being_taken_for_dead(self):
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
+        self.assertTrue(self.woke()[0])
+        pending = os.path.join(self.home, "state", "hierophant-green", "pending.json")
+        old = time.time() - 30 * 60
+        os.utime(pending, (old, old))
+        self.ok("slack.py", "read", ID)
+        woke, r = self.woke()
+        self.assertFalse(woke)
+        self.assertIn("busy", r.stdout)
+
+    def test_a_malformed_answer_stops_only_its_own_thread(self):
+        bad = os.path.join(self.home, "bad_adapter.py")
+        with open(bad, "w") as f:
+            f.write(f"""#!{sys.executable}
+import json, os, subprocess, sys
+payload = sys.stdin.read()
+if json.loads(payload)["channel"] == "C0OTHER1":
+    print(json.dumps({{"messages": [{{"user": "UALICE"}}], "next_cursor": ""}}))
+    sys.exit(0)
+sys.exit(subprocess.run([sys.executable, {os.path.join(HERE, "fake_slack.py")!r}] + sys.argv[1:],
+                        input=payload, text=True).returncode)
+""")
+        os.chmod(bad, 0o755)
+        with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
+            f.write(f'slack:\n  adapter: "{bad}"\n')
+        self.ok("register.py", "add", link(1))
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
+        woke, r = self.woke()
+        self.assertTrue(woke, r.stderr)
+        self.assertIn("no ts", r.stderr)
+        self.assertEqual([t["id"] for t in self.state("pending.json")["threads"]], [ID])
+
+    def test_a_cursor_that_does_not_move_is_an_error_not_a_loop(self):
+        stuck = os.path.join(self.home, "stuck_adapter.py")
+        with open(stuck, "w") as f:
+            f.write(f"""#!{sys.executable}
+import json, sys
+sys.stdin.read()
+print(json.dumps({{"messages": [], "next_cursor": "1700000000.000100"}}))
+""")
+        os.chmod(stuck, 0o755)
+        with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
+            f.write(f'slack:\n  adapter: "{stuck}"\n')
+        r = self.precheck()
+        self.assertIn("does not move", r.stderr)
+
     def age_registration(self, minutes):
         data = self.state("threads.json")
         t = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
@@ -331,6 +401,25 @@ class Precheck(Home):
         self.ok("state.py", "ack-expired", ID)
         self.assertEqual(self.state("threads.json"), expired)
         self.assertNotEqual(before, expired)
+
+
+class Config(Home):
+    def test_a_malformed_config_or_state_is_a_problem_not_a_traceback(self):
+        self.ok("register.py", "add", LINK)
+        path = os.path.join(self.home, "config", "hierophant-green.yaml")
+        for text in ('slack: "codex"\n', 'slack:\n  adapter: "codex"\npoll: "5m"\n'):
+            with open(path, "w") as f:
+                f.write(text)
+            r = self.precheck()
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("must be a mapping", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+        self.config(max_active=5)
+        with open(os.path.join(self.home, "state", "hierophant-green", "progress.json"), "w") as f:
+            f.write("[]")
+        r = self.precheck()
+        self.assertIn("not a mapping of registrations", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
 
 
 class Polling(Home):

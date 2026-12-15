@@ -28,7 +28,7 @@ For each entry in `threads`, run `python3 S/slack.py read <id>`. It prints the w
 
 ## 3. Write one reply to all of `new`
 
-Answer every message in `new` together, in one reply, as the owner would. Do not judge whether each is a question: thanks or an acknowledgment gets a short reply when the thread calls for one. The registration's `note` overrides these defaults where they disagree.
+Answer every message in `new` together, in one reply, as the owner would. Do not judge whether each is a question: thanks or an acknowledgment gets a short reply when the thread calls for one. When nothing in `new` calls for a reply at all, run `python3 S/state.py handled <id>` instead of posting, so that those messages do not wake you again. The registration's `note` overrides these defaults where they disagree.
 
 - Answer only what was asked, briefly. Add no update, suggestion, or extra detail nobody asked for.
 - Write in the thread's language. Never mention a bot, an AI, or this automation.

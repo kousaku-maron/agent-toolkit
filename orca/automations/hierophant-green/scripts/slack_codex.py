@@ -22,7 +22,7 @@ from codex_connector import AppServer, ConnectorError, resolve_link  # hierophan
 
 READ, SEND = "slack.slack_read_thread", "slack.slack_send_message"
 BLOCK = re.compile(r"\n(?==== THREAD PARENT|--- Reply )")
-USER = re.compile(r"From: .*?\((U[A-Z0-9]+)\)")
+USER = re.compile(r"From: .*?\(([UWB][A-Z0-9]+)\)")
 TS = re.compile(r"Message TS: ([0-9.]+)")
 
 
@@ -65,7 +65,7 @@ def run(server, cfg, home, op, payload):
             raise PermissionError(refusal)
         answer = server.call_tool(SEND, dict(link, channel_id=payload["channel"], thread_ts=payload["thread_ts"],
                                              message=payload["text"]))
-        return {"ok": True, "ts": hierophant.posted_ts(answer, payload["thread_ts"])}
+        return {"ok": True, "ts": hierophant.posted_ts(answer, payload["channel"], payload["thread_ts"])}
     raise KeyError(op)
 
 
@@ -83,7 +83,7 @@ def main(argv):
     except (hierophant.Problem, ValueError, KeyError) as e:
         return hierophant.emit_error("usage", str(e))
     except ConnectorError as e:
-        return hierophant.emit_error(hierophant.RATE_LIMITED if hierophant.RATE_LIMIT_TEXT.search(str(e)) else "slack", str(e))
+        return hierophant.emit_error(hierophant.error_kind(str(e)), str(e))
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

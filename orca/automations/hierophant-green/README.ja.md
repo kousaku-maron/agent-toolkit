@@ -9,7 +9,7 @@
 - `/emerald-splash <スレッドのリンク>` でスレッドを登録する。登録は期限（既定 5 時間、最長 14 日）か、止めたときに終わる。
 - precheck（LLM を使わない）は1分おきに動く。動きのあるスレッドは毎回読み、静かになったら5分おきに読む。登録より後の、エージェントがまだ答えていない書き込みがあれば、誰のもの（自分のものも）でもエージェントを起こす。
 - エージェントはスレッド全体を読み、新しい書き込みすべてに、自分の名前でまとめて1つ返信する。質問かどうかで選り分けはしない。お礼や了解だけでも、必要に応じて短く返す。
-- 自分の返信では起きない。adapter が返信ごとの ts を返し、precheck はその書き込みを数えない。
+- 自分の返信では起きない。adapter が返信ごとの ts を返し、precheck はその書き込みを数えない。Slack の答えに ts がなければ、投稿した時刻までの書き込みを答え済みにし、そのあと本文が返信と同じ最初の書き込みを数えない。
 - 投稿するのは、登録済みで期限内のスレッドへの返信だけ。投稿の直前に毎回、`scripts/hierophant.py` の関数 `post_refusal` 1つがこれを判定する。
 
 ## コマンド
@@ -51,7 +51,7 @@ precheck は登録したスレッドごとに、写しを `state/hierophant-gree
 - **重ならない。** precheck は `state/hierophant-green/lock` を取り、ほかが持っていればすぐ終える。ロックはプロセスが終わると外れる。
 - **読みかけでは起こさない。** スレッドの写しを最後まで読んでから、エージェントを起こす。
 
-写しは、すでに持っている書き込みの編集や削除を反映しない。
+写しは、すでに持っている書き込みの編集や削除を反映しない。投稿が Slack に届いたのに答えが失われたとき（タイムアウトなど）は何も記録されず、次の回にもう一度投稿する。
 
 ## 必要なもの
 
@@ -68,7 +68,7 @@ precheck は登録したスレッドごとに、写しを `state/hierophant-gree
 orca/automations/hierophant-green/install.sh ~/.orca/bots/<bot> --bot "<bot name>" --set timezone=Asia/Tokyo
 ```
 
-- このフォルダのスキルへのリンクを `<bot home>/skills/hierophant-green` と `<bot home>/skills/hierophant-green` に、`scripts/` へのリンクを `<bot home>/scripts/hierophant-green` に作る。
+- このフォルダのスキルへのリンクを `<bot home>/skills/emerald-splash` と `<bot home>/skills/hierophant-green` に、`scripts/` へのリンクを `<bot home>/scripts/hierophant-green` に作る。
 - `<bot home>/config/hierophant-green.yaml` がなければ、`config.example.yaml` をコピーする。
 - `automation.json` と `prompt.md` から、Bot に Automation「Hierophant Green」を無効の状態で登録する。時間帯を問わず1分おき、precheck は 300 秒まで、`--results-to none`。`--set schedule=<cron>` で間隔を変える。`--name "<名前>"` で Automation に好きな名前を付けられ、以後のインストールでも毎回渡す。オプションは[インストーラー](../../README.ja.md#automation-を入れる)の説明にある。
 
@@ -121,9 +121,9 @@ refusal = post_refusal(BOT_HOME, args.get("channel_id"), args.get("thread_ts"))
 | ファイル | 書くもの | 中身 |
 |---|---|---|
 | `threads.json` | `/emerald-splash`（`scripts/register.py`）だけ | 登録。`id`、`workspace`、`channel`、`thread_ts`、`url`、`expires_at`、`note`、`consult`、`created_at`（登録した時刻。それより前の書き込みには答えない） |
-| `progress.json` | `lock` を持った precheck と、エージェントの `state.py`・`slack.py` | 登録ごとに `read_at`、`changed_at`（新しい書き込みを最後に見た時刻）、`complete`、`rate_limited`、`backoff_until`、`error`、`woke_ts`（エージェントを起こした最新の書き込み）、`handled_ts`、`posted`（最近の自分の返信の ts）、`consult_until`、`expiry_reported` |
+| `progress.json` | `lock` を持った precheck と、エージェントの `state.py`・`slack.py` | 登録ごとに `read_at`、`changed_at`（新しい書き込みを最後に見た時刻）、`complete`、`rate_limited`、`backoff_until`、`error`、`woke_ts`（エージェントを起こした最新の書き込み）、`handled_ts`、`posted`（最近の自分の返信の ts）、`unmatched_reply`（ts なしで投稿した返信。読んで見つかるまで）、`consult_until`、`expiry_reported` |
 | `mirror/<id>.json` | `lock` を持った precheck と `slack.py read` | ここまでに読んだスレッドの書き込み |
-| `pending.json` | precheck。`state.py done` が消す | エージェントを起こしたスレッド（起こした書き込みつき）と、期限の切れた登録。できてから 20 分未満のあいだ、precheck は誰も起こさない |
+| `pending.json` | precheck。`state.py done` が消す | エージェントを起こしたスレッド（起こした書き込みつき）と、期限の切れた登録。できてから 20 分未満のあいだ、precheck は誰も起こさない。`slack.py read` と `post` が触れて時刻を更新するので、長い回が止まったと見なされない |
 
 ## テスト
 

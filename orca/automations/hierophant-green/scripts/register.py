@@ -7,8 +7,8 @@
 
 add registers a thread, or replaces its registration, until --for from now (default 5h, at most 14d) or
 --until. The agent answers the messages posted after the thread was registered; replacing a registration that
-is still active keeps that time. It refuses a new thread when max_active registrations are active. Registrations that expired more
-than a day ago are dropped when this writes. Exit 0 done; 1 refused; 2 usage.
+is still active keeps that time. It refuses a new thread when max_active registrations are active.
+Registrations that expired more than a day ago are dropped when this writes. Exit 0 done; 1 refused; 2 usage.
 """
 import datetime
 import sys

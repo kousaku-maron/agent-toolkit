@@ -12,6 +12,7 @@ where it stopped. post refuses unless hierophant.post_refusal allows the thread,
 before it sends. Exit 0 done; 1 refused or failed (nothing is marked handled); 2 usage.
 """
 import json
+import os
 import sys
 
 import hierophant
@@ -19,18 +20,29 @@ import state
 from hierophant import AdapterError, Problem
 
 USAGE = __doc__.split("\n\n", 1)[1]
+
+
+def keep_alive(home):
+    """Tells the precheck that the run answering pending.json is still working, so that it wakes no second run."""
+    try:
+        os.utime(hierophant.state_path(home, "pending.json"))
+    except FileNotFoundError:
+        pass
 READ_PAGES = 100
 
 
 def main(argv):
     home, rest = hierophant.home_arg(argv)
+    if rest[:1] in (["read"], ["post"]):
+        keep_alive(home)
     try:
         if len(rest) == 2 and rest[0] == "read":
             reg = state.registration(home, rest[1])
             held = hierophant.lock(home, wait=True)
             try:
                 pages, added, done, error = hierophant.refresh(home, hierophant.load_config(home), reg, READ_PAGES)
-                hierophant.update_progress(home, reg["id"], **hierophant.read_fields(hierophant.now(), pages, added, done))
+                fields = hierophant.read_fields(hierophant.now(), pages, added, done)
+                hierophant.update_progress(home, reg["id"], **fields)
             finally:
                 held.close()
             print(json.dumps({"messages": hierophant.mirrored(home, reg["id"]), "complete": done}, ensure_ascii=False,
@@ -50,7 +62,7 @@ def main(argv):
                 raise Problem(f"{rest[3]} is empty")
             out = hierophant.run_adapter(home, hierophant.load_config(home), "post_reply",
                                       dict(hierophant.thread_payload(reg), text=text))
-            state.mark_answered(home, reg["id"], out.get("ts") or "")
+            state.mark_handled(home, reg["id"], str(out.get("ts") or ""), text)
             print(json.dumps(out, ensure_ascii=False))
             return 0
     except (Problem, AdapterError, OSError) as e:

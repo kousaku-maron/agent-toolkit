@@ -4,9 +4,9 @@
     FAKE_SLACK_FIXTURE=fixture.json FAKE_SLACK_LOG=calls.jsonl fake_slack.py --home DIR read_thread
 
 The fixture holds "threads" ({"<channel>-<thread_ts>": [{"ts", "user", "text"}]}) and "fail" ({op: {"kind",
-"message", "skip", "times"}}: after `skip` more calls succeed, the op fails `times` times, or always). Each call is appended to
-the log as {"op", "payload"}. read_thread returns up to `limit` messages newer than `cursor`, as Slack pages.
-post_reply appends the reply to the thread as "UOWNER", as the owner's account posts, and returns its ts
+"message", "skip", "times"}}: after `skip` more calls succeed, the op fails `times` times, or always). Each
+call is appended to the log as {"op", "payload"}. read_thread returns up to `limit` messages newer than
+`cursor`, as Slack pages. post_reply appends the reply to the thread as "UOWNER", as the owner's account posts, and returns its ts
 unless "no_ts" is true.
 """
 import json

@@ -2,8 +2,9 @@
 """The run state of hierophant-green, for the agent. It never adds, extends, or stops a registration.
 
     state.py [--home DIR] show                   pending.json, progress.json, and the registrations
+    state.py [--home DIR] handled <id>           nothing to post: the messages that woke you need no reply
     state.py [--home DIR] consult <id> [<hours>] do not wake for this thread while you wait on the consult
-                                                 bot (default 2 hours); slack.py post ends it
+                                                 bot (default 2 hours); slack.py post or handled ends it
     state.py [--home DIR] ack-expired <id>       the owner has been told this registration expired
     state.py [--home DIR] done                   deletes pending.json at the end of a run
 """
@@ -17,7 +18,6 @@ from hierophant import Problem
 
 USAGE = __doc__.split("\n\n", 1)[1]
 CONSULT_HOURS = 2
-POSTED_KEPT = 20  # the ts of the latest replies posted, which never wake the agent
 
 
 def update_progress(home, reg_id, **fields):
@@ -28,18 +28,21 @@ def update_progress(home, reg_id, **fields):
         held.close()
 
 
-def mark_answered(home, reg_id, posted_ts):
-    """After a reply: everything up to the message that woke the agent is handled, the reply's ts never wakes
-    it, and any consult wait ends. With no ts from the adapter, everything up to now is handled instead."""
+def mark_handled(home, reg_id, posted_ts=None, text=""):
+    """Everything up to the message that woke the agent is handled, and any consult wait ends. After a reply,
+    its ts never wakes the agent. With a reply but no ts from the adapter, everything up to now is handled, and
+    the reply's text is kept so that the precheck can tell the reply apart when it reads it (unmatched_reply)."""
     held = hierophant.lock(home, wait=True)
     try:
-        p = hierophant.read_json(hierophant.state_path(home, "progress.json"), {}).get(reg_id, {})
-        handled = p.get("woke_ts") or p.get("handled_ts")
-        if not posted_ts:
-            handled = f"{max(float(handled or 0), time.time()):.6f}"
-        posted = ((p.get("posted") or []) + ([posted_ts] if posted_ts else []))[-POSTED_KEPT:]
-        return hierophant.update_progress(home, reg_id, handled_ts=handled, posted=posted or None,
-                                          consult_until=None)
+        p = hierophant.load_progress(home).get(reg_id, {})
+        handled = max(float(p.get("woke_ts") or 0), float(p.get("handled_ts") or 0))
+        fields = {"consult_until": None}
+        if posted_ts:
+            fields["posted"] = ((p.get("posted") or []) + [posted_ts])[-hierophant.POSTED_KEPT:]
+        elif posted_ts == "":
+            handled = max(handled, time.time())
+            fields["unmatched_reply"] = {"text": text, "at": hierophant.iso(hierophant.now())}
+        return hierophant.update_progress(home, reg_id, handled_ts=f"{handled:.6f}", **fields)
     finally:
         held.close()
 
@@ -56,8 +59,12 @@ def main(argv):
     try:
         if rest == ["show"]:
             print(json.dumps({"pending": hierophant.read_json(hierophant.state_path(home, "pending.json")),
-                              "progress": hierophant.read_json(hierophant.state_path(home, "progress.json"), {}),
+                              "progress": hierophant.load_progress(home),
                               "threads": hierophant.load_threads(home)}, ensure_ascii=False, indent=1))
+            return 0
+        if len(rest) == 2 and rest[0] == "handled":
+            registration(home, rest[1])
+            print(json.dumps(mark_handled(home, rest[1])))
             return 0
         if len(rest) in (2, 3) and rest[0] == "consult":
             registration(home, rest[1])

@@ -56,6 +56,10 @@ class FakeServer:
         return f"Message sent: https://example.slack.com/archives/{CH}/p1700000120000300?thread_ts={TS}"
 
 
+def reply_ts(answer):
+    return hierophant.posted_ts(answer, CH, TS)
+
+
 class Codex(unittest.TestCase):
     def run_op(self, home, op, payload):
         self.addCleanup(shutil.rmtree, home)
@@ -74,8 +78,9 @@ class Codex(unittest.TestCase):
     def test_reads_on_from_a_cursor_and_says_when_a_page_is_full(self):
         server, out = self.run_op(make_home(), "read_thread", {"channel": CH, "thread_ts": TS, "cursor": TS,
                                                                "limit": 2})
-        self.assertEqual(out, {"messages": [{"ts": "1700000060.000200", "user": "UALICE", "text": "When does it ship?"}],
-                               "next_cursor": "1700000060.000200"})  # the parent comes back too; it is not newer
+        reply = {"ts": "1700000060.000200", "user": "UALICE", "text": "When does it ship?"}
+        # Slack returns the parent too, which is not newer than the cursor but fills the page.
+        self.assertEqual(out, {"messages": [reply], "next_cursor": "1700000060.000200"})
         self.assertEqual(server.calls[0][1]["oldest"], TS)
 
     def test_posts_a_reply_in_a_registered_thread(self):
@@ -95,6 +100,21 @@ class Codex(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     slack_codex.run(server, hierophant.load_config(home), home, "post_reply", dict(payload, text="x"))
                 self.assertEqual(server.calls, [])
+
+    def test_the_reply_ts_is_never_one_from_the_posted_text(self):
+        answer = json.dumps({"ok": True, "ts": "1700000120.000300", "message": {
+            "text": f"See https://example.slack.com/archives/{CH}/p1690000000000100"}})
+        self.assertEqual(reply_ts(answer), "1700000120.000300")
+        self.assertEqual(reply_ts(f"sent https://example.slack.com/archives/{CH}/p1700000120000300"
+                                    f" (see https://example.slack.com/archives/C0OTHER/p1690000000000100)"),
+                         "1700000120.000300")
+        self.assertEqual(reply_ts("Message sent. It mentions 1690000000.000100 and "
+                                    "https://example.slack.com/archives/C0OTHER/p1690000000000100"), "")
+
+    def test_reads_enterprise_grid_users_and_apps(self):
+        text = THREAD_TEXT.replace("Alice (UALICE)", "Alice (W0ALICE)") + \
+            "\n\n--- Reply 2 of 2 ---\nFrom: Some App (B0APP)\nMessage TS: 1700000090.000300\n> done"
+        self.assertEqual([m["user"] for m in slack_codex.parse_thread(text)], ["UOWNER", "W0ALICE", "B0APP"])
 
     def test_post_refusal_is_the_one_check(self):
         home = make_home()
@@ -164,8 +184,9 @@ class Orca(unittest.TestCase):
         self.assertEqual((code, out), (0, {"ok": True, "ts": ""}))  # orca answered before Slack gave a ts
         self.assertEqual(self.calls(), [{"argv": ["slack", "post", URL, "--text-file", "-", "--json"],
                                          "stdin": "Friday."}])
-        code, out = self.adapter("post_reply", {"url": URL, "channel": "C0OTHER", "thread_ts": TS, "text": "x"})
-        self.assertEqual((code, out["error"]["kind"]), (1, "refused"))
+        other = "https://example.slack.com/archives/C0OTHER/p1699999999000100"
+        code, out = self.adapter("post_reply", {"url": other, "channel": CH, "thread_ts": TS, "text": "x"})
+        self.assertEqual((code, out["error"]["kind"]), (1, "refused"))  # checked where it would post: the url
         self.assertEqual(len(self.calls()), 1)
 
 

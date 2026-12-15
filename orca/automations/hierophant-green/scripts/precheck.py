@@ -32,6 +32,21 @@ BUSY_SECONDS = 20 * 60  # a pending.json this young is being answered; an older 
 JITTER = datetime.timedelta(seconds=15)  # a minute schedule fires a little early or late
 MAX_BACKOFF = datetime.timedelta(minutes=30)
 MAX_PAGES = 20  # per thread per run; the rest waits for the next run
+OWN_REPLY_SKEW = 5 * 60  # seconds Slack's clock may be ahead of this one when matching a reply posted with no ts
+
+
+def claim_own_reply(p, messages):
+    """Moves a reply posted with no ts into `posted` once a read shows it: the first message from a few minutes
+    before the post on whose text matches it."""
+    reply = p.get("unmatched_reply")
+    if not reply:
+        return
+    since = hierophant.parse_iso(reply["at"]).timestamp() - OWN_REPLY_SKEW
+    for m in messages:
+        if float(m["ts"]) >= since and hierophant.same_text(m["text"], reply["text"]):
+            p["posted"] = ((p.get("posted") or []) + [m["ts"]])[-hierophant.POSTED_KEPT:]
+            del p["unmatched_reply"]
+            return
 
 
 def new_messages(cfg, reg, messages, p):
@@ -85,6 +100,13 @@ def read_due(home, cfg, threads, progress, at):
         first = False
 
 
+def drop_unregistered_mirrors(home, threads):
+    folder = hierophant.state_path(home, "mirror")
+    for name in os.listdir(folder) if os.path.isdir(folder) else ():
+        if not hierophant.find(threads, name[:-len(".json")]):
+            hierophant.remove(os.path.join(folder, name))
+
+
 def run(home):
     pending_path = hierophant.state_path(home, "pending.json")
     if os.path.exists(pending_path) and time.time() - os.path.getmtime(pending_path) < BUSY_SECONDS:
@@ -94,7 +116,7 @@ def run(home):
     at = hierophant.now()
     threads = hierophant.load_threads(home)
     progress_path = hierophant.state_path(home, "progress.json")
-    progress = {k: v for k, v in hierophant.read_json(progress_path, {}).items() if hierophant.find(threads, k)}
+    progress = {k: v for k, v in hierophant.load_progress(home).items() if hierophant.find(threads, k)}
     read_due(home, cfg, threads, progress, at)
     expired = [r for r in threads if not hierophant.is_active(r, at)
                and progress.get(r["id"], {}).get("expiry_reported") != r["expires_at"]]
@@ -103,14 +125,14 @@ def run(home):
         p = progress.get(reg["id"], {})
         if not hierophant.is_active(reg, at) or not p.get("complete") or after(p, "consult_until", at):
             continue
-        new = new_messages(cfg, reg, hierophant.mirrored(home, reg["id"]), p)
+        messages = hierophant.mirrored(home, reg["id"])
+        claim_own_reply(p, messages)
+        new = new_messages(cfg, reg, messages, p)
         if new:
             woke.append({"id": reg["id"], "registration": reg, "new": new})
             p["woke_ts"] = new[-1]["ts"]
     hierophant.write_json(progress_path, progress)
-    for name in os.listdir(hierophant.state_path(home, "mirror")) if os.path.isdir(hierophant.state_path(home, "mirror")) else ():
-        if not hierophant.find(threads, name[:-len(".json")]):
-            hierophant.remove(hierophant.state_path(home, os.path.join("mirror", name)))
+    drop_unregistered_mirrors(home, threads)
     if not woke and not expired:
         print("nothing new")
         return 1

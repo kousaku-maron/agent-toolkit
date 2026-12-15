@@ -9,7 +9,7 @@ Like the stand Hierophant Green, which stretches a thin thread of itself far fro
 - You register a thread with `/emerald-splash <thread link>`. A registration ends at its deadline (default 5 hours, at most 14 days), or when you stop it.
 - A precheck (no LLM) runs every minute. It reads a thread on every run while the thread is busy, and every 5 minutes once it goes quiet. It wakes the agent when the thread has a message posted after the registration that the agent has not answered, from anyone, you included.
 - The agent reads the whole thread and posts one reply, as you, to every new message at once. It does not sort out questions first: thanks or an acknowledgment gets a short reply when the thread calls for one.
-- Its own replies never wake it. The adapter returns the ts of each reply, and the precheck skips those messages.
+- Its own replies never wake it. The adapter returns the ts of each reply, and the precheck skips those messages. When Slack's answer names no ts, it handles every message up to the post's time, and skips the first later message whose text matches the reply.
 - It posts only as a reply in a registered thread before its deadline. One function, `post_refusal` in `scripts/hierophant.py`, decides this right before every post.
 
 ## Commands
@@ -51,7 +51,7 @@ The precheck keeps a copy of each registered thread in `state/hierophant-green/m
 - **No overlap.** The precheck takes `state/hierophant-green/lock` and exits at once when another holds it. The lock ends with its process.
 - **Partial reads wake nobody.** A thread wakes the agent only when its copy is read to the end.
 
-The copy does not see edits or deletions of messages it already holds.
+The copy does not see edits or deletions of messages it already holds. When a post reaches Slack but its answer is lost, such as on a timeout, nothing is marked and the next run posts again.
 
 ## Requirements
 
@@ -68,7 +68,7 @@ Create the bot in Orca first. Then run this with the bot's home and the bot's na
 orca/automations/hierophant-green/install.sh ~/.orca/bots/<bot> --bot "<bot name>" --set timezone=Asia/Tokyo
 ```
 
-- Creates links to this folder's skills at `<bot home>/skills/hierophant-green` and `<bot home>/skills/hierophant-green`, and to `scripts/` at `<bot home>/scripts/hierophant-green`.
+- Creates links to this folder's skills at `<bot home>/skills/emerald-splash` and `<bot home>/skills/hierophant-green`, and to `scripts/` at `<bot home>/scripts/hierophant-green`.
 - Copies `config.example.yaml` to `<bot home>/config/hierophant-green.yaml` if that file does not exist.
 - Registers the Automation on the bot, disabled, from `automation.json` and `prompt.md`: "Hierophant Green", every minute, at any hour, with a 300-second precheck and `--results-to none`. `--set schedule=<cron>` changes the schedule, and `--name "<name>"` gives the Automation a name of your own; pass it on every later install too. [The installer](../../README.md#install-an-automation) lists its options.
 
@@ -121,9 +121,9 @@ All are in `<bot home>/state/hierophant-green/`.
 | File | Written by | Holds |
 |---|---|---|
 | `threads.json` | `/emerald-splash` (`scripts/register.py`) only | The registrations: `id`, `workspace`, `channel`, `thread_ts`, `url`, `expires_at`, `note`, `consult`, `created_at` (the registration time; messages before it are never answered) |
-| `progress.json` | the precheck and the agent's `state.py` and `slack.py`, holding `lock` | Per registration: `read_at`, `changed_at` (when a new message was last seen), `complete`, `rate_limited`, `backoff_until`, `error`, `woke_ts` (the newest message that woke the agent), `handled_ts`, `posted` (the ts of its latest replies), `consult_until`, `expiry_reported` |
+| `progress.json` | the precheck and the agent's `state.py` and `slack.py`, holding `lock` | Per registration: `read_at`, `changed_at` (when a new message was last seen), `complete`, `rate_limited`, `backoff_until`, `error`, `woke_ts` (the newest message that woke the agent), `handled_ts`, `posted` (the ts of its latest replies), `unmatched_reply` (a reply posted with no ts, until a read shows it), `consult_until`, `expiry_reported` |
 | `mirror/<id>.json` | the precheck and `slack.py read`, holding `lock` | The thread's messages read so far |
-| `pending.json` | the precheck; `state.py done` deletes it | The threads that woke the agent, with the messages that woke it, and the registrations that expired. While it is younger than 20 minutes, the precheck wakes nobody |
+| `pending.json` | the precheck; `state.py done` deletes it | The threads that woke the agent, with the messages that woke it, and the registrations that expired. While it is younger than 20 minutes, the precheck wakes nobody. `slack.py read` and `post` touch it, so a long run is not taken for dead |
 
 ## Tests
 

@@ -33,8 +33,10 @@ DEFAULT_MAX_ACTIVE = 5
 DEFAULT_QUIET_AFTER = datetime.timedelta(minutes=5)  # no new message seen for this long: the thread is quiet
 DEFAULT_QUIET_EVERY = datetime.timedelta(minutes=5)  # a quiet thread is read this often; a busy one every run
 PAGE = 15  # messages per read: the most Slack gives an app outside its Marketplace in one call
+POSTED_KEPT = 20  # the ts of the latest replies posted, which never wake the agent
 RATE_LIMITED = "rate_limited"  # the error kind an adapter gives when Slack refuses for its rate limit
-SLACK_TS = re.compile(r"(?<![\d.])(\d{10})\.?(\d{6})(?!\d)")  # a ts, or the digits of one in a message link (p<10><6>)
+TS_FIELD = re.compile(r"""["']ts["']\s*:\s*["'](\d{10}\.\d{6})["']""")
+TS_TEXT = re.compile(r"\d+\.\d+")
 RATE_LIMIT_TEXT = re.compile(r"rate.?limit|ratelimited|too many requests|\b429\b", re.I)  # how errors say so
 
 THREAD_LINK = re.compile(r"https://(?P<workspace>[A-Za-z0-9-]+)\.slack\.com/archives/(?P<channel>[A-Z0-9]+)/"
@@ -85,13 +87,21 @@ def remaining(expires_at, at):
 
 @dataclasses.dataclass(frozen=True)
 class Config:
-    adapter: str
-    ignore_users: frozenset  # Slack user ids whose messages never wake the agent, such as the bot's own          # "codex", "orca", or an executable's path
+    adapter: str             # "codex", "orca", or an executable's path
+    ignore_users: frozenset  # Slack user ids whose messages never wake the agent, such as the bot's own
     codex_home: str
     link_name: str
     max_active: int
     quiet_after: datetime.timedelta
     quiet_every: datetime.timedelta
+
+
+def section(data, key, problems, prefix=""):
+    value = data.get(key) or {}
+    if not isinstance(value, dict):
+        problems.append(f"{prefix}{key}: must be a mapping")
+        return {}
+    return value
 
 
 def load_config(home):
@@ -103,11 +113,11 @@ def load_config(home):
         raise Problem(f"{path}: missing; copy config.example.yaml there") from None
     except YamlError as e:
         raise Problem(f"{path}: {e}") from None
-    problems = []
-    known = {"slack", "max_active", "poll", "ignore_users"}
-    problems += [f"{k}: unknown key" for k in data if k not in known]
-    slack = data.get("slack") or {}
-    codex = slack.get("codex") or {} if isinstance(slack, dict) else {}
+    if not isinstance(data, dict):
+        raise Problem(f"{path}: not a mapping")
+    problems = [f"{k}: unknown key" for k in data if k not in ("slack", "max_active", "poll", "ignore_users")]
+    slack, poll = section(data, "slack", problems), section(data, "poll", problems)
+    codex = section(slack, "codex", problems, "slack.")
     problems += [f"slack.{k}: unknown key" for k in slack if k not in ("adapter", "codex")]
     problems += [f"slack.codex.{k}: unknown key" for k in codex if k not in ("home", "link_name")]
     ignore = data.get("ignore_users") or []
@@ -122,7 +132,6 @@ def load_config(home):
     except ValueError:
         problems.append("max_active: a whole number")
         max_active = DEFAULT_MAX_ACTIVE
-    poll = data.get("poll") or {}
     problems += [f"poll.{k}: unknown key" for k in poll if k not in ("quiet_after", "quiet_every")]
     quiet = {}
     for key, default in (("quiet_after", DEFAULT_QUIET_AFTER), ("quiet_every", DEFAULT_QUIET_EVERY)):
@@ -268,27 +277,53 @@ def run_adapter(home, cfg, op, payload):
     raise AdapterError("adapter", f"{op} exited {p.returncode}: {detail[-1] if detail else 'no output'}")
 
 
+def error_kind(message):
+    """The kind of a failed Slack call, from its message: rate_limited, or slack."""
+    return RATE_LIMITED if RATE_LIMIT_TEXT.search(message) else "slack"
+
+
 def emit_error(kind, message):
     """What an adapter prints on failure: {"error": {"kind", "message"}} and exit 1."""
     print(json.dumps({"error": {"kind": kind, "message": message}}, ensure_ascii=False))
     return 1
 
 
-def posted_ts(text, thread_ts):
-    """The ts of the reply a post answer names: the last ts in it, as such or in a message link, that is not the
-    thread's own. "" when it names none."""
-    found = [f"{a}.{b}" for a, b in SLACK_TS.findall(text or "")]
-    return next((ts for ts in reversed(found) if ts != thread_ts), "")
+def posted_ts(text, channel, thread_ts):
+    """The ts of the reply a post answer names: its first "ts" field, or else the first link to a message in
+    that channel other than the thread's parent. "" when it names neither: the posted text can hold other links,
+    so no other ts in the answer is trusted."""
+    field = TS_FIELD.search(text or "")
+    if field and field.group(1) != thread_ts:
+        return field.group(1)
+    for a, b in re.findall(rf"/archives/{re.escape(channel)}/p(\d{{10}})(\d{{6}})", text or ""):
+        if f"{a}.{b}" != thread_ts:
+            return f"{a}.{b}"
+    return ""
+
+
+def same_text(a, b):
+    """Whether two message texts are the same reply, after Slack's formatting: only letters and digits compared."""
+    def plain(text):
+        return re.sub(r"\W+", "", text or "").lower()
+    return bool(plain(a)) and plain(a) == plain(b)
 
 
 def thread_payload(reg):
     return {k: reg[k] for k in ("workspace", "channel", "thread_ts", "url")}
 
 
+def load_progress(home):
+    path = state_path(home, "progress.json")
+    progress = read_json(path, {})
+    if not isinstance(progress, dict) or not all(isinstance(p, dict) for p in progress.values()):
+        raise Problem(f"{path}: not a mapping of registrations")
+    return progress
+
+
 def update_progress(home, reg_id, **fields):
     """Sets fields of one registration's progress; a None value deletes the field. Hold lock() first."""
     path = state_path(home, "progress.json")
-    progress = read_json(path, {})
+    progress = load_progress(home)
     progress[reg_id] = {k: v for k, v in dict(progress.get(reg_id, {}), **fields).items() if v is not None}
     write_json(path, progress)
     return progress[reg_id]
@@ -321,19 +356,35 @@ def refresh(home, cfg, reg, max_pages):
     while pages < max_pages:
         try:
             out = run_adapter(home, cfg, "read_thread", dict(thread_payload(reg), cursor=cursor, limit=PAGE))
+            page, next_cursor = checked_page(out, cursor)
         except AdapterError as e:
             error = e
             break
         pages += 1
-        for m in out.get("messages") or []:
+        for m in page:
             if m["ts"] not in messages:
-                messages[m["ts"]] = {"ts": m["ts"], "user": m.get("user") or "", "text": m.get("text") or ""}
+                messages[m["ts"]] = m
                 added += 1
         write_json(mirror_path(home, reg["id"]), {"messages": sorted(messages.values(), key=lambda m: float(m["ts"]))})
-        cursor = out.get("next_cursor") or ""
+        cursor = next_cursor
         if not cursor:
             return pages, added, True, None
     return pages, added, False, error
+
+
+def checked_page(out, cursor):
+    """The messages and next cursor of one read_thread answer, or AdapterError when it is malformed."""
+    rows, next_cursor = out.get("messages"), out.get("next_cursor") or ""
+    if not isinstance(rows, list):
+        raise AdapterError("adapter", "read_thread: no list of messages")
+    page = []
+    for m in rows:
+        if not isinstance(m, dict) or not isinstance(m.get("ts"), str) or not TS_TEXT.fullmatch(m["ts"]):
+            raise AdapterError("adapter", f"read_thread: a message with no ts: {json.dumps(m)[:200]}")
+        page.append({"ts": m["ts"], "user": str(m.get("user") or ""), "text": str(m.get("text") or "")})
+    if next_cursor and (not TS_TEXT.fullmatch(str(next_cursor)) or float(next_cursor) <= float(cursor or 0)):
+        raise AdapterError("adapter", f"read_thread: next_cursor {next_cursor!r} does not move past {cursor!r}")
+    return page, next_cursor
 
 
 # ---------------------------------------------------------------- CLI
