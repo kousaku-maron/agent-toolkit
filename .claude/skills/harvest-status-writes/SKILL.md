@@ -76,10 +76,10 @@ The header of `HarvestStatus.tla` maps each action to the code. Code that the mo
 - `orca/automations/harvest/scripts/notion_adapter.py`: `Notion.history`, `Notion.set_status`
 - `orca/lib/notion_codex.py`: `NotionSession.version_changes`
 
-Sync commit: `4a3ed43` ("Decide a harvest status drift's cause from Notion's version history"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
+Sync commit: `9d1ca08` ("Read each ticket's version history from its own record's time"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
 
 ```bash
-git log --oneline 4a3ed43..HEAD -- orca/automations/harvest/scripts/ orca/lib/notion_codex.py
+git log --oneline 9d1ca08..HEAD -- orca/automations/harvest/scripts/ orca/lib/notion_codex.py
 ```
 
 Every commit this prints may need the model updated.
