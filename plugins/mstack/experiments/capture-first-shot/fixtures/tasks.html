@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Team tasks</title>
+<!-- A made-up app for timing capture: a login, a slow list load, and a counter that changes. Sign in as demo / demo. -->
+<style>
+	body { margin: 0; font: 16px sans-serif; color: #222; background: #f2f4f7 }
+	header { background: #263445; color: #fff; padding: 14px 24px; display: flex; justify-content: space-between }
+	main { max-width: 760px; margin: 32px auto }
+	form, section { background: #fff; border: 1px solid #ccd; border-radius: 8px; padding: 24px }
+	form { width: 320px; margin: 80px auto; display: grid; gap: 12px }
+	input { font: 15px sans-serif; padding: 8px }
+	button { font: 15px sans-serif; padding: 8px 16px }
+	li { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid #e3e6ea }
+	li.done span { text-decoration: line-through; color: #889 }
+	#error { color: #b00020; min-height: 1.2em; margin: 0 }
+	.spinner { padding: 40px; text-align: center; color: #667 }
+	[hidden] { display: none !important }
+</style>
+<header><b>Team tasks</b><span id="who"></span></header>
+<form id="login" aria-label="Sign in">
+	<h2>Sign in</h2>
+	<label>User name <input id="name" autocomplete="off"></label>
+	<label>Password <input id="pass" type="password"></label>
+	<p id="error" role="alert"></p>
+	<button>Sign in</button>
+</form>
+<main hidden>
+	<section aria-label="Tasks">
+		<h2>This week <small id="count"></small></h2>
+		<div class="spinner" role="status">Loading tasks…</div>
+		<ul id="list" hidden></ul>
+	</section>
+</main>
+<script>
+	const $ = (s) => document.querySelector(s)
+	const tasks = ["Draft the release notes", "Review the onboarding copy", "Update the sample data", "Plan the team retro"].map((title) => ({ title, done: false }))
+	const draw = () => {
+		$("#list").innerHTML = tasks.map((t, i) => `<li class="${t.done ? "done" : ""}"><span>${t.title}</span><button data-i="${i}" ${t.done ? "disabled" : ""}>${t.done ? "Done" : "Mark done"}</button></li>`).join("")
+		$("#count").textContent = `${tasks.filter((t) => t.done).length} of ${tasks.length} done`
+	}
+	$("#login").onsubmit = (e) => {
+		e.preventDefault()
+		if ($("#name").value !== "demo" || $("#pass").value !== "demo") return ($("#error").textContent = "Wrong user name or password")
+		$("#login").hidden = true
+		$("main").hidden = false
+		$("#who").textContent = "Signed in as demo@example.com"
+		setTimeout(() => { $(".spinner").hidden = true; $("#list").hidden = false; draw() }, 3000)
+	}
+	$("#list").onclick = (e) => {
+		const i = e.target.dataset.i
+		if (i === undefined) return
+		e.target.textContent = "Saving…"
+		e.target.disabled = true
+		setTimeout(() => { tasks[i].done = true; draw() }, 1200)
+	}
+</script>
+</html>
