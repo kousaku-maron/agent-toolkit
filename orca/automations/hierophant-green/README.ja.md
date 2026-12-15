@@ -9,11 +9,11 @@
 スタンドのハイエロファントグリーンが体を細い糸のようにして本体から遠くまで伸ばすように、留守のあいだも Slack のスレッドに居続ける。スレッドを登録するコマンドは、その技の名前からエメラルドスプラッシュと呼ぶ。
 
 - `/emerald-splash <スレッドのリンク>` でスレッドを登録する。登録は期限（既定 5 時間、最長 14 日）か、止めたときに終わる。
-- precheck（LLM を使わない）は1分おきに動く。動きのあるスレッドは毎回読み、静かになったら5分おきに読む。登録より後の、エージェントがまだ答えていない書き込みがあれば、誰のものでもエージェントを起こす。自分の書き込みは、`reply_to_owner` を有効にしたときだけ数える。
+- precheck（LLM を使わない）は1分おきに動く。動きのあるスレッドは毎回読み、静かになったら5分おきに読む。登録より後の、エージェントがまだ答えていない書き込みがあれば、誰のものでもエージェントを起こす。自分の書き込みは、`reply_to_owner` を有効にしたときだけ数える。「自分」とは、スレッドの Slack の連携が読み書きに使う Slack ユーザーのこと。precheck は、その連携で初めてスレッドを読むときに、連携の adapter からそのアカウントの user id を聞き（`own_user`）、`owners.json` に覚える。
 - エージェントはスレッド全体を読み、新しい書き込みのうち、質問や依頼など明確に答えるべきものにだけ、自分の名前でまとめて1つ返信する。お礼、了解、報告、ほかの人どうしの会話には返信せず、答え済みにする。
 - 自分の返信では起きない。adapter が返信ごとの ts を返し、precheck はその書き込みを数えない。Slack の答えに ts がなければ、投稿した時刻までの書き込みを答え済みにし、そのあと本文が返信と同じ最初の書き込みを数えない。
 - ワークスペースごとに、それぞれの Slack の連携で読み書きする。設定の `slack.workspaces` に、ワークスペースのホスト（`example.slack.com` など）ごとの adapter と Codex のアカウントを書く。設定にないワークスペースのスレッドは、`/emerald-splash` が登録を断る。
-- スレッドの読み取りが、続けても直らないエラー（`channel_not_found` など）で失敗するか、5回続けて失敗したら、登録を止める。エージェントがスレッドの Orca item で一度だけ知らせ、`/emerald-splash list` に理由が出る。
+- スレッドの読み取りや、その Slack の連携から自分の user id を調べることが、続けても直らないエラー（`channel_not_found` など）で失敗するか、5回続けて失敗したら、登録を止める。エージェントがスレッドの Orca item で一度だけ知らせ、`/emerald-splash list` に理由が出る。
 - 投稿するのは、登録済みで期限内の、止まっていないスレッドへの返信だけ。投稿の直前に毎回、`scripts/hierophant.py` の関数 `post_refusal` 1つがこれを判定する。
 
 ## コマンド
@@ -34,7 +34,7 @@
 | メモ | なし | このスレッドでの答え方を上書きする。口調、触れない話題、分担など |
 | 相談先の Bot | なし | 記録で答えられないときに聞く Bot（`bot:<id>`） |
 | 自分への返信 | 設定の `reply_to_owner` | このスレッドで自分の書き込みに答えるか。コマンドで言えば、`--reply-to-owner yes\|no` が設定を上書きする。どちらが効いているかは `list` に出る |
-| Slack の連携 | リンクのホストに対する設定の `slack.workspaces` | `--adapter codex\|orca\|<パス>` と `--link-name <Codex の Slack アカウント>` が、このスレッドだけ上書きする。設定にもコマンドにもなければ、設定に何を書けばよいかを添えて登録を断る。どの連携を使うかは `list` に出る |
+| Slack の連携 | リンクのホストに対する設定の `slack.workspaces` | `--adapter codex\|<パス>` と `--link-name <Codex の Slack アカウント>` が、このスレッドだけ上書きする。設定にもコマンドにもなければ、設定に何を書けばよいかを添えて登録を断る。どの連携を使うかは `list` に出る |
 
 同じスレッドをもう一度登録すると登録が置き換わるので、延長も、止まった登録の再開もこれで行う。延長しても登録した時刻は変わらないので、その前の書き込みを取りこぼさない。有効な登録が `max_active` 件（既定 5）あるあいだは、新しいスレッドの登録を断る。`list` は登録ごとに残り時間を示す。
 
@@ -57,6 +57,7 @@ precheck は登録したスレッドごとに、写しを `state/hierophant-gree
 - **回数制限。** Slack が回数制限で読み取りを断ったら、precheck は `progress.json` に記録し、その回はもう読まない。次の回が、止まったところから続ける。最後に読んでから長いスレッドが先。同じスレッドで、回の最初の読み取りが2回続けて断られたら、そのスレッドは間隔を延ばす。`poll.quiet_every` から、断られるたびに倍にし、最長 30 分。読めたら元に戻す。
 - **重ならない。** precheck は `state/hierophant-green/lock` を取り、ほかが持っていればすぐ終える。ロックはプロセスが終わると外れる。
 - **読みかけでは起こさない。** スレッドの写しを最後まで読んでから、エージェントを起こす。
+- **自分の user id。** Slack の連携で初めて読む前に、precheck はその連携の adapter に `own_user` で自分の user id を聞き、ワークスペースのホスト・adapter・`link_name` の組ごとに `owners.json` に覚える。調べられなければ、下の読み取りの失敗と同じに扱う。答えに user id がなければ、その場で登録を止める。分かるまでは、そのスレッドでエージェントを起こさない。
 - **失敗が続けば止める。** ほかの読み取りの失敗は `progress.json` の `error` に記録する。続けても直らない失敗では、その場で登録を止める。kind が `permanent` の adapter のエラー、`channel_not_found`、`not_in_channel`、`is_archived`、`invalid_auth`、`token_revoked`、`missing_scope` などの Slack のエラーを名指すメッセージ、設定から消えたワークスペースがこれにあたる。タイムアウトなどほかの失敗は、5回続けて失敗した回で止める。読めたら数え直す。回数制限では止めない。止めた登録は読まず、投稿もせず、`max_active` の枠も空け、一度だけエージェントを起こして知らせる。`/emerald-splash <リンク>` で再開する。
 
 写しは、すでに持っている書き込みの編集や削除を反映しない。投稿が Slack に届いたのに答えが失われたとき（タイムアウトなど）は何も記録されず、次の回にもう一度投稿する。`codex` adapter では Slack が返信の末尾に `Sent using @ChatGPT` のような行を付けるので、ts のない返信を本文で見分けるときはこの行を除いて比べる。
@@ -66,7 +67,6 @@ precheck は登録したスレッドごとに、写しを `state/hierophant-gree
 - Python 3（標準ライブラリだけ）
 - Orca CLI（`orca`）
 - `codex` adapter を使うとき: Slack コネクターを自分の名義でつないだ Codex
-- `orca` adapter を使うとき: 登録するスレッドのチャンネルに入っている Bot の Slack アプリと、`ignore_users` に入れた Bot の user id
 
 ## インストール
 
@@ -88,17 +88,16 @@ Bot のホームで `python3 scripts/hierophant-green/precheck.py` を手で動�
 
 | 設定 | 既定 | 意味 |
 |---|---|---|
-| `slack.workspaces.<host>.adapter` | なし（ワークスペース1つは必須） | リンクが `https://<host>/` で始まるスレッドに使う。`codex`、`orca`、または自作の adapter のパス |
-| `slack.workspaces.<host>.link_name` | Codex に1つだけある Slack アカウント | そのワークスペースに使う Codex の Slack アカウント名。adapter に渡す。`orca` adapter には書けない |
+| `slack.workspaces.<host>.adapter` | なし（ワークスペース1つは必須） | リンクが `https://<host>/` で始まるスレッドに使う。`codex` または自作の adapter のパス |
+| `slack.workspaces.<host>.link_name` | Codex に1つだけある Slack アカウント | そのワークスペースに使う Codex の Slack アカウント名。adapter に渡す |
 | `slack.codex.home` | Codex の既定 | `codex` adapter が起動する Codex の `CODEX_HOME` |
-| `owner_ids` | なし（必須） | 自分の Slack の user id |
 | `reply_to_owner` | `"false"` | `"true"` なら、自分の書き込みでもエージェントを起こし、明確に答えるべきものには答える。登録ごとに上書きできる |
-| `ignore_users` | なし | 書き込みでエージェントを起こさない Slack の user id。`orca` adapter では Bot の user id を入れる。`orca slack post` は返信に ts が付く前に答えることがあるため |
+| `ignore_users` | なし | 書き込みでエージェントを起こさない Slack の user id |
 | `max_active` | `"5"` | 同時に有効にできる登録の数 |
 | `poll.quiet_after` | `"5m"` | この長さ新しい書き込みを見ていないスレッドを、静かと見なす |
 | `poll.quiet_every` | `"5m"` | 静かなスレッドを読む間隔。動きのあるスレッドを読む間隔は、Automation の schedule で決まる |
 
-たとえば2つのワークスペースで、1つは Codex で自分の名義、もう1つは Bot で読み書きするなら次のように書く。
+たとえば2つのワークスペースを、それぞれ別の Codex のアカウントで読み書きするなら次のように書く。
 
 ```yaml
 slack:
@@ -107,7 +106,8 @@ slack:
       adapter: "codex"
       link_name: "Example"
     example-two.slack.com:
-      adapter: "orca"
+      adapter: "codex"
+      link_name: "Example Two"
 ```
 
 ## Adapter
@@ -116,6 +116,7 @@ Slack の読み書きはすべて、スレッドの Slack の連携の adapter �
 
 | Op | 入力 | 出力 |
 |---|---|---|
+| `own_user` | `{"workspace", "channel", "thread_ts", "url", "link_name"}` | `{"user"}`。adapter が読み書きに使うアカウントの Slack の user id。precheck は Slack の連携ごとに1回だけ聞き、このユーザーを自分として扱う |
 | `read_thread` | `{"workspace", "channel", "thread_ts", "url", "link_name", "cursor", "limit"}` | `{"messages": [{"ts", "user", "text"}], "next_cursor"}`。ts が `cursor` より新しい書き込みを古い順に `limit` 件まで（`""` なら最初から）。`next_cursor` は続きを読むときの ts で、終わりなら `""` |
 | `post_reply` | `{"workspace", "channel", "thread_ts", "url", "link_name", "text"}` | `{"ok": true, "ts"}`。返信の ts。Slack の答えに ts がなければ `""` で、そのときは投稿した時刻までの書き込みをすべて答えたものとする |
 
@@ -123,10 +124,9 @@ Slack の読み書きはすべて、スレッドの Slack の連携の adapter �
 
 | Adapter | 投稿の名義 | 使うもの |
 |---|---|---|
-| `codex`（`scripts/slack_codex.py`） | 自分 | `orca/lib/codex_connector` 経由で、Codex の Slack コネクターの `slack.slack_read_thread`（`oldest` と `limit` つき）と `slack.slack_send_message`。Codex は1ページごとに起動する。返信の ts は、ツールの答えにある ts かメッセージのリンクから取る |
-| `orca`（`scripts/slack_orca.py`） | Bot | 最新 100 件を1回で読む `orca slack read <link> --limit 100 --json` と、`orca slack post <link> --json` |
+| `codex`（`scripts/slack_codex.py`） | 自分 | `orca/lib/codex_connector` 経由で、Codex の Slack コネクターの `slack.slack_read_user_profile`（自分のプロフィールを `response_format: detailed` で読み、`User ID` の行を使う）、`slack.slack_read_thread`（`oldest` と `limit` つき）、`slack.slack_send_message`。Codex は1ページごとに起動する。返信の ts は、ツールの答えにある ts かメッセージのリンクから取る |
 
-adapter の `post_reply` は、送る直前に `post_refusal` を呼ばなければならない。同梱の2つはそうしている。独自のコネクターで Slack に投稿する Bot は、そのコネクターのガードから同じ判定を呼べる。
+adapter の `post_reply` は、送る直前に `post_refusal` を呼ばなければならない。`codex` adapter はそうしている。独自のコネクターで Slack に投稿する Bot は、そのコネクターのガードから同じ判定を呼べる。
 
 ```python
 sys.path.insert(0, os.path.join(BOT_HOME, "scripts", "hierophant-green"))
@@ -145,6 +145,7 @@ refusal = post_refusal(BOT_HOME, args.get("channel_id"), args.get("thread_ts"))
 | `threads.json` | `/emerald-splash`（`scripts/register.py`）だけ | 登録。`id`、`workspace`、`channel`、`thread_ts`、`url`、`expires_at`、`note`、`consult`、`reply_to_owner`（`null` なら設定に従う）、`slack`（コマンドで指定した `adapter` と `link_name`）、`created_at`（登録した時刻。それより前の書き込みには答えない） |
 | `progress.json` | `lock` を持った precheck と、エージェントの `state.py`・`slack.py` | 登録ごとに `read_at`、`changed_at`（新しい書き込みを最後に見た時刻）、`complete`、`rate_limited`、`backoff_until`、`error`、`failures`（続けて失敗した回数）、`stopped`（`at` と `reason`）、`stop_reported`（オーナーに知らせた停止の `at`）、`woke_ts`（エージェントを起こした最新の書き込み）、`handled_ts`、`posted`（最近の自分の返信の ts）、`unmatched_reply`（ts なしで投稿した返信。読んで見つかるまで）、`consult_until`、`expiry_reported` |
 | `mirror/<id>.json` | `lock` を持った precheck と `slack.py read` | ここまでに読んだスレッドの書き込み |
+| `owners.json` | `lock` を持った precheck | Slack の連携ごとの自分の user id。キーは `<ワークスペースのホスト> <adapter> <link_name>`。項目を消すと、adapter にもう一度聞く |
 | `pending.json` | precheck。`state.py done` が消す | エージェントを起こしたスレッド（起こした書き込みつき）、期限の切れた登録、止まった登録（理由つき）。できてから 20 分未満のあいだ、precheck は誰も起こさない。`slack.py read` と `post` が触れて時刻を更新するので、長い回が止まったと見なされない |
 
 ## テスト
@@ -153,4 +154,4 @@ refusal = post_refusal(BOT_HOME, args.get("channel_id"), args.get("thread_ts"))
 ./orca/automations/hierophant-green/tests/test-hierophant-green.sh
 ```
 
-偽の adapter（`tests/fake_slack.py`）、メモリ上の Codex app-server、偽の `orca` でスクリプトを動かす。本物の Slack には届かない。
+偽の adapter（`tests/fake_slack.py`）と、メモリ上の Codex app-server でスクリプトを動かす。本物の Slack には届かない。

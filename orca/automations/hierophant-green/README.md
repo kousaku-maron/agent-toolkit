@@ -9,11 +9,11 @@ An Automation in which an Orca Bot answers a Slack thread for you, for a while, 
 Like the stand Hierophant Green, which stretches a thin thread of itself far from its user, it stays in a Slack thread while you are away. The command that registers a thread is named after its attack, Emerald Splash.
 
 - You register a thread with `/emerald-splash <thread link>`. A registration ends at its deadline (default 5 hours, at most 14 days), or when you stop it.
-- A precheck (no LLM) runs every minute. It reads a thread on every run while the thread is busy, and every 5 minutes once it goes quiet. It wakes the agent when the thread has a message posted after the registration that the agent has not answered, from anyone. Your own messages count only when `reply_to_owner` is on.
+- A precheck (no LLM) runs every minute. It reads a thread on every run while the thread is busy, and every 5 minutes once it goes quiet. It wakes the agent when the thread has a message posted after the registration that the agent has not answered, from anyone. Your own messages count only when `reply_to_owner` is on. You are the Slack user the thread's Slack link reads as: the precheck asks the link's adapter for that account's user id (`own_user`) the first time it reads a thread through the link, and keeps it in `owners.json`.
 - The agent reads the whole thread and answers, as you, only the new messages that clearly call for an answer, such as a question or a request, all in one reply. It posts nothing for thanks, an acknowledgment, a report, or people talking among themselves, and marks them handled.
 - Its own replies never wake it. The adapter returns the ts of each reply, and the precheck skips those messages. When Slack's answer names no ts, it handles every message up to the post's time, and skips the first later message whose text matches the reply.
 - Each workspace reads and posts through its own Slack link: config `slack.workspaces` names the adapter and Codex account for each workspace host, such as `example.slack.com`. `/emerald-splash` refuses a thread in a workspace the config does not name.
-- When reading a thread fails in a way that retrying cannot fix, such as `channel_not_found`, or fails 5 runs in a row, the registration stops. The agent sets the thread's Orca item to Needs you once, with the error, and `/emerald-splash list` shows why.
+- When reading a thread, or learning your user id through its Slack link, fails in a way that retrying cannot fix, such as `channel_not_found`, or fails 5 runs in a row, the registration stops. The agent sets the thread's Orca item to Needs you once, with the error, and `/emerald-splash list` shows why.
 - It posts only as a reply in a registered thread before its deadline whose reading has not stopped. One function, `post_refusal` in `scripts/hierophant.py`, decides this right before every post.
 
 ## Commands
@@ -34,7 +34,7 @@ The owner types these in the bot's chat. The model never runs the skill by itsel
 | Note | none | Overrides how it answers in this thread, such as a tone, a topic to leave alone, or who handles what |
 | Consult bot | none | A bot to ask when the records do not answer a question (`bot:<id>`) |
 | Replies to the owner | config `reply_to_owner` | Whether your own messages are answered in this thread. Say so in the command; `--reply-to-owner yes\|no` overrides the config. `list` shows which holds |
-| Slack link | config `slack.workspaces` for the link's host | `--adapter codex\|orca\|<path>` and `--link-name <Codex's Slack account>` override it for this thread. With neither in the config nor the command, the registration is refused with what to add to the config. `list` shows the link each thread uses |
+| Slack link | config `slack.workspaces` for the link's host | `--adapter codex\|<path>` and `--link-name <Codex's Slack account>` override it for this thread. With neither in the config nor the command, the registration is refused with what to add to the config. `list` shows the link each thread uses |
 
 Registering a thread again replaces its registration, so that is how you extend one, or start a stopped one again. An extension keeps the registration time, so no message posted before it is skipped. A new thread is refused while `max_active` registrations (default 5) are active. `list` shows each registration and the time left.
 
@@ -57,6 +57,7 @@ The precheck keeps a copy of each registered thread in `state/hierophant-green/m
 - **Rate limits.** When Slack refuses a read for its rate limit, the precheck records it in `progress.json` and reads nothing more on that run. The next run goes on where it stopped, least recently read thread first. When the first read of a run is refused twice in a row for the same thread, that thread backs off: `poll.quiet_every`, doubling with each refusal, at most 30 minutes. A successful read ends the backoff.
 - **No overlap.** The precheck takes `state/hierophant-green/lock` and exits at once when another holds it. The lock ends with its process.
 - **Partial reads wake nobody.** A thread wakes the agent only when its copy is read to the end.
+- **Your user id.** Before the first read through a Slack link, the precheck asks the link's adapter for your user id with `own_user` and keeps it in `owners.json`, one per workspace host, adapter, and `link_name`. A failure to learn it counts as a failed read, below, and an answer with no user id stops the registration at once. Until it is learned, the thread wakes nobody.
 - **Failures stop the registration.** Any other failed read is recorded in `progress.json` `error`. A failure that retrying cannot fix stops the registration on the spot: an adapter error of kind `permanent`, a message that names a Slack error such as `channel_not_found`, `not_in_channel`, `is_archived`, `invalid_auth`, `token_revoked`, or `missing_scope`, or a workspace the config no longer names. Other failures, such as a timeout, stop it at the 5th failed run in a row; a successful read resets the count. A rate limit never stops it. A stopped registration is neither read nor posted to, frees its place under `max_active`, and wakes the agent once to tell you. `/emerald-splash <link>` starts it again.
 
 The copy does not see edits or deletions of messages it already holds. When a post reaches Slack but its answer is lost, such as on a timeout, nothing is marked and the next run posts again. With the `codex` adapter, Slack adds a line such as `Sent using @ChatGPT` to the end of each reply, which is ignored when a reply with no ts is matched by its text.
@@ -66,7 +67,6 @@ The copy does not see edits or deletions of messages it already holds. When a po
 - Python 3 (standard library only)
 - The Orca CLI (`orca`)
 - For the `codex` adapter: Codex with its Slack connector, signed in as you
-- For the `orca` adapter: the bot's Slack app, in the channels of the threads you register, and the bot's user id in `ignore_users`
 
 ## Install
 
@@ -88,17 +88,16 @@ Edit `<bot home>/config/hierophant-green.yaml`. The comments in `config.example.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `slack.workspaces.<host>.adapter` | none (one workspace required) | For the threads whose links start with `https://<host>/`: `codex`, `orca`, or the path of your own adapter |
-| `slack.workspaces.<host>.link_name` | Codex's only Slack account | The name of Codex's Slack account for that workspace. Passed to the adapter; the `orca` adapter takes none |
+| `slack.workspaces.<host>.adapter` | none (one workspace required) | For the threads whose links start with `https://<host>/`: `codex` or the path of your own adapter |
+| `slack.workspaces.<host>.link_name` | Codex's only Slack account | The name of Codex's Slack account for that workspace. Passed to the adapter |
 | `slack.codex.home` | Codex's default | The `CODEX_HOME` of the Codex the `codex` adapter starts |
-| `owner_ids` | none (required) | Your Slack user ids |
 | `reply_to_owner` | `"false"` | `"true"`: your own messages wake the agent too, and it answers those that clearly call for an answer. A registration can override it |
-| `ignore_users` | none | Slack user ids whose messages never wake the agent. With the `orca` adapter, put the bot's user id here: `orca slack post` may answer before the reply has a ts |
+| `ignore_users` | none | Slack user ids whose messages never wake the agent |
 | `max_active` | `"5"` | The most registrations that can be active at once |
 | `poll.quiet_after` | `"5m"` | A thread with no new message seen for this long is quiet |
 | `poll.quiet_every` | `"5m"` | A quiet thread is read this often. The Automation's schedule sets how often a busy one is read |
 
-For example, with two workspaces, one read through Codex as you and one through the bot:
+For example, with two workspaces, each read through its own Codex account:
 
 ```yaml
 slack:
@@ -107,7 +106,8 @@ slack:
       adapter: "codex"
       link_name: "Example"
     example-two.slack.com:
-      adapter: "orca"
+      adapter: "codex"
+      link_name: "Example Two"
 ```
 
 ## Adapters
@@ -116,6 +116,7 @@ All Slack reads and writes go through the adapter of the thread's Slack link: `<
 
 | Op | Input | Output |
 |---|---|---|
+| `own_user` | `{"workspace", "channel", "thread_ts", "url", "link_name"}` | `{"user"}`: the Slack user id of the account the adapter reads and posts as. The precheck asks once per Slack link and treats that user as you |
 | `read_thread` | `{"workspace", "channel", "thread_ts", "url", "link_name", "cursor", "limit"}` | `{"messages": [{"ts", "user", "text"}], "next_cursor"}`: up to `limit` messages newer than the ts `cursor` (`""` from the start), oldest first. `next_cursor` is the ts to read on from, `""` at the end |
 | `post_reply` | `{"workspace", "channel", "thread_ts", "url", "link_name", "text"}` | `{"ok": true, "ts"}`: the reply's ts, or `""` when Slack's answer names none. With `""`, every message up to the time of the post counts as answered |
 
@@ -123,10 +124,9 @@ All Slack reads and writes go through the adapter of the thread's Slack link: `<
 
 | Adapter | Posts as | Uses |
 |---|---|---|
-| `codex` (`scripts/slack_codex.py`) | you | `slack.slack_read_thread` (with `oldest` and `limit`) and `slack.slack_send_message` of Codex's Slack connector, through `orca/lib/codex_connector`. Codex starts once per page. The reply's ts comes from the ts or message link in the tool's answer |
-| `orca` (`scripts/slack_orca.py`) | the bot | `orca slack read <link> --limit 100 --json`, one call for the latest 100 messages, and `orca slack post <link> --json` |
+| `codex` (`scripts/slack_codex.py`) | you | `slack.slack_read_user_profile` (your own, `response_format: detailed`, for its `User ID` line), `slack.slack_read_thread` (with `oldest` and `limit`), and `slack.slack_send_message` of Codex's Slack connector, through `orca/lib/codex_connector`. Codex starts once per page. The reply's ts comes from the ts or message link in the tool's answer |
 
-An adapter's `post_reply` must call `post_refusal` right before it sends, as both bundled adapters do. A bot that posts to Slack through a connector of its own can call the same check from its connector's guard:
+An adapter's `post_reply` must call `post_refusal` right before it sends, as the `codex` adapter does. A bot that posts to Slack through a connector of its own can call the same check from its connector's guard:
 
 ```python
 sys.path.insert(0, os.path.join(BOT_HOME, "scripts", "hierophant-green"))
@@ -145,6 +145,7 @@ All are in `<bot home>/state/hierophant-green/`.
 | `threads.json` | `/emerald-splash` (`scripts/register.py`) only | The registrations: `id`, `workspace`, `channel`, `thread_ts`, `url`, `expires_at`, `note`, `consult`, `reply_to_owner` (`null` follows the config), `slack` (the `adapter` and `link_name` the command gave), `created_at` (the registration time; messages before it are never answered) |
 | `progress.json` | the precheck and the agent's `state.py` and `slack.py`, holding `lock` | Per registration: `read_at`, `changed_at` (when a new message was last seen), `complete`, `rate_limited`, `backoff_until`, `error`, `failures` (failed runs in a row), `stopped` (`at` and `reason`), `stop_reported` (the `at` of the stop the owner was told of), `woke_ts` (the newest message that woke the agent), `handled_ts`, `posted` (the ts of its latest replies), `unmatched_reply` (a reply posted with no ts, until a read shows it), `consult_until`, `expiry_reported` |
 | `mirror/<id>.json` | the precheck and `slack.py read`, holding `lock` | The thread's messages read so far |
+| `owners.json` | the precheck, holding `lock` | Your Slack user id per Slack link, keyed `<workspace host> <adapter> <link_name>`. Delete an entry to ask the adapter again |
 | `pending.json` | the precheck; `state.py done` deletes it | The threads that woke the agent, with the messages that woke it, the registrations that expired, and those that stopped, with why. While it is younger than 20 minutes, the precheck wakes nobody. `slack.py read` and `post` touch it, so a long run is not taken for dead |
 
 ## Tests
@@ -153,4 +154,4 @@ All are in `<bot home>/state/hierophant-green/`.
 ./orca/automations/hierophant-green/tests/test-hierophant-green.sh
 ```
 
-The tests run the scripts against a fake adapter (`tests/fake_slack.py`), an in-memory Codex app-server, and a fake `orca`. They never reach the real Slack.
+The tests run the scripts against a fake adapter (`tests/fake_slack.py`) and an in-memory Codex app-server. They never reach the real Slack.

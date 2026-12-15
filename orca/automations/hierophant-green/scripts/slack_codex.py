@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """The hierophant-green Slack adapter through Codex's Slack connector: it reads and posts as the owner.
 
-    slack_codex.py --home DIR read_thread|post_reply   (JSON in, JSON out)
+    slack_codex.py --home DIR own_user|read_thread|post_reply   (JSON in, JSON out)
+
+    own_user     {"link_name", ...} -> {"user"}: the Slack user id of the account link_name names, from its own
+                 profile's "User ID" line; "" when the profile names none
 
     read_thread  {"channel", "thread_ts", "link_name", "cursor", "limit", ...}
                  -> {"messages": [{"ts", "user", "text"}], "next_cursor"}: up to `limit` messages newer than the ts
@@ -11,8 +14,9 @@
 
 link_name names Codex's Slack account for the thread's workspace; "" uses Codex's only one.
 Exit 0 with the result; exit 1 with {"error": {"kind", "message"}}, kind "rate_limited" when Slack refused for
-its rate limit, and "permanent" when retrying cannot help, such as channel_not_found. It calls only slack.slack_read_thread and
-slack.slack_send_message, and post_reply sends only when hierophant.post_refusal allows the thread.
+its rate limit, and "permanent" when retrying cannot help, such as channel_not_found. It calls only
+slack.slack_read_user_profile, slack.slack_read_thread, and slack.slack_send_message, and post_reply sends only
+when hierophant.post_refusal allows the thread.
 """
 import json
 import re
@@ -21,7 +25,8 @@ import sys
 import hierophant
 from codex_connector import AppServer, ConnectorError, resolve_link  # hierophant puts orca/lib on sys.path
 
-READ, SEND = "slack.slack_read_thread", "slack.slack_send_message"
+READ, SEND, PROFILE = "slack.slack_read_thread", "slack.slack_send_message", "slack.slack_read_user_profile"
+OWN_ID = re.compile(r"^User ID: ([UW][A-Z0-9]+)\s*$", re.M)
 BLOCK = re.compile(r"\n(?==== THREAD PARENT|--- Reply )")
 USER = re.compile(r"From: .*?\(([UWB][A-Z0-9]+)\)")
 TS = re.compile(r"Message TS: ([0-9.]+)")
@@ -52,6 +57,14 @@ def run(server, home, op, payload):
         if not link_id:
             raise ConnectorError(f"Codex has no Slack account named {name} (link_name in slack.workspaces)")
         link = {"link_id": link_id}
+    if op == "own_user":
+        text = server.call_tool(PROFILE, dict(link, response_format="detailed"))  # concise leaves the id out
+        try:
+            text = json.loads(text).get("result", text)
+        except (ValueError, AttributeError):
+            pass
+        found = OWN_ID.search(text)
+        return {"user": found.group(1) if found else ""}
     if op == "read_thread":
         args = dict(link, channel_id=payload["channel"], message_ts=payload["thread_ts"], limit=payload["limit"])
         if payload.get("cursor"):
@@ -72,8 +85,8 @@ def run(server, home, op, payload):
 
 def main(argv):
     home, rest = hierophant.home_arg(argv)
-    if len(rest) != 1 or rest[0] not in ("read_thread", "post_reply"):
-        return hierophant.emit_error("usage", "slack_codex.py --home DIR read_thread|post_reply")
+    if len(rest) != 1 or rest[0] not in ("own_user", "read_thread", "post_reply"):
+        return hierophant.emit_error("usage", "slack_codex.py --home DIR own_user|read_thread|post_reply")
     try:
         cfg = hierophant.load_config(home)
         payload = json.loads(sys.stdin.read() or "{}")
