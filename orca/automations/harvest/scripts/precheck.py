@@ -371,19 +371,18 @@ def plan(reader, cfg, decisions, observed, today):
     pr_states = {k: model.pr_state(cfg, it, parents) for k, it in items.items() if it.is_pr}
 
     decided = decisions.get("links", {})
-    lowered = {k.lower(): it for k, it in items.items()}
-    wanted = set()  # tickets `list` left out that an item needs: linked ones, and ones named in a body
-    for key, link in list(decided.items()) + list((observed.get("links") or {}).items()):
-        it = lowered.get(key.lower())
-        if link.get("ticket") and it and (it.in_scope or not it.terminal):
-            wanted.add(link["ticket"])
-    for it in items.values():
-        if it.in_scope or not it.terminal:
-            wanted.update(it.ticket_ids)
-    get_tickets(reader, tickets, wanted)
-
     found_cache = dict(observed.get("find") or {})
     found = {k: v["ids"] for k, v in found_cache.items() if v.get("ids")}
+    named = {k.lower(): set(it.ticket_ids) for k, it in items.items()}  # tickets each item names now
+    for key, ids in [(k, [d["ticket"]]) for k, d in decided.items() if d.get("ticket")] + list(found.items()):
+        named.setdefault(key.lower(), set()).update(ids)
+    wanted = set()  # tickets `list` left out that an item needs, or the item that closes it or that it closes
+    for it in items.values():
+        if it.in_scope or not it.terminal:
+            for k in (it.key,) + it.closes + it.closers:
+                wanted |= named.get(k.lower(), set())
+    get_tickets(reader, tickets, wanted)
+
     links, conflicts = model.resolve_links(items, tickets, decided, found)
     ask = [it for k, it in sorted(items.items()) if k not in links and could_drift(cfg, it, pr_states)
            and (found_cache.get(k) or {}).get("date") != today]

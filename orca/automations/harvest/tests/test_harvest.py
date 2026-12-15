@@ -486,6 +486,42 @@ class ScopeTest(BotHome):
         self.assertEqual(self.calls(self.gh_log)[-1]["numbers"], [])
         self.assertIn(f"{REPO}#2", self.read("observed")["links"])
 
+    def test_a_ticket_that_leaves_the_view_takes_its_url_links_with_it(self):
+        self.baseline()
+        self.gh["items"] = [pr(5)]
+        self.gh["hidden"] = [f"{REPO}#5"]  # a teammate's open PR, outside the searches
+        self.tracker["tickets"] = [ticket(T2, "In review", urls=[gh_url(5)])]
+        self.events()
+        self.assertEqual(self.read("observed")["links"][f"{REPO}#5"], {"ticket": T2, "route": "ticket"})
+        self.tracker["tickets"][0]["in_view"] = False  # the owner narrows the view
+        for path in (self.gh_log, self.tr_log):
+            os.remove(path)
+        self.events()
+        self.assertNotIn(f"{REPO}#5", self.read("observed")["links"])
+        self.assertEqual([c["payload"] for c in self.calls(self.tr_log) if c["op"] == "get"], [])
+        self.events()
+        self.assertEqual(self.calls(self.gh_log)[-1]["numbers"], [])
+
+    def test_a_ticket_outside_the_view_that_find_by_url_found_stays_linked(self):
+        self.baseline()
+        self.gh["items"] = [issue(3)]
+        self.tracker["tickets"] = [ticket(T2, "Not started", in_view=False)]
+        self.tracker["find"] = {gh_url(3, "issues"): [T2]}
+        self.assertNotIn(f"ticket_missing:{REPO}#3", self.events())
+        self.assertNotIn(f"ticket_missing:{REPO}#3", self.events())
+        self.assertEqual(self.read("observed")["links"][f"{REPO}#3"], {"ticket": T2, "route": "find"})
+        finds = [c for c in self.calls(self.tr_log) if c["op"] == "find_by_url"]
+        self.assertEqual(len(finds), 1)
+
+    def test_an_open_issue_keeps_the_ticket_outside_the_view_its_merged_pr_names(self):
+        self.baseline()
+        self.gh["items"] = [issue(9, closers=[(10, "MERGED")]),
+                            pr(10, state="MERGED", merged_at="2026-12-12T00:00:00Z", body=tracker_url(T2), closes=[9])]
+        self.gh["hidden"] = [f"{REPO}#10"]
+        self.tracker["tickets"] = [ticket(T2, "Done", in_view=False)]
+        self.assertNotIn(f"ticket_missing:{REPO}#9", self.events())
+        self.assertEqual(self.read("observed")["links"][f"{REPO}#9"], {"ticket": T2, "route": "closing_pr"})
+
     def test_an_item_with_no_ticket_on_purpose_is_not_read_by_number(self):
         self.baseline()
         self.ledger("none", f"{REPO}#8")
