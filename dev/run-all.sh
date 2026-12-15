@@ -6,19 +6,20 @@ set -euo pipefail
 # <component>/tests/test-*.sh for each component. A new test-*.sh in either
 # place runs here without an edit.
 #
-#   ./dev/run-all.sh                 # every entry point
+#   ./dev/run-all.sh                 # every entry point, one at a time
+#   ./dev/run-all.sh --parallel      # every entry point, the groups at once
 #   ./dev/run-all.sh --group <name>  # only the entry points of one group
 #   ./dev/run-all.sh --groups        # prints the group names
 #   ./dev/run-all.sh --list [--group <name>]  # prints entry points, runs none
 #
-# CI runs each group as a job of its own (.github/workflows/check.yml), so the
-# slowest group, not the sum, sets how long a run takes. dev/test-run-all.sh
-# fails when the workflow's groups differ from TEST_GROUPS.
+# CI runs --parallel, so the slowest group, not the sum, sets how long a run
+# takes. Each test works in its own mktemp -d, so the groups share no files.
 
 TEST_GROUPS=(test-check-repo aerosmith-pre-tool-use other)
 
 # group_of <entry point>: prints the group the entry point runs in. Every entry
-# point not named here is in "other", so a new test runs in CI without an edit.
+# point not named here is in "other", so a new test runs without an edit. Name
+# a test here when "other" grows slower than the slowest group.
 group_of() {
   case "$1" in
     dev/test-check-repo.sh) echo test-check-repo ;;
@@ -29,11 +30,11 @@ group_of() {
 }
 
 usage() {
-  echo "usage: $0 [--list] [--group <$(IFS='|'; echo "${TEST_GROUPS[*]}")>] | --groups" >&2
+  echo "usage: $0 [--parallel | --list | --group <$(IFS='|'; echo "${TEST_GROUPS[*]}")> | --list --group <name> | --groups]" >&2
   exit 2
 }
 
-group="" list=""
+group="" list="" parallel=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --group)
@@ -49,22 +50,51 @@ while [[ $# -gt 0 ]]; do
       list=1
       shift
       ;;
+    --parallel)
+      parallel=1
+      shift
+      ;;
     *) usage ;;
   esac
 done
+if [[ -n "$parallel" && -n "$group$list" ]]; then usage; fi
 if [[ -n "$group" && " ${TEST_GROUPS[*]} " != *" $group "* ]]; then
   echo "run-all: no group '$group'." >&2
   usage
 fi
 
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+
+if [[ -n "$parallel" ]]; then
+  LOGS="$(mktemp -d)"
+  trap 'rm -rf "$LOGS"' EXIT
+  pids=()
+  for g in "${TEST_GROUPS[@]}"; do
+    ./dev/run-all.sh --group "$g" > "$LOGS/$g" 2>&1 &
+    pids+=("$!")
+  done
+  failed="" i=0
+  for g in "${TEST_GROUPS[@]}"; do
+    wait "${pids[$i]}" || failed="$failed $g"
+    i=$((i + 1))
+    echo "=== group $g"
+    cat "$LOGS/$g"
+  done
+  if [[ -n "$failed" ]]; then
+    echo "run-all: failed groups:$failed" >&2
+    exit 1
+  fi
+  echo "run-all: all ${#TEST_GROUPS[@]} groups passed."
+  exit 0
+fi
+
 . dev/lib/repo-files.sh
 ENTRIES=()
 while IFS= read -r t; do
   if [[ -z "$group" || "$(group_of "$t")" == "$group" ]]; then ENTRIES+=("$t"); fi
 done < <(echo dev/check-repo.sh; repo_files | grep -E "$TEST_ENTRY_RE")
 if [[ ${#ENTRIES[@]} -eq 0 ]]; then
-  echo "run-all: group '$group' has no entry points. Remove it from TEST_GROUPS and group_of in dev/run-all.sh, and from .github/workflows/check.yml." >&2
+  echo "run-all: group '$group' has no entry points. Remove it from TEST_GROUPS and group_of in dev/run-all.sh." >&2
   exit 1
 fi
 if [[ -n "$list" ]]; then

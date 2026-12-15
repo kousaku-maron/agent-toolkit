@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tests that CI runs every entry point ./dev/run-all.sh runs. CI runs one job
-# per group and OS (.github/workflows/check.yml), so each OS's group list must
-# equal `./dev/run-all.sh --groups`, and the groups together must hold every
-# entry point exactly once.
+# Tests that ./dev/run-all.sh --parallel, which CI runs, runs every entry point
+# once and fails when one fails: the groups together hold every entry point of
+# this repository exactly once, and in a sandbox of stand-in tests --parallel
+# passes only when every group passes.
 #
 #   ./dev/test-run-all.sh
 
@@ -14,7 +14,6 @@ ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 FAILURES=0
-WF="$ROOT/.github/workflows/check.yml"
 
 check() {
   if [[ "$2" == "$3" ]]; then
@@ -25,31 +24,46 @@ check() {
   fi
 }
 
-# workflow_groups <check.yml>: prints one line per OS job, "<job>: <groups>",
-# with the groups of its matrix sorted.
-workflow_groups() {
-  awk '
-    /^  [a-z][a-z0-9-]*:$/ { job = substr($1, 1, length($1) - 1) }
-    /^        group: \[/ {
-      sub(/^ *group: \[/, ""); sub(/\] *$/, ""); gsub(/ /, "")
-      n = split($0, g, ","); out = ""
-      for (i = 1; i <= n; i++) for (j = i + 1; j <= n; j++) if (g[j] < g[i]) { t = g[i]; g[i] = g[j]; g[j] = t }
-      for (i = 1; i <= n; i++) out = out (i > 1 ? " " : "") g[i]
-      print job ": " out
-    }' "$1"
-}
-
-want_groups=$("$ROOT/dev/run-all.sh" --groups | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
-want_workflow=$(printf 'test-macos: %s\ntest-ubuntu: %s' "$want_groups" "$want_groups")
-check "each OS in check.yml runs the groups of run-all.sh" "$want_workflow" "$(workflow_groups "$WF")"
-
-sed 's/^\(        group: \[\)test-check-repo, /\1/' "$WF" > "$SANDBOX/check.yml"
-check "the check catches a group missing from check.yml" "different" \
-  "$([[ "$(workflow_groups "$SANDBOX/check.yml")" == "$want_workflow" ]] && echo same || echo different)"
-
 all=$("$ROOT/dev/run-all.sh" --list | LC_ALL=C sort)
 grouped=$(for g in $("$ROOT/dev/run-all.sh" --groups); do "$ROOT/dev/run-all.sh" --list --group "$g"; done | LC_ALL=C sort)
 check "the groups hold every entry point exactly once" "$all" "$grouped"
+
+# A sandbox repository whose entry points stand in for the real ones: each
+# appends its own path to $RAN and exits with the code in $FAILS/<name>, or 0.
+REPO="$SANDBOX/repo"
+mkdir -p "$REPO/dev/lib"
+cp "$ROOT/dev/run-all.sh" "$REPO/dev/"
+cp "$ROOT/dev/lib/repo-files.sh" "$REPO/dev/lib/"
+STANDINS="dev/check-repo.sh
+dev/test-check-repo.sh
+dev/test-a.sh
+orca/automations/aerosmith/tests/test-aerosmith.sh
+overlays/pstack-out-of-tree/tests/test-pre-tool-use.sh
+some/component/tests/test-b.sh"
+for t in $STANDINS; do
+  mkdir -p "$REPO/$(dirname "$t")"
+  cat > "$REPO/$t" <<'STANDIN'
+#!/usr/bin/env bash
+echo "${0#./}" >> "$RAN"
+exit "$(cat "$FAILS/$(basename "$0")" 2>/dev/null || echo 0)"
+STANDIN
+  chmod +x "$REPO/$t"
+done
+export RAN="$SANDBOX/ran.txt" FAILS="$SANDBOX/fail"
+mkdir -p "$FAILS"
+
+: > "$RAN"
+rc=0; "$REPO/dev/run-all.sh" --parallel > "$SANDBOX/out" 2>&1 || rc=$?
+check "--parallel passes when every entry point passes" 0 "$rc"
+check "--parallel runs every entry point once" "$(printf '%s\n' "$STANDINS" | LC_ALL=C sort)" "$(LC_ALL=C sort "$RAN")"
+
+for t in test-check-repo.sh test-b.sh; do
+  rm -f "$FAILS"/*
+  echo 1 > "$FAILS/$t"
+  rc=0; "$REPO/dev/run-all.sh" --parallel > "$SANDBOX/out" 2>&1 || rc=$?
+  check "--parallel fails when $t fails" 1 "$rc"
+  check "--parallel names the failed entry point $t" yes "$(grep -q "run-all: failed:.*$t" "$SANDBOX/out" && echo yes || echo no)"
+done
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-run-all: $FAILURES failure(s)." >&2

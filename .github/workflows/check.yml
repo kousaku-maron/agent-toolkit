@@ -15,69 +15,32 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Each OS runs ./dev/run-all.sh split into its groups, one job per group, so the
-# slowest group sets how long a run takes. The group lists must equal
-# `./dev/run-all.sh --groups`; dev/test-run-all.sh fails when they differ. The
-# main ruleset requires the two check-repo jobs, which pass only when every
-# group of their OS passed, so a new group needs no ruleset change.
 jobs:
-  test-macos:
-    name: test (macos-latest, ${{ matrix.group }})
+  check-repo:
     strategy:
       fail-fast: false
       matrix:
-        group: [all-in-one-runner]
-    runs-on: macos-latest
-    timeout-minutes: 20
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: .github/scripts/install-shellcheck.sh
-      - run: |
-          sysctl -n hw.ncpu
-          start=$(date +%s)
-          for g in $(./dev/run-all.sh --groups); do
-            (./dev/run-all.sh --group "$g" > "$RUNNER_TEMP/$g.log" 2>&1; echo "rc=$? $g $(( $(date +%s) - start ))s") &
-          done
-          wait
-          for g in $(./dev/run-all.sh --groups); do echo "::group::$g"; cat "$RUNNER_TEMP/$g.log"; echo "::endgroup::"; done
-
-  test-ubuntu:
-    name: test (ubuntu-latest, ${{ matrix.group }})
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [test-check-repo, aerosmith-pre-tool-use, other]
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: .github/scripts/install-shellcheck.sh
-      - run: ./dev/run-all.sh --group "$GROUP"
-        env:
-          GROUP: ${{ matrix.group }}
-
-  check-repo-macos:
-    name: check-repo (macos-latest)
-    needs: test-macos
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - run: test "$RESULT" = success
-        env:
-          RESULT: ${{ needs.test-macos.result }}
-
-  check-repo-ubuntu:
-    name: check-repo (ubuntu-latest)
-    needs: test-ubuntu
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - run: test "$RESULT" = success
-        env:
-          RESULT: ${{ needs.test-ubuntu.result }}
+      # Pinned so a new release cannot add warnings that fail this check.
+      - name: Install shellcheck 0.11.0
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) platform=linux.x86_64 sha256=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6 ;;
+            macOS-ARM64) platform=darwin.aarch64 sha256=339b930feb1ea764467013cc1f72d09cd6b869ebf1013296ba9055ab2ffbd26f ;;
+            *) echo "::error::No pinned shellcheck for $RUNNER_OS-$RUNNER_ARCH."; exit 1 ;;
+          esac
+          archive="$RUNNER_TEMP/shellcheck.tar.gz"
+          curl --fail --no-progress-meter --show-error --location \
+            "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.$platform.tar.gz" \
+            --output "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/shellcheck-v0.11.0" >> "$GITHUB_PATH"
+      - run: shellcheck --version
+      - run: ./dev/run-all.sh --parallel
