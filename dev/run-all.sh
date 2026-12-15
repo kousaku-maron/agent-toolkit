@@ -81,10 +81,10 @@ if [[ -n "$parallel" ]]; then
     cat "$LOGS/$g"
   done
   if [[ -n "$failed" ]]; then
-    echo "run-all: failed groups:$failed" >&2
+    echo "run-all: failed groups:$failed (${SECONDS}s)" >&2
     exit 1
   fi
-  echo "run-all: all ${#TEST_GROUPS[@]} groups passed."
+  echo "run-all: all ${#TEST_GROUPS[@]} groups passed in ${SECONDS}s."
   exit 0
 fi
 
@@ -107,7 +107,7 @@ for t in "${ENTRIES[@]}"; do
   "./$t" || failed="$failed $t"
 done
 if [[ -n "$failed" ]]; then
-  echo "run-all: failed:$failed" >&2
+  echo "run-all: failed:$failed (${SECONDS}s)" >&2
   exit 1
 fi
-echo "run-all: all ${#ENTRIES[@]} passed."
+echo "run-all: all ${#ENTRIES[@]} passed in ${SECONDS}s."
