@@ -386,6 +386,8 @@ def fix_cause(ticket, previous, owner):
     the page's last editor. Anything this cannot decide is UNKNOWN_CAUSE, with the reason as the detail."""
     if not previous:
         return harvest.UNKNOWN_CAUSE, "no status from an earlier run"
+    if previous.get("uncertain"):
+        return harvest.UNKNOWN_CAUSE, "the write may not have landed, or someone set it back"
     if ticket.status == previous.get("status"):
         return harvest.GITHUB_MOVED, ""
     if previous.get("by") == "harvest":

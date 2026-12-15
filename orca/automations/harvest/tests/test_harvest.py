@@ -1011,8 +1011,21 @@ class FixStatusTest(BotHome):
         del self.tracker["kill_after_write"]
         self.edit("In progress", OTHER)  # after harvest wrote Done, someone set it back
         ev = self.events()[f"status_mismatch:{T1}:landed:In progress"]
-        self.assertEqual((ev["action"], ev["cause"]), ("ask", "other_changed"))
+        # the same as a write that never landed and an edit of the body, so it names no one
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "unknown"))
         self.assertEqual(len(self.writes()), 1)
+
+    def test_an_edit_after_a_write_whose_run_died_before_sending_it_names_no_one(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        r = self.precheck_dying_after("observed.json")  # the pending record, before set_status
+        self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
+        self.assertEqual(self.writes(), [])
+        self.edit("In progress", OTHER)  # someone edits the body: the status is still the one before the write
+        ev = self.events()[f"status_mismatch:{T1}:landed:In progress"]
+        self.assertEqual((ev["action"], ev["cause"], ev["cause_detail"]),
+                         ("ask", "unknown", "the write may not have landed, or someone set it back"))
+        self.assertEqual(self.writes(), [])
+        self.assertNotIn("uncertain", self.read("observed")["statuses"][T1])
 
     def test_a_run_waits_for_no_other_run_and_writes_nothing_while_one_holds_the_state(self):
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]

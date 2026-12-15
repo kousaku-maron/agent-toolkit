@@ -81,7 +81,7 @@ How harvest decides:
 - Only the status counts. An edit to the body or another property is not a change by a person.
 - The last editor comes from a `last_edited_by` property of the data source, read with the view at no extra cost. With no such property, a changed status has an unknown cause. You are the Notion user of the Codex link (`notion-get-self`), asked at most once a run, and only when a cause needs it.
 - The last editor is the last person to edit anything on the page, who may not be the one who changed the status.
-- An unknown cause takes the safe side: `ask` when any cause is `auto` or `ask`, else `notify`. The event's `cause_detail` says why: no status from an earlier run (a ticket new to the view), no `last_edited_by` property, the owner's user could not be read, or the last edit may be harvest's own write.
+- An unknown cause takes the safe side: `ask` when any cause is `auto` or `ask`, else `notify`. The event's `cause_detail` says why: no status from an earlier run (a ticket new to the view), no `last_edited_by` property, the owner's user could not be read, the last edit may be harvest's own write, or a write whose run died may not have landed or someone set it back.
 - harvest writes through Codex as you, with no comment and no mark, so its write is your edit in Notion. The page's version history still names the source of the edit as an MCP client. It records the status it wrote and when in `observed.json`, so the next run takes that status as the one it saw, not as your change.
 
 Timing and retries:
@@ -90,7 +90,7 @@ Timing and retries:
 - An answer counts only for the drift it was given to. A drift that goes away and comes back is asked about again.
 - `ledger.py fix` records your answer with the status and `set_to` you were asked about. If either changed before the next run, harvest writes nothing. The case's Orca item says that the case changed (`answer_outdated`) and asks again about the status as it is now, once per answer.
 - harvest writes each drift at most once. A failed write is reported once as `notify`, with the reason in `not_fixed`, and is never tried again. When someone changes a status harvest wrote, the drift is new again, and its cause comes from the last editor.
-- Before each write, harvest saves it in `observed.json` as pending. If the run dies, the next run reads the ticket. The status `set_to`, or an edit after the write began, means the write landed. Any other status means it did not, so that run decides again.
+- Before each write, harvest saves it in `observed.json` as pending. If the run dies, the next run reads the ticket. The status `set_to` means the write landed. Another status with an edit after the write began means it landed and a person changed it. The status before the write with no edit since means it did not land, so that run decides again. The status before the write with an edit since cannot tell the two apart, so its cause is `unknown`.
 - A run writes `seen.json` before `observed.json`, so a run that dies between them never takes its own report for GitHub moving on.
 - One precheck runs at a time. A run takes an exclusive lock on `precheck.lock` in the state dir, and a run that cannot take it prints `busy` and exits 1 at once.
 - Only a live run writes. `--dry-run` prints a `write` line for each write it would make, a shadow run never writes, and the first run (the baseline) only records the statuses it saw.

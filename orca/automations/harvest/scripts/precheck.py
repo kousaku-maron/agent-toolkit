@@ -597,20 +597,28 @@ def journal_to(path):
 
 
 def settle(observed, found):
-    """observed with each pending write a dead run left settled by the ticket as this run reads it: written when
-    the status is the one it wrote or the page was edited after the write began (a person may have changed it
-    since), else never made, with the status before it back. An unread ticket's stays."""
+    """(observed, uncertain keys): each pending write a dead run left, settled by the ticket as this run reads it.
+    - The status it wrote: written.
+    - Another status, edited after the write began: written, then changed by a person (undone).
+    - The status before it, with no edit since: never made, with that status back.
+    - The status before it, edited since: the write may never have landed, or someone set it back. Its drift is
+      uncertain: new again, with a status record that makes fix_cause say so instead of naming the last editor.
+    An unread ticket's stays."""
     writes, statuses = dict(observed.get("writes") or {}), dict(observed.get("statuses") or {})
+    uncertain = set()
     for key, rec in list(writes.items()):
         t = found["tickets"].get(rec["ticket"])
         if not rec.get("pending") or not t or not t.listed:
             continue
-        if t.status == rec["status"] or model.edited_after(t, rec["at"]):
+        edited = model.edited_after(t, rec["at"])
+        if t.status == rec["status"] or (edited and t.status != rec["from"]):
             writes[key] = {k: v for k, v in rec.items() if k not in ("pending", "from")}
-        else:
-            del writes[key]
-            statuses[rec["ticket"]] = {"status": rec["from"]}
-    return dict(observed, writes=writes, statuses=statuses)
+            continue
+        del writes[key]
+        statuses[rec["ticket"]] = dict({"status": rec["from"]}, **({"uncertain": True} if edited else {}))
+        if edited:
+            uncertain.add(key)
+    return dict(observed, writes=writes, statuses=statuses), uncertain
 
 
 def undone(observed, found):
@@ -645,7 +653,8 @@ def next_statuses(found, previous, records):
         if not t.listed:
             continue
         before = previous.get(tid) or {}
-        out[tid] = before if before.get("status") == t.status else {"status": t.status}
+        out[tid] = {k: v for k, v in before.items() if k != "uncertain"} if before.get("status") == t.status \
+            else {"status": t.status}
     for rec in records.values():
         if not rec.get("not_fixed"):
             out[rec["ticket"]] = {"status": rec["status"], "by": "harvest", "at": rec["at"]}
@@ -680,8 +689,8 @@ def run(home, cfg, state, mode):
     found = plan(reader, cfg, decisions, observed, today)
     drifts = found["drifts"]
     new_observed = found["observed"]
-    observed = settle(observed, found)
-    reverted = undone(observed, found)
+    observed, uncertain = settle(observed, found)
+    reverted = undone(observed, found) | uncertain
     observed = dict(observed, writes={k: v for k, v in (observed.get("writes") or {}).items() if k not in reverted})
     previous = {k: v for k, v in ((seen or {}).get("drifts") or {}).items() if k not in reverted}
     # a drift is new when it was not there, or was there under ignore and is now reported
