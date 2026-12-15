@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""The harvest tracker adapter for Notion, through Codex's Notion connector. Reads only.
+"""The harvest tracker adapter for Notion, through Codex's Notion connector, as the owner's Notion account.
 
-    notion_adapter.py --home DIR accounts|schema|list|get|body|find_by_url|search   (JSON in, JSON out)
+    notion_adapter.py --home DIR accounts|schema|list|get|body|find_by_url|search|self|set_status   (JSON in, out)
 
-Exit 0 with the result; exit 1 with {"error": {"kind", "message"}}. Only notion.fetch,
-notion.query-data-sources, and notion.search are ever called, so nothing in Notion changes.
+Exit 0 with the result; exit 1 with {"error": {"kind", "message"}}. Only the tools in ALLOWED_TOOLS are called.
+The one write is set_status: the status property of one row of the data source, set to one of its options,
+with nothing else on the page changed and no comment. It reads the page again first and writes only while the status
+is still the one harvest decided on. Notion has no conditional write, so an edit between that read and the write
+can still be overwritten.
 
     accounts      {}                              -> {"accounts": [{"name", "workspace"}]}
     schema        {}                              -> {"properties": {name: type}, "status_options": [...],
@@ -17,8 +20,13 @@ notion.query-data-sources, and notion.search are ever called, so nothing in Noti
     body          {"ids": [...]}                  -> {"bodies": {id: {"text", "urls"}}}
     find_by_url   {"urls": [...]}                 -> {"ids": {url: [ticket ids whose page has that URL]}}
     search        {"query", "limit"}              -> {"tickets": [Ticket]}
+    self          {}                              -> {"user_id"}: the Notion user of the Codex link (the owner)
+    set_status    {"id", "status", "from"}        -> {"ok": true}, or {"ok": false, "status": the status now} when
+                                                     the page, read again just before writing, is no longer `from`
 
-Ticket = {"id": 32 hex, "url", "title", "status", "urls", "updated_at", "in_data_source"}.
+Ticket = {"id": 32 hex, "url", "title", "status", "urls", "updated_at", "edited_by", "in_data_source"}.
+updated_at and edited_by come from the data source's last_edited_time and last_edited_by properties; each is ""
+when the data source has no such property.
 Every op but accounts works on the data source tracker.scope.view_url reads, as Notion names it for that view.
 """
 import json
@@ -28,11 +36,11 @@ import time
 
 import harvest
 from codex_connector import AppServer, ConnectorError, ToolError  # harvest puts orca/lib on sys.path
-from notion_codex import (FETCH, QUERY, Failure, NotionSession, emit_error, normalize_id, page_content, page_url,
-                          property_values, tagged_json)
+from notion_codex import (FETCH, QUERY, SELF, UPDATE_PAGE, Failure, NotionSession, Refused, emit_error, normalize_id,
+                          page_content, page_url, person_list, property_values, tagged_json)
 
 SEARCH = "notion.search"
-ALLOWED_TOOLS = frozenset({FETCH, QUERY, SEARCH})
+ALLOWED_TOOLS = frozenset({FETCH, QUERY, SEARCH, SELF, UPDATE_PAGE})
 ID = r"[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}"
 URL_PATTERN = rf"https?://(?:[\w-]+\.)?notion\.(?:so|site|com)/[^\s)\]>\"'|]*?(?P<id>{ID})"
 VIEW_ID = re.compile(r"(?:view://|[?&]v=)([0-9a-fA-F-]{32,36})")
@@ -88,25 +96,33 @@ class Notion(NotionSession):
         return {"properties": {name: p.get("type") for name, p in props.items()},
                 "status_options": option_names(status), "url_pattern": URL_PATTERN}
 
+    def typed_property(self, kind):
+        """The name of the first property of this type, or ""."""
+        return next((n for n, p in self.raw_schema().items() if p.get("type") == kind), "")
+
     def edited_property(self):
         """The last_edited_time property, read as updated_at, or ""."""
-        return next((n for n, p in self.raw_schema().items() if p.get("type") == "last_edited_time"), "")
+        return self.typed_property("last_edited_time")
+
+    def editor_property(self):
+        """The last_edited_by property, read as edited_by, or ""."""
+        return self.typed_property("last_edited_by")
 
     def ticket(self, page_id, props, in_data_source, extra_urls=()):
         c = self.cfg
         urls = [u for name in c.url_properties for u in property_values(props.get(name))]
+        editors = person_list(props.get(self.editor_property())) if self.editor_property() else ()
         return {"id": page_id, "url": page_url(page_id), "title": str(props.get(c.title_property, "")),
                 "status": str(props.get(c.status_property, "")), "urls": list(dict.fromkeys(urls + list(extra_urls))),
                 "updated_at": str(props.get(self.edited_property(), "") if self.edited_property() else ""),
-                "in_data_source": in_data_source}
+                "edited_by": editors[0] if editors else "", "in_data_source": in_data_source}
 
     def list(self, view_url, seconds=None):
         """The rows of the saved view, read page by page with next_cursor; the view's own filter is the scope.
         With `seconds`, paging stops before a page that would end past that budget, and "complete" is false."""
         c = self.cfg
         wanted = [c.title_property, c.status_property] + list(c.url_properties)
-        if self.edited_property():
-            wanted.append(self.edited_property())
+        wanted += [p for p in (self.edited_property(), self.editor_property()) if p]
         rows, complete, started, longest = [], True, time.monotonic(), 0.0
         pages = self.query_pages({"mode": "view", "view_url": view_url, "page_size": 100, "filter_properties": wanted})
         while True:
@@ -193,16 +209,50 @@ class Notion(NotionSession):
         return {"tickets": tickets}
 
 
+    def me(self):
+        """The Notion user the Codex link acts as: notion-get-self's {"user": {"id"}}."""
+        try:
+            user = (json.loads(self.call(SELF, {})).get("user") or {}).get("id")
+        except (ToolError, ValueError) as e:
+            raise Failure("adapter", f"{SELF} failed: {e}") from None
+        if not user:
+            raise Failure("adapter", f"{SELF} named no user")
+        return {"user_id": user}
+
+    def set_status(self, raw_id, status, expected):
+        """Sets the status property of one row of the data source to one of its options, if the page, read now,
+        still has the status `expected`. Only that property changes: no other property, no content, no comment."""
+        page_id = normalize_id(raw_id or "")
+        if not page_id:
+            raise Refused(f"{raw_id!r} is not a page id")
+        if status not in self.schema()["status_options"]:
+            raise Refused(f"{status!r} is not a status of the data source")
+        text = self.page(page_id)
+        if text is None or not self.in_data_source(text):
+            raise Refused(f"{page_id} is not a row of the data source")
+        now = str((tagged_json(text, "properties") or {}).get(self.cfg.status_property, ""))
+        if now != expected:
+            return {"ok": False, "status": now}
+        try:
+            self.call(UPDATE_PAGE, {"page_id": page_id, "command": "update_properties",
+                                    "properties": {self.cfg.status_property: status}})
+        except ToolError as e:
+            raise Failure("write", f"setting the status of {page_id} failed: {e}") from None
+        return {"ok": True}
+
+
 def harvest_urls(text):
     return [m.group(0) for m in harvest.GITHUB_URL.finditer(text or "")]
 
 
-OPS = ("accounts", "schema", "list", "get", "body", "find_by_url", "search")
+OPS = ("accounts", "schema", "list", "get", "body", "find_by_url", "search", "self", "set_status")
 
 
 def dispatch(n, op, payload):
     if op == "accounts":
         return n.accounts()
+    if op == "self":
+        return n.me()
     n.resolve_data_source()
     if op == "schema":
         try:
@@ -217,6 +267,9 @@ def dispatch(n, op, payload):
         return n.body(payload.get("ids") or [])
     if op == "find_by_url":
         return n.find_by_url(payload.get("urls") or [])
+    if op == "set_status":
+        return n.set_status(str(payload.get("id") or ""), str(payload.get("status") or ""),
+                            str(payload.get("from") or ""))
     return n.search(str(payload.get("query", "")), int(payload.get("limit") or 5))
 
 
@@ -237,6 +290,8 @@ def main(argv):
             result = dispatch(Notion(cfg, server), rest[0], payload)
     except Failure as e:
         return emit_error(e.kind, str(e), 1)
+    except Refused as e:
+        return emit_error("refused", str(e), 1)
     except (ConnectorError, ValueError) as e:
         return emit_error("connector", str(e), 1)
     print(json.dumps(result, ensure_ascii=False))
