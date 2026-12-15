@@ -53,7 +53,7 @@ git -C "$REPO" commit -qm base
 # outputs <ubuntu tests> <macOS tests>: the lines select-tests.sh prints when
 # Linux runs the first list and macOS the second, an empty one meaning skipped.
 outputs() {
-  local mac_runner="macos-15"
+  local mac_runner="macos-14"
   [[ -n "$2" ]] || mac_runner="ubuntu-latest"
   echo "runners={\"ubuntu-latest\":\"ubuntu-latest\",\"macos-latest\":\"$mac_runner\"}"
   echo "tests={\"ubuntu-latest\":\"$1\",\"macos-latest\":\"$2\"}"

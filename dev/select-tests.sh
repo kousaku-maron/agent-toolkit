@@ -83,7 +83,7 @@ EOF
 
 # macOS runs on a pinned image: macos-latest jobs were left without a runner and cancelled.
 if [[ -n "$macos" ]]; then
-  echo "runners={\"ubuntu-latest\":\"ubuntu-latest\",\"macos-latest\":\"macos-15\"}"
+  echo "runners={\"ubuntu-latest\":\"ubuntu-latest\",\"macos-latest\":\"macos-14\"}"
   echo "tests={\"ubuntu-latest\":\"$tests\",\"macos-latest\":\"$tests\"}"
 else
   echo "runners={\"ubuntu-latest\":\"ubuntu-latest\",\"macos-latest\":\"ubuntu-latest\"}"
