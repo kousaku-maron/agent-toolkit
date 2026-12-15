@@ -29,6 +29,11 @@ await click(page.getByRole("button", { name: "+1 hour" }))' >"$WORK/refused.txt"
 fi
 grep -q "outside the zoomed region" "$WORK/refused.txt"
 live reset "$WORK/s" >/dev/null
+# A tool called without await breaks the real capture, so live.mjs must refuse it.
+if live run "$WORK/s" 'say("No await")' >/dev/null; then
+  echo "FAIL: live.mjs kept a tool call without await" >&2
+  exit 1
+fi
 live run "$WORK/s" 'const confirm = page.getByRole("dialog", { name: "Confirm" })
 await say("Press Save")
 await zoomOut()

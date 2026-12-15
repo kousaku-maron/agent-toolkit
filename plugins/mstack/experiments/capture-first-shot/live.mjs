@@ -14,7 +14,7 @@ import { spawn } from "node:child_process"
 import { existsSync, rmSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
 import { request, createServer } from "node:http"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 
@@ -187,6 +187,7 @@ async function serve() {
 		save: async ({ file, form, about, mask }) => {
 			if (!file || !form || !about) return { ok: false, text: 'save needs <scenario.mjs> --form <form> --about "<line 1>"' }
 			const source = scenario({ form, about, mask: mask ? mask.split(",").map((s) => s.trim()) : [], kept, viewport: { width, height } })
+			await mkdir(dirname(resolve(file)), { recursive: true })
 			await writeFile(resolve(file), source)
 			await import(`${pathToFileURL(resolve(file))}?${Date.now()}`)
 			setTimeout(stop, 50)
@@ -206,6 +207,9 @@ async function serve() {
 	}
 	async function step(kind, { code, shot }) {
 		if (!code) return { ok: false, text: `${kind} needs code` }
+		// A tool called without await overlaps the next one, and the real capture then fails with "browser has been closed".
+		const unawaited = code.split("\n").find((l) => new RegExp(`^\\s*(${TOOLS.join("|")})\\(`).test(l))
+		if (unawaited) return { ok: false, text: `error, step not kept: add await before ${unawaited.trim()}` }
 		if (kind === "open" && !kept.open.length) {
 			resetView()
 			await page.goto("about:blank")
