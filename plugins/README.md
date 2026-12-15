@@ -9,7 +9,7 @@ Skills for coding agents, grouped into plugins in this repository's plugin marke
 | `mstack` | [`capture`](./mstack/skills/capture/) | Turns a running app into a screen recording, a screenshot, or a before/after comparison. When you are working on a pull request, it checks the result and attaches it to the description without asking first. Say "do not attach" to keep the file on your machine. Its instructions and captions are in Japanese. |
 | `mstack` | [`pr-summary`](./mstack/skills/pr-summary/) | Lists every open pull request you authored, grouped by what each one waits on, with stacks in order from the bottom and a one-line status under each. It reads the repository you are in, or each `--repo OWNER/NAME` you pass, and never writes to GitHub. Its output is in Japanese. |
 
-Both skills run only when you call them by name. The agent never starts them on its own.
+Every `mstack` skill runs only when you call it by name. The agent never starts one on its own.
 
 ## Install
 

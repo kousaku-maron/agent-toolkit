@@ -233,7 +233,7 @@ expect fail "rule 9: a katakana middle dot and a long vowel mark" put vscode-ext
 expect pass "rule 9: Japanese in a .ja.md file" put overlays/pstack-out-of-tree/docs/notes.ja.md "# メモ"
 expect pass "rule 9: Japanese in tests and fixtures" sh -c 'mkdir -p vscode-extensions/orca-build/test/unit pkg/tests pkg/fixtures && echo "// テスト" > vscode-extensions/orca-build/test/unit/probe.test.ts && echo "# テスト" > pkg/tests/probe.py && echo "日本語" > pkg/fixtures/probe.txt'
 expect pass "rule 9: Japanese bytes in a binary file" sh -c 'printf "\000\343\201\202" > vscode-extensions/orca-build/resources/probe.bin'
-expect pass "rule 9: a Japanese SKILL.md description" put plugins/mstack/skills/probe/SKILL.md '---' 'name: probe' 'description: 画面を撮る。' '---' '' 'Take a screenshot.'
+expect pass "rule 9: a Japanese SKILL.md description" put plugins/mstack/skills/probe/SKILL.md '---' 'name: probe' 'description: 画面を撮る。' 'disable-model-invocation: true' '---' '' 'Take a screenshot.'
 expect fail "rule 9: Japanese in a SKILL.md body" put plugins/mstack/skills/probe/SKILL.md '---' 'name: probe' 'description: 画面を撮る。' '---' '' '画面を撮る。'
 expect fail "rule 9: Japanese in another SKILL.md frontmatter key" put plugins/mstack/skills/probe/SKILL.md '---' 'name: 撮影' 'description: 画面を撮る。' '---'
 expect fail "rule 9: a description: line in a SKILL.md body" put plugins/mstack/skills/probe/SKILL.md '---' 'name: probe' '---' '' 'description: 画面を撮る。'
@@ -244,6 +244,21 @@ expect fail "rule 9: an allowlist entry that covers nothing" sh -c 'echo "// wai
 expect_output "allows probe.mjs, which holds no Japanese text"
 expect pass "rule 9: text the allowlist names" sh -c 'echo "const NO = \"の\"" > probe.mjs && echo "probe.mjs | test | の" >> '"$ALLOW"
 expect fail "rule 9: other Japanese beside text the allowlist names" sh -c 'echo "const NO = \"の\" // 助詞" > probe.mjs && echo "probe.mjs | test | の" >> '"$ALLOW"
+
+# Rule 12: every plugins/mstack skill sets disable-model-invocation: true.
+SKILL=plugins/mstack/skills/probe/SKILL.md
+expect pass "rule 12: an mstack skill a person calls" put "$SKILL" '---' 'name: probe' 'disable-model-invocation: true' '---'
+expect fail "rule 12: an mstack skill without the key" put "$SKILL" '---' 'name: probe' '---' '' 'disable-model-invocation: true'
+expect_output "$SKILL does not set disable-model-invocation"
+expect_output "Add the line 'disable-model-invocation: true'"
+expect fail "rule 12: an mstack skill that sets it to false" put "$SKILL" '---' 'name: probe' 'disable-model-invocation: false' '---'
+expect_output "$SKILL sets disable-model-invocation: false"
+expect fail "rule 12: an mstack skill without frontmatter" put "$SKILL" '# Probe' '' 'disable-model-invocation: true'
+expect_output "$SKILL has no frontmatter"
+expect fail "rule 12: an empty mstack skill" put "$SKILL"
+expect fail "rule 12: an existing mstack skill that drops the key" sh -c 'grep -v "^disable-model-invocation:" plugins/mstack/skills/capture/SKILL.md > s.tmp && mv s.tmp plugins/mstack/skills/capture/SKILL.md'
+expect pass "rule 12: an automation skill an agent loads" put orca/automations/aerosmith/skills/probe/SKILL.md '---' 'name: probe' '---'
+expect pass "rule 12: a project skill an agent loads" put .claude/skills/probe/SKILL.md '---' 'name: probe' '---'
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-check-repo: $FAILURES failure(s)." >&2

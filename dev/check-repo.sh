@@ -265,6 +265,27 @@ else
   done < <(perl "$SCRIPT_DIR/lib/check-language.pl" dev/japanese-allowlist.txt "${FILES[@]}" || echo "dev/lib/check-language.pl failed. Fix the error above (AGENTS.md rule 9).")
 fi
 
+# Rule 12: every plugins/mstack skill runs only when a person calls it, so its
+# SKILL.md frontmatter sets disable-model-invocation: true. Skills under
+# orca/automations/ and .claude/skills/ stay out of scope: agents must load
+# those on their own.
+for f in "${FILES[@]}"; do
+  [[ "$f" =~ ^plugins/mstack/skills/[^/]+/SKILL\.md$ ]] || continue
+  value="$(awk '
+    NR == 1 && $0 != "---" { exit }
+    NR == 1 { open = 1; next }
+    /^---[[:space:]]*$/ { v = "<missing>"; exit }
+    /^disable-model-invocation:/ { v = $0; sub(/^disable-model-invocation:[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v); exit }
+    END { print (!open ? "<no frontmatter>" : v == "" ? "<missing>" : v) }' "$f")"
+  [[ "$value" == true ]] && continue
+  case "$value" in
+    "<no frontmatter>") problem="has no frontmatter" ;;
+    "<missing>") problem="does not set disable-model-invocation in its frontmatter" ;;
+    *) problem="sets disable-model-invocation: $value" ;;
+  esac
+  fail "$f $problem. Add the line 'disable-model-invocation: true' between its --- lines, so the skill runs only when a person types it (AGENTS.md rule 12)."
+done
+
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "check-repo: $FAILURES failure(s)." >&2
   exit 1
