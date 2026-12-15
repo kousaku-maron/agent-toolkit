@@ -1,0 +1,21 @@
+# hierophant-green config. install.sh copies it to <bot home>/config/hierophant-green.yaml.
+# Every value is an example. Replace each with your own.
+
+slack:
+  adapter: "codex"                  # codex: Codex's Slack connector, as the owner
+                                    # orca: `orca slack`, as the bot, only in threads the bot is in
+                                    # Or the path of an executable (see README)
+  codex:
+    home: ""                        # CODEX_HOME this bot uses. Empty means Codex's default
+    link_name: ""                   # Name of Codex's Slack connector. Empty uses Codex's only account
+
+ignore_users: []                    # Slack user ids whose messages never wake the agent.
+                                    # With the orca adapter, put the bot's user id here, such as:
+                                    # ignore_users:
+                                    #   - "U00000000"
+
+max_active: "5"                     # The most registrations that can be active at once
+
+poll:                               # The Automation runs every minute. A thread is read on every run while busy
+  quiet_after: "5m"                 # No new message seen for this long: the thread is quiet
+  quiet_every: "5m"                 # A quiet thread is read this often

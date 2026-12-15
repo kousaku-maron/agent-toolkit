@@ -1,0 +1,13 @@
+{
+  "name": "hierophant-green",
+  "displayName": "Hierophant Green",
+  "trigger": {"schedule": "{schedule}"},
+  "timezone": "{timezone}",
+  "precheck": {"command": "{home}/scripts/hierophant-green/automation-precheck.sh {home}", "timeoutSeconds": 300},
+  "runsIn": "new",
+  "resultsTo": "none",
+  "inputs": {
+    "schedule": {"description": "when the precheck runs; it reads a quiet thread less often (poll in the config): a 5-field cron expression or an RRULE", "default": "* * * * *"},
+    "timezone": {"description": "the IANA timezone the schedule is in, such as Asia/Tokyo"}
+  }
+}

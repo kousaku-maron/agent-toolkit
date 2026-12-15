@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""The hierophant-green Slack adapter through Codex's Slack connector: it reads and posts as the owner.
+
+    slack_codex.py --home DIR read_thread|post_reply   (JSON in, JSON out)
+
+    read_thread  {"channel", "thread_ts", "cursor", "limit", ...}
+                 -> {"messages": [{"ts", "user", "text"}], "next_cursor"}: up to `limit` messages newer than the ts
+                    `cursor` ("" from the start), oldest first; next_cursor is the ts to go on from, "" at the end
+    post_reply   {"channel", "thread_ts", "text", ...}  -> {"ok": true, "ts"}: ts of the reply, "" if Slack's answer
+                                                           names none
+
+Exit 0 with the result; exit 1 with {"error": {"kind", "message"}}, kind "rate_limited" when Slack refused for
+its rate limit. It calls only slack.slack_read_thread and
+slack.slack_send_message, and post_reply sends only when hierophant.post_refusal allows the thread.
+"""
+import json
+import re
+import sys
+
+import hierophant
+from codex_connector import AppServer, ConnectorError, resolve_link  # hierophant puts orca/lib on sys.path
+
+READ, SEND = "slack.slack_read_thread", "slack.slack_send_message"
+BLOCK = re.compile(r"\n(?==== THREAD PARENT|--- Reply )")
+USER = re.compile(r"From: .*?\(([UWB][A-Z0-9]+)\)")
+TS = re.compile(r"Message TS: ([0-9.]+)")
+
+
+def parse_thread(text):
+    """Messages out of the text slack_read_thread returns: blocks that name `From: Name (U...)` and
+    `Message TS: ...`, with the message on lines that start with `> `."""
+    try:
+        text = json.loads(text).get("messages", text)
+    except (ValueError, AttributeError):
+        pass
+    messages = []
+    for block in BLOCK.split("\n" + text):
+        user, ts = USER.search(block), TS.search(block)
+        if user and ts:
+            body = "\n".join(line[2:] for line in block.splitlines() if line.startswith("> "))
+            messages.append({"ts": ts.group(1), "user": user.group(1), "text": body})
+    if not messages and text.strip():
+        raise ConnectorError(f"{READ}: no message in its answer: {text[:200]}")
+    return messages
+
+
+def run(server, cfg, home, op, payload):
+    link = {}
+    if cfg.link_name:
+        link_id = resolve_link(server, "slack", cfg.link_name)
+        if not link_id:
+            raise ConnectorError(f"Codex has no Slack account named {cfg.link_name} (slack.codex.link_name)")
+        link = {"link_id": link_id}
+    if op == "read_thread":
+        args = dict(link, channel_id=payload["channel"], message_ts=payload["thread_ts"], limit=payload["limit"])
+        if payload.get("cursor"):
+            args["oldest"] = payload["cursor"]
+        page = parse_thread(server.call_tool(READ, args))
+        newer = [m for m in page if float(m["ts"]) > float(payload.get("cursor") or 0)]
+        full = len(page) >= payload["limit"]  # Slack may count the thread's parent, which it always returns
+        return {"messages": newer, "next_cursor": max((m["ts"] for m in page), key=float) if full else ""}
+    if op == "post_reply":
+        refusal = hierophant.post_refusal(home, payload.get("channel"), payload.get("thread_ts"))
+        if refusal:
+            raise PermissionError(refusal)
+        answer = server.call_tool(SEND, dict(link, channel_id=payload["channel"], thread_ts=payload["thread_ts"],
+                                             message=payload["text"]))
+        return {"ok": True, "ts": hierophant.posted_ts(answer, payload["channel"], payload["thread_ts"])}
+    raise KeyError(op)
+
+
+def main(argv):
+    home, rest = hierophant.home_arg(argv)
+    if len(rest) != 1 or rest[0] not in ("read_thread", "post_reply"):
+        return hierophant.emit_error("usage", "slack_codex.py --home DIR read_thread|post_reply")
+    try:
+        cfg = hierophant.load_config(home)
+        payload = json.loads(sys.stdin.read() or "{}")
+        with AppServer(codex_home=cfg.codex_home or None, client_name="hierophant-green") as server:
+            out = run(server, cfg, home, rest[0], payload)
+    except PermissionError as e:
+        return hierophant.emit_error("refused", str(e))
+    except (hierophant.Problem, ValueError, KeyError) as e:
+        return hierophant.emit_error("usage", str(e))
+    except ConnectorError as e:
+        return hierophant.emit_error(hierophant.error_kind(str(e)), str(e))
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

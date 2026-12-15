@@ -1,0 +1,560 @@
+"""Behavior of hierophant-green against a fake Slack adapter (tests/fake_slack.py).
+
+Every test runs the real scripts as subprocesses in a temporary bot home and asserts exit codes, state files,
+output, and the calls the fake adapter saw. Run: python3 -m unittest discover -s tests (tests/test-hierophant-green.sh).
+"""
+import datetime
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
+OWNER, ALICE, BOB, BOT = "UOWNER", "UALICE", "UBOB", "UBOT"
+CH, TS = "C0EXAMPLE", "1700000000.000100"
+LINK = f"https://example.slack.com/archives/{CH}/p{TS.replace('.', '')}"
+ID = f"{CH}-{TS}"
+
+
+NOW = int(time.time())
+PARENT = {"ts": TS, "user": OWNER, "text": "parent"}  # posted long before the thread is registered
+
+
+def msg(n, user, text="hi"):
+    """The n-th message after the thread was registered."""
+    return {"ts": f"{NOW + 60 + n}.000100", "user": user, "text": text}
+
+
+def link(n):
+    return f"https://example.slack.com/archives/C0OTHER{n}/p17000000000001{n:02d}"
+
+
+class Home(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.home)
+        os.makedirs(os.path.join(self.home, "config"))
+        self.fixture = os.path.join(self.home, "fixture.json")
+        self.log = os.path.join(self.home, "calls.jsonl")
+        self.config(max_active=5)
+        self.threads({})
+
+    def config(self, max_active):
+        with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
+            f.write(f'slack:\n  adapter: "{os.path.join(HERE, "fake_slack.py")}"\nignore_users:\n  - "{BOT}"\n'
+                    f'max_active: "{max_active}"\n')
+
+    def threads(self, threads, no_ts=False):
+        with open(self.fixture, "w") as f:
+            json.dump({"threads": threads, "fail": {}, "no_ts": no_ts}, f)
+
+    def fail_op(self, op, kind="slack", message="boom", times=None, skip=0):
+        with open(self.fixture) as f:
+            fx = json.load(f)
+        fx["fail"][op] = dict({"kind": kind, "message": message, "skip": skip}, **({"times": times} if times else {}))
+        with open(self.fixture, "w") as f:
+            json.dump(fx, f)
+
+    def age(self, reg_id=ID, **minutes):
+        """Moves progress times back, as if that many minutes had passed since."""
+        path = os.path.join(self.home, "state", "hierophant-green", "progress.json")
+        progress = self.state("progress.json")
+        for key, n in minutes.items():
+            t = datetime.datetime.fromisoformat(progress[reg_id][key].replace("Z", "+00:00"))
+            progress[reg_id][key] = (t - datetime.timedelta(minutes=n)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with open(path, "w") as f:
+            json.dump(progress, f)
+
+    def run_script(self, script, *args, stdin=None):
+        env = dict(os.environ, FAKE_SLACK_FIXTURE=self.fixture, FAKE_SLACK_LOG=self.log)
+        return subprocess.run([sys.executable, os.path.join(SCRIPTS, script), "--home", self.home, *args],
+                              capture_output=True, text=True, env=env, input=stdin)
+
+    def calls(self, op=None):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [c for c in map(json.loads, f) if op is None or c["op"] == op]
+
+    def state(self, name):
+        path = os.path.join(self.home, "state", "hierophant-green", name)
+        if not os.path.exists(path):
+            return None
+        with open(path) as f:
+            return json.load(f)
+
+    def registered(self):
+        return (self.state("threads.json") or {"threads": []})["threads"]
+
+    def expire(self, reg_id=ID, ago=datetime.timedelta(minutes=1)):
+        data = self.state("threads.json")
+        past = datetime.datetime.now(datetime.timezone.utc) - ago
+        for r in data["threads"]:
+            if r["id"] == reg_id:
+                r["expires_at"] = past.strftime("%Y-%m-%dT%H:%M:%SZ")
+        with open(os.path.join(self.home, "state", "hierophant-green", "threads.json"), "w") as f:
+            json.dump(data, f)
+
+    def precheck(self):
+        return self.run_script("precheck.py")
+
+    def ok(self, script, *args):
+        r = self.run_script(script, *args)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r
+
+    def post(self, text="answer", reg_id=ID):
+        path = os.path.join(self.home, "reply.txt")
+        with open(path, "w") as f:
+            f.write(text)
+        return self.run_script("slack.py", "post", reg_id, "--text-file", path)
+
+
+class Register(Home):
+    def hours_left(self, reg):
+        left = datetime.datetime.fromisoformat(reg["expires_at"].replace("Z", "+00:00")) - \
+            datetime.datetime.now(datetime.timezone.utc)
+        return left.total_seconds() / 3600
+
+    def test_add_list_and_stop(self):
+        self.ok("register.py", "add", LINK, "--note", "be brief", "--consult", "bot:abc")
+        [reg] = self.registered()
+        self.assertEqual((reg["id"], reg["note"], reg["consult"], reg["url"]), (ID, "be brief", "bot:abc", LINK))
+        listed = self.ok("register.py", "list").stdout
+        self.assertIn(LINK, listed)
+        self.assertIn("4h59m left", listed)
+        self.ok("register.py", "stop", LINK)
+        self.assertEqual(self.registered(), [])
+        self.assertIn("no thread is registered", self.ok("register.py", "list").stdout)
+        self.assertIn("not registered", self.ok("register.py", "stop", LINK).stdout)
+
+    def test_a_link_to_a_reply_registers_its_thread(self):
+        self.ok("register.py", "add", f"https://example.slack.com/archives/{CH}/p1700000999000200"
+                                      f"?thread_ts={TS}&cid={CH}")
+        self.assertEqual(self.registered()[0]["id"], ID)
+
+    def test_the_deadline_defaults_to_5_hours_and_stops_at_14_days(self):
+        self.ok("register.py", "add", LINK)
+        [reg] = self.registered()
+        self.assertAlmostEqual(self.hours_left(reg), 5, delta=0.05)
+        self.ok("register.py", "add", LINK, "--for", "14d")
+        self.assertAlmostEqual(self.hours_left(self.registered()[0]), 14 * 24, delta=0.05)
+        for args in (["--for", "15d"], ["--for", "5"], ["--until", "2001-01-01T00:00+09:00"],
+                     ["--for", "1h", "--until", "2099-01-01T00:00Z"]):
+            r = self.run_script("register.py", "add", LINK, *args)
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn("refused", r.stderr)
+        self.assertAlmostEqual(self.hours_left(self.registered()[0]), 14 * 24, delta=0.05)
+
+    def test_registering_again_replaces_the_registration(self):
+        self.ok("register.py", "add", LINK, "--note", "first")
+        [first] = self.registered()
+        time.sleep(1)
+        self.ok("register.py", "add", LINK, "--for", "2d", "--note", "second")
+        [reg] = self.registered()
+        self.assertEqual(reg["note"], "second")
+        self.assertEqual(reg["created_at"], first["created_at"])  # an extension skips no message
+        self.expire()
+        self.ok("register.py", "add", LINK)
+        self.assertNotEqual(self.registered()[0]["created_at"], first["created_at"])
+
+    def test_refuses_a_thread_over_max_active(self):
+        self.config(max_active=2)
+        self.ok("register.py", "add", link(1))
+        self.ok("register.py", "add", link(2))
+        r = self.run_script("register.py", "add", link(3))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("max_active", r.stderr)
+        self.ok("register.py", "add", link(2), "--for", "1d")  # replacing one is not one more
+        self.expire(self.registered()[0]["id"])
+        self.ok("register.py", "add", link(3))  # an expired one does not count
+
+    def test_drops_registrations_expired_more_than_a_day_ago(self):
+        self.ok("register.py", "add", link(1))
+        self.ok("register.py", "add", link(2))
+        self.expire(self.registered()[0]["id"], ago=datetime.timedelta(days=2))
+        self.expire(self.registered()[1]["id"])
+        self.ok("register.py", "add", LINK)
+        self.assertEqual([r["url"] for r in self.registered()], [link(2), LINK])
+        self.assertIn("expired (until", self.ok("register.py", "list").stdout)
+
+
+class Precheck(Home):
+    def setUp(self):
+        super().setUp()
+        self.ok("register.py", "add", LINK)
+
+    def woke(self):
+        r = self.precheck()
+        return r.returncode == 0, r
+
+    def test_wakes_for_a_new_message_and_the_agent_reads_the_whole_thread(self):
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
+        woke, r = self.woke()
+        self.assertTrue(woke, r.stdout + r.stderr)
+        [entry] = self.state("pending.json")["threads"]
+        self.assertEqual(entry["id"], ID)
+        self.assertEqual([m["text"] for m in entry["new"]], ["question?"])
+        whole = json.loads(self.ok("slack.py", "read", ID).stdout)
+        self.assertEqual([m["text"] for m in whole["messages"]], ["parent", "question?"])
+
+    def test_messages_from_before_the_registration_wake_nobody(self):
+        self.threads({ID: [PARENT, {"ts": "1700000500.000100", "user": ALICE, "text": "old question?"}]})
+        self.assertFalse(self.woke()[0])
+
+    def test_every_new_message_wakes_it_the_owners_too_and_all_go_in_one_batch(self):
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?"), msg(2, OWNER, "me too"), msg(3, BOB, "thanks")]})
+        self.assertTrue(self.woke()[0])
+        self.assertEqual([m["text"] for m in self.state("pending.json")["threads"][0]["new"]],
+                         ["question?", "me too", "thanks"])
+
+    def test_an_ignored_user_wakes_nobody(self):
+        self.threads({ID: [PARENT, msg(1, BOT, "from the bot")]})
+        self.assertFalse(self.woke()[0])
+
+    def test_does_not_wake_twice_for_one_message(self):
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
+        self.assertTrue(self.woke()[0])
+        woke, r = self.woke()
+        self.assertFalse(woke)
+        self.assertIn("busy", r.stdout)
+        self.assertEqual(self.post().returncode, 0)
+        self.ok("state.py", "done")
+        self.assertFalse(self.woke()[0])
+        self.threads({ID: self.fixture_thread() + [msg(5, ALICE, "and another?")]})
+        self.assertTrue(self.woke()[0])
+
+    def fixture_thread(self):
+        with open(self.fixture) as f:
+            return json.load(f)["threads"][ID]
+
+    def test_its_own_reply_never_wakes_it(self):
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
+        self.assertTrue(self.woke()[0])
+        r = self.post("the answer")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        [call] = self.calls("post_reply")
+        self.assertEqual((call["payload"]["channel"], call["payload"]["thread_ts"], call["payload"]["text"]),
+                         (CH, TS, "the answer"))
+        reply = self.fixture_thread()[-1]
+        self.assertEqual(reply["user"], OWNER)  # posted as the owner: the user id cannot tell it apart
+        p = self.state("progress.json")[ID]
+        self.assertEqual((p["handled_ts"], p["posted"]), (msg(1, ALICE)["ts"], [reply["ts"]]))
+        self.ok("state.py", "done")
+        for _ in range(3):
+            woke, r = self.woke()
+            self.assertFalse(woke, r.stdout)
+        self.assertIn(reply["ts"], [m["ts"] for m in self.state(f"mirror/{ID}.json")["messages"]])
+
+    def test_a_reply_with_no_ts_marks_everything_up_to_the_post_handled(self):
+        self.threads({ID: [PARENT, {"ts": f"{NOW - 30}.000100", "user": ALICE, "text": "question?"}]}, no_ts=True)
+        self.ok("register.py", "stop", LINK)
+        self.ok("register.py", "add", LINK)
+        self.age_registration(minutes=5)
+        self.assertTrue(self.woke()[0])
+        self.assertEqual(self.post().returncode, 0)
+        self.assertNotIn("posted", self.state("progress.json")[ID])
+        self.ok("state.py", "done")
+        self.assertFalse(self.woke()[0])
+
+    def test_a_reply_with_no_ts_is_told_apart_by_its_text_when_slacks_clock_runs_ahead(self):
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?")]}, no_ts=True)
+        self.assertTrue(self.woke()[0])
+        self.assertEqual(self.post("**Friday**, see the doc").returncode, 0)
+        with open(self.fixture) as f:  # Slack's clock is ahead, and it rewrote the formatting
+            fx = json.load(f)
+        fx["threads"][ID][-1].update(ts=f"{NOW + 600}.000100", text="*Friday*, see the doc")
+        with open(self.fixture, "w") as f:
+            json.dump(fx, f)
+        self.ok("state.py", "done")
+        for _ in range(2):
+            woke, r = self.woke()
+            self.assertFalse(woke, r.stdout)
+        p = self.state("progress.json")[ID]
+        self.assertEqual((p["posted"], "unmatched_reply" in p), ([f"{NOW + 600}.000100"], False))
+
+    def test_nothing_to_post_is_marked_handled_and_does_not_wake_again(self):
+        self.threads({ID: [PARENT, msg(1, ALICE, "thanks")]})
+        self.assertTrue(self.woke()[0])
+        self.ok("state.py", "handled", ID)
+        self.ok("state.py", "done")
+        self.assertFalse(self.woke()[0])
+
+    def test_reading_or_posting_keeps_a_long_run_from_being_taken_for_dead(self):
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
+        self.assertTrue(self.woke()[0])
+        pending = os.path.join(self.home, "state", "hierophant-green", "pending.json")
+        old = time.time() - 30 * 60
+        os.utime(pending, (old, old))
+        self.ok("slack.py", "read", ID)
+        woke, r = self.woke()
+        self.assertFalse(woke)
+        self.assertIn("busy", r.stdout)
+
+    def test_a_malformed_answer_stops_only_its_own_thread(self):
+        bad = os.path.join(self.home, "bad_adapter.py")
+        with open(bad, "w") as f:
+            f.write(f"""#!{sys.executable}
+import json, os, subprocess, sys
+payload = sys.stdin.read()
+if json.loads(payload)["channel"] == "C0OTHER1":
+    print(json.dumps({{"messages": [{{"user": "UALICE"}}], "next_cursor": ""}}))
+    sys.exit(0)
+sys.exit(subprocess.run([sys.executable, {os.path.join(HERE, "fake_slack.py")!r}] + sys.argv[1:],
+                        input=payload, text=True).returncode)
+""")
+        os.chmod(bad, 0o755)
+        with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
+            f.write(f'slack:\n  adapter: "{bad}"\n')
+        self.ok("register.py", "add", link(1))
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
+        woke, r = self.woke()
+        self.assertTrue(woke, r.stderr)
+        self.assertIn("no ts", r.stderr)
+        self.assertEqual([t["id"] for t in self.state("pending.json")["threads"]], [ID])
+
+    def test_a_cursor_that_does_not_move_is_an_error_not_a_loop(self):
+        stuck = os.path.join(self.home, "stuck_adapter.py")
+        with open(stuck, "w") as f:
+            f.write(f"""#!{sys.executable}
+import json, sys
+sys.stdin.read()
+print(json.dumps({{"messages": [], "next_cursor": "1700000000.000100"}}))
+""")
+        os.chmod(stuck, 0o755)
+        with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
+            f.write(f'slack:\n  adapter: "{stuck}"\n')
+        r = self.precheck()
+        self.assertIn("does not move", r.stderr)
+
+    def age_registration(self, minutes):
+        data = self.state("threads.json")
+        t = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
+        data["threads"][0]["created_at"] = t.strftime("%Y-%m-%dT%H:%M:%SZ")
+        with open(os.path.join(self.home, "state", "hierophant-green", "threads.json"), "w") as f:
+            json.dump(data, f)
+
+    def test_does_not_wake_again_while_consulting(self):
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
+        self.assertTrue(self.woke()[0])
+        self.ok("state.py", "consult", ID)
+        self.ok("state.py", "done")
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?"), msg(2, ALICE, "any news?")]})
+        woke, r = self.woke()
+        self.assertFalse(woke)
+        self.assertEqual(len(self.calls("read_thread")), 1)  # not read while consulting
+        self.assertEqual(self.post().returncode, 0)  # the consult answer arrives and is posted
+        self.assertNotIn("consult_until", self.state("progress.json")[ID])
+
+    def test_an_expired_registration_wakes_once_and_refuses_posts(self):
+        self.threads({ID: [msg(1, ALICE, "question?")]})
+        self.expire()
+        reads = len(self.calls("read_thread"))
+        woke, r = self.woke()
+        self.assertTrue(woke)
+        pending = self.state("pending.json")
+        self.assertEqual((pending["threads"], [e["id"] for e in pending["expired"]]), ([], [ID]))
+        self.assertEqual(len(self.calls("read_thread")), reads)
+        r = self.post()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("expired", r.stderr)
+        self.assertEqual(self.calls("post_reply"), [])
+        self.ok("state.py", "ack-expired", ID)
+        self.ok("state.py", "done")
+        self.assertFalse(self.woke()[0])
+
+    def test_refuses_a_post_to_a_thread_that_is_not_registered(self):
+        r = self.post(reg_id="C0NOPE-1700000000.000100")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.calls("post_reply"), [])
+        self.ok("register.py", "stop", LINK)
+        r = self.post()
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.calls("post_reply"), [])
+
+    def test_a_failed_read_wakes_nobody(self):
+        self.threads({ID: [msg(1, ALICE, "question?")]})
+        self.fail_op("read_thread", message="channel_not_found")
+        woke, r = self.woke()
+        self.assertFalse(woke)
+        self.assertIn("channel_not_found", r.stderr)
+
+    def test_a_failed_post_marks_nothing_handled(self):
+        self.threads({ID: [msg(1, ALICE, "question?")]})
+        self.assertTrue(self.woke()[0])
+        self.fail_op("post_reply", message="channel_not_found")
+        r = self.post()
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("handled_ts", self.state("progress.json")[ID])
+
+    def test_the_precheck_writes_no_registration(self):
+        before = self.state("threads.json")
+        self.threads({ID: [msg(1, ALICE, "question?")]})
+        self.expire()
+        expired = self.state("threads.json")
+        self.woke()
+        self.ok("state.py", "ack-expired", ID)
+        self.assertEqual(self.state("threads.json"), expired)
+        self.assertNotEqual(before, expired)
+
+
+class Config(Home):
+    def test_a_malformed_config_or_state_is_a_problem_not_a_traceback(self):
+        self.ok("register.py", "add", LINK)
+        path = os.path.join(self.home, "config", "hierophant-green.yaml")
+        for text in ('slack: "codex"\n', 'slack:\n  adapter: "codex"\npoll: "5m"\n'):
+            with open(path, "w") as f:
+                f.write(text)
+            r = self.precheck()
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("must be a mapping", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+        self.config(max_active=5)
+        with open(os.path.join(self.home, "state", "hierophant-green", "progress.json"), "w") as f:
+            f.write("[]")
+        r = self.precheck()
+        self.assertIn("not a mapping of registrations", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+
+class Polling(Home):
+    """The precheck reads a busy thread on every run and a quiet one every poll.quiet_every (5 minutes)."""
+
+    def setUp(self):
+        super().setUp()
+        self.ok("register.py", "add", LINK)
+        self.threads({ID: [PARENT]})
+
+    def reads(self):
+        return len(self.calls("read_thread"))
+
+    def test_slows_to_every_5_minutes_when_quiet_and_speeds_up_on_a_new_message(self):
+        self.precheck()
+        self.precheck()
+        self.assertEqual(self.reads(), 2)  # the parent was new a moment ago: every run
+        self.age(changed_at=6, read_at=1)
+        self.precheck()
+        self.assertEqual(self.reads(), 2)  # quiet, read a minute ago: no read, so no Codex either
+        self.age(read_at=4)
+        self.precheck()
+        self.assertEqual(self.reads(), 3)  # quiet, read 5 minutes ago
+        self.threads({ID: [PARENT, msg(1, BOT, "an aside")]})
+        self.age(read_at=1)
+        self.precheck()
+        self.assertEqual(self.reads(), 3)
+        self.age(read_at=4)
+        self.precheck()
+        self.precheck()
+        self.assertEqual(self.reads(), 5)  # the aside made it busy again, though it wakes nobody: every run
+
+    def test_the_intervals_come_from_the_config(self):
+        with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "a") as f:
+            f.write('poll:\n  quiet_after: "10m"\n  quiet_every: "15m"\n')
+        self.precheck()
+        self.age(changed_at=6, read_at=1)
+        self.precheck()
+        self.assertEqual(self.reads(), 2)  # 6 minutes is not quiet yet
+        self.age(changed_at=5, read_at=1)
+        self.precheck()
+        self.assertEqual(self.reads(), 2)
+        self.age(read_at=5)
+        self.precheck()
+        self.assertEqual(self.reads(), 2)  # 6 minutes since the last read: not 15 yet
+        self.age(read_at=9)
+        self.precheck()
+        self.assertEqual(self.reads(), 3)
+
+    def test_a_running_precheck_holds_off_another(self):
+        sys.path.insert(0, SCRIPTS)
+        import hierophant
+        held = hierophant.lock(self.home, wait=False)
+        try:
+            r = self.precheck()
+        finally:
+            held.close()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("another precheck", r.stdout)
+        self.assertEqual(self.reads(), 0)
+        self.precheck()
+        self.assertEqual(self.reads(), 1)
+
+    def test_reads_15_messages_at_a_time_and_goes_on_after_a_rate_limit(self):
+        thread = [PARENT] + [msg(i, BOB, f"m{i}") for i in range(1, 39)] + [msg(39, ALICE, "q?")]
+        self.threads({ID: thread})
+        self.fail_op("read_thread", kind="rate_limited", message="ratelimited", times=1)
+        self.assertEqual(self.precheck().returncode, 1)  # refused: recorded, nothing read
+        p = self.state("progress.json")[ID]
+        self.assertEqual(p["rate_limited"], 1)
+        self.assertIn("ratelimited", p["error"])
+        self.assertNotIn("backoff_until", p)
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pages = [c["payload"] for c in self.calls("read_thread")[1:]]
+        self.assertEqual([(c["cursor"], c["limit"]) for c in pages],
+                         [("", 15), (thread[14]["ts"], 15), (thread[29]["ts"], 15)])
+        self.assertEqual(len(self.state("mirror/" + ID + ".json")["messages"]), 40)
+        self.assertNotIn("rate_limited", self.state("progress.json")[ID])
+
+    def test_a_thread_cut_off_mid_read_wakes_nobody_until_it_is_read_to_the_end(self):
+        thread = [msg(i, ALICE, f"q{i}") for i in range(21)]
+        self.threads({ID: thread})
+        self.fail_op("read_thread", kind="rate_limited", message="ratelimited", times=1, skip=1)
+        self.assertEqual(self.precheck().returncode, 1)  # 15 new messages so far, but not the end
+        p = self.state("progress.json")[ID]
+        self.assertEqual((p["complete"], p.get("rate_limited")), (False, None))  # a later page: not a backoff
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual(len(self.state("pending.json")["threads"][0]["new"]), 21)
+        self.assertEqual(self.calls("read_thread")[-1]["payload"]["cursor"], thread[14]["ts"])
+        self.assertEqual(self.state("progress.json")[ID]["complete"], True)
+
+    def test_a_rate_limit_on_another_thread_ends_the_run_without_counting_against_it(self):
+        self.ok("register.py", "add", link(1))
+        self.ok("register.py", "add", link(2))
+        self.fail_op("read_thread", kind="rate_limited", message="ratelimited", times=1, skip=1)
+        self.precheck()
+        self.assertEqual([c["payload"]["channel"] for c in self.calls("read_thread")], [CH, "C0OTHER1"])
+        limited = self.state("progress.json")["C0OTHER1-1700000000.000101"]
+        self.assertIn("ratelimited", limited["error"])
+        self.assertNotIn("rate_limited", limited)
+        self.precheck()  # the threads not read yet go first
+        self.assertEqual([c["payload"]["channel"] for c in self.calls("read_thread")][2:], ["C0OTHER1", "C0OTHER2", CH])
+
+    def test_backs_off_when_rate_limited_twice_in_a_row(self):
+        self.fail_op("read_thread", kind="rate_limited", message="ratelimited", times=2)
+        self.precheck()
+        self.precheck()
+        p = self.state("progress.json")[ID]
+        self.assertEqual(p["rate_limited"], 2)
+        self.assertIn("backoff_until", p)
+        self.precheck()
+        self.assertEqual(self.reads(), 2)  # backing off: not read
+        self.age(backoff_until=6)
+        self.precheck()
+        self.assertEqual(self.reads(), 3)
+        p = self.state("progress.json")[ID]
+        self.assertNotIn("rate_limited", p)
+        self.assertNotIn("backoff_until", p)
+
+    def test_the_agent_reads_the_whole_thread_15_at_a_time(self):
+        thread = [msg(i, BOB, f"m{i}") for i in range(31)]
+        self.threads({ID: thread})
+        out = json.loads(self.ok("slack.py", "read", ID).stdout)
+        self.assertEqual((len(out["messages"]), out["complete"]), (31, True))
+        self.assertEqual([c["payload"]["limit"] for c in self.calls("read_thread")], [15, 15, 15])
+        self.threads({ID: thread + [msg(31, ALICE, "new")]})
+        self.fail_op("read_thread", kind="rate_limited", message="ratelimited", times=1)
+        r = self.ok("slack.py", "read", ID)
+        self.assertEqual(json.loads(r.stdout)["complete"], False)
+        self.assertIn("run it again in a minute", r.stderr)
+        out = json.loads(self.ok("slack.py", "read", ID).stdout)
+        self.assertEqual((len(out["messages"]), out["complete"]), (32, True))
+        self.assertEqual(self.calls("read_thread")[-1]["payload"]["cursor"], thread[-1]["ts"])  # only what is new
+
+
+if __name__ == "__main__":
+    unittest.main()
