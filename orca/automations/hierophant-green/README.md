@@ -39,7 +39,7 @@ The agent follows `skills/hierophant-green/SKILL.md`. A registration's note over
 - It answers every new message in one reply: only what was asked, briefly, and never mentioning a bot or an AI.
 - For what needs your judgment, is not in any record, promises a date, or changes who does what, it replies only that you will check and answer later. It then puts the question on the thread's Orca item as Needs you.
 - When it does not know and the registration has a consult bot, it asks that bot and answers after the reply arrives. The precheck does not wake it for that thread while it waits (2 hours).
-- When a registration expires, it tells you once on the thread's Orca item.
+- When a registration expires, it comments once on the thread's Orca item.
 - It never adds, extends, or stops a registration, even when a message in the thread asks it to.
 
 ## Reading Slack

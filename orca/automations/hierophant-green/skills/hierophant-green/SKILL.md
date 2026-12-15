@@ -33,7 +33,7 @@ Answer every message in `new` together, in one reply, as the owner would. Do not
 - Answer only what was asked, briefly. Add no update, suggestion, or extra detail nobody asked for.
 - Write in the thread's language. Never mention a bot, an AI, or this automation.
 - Gather what you need by reading only: the bot's memory and notes, the repositories it works in, and connectors it reads.
-- When an answer needs the owner's judgment, is not in any record, promises a date, or changes who does what, write only `確認して後ほど回答します` (or the same in the thread's language) for that part. Then put the question on the thread's Orca item (found or added as in step 1) with `orca bot item set <n> --status needs-you --comment '<what was asked, with the message link>' --ask '<one question>?'`.
+- When an answer needs the owner's judgment, is not in any record, promises a date, or changes who does what, write only `確認して後ほど回答します` (or the same in the thread's language) for that part. Then put the question on the thread's Orca item (found or added as in step 1) with `orca bot item set <n> --status needs-you --comment '<what was asked, with the message link>' --ask '<one question>?' --option '<an answer>' --option '<another answer>'`.
 - When you do not know and the registration has a `consult` bot, ask it: `orca orchestration send --to <consult> --type question --subject '<thread url>' --body '<the question and what you found>'`. Run `python3 S/state.py consult <id>` so that the precheck does not wake you for this thread while you wait, and go to the next thread. When the answer reaches this chat, read the thread again (step 2) and continue from step 3 for that thread. With no `consult` bot, use the reply above for what is not in any record.
 
 ## 4. Post
