@@ -55,7 +55,7 @@ For each `hook_due` event:
 1. Run `python3 S/ledger.py hook-start <run>`. Exit code 1 means the run is done: skip it. `"resume": true` means an earlier run started the skill and may have done part of its work.
 2. Read `skills/<hook.skill>/SKILL.md` in the home and follow it with the event as its input.
 3. End with `python3 S/ledger.py hook-done <run> '<result>'`, whatever happened. The result is JSON: `{"ok": true or false, "summary": "...", "link": {"item": "<item>", "ticket": "<ticket>"}, "draft": "...", "error": "..."}`, with only `ok` required. A `link` is recorded as the owner's link, so the drift it settles goes away on the next run.
-4. Tell the owner on the case's Orca item:
+4. Update the case's Orca item:
    - `ok` and the hook has a `then`: set Needs you with the `summary` and the `draft`, offer the `then` hook's `option` from `config/harvest.yaml`, and end the comment with a line `run: <run>`.
    - `ok` and no `then`: close the Orca item with `orca bot item done <n> --force --reason '<summary>'`.
    - not `ok`: set Needs you with the `error`. harvest never runs this run again.

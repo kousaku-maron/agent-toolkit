@@ -1368,9 +1368,6 @@ class HookHome(BotHome):
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)["run"]
 
-    def step(self, *args):
-        return self.ledger(*args)
-
     def done(self, run, **result):
         r = self.ledger("hook-done", run, json.dumps(result))
         self.assertEqual(r.returncode, 0, r.stderr)
