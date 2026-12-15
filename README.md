@@ -15,13 +15,27 @@ Each installs separately, and none needs the others.
 
 ## Develop this repository
 
-[`AGENTS.md`](./AGENTS.md) holds the rules. Before you open a pull request, run every check and test with the command CI runs:
+[`AGENTS.md`](./AGENTS.md) holds the rules. Before you open a pull request, run every check and test:
 
 ```bash
 ./dev/run-all.sh
 ```
 
 It runs the checks in `dev/`, the tests that span the repository in `dev/test-*.sh`, and every component's tests in `<component>/tests/test-*.sh`, such as the framework's in `overlays/pstack-out-of-tree/tests/`. It does not build or test `vscode-extensions/orca-build/`, which has [npm commands of its own](./vscode-extensions/orca-build/README.md#development). `.github/workflows/orca-build.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
+
+`.github/workflows/check.yml` runs `./dev/run-all.sh --parallel` on Ubuntu and macOS. A push to `main` and the daily run at 03:00 JST run every entry point on both. A pull request runs `dev/check-repo.sh` and only the tests of the components it changes, as `dev/select-tests.sh` decides:
+
+| A pull request that changes | Runs | macOS |
+|---|---|---|
+| `orca/automations/<bot>/` | that bot's tests and `orca/automations/tests/` | skipped |
+| `orca/lib/` | its tests and every test under `orca/automations/` | skipped |
+| anything else under `orca/` | every test under `orca/` | skipped |
+| `overlays/pstack-out-of-tree/` | its tests | runs |
+| `plugins/mstack/` | its tests and `dev/test-marketplace.sh` | runs |
+| `vscode-extensions/orca-build/` | `dev/check-repo.sh` only | runs |
+| any other file, such as `dev/`, `.github/`, or a file at the root | every entry point | runs |
+
+A pull request whose every file is under `orca/` skips macOS, because the bots run only on Linux. The skipped `check-repo (macos-latest)` job then runs on an Ubuntu runner, runs nothing, and passes, so it never waits for a macOS runner.
 
 `.github/workflows/auto-merge.yml` turns on GitHub's Auto-merge for two kinds of pull request and labels them `auto-merge`. GitHub then merges once the checks that the `main` ruleset (`.github/rulesets/main.json`) requires have passed. On any other pull request, and after a push that takes one out of these kinds, it turns Auto-merge off. It runs only in this repository and does nothing for wrappers.
 

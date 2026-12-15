@@ -74,6 +74,15 @@ for t in test-check-repo.sh test-b.sh; do
   check "--parallel names the failed entry point $t" yes "$(grep -q "run-all: failed:.*$t" "$SANDBOX/out" && echo yes || echo no)"
 done
 
+rm -f "$FAILS"/*
+: > "$RAN"
+rc=0; "$REPO/dev/run-all.sh" --parallel dev/test-a.sh some/component/tests/test-b.sh > "$SANDBOX/out" 2>&1 || rc=$?
+check "--parallel with entry points passes when they pass" 0 "$rc"
+check "--parallel with entry points runs only those" "dev/test-a.sh
+some/component/tests/test-b.sh" "$(LC_ALL=C sort "$RAN")"
+rc=0; "$REPO/dev/run-all.sh" --parallel dev/test-missing.sh > "$SANDBOX/out" 2>&1 || rc=$?
+check "an entry point that does not exist stops the run" 2 "$rc"
+
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-run-all: $FAILURES failure(s)." >&2
   exit 1
