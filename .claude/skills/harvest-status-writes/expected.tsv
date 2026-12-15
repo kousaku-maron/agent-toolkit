@@ -18,7 +18,7 @@ CrashAnywhere	NoDoubleWrite	holds
 CrashAnywhere	NoOverwriteOfFreshEdit	holds
 CrashAnywhere	NoSelfAsPerson	holds
 CrashAnywhere	NoStaleAnswer	holds
-CrashAnywhere	RightPerson	breaks
+CrashAnywhere	RightPerson	holds
 CrashAnywhere	TypeOK	holds
 CrashBetweenFiles	DriftNotLeft	holds
 CrashBetweenFiles	NoDoubleWrite	holds
@@ -32,7 +32,7 @@ Editor	NoDoubleWrite	holds
 Editor	NoOverwriteOfFreshEdit	holds
 Editor	NoSelfAsPerson	holds
 Editor	NoStaleAnswer	holds
-Editor	RightPerson	breaks
+Editor	RightPerson	holds
 Editor	TypeOK	holds
 Gap	DriftNotLeft	holds
 Gap	NoDoubleWrite	holds
@@ -48,6 +48,13 @@ NoGap	NoSelfAsPerson	holds
 NoGap	NoStaleAnswer	holds
 NoGap	RightPerson	holds
 NoGap	TypeOK	holds
+NoHistory	DriftNotLeft	holds
+NoHistory	NoDoubleWrite	holds
+NoHistory	NoOverwriteOfFreshEdit	holds
+NoHistory	NoSelfAsPerson	holds
+NoHistory	NoStaleAnswer	holds
+NoHistory	RightPerson	holds
+NoHistory	TypeOK	holds
 Overlap	DriftNotLeft	holds
 Overlap	NoDoubleWrite	holds
 Overlap	NoOverwriteOfFreshEdit	holds

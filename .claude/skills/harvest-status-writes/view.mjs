@@ -28,12 +28,13 @@ export const state = (v) => {
 };
 
 const who = (p) => (p === "owner" ? "the owner" : "someone else");
+const last = (v) => v.hist[v.hist.length - 1].who;
 
 export const step = (action, from, to) => {
   const name = action.split("(")[0];
   switch (name) {
-    case "PersonSetsStatus": return `${who(to.editor)} sets ${STATUS[to.status]}`;
-    case "PersonEditsBody": return `${who(to.editor)} edits the page body`;
+    case "PersonSetsStatus": return `${who(last(to))} sets ${STATUS[to.status]}`;
+    case "PersonEditsProperty": return `${who(last(to))} edits another property`;
     case "GitHubMoves": return "the PR lands";
     case "OwnerAnswers": return "the owner answers the ask";
     case "Start": case "LoadFiles": case "ReadNotion": return "harvest reads";
