@@ -82,11 +82,12 @@ How harvest decides:
 - The last editor comes from a `last_edited_by` property of the data source, read with the view at no extra cost. With no such property, a changed status has an unknown cause. You are the Notion user of the Codex link (`notion-get-self`), asked at most once a run, and only when a cause needs it.
 - The last editor is the last person to edit anything on the page, who may not be the one who changed the status.
 - An unknown cause takes the safe side: `ask` when any cause is `auto` or `ask`, else `notify`. The event's `cause_detail` says why: no status from an earlier run (a ticket new to the view), no `last_edited_by` property, the owner's user could not be read, or the last edit may be harvest's own write.
-- harvest writes through Codex as you, with no comment and no mark, so its write is your edit in Notion. It records the status it wrote and when in `observed.json`, so the next run takes that status as the one it saw, not as your change.
+- harvest writes through Codex as you, with no comment and no mark, so its write is your edit in Notion. The page's version history still names the source of the edit as an MCP client. It records the status it wrote and when in `observed.json`, so the next run takes that status as the one it saw, not as your change.
 
 Timing and retries:
 
 - Just before writing, the adapter reads the ticket again. It writes only while the status is still the one the cause was decided on. Otherwise it writes nothing, and the next run decides again. Notion has no conditional write, so an edit in the moment between that read and the write can still be overwritten.
+- An answer counts only for the drift it was given to. A drift that goes away and comes back is asked about again.
 - `ledger.py fix` records your answer with the status and `set_to` you were asked about. If either changed before the next run, harvest writes nothing. The case's Orca item says that the case changed (`answer_outdated`) and asks again about the status as it is now, once per answer.
 - harvest writes each drift at most once. A failed write is reported once as `notify`, with the reason in `not_fixed`, and is never tried again.
 - Before each write, harvest saves it in `observed.json` as pending. If the run dies, the next run reads the ticket: the status `set_to` means the write landed, and any other status means it did not, so that run decides again.

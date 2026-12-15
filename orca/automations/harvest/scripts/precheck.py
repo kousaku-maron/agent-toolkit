@@ -523,7 +523,10 @@ def plan_fixes(reader, cfg, found, new_keys, observed, decisions, seen_drifts):
             cause, why = seen.get("cause", harvest.UNKNOWN_CAUSE), seen.get("cause_detail", "")
             status = seen.get("status", ticket.status)
         fix = Fix(d.ticket, status, set_to, cause, why, model.fix_mode(cfg, cause), write=False)
+        # an answer counts only for the drift it was given to: one that went away and came back is asked again
         answer = answers.get(d.key) or {}
+        if d.key in new_keys or answer.get("at", "") < (seen_drifts.get(d.key) or {}).get("first_seen", ""):
+            answer = {}
         if d.key in written:
             fix.done = not written[d.key].get("not_fixed")
         elif answer.get("answer") == "fix":

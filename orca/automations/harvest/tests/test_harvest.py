@@ -771,6 +771,19 @@ class FixStatusTest(BotHome):
         self.events()
         self.assertEqual(len(self.writes()), 1)  # Notion still shows In review: the drift is never written again
 
+    def test_an_answer_does_not_carry_over_to_the_same_drift_coming_back(self):
+        self.edit("In review", OWNER)
+        key = f"status_mismatch:{T1}:draft:In review"
+        self.events()
+        self.ledger("fix", key)
+        self.events()
+        self.edit("In progress", OWNER)  # what harvest wrote: the drift goes away
+        self.events()
+        self.edit("In review", OWNER)  # the owner sets it again: the same drift, a new question
+        ev = self.events()[key]
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "owner_changed"))
+        self.assertEqual(len(self.writes()), 1)
+
     def test_the_owner_answering_keep_writes_nothing(self):
         self.edit("In review", OWNER)
         key = f"status_mismatch:{T1}:draft:In review"
