@@ -43,4 +43,4 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/shellcheck-v0.11.0" >> "$GITHUB_PATH"
       - run: shellcheck --version
-      - run: ./dev/run-all.sh
+      - run: ./dev/run-all.sh --parallel
