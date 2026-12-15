@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""The registrations behind /emerald-splash. The only writer of state/hierophant-green/threads.json.
+
+    register.py [--home DIR] add <thread link> [--for 5h | --until ISO-8601] [--note TEXT] [--consult bot:<id>]
+    register.py [--home DIR] stop <thread link>
+    register.py [--home DIR] list
+
+add registers a thread, or replaces its registration, until --for from now (default 5h, at most 14d) or
+--until. The agent answers the messages posted after the thread was registered; replacing a registration that
+is still active keeps that time. It refuses a new thread when max_active registrations are active. Registrations that expired more
+than a day ago are dropped when this writes. Exit 0 done; 1 refused; 2 usage.
+"""
+import datetime
+import sys
+
+import hierophant
+from hierophant import Problem
+
+USAGE = __doc__.split("\n\n", 1)[1]
+KEEP_EXPIRED = datetime.timedelta(days=1)  # the precheck reports an expiry within minutes
+
+
+def options(args, names):
+    opts, rest, it = {}, [], iter(args)
+    for a in it:
+        if a in names:
+            value = next(it, None)
+            if value is None:
+                raise Problem(f"{a} needs a value")
+            opts[a] = value
+        elif a.startswith("--"):
+            raise Problem(f"unknown option {a}")
+        else:
+            rest.append(a)
+    return opts, rest
+
+
+def deadline(opts, at):
+    if "--for" in opts and "--until" in opts:
+        raise Problem("give --for or --until, not both")
+    if "--until" in opts:
+        try:
+            until = hierophant.parse_iso(opts["--until"])
+        except ValueError:
+            raise Problem(f"--until {opts['--until']}: an ISO 8601 time with its zone, such as "
+                          "2026-12-16T18:00+09:00") from None
+    else:
+        until = at + (hierophant.parse_duration(opts["--for"]) if "--for" in opts else hierophant.DEFAULT_FOR)
+    if until <= at:
+        raise Problem("the deadline has already passed")
+    if until - at > hierophant.MAX_FOR:
+        raise Problem(f"the deadline is more than {hierophant.MAX_FOR.days} days away")
+    return until
+
+
+def kept(threads, at):
+    return [r for r in threads if hierophant.parse_iso(r["expires_at"]) + KEEP_EXPIRED > at]
+
+
+def add(home, args, at):
+    cfg = hierophant.load_config(home)
+    opts, rest = options(args, ("--for", "--until", "--note", "--consult"))
+    if len(rest) != 1:
+        raise Problem("add takes one thread link")
+    workspace, channel, thread_ts = hierophant.parse_thread_link(rest[0])
+    reg_id = hierophant.thread_id(channel, thread_ts)
+    consult = opts.get("--consult", "")
+    if consult and not consult.startswith("bot:"):
+        raise Problem("--consult: a bot id as Orca prints it, bot:<id>")
+    threads = kept(hierophant.load_threads(home), at)
+    old = hierophant.find(threads, reg_id)
+    reg = {"id": reg_id, "workspace": workspace, "channel": channel, "thread_ts": thread_ts,
+           "url": f"https://{workspace}.slack.com/archives/{channel}/p{thread_ts.replace('.', '')}",
+           "expires_at": hierophant.iso(deadline(opts, at)), "note": opts.get("--note", ""), "consult": consult,
+           "created_at": old["created_at"] if old and hierophant.is_active(old, at) else hierophant.iso(at)}
+    threads = [r for r in threads if r["id"] != reg_id]
+    active = [r for r in threads if hierophant.is_active(r, at)]
+    if len(active) >= cfg.max_active:
+        raise Problem(f"{len(active)} threads are registered, the most max_active allows; stop one first")
+    hierophant.write_json(hierophant.state_path(home, "threads.json"), {"threads": threads + [reg]})
+    print(f"registered {reg['url']} until {reg['expires_at']} ({hierophant.remaining(reg['expires_at'], at)} left)")
+    return 0
+
+
+def stop(home, args, at):
+    if len(args) != 1:
+        raise Problem("stop takes one thread link")
+    _, channel, thread_ts = hierophant.parse_thread_link(args[0])
+    reg_id = hierophant.thread_id(channel, thread_ts)
+    threads = hierophant.load_threads(home)
+    if hierophant.find(threads, reg_id) is None:
+        print(f"not registered: {args[0]}")
+        return 0
+    hierophant.write_json(hierophant.state_path(home, "threads.json"),
+                       {"threads": [r for r in kept(threads, at) if r["id"] != reg_id]})
+    print(f"stopped {args[0]}")
+    return 0
+
+
+def show(home, at):
+    threads = hierophant.load_threads(home)
+    if not threads:
+        print("no thread is registered")
+    for r in threads:
+        left = hierophant.remaining(r["expires_at"], at)
+        print(f"{r['url']}  {left if left == 'expired' else left + ' left'} (until {r['expires_at']})"
+              + (f"  consult: {r['consult']}" if r.get("consult") else "")
+              + (f"  note: {r['note']}" if r.get("note") else ""))
+    return 0
+
+
+def main(argv):
+    home, rest = hierophant.home_arg(argv)
+    at = hierophant.now()
+    try:
+        if rest[:1] == ["add"]:
+            return add(home, rest[1:], at)
+        if rest[:1] == ["stop"]:
+            return stop(home, rest[1:], at)
+        if rest == ["list"]:
+            return show(home, at)
+    except Problem as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
+    return hierophant.usage_exit(USAGE)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -15,6 +15,7 @@ vscode-extensions/orca-build/prompts/session-title.md | The prompt asks for Japa
 orca/automations/aerosmith/scripts/aerosmith.py | The ticket categories are a prompt for classifying Japanese Notion tickets.
 orca/automations/aerosmith/scripts/jev.py | Writes its question into Japanese Notion tickets.
 plugins/mstack/skills/pr-summary/scripts/pr-summary.mjs | Prints the pull request summary that the owner reads in Japanese.
+orca/automations/hierophant-green/skills/hierophant-green/SKILL.md | The holding reply the agent posts in a Japanese thread is Japanese. | 確認して後ほど回答します
 orca/automations/aerosmith/config.example.yaml | Its commented label descriptions repeat the Japanese defaults in scripts/aerosmith.py, which a test compares.
 vscode-extensions/orca-build/src/ui-text.ts | The Repositories view, its notifications, and its errors show Japanese text, all kept in this one file.
 vscode-extensions/orca-build/package.json | The extension and settings descriptions VS Code shows are Japanese.

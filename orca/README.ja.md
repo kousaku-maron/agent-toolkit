@@ -14,6 +14,7 @@ Orca のボットの部品。Automation は、ボットが時刻やイベント�
 | [`aerosmith`](./automations/aerosmith/README.ja.md) | Notion のボードで自分に割り当てられたチケットを取って進める |
 | [`crazy-diamond`](./automations/crazy-diamond/README.ja.md) | 自分の open な PR を見張り、新しいコンフリクト、CI の失敗、コメントを worker に片付けさせる |
 | [`harvest`](./automations/harvest/README.ja.md) | トラッカーのチケットと GitHub の issue・PR の食い違いを見つける |
+| [`hierophant-green`](./automations/hierophant-green/README.ja.md) | コマンドで登録した Slack のスレッドの新しい書き込みに、期限まで代わりに答える |
 
 ## Automation を入れる
 

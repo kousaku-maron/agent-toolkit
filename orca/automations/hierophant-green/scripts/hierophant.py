@@ -1,0 +1,356 @@
+"""Shared parts of hierophant-green: config, the thread registry, the post check, state files, and the adapter runner.
+
+Python standard library only. Every script takes --home DIR (the bot home, default: the current directory),
+reads <home>/config/hierophant-green.yaml, and keeps its files in <home>/state/hierophant-green/:
+
+    threads.json    the registrations. Only register.py writes it
+    progress.json   per registration: when it was read, when it last changed, what was answered, and the ts of
+                    each reply it posted, so that its own replies never wake it
+    mirror/<id>.json  the thread's messages read so far; each read asks only for newer ones, PAGE at a time
+    pending.json    what the precheck woke the agent for; state.py done deletes it
+    lock            held by whoever reads Slack into a mirror, so that two never overlap
+"""
+import dataclasses
+import datetime
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+
+SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib")))
+from yaml_subset import YamlError, parse_yaml  # noqa: E402
+
+CONFIG_REL = os.path.join("config", "hierophant-green.yaml")
+STATE_REL = os.path.join("state", "hierophant-green")
+BUNDLED_ADAPTERS = {"codex": "slack_codex.py", "orca": "slack_orca.py"}
+
+DEFAULT_FOR = datetime.timedelta(hours=5)
+MAX_FOR = datetime.timedelta(days=14)
+DEFAULT_MAX_ACTIVE = 5
+DEFAULT_QUIET_AFTER = datetime.timedelta(minutes=5)  # no new message seen for this long: the thread is quiet
+DEFAULT_QUIET_EVERY = datetime.timedelta(minutes=5)  # a quiet thread is read this often; a busy one every run
+PAGE = 15  # messages per read: the most Slack gives an app outside its Marketplace in one call
+RATE_LIMITED = "rate_limited"  # the error kind an adapter gives when Slack refuses for its rate limit
+SLACK_TS = re.compile(r"(?<![\d.])(\d{10})\.?(\d{6})(?!\d)")  # a ts, or the digits of one in a message link (p<10><6>)
+RATE_LIMIT_TEXT = re.compile(r"rate.?limit|ratelimited|too many requests|\b429\b", re.I)  # how errors say so
+
+THREAD_LINK = re.compile(r"https://(?P<workspace>[A-Za-z0-9-]+)\.slack\.com/archives/(?P<channel>[A-Z0-9]+)/"
+                         r"p(?P<sec>\d{10})(?P<frac>\d{6})(?P<query>\?\S*)?")
+THREAD_TS_PARAM = re.compile(r"[?&]thread_ts=(\d{10}\.\d{6})")
+DURATION = re.compile(r"(\d+)([mhd])")
+
+
+class Problem(Exception):
+    """A config, registry, or input problem, told to the person or the agent as is."""
+
+
+# ---------------------------------------------------------------- time
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def iso(t):
+    return t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(text):
+    t = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError(f"{text}: no time zone")
+    return t
+
+
+def parse_duration(text):
+    m = DURATION.fullmatch(text.strip())
+    if not m:
+        raise Problem(f"{text}: a duration is a number and m, h, or d, such as 90m, 5h, or 3d")
+    n, unit = int(m.group(1)), m.group(2)
+    return datetime.timedelta(minutes=n) if unit == "m" else datetime.timedelta(hours=n) if unit == "h" \
+        else datetime.timedelta(days=n)
+
+
+def remaining(expires_at, at):
+    left = int((parse_iso(expires_at) - at).total_seconds())
+    if left <= 0:
+        return "expired"
+    days, rest = divmod(left, 86400)
+    return f"{days}d{rest // 3600}h" if days else f"{rest // 3600}h{rest % 3600 // 60:02d}m"
+
+
+# ---------------------------------------------------------------- config
+
+@dataclasses.dataclass(frozen=True)
+class Config:
+    adapter: str
+    ignore_users: frozenset  # Slack user ids whose messages never wake the agent, such as the bot's own          # "codex", "orca", or an executable's path
+    codex_home: str
+    link_name: str
+    max_active: int
+    quiet_after: datetime.timedelta
+    quiet_every: datetime.timedelta
+
+
+def load_config(home):
+    path = os.path.join(home, CONFIG_REL)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = parse_yaml(f.read()) or {}
+    except FileNotFoundError:
+        raise Problem(f"{path}: missing; copy config.example.yaml there") from None
+    except YamlError as e:
+        raise Problem(f"{path}: {e}") from None
+    problems = []
+    known = {"slack", "max_active", "poll", "ignore_users"}
+    problems += [f"{k}: unknown key" for k in data if k not in known]
+    slack = data.get("slack") or {}
+    codex = slack.get("codex") or {} if isinstance(slack, dict) else {}
+    problems += [f"slack.{k}: unknown key" for k in slack if k not in ("adapter", "codex")]
+    problems += [f"slack.codex.{k}: unknown key" for k in codex if k not in ("home", "link_name")]
+    ignore = data.get("ignore_users") or []
+    if not isinstance(ignore, list) or not all(isinstance(u, str) and u for u in ignore):
+        problems.append("ignore_users: a list of Slack user ids")
+        ignore = []
+    adapter = slack.get("adapter") or ""
+    if not adapter:
+        problems.append("slack.adapter: missing (codex, orca, or an executable's path)")
+    try:
+        max_active = int(data.get("max_active") or DEFAULT_MAX_ACTIVE)
+    except ValueError:
+        problems.append("max_active: a whole number")
+        max_active = DEFAULT_MAX_ACTIVE
+    poll = data.get("poll") or {}
+    problems += [f"poll.{k}: unknown key" for k in poll if k not in ("quiet_after", "quiet_every")]
+    quiet = {}
+    for key, default in (("quiet_after", DEFAULT_QUIET_AFTER), ("quiet_every", DEFAULT_QUIET_EVERY)):
+        try:
+            quiet[key] = parse_duration(poll[key]) if poll.get(key) else default
+        except Problem as e:
+            problems.append(f"poll.{key}: {e}")
+    if problems:
+        raise Problem(f"{path}: " + "; ".join(problems))
+    return Config(adapter, frozenset(ignore), codex.get("home") or "", codex.get("link_name") or "", max_active,
+                  quiet.get("quiet_after", DEFAULT_QUIET_AFTER), quiet.get("quiet_every", DEFAULT_QUIET_EVERY))
+
+
+# ---------------------------------------------------------------- files
+
+def state_path(home, name):
+    return os.path.join(home, STATE_REL, name)
+
+
+def read_json(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+    except ValueError as e:
+        raise Problem(f"{path}: not JSON ({e})") from None
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def remove(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def lock(home, wait):
+    """Holds state/hierophant-green/lock until the returned file is closed, or returns None when another process
+    holds it and `wait` is false. The lock ends with its process, so a crash leaves none behind."""
+    path = state_path(home, "lock")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    f = open(path, "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        return None
+    return f
+
+
+# ---------------------------------------------------------------- registry
+
+def parse_thread_link(url):
+    """(workspace, channel, thread_ts) of a Slack message link. A link to a reply names its thread_ts."""
+    m = THREAD_LINK.fullmatch(url.strip())
+    if not m:
+        raise Problem(f"{url}: not a Slack message link (https://<workspace>.slack.com/archives/<channel>/p<ts>)")
+    ts = THREAD_TS_PARAM.search(m.group("query") or "")
+    return m.group("workspace"), m.group("channel"), ts.group(1) if ts else f"{m.group('sec')}.{m.group('frac')}"
+
+
+def thread_id(channel, thread_ts):
+    return f"{channel}-{thread_ts}"
+
+
+def load_threads(home):
+    data = read_json(state_path(home, "threads.json"), {"threads": []})
+    threads = data.get("threads") if isinstance(data, dict) else None
+    if not isinstance(threads, list):
+        raise Problem(f"{state_path(home, 'threads.json')}: no threads list")
+    return threads
+
+
+def is_active(reg, at):
+    return parse_iso(reg["expires_at"]) > at
+
+
+def find(threads, reg_id):
+    return next((r for r in threads if r["id"] == reg_id), None)
+
+
+def post_refusal(home, channel, thread_ts, at=None):
+    """Why a post to (channel, thread_ts) is refused, or None when it is a reply in a registered thread whose
+    deadline has not passed. Every adapter's post_reply calls this right before it sends; a bot's own connector
+    guard can call it too."""
+    if not channel or not thread_ts:
+        return "hierophant-green posts only replies in a registered thread (channel and thread_ts)"
+    try:
+        threads = load_threads(home)
+    except Problem as e:
+        return f"cannot read the registrations: {e}"
+    reg = find(threads, thread_id(str(channel), str(thread_ts)))
+    if reg is None:
+        return f"thread {channel} {thread_ts} is not registered with /emerald-splash"
+    if not is_active(reg, at or now()):
+        return f"thread {channel} {thread_ts}: the registration expired at {reg['expires_at']}"
+    return None
+
+
+# ---------------------------------------------------------------- adapter
+
+class AdapterError(Exception):
+    def __init__(self, kind, message):
+        super().__init__(f"{kind}: {message}")
+        self.kind = kind
+
+
+def adapter_command(home, cfg):
+    bundled = BUNDLED_ADAPTERS.get(cfg.adapter)
+    if bundled:
+        return [sys.executable, os.path.join(SCRIPTS_DIR, bundled)]
+    path = cfg.adapter if os.path.isabs(cfg.adapter) else os.path.join(home, cfg.adapter)
+    return [path]
+
+
+def run_adapter(home, cfg, op, payload):
+    """Runs `<adapter> --home DIR <op>` with JSON on stdin; returns its JSON or raises AdapterError."""
+    cmd = adapter_command(home, cfg) + ["--home", home, op]
+    try:
+        p = subprocess.run(cmd, input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True,
+                           timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise AdapterError("adapter", f"cannot run {cmd[0]}: {e}") from None
+    try:
+        out = json.loads(p.stdout or "null")
+    except ValueError:
+        out = None
+    if p.returncode == 0 and isinstance(out, dict) and "error" not in out:
+        return out
+    err = out.get("error") if isinstance(out, dict) else None
+    if isinstance(err, dict):
+        raise AdapterError(err.get("kind", "adapter"), err.get("message", ""))
+    detail = (p.stderr or p.stdout or "").strip().splitlines()
+    raise AdapterError("adapter", f"{op} exited {p.returncode}: {detail[-1] if detail else 'no output'}")
+
+
+def emit_error(kind, message):
+    """What an adapter prints on failure: {"error": {"kind", "message"}} and exit 1."""
+    print(json.dumps({"error": {"kind": kind, "message": message}}, ensure_ascii=False))
+    return 1
+
+
+def posted_ts(text, thread_ts):
+    """The ts of the reply a post answer names: the last ts in it, as such or in a message link, that is not the
+    thread's own. "" when it names none."""
+    found = [f"{a}.{b}" for a, b in SLACK_TS.findall(text or "")]
+    return next((ts for ts in reversed(found) if ts != thread_ts), "")
+
+
+def thread_payload(reg):
+    return {k: reg[k] for k in ("workspace", "channel", "thread_ts", "url")}
+
+
+def update_progress(home, reg_id, **fields):
+    """Sets fields of one registration's progress; a None value deletes the field. Hold lock() first."""
+    path = state_path(home, "progress.json")
+    progress = read_json(path, {})
+    progress[reg_id] = {k: v for k, v in dict(progress.get(reg_id, {}), **fields).items() if v is not None}
+    write_json(path, progress)
+    return progress[reg_id]
+
+
+def read_fields(at, pages, added, done):
+    """The progress fields a refresh() sets: when the thread was read, whether its mirror is complete, and
+    when a new message was last seen. A successful read also ends a rate-limit backoff."""
+    fields = dict(read_at=iso(at), complete=done, rate_limited=None, backoff_until=None) if pages else {}
+    return dict(fields, changed_at=iso(at)) if added else fields
+
+
+# ---------------------------------------------------------------- mirror
+
+def mirror_path(home, reg_id):
+    return state_path(home, os.path.join("mirror", f"{reg_id}.json"))
+
+
+def mirrored(home, reg_id):
+    return read_json(mirror_path(home, reg_id), {"messages": []})["messages"]
+
+
+def refresh(home, cfg, reg, max_pages):
+    """Reads the messages newer than the mirror's newest, a PAGE at a time, into the mirror. Hold lock() first.
+    Returns (pages read, added, done, error): done is false while more pages remain, and error is the
+    AdapterError that stopped it, or None."""
+    messages = {m["ts"]: m for m in mirrored(home, reg["id"])}
+    cursor = max(messages, key=float, default="")
+    pages, added, error = 0, 0, None
+    while pages < max_pages:
+        try:
+            out = run_adapter(home, cfg, "read_thread", dict(thread_payload(reg), cursor=cursor, limit=PAGE))
+        except AdapterError as e:
+            error = e
+            break
+        pages += 1
+        for m in out.get("messages") or []:
+            if m["ts"] not in messages:
+                messages[m["ts"]] = {"ts": m["ts"], "user": m.get("user") or "", "text": m.get("text") or ""}
+                added += 1
+        write_json(mirror_path(home, reg["id"]), {"messages": sorted(messages.values(), key=lambda m: float(m["ts"]))})
+        cursor = out.get("next_cursor") or ""
+        if not cursor:
+            return pages, added, True, None
+    return pages, added, False, error
+
+
+# ---------------------------------------------------------------- CLI
+
+def home_arg(argv):
+    """Splits --home DIR out of argv; returns (home, rest)."""
+    home, rest, it = os.getcwd(), [], iter(argv)
+    for a in it:
+        if a == "--home":
+            home = next(it, None)
+            if not home:
+                raise SystemExit(usage_exit("--home needs a directory"))
+        else:
+            rest.append(a)
+    return os.path.abspath(home), rest
+
+
+def usage_exit(message):
+    print(message, file=sys.stderr)
+    return 2
