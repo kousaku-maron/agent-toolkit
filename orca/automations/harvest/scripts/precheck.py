@@ -1090,6 +1090,9 @@ def run(home, cfg, state, mode):
         harvest.remove(state.pending)
         print("nothing to do")
         return 1
+    # before pending.json, seen.json drops the drifts this run found gone and still leaves out the new ones: a run that
+    # dies after pending.json then tells a drift that comes back, and one that dies before it tells the new ones again
+    harvest.write_json(state.seen, dict(seen, drifts={k: v for k, v in previous.items() if k in new_seen["drifts"]}))
     harvest.write_json(state.pending, {"generated_at": now, "events": events, "stats": stats})
     # after pending.json: a crash in between repeats events, never loses them
     save(state, new_seen, new_observed)

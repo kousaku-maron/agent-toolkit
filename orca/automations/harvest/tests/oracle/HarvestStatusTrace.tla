@@ -43,9 +43,12 @@ Step == Trace[l]
 
 \* the step a run dies before, by the crash the test caused
 CrashPc(c) == CASE c = "after_journal" -> {"reread", "rereadAndWrite"}
-                [] c = "after_write"   -> {"commitPending"}
+                [] c = "after_write"   -> {"dropGone"}
                 [] c = "after_pending" -> {"commitSeen"}
-                [] c = "after_seen"    -> {"commitObserved"}
+                \* the first seen.json a run writes: DropGone's when it has events
+                [] c = "after_seen"    -> {"commitPending", "commitObserved"}
+                \* the second, save's, in a run with events
+                [] c = "after_saved_seen" -> {"commitObserved"}
 
 \* replaces HistoryOk (the config says so): only a run the test made unreadable
 \* finds the version history unreadable
@@ -99,7 +102,8 @@ RunMove ==
 \* the person's edit of a run with moved, at the steps its `when` allows
 EditWindow(when) ==
     IF when = "before_history" THEN {"readGitHub"}
-    ELSE {"journal", "reread", "rereadAndWrite", "write", "commitPending", "commitSeen", "commitObserved"}
+    ELSE {"journal", "reread", "rereadAndWrite", "write", "dropGone", "commitPending", "commitSeen",
+          "commitObserved"}
 
 Concurrent ==
     /\ InRun /\ Step.moved # <<>> /\ ~moved

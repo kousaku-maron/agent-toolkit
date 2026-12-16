@@ -1133,13 +1133,27 @@ class FixStatusTest(FixStatusHome):
     def test_a_run_that_dies_between_its_state_files_does_not_take_its_own_ask_for_github_moving_on(self):
         self.edit("In review", OWNER)
         key = f"status_mismatch:{T1}:draft:In review"
-        r = self.precheck_dying_after("seen.json", "observed.json")
+        r = self.precheck_dying_after("seen.json:2", "observed.json")  # the seen.json of save
         self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
         ev = {e["key"]: e for e in self.read("pending")["events"]}[key]  # written before the state files
         self.assertEqual((ev["action"], ev["cause"]), ("ask", "owner_changed"))
         os.remove(os.path.join(self.state, "pending.json"))  # the agent took it
         self.assertEqual(self.events(), {})
         self.assertEqual(self.writes(), [])
+
+    def test_a_drift_that_went_away_while_a_run_died_after_pending_is_told_when_it_comes_back(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.tracker["fail"] = {"set_status": {"kind": "write", "message": "validation error"}}
+        key = f"status_mismatch:{T1}:landed:In progress"
+        self.assertIn("validation error", self.events()[key]["not_fixed"])
+        del self.tracker["fail"]
+        self.edit("In review", OTHER)
+        r = self.precheck_dying_after("pending.json")  # it tells the In review drift, then dies
+        self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
+        self.assertIn(f"status_mismatch:{T1}:landed:In review", {e["key"] for e in self.read("pending")["events"]})
+        os.remove(os.path.join(self.state, "pending.json"))  # the agent took it
+        self.edit("In progress", OTHER)  # back to the drift the owner was told about before
+        self.assertIn(key, self.events())
 
     def test_a_status_changed_after_a_write_whose_run_died_is_not_written_again(self):
         self.write_config()
@@ -1655,7 +1669,7 @@ class HookTest(HookHome):
         self.events()
         run = self.answer(self.key, "create-ticket")
         self.ledger("none", f"{REPO}#3")
-        self.precheck_dying_after("seen.json")  # seen.json drops the drift; observed.json does not say it was told
+        self.precheck_dying_after("seen.json:2")  # seen.json drops the drift; observed.json does not say it was told
         os.utime(os.path.join(self.state, "pending.json"), (time.time() - 30 * 60,) * 2)
         self.ledger("unlink", f"{REPO}#3")  # the same drift comes back, with a new first_seen
         events = self.events()

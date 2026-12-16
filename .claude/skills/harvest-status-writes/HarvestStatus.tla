@@ -23,6 +23,8 @@
 (*                  with a kind in harvest.NOTHING_WRITTEN, leaves pending *)
 (*                  (journal_to); any other failure may have landed        *)
 (*   ReReadAndWrite ReRead and Write as one step, when Gap is FALSE        *)
+(*   DropGone       precheck.run: before pending.json, seen.json without   *)
+(*                  the drifts the run found gone or new                   *)
 (*   CommitPending  precheck.run: write pending.json when there are events,*)
 (*                  with the after_write hook_due of the run's own write   *)
 (*                  (precheck.after_write_events)                          *)
@@ -280,7 +282,7 @@ ReadGitHub(i) ==
                                     !.occ = IF k = NoKey THEN 0 ELSE m.seenOcc[k],
                                     !.event = event,
                                     !.wroteK = IF k = NoKey THEN "-" ELSE wrote[k]]]
-          /\ pc' = [pc EXCEPT ![i] = IF write THEN "journal" ELSE "commitPending"]
+          /\ pc' = [pc EXCEPT ![i] = IF write THEN "journal" ELSE "dropGone"]
           \* only a cause that names a person: unknown names no one
           /\ selfAsPerson' = (selfAsPerson \/ (new /\ cause \in PersonCauses /\ m.setter = "harvest"))
           /\ wrongPerson' = (wrongPerson \/ (new /\ cause \in PersonCauses /\ m.setter \in People
@@ -308,7 +310,7 @@ Unsent(i) ==
                    crashes, statusEdits, propEdits, setBy, ghosts>>
 
 Deferred(i) ==
-    /\ pc' = [pc EXCEPT ![i] = "commitPending"]
+    /\ pc' = [pc EXCEPT ![i] = "dropGone"]
     /\ r' = [r EXCEPT ![i].result = "deferred", ![i].event = "none"]
     /\ Unsent(i)
 
@@ -337,7 +339,7 @@ LandsAs(i, result, event) ==
     /\ lastWriteKey' = k /\ toldKey' = NoKey
     /\ unannounced' = unannounced \cup {k} /\ announced' = announced \ {k}
     /\ r' = [r EXCEPT ![i].result = result, ![i].event = event]
-    /\ pc' = [pc EXCEPT ![i] = "commitPending"]
+    /\ pc' = [pc EXCEPT ![i] = "dropGone"]
     /\ UNCHANGED <<gh, files, crashes, statusEdits, propEdits, ackVer, ackStatus, askVer, ansVer,
                    selfAsPerson, wrongPerson, silencedOther, setBy, noticeWithoutWrite, doubleNotice>>
 
@@ -360,16 +362,30 @@ CanWrite(i) ==
 
 WriteFails(i) ==
     /\ CanWrite(i)
-    /\ pc' = [pc EXCEPT ![i] = "commitPending"]
+    /\ pc' = [pc EXCEPT ![i] = "dropGone"]
     /\ r' = [r EXCEPT ![i].result = "failed", ![i].event = "notify"]
     /\ Unsent(i)
 
 WriteUnsure(i) ==
     /\ UnsureWrites /\ CanWrite(i)
     /\ \/ LandsAs(i, "failed", "notify")
-       \/ /\ pc' = [pc EXCEPT ![i] = "commitPending"]
+       \/ /\ pc' = [pc EXCEPT ![i] = "dropGone"]
           /\ r' = [r EXCEPT ![i].result = "failed", ![i].event = "notify"]
           /\ UNCHANGEDExceptRun
+
+\* before pending.json, seen.json drops the drifts the run found gone and still
+\* leaves out a new one: a run that dies after pending.json then finds a drift
+\* that comes back new, and one that dies before it finds its new drift new again.
+\* The code writes it only when pending.json has events; the model always does.
+DropGone(i) ==
+    /\ pc[i] = "dropGone"
+    /\ LET m == r[i]
+           kept(k) == k = m.key /\ ~m.new /\ m.result # "deferred"
+       IN /\ seen' = [k \in Keys |-> IF kept(k) THEN seen[k] ELSE "-"]
+          /\ seenOcc' = [k \in Keys |-> IF kept(k) THEN seenOcc[k] ELSE 0]
+    /\ pc' = [pc EXCEPT ![i] = "commitPending"]
+    /\ UNCHANGED <<notion, nextOcc, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt, fixes, fixesOcc, asked, r,
+                   crashes, statusEdits, propEdits, setBy, ghosts>>
 
 \* pending.json also tells after_write about the run's own write, and only when
 \* set_status said it landed: a write a dead run left is never told (settle)
@@ -438,7 +454,7 @@ Crash(i) ==
 RunStep(i) ==
     \/ Start(i) \/ LoadFiles(i) \/ ReadNotion(i) \/ ReadGitHub(i) \/ Journal(i)
     \/ ReRead(i) \/ Write(i) \/ ReReadAndWrite(i) \/ WriteFails(i) \/ WriteUnsure(i)
-    \/ CommitPending(i) \/ CommitObserved(i) \/ CommitSeen(i)
+    \/ DropGone(i) \/ CommitPending(i) \/ CommitObserved(i) \/ CommitSeen(i)
 
 Next ==
     \/ \E i \in Runs : RunStep(i) \/ Crash(i)
@@ -452,7 +468,7 @@ Next ==
 Progress(i) ==
     Start(i) \/ LoadFiles(i) \/ ReadNotion(i) \/ ReadGitHub(i) \/ Journal(i)
     \/ ReRead(i) \/ Write(i) \/ ReReadAndWrite(i)
-    \/ CommitPending(i) \/ CommitObserved(i) \/ CommitSeen(i)
+    \/ DropGone(i) \/ CommitPending(i) \/ CommitObserved(i) \/ CommitSeen(i)
 
 Spec == Init /\ [][Next]_vars /\ \A i \in Runs : WF_vars(Progress(i))
 
@@ -485,6 +501,6 @@ DriftNotLeft == \A k \in Keys : [](CurKey = k => <>(CurKey # k \/ toldKey = k \/
 TypeOK ==
     /\ status \in Statuses /\ gh \in Gh /\ \A j \in 1..Len(hist) : hist[j].who \in People
     /\ \A i \in Runs : pc[i] \in {"idle", "loadFiles", "readNotion", "readGitHub", "journal",
-                                  "reread", "rereadAndWrite", "write", "commitPending",
+                                  "reread", "rereadAndWrite", "write", "dropGone", "commitPending",
                                   "commitObserved", "commitSeen"}
 =============================================================================
