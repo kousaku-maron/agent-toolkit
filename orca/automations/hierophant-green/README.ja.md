@@ -127,7 +127,7 @@ Slack の読み書きはすべて、スレッドの Slack の連携の adapter �
 
 | Adapter | 投稿の名義 | 使うもの |
 |---|---|---|
-| `codex`（`scripts/slack_codex.py`） | 自分 | `orca/lib/codex_connector` 経由で、Codex の Slack コネクターの `slack.slack_read_user_profile`（自分のプロフィールを `response_format: detailed` で読み、`User ID` の行を使う）、`slack.slack_read_thread`（`oldest` と `limit` つき）、`slack.slack_read_file`、`slack.slack_send_message`。Codex は1ページごとに起動する。返信の ts は、ツールの答えにある ts かメッセージのリンクから取る。`list_files` はスレッドを `include_structured_content` つきで読み、書き込みごとの `files` を Slack のデータから取る。本文の `Files:` の行は誰でも打てるため。`read_file` は、テキストファイルなら `slack_read_file` の答えの中身を、それ以外は答えにある署名付きの `download_url`（Slack のトークンは要らない）から取る |
+| `codex`（`scripts/slack_codex.py`） | 自分 | `orca/lib/codex_connector` 経由で、Codex の Slack コネクターの `slack.slack_read_user_profile`（自分のプロフィールを `response_format: detailed` で読み、`User ID` の行を使う）、`slack.slack_read_thread`（`oldest` と `limit` つき）、`slack.slack_read_file`、`slack.slack_send_message`。Codex は1ページごと、また読む添付1つごとに起動する。返信の ts は、ツールの答えにある ts かメッセージのリンクから取る。`list_files` はスレッドを `include_structured_content` つきで読み、書き込みごとの `files` を Slack のデータから取る。本文の `Files:` の行は誰でも打てるため。`read_file` は、テキストファイルなら `slack_read_file` の答えの中身を、それ以外は答えにある署名付きの `download_url`（Slack のトークンは要らない）から取る |
 
 adapter の `post_reply` は、送る直前に `post_refusal` を呼ばなければならない。`codex` adapter はそうしている。独自のコネクターで Slack に投稿する Bot は、そのコネクターのガードから同じ判定を呼べる。
 

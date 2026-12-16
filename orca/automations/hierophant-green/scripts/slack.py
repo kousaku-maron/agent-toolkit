@@ -15,7 +15,8 @@
 
 read prints "complete": false when Slack's rate limit stopped it; run it again a minute later and it goes on
 where it stopped. files fails when listing the attachments fails, such as for the rate limit; run it again too.
-post refuses unless hierophant.post_refusal allows the thread, and the adapter checks again right before it sends. Exit 0 done; 1 refused or failed (nothing is marked handled); 2 usage.
+post refuses unless hierophant.post_refusal allows the thread, and the adapter checks again right before it sends.
+Exit 0 done; 1 refused or failed (nothing is marked handled); 2 usage.
 """
 import json
 import os
@@ -38,7 +39,7 @@ def keep_alive(home):
         pass
 READ_PAGES = 100
 UNSAFE_NAME = re.compile(r"[^\w.\- ]+")
-MAX_NAME = 80  # characters of a saved file's name, the end kept for its extension; 80 Japanese ones fit in 255 bytes
+MAX_NAME = 80  # characters of a saved file's name, the end kept for its extension, so that it fits a file system
 
 
 def woke_messages(home, reg_id):
