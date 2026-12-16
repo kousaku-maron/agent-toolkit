@@ -1,6 +1,6 @@
 # crazy-diamond
 
-![crazy-diamond hero image](./assets/hero.webp)
+![A pink armored figure punches through a failing red check, and a passing green check appears](./assets/hero.webp)
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 

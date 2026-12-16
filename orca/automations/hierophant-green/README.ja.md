@@ -1,6 +1,6 @@
 # hierophant-green
 
-![hierophant-green のヒーロー画像](./assets/hero.webp)
+![糸で編まれた緑の人物が、チャットの書き込みと添付を一列にたぐり寄せている](./assets/hero.webp)
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 

@@ -1,6 +1,6 @@
 # harvest
 
-![harvest のヒーロー画像](./assets/hero.webp)
+![しま模様の丸いロボットたちが、散らばったチケットのカードを青・黄・緑の山に仕分けている](./assets/hero.webp)
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 

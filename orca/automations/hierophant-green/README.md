@@ -1,6 +1,6 @@
 # hierophant-green
 
-![hierophant-green hero image](./assets/hero.webp)
+![A green figure woven from threads gathers a column of chat messages and attachments](./assets/hero.webp)
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 

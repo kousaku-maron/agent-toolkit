@@ -1,6 +1,6 @@
 # aerosmith
 
-![aerosmith のヒーロー画像](./assets/hero.webp)
+![レーダーで狙いを定めたプロペラ機が、光る 1 台のノートパソコンにチケットのカードをパラシュートで落としている](./assets/hero.webp)
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
