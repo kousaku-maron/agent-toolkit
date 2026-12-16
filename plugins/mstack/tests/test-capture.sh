@@ -9,7 +9,7 @@ set -euo pipefail
 # dev/test-marketplace.sh covers the install. The checks that need a browser
 # (what shoot.mjs --dry stops on, and a replay that makes a video and check
 # images) run only when CAPTURE_BROWSER_CACHE names a cache folder that holds
-# agent-toolkit/capture/node_modules with Playwright and Mediabunny, such as
+# agent-toolkit/capture/node_modules with Playwright, such as
 # ~/.cache. CI has none, so it skips them.
 #
 #   ./plugins/mstack/tests/test-capture.sh
@@ -128,6 +128,14 @@ assert.deepEqual([0, 2000, 5000, 8000, 11000, 12000].map(now), [0, 2000, 5000, 5
 assert.deepEqual(spans, [{ t: 5000, ms: 1500, text: "6秒を早送り" }])
 // Frames packed together by the squeeze thin out, but the newest one stays.
 assert.deepEqual(thinFrames([0, 5, 10, 40, 41, 900].map((t) => ({ t }))).map((f) => f.t), [10, 41, 900])
+'
+
+check "the bundled Mediabunny matches the sha256 in its SOURCE.md" node --input-type=module -e '
+import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
+const dir = "skills/capture/vendor/mediabunny/"
+const sum = createHash("sha256").update(readFileSync(dir + "mediabunny.min.mjs")).digest("hex")
+if (!readFileSync(dir + "SOURCE.md", "utf8").includes("`" + sum + "`")) throw new Error(`sha256 ${sum} is not in SOURCE.md`)
 '
 
 # shoot.mjs --dry runs a scenario on the example page without recording.

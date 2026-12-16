@@ -6,13 +6,16 @@
 // A .png output turns the scenario's cover() scene into one still. Without cover(), it uses the last scene.
 import { readFile, writeFile } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
-import { CaptureError, launch, MEDIABUNNY } from "./browser.mjs"
+import { fileURLToPath } from "node:url"
+import { CaptureError, launch } from "./browser.mjs"
 import { alignScenes, takeTime, videoTime } from "./timeline.mjs"
 
 const MAX_BYTES = 10_000_000 // the largest video or image GitHub's free plan can attach
 const READ_PER_SECOND = 16 // caption reading speed in characters per second, counting full-width characters as two. A rough guide
 const ORIGIN = "http://capture.localhost" // WebCodecs needs a secure context, which localhost is
 const FPS = 30
+// Packs the encoded frames into an mp4 or webm file. vendor/mediabunny/SOURCE.md says where it comes from and how to update it.
+const MEDIABUNNY = fileURLToPath(new URL("../vendor/mediabunny/mediabunny.min.mjs", import.meta.url))
 
 async function main() {
 	const [out, ...dirs] = process.argv.slice(2)

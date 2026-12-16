@@ -136,7 +136,7 @@ Outside Claude Code, write what you want in the same message as the skill name, 
 
 ## Requirements
 
-`capture` needs Node.js 18 or later, and Google Chrome or Playwright's Chromium. On the first run it prints the command that installs Playwright and Mediabunny, which packs the video into an mp4 file, under `~/.cache/agent-toolkit/capture`. Attaching a video needs `gh` 2.99.0 or later. When you uninstall `mstack`, also run `rm -rf ~/.cache/agent-toolkit/capture`.
+`capture` needs Node.js 18 or later, and Google Chrome or Playwright's Chromium. On the first run it prints the command that installs Playwright under `~/.cache/agent-toolkit/capture`. It ships [Mediabunny](./mstack/skills/capture/vendor/mediabunny/SOURCE.md) (MPL-2.0), which packs the video into an mp4 file. Attaching a video needs `gh` 2.99.0 or later. When you uninstall `mstack`, also run `rm -rf ~/.cache/agent-toolkit/capture`.
 
 `pr-summary` needs Node.js 18.11 or later and `gh`, signed in with `gh auth login` to an account that can read the repositories.
 
