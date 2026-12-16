@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tests plugins/mstack/skills/tla-oracle-test: that only the user can start
+# Tests plugins/mstack/skills/add-formal-verification-oracle: that only the user can start
 # it, that every file it links to exists, and that the files of its harvest
 # example are where it says. The example itself runs in
 # orca/automations/harvest/tests/test-harvest.sh.
 #
-#   ./plugins/mstack/tests/test-tla-oracle-test.sh
+#   ./plugins/mstack/tests/test-add-formal-verification-oracle.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/../../../dev/lib/system-bash.sh"
 ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/../../.." && pwd)"
-SKILL="$ROOT/plugins/mstack/skills/tla-oracle-test"
+SKILL="$ROOT/plugins/mstack/skills/add-formal-verification-oracle"
 FAILURES=0
 
 check() {
@@ -27,7 +27,7 @@ check() {
 }
 
 frontmatter="$(awk 'NR > 1 && /^---$/ { exit } NR > 1' "$SKILL/SKILL.md")"
-check "the model cannot start /tla-oracle-test by itself" grep -qx 'disable-model-invocation: true' <<<"$frontmatter"
+check "the model cannot start /add-formal-verification-oracle by itself" grep -qx 'disable-model-invocation: true' <<<"$frontmatter"
 check "Codex starts it only by name" grep -qx '  allow_implicit_invocation: false' "$SKILL/agents/openai.yaml"
 
 # links: every relative Markdown link in the skill's files opens a file

@@ -6,7 +6,7 @@
     {
       "name": "mstack",
       "source": "./plugins/mstack",
-      "description": "Development skills, such as capture, which turns a running app into a screen recording, a screenshot, or a before/after comparison, pr-summary, which lists your open pull requests, and tla-oracle-test, which tests code against its TLA+ model"
+      "description": "Development skills, such as capture, which turns a running app into a screen recording, a screenshot, or a before/after comparison, pr-summary, which lists your open pull requests, and add-formal-verification-oracle, which tests code against its TLA+ model"
     }
   ]
 }

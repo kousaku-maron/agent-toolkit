@@ -8,7 +8,7 @@
 |------------|--------|----------|
 | `mstack` | [`capture`](./mstack/skills/capture/) | 動いているアプリの画面を、操作の動画、スクリーンショット、修正前後の比較にします。PR の作業中なら、自分で確かめてから、確認を待たずに PR の説明に付けます。「付けないで」と言えば、手元に残すだけにします。 |
 | `mstack` | [`pr-summary`](./mstack/skills/pr-summary/) | 自分が出した open の PR を全部、何を待っているかで分け、積み上げは下から順に、1本ずつ1行の状況つきで並べます。今いるリポジトリか、`--repo OWNER/NAME` で指定したリポジトリを読み、GitHub には書きません。 |
-| `mstack` | [`tla-oracle-test`](./mstack/skills/tla-oracle-test/) | pstack の `/create-formal-verification-skill` が書いた TLA+ のモデルを、実際のコードの判定役（テストオラクル）にします。コードをランダムな手順で動かし、1手ずつモデルの言葉で記録して、同じ手順がモデルでも起こりうるかを TLC に判定させるテストを書きます。わざと壊したコードでそのテストが落ちることも確かめ、差分をコードのバグ・古いモデル・記録の誤りに分け、モデルの反例をコードのテストに落とします。製品のコードとモデルは変えません。 |
+| `mstack` | [`add-formal-verification-oracle`](./mstack/skills/add-formal-verification-oracle/) | pstack の `/create-formal-verification-skill` が書いた TLA+ のモデルを、実際のコードの判定役（テストオラクル）にします。コードをランダムな手順で動かし、1手ずつモデルの言葉で記録して、同じ手順がモデルでも起こりうるかを TLC に判定させるテストを書きます。わざと壊したコードでそのテストが落ちることも確かめ、差分をコードのバグ・古いモデル・記録の誤りに分け、モデルの反例をコードのテストに落とします。製品のコードとモデルは変えません。 |
 | `mstack` | [`openai-image`](./mstack/skills/openai-image/) | OpenAI の画像 API で、文章から画像を作るか、手元の画像を直して、PNG で保存します。ファイルを上書きすることはありません。 |
 | `mstack` | [`nano-banana`](./mstack/skills/nano-banana/) | Gemini API の Nano Banana のモデルで、文章から画像を作るか、手元の画像を直して、PNG で保存します。ファイルを上書きすることはありません。 |
 
@@ -140,7 +140,7 @@ Claude Code 以外では、`$mstack:pr-summary --repo OWNER/NAME` のように�
 
 `pr-summary` には、Node.js 18.11 以上と、そのリポジトリを読めるアカウントで `gh auth login` した `gh` が要ります。
 
-`tla-oracle-test` には、`/create-formal-verification-skill` が TLA+ のモデルで書いたスキルと、その中の TLC を動かすコマンドと、`java`（JDK 11 以上）が要ります。書いたテストは、そのリポジトリのテストのコマンドで動きます。
+`add-formal-verification-oracle` には、`/create-formal-verification-skill` が TLA+ のモデルで書いたスキルと、その中の TLC を動かすコマンドと、`java`（JDK 11 以上）が要ります。書いたテストは、そのリポジトリのテストのコマンドで動きます。
 
 `openai-image` と `nano-banana` には、Node.js 18.11 以上と API キーが要ります。`openai-image` は `OPENAI_API_KEY` かファイル `~/.config/mstack/openai-api-key` から、`nano-banana` は `GEMINI_API_KEY` か `~/.config/mstack/gemini-api-key` からキーを読みます。キーをファイルに置くときは、`chmod 600` で自分だけが読めるようにします。実行するたびに、API の提供元がキーのアカウントに料金を請求します。
 

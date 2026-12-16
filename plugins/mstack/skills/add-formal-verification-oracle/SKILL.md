@@ -1,5 +1,5 @@
 ---
-name: tla-oracle-test
+name: add-formal-verification-oracle
 description: pstack の /create-formal-verification-skill が作った TLA+ のモデルを判定役（テストオラクル）にして、実際のコードを動かした記録がモデルでも起こりうるかを TLC に判定させるテストを書き、コードとモデルの差分を分類し、反例を回帰テストに落とす。
 argument-hint: "[.claude/skills/<name>/]"
 disable-model-invocation: true

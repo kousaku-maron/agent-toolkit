@@ -8,7 +8,7 @@ Skills for coding agents, grouped into plugins in this repository's plugin marke
 |--------|-------|--------------|
 | `mstack` | [`capture`](./mstack/skills/capture/) | Turns a running app into a screen recording, a screenshot, or a before/after comparison. When you are working on a pull request, it checks the result and attaches it to the description without asking first. Say "do not attach" to keep the file on your machine. Its instructions and captions are in Japanese. |
 | `mstack` | [`pr-summary`](./mstack/skills/pr-summary/) | Lists every open pull request you authored, grouped by what each one waits on, with stacks in order from the bottom and a one-line status under each. It reads the repository you are in, or each `--repo OWNER/NAME` you pass, and never writes to GitHub. Its output is in Japanese. |
-| `mstack` | [`tla-oracle-test`](./mstack/skills/tla-oracle-test/) | Uses a TLA+ model that pstack's `/create-formal-verification-skill` wrote as the test oracle for the real code. It writes a test that runs the code in random scenarios, records each step in the model's words, and asks TLC whether the model can take the same steps. It also proves that broken copies of the code fail that test, sorts each difference into a bug in the code, a stale model, or a recording error, and turns the model's counterexamples into tests of the code. It never changes product code or the model. |
+| `mstack` | [`add-formal-verification-oracle`](./mstack/skills/add-formal-verification-oracle/) | Uses a TLA+ model that pstack's `/create-formal-verification-skill` wrote as the test oracle for the real code. It writes a test that runs the code in random scenarios, records each step in the model's words, and asks TLC whether the model can take the same steps. It also proves that broken copies of the code fail that test, sorts each difference into a bug in the code, a stale model, or a recording error, and turns the model's counterexamples into tests of the code. It never changes product code or the model. |
 | `mstack` | [`openai-image`](./mstack/skills/openai-image/) | Makes images from a text description, or edits local images, through the OpenAI Images API, and saves them as PNG files. It never overwrites a file. |
 | `mstack` | [`nano-banana`](./mstack/skills/nano-banana/) | Makes images from a text description, or edits local images, through the Nano Banana models in the Gemini API, and saves them as PNG files. It never overwrites a file. |
 
@@ -140,7 +140,7 @@ Outside Claude Code, write what you want in the same message as the skill name, 
 
 `pr-summary` needs Node.js 18.11 or later and `gh`, signed in with `gh auth login` to an account that can read the repositories.
 
-`tla-oracle-test` needs a skill that `/create-formal-verification-skill` wrote with a TLA+ model, the command in it that runs TLC, and `java` (JDK 11 or later). The test it writes runs in the repository's own test command.
+`add-formal-verification-oracle` needs a skill that `/create-formal-verification-skill` wrote with a TLA+ model, the command in it that runs TLC, and `java` (JDK 11 or later). The test it writes runs in the repository's own test command.
 
 `openai-image` and `nano-banana` need Node.js 18.11 or later and an API key. `openai-image` reads the key from `OPENAI_API_KEY` or the file `~/.config/mstack/openai-api-key`, and `nano-banana` from `GEMINI_API_KEY` or `~/.config/mstack/gemini-api-key`. If you keep the key in a file, run `chmod 600` on it so that only you can read it. The API's vendor bills each run to the account that owns the key.
 
