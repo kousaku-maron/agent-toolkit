@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """The hierophant-green Slack adapter through Codex's Slack connector: it reads and posts as the owner.
 
-    slack_codex.py --home DIR own_user|read_thread|read_file|post_reply   (JSON in, JSON out)
+    slack_codex.py --home DIR own_user|read_thread|list_files|read_file|post_reply   (JSON in, JSON out)
 
     own_user     {"link_name", ...} -> {"user"}: the Slack user id of the account link_name names, from its own
                  profile's "User ID" line; "" when the profile names none
 
     read_thread  {"channel", "thread_ts", "link_name", "cursor", "limit", ...}
-                 -> {"messages": [{"ts", "user", "text", "files"?}], "next_cursor"}: up to `limit` messages newer
-                    than the ts `cursor` ("" from the start), oldest first; next_cursor is the ts to go on from, "" at
-                    the end. "files" lists a message's attachments, [{"id", "name", "mime_type", "size"}], from the
-                    message's `Files:` line, which stays in its text
+                 -> {"messages": [{"ts", "user", "text"}], "next_cursor"}: up to `limit` messages newer than the ts
+                    `cursor` ("" from the start), oldest first; next_cursor is the ts to go on from, "" at the end
+    list_files   the same input -> {"messages": [{"ts", "files": [{"id", "name", "mime_type", "size"}]}],
+                    "next_cursor"}: each message's attachments, from slack_read_thread's structured data, never from
+                    a `Files:` line a poster could type
     read_file    {"file_id", "path", "max_bytes", ...} -> {"name", "mime_type", "size"}: writes the file's content to
                  path, from slack_read_file's text, or else from the download_url it gives; kind "too_large" when
                  it is over max_bytes
@@ -35,30 +36,15 @@ from codex_connector import AppServer, ConnectorError, resolve_link  # hierophan
 
 READ, SEND, PROFILE = "slack.slack_read_thread", "slack.slack_send_message", "slack.slack_read_user_profile"
 READ_FILE = "slack.slack_read_file"
-FILE = re.compile(r"(?:^|, )(?P<name>.+?) \(ID: (?P<id>F[A-Z0-9]+), (?P<mime>[^,()]*), "
-                  r"(?P<size>[\d.]+) ?(?P<unit>[KMGT]?B)\)")
-UNITS = {"B": 1, "KB": 1000, "MB": 1000 ** 2, "GB": 1000 ** 3, "TB": 1000 ** 4}
 OWN_ID = re.compile(r"^User ID: ([UW][A-Z0-9]+)\s*$", re.M)
 BLOCK = re.compile(r"\n(?==== THREAD PARENT|--- Reply )")
 USER = re.compile(r"From: .*?\(([UWB][A-Z0-9]+)\)")
 TS = re.compile(r"Message TS: ([0-9.]+)")
 
 
-def parse_files(body):
-    """The attachments a message's `Files: name (ID: F..., mime, 1.2 MB), ...` line lists."""
-    files = []
-    for line in body.splitlines():
-        if line.startswith("Files: "):
-            for m in FILE.finditer(line[len("Files: "):]):
-                files.append({"id": m.group("id"), "name": m.group("name"), "mime_type": m.group("mime"),
-                              "size": int(float(m.group("size")) * UNITS[m.group("unit")])})
-    return files
-
-
 def parse_thread(text):
     """Messages out of the text slack_read_thread returns: blocks that name `From: Name (U...)` and
-    `Message TS: ...`, with the message on lines that start with `> `, and its attachments on the `> Files: `
-    line."""
+    `Message TS: ...`, with the message on lines that start with `> `."""
     try:
         text = json.loads(text).get("messages", text)
     except (ValueError, AttributeError):
@@ -68,12 +54,29 @@ def parse_thread(text):
         user, ts = USER.search(block), TS.search(block)
         if user and ts:
             body = "\n".join(line[2:] for line in block.splitlines() if line.startswith("> "))
-            files = parse_files(body)
-            messages.append(dict({"ts": ts.group(1), "user": user.group(1), "text": body},
-                                 **({"files": files} if files else {})))
+            messages.append({"ts": ts.group(1), "user": user.group(1), "text": body})
     if not messages and text.strip():
         raise ConnectorError(f"{READ}: no message in its answer: {text[:200]}")
     return messages
+
+
+def parse_files(structured):
+    """[{"ts", "files"}] out of the structuredContent slack_read_thread returns with include_structured_content:
+    Slack's own list of each message's attachments, which no text a poster types can add to."""
+    rows = ((structured or {}).get("slack_data") or {}).get("messages")
+    if not isinstance(rows, list):
+        raise ConnectorError(f"{READ}: no slack_data.messages in its structured answer")
+    return [{"ts": str(m.get("ts") or ""),
+             "files": [{"id": f.get("id"), "name": f.get("name") or f.get("title"), "mime_type": f.get("mimetype"),
+                        "size": f.get("size")} for f in m.get("files") or [] if isinstance(f, dict)]}
+            for m in rows if isinstance(m, dict) and m.get("ts")]
+
+
+def page_after(page, cursor, limit):
+    """The messages of one slack_read_thread page newer than cursor, and the cursor to go on from ("" at the end)."""
+    newer = [m for m in page if float(m["ts"]) > float(cursor or 0)]
+    full = len(page) >= limit  # Slack may count the thread's parent, which it always returns
+    return newer, max((m["ts"] for m in page), key=float) if full else ""
 
 
 class FileTooLarge(Exception):
@@ -93,7 +96,7 @@ def download(url, max_bytes):
 def read_file(server, link, payload):
     """The file's content, from the text slack_read_file returns, or else from the download_url it gives for an
     image or other binary file: a signed URL that needs no token."""
-    got = server.call_tool_structured(READ_FILE, dict(link, file_id=payload["file_id"]))
+    got = server.call_tool_full(READ_FILE, dict(link, file_id=payload["file_id"]))[1] or {}
     if isinstance(got.get("text_content"), str):
         data = got["text_content"].encode("utf-8")
     elif isinstance((got.get("file_uri") or {}).get("download_url"), str):
@@ -124,14 +127,16 @@ def run(server, home, op, payload):
             pass
         found = OWN_ID.search(text)
         return {"user": found.group(1) if found else ""}
-    if op == "read_thread":
+    if op in ("read_thread", "list_files"):
         args = dict(link, channel_id=payload["channel"], message_ts=payload["thread_ts"], limit=payload["limit"])
         if payload.get("cursor"):
             args["oldest"] = payload["cursor"]
-        page = parse_thread(server.call_tool(READ, args))
-        newer = [m for m in page if float(m["ts"]) > float(payload.get("cursor") or 0)]
-        full = len(page) >= payload["limit"]  # Slack may count the thread's parent, which it always returns
-        return {"messages": newer, "next_cursor": max((m["ts"] for m in page), key=float) if full else ""}
+        if op == "read_thread":
+            page = parse_thread(server.call_tool(READ, args))
+        else:
+            page = parse_files(server.call_tool_full(READ, dict(args, include_structured_content=True))[1])
+        newer, next_cursor = page_after(page, payload.get("cursor"), payload["limit"])
+        return {"messages": newer, "next_cursor": next_cursor}
     if op == "read_file":
         return read_file(server, link, payload)
     if op == "post_reply":
@@ -146,8 +151,9 @@ def run(server, home, op, payload):
 
 def main(argv):
     home, rest = hierophant.home_arg(argv)
-    if len(rest) != 1 or rest[0] not in ("own_user", "read_thread", "read_file", "post_reply"):
-        return hierophant.emit_error("usage", "slack_codex.py --home DIR own_user|read_thread|read_file|post_reply")
+    if len(rest) != 1 or rest[0] not in ("own_user", "read_thread", "list_files", "read_file", "post_reply"):
+        return hierophant.emit_error("usage",
+                                     "slack_codex.py --home DIR own_user|read_thread|list_files|read_file|post_reply")
     try:
         cfg = hierophant.load_config(home)
         payload = json.loads(sys.stdin.read() or "{}")

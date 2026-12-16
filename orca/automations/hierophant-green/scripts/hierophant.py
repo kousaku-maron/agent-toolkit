@@ -537,24 +537,41 @@ def checked_page(out, cursor):
     for m in rows:
         if not isinstance(m, dict) or not isinstance(m.get("ts"), str) or not TS_TEXT.fullmatch(m["ts"]):
             raise AdapterError("adapter", f"read_thread: a message with no ts: {json.dumps(m)[:200]}")
-        message = {"ts": m["ts"], "user": str(m.get("user") or ""), "text": str(m.get("text") or "")}
-        files = [checked_file(f, m["ts"]) for f in m.get("files") or []]
-        page.append(dict(message, files=files) if files else message)
+        page.append({"ts": m["ts"], "user": str(m.get("user") or ""), "text": str(m.get("text") or "")})
     if next_cursor and (not TS_TEXT.fullmatch(str(next_cursor)) or float(next_cursor) <= float(cursor or 0)):
         raise AdapterError("adapter", f"read_thread: next_cursor {next_cursor!r} does not move past {cursor!r}")
     return page, next_cursor
 
 
+# ---------------------------------------------------------------- attachments
+
 def checked_file(f, ts):
-    """One attachment a read_thread message lists: {"id", "name", "mime_type", "size"}, size in bytes or None."""
+    """One attachment a list_files message lists: {"id", "name", "mime_type", "size"}, size in bytes or None."""
     if not isinstance(f, dict) or not FILE_ID.fullmatch(str(f.get("id") or "")) or \
             not (f.get("size") is None or isinstance(f["size"], int)):
-        raise AdapterError("adapter", f"read_thread: message {ts} lists a malformed file: {json.dumps(f)[:200]}")
+        raise AdapterError("adapter", f"list_files: message {ts} lists a malformed file: {json.dumps(f)[:200]}")
     return {"id": f["id"], "name": str(f.get("name") or f["id"]), "mime_type": str(f.get("mime_type") or ""),
             "size": f.get("size")}
 
 
-# ---------------------------------------------------------------- attachments
+def attachments(home, cfg, reg, messages):
+    """{ts: [file]} for these messages, from the adapter's list_files, read from the mirrored message just before
+    the first of them, PAGE at a time. AdapterError when a page fails."""
+    wanted = {m["ts"] for m in messages}
+    first, last = min(map(float, wanted)), max(map(float, wanted))
+    cursor = max((m["ts"] for m in mirrored(home, reg["id"]) if float(m["ts"]) < first), key=float, default="")
+    found = {}
+    while True:
+        out = run_adapter(home, cfg, reg, "list_files", dict(cursor=cursor, limit=PAGE))
+        rows, next_cursor = out.get("messages"), out.get("next_cursor") or ""
+        if not isinstance(rows, list) or not all(isinstance(m, dict) and m.get("ts") for m in rows):
+            raise AdapterError("adapter", "list_files: no list of messages with a ts")
+        for m in rows:
+            if m["ts"] in wanted:
+                found[m["ts"]] = [checked_file(f, m["ts"]) for f in m.get("files") or []]
+        if not next_cursor or float(next_cursor) >= last or float(next_cursor) <= float(cursor or 0):
+            return found
+        cursor = next_cursor
 
 def files_dir(home, reg_id=None):
     return state_path(home, "files" if reg_id is None else os.path.join("files", reg_id))

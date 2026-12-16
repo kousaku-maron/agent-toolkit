@@ -463,7 +463,13 @@ class Attachments(Home):
                          ["F0LIAR", "F0NOTES", "F0SHOT"])
 
     def test_only_the_messages_that_woke_it_and_none_without_a_run(self):
-        self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
+        self.threads({ID: [PARENT, self.attach(1, ("F0OLD", "old.png", "image/png", 10)), msg(2, ALICE, "question?")]},
+                     files={"F0OLD": "old"})
+        self.assertTrue(self.precheck().returncode == 0)
+        self.ok("state.py", "handled", ID)
+        self.ok("state.py", "done")
+        self.threads({ID: [PARENT, self.attach(1, ("F0OLD", "old.png", "image/png", 10)), msg(2, ALICE, "question?"),
+                           msg(3, ALICE, "another?")]}, files={"F0OLD": "old"})
         r = self.run_script("slack.py", "files", ID)
         self.assertEqual(r.returncode, 1)
         self.assertIn("pending.json holds no messages", r.stderr)
@@ -483,11 +489,34 @@ class Attachments(Home):
         self.ok("state.py", "done")
         self.assertFalse(os.path.exists(os.path.join(self.home, "state", "hierophant-green", "files")))
 
-    def test_a_malformed_attachment_is_an_error_not_a_traceback(self):
+    def test_lists_the_attachments_from_the_message_before_the_new_ones_across_pages(self):
+        old = [msg(i, ALICE, f"old {i}") for i in range(1, 20)]
+        self.threads({ID: [PARENT] + old + [self.attach(30, ("F0SHOT", "shot.png", "image/png", 10))]},
+                     files={"F0SHOT": "PNG bytes"})
+        self.assertTrue(self.precheck().returncode == 0)
+        self.ok("state.py", "handled", ID)
+        self.ok("state.py", "done")
+        self.threads({ID: [PARENT] + old + [self.attach(30, ("F0SHOT", "shot.png", "image/png", 10))] +
+                      [self.attach(31 + i, (f"F0N{i}", f"n{i}.txt", "text/plain", 5)) for i in range(16)]},
+                     files=dict({"F0SHOT": "PNG bytes"}, **{f"F0N{i}": "notes" for i in range(16)}))
+        self.assertTrue(self.precheck().returncode == 0)
+        out = json.loads(self.ok("slack.py", "files", ID).stdout)
+        self.assertEqual(sorted(f["name"] for f in out["files"]), sorted(f"n{i}.txt" for i in range(16)))
+        cursors = [c["payload"]["cursor"] for c in self.calls("list_files")]
+        self.assertEqual(cursors[0], msg(30, ALICE)["ts"])  # the message before the first new one
+        self.assertEqual(len(cursors), 2)
+
+    def test_a_failed_or_malformed_listing_fails_and_saves_nothing(self):
         self.threads({ID: [PARENT, dict(msg(1, ALICE), files=[{"name": "no id"}])]})
-        r = self.precheck()
-        self.assertNotIn("Traceback", r.stderr)
-        self.assertIn("lists a malformed file", self.state("progress.json")[ID]["error"])
+        self.assertTrue(self.precheck().returncode == 0)
+        r = self.run_script("slack.py", "files", ID)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("lists a malformed file", r.stderr)
+        self.fail_op("list_files", kind="rate_limited", message="ratelimited")
+        r = self.run_script("slack.py", "files", ID)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("rate_limited", r.stderr)
+        self.assertEqual(self.calls("read_file"), [])
 
 
 class ReplyToOwner(Home):

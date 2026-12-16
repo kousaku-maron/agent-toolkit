@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Reads and answers a registered thread through the configured adapter. The agent's only way to post.
 
-    slack.py [--home DIR] read <id>                     the whole thread: {"messages": [{"ts", "user", "text",
-                                                        "files"}], "complete"}, from the thread's mirror after reading
+    slack.py [--home DIR] read <id>                     the whole thread: {"messages": [{"ts", "user", "text"}],
+                                                        "complete"}, from the thread's mirror after reading
                                                         into it what is newer, PAGE messages at a time
     slack.py [--home DIR] files <id>                    saves the attachments of the messages that woke you (pending
-                                                        `new`) under state/hierophant-green/files/<id>/:
+                                                        `new`), as the adapter's list_files names them, under
+                                                        state/hierophant-green/files/<id>/:
                                                         {"files": [{"ts", "name", "mime_type", "path"}],
                                                         "skipped": [{"ts", "name", "mime_type", "reason"}]}.
                                                         Images, PDFs, and text up to 10 MB; state.py done deletes them
@@ -13,8 +14,8 @@
                                                         marks it handled up to the messages that woke you
 
 read prints "complete": false when Slack's rate limit stopped it; run it again a minute later and it goes on
-where it stopped. post refuses unless hierophant.post_refusal allows the thread, and the adapter checks again right
-before it sends. Exit 0 done; 1 refused or failed (nothing is marked handled); 2 usage.
+where it stopped. files fails when listing the attachments fails, such as for the rate limit; run it again too.
+post refuses unless hierophant.post_refusal allows the thread, and the adapter checks again right before it sends. Exit 0 done; 1 refused or failed (nothing is marked handled); 2 usage.
 """
 import json
 import os
@@ -37,6 +38,7 @@ def keep_alive(home):
         pass
 READ_PAGES = 100
 UNSAFE_NAME = re.compile(r"[^\w.\- ]+")
+MAX_NAME = 80  # characters of a saved file's name, the end kept for its extension; 80 Japanese ones fit in 255 bytes
 
 
 def woke_messages(home, reg_id):
@@ -48,17 +50,20 @@ def woke_messages(home, reg_id):
 
 
 def save_files(home, reg, messages):
-    """Saves each attachment the agent can read through the adapter's read_file, into a folder emptied first."""
+    """Saves each attachment of these messages that the agent can read, as the adapter's list_files names them,
+    through its read_file, into a folder emptied first."""
     folder = hierophant.files_dir(home, reg["id"])
     shutil.rmtree(folder, ignore_errors=True)
     cfg = hierophant.load_config(home)
     saved, skipped = [], []
-    for m in messages:
-        for f in m.get("files") or []:
-            row = {"ts": m["ts"], "name": f["name"], "mime_type": f["mime_type"]}
+    listed = hierophant.attachments(home, cfg, reg, messages) if messages else {}
+    for ts in sorted(listed, key=float):
+        for f in listed[ts]:
+            row = {"ts": ts, "name": f["name"], "mime_type": f["mime_type"]}
             reason = hierophant.file_skip(f)
             if not reason:
-                name = UNSAFE_NAME.sub("_", f["name"]).lstrip(".") or "file"
+                keep_alive(home)  # each file starts Codex and downloads, so a long list must not look dead
+                name = UNSAFE_NAME.sub("_", f["name"]).lstrip(".")[-MAX_NAME:] or "file"
                 path = os.path.join(folder, f["id"], name)
                 try:
                     hierophant.run_adapter(home, cfg, reg, "read_file", {"file_id": f["id"], "path": path,

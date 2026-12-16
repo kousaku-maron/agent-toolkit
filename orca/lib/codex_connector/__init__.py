@@ -114,7 +114,9 @@ class AppServer:
                     continue
         return []
 
-    def _call(self, tool, args):
+    def call_tool_full(self, tool, args):
+        """Calls a codex_apps tool and returns (its text content, its structuredContent or None); a tool error
+        raises ToolError."""
         if self._thread is None:
             started = self._request("thread/start", {"ephemeral": True, "cwd": tempfile.gettempdir()})
             self._thread = started["thread"]["id"]
@@ -127,15 +129,7 @@ class AppServer:
 
     def call_tool(self, tool, args):
         """Calls a codex_apps tool and returns its text content; a tool error raises ToolError."""
-        return self._call(tool, args)[0]
-
-    def call_tool_structured(self, tool, args):
-        """Calls a codex_apps tool and returns its structuredContent, such as the download_url of a file a tool
-        read; a tool error, or an answer with none, raises ToolError."""
-        structured = self._call(tool, args)[1]
-        if not isinstance(structured, dict):
-            raise ToolError(f"{tool}: no structuredContent in its answer")
-        return structured
+        return self.call_tool_full(tool, args)[0]
 
     def close(self):
         if self._p.poll() is None:

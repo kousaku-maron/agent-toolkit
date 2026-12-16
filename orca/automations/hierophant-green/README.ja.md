@@ -44,7 +44,7 @@
 
 - 答えるべき書き込みに1つの返信で答える。聞かれたことにだけ端的に答え、Bot や AI の存在には触れない。自分の書き込みは、そのスレッドで `reply_to_owner` が有効なとき（既定は無効）だけ、エージェントを起こし、答える対象になる。無効なら、自分が書いた質問はほかの人に向けたものと見なす。
 - オーナーの判断が要ること、記録にないこと、日程の約束、分担の変更には、確認して後ほど回答するとだけ返す。そのうえで、質問をスレッドの Orca item に Needs you として書く。
-- 新しい書き込みに付いた画像、PDF、テキストファイル（それぞれ 10 MB まで）の中身を見る。`slack.py files` が `state/hierophant-green/files/<id>/` に保存し、エージェントが読み、`state.py done` が回の終わりに消す。ほかの型や大きすぎるファイルは飛ばし、それに頼る質問は記録にないこととして答える。
+- 新しい書き込みに付いた画像、PDF、テキストファイル（それぞれ 10 MB まで）の中身を見る。`slack.py files` がその書き込みの添付を adapter に聞いて `state/hierophant-green/files/<id>/` に保存し、エージェントが読み、`state.py done` が回の終わりに消す。ほかの型や大きすぎるファイルは飛ばし、それに頼る質問は記録にないこととして答える。
 - 分からず、登録に相談先の Bot があれば、その Bot に聞き、返事が来てから答える。待つあいだ（2 時間）、precheck はそのスレッドでエージェントを起こさない。
 - 登録が期限で切れたら、スレッドの Orca item で一度だけ知らせる。
 - スレッドを読めずに登録が止まったら、スレッドの Orca item を Needs you にして、エラーと再開のしかたを一度だけ知らせる。
@@ -118,7 +118,8 @@ Slack の読み書きはすべて、スレッドの Slack の連携の adapter �
 | Op | 入力 | 出力 |
 |---|---|---|
 | `own_user` | `{"workspace", "channel", "thread_ts", "url", "link_name"}` | `{"user"}`。adapter が読み書きに使うアカウントの Slack の user id。precheck は Slack の連携ごとに1回だけ聞き、このユーザーを自分として扱う |
-| `read_thread` | `{"workspace", "channel", "thread_ts", "url", "link_name", "cursor", "limit"}` | `{"messages": [{"ts", "user", "text", "files"}], "next_cursor"}`。ts が `cursor` より新しい書き込みを古い順に `limit` 件まで（`""` なら最初から）。`next_cursor` は続きを読むときの ts で、終わりなら `""`。`files` は書き込みの添付で、`[{"id", "name", "mime_type", "size"}]`（`size` はバイト数か `null`）。添付のない書き込みでは省いてよい |
+| `read_thread` | `{"workspace", "channel", "thread_ts", "url", "link_name", "cursor", "limit"}` | `{"messages": [{"ts", "user", "text"}], "next_cursor"}`。ts が `cursor` より新しい書き込みを古い順に `limit` 件まで（`""` なら最初から）。`next_cursor` は続きを読むときの ts で、終わりなら `""` |
+| `list_files` | `read_thread` と同じ | `{"messages": [{"ts", "files": [{"id", "name", "mime_type", "size"}]}], "next_cursor"}`。同じ書き込みの添付を、Slack が持つ一覧から返す。投稿者が打てる本文からは取らない。`size` はバイト数か `null` |
 | `read_file` | `{"workspace", "channel", "thread_ts", "url", "link_name", "file_id", "path", "max_bytes"}` | `{"name", "mime_type", "size"}`。ファイルの中身を `path` に書く。`max_bytes` を超えるファイルは kind `too_large` で失敗する |
 | `post_reply` | `{"workspace", "channel", "thread_ts", "url", "link_name", "text"}` | `{"ok": true, "ts"}`。返信の ts。Slack の答えに ts がなければ `""` で、そのときは投稿した時刻までの書き込みをすべて答えたものとする |
 
@@ -126,7 +127,7 @@ Slack の読み書きはすべて、スレッドの Slack の連携の adapter �
 
 | Adapter | 投稿の名義 | 使うもの |
 |---|---|---|
-| `codex`（`scripts/slack_codex.py`） | 自分 | `orca/lib/codex_connector` 経由で、Codex の Slack コネクターの `slack.slack_read_user_profile`（自分のプロフィールを `response_format: detailed` で読み、`User ID` の行を使う）、`slack.slack_read_thread`（`oldest` と `limit` つき）、`slack.slack_read_file`、`slack.slack_send_message`。Codex は1ページごとに起動する。返信の ts は、ツールの答えにある ts かメッセージのリンクから取る。書き込みの添付は、その `Files:` の行から取る。`read_file` は、テキストファイルなら `slack_read_file` の答えの中身を、それ以外は答えにある署名付きの `download_url`（Slack のトークンは要らない）から取る |
+| `codex`（`scripts/slack_codex.py`） | 自分 | `orca/lib/codex_connector` 経由で、Codex の Slack コネクターの `slack.slack_read_user_profile`（自分のプロフィールを `response_format: detailed` で読み、`User ID` の行を使う）、`slack.slack_read_thread`（`oldest` と `limit` つき）、`slack.slack_read_file`、`slack.slack_send_message`。Codex は1ページごとに起動する。返信の ts は、ツールの答えにある ts かメッセージのリンクから取る。`list_files` はスレッドを `include_structured_content` つきで読み、書き込みごとの `files` を Slack のデータから取る。本文の `Files:` の行は誰でも打てるため。`read_file` は、テキストファイルなら `slack_read_file` の答えの中身を、それ以外は答えにある署名付きの `download_url`（Slack のトークンは要らない）から取る |
 
 adapter の `post_reply` は、送る直前に `post_refusal` を呼ばなければならない。`codex` adapter はそうしている。独自のコネクターで Slack に投稿する Bot は、そのコネクターのガードから同じ判定を呼べる。
 

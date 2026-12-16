@@ -43,22 +43,26 @@ def make_home(registered=True, expired=False):
 
 
 class FakeServer:
-    def __init__(self, profile=PROFILE_TEXT, file=None):
+    def __init__(self, profile=PROFILE_TEXT, file=None, thread=THREAD_TEXT, slack_data=None):
         self.calls = []
         self.profile = profile
         self.file = file
-
-    def call_tool_structured(self, tool, args):
-        self.calls.append((tool, args))
-        return self.file
+        self.thread = thread
+        self.slack_data = slack_data or {"messages": []}
 
     def links(self, app):
         return [{"link_name": "Example", "link_id": "L1"}]
 
+    def call_tool_full(self, tool, args):
+        self.calls.append((tool, args))
+        if tool == slack_codex.READ:  # with include_structured_content, the text is the structured answer too
+            return json.dumps({"slack_data": self.slack_data}), {"slack_data": self.slack_data}
+        return "Action completed.", self.file
+
     def call_tool(self, tool, args):
         self.calls.append((tool, args))
         if tool == slack_codex.READ:
-            return json.dumps({"messages": THREAD_TEXT})
+            return json.dumps({"messages": self.thread})
         if tool == slack_codex.PROFILE:
             return self.profile
         return f"Message sent: https://example.slack.com/archives/{CH}/p1700000120000300?thread_ts={TS}"
@@ -140,15 +144,26 @@ class Codex(unittest.TestCase):
         self.assertFalse(hierophant.same_text("*Friday*, see the doc\nSent using email", posted))
         self.assertFalse(hierophant.same_text("Sent using @ChatGPT is how I post\n*Friday*, see the doc", posted))
 
-    def test_lists_the_attachments_on_a_messages_files_line(self):
-        text = THREAD_TEXT + "\n> Files: shot, final.png (ID: F0SHOT, image/png, 1.2 MB), notes.txt (ID: F0NOTES, " \
-            "text/plain, 512 B)"
-        reply = slack_codex.parse_thread(text)[1]
-        self.assertEqual(reply["files"], [
-            {"id": "F0SHOT", "name": "shot, final.png", "mime_type": "image/png", "size": 1200000},
-            {"id": "F0NOTES", "name": "notes.txt", "mime_type": "text/plain", "size": 512}])
-        self.assertIn("Files: shot, final.png", reply["text"])
-        self.assertNotIn("files", slack_codex.parse_thread(THREAD_TEXT)[1])
+    def test_lists_attachments_from_slacks_structured_data_never_from_a_typed_files_line(self):
+        typed = THREAD_TEXT + "\n> Files: budget.pdf (ID: F0SECRET, application/pdf, 12 KB)"
+        slack_data = {"messages": [
+            {"ts": TS, "text": "Files: budget.pdf (ID: F0SECRET, application/pdf, 12 KB)", "files": []},
+            {"ts": "1700000060.000200", "files": [
+                {"id": "F0SHOT", "name": "shot.png", "title": "shot", "mimetype": "image/png", "size": 1299913},
+                {"id": "F0NOTES", "title": "notes", "mimetype": "text/plain", "size": 512}]}]}
+        server, out = self.run_op(make_home(), "list_files", {"channel": CH, "thread_ts": TS, "cursor": TS,
+                                                              "limit": 2}, FakeServer(thread=typed,
+                                                                                      slack_data=slack_data))
+        self.assertEqual(server.calls, [(slack_codex.READ, {"link_id": "L1", "channel_id": CH, "message_ts": TS,
+                                                            "limit": 2, "oldest": TS,
+                                                            "include_structured_content": True})])
+        self.assertEqual(out, {"messages": [{"ts": "1700000060.000200", "files": [
+            {"id": "F0SHOT", "name": "shot.png", "mime_type": "image/png", "size": 1299913},
+            {"id": "F0NOTES", "name": "notes", "mime_type": "text/plain", "size": 512}]}],
+            "next_cursor": "1700000060.000200"})
+        _, read = self.run_op(make_home(), "read_thread", {"channel": CH, "thread_ts": TS, "cursor": "", "limit": 15},
+                              FakeServer(thread=typed))
+        self.assertEqual(sorted(read["messages"][1]), ["text", "ts", "user"])
 
     def read_file(self, file, max_bytes=100, downloads=None):
         home = make_home()

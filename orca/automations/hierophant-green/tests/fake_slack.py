@@ -6,7 +6,8 @@
 The fixture holds "threads" ({"<channel>-<thread_ts>": [{"ts", "user", "text"}]}) and "fail" ({op: {"kind",
 "message", "skip", "times"}}: after `skip` more calls succeed, the op fails `times` times, or always). Each
 call is appended to the log as {"op", "payload"}. own_user returns the fixture's "owner" (default "UOWNER").
-read_thread returns up to `limit` messages newer than `cursor`, as Slack pages. post_reply appends the reply to the
+read_thread returns up to `limit` messages newer than `cursor`, as Slack pages, and list_files the same page as
+[{"ts", "files"}], from each message's "files". post_reply appends the reply to the
 thread as "UOWNER", as the owner's account posts, and returns its ts unless "no_ts" is true. read_file writes the
 fixture's "files" ({"<file id>": "<content>"}) entry to `path`, or fails with "too_large" when it is over `max_bytes`.
 """
@@ -51,10 +52,12 @@ def main(argv):
         print(json.dumps({"name": payload["file_id"], "mime_type": "", "size": len(content)}))
         return 0
     key = f"{payload['channel']}-{payload['thread_ts']}"
-    if op == "read_thread":
+    if op in ("read_thread", "list_files"):
         newer = [m for m in fx["threads"].get(key, []) if float(m["ts"]) > float(payload["cursor"] or 0)]
         page = newer[:payload["limit"]]
         more = len(newer) > len(page)
+        if op == "list_files":
+            page = [{"ts": m["ts"], "files": m.get("files", [])} for m in page]
         print(json.dumps({"messages": page, "next_cursor": page[-1]["ts"] if more else ""}))
         return 0
     if op == "post_reply":
