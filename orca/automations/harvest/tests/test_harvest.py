@@ -858,8 +858,6 @@ class FixStatusTest(FixStatusHome):
         self.assertEqual((ev["action"], ev["cause"]), ("ask", "owner_changed"))
         self.assertEqual(len(self.writes()), 1)
 
-    # precheck.plan_fixes compares times in whole seconds; the model compares first_seen tokens
-    @unittest.expectedFailure
     def test_an_answer_given_in_the_second_the_drift_came_back_does_not_carry_over(self):
         self.edit("In review", OWNER)
         key = f"status_mismatch:{T1}:draft:In review"
@@ -870,7 +868,8 @@ class FixStatusTest(FixStatusHome):
         self.edit("In review", OWNER)  # and comes back: a new drift, a new question
         self.events()
         decisions = self.read("decisions")  # as when all of it happens within one second
-        decisions["fixes"][key]["at"] = self.read("seen")["drifts"][key]["first_seen"]
+        decisions["fixes"][key]["at"] = (datetime.datetime.now(datetime.timezone.utc)
+                                         .replace(microsecond=0).isoformat())
         with open(os.path.join(self.state, "decisions.json"), "w", encoding="utf-8") as f:
             json.dump(decisions, f)
         self.events()
@@ -1671,7 +1670,7 @@ class HookTest(HookHome):
         self.ledger("none", f"{REPO}#3")
         self.precheck_dying_after("seen.json:2")  # seen.json drops the drift; observed.json does not say it was told
         os.utime(os.path.join(self.state, "pending.json"), (time.time() - 30 * 60,) * 2)
-        self.ledger("unlink", f"{REPO}#3")  # the same drift comes back, with a new first_seen
+        self.ledger("unlink", f"{REPO}#3")  # the same drift comes back, a new occurrence
         events = self.events()
         self.assertIn(f"hook_outdated:{run}", events)
         self.assertNotIn(f"hook_due:{run}", events)
@@ -1811,7 +1810,7 @@ class DetectTest(HookSteps, BotHome):
         self.assertEqual((ev["drift"]["key"], ev["drift"]["ticket"]["id"], ev["drift"]["items"][0]["key"]),
                          (self.key, T1, f"{REPO}#2"))
         self.assertEqual(ev["drift"]["links"][f"{REPO}#2"]["by"], "url")
-        self.assertEqual(ev["detected_at"], self.read("seen")["drifts"][self.key]["first_seen"])
+        self.assertEqual(ev["occurrence"], self.read("seen")["drifts"][self.key]["occurrence"])
         self.assertNotIn("answer", ev)
         self.assertEqual(self.events(), {})  # told once
         self.assertIsNone(self.read("decisions"))  # recorded only when the agent starts it
@@ -1820,8 +1819,8 @@ class DetectTest(HookSteps, BotHome):
         self.claim()
         self.assertEqual(json.loads(self.ledger("hook-start", run).stdout), {"run": run, "resume": False})
         recorded = self.read("decisions")["hooks"][run]
-        self.assertEqual((recorded["hook"], recorded["drift"], recorded["first_seen"], recorded["view"]["key"]),
-                         ("add-pr-link", self.key, ev["detected_at"], self.key))
+        self.assertEqual((recorded["hook"], recorded["drift"], recorded["occurrence"], recorded["view"]["key"]),
+                         ("add-pr-link", self.key, ev["occurrence"], self.key))
         self.add_link()
         self.done(run, ok=True, summary="added PR 2 to the ticket")
         self.script("state.py", "release")
@@ -1907,7 +1906,7 @@ class DetectTest(HookSteps, BotHome):
         [told] = self.read("pending")["events"]
         os.utime(os.path.join(self.state, "pending.json"), (time.time() - 30 * 60,) * 2)
         self.assertEqual(list(self.events()), [told["key"]])
-        self.assertEqual(self.read("seen")["drifts"][self.key]["first_seen"], told["detected_at"])
+        self.assertEqual(self.read("seen")["drifts"][self.key]["occurrence"], told["occurrence"])
         self.assertEqual(self.events(), {})
 
     def test_a_hook_the_agent_ran_after_its_precheck_died_is_not_told_again(self):
@@ -1916,7 +1915,7 @@ class DetectTest(HookSteps, BotHome):
         self.run_hook(ev["run"], ok=False, error="the ticket is locked")
         self.script("state.py", "release")
         self.assertEqual(self.events(), {})
-        self.assertEqual(self.read("seen")["drifts"][self.key]["first_seen"], ev["detected_at"])
+        self.assertEqual(self.read("seen")["drifts"][self.key]["occurrence"], ev["occurrence"])
         self.assertEqual(self.events(), {})
 
     def test_a_drift_that_comes_back_after_a_run_saw_it_gone_runs_again_though_its_run_is_recorded(self):

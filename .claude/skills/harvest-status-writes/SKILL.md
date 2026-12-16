@@ -87,10 +87,10 @@ The header of `HarvestStatus.tla` maps each action to the code. Code that the mo
 - `orca/automations/harvest/scripts/notion_adapter.py`: `Notion.history`, `Notion.set_status`
 - `orca/lib/notion_codex.py`: `NotionSession.version_changes`
 
-Sync commit: `a62b7c8` ("Keep a write pending when its failure may have landed"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
+Sync commit: `5e6c6bd` (#124, which keeps a write pending when its failure may have landed). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
 
 ```bash
-git log --oneline a62b7c8..HEAD -- orca/automations/harvest/scripts/ orca/lib/notion_codex.py
+git log --oneline 5e6c6bd..HEAD -- orca/automations/harvest/scripts/ orca/lib/notion_codex.py
 ```
 
 Every commit this prints may need the model updated.
@@ -138,7 +138,7 @@ If the real code does not do what the path says, the model is wrong until you pr
 - Unknown causes other than an unreadable version history: a new ticket, an unknown owner, and a history that does not reach back to the last run (one call reads at most 7 days).
 - Incomplete scope reads, the baseline run, `--dry-run`, `--shadow`, `ignore` actions, and `busy` (it only delays a run).
 - The agent's own steps: claiming `pending.json`, Orca items, and telling an outdated answer once. A committed `ask` event is an open ask. The code keeps the `asked` mark after an answer, so the owner can answer the same drift again and the last answer counts; the model takes one answer per ask.
-- `first_seen` is a token, not a time. An answer counts when it was given to the `seen.json` entry the run read. In the code, it counts when its time is at or after that entry's `first_seen`.
+- An occurrence is a token, as in the code (`seen.json`'s `occurrence`, a random id for each new drift). An answer counts when its `occurrence` is that of the `seen.json` entry the run read.
 - The version history is a sequence of property edits, and a time is its length then. The run's `read_at` is the length when it reads the view, with no skew between this machine's clock and Notion's. A write's record time is taken as late as the run's last step, a superset of the moment between the write and `stamp()` in which the code can miss an edit.
 - One ticket. The code reads the history once for each distinct record time a run needs, so each ticket's row starts at its own record's time, as in the model. Notion merges a row's editors over the whole range of a call, so one call from the earliest time would add editors from before a ticket's own record.
 - Edits to the page body are not in the version history of a data source, so the model has none.

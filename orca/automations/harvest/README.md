@@ -180,14 +180,14 @@ An `after_write` hook runs when harvest's own status write lands (see [Fixing ti
 
 A `detect` hook runs when harvest finds a new drift of its kinds, without asking you. The drift is not put on an Orca item: the hook runs in its place. Use it for work you would always choose, such as adding a missing PR link to a ticket.
 
-- The run that first sees the drift tells the agent `hook_due` once for each `detect` hook of its kind, with the `drift` and the time it was first seen (`detected_at`) in place of `answer`. Its run id comes from the drift and that time, so one appearance of a drift runs a hook at most once. A drift that goes away and comes back is a new appearance and runs the hook again.
+- The run that first sees the drift tells the agent `hook_due` once for each `detect` hook of its kind, with the `drift` and its `occurrence` in place of `answer`. Its run id comes from the drift and its occurrence, so one appearance of a drift runs a hook at most once. A drift that goes away and comes back is a new appearance and runs the hook again.
 - Only new drift runs a hook, as with `fix_status: auto`. A drift there before you add the hook, or recorded by the baseline, stays as it is. The drift's `actions` entry does not matter: an `ignore` kind runs its hooks too.
 - A drift whose items are linked by AI never runs a hook, since you have not confirmed the link; it is told to you as before. `pr_link_missing` already leaves out PRs linked by AI, so for it this changes nothing.
 - The agent starts the run with `ledger.py hook-start <run>`, which records it in `decisions.json`, and it runs as any other hook run, with `resume` and `done` as in [Hooks](#hooks).
 - A hook that fails is told to you once on the case's Orca item, and never runs again for that appearance.
 - When the hook ends ok and the drift is still there on the next run, the drift is told to you once, with `hook_run` (`run`, `hook`, `result`). That run reads the ticket's body again first (see [Hooks](#hooks)).
 - A `then` hook after it waits for your choice, as after an `answer` hook.
-- A run that dies after `pending.json` and before `seen.json` tells nothing new: the next run takes the drift's first time from the `hook_due` still waiting, or from the run the agent already recorded in `decisions.json`. It tells the two cases apart by the time each run began reading: the `hook_due` keeps its run's as `told_at`, and `seen.json` keeps that of the run that last saved it as `saved_at`. A drift told after `saved_at` was never saved; one told before it was saved, went away, and came back.
+- A run that dies after `pending.json` and before `seen.json` tells nothing new: the next run takes the drift's `occurrence` from the `hook_due` still waiting, or from the run the agent already recorded in `decisions.json`. It tells the two cases apart by the time each run began reading: the `hook_due` keeps its run's as `told_at`, and `seen.json` keeps that of the run that last saved it as `saved_at`. A drift told after `saved_at` was never saved; one told before it was saved, went away, and came back.
 - As for any hook, an event of a run the agent claimed and did not start comes back after 60 minutes, even if the drift went away in the meantime. A `detect` skill checks whether its work is already done before it acts.
 
 ## Ignored setters
@@ -397,7 +397,7 @@ Two kinds of event are about hook runs, not drifts:
  "reason": "the drift went away or changed before the hook ran; nothing was run"}
 ```
 
-A `detect` hook's `hook_due` has the time its drift was first seen (`detected_at`) and the time the run that told it began reading (`told_at`) in place of `answer`:
+A `detect` hook's `hook_due` has its drift's `occurrence` and the time the run that told it began reading (`told_at`) in place of `answer`:
 
 ```json
 {"key": "hook_due:h23456789abcd", "kind": "hook_due", "action": "run", "run": "h23456789abcd",
@@ -408,7 +408,7 @@ A `detect` hook's `hook_due` has the time its drift was first seen (`detected_at
            "items": [{"key": "example-org/example-app#34", "url": "...", "title": "...", "state": "OPEN",
                       "pr_state": "open", "base": "main"}],
            "links": {"example-org/example-app#34": {"ticket": "3f2a...", "by": "url", "route": "item_body"}}},
- "detected_at": "2026-12-14T01:00:00+00:00", "told_at": "2026-12-14T01:00:00.412+00:00"}
+ "occurrence": "9b1d4c2e7f3a4b6d8e0f1a2b3c4d5e6f", "told_at": "2026-12-14T01:00:00.412+00:00"}
 ```
 
 An `after_write` hook's `hook_due` has `writes` and the time they returned (`written_at`) in place of `drift` and `answer`:
@@ -433,10 +433,10 @@ All in `state/harvest/`. Each file has one writer.
 
 | File | Written by | Holds |
 |---|---|---|
-| `decisions.json` | `ledger.py` only | Your links and `none`s, the AI's links, AI links you rejected, your answers on fixing a status with the status and `set_to` you were asked about, and the hook runs (`hooks`: the hook, the drift with its `first_seen` and `subject` (an answer or a `detect` run), or the `writes` of an `after_write` run, your note, the parent run, the drift view it started on (`view`), and when it started, finished, and with what result) |
+| `decisions.json` | `ledger.py` only | Your links and `none`s, the AI's links, AI links you rejected, your answers on fixing a status with the drift's `occurrence` and the status and `set_to` you were asked about, and the hook runs (`hooks`: the hook, the drift with its `occurrence` and `subject` (an answer or a `detect` run), or the `writes` of an `after_write` run, your note, the parent run, the drift view it started on (`view`), and when it started, finished, and with what result) |
 | `observed.json` | the precheck only | URL links, a cache of issues and PRs, `find_by_url` results, the GitHub URLs in ticket bodies, the items the AI has tried, the status of each ticket the run saw or wrote, each status write (`writes`), the writes a run has sent but not yet recorded (`pending`), the owner's answers it already said were outdated (`outdated`), the hook runs it told the agent about (`hooks`), the `detect` runs it told, and whether it told their drift after an ok run (`detect`), and the done hook runs whose tickets it read again (`reread`) |
 | `precheck.lock` | the precheck only | The lock that keeps a second precheck run from starting |
-| `seen.json` | the precheck only | When the run that saved it began reading (`saved_at`), the drift there is now, when each was first seen, the link of its case's Orca item (`subject`), and a status drift's cause with the status and `set_to` it was found with |
+| `seen.json` | the precheck only | When the run that saved it began reading (`saved_at`), the drift there is now, each with its `occurrence` (an id that is new each time the drift appears), the link of its case's Orca item (`subject`), and a status drift's cause with the status and `set_to` it was found with |
 | `pending.json` | the precheck | The events of one run, waiting for the agent |
 | `processing.json` | `state.py claim` | The events the agent is working on |
 | `stop.json` | the precheck | Why it stopped, and whether the agent told you |

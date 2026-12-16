@@ -28,7 +28,7 @@ hook-start keeps the drift view of the run's hook_due event (from processing.jso
 after_hook run is told, and marks processing.json as worked on from now. On a done run it prints the result.
 An after_write run is told by the precheck that wrote and recorded by its first hook-start, from that event's
 writes; an after_hook run after it carries those writes in place of a drift. A detect run is told by the precheck
-that found its drift new and recorded by its first hook-start, with the drift and its first_seen.
+that found its drift new and recorded by its first hook-start, with the drift and its occurrence.
 <result JSON> is {"ok": bool, "summary"?, "link"?: {"item", "ticket"}, "draft"?, "error"?}; a link is recorded as
 the owner's.
 """
@@ -80,13 +80,16 @@ def import_links(state, decisions, path):
 
 
 def answer_fix(state, decisions, answer, key):
-    """Records the owner's answer to an ask event with the status and set_to it asked about (from seen.json). The
-    precheck writes on its next run only while that drift is there with that status and set_to."""
-    asked = (((harvest.read_json(state.seen) or {}).get("drifts") or {}).get(key) or {}).get("fix")
+    """Records the owner's answer to an ask event with the drift's occurrence and the status and set_to it asked about
+    (from seen.json). The precheck writes on its next run only while that occurrence is there with that status and
+    set_to."""
+    seen = ((harvest.read_json(state.seen) or {}).get("drifts") or {}).get(key) or {}
+    asked = seen.get("fix")
     if not asked or not asked.get("asked"):
         print(f"{key} is not an open {' or '.join(harvest.FIXABLE)} drift the owner was asked to fix", file=sys.stderr)
         return 2
-    record = {"answer": answer, "status": asked["status"], "set_to": asked["set_to"], "at": harvest.now_iso()}
+    record = {"answer": answer, "status": asked["status"], "set_to": asked["set_to"], "occurrence": seen["occurrence"],
+              "at": harvest.now_iso()}
     decisions.setdefault("fixes", {})[key] = record
     harvest.write_json(state.decisions, decisions)
     print(json.dumps(dict(record, key=key), ensure_ascii=False))
@@ -95,7 +98,7 @@ def answer_fix(state, decisions, answer, key):
 
 def answer_hook(home, state, decisions, target, name, note=""):
     """Records the owner's choice of a hook: for an answer hook, on an open drift (target is its event key), with
-    the drift's first_seen; for an after_hook hook, after the run (target) whose hook's `then` names it, once that
+    the drift's occurrence; for an after_hook hook, after the run (target) whose hook's `then` names it, once that
     run is done with ok."""
     try:
         cfg = harvest.load_config(home)
@@ -118,8 +121,8 @@ def answer_hook(home, state, decisions, target, name, note=""):
         if not seen:
             print(f"{target} is not an open drift", file=sys.stderr)
             return 2
-        rid = harvest.hook_run_id(name, target, seen["first_seen"])
-        record = {"hook": name, "drift": target, "first_seen": seen["first_seen"], "subject": seen["subject"]}
+        rid = harvest.hook_run_id(name, target, seen["occurrence"])
+        record = {"hook": name, "drift": target, "occurrence": seen["occurrence"], "subject": seen["subject"]}
     else:
         parent = runs.get(target)
         if parent is None or harvest.hook_phase(parent) != harvest.DONE or not parent["result"].get("ok"):
@@ -130,7 +133,7 @@ def answer_hook(home, state, decisions, target, name, note=""):
             print(f"{parent['hook']} is not followed by {name} (then: {then or 'none'})", file=sys.stderr)
             return 2
         rid = harvest.hook_run_id(name, target)
-        record = dict({k: parent[k] for k in ("drift", "first_seen", "writes") if k in parent}, hook=name,
+        record = dict({k: parent[k] for k in ("drift", "occurrence", "writes") if k in parent}, hook=name,
                       parent=target, subject=parent["subject"])
     if rid not in runs:
         runs[rid] = dict(record, at=harvest.now_iso(), **({"note": note} if note else {}))
@@ -240,7 +243,7 @@ def told_run(state, rid):
         return {"hook": ev["hook"]["name"], "subject": ev["subject"], "writes": ev["writes"], "at": ev["written_at"]}
     if when == harvest.DETECT:
         return {"hook": ev["hook"]["name"], "subject": ev["subject"], "drift": ev["drift"]["key"],
-                "first_seen": ev["detected_at"], "told_at": ev["told_at"], "at": ev["detected_at"]}
+                "occurrence": ev["occurrence"], "told_at": ev["told_at"], "at": ev["told_at"]}
     return None
 
 

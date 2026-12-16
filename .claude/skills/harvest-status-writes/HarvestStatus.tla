@@ -108,10 +108,10 @@ FixCause(s, prev, prevAt, uncertain, ok, h) ==
 
 VARIABLES
     status, hist, gh,            \* Notion (hist: the version history) and GitHub
-    seen, seenOcc, nextOcc,      \* seen.json drifts: cause, and first_seen as a token
+    seen, seenOcc, nextOcc,      \* seen.json drifts: cause, and occurrence
     obsStatus, obsStatusAt,      \* observed.json statuses: the status and its `at`
     obsWrites, obsPending, obsAt, \* observed.json writes, its pending writes, and each one's `at`
-    fixes, fixesOcc, asked,      \* decisions.json fixes, and the first_seen each answered; open asks
+    fixes, fixesOcc, asked,      \* decisions.json fixes, and the occurrence each answered; open asks
     pc, r,                       \* each run's step and what it holds in memory
     crashes, statusEdits, propEdits,
     setBy,                       \* the people who set the status, when OncePerPerson
@@ -186,7 +186,7 @@ GitHubMoves ==
 
 \* ledger.answer_fix refuses a key that seen.json does not mark asked (precheck
 \* marks a drift's fix context asked when its ask event goes out) or no longer
-\* holds; the answer's `at` is after that drift's first_seen
+\* holds, and records the occurrence of that drift
 OwnerAnswers(k, a) ==
     /\ k \in asked /\ seen[k] # "-"
     /\ fixes' = [fixes EXCEPT ![k] = a]
@@ -266,7 +266,7 @@ ReadGitHub(i) ==
            gone   == \E j \in Keys : j # k /\ m.fixes[j] = "fix" /\ seenR[j] # "-" /\ wrote[j] = "-"
            done   == k # NoKey /\ wrote[k] # "-"
            \* an answer counts only for the drift it was given to: not for a new
-           \* drift, and not when given before the drift's first_seen
+           \* drift, and not when given to an earlier occurrence of it
            fix    == k # NoKey /\ ~new /\ m.fixes[k] = "fix" /\ m.fixesOcc[k] = m.seenOcc[k]
            write  == k # NoKey /\ ~done /\ (fix \/ (new /\ Mode(cause) = "auto"))
            outdtd == new /\ gone /\ ~write
@@ -412,7 +412,7 @@ CommitSeen(i) ==
     /\ pc[i] = "commitSeen"
     /\ LET m == r[i] IN
        /\ seen' = [k \in Keys |-> IF k = m.key /\ m.result # "deferred" THEN m.cause ELSE "-"]
-       \* first_seen: kept from the drift the run read, or now for a new one
+       \* occurrence: kept from the drift the run read, or a new one for a new drift
        /\ seenOcc' = [k \in Keys |-> IF k = m.key /\ m.result # "deferred"
                                      THEN (IF m.new THEN nextOcc ELSE m.occ) ELSE 0]
        /\ nextOcc' = IF m.key # NoKey /\ m.new /\ m.result # "deferred" THEN (nextOcc % 3) + 1 ELSE nextOcc
