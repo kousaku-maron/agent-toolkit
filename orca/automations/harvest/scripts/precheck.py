@@ -901,8 +901,9 @@ def settle(observed, found, history):
     - The status it wrote: written.
     - Another status than the one before it: someone changed it, before or after the write; taken as written, so
       undone makes the drift new again and its cause is decided anew.
-    - The status before it, with no edit to the ticket in the version history since the run began: never made,
-      with that status back. The drift's write record stays as it was before the write.
+    - The status before it, with no edit to the ticket in the version history since the run began: never made.
+      The drift's write record and the ticket's status record stay as the last run saved them, so a drift the dead
+      run found new is decided anew from the status before it, not from one that already shows it.
     - The status before it, edited since or with no version history to tell: the write may never have landed, or
       someone set it back. Its drift is uncertain: new again, with a status record that makes fix_cause say so
       instead of naming an editor.
@@ -919,9 +920,8 @@ def settle(observed, found, history):
             statuses[rec["ticket"]] = {"status": rec["status"], "at": rec["at"]}
             continue
         row, _ = model.changes_since(history(rec["at"]), t.id, rec["at"])
-        edited = row is None or bool(row["editors"])
-        statuses[rec["ticket"]] = dict({"status": rec["from"], "at": rec["at"]}, **({"uncertain": True} if edited else {}))
-        if edited:
+        if row is None or row["editors"]:
+            statuses[rec["ticket"]] = {"status": rec["from"], "at": rec["at"], "uncertain": True}
             uncertain.add(key)
     return dict(observed, writes=writes, statuses=statuses, pending=pending), uncertain
 

@@ -253,14 +253,15 @@ ReadNotion(i) ==
 \* ticket shows its status, or any status but the one before it (undone then
 \* takes it as set back), and the status record is then its status at its `at`.
 \* Otherwise the status before it comes back, and the drift keeps the write record
-\* it had before; when the version history shows an edit since the write's `at`,
-\* or cannot be read, the write is uncertain: it may never have landed.
+\* and the ticket the status record the last run saved; when the version history
+\* shows an edit since the write's `at`, or cannot be read, the write is
+\* uncertain: it may never have landed, and FixCause says so whatever the record.
 Landed(s, k) == s = SetTo(k[1]) \/ s # k[2]
 NotLanded(p, s) == {k \in p : ~Landed(s, k)}
 Uncertain(p, at, s, ok, h) == {k \in NotLanded(p, s) : ~ok \/ Editors(h, at[k]) # {}}
 Settled(w, p, s) == [k \in Keys |-> IF k \in p /\ Landed(s, k) THEN "done" ELSE w[k]]
 SettledStatus(p, at, s, prev, prevAt) ==
-    IF NotLanded(p, s) # {} THEN LET k == CHOOSE k \in NotLanded(p, s) : TRUE IN <<k[2], at[k]>>
+    IF NotLanded(p, s) # {} THEN <<prev, prevAt>>
     ELSE IF p # {} THEN LET k == CHOOSE k \in p : TRUE IN <<SetTo(k[1]), at[k]>>
     ELSE <<prev, prevAt>>
 
