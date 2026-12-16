@@ -188,7 +188,7 @@ hooks:
 - 失敗したフックは案件の Orca item でオーナーに 1 度伝え、その出現では二度と動かさない。
 - フックが ok で終わったのに、次の実行でもずれが残っていれば、`hook_run`（`run`、`hook`、`result`）を付けてずれを 1 度知らせる。その実行は先にチケットの本文を読み直す（[フック](#フック)を参照）。
 - その後の `then` のフックは、`answer` のフックの後と同じく、オーナーが選ぶまで待つ。
-- `pending.json` の後、`seen.json` の前に落ちた実行は、新しく何も伝えない。次の実行は、残っている `hook_due` か、エージェントが `decisions.json` にもう記録した実行から、ずれの `occurrence` を取る。2 つの場合は、実行が読み始めた時刻で見分ける。`hook_due` は伝えた実行の時刻を `told_at` に、`seen.json` は最後に保存した実行の時刻を `saved_at` に持つ。`saved_at` より後に伝えたずれは保存されておらず、それより前に伝えたずれは保存され、消えてからまた出たもの。
+- `pending.json` の後、`seen.json` の前に落ちた実行は、新しく何も伝えない。次の実行は、残っている `hook_due` か、エージェントが `decisions.json` にもう記録した実行から、ずれの `occurrence` を取る。2 つの場合は、実行が読み始めた時刻で見分ける。`hook_due` は伝えた実行の時刻を `told_at` に、`seen.json` は最後に書いた実行の時刻を `saved_at` に持つ。実行が `pending.json` の前に、消えたずれと新しいずれを外して書いただけのときも同じ。その実行かそれより後に伝えたずれは保存されておらず、それより前に伝えたずれは、保存されたか消えたと見られた後に、また出たもの。
 - ほかのフックと同じく、エージェントが受け取って始めなかった実行のイベントは、その間にずれが消えていても 60 分後にまた届く。`detect` のスキルは、もう済んでいないかを確かめてから動く。
 
 ## 黙る相手
@@ -437,7 +437,7 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
 | `decisions.json` | `ledger.py` だけ | オーナーの結びつきと `none`、AI の結びつき、オーナーが退けた AI の結びつき、ステータスを直すかのオーナーの答え（聞いたずれの `occurrence`、聞いたときのステータスと `set_to` 付き）、フックの実行（`hooks`。フック、ずれとその `occurrence` と `subject`（`answer` か `detect` の実行）か `after_write` の実行の `writes`、オーナーの補足、親の実行、始めたときのずれ（`view`）、始めた時刻と終えた時刻と結果） |
 | `observed.json` | precheck だけ | URL の結びつき、issue・PR のキャッシュ、`find_by_url` の結果、チケット本文の GitHub URL、AI が試した item、実行が見たか書いたチケットごとのステータス、ステータスの書き込み（`writes`）、送ったがまだ記録していない書き込み（`pending`）、古くなったと伝え済みのオーナーの答え（`outdated`）、エージェントに伝え済みのフックの実行（`hooks`）、伝え済みの `detect` の実行と、ok で終わった後にずれを知らせたか（`detect`）、チケットを読み直し済みの終わったフックの実行（`reread`） |
 | `precheck.lock` | precheck だけ | 2 本目の precheck を動かさないためのロック |
-| `seen.json` | precheck だけ | 保存した実行が読み始めた時刻（`saved_at`）、今あるずれと、それぞれの `occurrence`（ずれが現れるたびに新しくなる id）、案件の Orca item がリンクするもの（`subject`）、ステータスのずれの原因と、見つけたときのステータスと `set_to` |
+| `seen.json` | precheck だけ | 最後に書いた実行が読み始めた時刻（`saved_at`）、今あるずれと、それぞれの `occurrence`（ずれが現れるたびに新しくなる id）、案件の Orca item がリンクするもの（`subject`）、ステータスのずれの原因と、見つけたときのステータスと `set_to` |
 | `pending.json` | precheck | エージェントを待っている 1 回分のイベント |
 | `processing.json` | `state.py claim` | エージェントが処理中のイベント |
 | `stop.json` | precheck | 止まった理由と、エージェントが伝えたか |

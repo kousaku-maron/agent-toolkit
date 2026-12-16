@@ -679,10 +679,10 @@ def detect_events(cfg, found, new_keys, occurrences, decisions, observed, new_ob
 def adopt_told_detects(cfg, previous, saved_at, told, decisions):
     """`previous` with the drift of each detect run a run that died after pending.json and before seen.json told:
     a detect hook_due still waiting in `told` (pending.json or a stale processing.json), or a detect run the agent
-    already recorded in decisions.json. Such a drift is missing from seen.json, and the run that told it read later
-    than the run that last saved seen.json (`told_at` > `saved_at`, both its read_at); a drift that a saved run
-    told, that seen.json then dropped, and that came back is not. The drift keeps the occurrence it was told with,
-    so no run tells its hook again under another run id."""
+    already recorded in decisions.json. Such a drift is missing from seen.json, and the run that told it is the run
+    that last wrote seen.json, whose DropGone left its new drifts out, or a later one (`told_at` >= `saved_at`, both
+    its read_at). A drift told before that run is not: seen.json then held it, or that run found it gone, and it came
+    back. The drift keeps the occurrence it was told with, so no run tells its hook again under another run id."""
     runs = [(ev["drift"]["key"], ev["occurrence"], ev["told_at"], ev["subject"]) for ev in told
             if ev.get("kind") == "hook_due" and (ev.get("hook") or {}).get("when") == harvest.DETECT]
     runs += [(run["drift"], run["occurrence"], run["told_at"], run["subject"])
@@ -691,7 +691,7 @@ def adopt_told_detects(cfg, previous, saved_at, told, decisions):
     out = dict(previous)
     for key, occurrence, told_at, subject_url in runs:
         kind = key.split(":", 1)[0]
-        if key not in out and told_at > saved_at and kind in cfg.actions:
+        if key not in out and told_at >= saved_at and kind in cfg.actions:
             out[key] = {"occurrence": occurrence, "action": cfg.actions[kind], "subject": subject_url}
     return out
 
@@ -1096,8 +1096,10 @@ def run(home, cfg, state, mode):
         print("nothing to do")
         return 1
     # before pending.json, seen.json drops the drifts this run found gone and still leaves out the new ones: a run that
-    # dies after pending.json then tells a drift that comes back, and one that dies before it tells the new ones again
-    harvest.write_json(state.seen, dict(seen, drifts={k: v for k, v in previous.items() if k in new_seen["drifts"]}))
+    # dies after pending.json then tells a drift that comes back, and one that dies before it tells the new ones again.
+    # Its saved_at is this run's, since it holds this run's view of the drifts gone (adopt_told_detects)
+    harvest.write_json(state.seen, dict(seen, saved_at=read_at,
+                                        drifts={k: v for k, v in previous.items() if k in new_seen["drifts"]}))
     harvest.write_json(state.pending, {"generated_at": now, "events": events, "stats": stats})
     # after pending.json: a crash in between repeats events, never loses them
     save(state, new_seen, new_observed)
