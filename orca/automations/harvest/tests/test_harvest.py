@@ -1959,6 +1959,30 @@ class DetectTest(HookSteps, BotHome):
         again, _ = self.due()
         self.assertNotEqual(again, run)
 
+    def test_a_drift_that_comes_back_after_two_dead_runs_runs_again(self):
+        run = self.started_by_a_dead_run()
+        self.add_link()
+        self.done(run, ok=True)
+        self.script("state.py", "release")
+        # the next run sees the drift gone, tells a new drift of T2, and dies after pending.json too
+        self.gh["items"] = [pr(2, body=tracker_url(T1)), pr(3, body=tracker_url(T2))]
+        self.tracker["tickets"].append(ticket(T2, "In review"))
+        other = self.started_by_a_dead_run()
+        self.done(other, ok=False, error="the ticket is locked")
+        self.script("state.py", "release")
+        self.tracker["tickets"][0].update(body_urls=[], updated_at="2")  # someone removes the link again
+        events = self.events()
+        self.assertEqual([e["drift"]["key"] for e in events.values() if e["kind"] == "hook_due"], [self.key])
+        self.assertNotIn(f"hook_due:{run}", events)
+
+    def started_by_a_dead_run(self):
+        """A run tells its one new detect hook_due and dies after pending.json; the agent starts it: run."""
+        r = self.precheck_dying_after("pending.json")
+        self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
+        [ev] = self.claim().values()
+        self.assertEqual(self.ledger("hook-start", ev["run"]).returncode, 0)
+        return ev["run"]
+
     def test_an_agent_that_dies_in_the_skill_gets_the_event_again_and_resumes(self):
         run = self.started()
         self.age_processing()  # the agent dies in the skill
