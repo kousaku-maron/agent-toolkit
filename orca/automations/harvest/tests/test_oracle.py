@@ -323,7 +323,7 @@ def check(trace, scenario, jar):
             "Ignored": '{"ignored"}' if scenario.ignored else "{}",
             "StatusSetters": people, "OncePerPerson": "FALSE", "PropEditors": people,
             "ModeGithubMoved": tla(scenario.modes[0]), "ModeOwnerChanged": tla(scenario.modes[1]),
-            "ModeOtherChanged": tla(scenario.modes[2])}
+            "ModeOtherChanged": tla(scenario.modes[2]), "ActionFlips": "0"}
         with open(os.path.join(work, "TraceRun.cfg"), "w", encoding="utf-8") as f:
             f.write("INIT TraceInit\nNEXT TraceNext\nCONSTANTS\n    Trace <- TraceDef\n    HistoryOk <- TraceHistoryOk\n"
                     + "".join(f"    {k} = {v}\n" for k, v in constants.items())

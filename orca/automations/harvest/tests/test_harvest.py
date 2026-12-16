@@ -875,6 +875,37 @@ class FixStatusTest(FixStatusHome):
         self.events()
         self.assertEqual(self.writes(), [])
 
+    def set_action(self, action=None):
+        self.config["actions"] = {"status_mismatch": action} if action else {}
+        self.write_config()
+
+    def test_a_drift_reported_again_after_ignore_keeps_its_cause_and_asks_anew(self):
+        self.edit("In review", OWNER)
+        key = f"status_mismatch:{T1}:draft:In review"
+        self.events()
+        self.assertEqual(self.ledger("fix", key).returncode, 0)
+        self.set_action("ignore")
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.ledger("fix", key).returncode, 2)  # nobody is asked about an ignored drift
+        self.set_action()
+        ev = self.events()[key]
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "owner_changed"))
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.writes(), [])  # the answer from before the ignore does not answer the new ask
+        self.assertEqual(self.ledger("fix", key).returncode, 0)
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.written(), [{"id": T1, "status": "In progress"}])
+
+    def test_a_drift_that_appears_while_ignored_is_reported_with_the_cause_it_appeared_with(self):
+        self.set_action("ignore")
+        self.edit("In review", OWNER)
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.events(), {})
+        self.set_action()
+        ev = self.events()[f"status_mismatch:{T1}:draft:In review"]
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "owner_changed"))
+        self.assertEqual(self.writes(), [])
+
     def test_the_owner_answering_keep_writes_nothing(self):
         self.edit("In review", OWNER)
         key = f"status_mismatch:{T1}:draft:In review"

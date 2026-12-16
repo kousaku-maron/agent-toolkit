@@ -1,4 +1,13 @@
 Config	rule	verdict
+ActionToggle	DriftNotLeft	holds
+ActionToggle	NoDoubleNotice	holds
+ActionToggle	NoDoubleWrite	holds
+ActionToggle	NoNoticeWithoutWrite	holds
+ActionToggle	NoOverwriteOfFreshEdit	holds
+ActionToggle	NoSelfAsPerson	holds
+ActionToggle	NoStaleAnswer	breaks
+ActionToggle	RightPerson	breaks
+ActionToggle	TypeOK	holds
 AfterWrite	DriftNotLeft	holds
 AfterWrite	NoDoubleNotice	holds
 AfterWrite	NoDoubleWrite	holds
@@ -69,7 +78,7 @@ FailedWriteCrashAuto	NoNoticeWithoutWrite	holds
 FailedWriteCrashAuto	NoOverwriteOfFreshEdit	holds
 FailedWriteCrashAuto	NoSelfAsPerson	holds
 FailedWriteCrashAuto	NoStaleAnswer	holds
-FailedWriteCrashAuto	RightPerson	holds
+FailedWriteCrashAuto	RightPerson	breaks
 FailedWriteCrashAuto	TypeOK	holds
 Gap	DriftNotLeft	holds
 Gap	NoDoubleNotice	holds
