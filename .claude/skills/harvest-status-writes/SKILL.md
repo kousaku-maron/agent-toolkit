@@ -14,7 +14,7 @@ Run it when a change touches a function in the coverage record below, or the ord
 ## Run
 
 ```bash
-.claude/skills/harvest-status-writes/check.sh            # every config, about 5 minutes
+.claude/skills/harvest-status-writes/check.sh            # every config, 5 to 15 minutes
 .claude/skills/harvest-status-writes/check.sh Gap NoGap  # some configs
 ```
 
@@ -60,17 +60,18 @@ Every config has one ticket, one PR that can land once (`open` to `landed`), and
 | `FailedWriteCrash` | One crash after the write, landed or failed, and before `observed.json`. Only someone else sets the status | 2 |
 | `FailedWriteCrashAuto` | One crash just before the write, or after it lands or fails and before any state file. `owner_changed` is `auto` | 1 |
 
-Each config stays under 120,000 states and 70 seconds; `CrashAnywhere`, `IgnoredSetter`, and `NoHistory` are the largest. A rule that holds under a config holds only within its bounds.
+Each config stays under 120,000 states, and takes at most a few minutes on one worker; `CrashAnywhere`, `IgnoredSetter`, `NoHistory`, and `FailedWriteCrash` are the largest. A rule that holds under a config holds only within its bounds.
 
 ## What the current code breaks (`expected.tsv`)
 
-Each line below is a `breaks` row of `expected.tsv`, at the sync commit. Every config without the gap holds every other rule.
+Each line below is a `breaks` row of `expected.tsv`, at the sync commit. Every other config and rule holds.
 
 - **The gap** (`Gap`: `NoOverwriteOfFreshEdit`). The PR lands. harvest reads In review and decides to write Done. It reads the page again and sees In review. Someone sets Blocked. harvest writes Done over it. `NoGap` holds the same rule, so the gap alone causes this. This is a known limit: Notion has no conditional write.
+- **A crash between `pending.json` and `seen.json`** (`FailedWriteCrash`: `DriftNotLeft`, issue #119). A write fails and is told. Someone sets another status, and the next run tells that drift and dies before `seen.json`. Someone sets the status back. `seen.json` still holds the first drift, and `observed.json` its failed write, so the next run neither writes nor tells.
 
 `RightPerson` holds in every config. The cause comes from everyone who edited the ticket in the version history since the status the last run saw, and the person who set the status now is always among them, so a cause that names one side is right. The same holds for `ignored_setter`, which needs every editor to be an ignored setter; an ignored setter among other editors gives `unknown`, and the owner is asked. It broke (`Editor` and `CrashAnywhere`) while the cause came from the page's last editor (`last_edited_by`).
 
-Fixed at `2277e3e`, each shown by a check that breaks when the fix is taken out of the model: the crash between `seen.json` and `observed.json` (`save`), the crash after the write and a revert (the edit check in `settle`), overlapping runs (`state_lock`), and a revert right after harvest's write that nobody was told about (`undone`). Fixed at `f84856c`: a write that never landed, then a body edit. The ticket still shows the status before the write, so `settle` cannot tell a write that never landed from one set back, and the cause is `unknown` instead of the body's editor.
+Fixed at `2277e3e`, each shown by a check that breaks when the fix is taken out of the model: the crash between `seen.json` and `observed.json` (`save`), the crash after the write and a revert (the edit check in `settle`), overlapping runs (`state_lock`), and a revert right after harvest's write that nobody was told about (`undone`). Fixed at `f84856c`: a write that never landed, then a body edit. The ticket still shows the status before the write, so `settle` cannot tell a write that never landed from one set back, and the cause is `unknown` instead of the body's editor. Fixed at `31bf70f`: a run that dies around a failed write. `journal_to` wrote the pending write over the drift's write record and the ticket's status record, and a failed write stayed pending, so the next run lost the record of a write that landed before (`FailedWriteCrashAuto`: `DriftNotLeft`) or took a person's later edit for harvest's write (`FailedWriteCrash`: `NoOverwriteOfFreshEdit` and `NoStaleAnswer`). Pending writes are now kept apart, and a failed or deferred write is dropped from them at once.
 
 Kept by checks that break when the guard is taken out of the model (see Changing the model): the mixed editors case of `fix_cause`, the check that the version history shows the status the run read, and the edit check in `settle`.
 
@@ -85,10 +86,10 @@ The header of `HarvestStatus.tla` maps each action to the code. Code that the mo
 - `orca/automations/harvest/scripts/notion_adapter.py`: `Notion.history`, `Notion.set_status`
 - `orca/lib/notion_codex.py`: `NotionSession.version_changes`
 
-Sync commit: `513bb74` ("Drop notify from fix_status; take fix answers only for asked drifts"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
+Sync commit: `31bf70f` ("Keep harvest's pending writes apart from the writes that landed"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
 
 ```bash
-git log --oneline 513bb74..HEAD -- orca/automations/harvest/scripts/ orca/lib/notion_codex.py
+git log --oneline 31bf70f..HEAD -- orca/automations/harvest/scripts/ orca/lib/notion_codex.py
 ```
 
 Every commit this prints may need the model updated.
@@ -121,6 +122,8 @@ If the real code does not do what the path says, the model is wrong until you pr
   - drop `EndStatus(h, prevAt) # s` from `FixCause` (no check that the history shows the status the run read): `Base`, `Editor`, and `CrashAnywhere` break `RightPerson`, through a status edit right after harvest's write that the write's record time misses;
   - drop the `Others(i)` line from `Start` (no lock): `Overlap` breaks `NoOverwriteOfFreshEdit`, `NoSelfAsPerson`, and `NoStaleAnswer` within seconds, and then searches past 10 million states for the rest, so stop it there;
   - set `undone` to `FALSE`: `NoGap` breaks `DriftNotLeft`;
+  - leave a failed write pending (`UNCHANGEDExceptRun` in place of `Unsent(i)` in `WriteFails`): `FailedWriteCrash` breaks `NoOverwriteOfFreshEdit` and `NoStaleAnswer`;
+  - drop the drift's write record when `settle` finds a pending write never landed (`"-"` in place of `w[k]` in `Settled`): `FailedWriteCrashAuto` breaks `DriftNotLeft`;
   - commit `observed.json` before `seen.json`, with the `ackVer` lines on the run's last step, and crash before `commitSeen`: `CrashBetweenFiles` breaks `NoOverwriteOfFreshEdit`;
   - tell `after_write` also about each pending write that `settle` finds at its status (`m.s = SetTo(k[1])` in `ReadGitHub`, told at `CommitPending`): `CrashAnywhere` breaks `NoNoticeWithoutWrite`, through a run that dies before the write and a person who then sets the same status, and `NoDoubleNotice`, through a run that dies after `pending.json`.
 
