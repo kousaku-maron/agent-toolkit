@@ -30,7 +30,9 @@ Write one scenario per screen or feature at `.agents/capture/<name>.mjs` in the 
 | `cover()` | Uses the current scene for the video's first frame and for stills |
 | `wait(ms)` | Waits |
 
-Capture stops with an error when a position shifts, a caption does not fit, or a `mask` element is not found. Fix the scenario as the message says.
+Capture stops with an error when a position shifts, a caption does not fit, a `mask` element is not found, or a call lacks `await`. Fix the scenario as the message says.
+
+`shoot.mjs --dry` skips `wait` and the zoom and cursor animations, but runs the waits inside `fast`. Put every wait for the app inside `fast`, so a dry run waits for it too.
 
 ## Presentation
 

@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // Makes a video or still from capture folders. One folder gives the actions alone; two give a side-by-side comparison.
 //   node render.mjs <output> <capture folder> [<other capture folder>]
-// The output extension follows the format the browser can write (.mp4 with H.264, else .webm with VP9).
+// Encodes frame by frame with the browser's WebCodecs, faster than real time. The output extension follows the codec the browser
+// can encode (.mp4 with H.264, else .webm with VP9).
 // A .png output turns the scenario's cover() scene into one still. Without cover(), it uses the last scene.
 import { readFile, writeFile } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
-import { CaptureError, launch } from "./browser.mjs"
+import { CaptureError, launch, MEDIABUNNY } from "./browser.mjs"
 import { alignScenes, takeTime, videoTime } from "./timeline.mjs"
 
 const MAX_BYTES = 10_000_000 // the largest video or image GitHub's free plan can attach
 const READ_PER_SECOND = 16 // caption reading speed in characters per second, counting full-width characters as two. A rough guide
-const ORIGIN = "http://capture.localhost"
+const ORIGIN = "http://capture.localhost" // WebCodecs needs a secure context, which localhost is
+const FPS = 30
 
 async function main() {
 	const [out, ...dirs] = process.argv.slice(2)
@@ -32,12 +34,13 @@ async function main() {
 		const page = await browser.newPage()
 		await page.route(`${ORIGIN}/**`, async (route) => {
 			const [, take, file] = new URL(route.request().url()).pathname.split("/")
+			if (take === "mediabunny.mjs") return route.fulfill({ contentType: "text/javascript", body: await readFile(MEDIABUNNY) })
 			if (!file) return route.fulfill({ contentType: "text/html", body: "<!doctype html>" })
 			return route.fulfill({ contentType: "image/jpeg", body: await readFile(join(dirs[take], basename(file))) })
 		})
 		await page.goto(ORIGIN)
 		await page.addScriptTag({ content: `const takeTime = ${takeTime}` })
-		const { base64, type } = await page.evaluate(draw, { takes, scenes, duration, cover, still, bits: Math.min(4e6, (MAX_BYTES * 0.8 * 8) / (duration / 1000)) })
+		const { base64, type } = await page.evaluate(draw, { takes, scenes, duration, cover, still, fps: FPS, bits: Math.floor(Math.min(4e6, (MAX_BYTES * 0.8 * 8) / (duration / 1000))) })
 		const video = Buffer.from(base64, "base64")
 		if (video.length > MAX_BYTES) throw new CaptureError(`the output is ${mb(video.length)}, over the ${mb(MAX_BYTES)} limit. Shorten the scenario`)
 		const file = resolve(out.replace(/\.(mp4|webm)$/, "") + (still ? "" : type.startsWith("video/mp4") ? ".mp4" : ".webm"))
@@ -65,7 +68,7 @@ const mb = (n) => `${(n / 1e6).toFixed(2)}MB`
 const readLength = (text) => [...text].reduce((n, c) => n + (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(c) ? 2 : 1), 0)
 
 // Runs in the browser. Of the variables outside it, only takeTime is available.
-async function draw({ takes, scenes, duration, cover, still, bits }) {
+async function draw({ takes, scenes, duration, cover, still, fps, bits }) {
 	const compare = takes.length === 2
 	const pane = { w: compare ? 960 : 1280 }
 	pane.h = Math.round((pane.w * takes[0].viewport.height) / takes[0].viewport.width / 2) * 2
@@ -96,27 +99,28 @@ async function draw({ takes, scenes, duration, cover, still, bits }) {
 		return { take, i, whole, crops, moves, says: of("say"), frames: of("frame"), presses: of("press"), keys: of("key"), fasts: of("fast"), images: new Map() }
 	})
 
-	const load = async (p, n) => {
+	// images holds each frame's loading ImageBitmap. A frame is loaded before it is painted, and a few after it ahead of time.
+	const load = (p, n) => {
 		const f = p.take.frames[n]
-		if (!f || p.images.has(n)) return
-		p.images.set(n, null)
-		const res = await fetch(`/${p.i}/${f.file}`)
-		p.images.set(n, await createImageBitmap(await res.blob()))
+		if (f && !p.images.has(n)) p.images.set(n, fetch(`/${p.i}/${f.file}`).then(async (res) => createImageBitmap(await res.blob())))
+		return p.images.get(n)
 	}
 	const frameAt = (p, t) => Math.max(0, p.take.frames.findLastIndex((f) => f.t <= t))
-
-	const paint = (p, t) => {
-		const x0 = p.i * (pane.w + gap)
+	const ready = async (p, t) => {
 		const n = frameAt(p, t)
 		for (const [k, image] of p.images) {
-			if (k < n && p.images.get(n) && image) {
-				image.close()
+			if (k < n) {
+				void image.then((b) => b.close())
 				p.images.delete(k)
 			}
 		}
-		for (let k = n; k < n + 6; k++) void load(p, k)
-		const image = p.images.get(n) ?? p.shown
-		if (p.images.get(n)) p.shown = image
+		for (let k = n + 1; k < n + 6; k++) void load(p, k)
+		p.image = await load(p, n)
+	}
+
+	const paint = (p, t) => {
+		const x0 = p.i * (pane.w + gap)
+		const image = p.image
 
 		const zoom = last(p.crops, t)
 		const e = zoom ? ease(Math.min(1, (t - zoom.t) / zoom.ms)) : 1
@@ -207,21 +211,13 @@ async function draw({ takes, scenes, duration, cover, still, bits }) {
 		if (long) throw new Error(`caption too long to fit: ${long.text}`)
 	}
 	// times holds each take's time.
-	const render = (times) => {
+	const render = async (times) => {
+		await Promise.all(players.map((p) => ready(p, times[p.i])))
 		g.fillStyle = "#1f2329"
 		g.fillRect(0, 0, canvas.width, canvas.height)
 		for (const p of players) paint(p, times[p.i])
 	}
 	const timesAt = (t) => takes.map((_, i) => takeTime(scenes, i, t))
-	const show = async (times) => {
-		for (const p of players) {
-			for (const image of p.images.values()) image?.close()
-			p.images.clear()
-			const n = frameAt(p, times[p.i])
-			await Promise.all([n, n + 1, n + 2, n + 3].map((k) => load(p, k)))
-		}
-		render(times)
-	}
 	const encode = async (blob, type) => {
 		const bytes = new Uint8Array(await blob.arrayBuffer())
 		let text = ""
@@ -229,36 +225,32 @@ async function draw({ takes, scenes, duration, cover, still, bits }) {
 		return { base64: btoa(text), type }
 	}
 
-	// Video lists and the pre-play view use the first frame, so show the scene that matters for one frame first.
-	let poster
-	if (cover !== null) {
-		await show(cover)
-		if (still) return encode(await new Promise((done) => canvas.toBlob(done, "image/png")), "image/png")
-		poster = await createImageBitmap(canvas)
+	if (still) {
+		await render(cover)
+		return encode(await new Promise((done) => canvas.toBlob(done, "image/png")), "image/png")
 	}
-	await show(timesAt(0))
-	if (poster) g.drawImage(poster, 0, 0)
 
-	const type = ["video/mp4;codecs=avc1.640028", "video/webm;codecs=vp9"].find((m) => MediaRecorder.isTypeSupported(m))
-	const recorder = new MediaRecorder(canvas.captureStream(30), { mimeType: type, videoBitsPerSecond: bits })
-	const chunks = []
-	recorder.ondataavailable = (e) => chunks.push(e.data)
-	const stopped = new Promise((done) => (recorder.onstop = done))
-	recorder.start()
-	if (poster) await new Promise((done) => setTimeout(done, 50))
-	const start = performance.now()
-	await new Promise((done) => {
-		const tick = () => {
-			const t = performance.now() - start
-			render(timesAt(Math.min(t, duration)))
-			if (t < duration) requestAnimationFrame(tick)
-			else done()
-		}
-		tick()
-	})
-	recorder.stop()
-	await stopped
-	return encode(new Blob(chunks), type)
+	if (typeof VideoEncoder === "undefined") throw new Error("this browser has no WebCodecs VideoEncoder. Use Chrome or Chromium 94 or later")
+	const { BufferTarget, CanvasSource, Mp4OutputFormat, Output, WebmOutputFormat, canEncodeVideo } = await import("/mediabunny.mjs")
+	const size = { width: canvas.width, height: canvas.height, bitrate: bits }
+	const codec = (await canEncodeVideo("avc", size)) ? "avc" : (await canEncodeVideo("vp9", size)) ? "vp9" : null
+	if (!codec) throw new Error("this browser can encode neither H.264 nor VP9")
+	const output = new Output({ format: codec === "avc" ? new Mp4OutputFormat({ fastStart: "in-memory" }) : new WebmOutputFormat(), target: new BufferTarget() })
+	const source = new CanvasSource(canvas, { codec, bitrate: bits })
+	output.addVideoTrack(source, { frameRate: fps })
+	await output.start()
+	// Video lists and the pre-play view use the first frame, so the cover() scene fills the first frame.
+	let at = 0
+	const add = async (times) => {
+		await render(times)
+		await source.add(at / fps, 1 / fps)
+		at++
+	}
+	if (cover !== null) await add(cover)
+	for (let k = 0; k * 1000 < duration * fps; k++) await add(timesAt((k * 1000) / fps))
+	await add(timesAt(duration))
+	await output.finalize()
+	return encode(new Blob([output.target.buffer]), codec === "avc" ? "video/mp4" : "video/webm")
 }
 
 main().catch((e) => {
