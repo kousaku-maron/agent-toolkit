@@ -14,10 +14,12 @@
 (*                  notion_adapter.history): model.detect, settle          *)
 (*                  (model.changes_since, uncertain), undone, plan_fixes,  *)
 (*                  model.fix_cause (with ignored_setters), model.fix_mode *)
-(*   Journal        precheck.journal_to: pending write into observed.json  *)
+(*   Journal        precheck.journal_to: the pending write, beside the     *)
+(*                  writes and statuses, into observed.json                *)
 (*   ReRead         notion_adapter.set_status: read the page again         *)
 (*   Write, WriteFails  notion_adapter.set_status: notion-update-page,     *)
-(*                  as the owner: the version history names the owner      *)
+(*                  as the owner: the version history names the owner. A   *)
+(*                  failed or deferred write leaves pending (journal_to)   *)
 (*   ReReadAndWrite ReRead and Write as one step, when Gap is FALSE        *)
 (*   CommitPending  precheck.run: write pending.json when there are events,*)
 (*                  with the after_write hook_due of the run's own write   *)
@@ -103,7 +105,7 @@ VARIABLES
     status, hist, gh,            \* Notion (hist: the version history) and GitHub
     seen, seenOcc, nextOcc,      \* seen.json drifts: cause, and first_seen as a token
     obsStatus, obsStatusAt,      \* observed.json statuses: the status and its `at`
-    obsWrites, obsAt,            \* observed.json writes, and a pending write's `at`
+    obsWrites, obsPending, obsAt, \* observed.json writes, its pending writes, and each one's `at`
     fixes, fixesOcc, asked,      \* decisions.json fixes, and the first_seen each answered; open asks
     pc, r,                       \* each run's step and what it holds in memory
     crashes, statusEdits, propEdits,
@@ -115,7 +117,7 @@ VARIABLES
     noticeWithoutWrite, doubleNotice
 
 notion  == <<status, hist, gh>>
-files   == <<seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsAt, fixes, fixesOcc, asked>>
+files   == <<seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt, fixes, fixesOcc, asked>>
 notices == <<unannounced, announced, noticeWithoutWrite, doubleNotice>>
 ghosts  == <<ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, lastWriteKey, toldKey,
              overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, notices>>
@@ -124,7 +126,7 @@ vars    == <<notion, files, pc, r, crashes, statusEdits, propEdits, setBy, ghost
 Blank == [seen |-> [k \in Keys |-> "-"], seenOcc |-> [k \in Keys |-> 0],
           fixes |-> [k \in Keys |-> "-"], fixesOcc |-> [k \in Keys |-> 0],
           obsStatus |-> "InReview", obsStatusAt |-> 0, obsWrites |-> [k \in Keys |-> "-"],
-          obsAt |-> [k \in Keys |-> 0], n |-> 0,
+          obsPending |-> {}, obsAt |-> [k \in Keys |-> 0], n |-> 0,
           s |-> "InReview", g |-> "open", ver |-> 0, setter |-> "init",
           key |-> NoKey, cause |-> "github_moved", new |-> FALSE, occ |-> 0,
           byAnswer |-> FALSE, event |-> "none", result |-> "none", wroteK |-> "-"]
@@ -133,7 +135,7 @@ Init ==
     /\ status = "InReview" /\ hist = << >> /\ gh = "open"
     /\ seen = [k \in Keys |-> "-"] /\ seenOcc = [k \in Keys |-> 0] /\ nextOcc = 1
     /\ obsStatus = "InReview" /\ obsStatusAt = 0
-    /\ obsWrites = [k \in Keys |-> "-"] /\ obsAt = [k \in Keys |-> 0]
+    /\ obsWrites = [k \in Keys |-> "-"] /\ obsPending = {} /\ obsAt = [k \in Keys |-> 0]
     /\ fixes = [k \in Keys |-> "-"] /\ fixesOcc = [k \in Keys |-> 0]
     /\ asked = {}
     /\ pc = [i \in Runs |-> "idle"]
@@ -186,7 +188,7 @@ OwnerAnswers(k, a) ==
     /\ fixesOcc' = [fixesOcc EXCEPT ![k] = seenOcc[k]]
     /\ asked' = asked \ {k}
     /\ ansVer' = [ansVer EXCEPT ![k] = askVer[k]]
-    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsAt, pc, r, crashes,
+    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt, pc, r, crashes,
                    statusEdits, propEdits, ver, setter, ackVer, ackStatus, harvestVer, askVer, lastWriteKey, toldKey,
                    overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy, notices>>
 
@@ -209,7 +211,8 @@ LoadFiles(i) ==
     /\ pc[i] = "loadFiles"
     /\ pc' = [pc EXCEPT ![i] = "readNotion"]
     /\ r' = [r EXCEPT ![i].fixes = fixes, ![i].fixesOcc = fixesOcc, ![i].obsStatus = obsStatus,
-                       ![i].obsStatusAt = obsStatusAt, ![i].obsWrites = obsWrites, ![i].obsAt = obsAt]
+                       ![i].obsStatusAt = obsStatusAt, ![i].obsWrites = obsWrites,
+                       ![i].obsPending = obsPending, ![i].obsAt = obsAt]
     /\ UNCHANGEDExceptRun
 
 ReadNotion(i) ==
@@ -218,18 +221,19 @@ ReadNotion(i) ==
     /\ r' = [r EXCEPT ![i].s = status, ![i].n = Len(hist), ![i].ver = ver, ![i].setter = setter]
     /\ UNCHANGEDExceptRun
 
-\* precheck.settle: a pending write is done when the ticket shows its status, or
-\* any status but the one before it (undone then takes it as set back). Otherwise
-\* the status before it comes back; when the version history shows an edit since
-\* the write's `at`, or cannot be read, the write is uncertain: it may never have
-\* landed.
+\* precheck.settle: a pending write is one a dead run sent. It is done when the
+\* ticket shows its status, or any status but the one before it (undone then
+\* takes it as set back), and the status record is then its status at its `at`.
+\* Otherwise the status before it comes back, and the drift keeps the write record
+\* it had before; when the version history shows an edit since the write's `at`,
+\* or cannot be read, the write is uncertain: it may never have landed.
 Landed(s, k) == s = SetTo(k[1]) \/ s # k[2]
-Pending(w, s) == {k \in Keys : w[k] = "pending" /\ ~Landed(s, k)}
-Uncertain(w, at, s, ok, h) == {k \in Pending(w, s) : ~ok \/ Editors(h, at[k]) # {}}
-Settled(w, s) == [k \in Keys |-> IF w[k] = "pending" THEN (IF Landed(s, k) THEN "done" ELSE "-") ELSE w[k]]
-\* the status record: the status before a write that never landed, at its `at`
-SettledStatus(w, at, s, prev, prevAt) ==
-    IF Pending(w, s) # {} THEN LET k == CHOOSE k \in Pending(w, s) : TRUE IN <<k[2], at[k]>>
+NotLanded(p, s) == {k \in p : ~Landed(s, k)}
+Uncertain(p, at, s, ok, h) == {k \in NotLanded(p, s) : ~ok \/ Editors(h, at[k]) # {}}
+Settled(w, p, s) == [k \in Keys |-> IF k \in p /\ Landed(s, k) THEN "done" ELSE w[k]]
+SettledStatus(p, at, s, prev, prevAt) ==
+    IF NotLanded(p, s) # {} THEN LET k == CHOOSE k \in NotLanded(p, s) : TRUE IN <<k[2], at[k]>>
+    ELSE IF p # {} THEN LET k == CHOOSE k \in p : TRUE IN <<SetTo(k[1]), at[k]>>
     ELSE <<prev, prevAt>>
 
 \* the version history is read after the scope view, so it may hold edits the
@@ -241,14 +245,14 @@ ReadGitHub(i) ==
            g      == gh
            h      == hist
            k      == KeyOf(g, m.s)
-           settled == Settled(m.obsWrites, m.s)
-           prevRec == SettledStatus(m.obsWrites, m.obsAt, m.s, m.obsStatus, m.obsStatusAt)
-           unsure == Uncertain(m.obsWrites, m.obsAt, m.s, ok, h)
+           settled == Settled(m.obsWrites, m.obsPending, m.s)
+           prevRec == SettledStatus(m.obsPending, m.obsAt, m.s, m.obsStatus, m.obsStatusAt)
+           unsure == Uncertain(m.obsPending, m.obsAt, m.s, ok, h)
            \* precheck.undone: a written drift that is back means a person changed the
            \* status back. It and each uncertain drift lose their write record and
            \* seen entry, so they are new again.
            undone == k # NoKey /\ settled[k] = "done"
-           wrote  == IF undone THEN [settled EXCEPT ![k] = "-"] ELSE settled
+           wrote  == [j \in Keys |-> IF (undone /\ j = k) \/ j \in unsure THEN "-" ELSE settled[j]]
            seenR  == [j \in Keys |-> IF (undone /\ j = k) \/ j \in unsure THEN "-" ELSE m.seen[j]]
            new    == k # NoKey /\ seenR[k] = "-"
            cause  == IF k = NoKey THEN "github_moved"
@@ -262,8 +266,8 @@ ReadGitHub(i) ==
            write  == k # NoKey /\ ~done /\ (fix \/ (new /\ Mode(cause) = "auto"))
            outdtd == new /\ gone /\ ~write
            \* an ignored setter's drift gets no write and no event, an outdated
-           \* answer included
-           event  == IF k = NoKey \/ done \/ write \/ Mode(cause) = "ignore" THEN "none"
+           \* answer included; a new drift whose write failed is told, not written
+           event  == IF k = NoKey \/ wrote[k] = "done" \/ write \/ Mode(cause) = "ignore" THEN "none"
                      ELSE IF new \/ outdtd
                           THEN (IF Mode(cause) = "ask" \/ outdtd THEN "ask" ELSE "notify")
                           ELSE "none"
@@ -283,19 +287,27 @@ ReadGitHub(i) ==
                    ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, lastWriteKey, toldKey,
                    overwroteFresh, staleAnswer, doubleWrite, setBy, notices>>
 
-\* journal_to merges into observed.json as it is on disk now, at read_at
+\* journal_to merges into observed.json's pending writes as they are on disk
+\* now, at read_at, and leaves its writes and statuses alone
 Journal(i) ==
     /\ pc[i] = "journal"
-    /\ obsWrites' = [obsWrites EXCEPT ![r[i].key] = "pending"]
+    /\ obsPending' = obsPending \cup {r[i].key}
     /\ obsAt' = [obsAt EXCEPT ![r[i].key] = r[i].n]
-    /\ obsStatus' = SetTo(r[i].g) /\ obsStatusAt' = r[i].n
     /\ pc' = [pc EXCEPT ![i] = IF Gap THEN "reread" ELSE "rereadAndWrite"]
-    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, fixes, fixesOcc, asked, r, crashes, statusEdits, propEdits, setBy, ghosts>>
+    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, fixes, fixesOcc, asked,
+                   r, crashes, statusEdits, propEdits, setBy, ghosts>>
+
+\* a write set_status did not make: journal_to drops it from the pending writes
+\* in the same step, as the code does before anything else
+Unsent(i) ==
+    /\ obsPending' = obsPending \ {r[i].key}
+    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsAt, fixes, fixesOcc, asked,
+                   crashes, statusEdits, propEdits, setBy, ghosts>>
 
 Deferred(i) ==
     /\ pc' = [pc EXCEPT ![i] = "commitPending"]
     /\ r' = [r EXCEPT ![i].result = "deferred", ![i].event = "none"]
-    /\ UNCHANGEDExceptRun
+    /\ Unsent(i)
 
 ReRead(i) ==
     /\ pc[i] = "reread"
@@ -337,7 +349,7 @@ WriteFails(i) ==
     /\ (pc[i] = "rereadAndWrite" => status = r[i].s)
     /\ pc' = [pc EXCEPT ![i] = "commitPending"]
     /\ r' = [r EXCEPT ![i].result = "failed", ![i].event = "notify"]
-    /\ UNCHANGEDExceptRun
+    /\ Unsent(i)
 
 \* pending.json also tells after_write about the run's own write, and only when
 \* set_status said it landed: a write a dead run left is never told (settle)
@@ -353,7 +365,7 @@ CommitPending(i) ==
           ELSE /\ noticeWithoutWrite' = (noticeWithoutWrite \/ k \notin unannounced \cup announced)
                /\ doubleNotice' = (doubleNotice \/ k \in announced)
                /\ unannounced' = unannounced \ {k} /\ announced' = announced \cup {k}
-    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsAt, fixes, fixesOcc, r,
+    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt, fixes, fixesOcc, r,
                    crashes, statusEdits, propEdits,
                    ver, setter, ackVer, ackStatus, harvestVer, ansVer, lastWriteKey,
                    overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy>>
@@ -369,7 +381,7 @@ CommitSeen(i) ==
                                      THEN (IF m.new THEN nextOcc ELSE m.occ) ELSE 0]
        /\ nextOcc' = IF m.key # NoKey /\ m.new /\ m.result # "deferred" THEN (nextOcc % 3) + 1 ELSE nextOcc
     /\ pc' = [pc EXCEPT ![i] = "commitObserved"]
-    /\ UNCHANGED <<notion, obsStatus, obsStatusAt, obsWrites, obsAt, fixes, fixesOcc, asked, r, crashes,
+    /\ UNCHANGED <<notion, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt, fixes, fixesOcc, asked, r, crashes,
                    statusEdits, propEdits, setBy, ghosts>>
 
 \* then observed.json: next_statuses and the writes kept while their drift is,
@@ -385,7 +397,7 @@ CommitObserved(i) ==
        /\ obsWrites' = [k \in Keys |-> IF k # m.key THEN "-"
                                       ELSE IF m.result \in {"done", "failed"} THEN m.result
                                       ELSE m.wroteK]
-       /\ obsAt' = [k \in Keys |-> 0]
+       /\ obsPending' = {} /\ obsAt' = [k \in Keys |-> 0]
        /\ ackVer' = IF m.ver > ackVer THEN m.ver ELSE ackVer
        /\ ackStatus' = IF m.ver > ackVer THEN m.s ELSE ackStatus
        \* the owner was told about a drift until a run sees it gone

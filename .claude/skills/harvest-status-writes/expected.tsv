@@ -57,12 +57,12 @@ FailedWriteCrash	DriftNotLeft	breaks
 FailedWriteCrash	NoDoubleNotice	holds
 FailedWriteCrash	NoDoubleWrite	holds
 FailedWriteCrash	NoNoticeWithoutWrite	holds
-FailedWriteCrash	NoOverwriteOfFreshEdit	breaks
+FailedWriteCrash	NoOverwriteOfFreshEdit	holds
 FailedWriteCrash	NoSelfAsPerson	holds
-FailedWriteCrash	NoStaleAnswer	breaks
+FailedWriteCrash	NoStaleAnswer	holds
 FailedWriteCrash	RightPerson	holds
 FailedWriteCrash	TypeOK	holds
-FailedWriteCrashAuto	DriftNotLeft	breaks
+FailedWriteCrashAuto	DriftNotLeft	holds
 FailedWriteCrashAuto	NoDoubleNotice	holds
 FailedWriteCrashAuto	NoDoubleWrite	holds
 FailedWriteCrashAuto	NoNoticeWithoutWrite	holds
