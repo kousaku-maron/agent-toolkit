@@ -27,7 +27,8 @@ case's Orca item). The precheck then tells the agent hook_due while the drift is
 hook-start keeps the drift view of the run's hook_due event (from processing.json) as the run's view, which an
 after_hook run is told, and marks processing.json as worked on from now. On a done run it prints the result.
 An after_write run is told by the precheck that wrote and recorded by its first hook-start, from that event's
-writes; an after_hook run after it carries those writes in place of a drift.
+writes; an after_hook run after it carries those writes in place of a drift. A detect run is told by the precheck
+that found its drift new and recorded by its first hook-start, with the drift and its first_seen.
 <result JSON> is {"ok": bool, "summary"?, "link"?: {"item", "ticket"}, "draft"?, "error"?}; a link is recorded as
 the owner's.
 """
@@ -105,8 +106,8 @@ def answer_hook(home, state, decisions, target, name, note=""):
     if hook is None:
         print(f"{name} is not a hook in the config", file=sys.stderr)
         return 2
-    if hook.when == harvest.AFTER_WRITE:
-        print(f"{name} runs on its own after harvest writes a status; it is never answered", file=sys.stderr)
+    if hook.when in (harvest.AFTER_WRITE, harvest.DETECT):
+        print(f"{name} is a {hook.when} hook, which runs on its own; it is never answered", file=sys.stderr)
         return 2
     runs = decisions.setdefault("hooks", {})
     if hook.when == harvest.ANSWER:
@@ -230,19 +231,23 @@ HOOK_STEPS = {
 }
 
 
-def after_write_run(state, rid):
-    """The record of an after_write run from its hook_due event in processing.json, or None. The precheck tells
-    such a run without recording it, so the agent's hook-start records it."""
+def told_run(state, rid):
+    """The record of an after_write or a detect run from its hook_due event in processing.json, or None. The
+    precheck tells such a run without recording it, so the agent's hook-start records it."""
     ev = due_event(state, rid)
-    if (ev.get("hook") or {}).get("when") != harvest.AFTER_WRITE:
-        return None
-    return {"hook": ev["hook"]["name"], "subject": ev["subject"], "writes": ev["writes"], "at": ev["written_at"]}
+    when = (ev.get("hook") or {}).get("when")
+    if when == harvest.AFTER_WRITE:
+        return {"hook": ev["hook"]["name"], "subject": ev["subject"], "writes": ev["writes"], "at": ev["written_at"]}
+    if when == harvest.DETECT:
+        return {"hook": ev["hook"]["name"], "subject": ev["subject"], "drift": ev["drift"]["key"],
+                "first_seen": ev["detected_at"], "told_at": ev["told_at"], "at": ev["detected_at"]}
+    return None
 
 
 def hook_step(state, decisions, cmd, rid, *rest):
     run = (decisions.get("hooks") or {}).get(rid)
     if run is None and cmd == "hook-start":
-        run = after_write_run(state, rid)
+        run = told_run(state, rid)
         if run is not None:
             decisions.setdefault("hooks", {})[rid] = run
     if run is None:

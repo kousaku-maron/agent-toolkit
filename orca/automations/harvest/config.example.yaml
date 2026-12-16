@@ -83,8 +83,9 @@ fix_status:                         # status_mismatch and all_prs_closed, by cau
 hooks:                              # Your bot home skills, offered to you on a drift. See "Hooks" in the README
   create-ticket:                    # The hook's name, used by ledger.py answer and by then
     when: "answer"                  # answer: you pick its option on a drift. after_hook: you pick it after a then.
-                                    # after_write: runs on its own after harvest writes a status
-    kinds:                          # The drift kinds it is offered for (answer only)
+                                    # after_write: runs on its own after harvest writes a status.
+                                    # detect: runs on its own for a new drift of its kinds
+    kinds:                          # The drift kinds it is offered for (answer and detect)
       - "ticket_missing"
       - "merged_without_ticket"
     option: "Create a ticket"       # The choice put on the case's Orca item
@@ -110,6 +111,12 @@ hooks:                              # Your bot home skills, offered to you on a 
     skill: "example-announce"
     args:
       channel: "#example-dev"
+  add-pr-link:
+    when: "detect"                  # Runs once per appearance of a new drift, in place of telling you about it
+    kinds:                          # Any kind but status_mismatch, all_prs_closed, and link_ai_unconfirmed
+      - "pr_link_missing"
+    skill: "example-add-pr-link"    # No option: nobody picks it. You hear of it only when it fails, or when it
+                                    # ends ok and the drift is still there
 
 ignored_setters:                    # Status edits harvest stays silent about. See "Ignored setters" in the README
   teammate:                         # A label for you

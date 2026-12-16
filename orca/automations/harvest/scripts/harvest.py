@@ -51,10 +51,13 @@ MASTERS = {"existence": ("github", "tracker"), "status": ("github_pr",), "link":
 DEFAULT_MASTERS = {"existence": "github", "status": "github_pr", "link": "github"}
 LATER_KEYS = ("create", "holds", "digest")
 # When a hook runs: after the owner picks its option on a drift; after the hook whose `then` names it succeeded
-# and the owner picked its option on that hook's draft; or after harvest's own status writes, on its own.
-ANSWER, AFTER_HOOK, AFTER_WRITE = "answer", "after_hook", "after_write"
-HOOK_WHENS = (ANSWER, AFTER_HOOK, AFTER_WRITE)
-LATER_HOOK_WHENS = ("detect",)
+# and the owner picked its option on that hook's draft; after harvest's own status writes, on its own; or when
+# a drift of its kinds is new, on its own.
+ANSWER, AFTER_HOOK, AFTER_WRITE, DETECT = "answer", "after_hook", "after_write", "detect"
+HOOK_WHENS = (ANSWER, AFTER_HOOK, AFTER_WRITE, DETECT)
+# A detect hook acts without asking, so not on status drift (fix_status and after_write own it), nor on an AI link
+# the owner has not confirmed.
+DETECT_KINDS = tuple(k for k in KINDS if k not in FIXABLE and k != "link_ai_unconfirmed")
 NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
 AUTH_MARKS = ("gh auth login", "HTTP 401", "Bad credentials")  # read on stderr only: stdout carries bodies
@@ -87,12 +90,13 @@ class StatusRule:
 
 @dataclasses.dataclass(frozen=True)
 class Hook:
-    """A bot home skill the agent runs for a drift once the owner picks `option` (ledger.py answer), or for the
-    status writes of a run (AFTER_WRITE)."""
+    """A bot home skill the agent runs for a drift once the owner picks `option` (ledger.py answer), for the
+    status writes of a run (AFTER_WRITE), or for a new drift on its own (DETECT)."""
     name: str
-    when: str          # ANSWER | AFTER_HOOK | AFTER_WRITE
-    kinds: tuple       # ANSWER: the drift kinds it is offered for; AFTER_WRITE: the kinds of the writes it is told
-    option: str        # the --option the agent offers the owner; "" for AFTER_WRITE
+    when: str          # ANSWER | AFTER_HOOK | AFTER_WRITE | DETECT
+    kinds: tuple       # ANSWER: the drift kinds it is offered for; AFTER_WRITE: the kinds of the writes it is told;
+                       # DETECT: the drift kinds it runs for
+    option: str        # the --option the agent offers the owner; "" for AFTER_WRITE and DETECT
     skill: str         # <home>/skills/<skill>/SKILL.md
     args: dict         # passed through to the skill
     then: str          # "" or the name of an AFTER_HOOK hook, offered after this one succeeds
@@ -352,16 +356,15 @@ def parse_hooks(raw, home, problems):
         if not NAME_RE.fullmatch(name):
             problems.append(f"{where}: a hook name is letters, digits, '_', '.', and '-'")
         when = entry.get("when")
-        if when in LATER_HOOK_WHENS:
-            problems.append(f"{where}.when: {when} is not available in this version")
-        elif when not in HOOK_WHENS:
+        if when not in HOOK_WHENS:
             problems.append(f"{where}.when: {when} is not one of {', '.join(HOOK_WHENS)}")
-        kinds = _strings(entry, "kinds", where, problems, allowed=FIXABLE if when == AFTER_WRITE else tuple(KINDS))
+        allowed = {AFTER_WRITE: FIXABLE, DETECT: DETECT_KINDS}.get(when, tuple(KINDS))
+        kinds = _strings(entry, "kinds", where, problems, allowed=allowed)
         if when == AFTER_WRITE:
             kinds = kinds or FIXABLE
-            if "option" in entry:
-                problems.append(f"{where}.option: an after_write hook runs on its own; it has no option")
-        if when == ANSWER and not kinds:
+        if when in (AFTER_WRITE, DETECT) and "option" in entry:
+            problems.append(f"{where}.option: an {when} hook runs on its own; it has no option")
+        if when in (ANSWER, DETECT) and not kinds:
             problems.append(f"{where}.kinds: list at least one drift kind")
         if when == AFTER_HOOK and "kinds" in entry:
             problems.append(f"{where}.kinds: an after_hook hook runs after another hook, not for drift kinds")
@@ -371,7 +374,7 @@ def parse_hooks(raw, home, problems):
             if not isinstance(value, str):
                 problems.append(f"{where}.{key}: must be a string")
                 value = ""
-            if not value and (key == "skill" or (key == "option" and when != AFTER_WRITE)):
+            if not value and (key == "skill" or (key == "option" and when not in (AFTER_WRITE, DETECT))):
                 problems.append(f"{where}.{key}: missing")
             texts[key] = value
         skill = texts["skill"]
@@ -418,8 +421,9 @@ def parse_ignored_setters(raw, problems):
     return tuple(out)
 
 
-def load_config(home):
-    path = os.path.join(home, CONFIG_REL)
+def load_config(home, path=None):
+    """The config at `path`, by default <home>/config/harvest.yaml. Paths in it are relative to the home."""
+    path = path or os.path.join(home, CONFIG_REL)
     try:
         with open(path, encoding="utf-8") as f:
             data = parse_yaml(f.read())
@@ -468,8 +472,8 @@ def user_id(value):
 
 
 def hook_run_id(hook, *parts):
-    """A hook run's id: from (drift key, first_seen) for an answer hook, from the parent run for an after_hook one,
-    from the writing run's read time for an after_write one. The same answer gives the same id; a drift that went
+    """A hook run's id: from (drift key, first_seen) for an answer or a detect hook, from the parent run for an
+    after_hook one, from the writing run's read time for an after_write one. The same answer gives the same id; a drift that went
     away and came back has another first_seen."""
     return "h" + hashlib.sha1("|".join((hook,) + parts).encode()).hexdigest()[:12]
 
