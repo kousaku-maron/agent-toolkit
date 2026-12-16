@@ -1154,6 +1154,68 @@ class FixStatusTest(FixStatusHome):
         self.assertEqual((ev["action"], ev["cause"]), ("ask", "unknown"))
         self.assertEqual(len(self.writes()), 1)
 
+    def test_a_run_that_dies_after_a_failed_write_keeps_the_write_that_landed_before_it(self):
+        self.set_fix(github_moved="auto", owner_changed="auto", other_changed="ask")
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.assertEqual(self.events(), {})
+        self.landed("Done")
+        self.edit("In progress", OWNER)  # the owner sets it back: under auto, harvest writes Done again
+        self.tracker["fail"] = {"set_status": {"kind": "write", "message": "validation error"}}
+        r = self.precheck_dying_after("last-run.json")  # the write failed; the run dies before it tells anyone
+        self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
+        del self.tracker["fail"]
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.written(), [{"id": T1, "status": "Done"}] * 3)  # tried again, not left as it is
+
+    def test_a_run_that_dies_before_notion_takes_a_write_keeps_the_write_that_landed_before_it(self):
+        self.set_fix(github_moved="auto", owner_changed="auto", other_changed="ask")
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.assertEqual(self.events(), {})
+        self.landed("Done")
+        self.edit("In progress", OWNER)
+        self.tracker.update(kill_after_write=True, write_lost=True)
+        self.precheck()
+        del self.tracker["kill_after_write"], self.tracker["write_lost"]  # Notion still shows In progress
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.written(), [{"id": T1, "status": "Done"}] * 3)
+
+    def test_a_write_whose_failure_may_have_landed_stays_pending_through_a_run_that_dies(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.tracker["fail"] = {"set_status": {"kind": "connector", "message": "timed out"}}  # Notion may have it
+        r = self.precheck_dying_after("last-run.json")
+        self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
+        del self.tracker["fail"]
+        self.edit("Done", OWNER)  # it had landed: harvest's edit, as the owner
+        self.edit("In progress", OTHER)  # a person sets it back
+        ev = self.events()[f"status_mismatch:{T1}:landed:In progress"]
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "unknown"))
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_a_pending_write_is_dropped_once_its_ticket_leaves_the_view(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.tracker["kill_after_write"] = True
+        self.precheck()
+        del self.tracker["kill_after_write"]
+        self.landed("Done")
+        self.tracker["tickets"][0]["in_view"] = False  # a view that leaves Done out
+        self.events()
+        self.assertNotIn("pending", self.read("observed"))
+
+    def test_a_status_set_after_a_failed_write_whose_run_died_is_not_taken_for_harvests(self):
+        self.edit("In review", OTHER)
+        key = f"status_mismatch:{T1}:draft:In review"
+        self.events()
+        self.ledger("fix", key)
+        self.tracker["fail"] = {"set_status": {"kind": "write", "message": "no access"}}
+        r = self.precheck_dying_after("last-run.json")  # the write of In progress failed; the run dies
+        self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
+        del self.tracker["fail"]
+        self.edit("In progress", OTHER)  # what harvest tried to write, set by a person
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        ev = self.events()[f"status_mismatch:{T1}:landed:In progress"]
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "other_changed"))
+        self.assertEqual(len(self.writes()), 1)
+
     def test_an_edit_after_a_write_whose_run_died_before_sending_it_names_no_one(self):
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
         r = self.precheck_dying_after("observed.json")  # the pending record, before set_status

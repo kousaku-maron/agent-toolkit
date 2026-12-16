@@ -23,8 +23,9 @@
 (*       the version history, when "after_reads" after both.               *)
 (*       unreadable says whether the fake's version history failed for it. *)
 (*       out is what the run left: the status, seen.json (a set of         *)
-(*       <<key, cause>>), observed.json writes (a set of <<key, record>>)  *)
-(*       and status, the event of the run's drift, and its write result.   *)
+(*       <<key, cause>>), observed.json writes (a set of <<key, record>>), *)
+(*       pending writes (a set of keys) and status, the event of the run's *)
+(*       drift, and its write result.                                      *)
 (***************************************************************************)
 EXTENDS HarvestStatus, TLC
 
@@ -57,9 +58,11 @@ AsMap(pairs) == [k \in Keys |-> IF \E p \in pairs : p[1] = k THEN (CHOOSE p \in 
 \* the run's last step, and the event and write the run made
 Shows(out) ==
     /\ \A p \in out.seen \cup out.writes : p[1] \in Keys
+    /\ out.pending \subseteq Keys
     /\ status' = out.status
     /\ seen' = AsMap(out.seen)
     /\ obsWrites' = AsMap(out.writes)
+    /\ obsPending' = out.pending
     /\ obsStatus' = out.observed_status
     /\ ev = out.event
     /\ res = out.result

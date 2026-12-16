@@ -93,7 +93,7 @@ harvest は `status_mismatch` と `all_prs_closed` を、チケットのステ�
 - 答えは、それを聞いたずれにだけ使う。いったん消えて同じずれがまた出たときは、もう一度聞く。
 - `ledger.py fix` は、オーナーの答えを、聞いたときのステータスと `set_to` と一緒に記録する。次の実行までにどちらかが変わっていたら、harvest は書かない。そのずれの Orca item に状況が変わったこと（`answer_outdated`）を書き、今のステータスについてもう一度聞く。1 つの答えにつき 1 回だけ。
 - 同じずれに書くのは 1 回まで。書き込みに失敗したら、理由を `not_fixed` に入れて `notify` で 1 回知らせ、もう試さない。harvest が書いたステータスを誰かが変えたら、そのずれは新しいずれに戻り、原因は変更履歴で決める。
-- 書く前に、その書き込みを書き込み中として `observed.json` に残す。実行が途中で止まったら、次の実行がチケットを読む。ステータスが `set_to` なら書き込みは届いている。別のステータスなら人が変えたので、そのずれを判定し直す。書く前のステータスのままで、実行が始まってから変更履歴に編集がなければ届いていないので、その実行で判定し直す。書く前のステータスのままで編集があるか、変更履歴で確かめられなければ、どちらか見分けられないので、原因は `unknown` になる。
+- 書く前に、その書き込みを書き込み中として `observed.json` に残す。前回の実行が記録した書き込みとステータスとは別に置き、アダプターが何も書いていないと返したら、すぐに消す。ステータスが先に変わっていたときと、種類 `refused` か `write` で失敗したときだ。それ以外の失敗（時間切れなど）は届いているかもしれないので、実行が終わるまで書き込み中のまま残す。書き込み中のまま実行が止まったら、次の実行がチケットを読む。ステータスが `set_to` なら書き込みは届いている。別のステータスなら人が変えたので、そのずれを判定し直す。書く前のステータスのままで、実行が始まってから変更履歴に編集がなければ届いていないので、そのずれは書く前の記録のままにして、その実行で判定し直す。書く前のステータスのままで編集があるか、変更履歴で確かめられなければ、どちらか見分けられないので、原因は `unknown` になる。
 - 実行は `seen.json` を `observed.json` より先に書く。その間で止まっても、自分が知らせたずれを「GitHub が先に進んだ」と取り違えない。
 - precheck は一度に 1 本だけ動く。state dir の `precheck.lock` に排他ロックを取り、取れなければ `busy` と出してすぐ exit 1 で終える。
 - 書くのは通常の実行だけ。`--dry-run` は書くはずのものを `write` の行で出力し、shadow 実行は書かない。最初の実行（ベースライン）は見たステータスを記録するだけ。
@@ -423,7 +423,7 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
 | ファイル | 書き手 | 中身 |
 |---|---|---|
 | `decisions.json` | `ledger.py` だけ | オーナーの結びつきと `none`、AI の結びつき、オーナーが退けた AI の結びつき、ステータスを直すかのオーナーの答え（聞いたときのステータスと `set_to` 付き）、フックの実行（`hooks`。フック、ずれとその `first_seen` と `subject`（`answer` か `detect` の実行）か `after_write` の実行の `writes`、オーナーの補足、親の実行、始めたときのずれ（`view`）、始めた時刻と終えた時刻と結果） |
-| `observed.json` | precheck だけ | URL の結びつき、issue・PR のキャッシュ、`find_by_url` の結果、チケット本文の GitHub URL、AI が試した item、実行が見たか書いたチケットごとのステータス、ステータスの書き込み（`writes`。実行が終わるまでは書き込み中）、古くなったと伝え済みのオーナーの答え（`outdated`）、エージェントに伝え済みのフックの実行（`hooks`）、伝え済みの `detect` の実行と、ok で終わった後にずれを知らせたか（`detect`） |
+| `observed.json` | precheck だけ | URL の結びつき、issue・PR のキャッシュ、`find_by_url` の結果、チケット本文の GitHub URL、AI が試した item、実行が見たか書いたチケットごとのステータス、ステータスの書き込み（`writes`）、送ったがまだ記録していない書き込み（`pending`）、古くなったと伝え済みのオーナーの答え（`outdated`）、エージェントに伝え済みのフックの実行（`hooks`）、伝え済みの `detect` の実行と、ok で終わった後にずれを知らせたか（`detect`） |
 | `precheck.lock` | precheck だけ | 2 本目の precheck を動かさないためのロック |
 | `seen.json` | precheck だけ | 保存した実行が読み始めた時刻（`saved_at`）、今あるずれと、それぞれを初めて見た時刻、案件の Orca item がリンクするもの（`subject`）、ステータスのずれの原因と、見つけたときのステータスと `set_to` |
 | `pending.json` | precheck | エージェントを待っている 1 回分のイベント |
@@ -434,7 +434,7 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
 
 ## トラッカーの adapter
 
-`tracker.adapter: notion-codex` は `scripts/notion_adapter.py` を使い、Codex 経由で Notion の読み取りツールと `notion-get-self`、`notion-get-version-changes`、`notion-update-page` だけを呼ぶ。`notion-update-page` で変えるのは、data source の行のステータスのプロパティだけで、値はその選択肢のどれか。ほかのトラッカーには、`--home DIR <op>` を受け取り、stdin で JSON を読み、stdout に JSON を書く実行ファイルを用意する。失敗したら exit 1 と `{"error": {"kind", "message"}}` を返す。`kind` が `account` なら precheck は 13、`schema` なら 14、それ以外なら 15 で止まる。op と形は `scripts/notion_adapter.py` の docstring にある。`schema` は、GitHub の本文からチケット ID を見つける `id` グループ付きの正規表現 `url_pattern`、ステータスのプロパティの選択肢を返す。`list` は、設定に書いたとおりのビューと時間の上限 `{"view_url", "seconds"}` を受け取り、`{"tickets", "complete"}` を返す。スコープのチケットをすべて返すか、上限までに読めた分だけを `complete` を false にして返す。チケットの `updated_at` は最後の編集の時刻で、ないときは `""`。キャッシュした本文は、これが変わったら読み直し、ないときは 1 日に 1 回読み直す。`self` はオーナーのトラッカーのユーザー `{"user_id"}` を返す。`history` は `{"since"}` を受け取り `{"since", "tickets"}` を返す。`since` は変更がどこから始まるか。`tickets` には、それ以降にプロパティを編集されたチケットごとに `{"status", "editors"}` がある。`status` は終わりのステータスで、始めと同じなら `null`。`editors` は編集したユーザー。変更履歴が読めないときは `{"since": "", "reason"}` を返す。`set_status` は `{"id", "status", "from"}` を受け取ってチケットを読み直し、ステータスがまだ `from` のときだけ書く。`{"ok": true}` か、見つけたステータス付きの `{"ok": false, "status"}` を返す。チケット ID は大文字小文字とハイフンを無視して比べる。
+`tracker.adapter: notion-codex` は `scripts/notion_adapter.py` を使い、Codex 経由で Notion の読み取りツールと `notion-get-self`、`notion-get-version-changes`、`notion-update-page` だけを呼ぶ。`notion-update-page` で変えるのは、data source の行のステータスのプロパティだけで、値はその選択肢のどれか。ほかのトラッカーには、`--home DIR <op>` を受け取り、stdin で JSON を読み、stdout に JSON を書く実行ファイルを用意する。失敗したら exit 1 と `{"error": {"kind", "message"}}` を返す。`kind` が `account` なら precheck は 13、`schema` なら 14、それ以外なら 15 で止まる。op と形は `scripts/notion_adapter.py` の docstring にある。`schema` は、GitHub の本文からチケット ID を見つける `id` グループ付きの正規表現 `url_pattern`、ステータスのプロパティの選択肢を返す。`list` は、設定に書いたとおりのビューと時間の上限 `{"view_url", "seconds"}` を受け取り、`{"tickets", "complete"}` を返す。スコープのチケットをすべて返すか、上限までに読めた分だけを `complete` を false にして返す。チケットの `updated_at` は最後の編集の時刻で、ないときは `""`。キャッシュした本文は、これが変わったら読み直し、ないときは 1 日に 1 回読み直す。`self` はオーナーのトラッカーのユーザー `{"user_id"}` を返す。`history` は `{"since"}` を受け取り `{"since", "tickets"}` を返す。`since` は変更がどこから始まるか。`tickets` には、それ以降にプロパティを編集されたチケットごとに `{"status", "editors"}` がある。`status` は終わりのステータスで、始めと同じなら `null`。`editors` は編集したユーザー。変更履歴が読めないときは `{"since": "", "reason"}` を返す。`set_status` は `{"id", "status", "from"}` を受け取ってチケットを読み直し、ステータスがまだ `from` のときだけ書く。`{"ok": true}` か、見つけたステータス付きの `{"ok": false, "status"}` を返す。失敗したとき、種類 `refused`（何も送っていない）か `write`（トラッカーが書き込みを断った）は、トラッカーに何も書いていないことを伝える。それ以外の種類なら、harvest は書き込みが届いているかもしれないと見なす。チケット ID は大文字小文字とハイフンを無視して比べる。
 
 ## テスト
 

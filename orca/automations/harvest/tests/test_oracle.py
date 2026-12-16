@@ -186,13 +186,14 @@ class Recorder:
         wrote = [c["payload"] for c in calls if c["op"] == "wrote"]
         sent = [c for c in calls if c["op"] == "set_status"]
         observed = h.read("observed") or {}
-        writes = {model_key(k): ("pending" if w.get("pending") else "failed" if w.get("not_fixed") else "done")
+        writes = {model_key(k): ("failed" if w.get("not_fixed") else "done")
                   for k, w in (observed.get("writes") or {}).items() if k.startswith("status_mismatch:")}
+        journaled = {model_key(k) for k in (observed.get("pending") or {}) if k.startswith("status_mismatch:")}
         died = r.returncode == -signal.SIGKILL
         if not died:
             assert r.returncode in (0, 1), r.stdout + r.stderr
             crash = "none"
-        elif crash == "after_journal" and "pending" not in writes.values():
+        elif crash == "after_journal" and not journaled:
             crash = "none"  # it died after its last state file, not after a journal: a whole run
         for w in wrote:  # Notion shows what harvest wrote
             h.tracker["tickets"][0]["status"] = w["status"]
@@ -215,7 +216,7 @@ class Recorder:
                 for k, d in ((h.read("seen") or {}).get("drifts") or {}).items() if k.startswith("status_mismatch:")}
         status = (observed.get("statuses") or {}).get(T1, {}).get("status", "In review")
         self.trace.append({"op": "run", "crash": crash, "moved": tuple(moved), "unreadable": unreadable,
-                           "out": {"status": STATUS[h.status], "seen": seen, "writes": writes,
+                           "out": {"status": STATUS[h.status], "seen": seen, "writes": writes, "pending": journaled,
                                    "observed_status": STATUS[status], "event": event, "result": result}})
 
 
@@ -316,7 +317,7 @@ def check(trace, scenario, jar):
             "CrashAt": '{"reread", "rereadAndWrite", "commitPending", "commitSeen", "commitObserved"}',
             "MaxStatusEdits": str(status_edits),
             "MaxPropEdits": str(sum(1 for s in trace if s["op"] == "edit_property")),
-            "HistoryFails": "FALSE",
+            "HistoryFails": "FALSE", "UnsureWrites": "FALSE",
             "Ignored": '{"ignored"}' if scenario.ignored else "{}",
             "StatusSetters": people, "OncePerPerson": "FALSE", "PropEditors": people,
             "ModeGithubMoved": tla(scenario.modes[0]), "ModeOwnerChanged": tla(scenario.modes[1]),
