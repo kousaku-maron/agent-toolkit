@@ -78,7 +78,7 @@ FailedWriteCrashAuto	NoNoticeWithoutWrite	holds
 FailedWriteCrashAuto	NoOverwriteOfFreshEdit	holds
 FailedWriteCrashAuto	NoSelfAsPerson	holds
 FailedWriteCrashAuto	NoStaleAnswer	holds
-FailedWriteCrashAuto	RightPerson	breaks
+FailedWriteCrashAuto	RightPerson	holds
 FailedWriteCrashAuto	TypeOK	holds
 Gap	DriftNotLeft	holds
 Gap	NoDoubleNotice	holds
