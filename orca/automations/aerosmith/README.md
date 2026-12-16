@@ -1,6 +1,6 @@
 # aerosmith
 
-![aerosmith hero image](./assets/hero.webp)
+![A radar-guided propeller plane drops a ticket card by parachute onto one glowing laptop](./assets/hero.webp)
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 

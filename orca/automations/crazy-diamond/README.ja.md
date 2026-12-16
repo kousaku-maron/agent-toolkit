@@ -1,6 +1,6 @@
 # crazy-diamond
 
-![crazy-diamond のヒーロー画像](./assets/hero.webp)
+![ピンクの装甲の人物が赤い失敗のチェックを拳で砕き、緑の成功のチェックが現れている](./assets/hero.webp)
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 

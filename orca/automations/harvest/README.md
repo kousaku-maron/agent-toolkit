@@ -1,6 +1,6 @@
 # harvest
 
-![harvest hero image](./assets/hero.webp)
+![Striped round robots sort scattered ticket cards into blue, yellow, and green stacks](./assets/hero.webp)
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
