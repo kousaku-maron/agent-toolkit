@@ -1,8 +1,9 @@
 #!/usr/bin/perl
-# AGENTS.md rule 9 for dev/check-repo.sh: README.md and README.ja.md come in
-# pairs, and Japanese text (hiragana, katakana, kanji) stays in *.ja.md files,
-# tests, a SKILL.md frontmatter description line, and the paths that
-# dev/japanese-allowlist.txt names with a reason.
+# AGENTS.md rule 9 for dev/check-repo.sh: README.md and README.ja.md, and
+# CONTRIBUTING.md and CONTRIBUTING.ja.md, come in pairs, and Japanese text
+# (hiragana, katakana, kanji) stays in *.ja.md files, tests, a SKILL.md
+# frontmatter description line, and the paths that dev/japanese-allowlist.txt
+# names with a reason.
 #
 #   perl dev/lib/check-language.pl <allowlist> <file>...
 #
@@ -25,10 +26,10 @@ my ($allowlist, @files) = @ARGV;
 my %tracked = map { $_ => 1 } @files;
 
 for my $f (@files) {
-  next unless $f =~ m{^(.*/)?README(\.ja)?\.md$};
-  my $want = ($1 // '') . ($2 ? 'README.md' : 'README.ja.md');
+  next unless $f =~ m{^(.*/)?(README|CONTRIBUTING)(\.ja)?\.md$};
+  my $want = ($1 // '') . $2 . ($3 ? '.md' : '.ja.md');
   next if $tracked{$want};
-  print "$want is missing. Every README.md needs a Japanese README.ja.md beside it, and every README.ja.md an English README.md $RULE.\n";
+  print "$want is missing. Every README.md and CONTRIBUTING.md needs a Japanese .ja.md beside it, and every such .ja.md an English .md $RULE.\n";
 }
 
 # Each entry: <glob> | <reason> [| <text>]. With <text>, only that text may

@@ -2,47 +2,65 @@
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-Tools for coding agents.
+[![check](https://github.com/kousaku-maron/agent-toolkit/actions/workflows/check.yml/badge.svg)](https://github.com/kousaku-maron/agent-toolkit/actions/workflows/check.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
+**Run your personal coding-agent setup against your team's repository, and keep that setup out of the team's commits.**
+
+## pstack-out-of-tree
+
+[`overlays/pstack-out-of-tree/`](./overlays/pstack-out-of-tree/) runs [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against a team's repository from a private wrapper repository of your own. The team's repository is a plain clone inside the wrapper, and git ignores it there.
+
+- **Your setup lives in the wrapper.** The wrapper holds your `AGENTS.md`, the playbooks, the harness hooks, and your checks. Setting up a wrapper writes nothing into the team's clone.
+- **A guardrail runner checks each change before it ships.** It fails when a commit or the working tree of the team's repository holds a wrapper or agent file, such as `.agents/`, `.claude/skills/`, or `todo.md`, and it runs the checks you add under `./guardrails/`.
+- **A gate stops agent mistakes before they leave your machine.** In Claude Code and [the other harnesses it supports](./overlays/pstack-out-of-tree/README.md#harnesses-other-than-claude-code), it runs the guardrail runner before `git push` and `gh pr create`, and stops merges and force pushes until you approve them. When the team's repository turns Claude's attribution off, it denies commits and pull request descriptions that carry it. The gate reads commands as text, so [some paths get past it](./overlays/pstack-out-of-tree/README.md#pull-request-and-issue-text).
+
+### Quick Start
+
+You need git, Node.js, and Claude Code. On macOS, Linux, or WSL2:
+
+1. Install pstack-claude. For other harnesses, follow [its install commands](./overlays/pstack-out-of-tree/README.md#harnesses-other-than-claude-code).
+
+   ```bash
+   claude plugin marketplace add michael-denyer/pstack-claude
+   claude plugin install pstack@pstack-claude
+   ```
+
+2. Clone this repository and install the overlay. The script links `~/.config/pstack-out-of-tree` to the overlay and checks its playbooks against pstack's.
+
+   ```bash
+   git clone https://github.com/kousaku-maron/agent-toolkit.git
+   cd agent-toolkit
+   ./overlays/pstack-out-of-tree/scripts/install.sh
+   ```
+
+3. Create a wrapper around the team's repository and start your agent from the wrapper.
+
+   ```bash
+   ./overlays/pstack-out-of-tree/scripts/init-wrapper.sh ~/work/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
+   cd ~/work/wrap-my-app
+   claude
+   ```
+
+Next, write your team's conventions under `## Project Notes` in the wrapper's `AGENTS.md`. The [pstack-out-of-tree README](./overlays/pstack-out-of-tree/README.md) covers the other harnesses, wrapper checks, and upgrades.
+
+## Also in this repo
+
+Each part installs on its own, and none needs the others.
 
 | Folder | What it holds | Start here |
 |--------|---------------|------------|
-| [`overlays/pstack-out-of-tree/`](./overlays/pstack-out-of-tree/) | A framework for running [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against a team's repository without adding files to it | [Quick Start](./overlays/pstack-out-of-tree/README.md#quick-start) |
 | [`orca/`](./orca/) | Automations that Orca bots run on a schedule or on an event, and the installer that registers them | [Install an automation](./orca/README.md#install-an-automation) |
-| [`plugins/`](./plugins/) | Agent skills that work from any repository, such as `/mstack:capture` | [Install](./plugins/README.md#install) |
+| [`plugins/mstack/`](./plugins/) | Agent skills that work from any repository, such as `/mstack:capture` | [Install](./plugins/README.md#install) |
 | [`vscode-extensions/orca-build/`](./vscode-extensions/orca-build/) | A VS Code extension that lists Orca's repositories and AI sessions in the sidebar | [Install](./vscode-extensions/orca-build/README.md#install-on-the-gaming-pcs-vs-code-server) |
 
-Each installs separately, and none needs the others.
+## Who this is for
 
-## Develop this repository
+- You use pstack, or another set of agent playbooks and skills, and want it on a team's repository that does not use them.
+- Your team has not agreed to commit agent files such as `AGENTS.md`, `.claude/`, or playbooks, and you do not want to ask yet.
+- You want a check before each push that keeps your agent's files and attribution out of the team's history.
 
-[`AGENTS.md`](./AGENTS.md) holds the rules. Before you open a pull request, run every check and test:
-
-```bash
-./dev/run-all.sh
-```
-
-It runs the checks in `dev/`, the tests that span the repository in `dev/test-*.sh`, and every component's tests in `<component>/tests/test-*.sh`, such as the framework's in `overlays/pstack-out-of-tree/tests/`. It does not build or test `vscode-extensions/orca-build/`, which has [npm commands of its own](./vscode-extensions/orca-build/README.md#development). `.github/workflows/orca-build.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
-
-`.github/workflows/check.yml` runs `./dev/run-all.sh --parallel` on Ubuntu and macOS. A push to `main` and the daily run at 03:00 JST run every entry point on both. A pull request runs `dev/check-repo.sh` and only the tests of the components it changes, as `dev/select-tests.sh` decides:
-
-| A pull request that changes | Runs | macOS |
-|---|---|---|
-| `orca/automations/<bot>/` | that bot's tests and `orca/automations/tests/` | skipped |
-| `orca/lib/` | its tests and every test under `orca/automations/` | skipped |
-| anything else under `orca/` | every test under `orca/` | skipped |
-| `overlays/pstack-out-of-tree/` | its tests | runs |
-| `plugins/mstack/` | its tests and `dev/test-marketplace.sh` | runs |
-| `vscode-extensions/orca-build/` | `dev/check-repo.sh` only | runs |
-| any other file, such as `dev/`, `.github/`, or a file at the root | every entry point | runs |
-
-A pull request whose every file is under `orca/` skips macOS, because the bots run only on Linux. The skipped `check-repo (macos-latest)` job then runs on an Ubuntu runner, runs nothing, and passes, so it never waits for a macOS runner.
-
-`.github/workflows/auto-merge.yml` turns on GitHub's Auto-merge for two kinds of pull request and labels them `auto-merge`. GitHub then merges once the checks that the `main` ruleset (`.github/rulesets/main.json`) requires have passed. On any other pull request, and after a push that takes one out of these kinds, it turns Auto-merge off. It runs only in this repository and does nothing for wrappers.
-
-- Dependabot's patch and minor updates to this repository's own actions and to the npm packages of `vscode-extensions/orca-build/`. Major updates are left for a person.
-- The owner's ready pull requests to `main` that change at most 300 lines and only add or edit files that reach no one but the owner or only run here: files under `vscode-extensions/orca-build/`, `plugins/mstack/`, and `orca/`, test files under a component's `tests/` (the framework's `overlays/pstack-out-of-tree/tests/` included) and `dev/test-*.sh`, and a `README.md` or `README.ja.md` written for people. Dependency lists and lockfiles, dot folders such as `.github/` and `.claude-plugin/`, `AGENTS.md`, `CLAUDE.md`, the checks in `dev/` (`check-repo.sh`, `run-all.sh`, `japanese-allowlist.txt`, `lib/`), and the rest of `overlays/pstack-out-of-tree/` stay with a person. `auto_mergeable` in `.github/scripts/auto-merge-gate.sh` holds the list.
-
-A pull request with the `no-auto-merge` label is never auto-merged. Adding the label to one that already has Auto-merge on turns it off, and removing the label decides again. Create the label once in the repository's labels page before you use it.
+To work on this repository itself, read [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## Related projects
 

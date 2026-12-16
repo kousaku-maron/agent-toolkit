@@ -254,9 +254,10 @@ check_hits private-ref "names a repository outside the public owner list" "Repla
     | sed -E "s#[g]ithub\\.com[/:]($PUBLIC_OWNERS|$THIS_REPO|$MADE_UP_REPOS)([/\"' )>\\]|\$)#ALLOWED\\5#g" \
     | grep -E '[g]it@[A-Za-z0-9.-]+:[^<]|[g]ithub\.com[/:][A-Za-z0-9_.-]' || true)
 
-# Rule 9: README.md and README.ja.md come in pairs, and Japanese text stays in
-# *.ja.md files, tests, a SKILL.md frontmatter description: line, and the
-# paths dev/japanese-allowlist.txt names with a reason.
+# Rule 9: README.md and CONTRIBUTING.md come in pairs with their .ja.md, and
+# Japanese text stays in *.ja.md files, tests, a SKILL.md frontmatter
+# description: line, and the paths dev/japanese-allowlist.txt names with a
+# reason.
 if ! command -v perl >/dev/null 2>&1; then
   fail "perl is not installed, so the language check cannot run. Install perl (AGENTS.md rule 9)."
 else

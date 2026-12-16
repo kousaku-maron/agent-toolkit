@@ -214,13 +214,18 @@ expect fail "rule 7: a private dependency in a package-lock.json" put vscode-ext
 expect pass "rule 7: the made-up home path" add README.md "See /""home/me/x and /""home/me"
 expect pass "rule 7: placeholders and look-alikes" add README.md "Paths like /""Users/... or ~/x; task-slug-with-many-words-and-more."
 
-# Rule 9: README.md and README.ja.md come in pairs, and Japanese text stays in
-# *.ja.md files, tests, a SKILL.md description: line, and the allowlist.
+# Rule 9: README.md and CONTRIBUTING.md come in pairs with their .ja.md, and
+# Japanese text stays in *.ja.md files, tests, a SKILL.md description: line,
+# and the allowlist.
 ALLOW=dev/japanese-allowlist.txt
 expect fail "rule 9: README.md without README.ja.md" put docs/README.md "# Docs"
 expect_output "docs/README.ja.md is missing"
 expect fail "rule 9: README.ja.md without README.md" put docs/README.ja.md "# ドキュメント"
 expect_output "docs/README.md is missing"
+expect fail "rule 9: CONTRIBUTING.md without CONTRIBUTING.ja.md" put docs/CONTRIBUTING.md "# Contributing"
+expect_output "docs/CONTRIBUTING.ja.md is missing"
+expect fail "rule 9: CONTRIBUTING.ja.md without CONTRIBUTING.md" put docs/CONTRIBUTING.ja.md "# コントリビュート"
+expect_output "docs/CONTRIBUTING.md is missing"
 expect pass "rule 9: a README pair with the language switch link" sh -c 'mkdir docs && printf "# Docs\n\n> **English** | [日本語 (\`README.ja.md\`)](./README.ja.md)\n" > docs/README.md && echo "# ドキュメント" > docs/README.ja.md'
 expect fail "rule 9: Japanese beside the language switch link" add README.md "[日本語 (\`README.ja.md\`)](./README.ja.md) と英語"
 expect fail "rule 9: a hiragana comment in code" put plugins/mstack/skills/capture/scripts/probe.mjs "// ここで待つ"
