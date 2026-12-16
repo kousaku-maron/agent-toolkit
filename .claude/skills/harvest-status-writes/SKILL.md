@@ -57,6 +57,8 @@ Every config has one ticket, one PR that can land once (`open` to `landed`), and
 | `HookEdits` | Two edits of another property by the owner, as a hook's skill makes them, at any step, between `Journal` and the write included | 1 |
 | `AfterWrite` | One crash after `pending.json`. Only the owner sets the status, so a write the owner sets back is asked about, and the owner's answer writes and tells again | 1 |
 | `IgnoredSetter` | One person `ignored_setters` names, for every drift. The ignored person and the owner each set the status at most once; the ignored person edits another property once; nobody else edits | 2 |
+| `FailedWriteCrash` | One crash after the write, landed or failed, and before `observed.json`. Only someone else sets the status | 2 |
+| `FailedWriteCrashAuto` | One crash just before the write, or after it lands or fails and before any state file. `owner_changed` is `auto` | 1 |
 
 Each config stays under 120,000 states and 70 seconds; `CrashAnywhere`, `IgnoredSetter`, and `NoHistory` are the largest. A rule that holds under a config holds only within its bounds.
 
@@ -101,6 +103,7 @@ When a verdict changes, replay the shortest path against the real code before yo
 - A Notion write that landed is `self.landed(set_to)`, because the fake tracker never changes a status itself. Its version history already has the write as the owner's edit, unless `self.tracker["write_lost"]` is set.
 - An unreadable version history (`HistoryFails`) is `self.tracker["history_unreadable"] = "<reason>"`.
 - `CrashAfterWrite` is `self.tracker["kill_after_write"] = True`.
+- `WriteFails` is `self.tracker["fail"] = {"set_status": {"kind": "write", "message": "<reason>"}}`. A crash right after it, before `pending.json`, is `self.precheck_dying_after("last-run.json")`.
 - A crash right after a state file is written is `self.precheck_dying_after("<file>.json")`. The first `observed.json` a run writes is the journal, before `set_status`.
 
 If the real code does not do what the path says, the model is wrong until you prove otherwise. Fix the model, not the property.
