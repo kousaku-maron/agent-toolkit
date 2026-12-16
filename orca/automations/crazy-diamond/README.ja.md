@@ -11,7 +11,7 @@
 - precheck（LLM を使わない）が定期的に GitHub の GraphQL を1回だけ呼ぶ。設定したリポジトリにある自分の open な PR について、3種類の変化を探す。新しいコンフリクト、head コミットでまだ伝えていない CI 失敗、新しいコメントか編集されたコメント。
 - 変化があるときだけ Automation のエージェントが起き、`skills/crazy-diamond/SKILL.md` に従って、変化をその PR の worker に渡す。worker は PR ごとに1つ。
 - worker は同時に `max_parallel_workers` 個（既定 2）まで動かす。あふれた PR は待ち、worker が空いたら古い順に始める。worker が動いている PR の変化は、その worker に渡す。
-- worker は PR 自身の head ブランチにだけ push し、force-push はしない。返信は自分の pending レビューに下書きとして書き、送るのは自分。PR を開く、マージする、閉じることはしない。
+- worker は PR 自身の head ブランチにだけ push し、force-push はしない。返信は既定では自分の pending レビューに下書きとして書き、送るのは自分。config の `replies` で、一部の返信を普通のコメントとして投稿させられる。レビューの Submit、承認、変更依頼はせず、PR を開く、マージする、閉じることもしない。
 - worker を始めるのは、head と base が `quiet_minutes`（既定 15 分）動いておらず、誰も hold していない PR だけ。precheck が見たあとでブランチが動いていたり、push が拒まれたりした worker は、人の作業の上に重ねずに止まって報告する。[crazy-diamond を PR から遠ざける](#crazy-diamond-を-pr-から遠ざける)を見る。
 
 ## アクション
@@ -22,14 +22,64 @@
 |---|---|---|
 | `conflict` | `merge_base` | worker がベースブランチを PR にマージし（rebase ではなく merge）、チェックを走らせて push する。設計の判断が要るときはマージをやめて報告する |
 | `ci_failed` | `fix_ci` | worker が失敗したログを読み、原因を直して push する。PR が原因でない失敗（障害や不安定なテスト）は報告だけする |
-| `comment` | `triage_comments` | worker が小さくはっきりした指摘を直し、すべてのスレッドへの返信を pending レビューに下書きする。同意だけのコメントには thumbs-up のリアクションを付ける |
+| `comment` | `triage_comments` | worker が小さくはっきりした指摘を直し、各コメントに [返信](#返信) の設定どおりに答える。既定では pending レビューへの下書きで、同意だけのコメントには thumbs-up のリアクションを付ける |
 
 `merge_base`、`fix_ci`、`triage_comments` はどの種類にも使える。ほかに2つの値がある。
 
 - `notify`: エージェントが変化を PR の Orca item に Needs you として書くだけで、worker は始めない。
 - `ignore`: precheck が変化を記録するだけで、誰も起こさない。
 
-AI レビュアーのコメントの扱い、CI の再実行、レビュアーの割り当てのような、プロジェクト固有の動きは、プロジェクトのスキルに書いてアクションを `skill:<name>` にする。worker が同じ決まりの下で、そのスキルを変化に対して動かす。プロジェクト固有の動きは組み込んでいない。
+AI レビュアーのコメントの扱い、CI の再実行、レビュアーの割り当てのような、プロジェクト固有の動きは、プロジェクトのスキルに書いてアクションを `skill:<name>` にする。worker が [返信](#返信) を含む同じ決まりの下で、そのスキルを変化に対して動かす。プロジェクト固有の動きは組み込んでいない。
+
+## 返信
+
+config の `replies` で、どのコメントが worker を起こすかと、worker がどう答えるかを決める。コメントの書き手は2つに分ける。`machine`（GitHub の Bot アカウント。`github-actions` や `name[bot]`）と `human`（それ以外）。
+
+それぞれに `include` と `exclude` を書ける。どちらもコメント本文と照らす文字列のリスト。本文が `include` のどれかを含み（`include` がなければすべて）、`exclude` のどれも含まないコメントだけを数える。行コメントは、属するレビューの本文でも照らすので、レビューにだけ目印を書く AI レビュアーの行コメントも数える。数えないコメントは記録だけして、誰も起こさない。
+
+worker は各コメントへの答えを1つの種類に分け、書き手の分類が種類ごとの動きを決める。
+
+| 種類 | いつ | `machine` の既定 | `human` の既定 |
+|---|---|---|---|
+| `summary` | イベントごと書き手ごとに1つ。その書き手のコメント全体に何をしたかのまとめ | `draft` | `draft` |
+| `fixed` | 指摘を直した | `draft` | `draft` |
+| `wont_fix` | 何も変えなかった。理由も書く | `draft` | `draft` |
+| `needs_owner` | オーナーの判断が要る | `draft` | `draft` |
+| `agree` | 同意やお礼だけのコメント | `none` | `react` |
+
+| 値 | worker がすること |
+|---|---|
+| `post` | 普通のコメントとして投稿する。レビュースレッドへの返信か、それ以外は会話欄のコメント。行コメントや Submit したレビューにはしない。投稿で残った pending レビューは、中身がすべて自分の投稿のときだけ消し、投稿したコメントを読み直して確かめる。オーナーの pending レビューがある間はスレッドへの返信がそこに入るので、そこに下書きし、そう報告する |
+| `draft` | スレッドへの返信は pending レビューに下書きする。それ以外の下書き（まとめ、会話欄のコメントやレビューへの返信）は worker の報告に書き、オーナーが投稿する |
+| `react` | thumbs-up のリアクションだけ。文章は書かない |
+| `none` | 何もしない |
+
+`overrides` で、ログイン名か GitHub のチーム（`org/team`）ごとに値を変えられる。上から順に、書き手に最初に当たったものを使う。チームの確認は、人の新しいコメントがあり `org/team` の上書きがある実行で GraphQL を1回呼ぶ。レート制限は約1ポイントで、`gh` に `read:org` のスコープが要る。存在しないか読めないチームでは precheck が終了コード 10 で止まる。GitHub の Bot アカウントはチームに入らないので、そのコメントでは確認しない。
+
+```yaml
+replies:
+  machine:
+    include: ["<!-- example-ai-review -->"]   # この目印を書く AI レビュアーだけ
+    summary: post
+    fixed: post
+    wont_fix: post
+    needs_owner: draft
+    agree: none
+  human:
+    exclude: ["[no-bot]"]
+    summary: draft
+    fixed: post
+    wont_fix: draft
+    needs_owner: draft
+    agree: react
+  overrides:
+    example-org/core-team:   # このチームの人には、直したことも直さないことも投稿する
+      wont_fix: post
+    carol:                   # carol にはリアクションしない
+      agree: none
+```
+
+投稿する返信の末尾には見えない `<!-- crazy-diamond reply:<comment id> -->` の目印を付け、worker は同じ目印が PR にすでにある投稿を飛ばす。やり直した worker が二重に投稿することはない。自分のコメントは worker を起こさないので、worker の投稿も起こさない。PR の Orca item には投稿した返信のリンクを並べ、Needs you にするのは下書きと `needs_owner` のコメントがあるときだけ。
 
 ## 必要なもの
 
@@ -61,6 +111,7 @@ orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot> --bot "<ボット�
 | `exclude.branches` | なし | head ブランチがこの glob（`release/*` など）のどれかに合う PR は誰も起こさない |
 | `exclude.drafts` | `"false"` | `"true"` にすると draft の PR は誰も起こさない |
 | `comment_authors` | 自分以外の全員 | このログインのコメントだけを数える。`name[bot]` は `name` と同じで、大文字小文字は区別しない。自分のコメントは数えない |
+| `replies` | 下書きだけ | どのコメントを数え、worker がどう答えるか。[返信](#返信) を見る |
 | `actions` | [アクション](#アクション)のとおり | 変化の種類ごとのアクション |
 | `max_parallel_workers` | 2 | 同時に動かす worker の数 |
 | `quiet_minutes` | 15 | PR の head と base がこの分数だけ動かなかったあとで、はじめてその PR の変化でエージェントを起こす。`0` ならすぐに起こす |
@@ -82,7 +133,7 @@ python3 scripts/crazy-diamond/precheck.py --home .
 | 0 | `state/crazy-diamond/pending.json` を書いた |
 | 1 | やることがない、実行中のものがある、またはベースラインを記録した |
 | 2 | 使い方の誤り |
-| 10 | 設定の誤り、または設定したリポジトリが存在しないか読めない |
+| 10 | 設定の誤り、または設定したリポジトリか `replies` のチームが存在しないか読めない |
 | 11 | `gh` がログインしていない |
 | 12 | `gh` がないか失敗した、または GitHub がエラーを返した |
 
@@ -124,7 +175,7 @@ python3 scripts/crazy-diamond/state.py --home . release example-org/example-app 
 | レビュー | 新しい 30 件 |
 | レビュースレッド | 新しい 30 件、それぞれ新しいコメント 10 件 |
 
-新しいコメントは必ず新しい側にあるので、取りこぼすのは2回の実行の間に上限より多く届いたときだけ。キャンセルされたチェックは失敗に数えない。本文のあるレビューだけをコメントとして数える。
+新しいコメントは必ず新しい側にあるので、取りこぼすのは2回の実行の間に上限より多く届いたときだけ。キャンセルされたチェックは失敗に数えない。本文のあるレビューだけをコメントとして数える。行コメントがレビューの本文で `replies` の文字列に当たるのは、そのレビューが新しい 30 件に入っている間だけ。
 
 ## Automation を有効にする
 
@@ -162,7 +213,7 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 
 期限が切れた hold は、`"kind": "hold_expired"`、`"action": "notify"` で、`pr` がなく、`"hold": {"repo", "target", "until", "held_at"}` を持つイベントになる。
 
-`detail` は `conflict` では `{}`、`comment` では `{"comments": [{"id", "type", "author", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`。`type` は `issue_comment`、`review`、`review_comment` のどれか。コメントの本文は写さない。worker が `gh` で読む。
+`detail` は `conflict` では `{}`、`comment` では `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`。`type` は `issue_comment`、`review`、`review_comment` のどれか。`class` は `machine` か `human`。`replies` は `{"summary", "fixed", "wont_fix", "needs_owner", "agree"}` で、それぞれ `post`、`draft`、`react`、`none` のどれか。`overrides` を当てた後の値。コメントの本文は写さない。worker が `gh` で読む。
 
 ## 状態ファイル
 

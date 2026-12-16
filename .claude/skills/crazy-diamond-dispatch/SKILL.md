@@ -118,4 +118,5 @@ If the real code does not do what the path says, the model is wrong until you pr
 - The precheck runs only when `pending.json` does not exist. The code also runs it on a `pending.json` older than 15 minutes and merges the old events by key, so a `hold_expired` event can appear twice in one claim; `route` tells the owner once either way.
 - The precheck runs every minute it is not busy, and two prechecks never run at once. The agent's manual precheck (step 0 of the crazy-diamond skill) is not modeled.
 - Orca items, the agent's messages, `orca orchestration` mail, and GitHub's own `mergeable` delays (`UNKNOWN`) are not in the model.
+- What a worker writes on GitHub other than a push (the "Replies" rules in step 4) is not in the model. Two workers never post to one PR at once because `OneWorker` holds, and a worker that repeats a post skips it by the reply's hidden mark, which is per comment and needs no dispatch state.
 - Bounds: one PR, 2 moves, 2 sessions, 1 session crash, 1 precheck crash, 2 holds, 6 minutes.

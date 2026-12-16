@@ -15,6 +15,26 @@ repositories:                   # Required. Watch your open PRs in these reposit
 #   - alice                     # Listed: only these logins count ("name[bot]" matches "name").
 #   - bob                       # Your own comments never count.
 
+# replies:                      # Optional. Which comments count, and how a worker answers them.
+#   machine:                    # A GitHub Bot account (github-actions, name[bot])
+#     include:                  # Count only comments whose body holds one of these texts
+#       - "<!-- example-ai-review -->"
+#     summary: post             # post: an ordinary comment; draft: your pending review or the report
+#     fixed: post               # react: a thumbs-up only; none: nothing
+#     wont_fix: post            # An unset kind is draft, except agree: none for machine, react for human
+#     needs_owner: draft
+#     agree: none
+#   human:                      # Everyone else
+#     exclude:                  # Never count comments whose body holds one of these texts
+#       - "[no-bot]"
+#     fixed: post
+#     agree: react
+#   overrides:                  # A login or an org/team; the first entry that matches applies
+#     example-org/core-team:
+#       wont_fix: post
+#     carol:
+#       agree: none
+
 actions:                        # What each kind of change makes the bot do. These are the defaults.
   conflict: merge_base          # merge_base, fix_ci, triage_comments: a worker does that job
   ci_failed: fix_ci             # notify: Needs you on the PR's item, no worker

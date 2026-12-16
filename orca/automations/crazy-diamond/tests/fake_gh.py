@@ -5,7 +5,7 @@
 
 The fixture holds "viewer" (login), "repos" (the repositories that exist), "prs" (search nodes in GraphQL
 shape), "omit" (PR keys the search leaves out), "issue_count", "states" ({"o/r#N": "OPEN"|"MERGED"|"CLOSED"}),
-and "fail" ({"exit", "stdout"?, "stderr"?}, returned for every call). Each call is appended to the log.
+"teams" ({"org/team": [member logins]}; a team not listed does not exist), and "fail" ({"exit", "stdout"?, "stderr"?}, returned for every call). Each call is appended to the log.
 """
 import json
 import os
@@ -19,7 +19,8 @@ def main(argv):
     fields = dict(argv[i + 1].split("=", 1) for i in range(len(argv) - 1) if argv[i] == "-f")
     query = fields.get("query", "")
     with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as f:
-        f.write(json.dumps({"argv": argv[:2], "search": "search(" in query, "q": fields.get("q")}) + "\n")
+        f.write(json.dumps({"argv": argv[:2], "search": "search(" in query, "q": fields.get("q"),
+                            "teams": "team(slug" in query}) + "\n")
     if argv[:2] != ["api", "graphql"]:
         print(f"fake gh: unsupported {argv}", file=sys.stderr)
         return 1
@@ -43,6 +44,14 @@ def main(argv):
             data[alias] = {"pullRequest": {"state": state} if state else None}
             if not state:
                 errors.append({"type": "NOT_FOUND", "path": [alias, "pullRequest"], "message": "no such PR"})
+    team_re = r'(\w+): organization\(login: "([^"]+)"\) \{ team\(slug: "([^"]+)"\) \{ members\(query: "([^"]+)"'
+    for alias, org, slug, login in re.findall(team_re, query):
+        members = fx.get("teams", {}).get(f"{org}/{slug}")
+        if members is None:
+            data[alias] = {"team": None}
+            errors.append({"type": "NOT_FOUND", "path": [alias, "team"], "message": "no such team"})
+        else:
+            data[alias] = {"team": {"members": {"nodes": [{"login": m} for m in members if login.lower() in m.lower()]}}}
     if "viewer" in query:
         data["viewer"] = {"login": fx.get("viewer", "alice")}
     if "search(" in query:

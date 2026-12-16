@@ -11,7 +11,7 @@ Like the stand Crazy Diamond, which restores what is broken, it fixes your broke
 - A precheck (no LLM) makes one GitHub GraphQL call on a schedule. It looks at the open PRs you authored in the configured repositories for three kinds of change: a new merge conflict, a CI failure not reported yet for the head commit, and a new or edited comment.
 - The Automation's agent wakes only when there is a change. It follows `skills/crazy-diamond/SKILL.md` and gives each change to the PR's worker, one worker per PR.
 - At most `max_parallel_workers` workers (default 2) run at once. PRs over the limit wait and start oldest first when a worker frees up. A change on a PR whose worker is running goes to that worker.
-- Workers push only to the PR's own head branch, never force-push, and write replies as drafts in your pending review. You submit the review. They never open, merge, or close a PR.
+- Workers push only to the PR's own head branch and never force-push. By default they write replies as drafts in your pending review, and you submit it. `replies` in the config lets them post some replies as ordinary comments. They never submit, approve, or request changes on a review, and never open, merge, or close a PR.
 - A worker starts only on a PR whose head and base have not moved for `quiet_minutes` (default 15), and only while no one holds the PR. A worker that finds the branch moved since the precheck looked, or whose push is rejected, stops and reports instead of working on top of someone else. See [Keeping crazy-diamond off a PR](#keeping-crazy-diamond-off-a-pr).
 
 ## Actions
@@ -22,14 +22,64 @@ Each kind of change has an action, set under `actions` in the config.
 |---|---|---|
 | `conflict` | `merge_base` | A worker merges the base branch into the PR (merge, not rebase), runs the checks, and pushes. If resolving needs a design decision, it aborts the merge and reports |
 | `ci_failed` | `fix_ci` | A worker reads the failed logs, fixes the cause, and pushes. A failure the PR did not cause (an outage or a flaky test) is only reported |
-| `comment` | `triage_comments` | A worker fixes the small, clear requests, and drafts a reply to every thread in your pending review. A comment that only agrees gets a thumbs-up reaction |
+| `comment` | `triage_comments` | A worker fixes the small, clear requests, and answers each comment as [Replies](#replies) sets: by default a draft in your pending review, and a thumbs-up for a comment that only agrees |
 
 Any of `merge_base`, `fix_ci`, and `triage_comments` works for any kind. Two more values:
 
 - `notify`: the agent puts the change on the PR's Orca item as Needs you and starts no worker.
 - `ignore`: the precheck records the change and wakes nobody.
 
-For behavior specific to your project, such as handling an AI reviewer's comments, rerunning CI, or assigning reviewers, write a project skill and set the action to `skill:<name>`. The worker then runs that skill on the change, under the same rules. Nothing project-specific is built in.
+For behavior specific to your project, such as handling an AI reviewer's comments, rerunning CI, or assigning reviewers, write a project skill and set the action to `skill:<name>`. The worker then runs that skill on the change, under the same rules, [Replies](#replies) included. Nothing project-specific is built in.
+
+## Replies
+
+`replies` in the config sets which comments wake a worker and how the worker answers them. It sorts comment authors into two classes: `machine` (a GitHub Bot account, such as `github-actions` or `name[bot]`) and `human` (everyone else).
+
+Each class takes `include` and `exclude`, lists of texts matched against the comment's body. A comment counts only when its body holds one of the `include` texts (no `include`: every comment) and none of the `exclude` texts. A line comment also matches through the body of the review it belongs to, so an AI reviewer that marks only its review still counts. A comment that does not count is recorded and wakes nobody.
+
+The worker gives each comment one kind of answer, and the class sets what it does for each kind:
+
+| Kind | When | `machine` default | `human` default |
+|---|---|---|---|
+| `summary` | One per author per event: what the worker did about all of that author's comments | `draft` | `draft` |
+| `fixed` | It fixed what the comment asked | `draft` | `draft` |
+| `wont_fix` | It changed nothing, and says why | `draft` | `draft` |
+| `needs_owner` | It needs your decision | `draft` | `draft` |
+| `agree` | The comment only agrees or thanks | `none` | `react` |
+
+| Value | What the worker does |
+|---|---|
+| `post` | Posts an ordinary comment: a reply in the review thread, or a conversation comment for anything else. Never a line comment or a submitted review. It then deletes the pending review its posts left, if every comment in it is one of its posts, and reads each posted comment back to check it. While you have a pending review on the PR, a thread reply would land in it, so the worker drafts it there instead and says so |
+| `draft` | Drafts a thread reply in your pending review. Any other draft (a summary, or a reply to a conversation comment or a review) goes in the worker's report for you to post |
+| `react` | A thumbs-up reaction, no text |
+| `none` | Nothing |
+
+`overrides` changes values for one login or one GitHub team (`org/team`). The first entry that matches the author applies, top to bottom. A team check costs one GraphQL call on a run that has a new comment from a person and an `org/team` override, about 1 rate-limit point, and `gh` needs the `read:org` scope for it. A team that does not exist or that you cannot read stops the precheck with exit code 10. GitHub Bot accounts are in no team, so their comments need no check.
+
+```yaml
+replies:
+  machine:
+    include: ["<!-- example-ai-review -->"]   # only the AI reviewer that writes this mark
+    summary: post
+    fixed: post
+    wont_fix: post
+    needs_owner: draft
+    agree: none
+  human:
+    exclude: ["[no-bot]"]
+    summary: draft
+    fixed: post
+    wont_fix: draft
+    needs_owner: draft
+    agree: react
+  overrides:
+    example-org/core-team:   # people in this team get every fix and refusal posted
+      wont_fix: post
+    carol:                   # never react to carol
+      agree: none
+```
+
+A posted reply ends with a hidden `<!-- crazy-diamond reply:<comment id> -->` mark, and the worker skips a post whose mark is already on the PR, so a retried worker does not post twice. Your own comments never wake a worker, so its posts do not either. The PR's Orca item lists the links of posted replies, and turns Needs you only for drafts and `needs_owner` comments.
 
 ## Requirements
 
@@ -61,6 +111,7 @@ Edit `<bot home>/config/crazy-diamond.yaml`. The comments in `config.example.yam
 | `exclude.branches` | none | PRs whose head branch matches one of these globs (such as `release/*`) wake nobody |
 | `exclude.drafts` | `"false"` | `"true"` makes draft PRs wake nobody |
 | `comment_authors` | everyone but you | Only comments from these logins count. `name[bot]` matches `name`, case does not matter, and your own comments never count |
+| `replies` | drafts only | Which comments count, and how a worker answers them. See [Replies](#replies) |
 | `actions` | as in [Actions](#actions) | The action for each kind of change |
 | `max_parallel_workers` | 2 | Workers running at once |
 | `quiet_minutes` | 15 | A PR's changes wake the agent only after its head and base have not moved for this many minutes. `0` wakes it at once |
@@ -82,7 +133,7 @@ The first run records what is on your PRs now (conflicts, failing checks, commen
 | 0 | Wrote `state/crazy-diamond/pending.json` |
 | 1 | Nothing to do, a run is in progress, or the baseline was recorded |
 | 2 | Usage error |
-| 10 | Config error, or a configured repository does not exist or is not readable |
+| 10 | Config error, or a configured repository or `replies` team does not exist or is not readable |
 | 11 | `gh` is not logged in |
 | 12 | `gh` is missing or failed, or GitHub returned an error |
 
@@ -124,7 +175,7 @@ Each run is one GraphQL call that costs about 7 rate-limit points, so a run ever
 | Reviews | the newest 30 |
 | Review threads | the newest 30, with the newest 10 comments each |
 
-A new comment is always among the newest, so the caps miss one only when more than the cap arrive between two runs. A cancelled check is not a failure. A review counts as a comment only when it has a body.
+A new comment is always among the newest, so the caps miss one only when more than the cap arrive between two runs. A cancelled check is not a failure. A review counts as a comment only when it has a body. A line comment matches `replies` texts through its review's body only while that review is among the newest 30.
 
 ## Enable the Automation
 
@@ -162,7 +213,7 @@ The precheck writes one event per change. `workers` tells the agent how many wor
 
 A hold that ran out is an event with `"kind": "hold_expired"`, `"action": "notify"`, no `pr`, and `"hold": {"repo", "target", "until", "held_at"}`.
 
-`detail` is `{}` for `conflict`, and for `comment` it is `{"comments": [{"id", "type", "author", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`. `type` is `issue_comment`, `review`, or `review_comment`. Comment bodies are not copied; the worker reads them with `gh`.
+`detail` is `{}` for `conflict`, and for `comment` it is `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`. `type` is `issue_comment`, `review`, or `review_comment`. `class` is `machine` or `human`, and `replies` is `{"summary", "fixed", "wont_fix", "needs_owner", "agree"}`, each `post`, `draft`, `react`, or `none`, with `overrides` applied. Comment bodies are not copied; the worker reads them with `gh`.
 
 ## State files
 

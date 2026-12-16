@@ -5,7 +5,9 @@
 
 One `gh api graphql` call reads the newest open PRs you authored in the configured repositories. A conflict,
 a CI failure not reported yet for the head commit, and a new or edited comment each become an event with the
-action the config names. The first run records what is there now and wakes nobody.
+action the config names. Only comments that replies' include and exclude let through count, and each carries the
+replies its worker may make; a second call checks team membership only when an org/team override needs it. The
+first run records what is there now and wakes nobody.
 
 A PR that is held (state.py hold) or whose head or base moved within quiet_minutes wakes nobody: its changes
 stay unrecorded and fire on the first run after it settles. A hold that has run out becomes a hold_expired event.
@@ -15,6 +17,7 @@ Exit codes: 0 wrote pending.json; 1 nothing to do, busy, or baseline recorded; 2
 and written to <state>/stop.json.
 """
 import hashlib
+import json
 import os
 import sys
 import time
@@ -25,6 +28,7 @@ BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
 STOP_CODES = {"config": 10, "auth": 11, "api": 12}
 
+AUTHOR = "author { __typename login }"
 PR_FIELDS = f"""
       number url title isDraft mergeable headRefName headRefOid baseRefName baseRef {{ target {{ oid }} }}
       repository {{ nameWithOwner }}
@@ -33,10 +37,11 @@ PR_FIELDS = f"""
         contexts(first: {crazy_diamond.MAX_CONTEXTS}) {{ nodes {{ __typename
           ... on CheckRun {{ name conclusion status detailsUrl }}
           ... on StatusContext {{ context state targetUrl }} }} }} }} }} }} }}
-      comments(last: {crazy_diamond.MAX_COMMENTS}) {{ nodes {{ id author {{ login }} updatedAt url }} }}
-      reviews(last: {crazy_diamond.MAX_REVIEWS}) {{ nodes {{ id author {{ login }} state body updatedAt url }} }}
+      comments(last: {crazy_diamond.MAX_COMMENTS}) {{ nodes {{ id {AUTHOR} body updatedAt url }} }}
+      reviews(last: {crazy_diamond.MAX_REVIEWS}) {{ nodes {{ id {AUTHOR} state body updatedAt url }} }}
       reviewThreads(last: {crazy_diamond.MAX_THREADS}) {{ nodes {{ id isResolved path
-        comments(last: {crazy_diamond.MAX_THREAD_COMMENTS}) {{ nodes {{ id author {{ login }} updatedAt url }} }} }} }}"""
+        comments(last: {crazy_diamond.MAX_THREAD_COMMENTS}) {{ nodes {{ id {AUTHOR} body updatedAt url
+          pullRequestReview {{ id }} }} }} }} }}"""
 
 
 class Stop(Exception):
@@ -113,10 +118,12 @@ def plan(cfg, viewer, seen_prs, prs, blocked=frozenset()):
         for c in pr.comments:
             known = prev_comments.get(c.id)
             author = crazy_diamond.norm_login(c.author)
-            wanted = author != me and (not cfg.comment_authors or author in cfg.comment_authors)
+            author_class = crazy_diamond.MACHINE if c.machine else crazy_diamond.HUMAN
+            wanted = (author != me and (not cfg.comment_authors or author in cfg.comment_authors)
+                      and cfg.replies.classes[author_class].wants(c.text))
             if wanted and (known is None or c.updated_at > known):
-                entry = {"id": c.id, "type": c.type, "author": c.author, "url": c.url, "updated_at": c.updated_at,
-                         "edited": known is not None}
+                entry = {"id": c.id, "type": c.type, "author": c.author, "class": author_class, "url": c.url,
+                         "updated_at": c.updated_at, "edited": known is not None}
                 entry.update({k: v for k, v in (("thread_id", c.thread_id), ("path", c.path)) if v})
                 targets.append(entry)
             comments[c.id] = max(c.updated_at, known or "")
@@ -136,6 +143,38 @@ def plan(cfg, viewer, seen_prs, prs, blocked=frozenset()):
                             "ci": {"sha": pr.head_sha, "reported": sorted(reported | set(failing))},
                             "comments": comments}
     return events, new_seen
+
+
+def add_replies(replies, events):
+    """Puts on each comment of each comment event the replies its worker may make, {kind: value}. Checks the
+    org/team overrides a human author may belong to in one GraphQL call; a GitHub Bot is in no team."""
+    comments = [c for e in events if e["kind"] == "comment" for c in e["detail"]["comments"]]
+    logins = {c["id"]: crazy_diamond.norm_login(c["author"]) for c in comments}
+    asks = sorted({(logins[c["id"]], team) for c in comments if c["class"] == crazy_diamond.HUMAN
+                   for team in replies.teams_to_check(logins[c["id"]])})
+    member = set()
+    if asks:
+        fields = "".join(f"\n  t{i}: organization(login: {json.dumps(team.split('/')[0])}) "
+                         f"{{ team(slug: {json.dumps(team.split('/')[1])}) {{ members(query: {json.dumps(login)}, "
+                         f"first: 100, membership: ALL) {{ nodes {{ login }} }} }} }}"
+                         for i, (login, team) in enumerate(asks))
+        try:
+            data = crazy_diamond.graphql(f"query {{{fields}\n}}", missing_ok=True)
+        except crazy_diamond.GhError as e:
+            if e.kind != "api":
+                raise
+            raise crazy_diamond.GhError("config", f"replies.overrides: cannot read team members "
+                                                  f"(gh needs the read:org scope): {e.message}") from None
+        for i, (login, team) in enumerate(asks):
+            found = (data.get(f"t{i}") or {}).get("team")
+            if found is None:
+                raise crazy_diamond.GhError("config", f"replies.overrides.{team}: team not found or no access "
+                                                      "(gh needs the read:org scope)")
+            if any(crazy_diamond.norm_login(m.get("login")) == login for m in crazy_diamond.nodes(found["members"])):
+                member.add((login, team))
+    for c in comments:
+        login = logins[c["id"]]
+        c["replies"] = replies.policy(c["class"], login, {team for who, team in member if who == login})
 
 
 def confirm_missing(cfg, seen_prs, new_seen):
@@ -204,6 +243,7 @@ def run(cfg, state):
             return 1
         blocked = {pr.key for pr in prs if crazy_diamond.blocked(cfg, pr.key, pr.head_ref, heads[pr.key], holds, now)}
         events, new_seen = plan(cfg, data["viewer"]["login"], seen.get("prs") or {}, prs, blocked)
+        add_replies(cfg.replies, events)
         confirm_missing(cfg, seen.get("prs") or {}, new_seen)
     except crazy_diamond.GhError as e:
         raise Stop(e.kind, e.message) from None
