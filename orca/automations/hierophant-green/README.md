@@ -44,6 +44,7 @@ The agent follows `skills/hierophant-green/SKILL.md`. A registration's note over
 
 - It answers the messages that call for an answer in one reply: only what was asked, briefly, and never mentioning a bot or an AI. Your own messages wake it and get an answer only when `reply_to_owner` is on for the thread (it is off by default). Off, a question you post is taken as one for someone else.
 - For what needs your judgment, is not in any record, promises a date, or changes who does what, it replies only that you will check and answer later. It then puts the question on the thread's Orca item as Needs you.
+- It sees the images, PDFs, and text files attached to the new messages, each up to 10 MB: `slack.py files` asks the adapter for the attachments of those messages and saves them under `state/hierophant-green/files/<id>/`, the agent reads them, and `state.py done` deletes them at the end of the run. It skips other types and larger files, and answers a question that depends on one as not in any record.
 - When it does not know and the registration has a consult bot, it asks that bot and answers after the reply arrives. The precheck does not wake it for that thread while it waits (2 hours).
 - When a registration expires, it comments once on the thread's Orca item.
 - When a registration stops because its thread cannot be read, it sets the thread's Orca item to Needs you, once, with the error and how to start it again.
@@ -118,13 +119,15 @@ All Slack reads and writes go through the adapter of the thread's Slack link: `<
 |---|---|---|
 | `own_user` | `{"workspace", "channel", "thread_ts", "url", "link_name"}` | `{"user"}`: the Slack user id of the account the adapter reads and posts as. The precheck asks once per Slack link and treats that user as you |
 | `read_thread` | `{"workspace", "channel", "thread_ts", "url", "link_name", "cursor", "limit"}` | `{"messages": [{"ts", "user", "text"}], "next_cursor"}`: up to `limit` messages newer than the ts `cursor` (`""` from the start), oldest first. `next_cursor` is the ts to read on from, `""` at the end |
+| `list_files` | as `read_thread` | `{"messages": [{"ts", "files": [{"id", "name", "mime_type", "size"}]}], "next_cursor"}`: the attachments of the same messages, as Slack lists them, never from text a poster can type. `size` is in bytes or `null` |
+| `read_file` | `{"workspace", "channel", "thread_ts", "url", "link_name", "file_id", "path", "max_bytes"}` | `{"name", "mime_type", "size"}`: writes the file's content to `path`. A file over `max_bytes` fails with the kind `too_large` |
 | `post_reply` | `{"workspace", "channel", "thread_ts", "url", "link_name", "text"}` | `{"ok": true, "ts"}`: the reply's ts, or `""` when Slack's answer names none. With `""`, every message up to the time of the post counts as answered |
 
 `link_name` is the Slack link's `link_name`, `""` when it has none. An adapter reports Slack's rate limit as the error kind `rate_limited`, and a failure that retrying cannot fix as `permanent`.
 
 | Adapter | Posts as | Uses |
 |---|---|---|
-| `codex` (`scripts/slack_codex.py`) | you | `slack.slack_read_user_profile` (your own, `response_format: detailed`, for its `User ID` line), `slack.slack_read_thread` (with `oldest` and `limit`), and `slack.slack_send_message` of Codex's Slack connector, through `orca/lib/codex_connector`. Codex starts once per page. The reply's ts comes from the ts or message link in the tool's answer |
+| `codex` (`scripts/slack_codex.py`) | you | `slack.slack_read_user_profile` (your own, `response_format: detailed`, for its `User ID` line), `slack.slack_read_thread` (with `oldest` and `limit`), `slack.slack_read_file`, and `slack.slack_send_message` of Codex's Slack connector, through `orca/lib/codex_connector`. Codex starts once per page, and once per attachment read. The reply's ts comes from the ts or message link in the tool's answer. `list_files` reads the thread with `include_structured_content` and takes each message's `files` from Slack's data, because a `Files:` line in the text can be typed by anyone. `read_file` takes a text file's content from `slack_read_file`'s answer, and downloads any other file from the signed `download_url` in it, which needs no Slack token |
 
 An adapter's `post_reply` must call `post_refusal` right before it sends, as the `codex` adapter does. A bot that posts to Slack through a connector of its own can call the same check from its connector's guard:
 
@@ -145,8 +148,9 @@ All are in `<bot home>/state/hierophant-green/`.
 | `threads.json` | `/emerald-splash` (`scripts/register.py`) only | The registrations: `id`, `workspace`, `channel`, `thread_ts`, `url`, `expires_at`, `note`, `consult`, `reply_to_owner` (`null` follows the config), `slack` (the `adapter` and `link_name` the command gave), `created_at` (the registration time; messages before it are never answered) |
 | `progress.json` | the precheck and the agent's `state.py` and `slack.py`, holding `lock` | Per registration: `read_at`, `changed_at` (when a new message was last seen), `complete`, `rate_limited`, `backoff_until`, `error`, `failures` (failed runs in a row), `stopped` (`at` and `reason`), `stop_reported` (the `at` of the stop the owner was told of), `woke_ts` (the newest message that woke the agent), `handled_ts`, `posted` (the ts of its latest replies), `unmatched_reply` (a reply posted with no ts, until a read shows it), `consult_until`, `expiry_reported` |
 | `mirror/<id>.json` | the precheck and `slack.py read`, holding `lock` | The thread's messages read so far |
+| `files/<id>/` | `slack.py files`; `state.py done` deletes `files/` | The attachments of the messages that woke the agent, for this run only |
 | `owners.json` | the precheck, holding `lock` | Your Slack user id per Slack link, keyed `<workspace host> <adapter> <link_name>`. Delete an entry to ask the adapter again |
-| `pending.json` | the precheck; `state.py done` deletes it | The threads that woke the agent, with the messages that woke it, the registrations that expired, and those that stopped, with why. While it is younger than 20 minutes, the precheck wakes nobody. `slack.py read` and `post` touch it, so a long run is not taken for dead |
+| `pending.json` | the precheck; `state.py done` deletes it | The threads that woke the agent, with the messages that woke it, the registrations that expired, and those that stopped, with why. While it is younger than 20 minutes, the precheck wakes nobody. `slack.py read`, `files`, and `post` touch it, so a long run is not taken for dead |
 
 ## Tests
 

@@ -7,6 +7,8 @@ reads <home>/config/hierophant-green.yaml, and keeps its files in <home>/state/h
     progress.json   per registration: when it was read, when it last changed, what was answered, the ts of
                     each reply it posted, so that its own replies never wake it, and why reading it stopped
     mirror/<id>.json  the thread's messages read so far; each read asks only for newer ones, PAGE at a time
+    files/<id>/     the attachments of the messages that woke the agent, as slack.py files saved them for this run;
+                    state.py done deletes the folder
     owners.json     the owner's Slack user id per Slack link, as its adapter's own_user told it
     pending.json    what the precheck woke the agent for; state.py done deletes it
     lock            held by whoever reads Slack into a mirror, so that two never overlap
@@ -38,6 +40,9 @@ POSTED_KEPT = 20  # the ts of the latest replies posted, which never wake the ag
 RATE_LIMITED = "rate_limited"  # the error kind an adapter gives when Slack refuses for its rate limit
 PERMANENT = "permanent"  # the error kind of a failure that retrying does not fix
 MAX_FAILURES = 5  # failed runs in a row, other than rate limits, after which a registration stops
+FILE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "application/json", "text/")
+MAX_FILE_BYTES = 10 * 1000 * 1000  # the most Codex's slack_read_file reads; a larger attachment is not saved
+FILE_ID = re.compile(r"F[A-Z0-9]+")
 TS_FIELD = re.compile(r"""["']ts["']\s*:\s*["'](\d{10}\.\d{6})["']""")
 TS_TEXT = re.compile(r"\d+\.\d+")
 USER_ID = re.compile(r"[UW][A-Z0-9]+")
@@ -536,6 +541,49 @@ def checked_page(out, cursor):
     if next_cursor and (not TS_TEXT.fullmatch(str(next_cursor)) or float(next_cursor) <= float(cursor or 0)):
         raise AdapterError("adapter", f"read_thread: next_cursor {next_cursor!r} does not move past {cursor!r}")
     return page, next_cursor
+
+
+# ---------------------------------------------------------------- attachments
+
+def checked_file(f, ts):
+    """One attachment a list_files message lists: {"id", "name", "mime_type", "size"}, size in bytes or None."""
+    if not isinstance(f, dict) or not FILE_ID.fullmatch(str(f.get("id") or "")) or \
+            not (f.get("size") is None or isinstance(f["size"], int)):
+        raise AdapterError("adapter", f"list_files: message {ts} lists a malformed file: {json.dumps(f)[:200]}")
+    return {"id": f["id"], "name": str(f.get("name") or f["id"]), "mime_type": str(f.get("mime_type") or ""),
+            "size": f.get("size")}
+
+
+def attachments(home, cfg, reg, messages):
+    """{ts: [file]} for these messages, from the adapter's list_files, read from the mirrored message just before
+    the first of them, PAGE at a time. AdapterError when a page fails."""
+    wanted = {m["ts"] for m in messages}
+    first, last = min(map(float, wanted)), max(map(float, wanted))
+    cursor = max((m["ts"] for m in mirrored(home, reg["id"]) if float(m["ts"]) < first), key=float, default="")
+    found = {}
+    while True:
+        out = run_adapter(home, cfg, reg, "list_files", dict(cursor=cursor, limit=PAGE))
+        rows, next_cursor = out.get("messages"), out.get("next_cursor") or ""
+        if not isinstance(rows, list) or not all(isinstance(m, dict) and m.get("ts") for m in rows):
+            raise AdapterError("adapter", "list_files: no list of messages with a ts")
+        for m in rows:
+            if m["ts"] in wanted:
+                found[m["ts"]] = [checked_file(f, m["ts"]) for f in m.get("files") or []]
+        if not next_cursor or float(next_cursor) >= last or float(next_cursor) <= float(cursor or 0):
+            return found
+        cursor = next_cursor
+
+def files_dir(home, reg_id=None):
+    return state_path(home, "files" if reg_id is None else os.path.join("files", reg_id))
+
+
+def file_skip(f):
+    """Why an attachment is not saved for the agent, or None: a type it cannot read, or too large."""
+    if not f["mime_type"].lower().startswith(FILE_TYPES):
+        return f"type {f['mime_type'] or 'unknown'} is not an image, PDF, or text"
+    if f["size"] is not None and f["size"] > MAX_FILE_BYTES:
+        return f"larger than {MAX_FILE_BYTES // 1000 // 1000} MB"
+    return None
 
 
 # ---------------------------------------------------------------- CLI

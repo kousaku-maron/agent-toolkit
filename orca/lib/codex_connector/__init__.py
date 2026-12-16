@@ -114,8 +114,9 @@ class AppServer:
                     continue
         return []
 
-    def call_tool(self, tool, args):
-        """Calls a codex_apps tool and returns its text content; a tool error raises ToolError."""
+    def call_tool_full(self, tool, args):
+        """Calls a codex_apps tool and returns (its text content, its structuredContent or None); a tool error
+        raises ToolError."""
         if self._thread is None:
             started = self._request("thread/start", {"ephemeral": True, "cwd": tempfile.gettempdir()})
             self._thread = started["thread"]["id"]
@@ -124,7 +125,11 @@ class AppServer:
         text = "".join(c.get("text", "") for c in r.get("content", []))
         if r.get("isError"):
             raise ToolError(f"{tool}: {text[:500]}")
-        return text
+        return text, r.get("structuredContent")
+
+    def call_tool(self, tool, args):
+        """Calls a codex_apps tool and returns its text content; a tool error raises ToolError."""
+        return self.call_tool_full(tool, args)[0]
 
     def close(self):
         if self._p.poll() is None:
