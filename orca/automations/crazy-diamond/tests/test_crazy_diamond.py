@@ -41,14 +41,18 @@ def to_yaml(value, indent=0):
             lines.append(to_yaml(v, indent + 2))
         elif isinstance(v, list):
             lines.append(f"{pad}{key}:")
-            lines += [f"{pad}  - {item}" for item in v]
+            lines += [f"{pad}  - {json.dumps(item)}" for item in v]
         else:
             lines.append(f'{pad}{key}: "{v}"')
     return "\n".join(lines)
 
 
-def comment(cid, author="bob", at="2026-12-14T01:00:00Z"):
-    return {"id": cid, "author": {"login": author}, "updatedAt": at, "url": f"https://example.com/comment/{cid}"}
+def comment(cid, author="bob", at="2026-12-14T01:00:00Z", body="", bot=False, review=None):
+    c = {"id": cid, "author": {"__typename": "Bot" if bot else "User", "login": author}, "body": body, "updatedAt": at,
+         "url": f"https://example.com/comment/{cid}"}
+    if review:
+        c["pullRequestReview"] = {"id": review}
+    return c
 
 
 def check(name, conclusion="FAILURE"):
@@ -296,6 +300,94 @@ class Events(BotHome):
         self.assert_quiet()
 
 
+AI_MARK = "<!-- example-ai-review -->"
+FULL_DRAFT = {"summary": "draft", "fixed": "draft", "wont_fix": "draft", "needs_owner": "draft"}
+
+
+def replies_config(**extra):
+    return dict(base_config(), replies=dict({
+        "machine": {"include": [AI_MARK], "summary": "post", "fixed": "post", "wont_fix": "post",
+                    "needs_owner": "draft", "agree": "none"},
+        "human": {"exclude": ["[skip-bot]"], "fixed": "post", "agree": "react"},
+    }, **extra))
+
+
+class Replies(BotHome):
+    def comment_entries(self):
+        [ev] = self.events()
+        return {c["id"]: c for c in ev["detail"]["comments"]}
+
+    def test_without_replies_every_kind_drafts_but_agreeing(self):
+        self.set_prs(pr_node(1, comments=[comment("C1"), comment("C2", author="review-bot", bot=True)]), pr_node(2))
+        got = self.comment_entries()
+        self.assertEqual((got["C1"]["class"], got["C2"]["class"]), ("human", "machine"))
+        self.assertEqual(got["C1"]["replies"], dict(FULL_DRAFT, agree="react"))
+        self.assertEqual(got["C2"]["replies"], dict(FULL_DRAFT, agree="none"))
+
+    def test_include_and_exclude_pick_the_comments_that_wake_a_worker(self):
+        self.write_config(replies_config())
+        self.set_prs(pr_node(1, comments=[comment("C1", author="review-bot", bot=True, body=f"Looks off.\n{AI_MARK}"),
+                                         comment("C2", author="other-bot", bot=True, body="Coverage: 80%"),
+                                         comment("C3", body="Please rename this."),
+                                         comment("C4", body="Note to self [skip-bot]")]), pr_node(2))
+        got = self.comment_entries()
+        self.assertEqual(sorted(got), ["C1", "C3"])
+        self.assertEqual(got["C1"]["replies"], {"summary": "post", "fixed": "post", "wont_fix": "post",
+                                                "needs_owner": "draft", "agree": "none"})
+        self.assertEqual(got["C3"]["replies"], dict(FULL_DRAFT, fixed="post", agree="react"))
+        self.assertIn("C2", self.state_file("seen.json")["prs"][f"{REPO}#1"]["comments"])
+        self.assert_quiet()
+
+    def test_only_out_of_scope_comments_wake_nobody(self):
+        self.write_config(replies_config())
+        self.set_prs(pr_node(1, comments=[comment("C1", author="other-bot", bot=True, body="Coverage: 80%")]),
+                     pr_node(2))
+        self.assert_quiet()
+
+    def test_a_line_comment_matches_through_its_reviews_body(self):
+        self.write_config(replies_config())
+        review = dict(comment("R1", author="review-bot", bot=True, body=f"Two findings.\n{AI_MARK}"),
+                      state="COMMENTED")
+        marked = {"id": "T1", "isResolved": False, "path": "src/app.py",
+                  "comments": {"nodes": [comment("TC1", author="review-bot", bot=True, body="Off by one.", review="R1")]}}
+        other = {"id": "T2", "isResolved": False, "path": "src/app.py",
+                 "comments": {"nodes": [comment("TC2", author="other-bot", bot=True, body="Style.", review="R9")]}}
+        self.set_prs(pr_node(1, reviews=[review], threads=[marked, other]), pr_node(2))
+        self.assertEqual(sorted(self.comment_entries()), ["R1", "TC1"])
+
+    def test_the_first_matching_override_wins_and_teams_cost_one_call(self):
+        self.write_config(replies_config(overrides={"carol": {"wont_fix": "none"},
+                                                    "example-org/reviewers": {"wont_fix": "post", "agree": "none"},
+                                                    "dave": {"wont_fix": "react"},
+                                                    "review-bot[bot]": {"needs_owner": "post"}}))
+        self.write_fixture(dict(self.fx, teams={"example-org/reviewers": ["carol", "dave"]}))
+        self.set_prs(pr_node(1, comments=[comment("C1", author="carol"), comment("C2", author="dave"),
+                                         comment("C3", author="erin"),
+                                         comment("C4", author="review-bot", bot=True, body=AI_MARK)]), pr_node(2))
+        got = self.comment_entries()
+        self.assertEqual(got["C1"]["replies"]["wont_fix"], "none")
+        self.assertEqual((got["C2"]["replies"]["wont_fix"], got["C2"]["replies"]["agree"]), ("post", "none"))
+        self.assertEqual((got["C3"]["replies"]["wont_fix"], got["C3"]["replies"]["agree"]), ("draft", "react"))
+        self.assertEqual(got["C4"]["replies"]["needs_owner"], "post")
+        self.assertEqual(sum(1 for c in self.calls() if c["teams"]), 1)
+
+    def test_no_team_call_without_a_new_human_comment(self):
+        self.write_config(replies_config(overrides={"example-org/reviewers": {"fixed": "draft"}}))
+        self.set_prs(pr_node(1, mergeable="CONFLICTING",
+                             comments=[comment("C1", author="review-bot", bot=True, body=AI_MARK)]), pr_node(2))
+        self.events()
+        self.assertFalse(any(c["teams"] for c in self.calls()))
+
+    def test_a_missing_team_stops_with_10_and_keeps_the_comment_for_later(self):
+        self.write_config(replies_config(overrides={"example-org/nobody": {"fixed": "draft"}}))
+        self.set_prs(pr_node(1, comments=[comment("C1")]), pr_node(2))
+        r = self.precheck()
+        self.assertEqual(r.returncode, 10, r.stdout)
+        self.assertIn("example-org/nobody", r.stdout)
+        self.write_fixture(dict(self.fx, teams={"example-org/nobody": []}))
+        self.assertEqual(sorted(self.comment_entries()), ["C1"])
+
+
 class ClosedPRs(BotHome):
     def test_a_merged_pr_is_dropped_and_wakes_nobody(self):
         self.set_prs(pr_node(2), states={f"{REPO}#1": "MERGED"})
@@ -375,7 +467,14 @@ class Stops(BotHome):
                     dict(base_config(), max_parallel_workers="0"),
                     dict(base_config(), quiet_minutes="-1"),
                     dict(base_config(), quiet_minutes="x"),
-                    dict(base_config(), exclude={"drafts": "maybe"})):
+                    dict(base_config(), exclude={"drafts": "maybe"}),
+                    dict(base_config(), replies={"machine": {"praise": "post"}}),
+                    dict(base_config(), replies={"human": {"fixed": "submit"}}),
+                    dict(base_config(), replies={"robots": {"fixed": "post"}}),
+                    dict(base_config(), replies={"machine": {"include": "<!-- x -->"}}),
+                    dict(base_config(), replies={"overrides": {"not a login": {"fixed": "post"}}}),
+                    dict(base_config(), replies={"overrides": {"carol": {"fixed": "approve"}}}),
+                    dict(base_config(), replies={"overrides": {"carol": {}}})):
             self.write_config(cfg)
             r = self.precheck()
             self.assertEqual(r.returncode, 10, (cfg, r.stdout))
@@ -686,6 +785,27 @@ class ExampleConfig(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("no PR is queued", r.stderr)
+
+    def test_the_replies_examples_in_the_docs_parse(self):
+        with open(os.path.join(AUTOMATION, "config.example.yaml")) as f:
+            example = f.read()
+        commented = example.split("\n# replies:", 1)[1].split("\n\n", 1)[0]
+        uncommented = "replies:" + "\n".join(line[2:] for line in commented.splitlines())
+        blocks = [uncommented]
+        for readme in ("README.md", "README.ja.md"):
+            with open(os.path.join(AUTOMATION, readme)) as f:
+                text = f.read()
+            blocks.append(text.split("```yaml\nreplies:", 1)[1].split("```", 1)[0].join(["replies:", ""]))
+        for block in blocks:
+            bot = tempfile.mkdtemp(prefix="crazy-diamond-bot.")
+            self.addCleanup(shutil.rmtree, bot)
+            os.makedirs(os.path.join(bot, "config"))
+            with open(os.path.join(bot, "config", "crazy-diamond.yaml"), "w") as f:
+                f.write(f"repositories:\n  - {REPO}\n{block}\n")
+            self.assertIn("overrides:", block)
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "state.py"), "--home", bot, "next"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1, block + r.stderr)
 
 
 if __name__ == "__main__":

@@ -30,6 +30,17 @@ DEFAULT_ACTIONS = {"conflict": "merge_base", "ci_failed": "fix_ci", "comment": "
 NOTIFY, IGNORE = "notify", "ignore"
 ACTIONS = ("merge_base", "fix_ci", "triage_comments", NOTIFY, IGNORE)  # or skill:<name>
 
+# How a worker answers a comment, by author class (machine: a GitHub Bot account; human: anyone else).
+REPLY_KINDS = ("summary", "fixed", "wont_fix", "needs_owner", "agree")
+REPLY_VALUES = ("post", "draft", "react", "none")
+MACHINE, HUMAN = "machine", "human"
+DEFAULT_REPLIES = {
+    MACHINE: dict({k: "draft" for k in REPLY_KINDS}, agree="none"),
+    HUMAN: dict({k: "draft" for k in REPLY_KINDS}, agree="react"),
+}
+LOGIN_RE = r"[A-Za-z0-9-]+(\[bot\])?"
+TEAM_RE = r"([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)"
+
 # What one GraphQL call reads. A new comment is always among the newest, so `last:` catches it
 # unless more than the cap arrive within one run.
 MAX_PRS = 20
@@ -61,10 +72,47 @@ class Config:
     max_parallel_workers: int
     quiet_minutes: int       # a PR whose head or base moved this recently wakes nobody; 0 = off
     state_dir: str
+    replies: "Replies"
+
+
+@dataclasses.dataclass(frozen=True)
+class ReplyClass:
+    include: tuple  # substrings; a comment counts only when its text holds one. Empty: every comment
+    exclude: tuple  # substrings; a comment whose text holds one never counts
+    kinds: dict     # reply kind -> post | draft | react | none
+
+    def wants(self, text):
+        return ((not self.include or any(s in text for s in self.include))
+                and not any(s in text for s in self.exclude))
+
+
+@dataclasses.dataclass(frozen=True)
+class Replies:
+    classes: dict    # MACHINE | HUMAN -> ReplyClass
+    overrides: tuple  # (who, {kind: value}) in config order; who is a normalized login or org/team
+
+    def teams_to_check(self, login):
+        """The org/team overrides that come before the first one naming this login."""
+        teams = []
+        for who, _ in self.overrides:
+            if who == login:
+                break
+            if "/" in who:
+                teams.append(who)
+        return tuple(teams)
+
+    def policy(self, author_class, login, teams=frozenset()):
+        """{kind: value} for one comment author; teams holds the org/team entries the author belongs to."""
+        kinds = dict(self.classes[author_class].kinds)
+        for who, values in self.overrides:
+            if who == login or who in teams:
+                kinds.update(values)
+                break
+        return kinds
 
 
 _KNOWN = {"repositories", "exclude", "comment_authors", "actions", "max_parallel_workers", "quiet_minutes",
-          "state_dir"}
+          "state_dir", "replies"}
 REPO_RE = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 
 
@@ -129,6 +177,8 @@ def parse_config(data, home):
         problems.append("state_dir: must be a path")
         state_dir = DEFAULT_STATE_DIR
 
+    replies = parse_replies(data.get("replies"), problems)
+
     if problems:
         raise ConfigError("; ".join(problems))
     return Config(
@@ -141,7 +191,66 @@ def parse_config(data, home):
         max_parallel_workers=int(max_workers),
         quiet_minutes=int(quiet),
         state_dir=os.path.join(home, state_dir),
+        replies=replies,
     )
+
+
+def parse_replies(value, problems):
+    """The replies section; appends to problems what is wrong with it."""
+    if value is None:
+        value = {}
+    if not isinstance(value, dict):
+        problems.append("replies: must be a mapping")
+        value = {}
+    problems.extend(f"replies.{key}: unknown key" for key in value if key not in (MACHINE, HUMAN, "overrides"))
+
+    def kinds(section, name, extra=()):
+        out = {}
+        for key, v in section.items():
+            if key in extra:
+                continue
+            if key not in REPLY_KINDS:
+                problems.append(f"{name}.{key}: unknown key; reply kinds are {', '.join(REPLY_KINDS)}")
+            elif v not in REPLY_VALUES:
+                problems.append(f"{name}.{key}: {v} is not one of {', '.join(REPLY_VALUES)}")
+            else:
+                out[key] = v
+        return out
+
+    def section(v, name):
+        if v is None:
+            return {}
+        if not isinstance(v, dict):
+            problems.append(f"{name}: must be a mapping")
+            return {}
+        return v
+
+    def texts(v, name):
+        if v is None:
+            return ()
+        if not isinstance(v, list) or not all(isinstance(t, str) and t for t in v):
+            problems.append(f"{name}: must be a list of texts")
+            return ()
+        return tuple(v)
+
+    classes = {}
+    for cls in (MACHINE, HUMAN):
+        name = f"replies.{cls}"
+        sec = section(value.get(cls), name)
+        classes[cls] = ReplyClass(include=texts(sec.get("include"), f"{name}.include"),
+                                  exclude=texts(sec.get("exclude"), f"{name}.exclude"),
+                                  kinds=dict(DEFAULT_REPLIES[cls], **kinds(sec, name, ("include", "exclude"))))
+
+    overrides = []
+    for who, values in section(value.get("overrides"), "replies.overrides").items():
+        name = f"replies.overrides.{who}"
+        if not (re.fullmatch(LOGIN_RE, who) or re.fullmatch(TEAM_RE, who)):
+            problems.append(f"{name}: not a login or an org/team")
+        values = kinds(section(values, name), name)
+        if not values:
+            problems.append(f"{name}: set at least one reply kind")
+        overrides.append((norm_login(who) if "/" not in who else who.lower(), values))
+    return Replies(classes=classes, overrides=tuple(overrides))
 
 
 def load_config(home):
@@ -176,6 +285,8 @@ class Comment:
     author: str
     updated_at: str
     url: str
+    machine: bool = False  # the author is a GitHub Bot account
+    text: str = ""         # what replies include and exclude match: the body, and for a review comment its review's body
     thread_id: str = None
     path: str = None
 
@@ -209,15 +320,15 @@ class PR:
                 "base_sha": self.base_sha, "is_draft": self.is_draft}
 
 
-def _nodes(value):
+def nodes(value):
     return [n for n in ((value or {}).get("nodes") or []) if n]
 
 
 def _failing(node):
-    commits = _nodes(node.get("commits"))
+    commits = nodes(node.get("commits"))
     rollup = (commits[-1].get("commit") or {}).get("statusCheckRollup") if commits else None
     found = {}
-    for c in _nodes((rollup or {}).get("contexts")):
+    for c in nodes((rollup or {}).get("contexts")):
         if c.get("__typename") == "CheckRun" and c.get("conclusion") in FAILED_CONCLUSIONS:
             found.setdefault(c.get("name", ""), Check(c.get("name", ""), c.get("detailsUrl") or ""))
         elif c.get("__typename") == "StatusContext" and c.get("state") in FAILED_STATES:
@@ -229,14 +340,23 @@ def _comments(node):
     def author(c):
         return ((c.get("author") or {}).get("login")) or "ghost"
 
-    out = [Comment(c["id"], "issue_comment", author(c), c.get("updatedAt", ""), c.get("url", ""))
-           for c in _nodes(node.get("comments"))]
-    out += [Comment(r["id"], "review", author(r), r.get("updatedAt", ""), r.get("url", ""))
-            for r in _nodes(node.get("reviews")) if (r.get("body") or "").strip() and r.get("state") != "PENDING"]
-    for t in _nodes(node.get("reviewThreads")):
-        out += [Comment(c["id"], "review_comment", author(c), c.get("updatedAt", ""), c.get("url", ""),
-                        thread_id=t.get("id"), path=t.get("path"))
-                for c in _nodes(t.get("comments"))]
+    def machine(c):
+        return (c.get("author") or {}).get("__typename") == "Bot"
+
+    def made(c, kind, text, **extra):
+        return Comment(c["id"], kind, author(c), c.get("updatedAt", ""), c.get("url", ""), machine=machine(c),
+                       text=text, **extra)
+
+    reviews = nodes(node.get("reviews"))
+    review_bodies = {r["id"]: r.get("body") or "" for r in reviews}
+    out = [made(c, "issue_comment", c.get("body") or "") for c in nodes(node.get("comments"))]
+    out += [made(r, "review", r.get("body") or "")
+            for r in reviews if (r.get("body") or "").strip() and r.get("state") != "PENDING"]
+    for t in nodes(node.get("reviewThreads")):
+        for c in nodes(t.get("comments")):
+            review = review_bodies.get(((c.get("pullRequestReview") or {}).get("id")), "")
+            out.append(made(c, "review_comment", f"{c.get('body') or ''}\n{review}", thread_id=t.get("id"),
+                            path=t.get("path")))
     return tuple(out)
 
 
@@ -248,7 +368,7 @@ def parse_pr(node):
               mergeable=node.get("mergeable") or "UNKNOWN", head_ref=node.get("headRefName", ""),
               head_sha=node.get("headRefOid", ""), base_ref=node.get("baseRefName", ""),
               base_sha=((node.get("baseRef") or {}).get("target") or {}).get("oid") or "",
-              labels=tuple(n.get("name", "") for n in _nodes(node.get("labels"))),
+              labels=tuple(n.get("name", "") for n in nodes(node.get("labels"))),
               failing=_failing(node), comments=_comments(node))
 
 
