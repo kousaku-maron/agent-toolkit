@@ -6,10 +6,14 @@ set -euo pipefail
 # finds and checks saved scenarios before it needs a browser, what scan flags
 # before scenarios are committed, and how the two takes of a comparison and the
 # fast-forwards are timed.
-# dev/test-marketplace.sh covers the install. The videos need a browser:
-# plugins/mstack/skills/capture/example/ holds the page and scenarios.
+# dev/test-marketplace.sh covers the install. The checks that need a browser
+# (what shoot.mjs --dry stops on, and a replay that makes a video and check
+# images) run only when CAPTURE_BROWSER_CACHE names a cache folder that holds
+# agent-toolkit/capture/node_modules with Playwright, such as
+# ~/.cache. CI has none, so it skips them.
 #
 #   ./plugins/mstack/tests/test-capture.sh
+#   CAPTURE_BROWSER_CACHE=~/.cache ./plugins/mstack/tests/test-capture.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/../../../dev/lib/system-bash.sh"
@@ -125,6 +129,70 @@ assert.deepEqual(spans, [{ t: 5000, ms: 1500, text: "6秒を早送り" }])
 // Frames packed together by the squeeze thin out, but the newest one stays.
 assert.deepEqual(thinFrames([0, 5, 10, 40, 41, 900].map((t) => ({ t }))).map((f) => f.t), [10, 41, 900])
 '
+
+check "the bundled Mediabunny matches the sha256 in its SOURCE.md" node --input-type=module -e '
+import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
+const dir = "skills/capture/vendor/mediabunny/"
+const sum = createHash("sha256").update(readFileSync(dir + "mediabunny.min.mjs")).digest("hex")
+if (!readFileSync(dir + "SOURCE.md", "utf8").includes("`" + sum + "`")) throw new Error(`sha256 ${sum} is not in SOURCE.md`)
+'
+
+# shoot.mjs --dry runs a scenario on the example page without recording.
+# dry <scenario body>: writes a scenario whose run has that body, dry-runs it,
+# and leaves the output in $out and the exit code in $rc.
+dry() {
+  local file="$SANDBOX/dry-$RANDOM.mjs"
+  {
+    echo 'export default {'
+    echo '  form: "video",'
+    echo '  async open({ page, url }) { await page.goto(url) },'
+    echo '  async run({ page, say, zoom, zoomOut, frame, click, wait }) {'
+    echo "    $1"
+    echo '  },'
+    echo '}'
+  } >"$file"
+  out="$(XDG_CACHE_HOME="$CAPTURE_BROWSER_CACHE" node "$CAPTURE/scripts/shoot.mjs" "$file" "$SANDBOX/dry-out-$RANDOM" --url "file://$CAPTURE/example/page.html" --dry 2>&1)" && rc=0 || rc=$?
+}
+fails_with() {
+  # fails_with <description> <text the error must hold>
+  check "--dry stops on $1" test "$rc" -ne 0
+  check "--dry names the problem for $1" grep -q "$2" <<<"$out"
+  check "--dry does not report a closed browser for $1" not_grep 'has been closed' "$out"
+}
+
+if [[ -z "${CAPTURE_BROWSER_CACHE:-}" ]]; then
+  echo "skip - the browser checks (set CAPTURE_BROWSER_CACHE to run them)"
+else
+  dry 'await say("a"); await zoom(page.locator("#state")); await click(page.getByRole("button", { name: "+1 hour" }))'
+  fails_with "a click outside the zoom" 'outside the zoomed region'
+
+  dry 'await say("a"); await frame(page.getByRole("button", { name: "+1 hour" })); await page.mouse.wheel(0, 900); await page.waitForFunction(() => scrollY > 800); await wait(500)'
+  fails_with "a framed element that moved" 'the framed element moved'
+
+  dry 'say("a"); await click(page.getByRole("button", { name: "+1 hour" }))'
+  fails_with "a missing await before the next step" 'say() was called without await'
+
+  dry 'await say("a"); zoomOut()'
+  fails_with "a missing await on the last step" 'zoomOut() was called without await'
+
+  dry 'await say("a"); await zoom(page.locator("#state")); click(page.getByRole("button", { name: "+1 hour" })); await page.waitForTimeout(3000); await say("b")'
+  fails_with "a step without await that failed before the next step" 'click() was called without await and failed: the element is outside the zoomed region'
+
+  started=$SECONDS
+  out="$(XDG_CACHE_HOME="$CAPTURE_BROWSER_CACHE" node "$CAPTURE/scripts/shoot.mjs" "$CAPTURE/example/demo.mjs" "$SANDBOX/dry-demo" --url "file://$CAPTURE/example/page.html" --dry 2>&1)" && rc=0 || rc=$?
+  check "--dry passes the example scenario" test "$rc" -eq 0
+  check "--dry reports the captions it ran" grep -q 'Dry run passed: 4 captions' <<<"$out"
+  check "--dry saves the first screen" test -s "$SANDBOX/dry-demo/first.png"
+  check "--dry records no take" test ! -e "$SANDBOX/dry-demo/take.json"
+  check "--dry takes less time than the 15-second video ($((SECONDS - started))s)" test $((SECONDS - started)) -lt 15
+
+  # replay runs the real capture, render, and check images in one command.
+  out="$(cd "$CAPTURE/example" && XDG_CACHE_HOME="$CAPTURE_BROWSER_CACHE" node "$CAPTURE/scripts/replay.mjs" "$SANDBOX/replay" --url "file://$CAPTURE/example/page.html" demo.mjs 2>&1)" && rc=0 || rc=$?
+  check "replay of the example scenario succeeds" grep -q '^ok    demo ' <<<"$out"
+  check "replay makes an H.264 mp4" grep -q 'Format: video/mp4' <<<"$out"
+  check "replay makes check images" test -s "$SANDBOX/replay/demo-check-1.png"
+fi
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-capture: $FAILURES failure(s)." >&2

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Runs a scenario once and leaves the screen frames and a record of captions, zooms, and the cursor in <capture folder>.
 // render.mjs adds the visuals later. The only thing written into the page is the mask that hides personal information.
-//   node shoot.mjs <scenario.mjs> <capture folder> --url <URL> [--side before|after] [--test]
-// --test runs only open and captures the first screen.
+//   node shoot.mjs <scenario.mjs> <capture folder> --url <URL> [--side before|after] [--dry]
+// --dry records nothing and skips the waits that exist only for viewers. It runs the scenario's actions and the waits inside fast,
+// stops on the same position checks as a real capture, and saves the first screen as first.png.
 import { mkdir, readdir, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -16,10 +17,10 @@ const MOVE_MS = 500
 const PAINT_MS = 200 // how long a screen change takes to reach the frames
 
 async function main() {
-	const { values, positionals } = parseArgs({ allowPositionals: true, options: { url: { type: "string" }, side: { type: "string" }, test: { type: "boolean" } } })
+	const { values, positionals } = parseArgs({ allowPositionals: true, options: { url: { type: "string" }, side: { type: "string" }, dry: { type: "boolean" } } })
 	const [scenarioPath, dir] = positionals
 	if (!scenarioPath || !dir || !values.url || ![undefined, "before", "after"].includes(values.side)) {
-		throw new CaptureError("usage: node shoot.mjs <scenario.mjs> <capture folder> --url <URL> [--side before|after] [--test]")
+		throw new CaptureError("usage: node shoot.mjs <scenario.mjs> <capture folder> --url <URL> [--side before|after] [--dry]")
 	}
 	await mkdir(dir, { recursive: true })
 	if ((await readdir(dir)).length) throw new CaptureError(`${dir} is not empty. Give a new folder`)
@@ -40,20 +41,21 @@ async function main() {
 			for (const part of await maskedParts(page, mask)) masked.add(part)
 		}
 		await watch()
-		const run = values.test ? (tools) => tools.say("試し撮り") : (tools) => scenario.run({ page, side: values.side, ...tools })
-		const take = await record(page, viewport, dir, watch, run)
+		const first = resolve(dir, "first.png")
+		if (values.dry) await page.screenshot({ path: first })
+		const take = await record(page, viewport, dir, watch, (tools) => scenario.run({ page, side: values.side, ...tools }), values.dry)
 		checkViewport(page, viewport)
 		const missed = mask.filter((part) => !masked.has(part))
-		if (missed.length && !values.test) throw new CaptureError(`mask elements were not found, so they were not hidden: ${missed.join(", ")}`)
+		if (missed.length) throw new CaptureError(`mask elements were not found, so they were not hidden: ${missed.join(", ")}`)
+		if (values.dry) return console.log(`Dry run passed: ${take.events.filter((e) => e.type === "say").length} captions\nFirst screen: ${first}`)
 		await writeFile(join(dir, "take.json"), JSON.stringify({ side: values.side, viewport, ...take }, null, 1))
 		console.log(`Captured: ${dir} (${(take.duration / 1000).toFixed(1)}s, ${take.frames.length} frames)`)
-		if (values.test) console.log(`First screen: ${resolve(dir, take.frames.at(-1).file)}`)
 	} finally {
 		await browser.close()
 	}
 }
 
-async function record(page, viewport, dir, watch, run) {
+async function record(page, viewport, dir, watch, run, dry) {
 	const frames = []
 	const writes = []
 	const events = []
@@ -64,7 +66,9 @@ async function record(page, viewport, dir, watch, run) {
 	let framed
 	let left = false // moved to another page while zoomed in
 	page.on("domcontentloaded", () => (left ||= crop !== whole))
-	await page.screencast.start({
+	// Waits that only give viewers time. A dry run skips them.
+	const pause = (ms) => (dry ? undefined : page.waitForTimeout(ms))
+	if (!dry) await page.screencast.start({
 		size: { width: viewport.width * SCALE, height: viewport.height * SCALE },
 		quality: 90,
 		onFrame: ({ data, timestamp }) => {
@@ -73,7 +77,7 @@ async function record(page, viewport, dir, watch, run) {
 			writes.push(writeFile(join(dir, file), data))
 		},
 	})
-	while (!frames.length) await page.waitForTimeout(20)
+	while (!dry && !frames.length) await page.waitForTimeout(20)
 	const t0 = Date.now()
 	const log = (type, data) => events.push({ t: Date.now() - t0, type, ...data })
 
@@ -85,12 +89,27 @@ async function record(page, viewport, dir, watch, run) {
 		const now = await visibleBox(framed.locator)
 		if (!now || moved(now, framed.rect)) throw new CaptureError(`the framed element moved or disappeared after it was framed: ${framed.locator}. Call frame(null) before an action that moves it`)
 	}
-	const step = (fn) => async (...args) => {
+	// One step runs at a time. A step called while another runs, still running when run ends, or failed before the next step
+	// lacks an await.
+	let running
+	let failed
+	const unawaited = () => {
+		const { name, error } = running ? { name: running } : failed
+		return new CaptureError(`${name}() was called without await${error ? ` and failed: ${error.message}` : ""}. Put await before every say, zoom, click, and other call`)
+	}
+	const step = (name, fn) => (...args) => {
 		if (waiting) throw new CaptureError("inside fast, only wait. Put actions and captions outside it")
-		await check()
-		const result = await fn(...args)
-		await check()
-		return result
+		if (running || failed) throw unawaited()
+		running = name
+		const done = (async () => {
+			await check()
+			const result = await fn(...args)
+			await check()
+			return result
+		})().finally(() => (running = undefined))
+		// An awaited failure stops run first. An unawaited one would otherwise be lost, or show only as "browser has been closed".
+		done.catch((error) => (failed ??= { name, error }))
+		return done
 	}
 	const locate = async (locator) => {
 		await locator.scrollIntoViewIfNeeded()
@@ -109,15 +128,15 @@ async function record(page, viewport, dir, watch, run) {
 		if (await locator.evaluate(hitsInnerControl, position)) throw new CaptureError(`another button or link sits at the pointed spot: ${locator}. Target the exact part you want to press`)
 		log("move", { x: point.x, y: point.y, ms: MOVE_MS })
 		await locator.hover({ position })
-		await page.waitForTimeout(MOVE_MS)
+		await pause(MOVE_MS)
 		const now = await visibleBox(locator)
 		if (!now || moved(now, rect, 10)) throw new CaptureError(`the element moved while the cursor was moving: ${locator}. Wait for the movement to finish`)
 		return position
 	}
 
-	await run({
-		say: step(async (text) => log("say", { text })),
-		zoom: step(async (locator, scale = SCALE) => {
+	const tools = {
+		say: async (text) => log("say", { text }),
+		zoom: async (locator, scale = SCALE) => {
 			const rect = await locate(locator)
 			// For a large element, lower the scale so its edges are not cut off.
 			const fit = Math.min(scale, (viewport.width * 0.95) / rect.width, (viewport.height * 0.95) / rect.height)
@@ -126,28 +145,28 @@ async function record(page, viewport, dir, watch, run) {
 			const clamp = (v, max) => Math.max(0, Math.min(max, v))
 			crop = { x: clamp(rect.x + rect.width / 2 - width / 2, viewport.width - width), y: clamp(rect.y + rect.height / 2 - height / 2, viewport.height - height), width, height }
 			log("zoom", { crop, ms: ZOOM_MS })
-			await page.waitForTimeout(ZOOM_MS)
+			await pause(ZOOM_MS)
 			const now = await visibleBox(locator)
 			if (!now || moved(now, rect)) throw new CaptureError(`the element moved while zooming: ${locator}. Wait for the movement to finish before zooming`)
-		}),
-		zoomOut: step(async () => {
+		},
+		zoomOut: async () => {
 			crop = whole
 			log("zoom", { crop, ms: ZOOM_MS })
-			await page.waitForTimeout(ZOOM_MS)
-		}),
-		frame: step(async (locator) => {
+			await pause(ZOOM_MS)
+		},
+		frame: async (locator) => {
 			const rect = locator && (await locate(locator))
 			if (rect) checkInCrop(rect, locator)
 			framed = locator && { locator, rect }
 			log("frame", { rect })
-		}),
-		hover: step(pointAt),
-		key: step(async (keys) => {
+		},
+		hover: pointAt,
+		key: async (keys) => {
 			log("key", { text: keys.replace("ControlOrMeta", "Ctrl").replace("Control", "Ctrl").replace("Meta", "⌘").replaceAll("+", " + ") })
-			await page.waitForTimeout(200)
+			await pause(200)
 			await page.keyboard.press(keys)
-		}),
-		fast: step(async (wait) => {
+		},
+		fast: async (wait) => {
 			const from = Date.now() - t0
 			waiting = true
 			const checks = async () => {
@@ -158,34 +177,36 @@ async function record(page, viewport, dir, watch, run) {
 			}
 			await Promise.all([Promise.resolve(wait()).finally(() => (waiting = false)), checks()])
 			waits.push({ from, to: Date.now() - t0 })
-		}),
-		cover: step(async () => {
-			await page.waitForTimeout(PAINT_MS)
+		},
+		cover: async () => {
+			await pause(PAINT_MS)
 			log("cover")
-		}),
-		click: step(async (locator) => {
+		},
+		click: async (locator) => {
 			const position = await pointAt(locator)
 			log("press")
-			await page.waitForTimeout(200) // show the red circle before the pressed part disappears
+			await pause(200) // show the red circle before the pressed part disappears
 			await locator.click({ position })
-		}),
-		type: step(async (locator, text) => {
+		},
+		type: async (locator, text) => {
 			await pointAt(locator)
 			await locator.fill("")
-			await locator.pressSequentially(text, { delay: 60 })
-		}),
-		wait: step(async (ms) => {
-			const end = Date.now() + ms
+			await locator.pressSequentially(text, { delay: dry ? 0 : 60 })
+		},
+		wait: async (ms) => {
+			const end = Date.now() + (dry ? 0 : ms)
 			while (Date.now() < end) {
 				await page.waitForTimeout(Math.max(0, Math.min(200, end - Date.now())))
 				await check()
 			}
-		}),
-	})
-	await page.waitForTimeout(PAINT_MS)
+		},
+	}
+	await run(Object.fromEntries(Object.entries(tools).map(([name, fn]) => [name, step(name, fn)])))
+	if (running || failed) throw unawaited()
+	await pause(PAINT_MS)
 	await check()
 	const duration = Date.now() - t0
-	await page.screencast.stop()
+	if (!dry) await page.screencast.stop()
 	await Promise.all(writes)
 	if (!events.some((e) => e.type === "say")) throw new CaptureError("the scenario has no say. Add at least one caption")
 	const { now, spans } = squeezeWaits(waits)

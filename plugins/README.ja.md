@@ -136,7 +136,7 @@ Claude Code 以外では、`$mstack:pr-summary --repo OWNER/NAME` のように�
 
 ## 必要なもの
 
-`capture` には、Node.js 18 以上と、Google Chrome か Playwright の Chromium が要ります。Playwright がなければ、最初の実行で `~/.cache/agent-toolkit/capture` に入れるコマンドを表示します。動画を PR に付けるには `gh` 2.99.0 以上が要ります。`mstack` を外すときは、`rm -rf ~/.cache/agent-toolkit/capture` も実行します。
+`capture` には、Node.js 18 以上と、Google Chrome か Playwright の Chromium が要ります。Playwright がなければ、最初の実行で `~/.cache/agent-toolkit/capture` に入れるコマンドを表示します。動画を mp4 のファイルにまとめる [Mediabunny](./mstack/skills/capture/vendor/mediabunny/SOURCE.md)（MPL-2.0）は、スキルに同梱しています。動画を PR に付けるには `gh` 2.99.0 以上が要ります。`mstack` を外すときは、`rm -rf ~/.cache/agent-toolkit/capture` も実行します。
 
 `pr-summary` には、Node.js 18.11 以上と、そのリポジトリを読めるアカウントで `gh auth login` した `gh` が要ります。
 
