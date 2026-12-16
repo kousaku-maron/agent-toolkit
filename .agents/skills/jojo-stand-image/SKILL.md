@@ -15,7 +15,7 @@ User request: $ARGUMENTS
 
 2. Propose two or three scenes and let the user pick one. Each scene crosses the Automation's namesake and its ability with the Automation's work. Draw the work as objects: plain paper cards with only a checkbox and a small colored label for tickets and PRs, speech bubbles with no text for chat messages, and so on.
 
-3. Design the figure as an original character that evokes the name and the ability, with its own silhouette and colors. Do not copy a published character design. Ask the user for a reference image only of their own drawing or of art they hold the rights to. Without one, describe the figure in words. Never commit a reference image.
+3. Draw the figure after the Automation's namesake: match its silhouette, colors, and details as closely as you can. Ask the user for one or more reference images of the figure; use whatever they give you, and leave the decision on whether an image may be used to them. Without a reference, describe the figure in words from its name and ability. Never commit a reference image; only the generated image goes into the repository.
 
 4. Write the scene into `<work>/prompt.txt`: the fixed part below, word for word, then one paragraph that describes the figure and the scene. Run:
 
@@ -28,7 +28,7 @@ User request: $ARGUMENTS
    Fixed part:
 
    ```
-   A hand-drawn manga illustration for the top of a README. The first attached image is a style sample only: match its technique exactly, and do not draw its characters, creatures, color scheme, or composition. Technique: confident black ink pen lines, fine cross-hatching for shadows, marker and watercolor fills with visible brush strokes, paper texture, a hand-drawn panel border. Background: dark navy-to-black marker strokes filling the whole panel, so the image sits well in a dark-mode README. Format: 16:9 landscape. Put all action in the lower two-thirds and leave the upper third as dark, empty space for a title. Cards are plain paper cards with only a checkbox and a small colored label pill. No readable text, letters, numbers, signatures, watermarks, or logos anywhere. Any further attached image is a reference for the figure's shape only, not for the style.
+   A hand-drawn manga illustration for the top of a README. The first attached image is a style sample only: match its technique exactly, and do not draw its characters, creatures, color scheme, or composition. Technique: confident black ink pen lines, fine cross-hatching for shadows, marker and watercolor fills with visible brush strokes, paper texture, a hand-drawn panel border. Background: dark navy-to-black marker strokes filling the whole panel, so the image sits well in a dark-mode README. Format: 16:9 landscape. Put all action in the lower two-thirds and leave the upper third as dark, empty space for a title. Cards are plain paper cards with only a checkbox and a small colored label pill. No readable text, letters, numbers, signatures, watermarks, or logos anywhere. Any further attached image is a reference for the figure: follow its design, silhouette, colors, and details closely, but render it in the style of the first image, not in the reference's own style.
    ```
 
 5. Show the user each image the script wrote, in the way the chat allows, such as an inline image in an Orca chat. Rewrite only the scene paragraph to apply each change they ask for, and run step 4 again.
