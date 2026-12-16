@@ -858,8 +858,6 @@ class FixStatusTest(FixStatusHome):
         self.assertEqual((ev["action"], ev["cause"]), ("ask", "owner_changed"))
         self.assertEqual(len(self.writes()), 1)
 
-    # precheck.plan_fixes compares times in whole seconds; the model compares first_seen tokens
-    @unittest.expectedFailure
     def test_an_answer_given_in_the_second_the_drift_came_back_does_not_carry_over(self):
         self.edit("In review", OWNER)
         key = f"status_mismatch:{T1}:draft:In review"
@@ -870,7 +868,8 @@ class FixStatusTest(FixStatusHome):
         self.edit("In review", OWNER)  # and comes back: a new drift, a new question
         self.events()
         decisions = self.read("decisions")  # as when all of it happens within one second
-        decisions["fixes"][key]["at"] = self.read("seen")["drifts"][key]["first_seen"]
+        decisions["fixes"][key]["at"] = (datetime.datetime.now(datetime.timezone.utc)
+                                         .replace(microsecond=0).isoformat())
         with open(os.path.join(self.state, "decisions.json"), "w", encoding="utf-8") as f:
             json.dump(decisions, f)
         self.events()
@@ -1671,7 +1670,7 @@ class HookTest(HookHome):
         self.ledger("none", f"{REPO}#3")
         self.precheck_dying_after("seen.json:2")  # seen.json drops the drift; observed.json does not say it was told
         os.utime(os.path.join(self.state, "pending.json"), (time.time() - 30 * 60,) * 2)
-        self.ledger("unlink", f"{REPO}#3")  # the same drift comes back, with a new first_seen
+        self.ledger("unlink", f"{REPO}#3")  # the same drift comes back, a new occurrence
         events = self.events()
         self.assertIn(f"hook_outdated:{run}", events)
         self.assertNotIn(f"hook_due:{run}", events)
