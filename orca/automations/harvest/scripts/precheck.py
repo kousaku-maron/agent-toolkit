@@ -606,18 +606,19 @@ class Fix:
     set_to: str
     cause: str
     detail: str        # why the cause is unknown, or ""
-    mode: str          # auto | ask | notify, from fix_status; ignore for an ignored setter
+    mode: str          # auto | ask, from fix_status; ignore for an ignored setter
     write: bool        # this run writes set_to: auto on a new drift, or the owner answered fix
     not_fixed: str = ""   # why this run did not write, for the owner: a failed write
     outdated: str = ""    # why the owner's answer of fix no longer holds; the event asks again
     done: bool = False    # an earlier run wrote it: nothing to tell or write
     deferred: bool = False  # the status moved before the write; the next run decides again
+    asked: bool = False     # an ask event about it went to the owner, on this run or an earlier one
 
     def context(self):
-        """What seen.json keeps of it, so ledger.py records an answer with the status and set_to that were asked
-        about, and a later run reports the same cause."""
+        """What seen.json keeps of it, so ledger.py records an answer only to a drift the owner was asked about,
+        with the status and set_to that were asked about, and a later run reports the same cause."""
         return dict({"ticket": self.ticket, "cause": self.cause, "status": self.status, "set_to": self.set_to},
-                    **({"cause_detail": self.detail} if self.detail else {}))
+                    **({"cause_detail": self.detail} if self.detail else {}), **({"asked": True} if self.asked else {}))
 
 
 class Owner:
@@ -699,14 +700,14 @@ def plan_fixes(reader, cfg, found, new_keys, observed, decisions, seen_drifts, h
             continue
         if d.key in new_keys:
             cause, why = model.fix_cause(ticket, statuses.get(d.ticket), owner, history, ignored)
-            status = ticket.status
+            status, asked = ticket.status, False
         else:
             seen = (seen_drifts.get(d.key) or {}).get("fix") or {}
             cause, why = seen.get("cause", harvest.UNKNOWN_CAUSE), seen.get("cause_detail", "")
-            status = seen.get("status", ticket.status)
+            status, asked = seen.get("status", ticket.status), bool(seen.get("asked"))
         if not set_to and cause != harvest.IGNORED_SETTER:
             continue
-        fix = Fix(d.ticket, status, set_to, cause, why, model.fix_mode(cfg, cause), write=False)
+        fix = Fix(d.ticket, status, set_to, cause, why, model.fix_mode(cfg, cause), write=False, asked=asked)
         if fix.mode == harvest.IGNORE:
             fixes[d.key] = fix
             continue
@@ -901,6 +902,8 @@ def run(home, cfg, state, mode):
         if seen is not None and ((d.key in new_keys and cfg.actions[d.kind] != harvest.IGNORE)
                                  or (fix and (fix.not_fixed or fix.outdated))):
             events.append(event(cfg, found, d, new_observed, fix))
+            if fix and events[-1]["action"] == harvest.ASK:
+                fix.asked = True
     new_observed["statuses"] = next_statuses(found, observed.get("statuses") or {}, records, read_at)
     new_observed["outdated"] = told_outdated(fixes, observed, decisions)
     new_seen = {"baseline_at": (seen or {}).get("baseline_at") or now,

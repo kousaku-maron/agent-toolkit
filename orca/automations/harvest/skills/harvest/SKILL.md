@@ -87,7 +87,7 @@ For each drift event left, put it on its case's Orca item with Needs you (see "T
 | `link_ai_unconfirmed` | An AI link; ask the owner to say if it is wrong |
 | `link_conflict` | URLs name more than one ticket (`candidates`), or disagree with the owner's link |
 
-For an `ask` event, ask whether to set the ticket's status to `set_to`, with the options "Fix it to <set_to>" and "Leave it", and end the comment with a line `key: <event key>`; the answer needs that key. For an event with `not_fixed` or `answer_outdated`, say that harvest did not change the status, and why.
+For an `ask` event, ask whether to set the ticket's status to `set_to`, with the options "Fix it to <set_to>" and "Leave it", and end the comment with a line `key: <event key>`; the answer needs that key. `ledger.py fix` and `keep` refuse the key of a drift that no `ask` event asked about. For an event with `not_fixed` or `answer_outdated`, say that harvest did not change the status, and why.
 
 ## 5. Finish
 

@@ -13,7 +13,8 @@
 (*   [op |-> "edit_property", who]     PersonEditsProperty(who)            *)
 (*   [op |-> "github_lands"]           GitHubMoves                         *)
 (*   [op |-> "answer", key, answer, accepted]  OwnerAnswers, or a refusal  *)
-(*                                     (seen.json does not hold the key)   *)
+(*                                     (no open ask, or seen.json does not *)
+(*                                     hold the key)                       *)
 (*   [op |-> "run", crash, moved, out] one precheck run: every RunStep(1)  *)
 (*       from Start, then either CommitObserved or, when crash is not      *)
 (*       "none", Crash(1) at the step the crash names. moved is <<>> or    *)
@@ -73,7 +74,7 @@ Env ==
        \/ Step.op = "edit_property" /\ PersonEditsProperty(Step.who)
        \/ Step.op = "github_lands" /\ GitHubMoves
        \/ Step.op = "answer" /\ Step.accepted /\ OwnerAnswers(Step.key, Step.answer)
-       \/ Step.op = "answer" /\ ~Step.accepted /\ seen[Step.key] = "-" /\ UNCHANGED vars
+       \/ Step.op = "answer" /\ ~Step.accepted /\ (Step.key \notin asked \/ seen[Step.key] = "-") /\ UNCHANGED vars
     /\ l' = l + 1
     /\ UNCHANGED <<ev, res, moved>>
 

@@ -624,9 +624,9 @@ class RunTest(BotHome):
         self.write_config()
         self.assertStop(10, "config", "fix_status chooses auto or ask")
         self.config["actions"] = {}
-        self.config["fix_status"] = {"github_moved": "always"}
+        self.config["fix_status"] = {"github_moved": "notify"}
         self.write_config()
-        self.assertStop(10, "config", "fix_status.github_moved: always is not one of auto, ask, notify")
+        self.assertStop(10, "config", "fix_status.github_moved: notify is not one of auto, ask")
 
     def test_a_later_stage_key_stops_with_10(self):
         self.config["holds"] = {"default_days": "14"}
@@ -808,7 +808,7 @@ class FixStatusHome(BotHome):
 
 
 class FixStatusTest(FixStatusHome):
-    """The three causes of a status drift, each set to auto, ask, or notify (fix_status)."""
+    """The three causes of a status drift, each set to auto or ask (fix_status)."""
 
     # GitHub moved on: the status is the one the last run saw
 
@@ -820,15 +820,14 @@ class FixStatusTest(FixStatusHome):
         self.assertEqual(record["status"], "Done")
         self.assertEqual(self.read("last-run")["writes"][f"status_mismatch:{T1}:landed:In progress"]["status"], "Done")
 
-    def test_github_moved_on_ask_and_notify_write_nothing(self):
+    def test_github_moved_on_ask_writes_nothing(self):
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
-        for mode in ("ask", "notify"):
-            self.set_fix(github_moved=mode)
-            r = self.precheck("--dry-run")
-            self.assertIn(f"event {mode} status_mismatch:{T1}:landed:In progress", r.stdout)
-            self.assertNotIn("write ", r.stdout)
+        self.set_fix(github_moved="ask")
+        r = self.precheck("--dry-run")
+        self.assertIn(f"event ask status_mismatch:{T1}:landed:In progress", r.stdout)
+        self.assertNotIn("write ", r.stdout)
         ev = self.events()[f"status_mismatch:{T1}:landed:In progress"]
-        self.assertEqual((ev["action"], ev["cause"], ev["set_to"]), ("notify", "github_moved", "Done"))
+        self.assertEqual((ev["action"], ev["cause"], ev["set_to"]), ("ask", "github_moved", "Done"))
         self.assertEqual(self.writes(), [])
 
     # A person changed the status since the last run: the version history says who
@@ -886,28 +885,30 @@ class FixStatusTest(FixStatusHome):
         self.assertEqual(self.writes(), [])
         self.assertEqual(self.ledger("fix", f"ticket_missing:{REPO}#2").returncode, 2)
 
-    def test_the_owner_changed_it_auto_and_notify(self):
+    def test_the_owner_changed_it_auto_writes_and_takes_no_answer(self):
         self.edit("In review", OWNER)
-        self.set_fix(owner_changed="auto", other_changed="notify")
+        self.set_fix(owner_changed="auto")
+        key = f"status_mismatch:{T1}:draft:In review"
         self.assertEqual(self.events(), {})
         self.assertEqual(self.written(), [{"id": T1, "status": "In progress"}])
-        self.edit("Done", OWNER)
-        self.set_fix(owner_changed="notify")
-        ev = self.events()[f"status_mismatch:{T1}:draft:Done"]
-        self.assertEqual((ev["action"], ev["cause"]), ("notify", "owner_changed"))
-        self.assertEqual(len(self.writes()), 1)
+        self.assertEqual(self.ledger("fix", key).returncode, 2)  # nobody was asked about it
+        self.assertNotIn(key, (self.read("decisions") or {}).get("fixes") or {})
+
+    def test_a_cause_fix_status_leaves_out_is_asked(self):
+        self.set_fix(github_moved="auto")
+        self.edit("In review", OWNER)
+        ev = self.events()[f"status_mismatch:{T1}:draft:In review"]
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "owner_changed"))
+        self.assertEqual(self.writes(), [])
 
     def test_someone_else_changed_it(self):
         self.edit("In review", OTHER)
         ev = self.events()[f"status_mismatch:{T1}:draft:In review"]
         self.assertEqual((ev["action"], ev["cause"]), ("ask", "other_changed"))
         self.edit("Done", OTHER)
-        self.set_fix(other_changed="auto", owner_changed="notify")
+        self.set_fix(other_changed="auto", owner_changed="ask")
         self.assertEqual(self.events(), {})
         self.assertEqual(self.written(), [{"id": T1, "status": "In progress"}])
-        self.edit("In review", OTHER)
-        self.set_fix(other_changed="notify")
-        self.assertEqual(self.events()[f"status_mismatch:{T1}:draft:In review"]["cause"], "other_changed")
 
     def test_an_edit_of_another_property_alone_is_not_a_person_changing_the_status(self):
         self.edit_title(OTHER)  # the version history has an edit, but not of the status
@@ -925,12 +926,6 @@ class FixStatusTest(FixStatusHome):
                          ("ask", "unknown", "no status from an earlier run"))
         self.assertEqual(self.writes(), [])
 
-    def test_an_unknown_cause_is_notify_when_no_cause_fixes(self):
-        self.set_fix(github_moved="notify", owner_changed="notify", other_changed="notify")
-        self.tracker["history_unreadable"] = "You need edit access to read this page's history."
-        self.edit("In review", OWNER)
-        ev = self.events()[f"status_mismatch:{T1}:draft:In review"]
-        self.assertEqual((ev["action"], ev["cause"]), ("notify", "unknown"))
 
     def test_without_the_version_history_a_changed_status_is_asked_even_under_auto(self):
         self.set_fix(github_moved="auto", owner_changed="auto", other_changed="auto")
@@ -1004,9 +999,11 @@ class FixStatusTest(FixStatusHome):
     def test_a_failed_write_is_reported_once_and_never_retried(self):
         self.tracker["fail"] = {"set_status": {"kind": "write", "message": "validation error"}}
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
-        ev = self.events()[f"status_mismatch:{T1}:landed:In progress"]
+        key = f"status_mismatch:{T1}:landed:In progress"
+        ev = self.events()[key]
         self.assertEqual(ev["action"], "notify")
         self.assertIn("validation error", ev["not_fixed"])
+        self.assertEqual(self.ledger("fix", key).returncode, 2)  # told, not asked: no answer to record
         self.assertEqual(self.read("observed")["statuses"][T1]["status"], "In progress")
         self.assertEqual(self.events(), {})
         self.assertEqual(len(self.writes()), 1)

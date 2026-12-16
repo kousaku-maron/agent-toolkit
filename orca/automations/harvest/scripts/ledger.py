@@ -82,8 +82,8 @@ def answer_fix(state, decisions, answer, key):
     """Records the owner's answer to an ask event with the status and set_to it asked about (from seen.json). The
     precheck writes on its next run only while that drift is there with that status and set_to."""
     asked = (((harvest.read_json(state.seen) or {}).get("drifts") or {}).get(key) or {}).get("fix")
-    if not asked:
-        print(f"{key} is not an open {' or '.join(harvest.FIXABLE)} drift with a set_to", file=sys.stderr)
+    if not asked or not asked.get("asked"):
+        print(f"{key} is not an open {' or '.join(harvest.FIXABLE)} drift the owner was asked to fix", file=sys.stderr)
         return 2
     record = {"answer": answer, "status": asked["status"], "set_to": asked["set_to"], "at": harvest.now_iso()}
     decisions.setdefault("fixes", {})[key] = record

@@ -47,7 +47,7 @@ CONSTANTS
     StatusSetters,    \* the people who may set the status
     OncePerPerson,    \* TRUE: each of them sets it at most once
     PropEditors,      \* the people who may edit another property
-    ModeGithubMoved,  \* fix_status.github_moved: "auto" | "ask" | "notify"
+    ModeGithubMoved,  \* fix_status.github_moved: "auto" | "ask"
     ModeOwnerChanged, \* fix_status.owner_changed
     ModeOtherChanged  \* fix_status.other_changed
 
@@ -65,14 +65,13 @@ KeyOf(g, s) == IF s \in Allowed(g) THEN NoKey ELSE <<g, s>>
 \* the version history reads a run may get: readable, or unreadable when HistoryFails
 HistoryOk == IF HistoryFails THEN {TRUE, FALSE} ELSE {TRUE}
 Causes == {"github_moved", "owner_changed", "other_changed", "ignored_setter", "unknown"}
-\* model.fix_mode: an unknown cause asks when any cause fixes, else notifies;
-\* an ignored setter is ignore: no write and no event
+\* model.fix_mode: an unknown cause asks; an ignored setter is ignore: no write
+\* and no event
 Mode(c) == CASE c = "github_moved"   -> ModeGithubMoved
              [] c = "owner_changed"  -> ModeOwnerChanged
              [] c = "other_changed"  -> ModeOtherChanged
              [] c = "ignored_setter" -> "ignore"
-             [] c = "unknown"        -> IF {ModeGithubMoved, ModeOwnerChanged, ModeOtherChanged} = {"notify"}
-                                        THEN "notify" ELSE "ask"
+             [] c = "unknown"        -> "ask"
 CauseOf(p) == IF p = "owner" THEN "owner_changed" ELSE IF p \in Ignored THEN "ignored_setter" ELSE "other_changed"
 PersonCauses == {"owner_changed", "other_changed", "ignored_setter"}
 
@@ -178,8 +177,9 @@ GitHubMoves ==
                    ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, toldKey,
                    overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy, notices>>
 
-\* ledger.answer_fix refuses a key that seen.json no longer holds; the answer's
-\* `at` is after that drift's first_seen
+\* ledger.answer_fix refuses a key that seen.json does not mark asked (precheck
+\* marks a drift's fix context asked when its ask event goes out) or no longer
+\* holds; the answer's `at` is after that drift's first_seen
 OwnerAnswers(k, a) ==
     /\ k \in asked /\ seen[k] # "-"
     /\ fixes' = [fixes EXCEPT ![k] = a]

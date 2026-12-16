@@ -73,11 +73,10 @@ Each new status drift gets a cause. harvest compares the ticket's status with th
 | `owner_changed` | The status changed since the last run, and you are the only one who edited the ticket since |
 | `other_changed` | The status changed since the last run, and only others edited the ticket since |
 
-`fix_status` sets each cause to one of these:
+`fix_status` sets each cause to one of these, and a cause it leaves out is `ask`:
 
 - `auto`: harvest writes `set_to` and tells no one, except through an `after_write` hook (see [After a write](#after-a-write)).
-- `ask`: the agent asks you on the case's Orca item whether to fix the status. When you answer fix, the next run writes `set_to`.
-- `notify`: the agent puts the drift on the case's Orca item, and harvest writes nothing.
+- `ask`: the agent asks you on the case's Orca item whether to fix the status. When you answer fix, the next run writes `set_to`. `ledger.py fix` and `keep` take an answer only for a drift you were asked about.
 
 How harvest decides:
 
@@ -85,7 +84,7 @@ How harvest decides:
 - Who changed it comes from Notion's version history (`notion-get-version-changes`), read on the data source only when a status changed since the last run. It covers the time from the earlier run's read, or from when its write returned, to now: one call for each of those times a run needs, usually one. For each ticket, it lists everyone who edited a property in that time and the status it ended with. The person who set the status now is among them, so when they are all you, you changed it, and when none is you, someone else did. When both you and someone else edited the ticket, the cause is unknown. Edits to the body are not in it.
 - Reading the version history needs edit access to the data source. One call reads back at most 7 days, and no further than the workspace's plan keeps.
 - You are the Notion user of the Codex link (`notion-get-self`), asked at most once a run, and only when a cause needs it. An edit through an MCP client as you, such as another bot that uses your Notion account, counts as yours.
-- An unknown cause takes the safe side: `ask` when any cause is `auto` or `ask`, else `notify`. The event's `cause_detail` says why: no status from an earlier run (a ticket new to the view), the version history cannot be read (no edit access, the plan's limit, or an error), it does not reach back to the last run, it shows no change to the status the run read, you and someone else both edited the ticket, the owner's user could not be read, or a write whose run died may not have landed or someone set it back.
+- An unknown cause takes the safe side: `ask`. The event's `cause_detail` says why: no status from an earlier run (a ticket new to the view), the version history cannot be read (no edit access, the plan's limit, or an error), it does not reach back to the last run, it shows no change to the status the run read, you and someone else both edited the ticket, the owner's user could not be read, or a write whose run died may not have landed or someone set it back.
 - harvest writes through Codex as you, with no comment and no mark, so its write is your edit in Notion, and the version history names you with an MCP client as the source. harvest records the status it wrote in `observed.json`, with the time the write returned, so the next run takes that status as the one it saw and reads the version history from after its own edit.
 
 Timing and retries:
@@ -220,7 +219,7 @@ Edit `<bot home>/config/harvest.yaml`. The comments in `config.example.yaml` exp
 | `status_map` | none | For each ticket state (`no_pr`, `draft`, `open_pr`, `landed`, `all_closed`), the statuses allowed. `set_to` is the status written to fix a status drift; with none, the drift is only reported |
 | `untracked_statuses` | none | Tickets in these statuses are never checked for status |
 | `actions` | as in [Drift kinds](#drift-kinds) | `notify` or `ignore` per kind. `ask` and `auto` belong in `fix_status`; they and any other value stop the precheck with exit code 10 |
-| `fix_status` | `notify` for each cause | `auto`, `ask`, or `notify` for each cause of a status drift: `github_moved`, `owner_changed`, `other_changed` (see [Fixing ticket status](#fixing-ticket-status)) |
+| `fix_status` | `ask` for each cause | `auto` or `ask` for each cause of a status drift: `github_moved`, `owner_changed`, `other_changed` (see [Fixing ticket status](#fixing-ticket-status)) |
 | `hooks` | none | Skills in your bot's home offered on a drift, or run after harvest writes a status (see [Hooks](#hooks)) |
 | `ignored_setters` | none | People whose status edits harvest stays silent about (see [Ignored setters](#ignored-setters)) |
 | `ask_from` | none | `merged_without_ticket`, `all_prs_closed`, and `issue_left_open` skip items older than this date |

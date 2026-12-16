@@ -1,7 +1,8 @@
 """The TLA+ model of harvest's status writes as the test oracle for the real code (trace validation).
 
 Each scenario runs the real precheck.py and ledger.py against the fake tracker in random steps from a seed: people
-set the status or edit another property, the PR lands, the owner answers an ask, and precheck runs, now and then
+set the status or edit another property, the PR lands, the owner answers an ask (or a drift nobody asked about, which
+ledger.py must refuse), and precheck runs, now and then
 dying at a step, failing its write, finding the version history unreadable, or losing a race with a person's edit.
 After each step the recorder writes what the code did and left in the model's words, and TLC decides whether the
 model (.claude/skills/harvest-status-writes/HarvestStatus.tla) can take the same steps and end each run in the same
@@ -39,7 +40,7 @@ STATE = {"open_pr": "open", "landed": "landed"}
 PEOPLE = {"owner": "a" * 32, "other": "b" * 32, "ignored": "c" * 32}
 OWNER_SELF = "AAAAAAAA-" + "a" * 24
 IGNORED_USER = "user://CCCCCCCC-" + "c" * 24
-MODES = ("auto", "ask", "notify")
+MODES = ("auto", "ask")
 # the file the crash hook dies after, or the fake tracker's kill_after_write
 DIE_AFTER = {"after_journal": "observed.json", "after_seen": "seen.json", "after_pending": "pending.json"}
 
@@ -145,10 +146,17 @@ class Recorder:
         self.home.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
         self.trace.append({"op": "github_lands"})
 
+    def unasked(self):
+        """The status drifts seen.json holds that no ask event went out about: ledger.py must refuse an answer."""
+        drifts = (self.home.read("seen") or {}).get("drifts") or {}
+        return [model_key(k) for k, d in sorted(drifts.items()) if k.startswith("status_mismatch:")
+                and not (d.get("fix") or {}).get("asked") and model_key(k) not in self.asked]
+
     def answer(self, k, answer):
         r = self.home.script("ledger.py", answer, real_key(k))
         assert r.returncode in (0, 2), r.stdout + r.stderr
-        self.asked.remove(k)
+        if k in self.asked:
+            self.asked.remove(k)
         self.trace.append({"op": "answer", "key": k, "answer": answer, "accepted": r.returncode == 0})
 
     def run(self, crash="none", moved=(), unreadable=False, write_fails=False):
@@ -218,7 +226,7 @@ class Scenario:
         self.seed = seed
         rnd = random.Random(seed)
         # github_moved is auto in most, so harvest writes and people can race or undo its writes
-        self.modes = (rnd.choice(("auto", "auto", "ask", "notify")), rnd.choice(MODES), rnd.choice(MODES))
+        self.modes = (rnd.choice(("auto", "auto", "ask")), rnd.choice(MODES), rnd.choice(MODES))
         self.ignored = rnd.random() < 0.3
         self.steps = rnd.randint(6, 14)
 
@@ -242,8 +250,9 @@ class Scenario:
             elif pick == "github_lands" and not landed:
                 landed = True
                 rec.github_lands()
-            elif pick == "answer" and rec.asked:
-                rec.answer(rnd.choice(rec.asked), rnd.choice(["fix", "fix", "keep"]))
+            elif pick == "answer" and (rec.asked or rec.unasked()):
+                keys = rec.asked if rec.asked and rnd.random() < 0.7 else rec.unasked() or rec.asked
+                rec.answer(rnd.choice(keys), rnd.choice(["fix", "fix", "keep"]))
             else:
                 kind = "normal" if last else rnd.choices(
                     ["normal", "crash", "write_fails", "moved", "unreadable"], [55, 15, 10, 10, 10])[0]
@@ -377,6 +386,8 @@ MUTANTS = [
      "            out.add(key)\n    return out", "            out.add(key)\n    return set()"),
     ("a failed write is reported as written", "precheck.py",
      '**({"not_fixed": fix.not_fixed} if fix.not_fixed else {}))', "**{})"),
+    ("an answer taken for a drift no ask event asked about", "ledger.py",
+     'if not asked or not asked.get("asked"):', "if not asked:"),
 ]
 
 
