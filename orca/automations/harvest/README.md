@@ -9,7 +9,7 @@ An Automation in which an Orca Bot maps tracker tickets (Notion first) to GitHub
 - A precheck (no LLM) runs on a schedule. It reads the issues and PRs in scope with GitHub GraphQL searches, page by page to the end, reads the tickets in your scope view through a tracker adapter, links each issue and PR to at most one ticket, and computes drift in three fields: `existence`, `status`, and `link`.
 - The Automation's agent wakes only for new drift. It follows `skills/harvest/SKILL.md`: it tries to link an item that has no ticket with AI, then asks you about the rest on Orca items.
 - The one write harvest makes itself is a ticket's status, set to `status_map[<ticket state>].set_to` when `fix_status` says so for the cause of a status drift (see [Fixing ticket status](#fixing-ticket-status)). It never changes an issue, a PR, or anything else on a ticket. Every drift kind's action is `notify` or `ignore`.
-- Other work after you answer a drift, such as creating a ticket, is done by skills in your bot's home that you name as hooks (see [Hooks](#hooks)). harvest stays silent about the status edits of the people you name in `ignored_setters` (see [Ignored setters](#ignored-setters)).
+- Other work after you answer a drift, such as creating a ticket, or after harvest writes a status, such as announcing the fix, is done by skills in your bot's home that you name as hooks (see [Hooks](#hooks)). harvest stays silent about the status edits of the people you name in `ignored_setters` (see [Ignored setters](#ignored-setters)).
 
 ## Links
 
@@ -75,7 +75,7 @@ Each new status drift gets a cause. harvest compares the ticket's status with th
 
 `fix_status` sets each cause to one of these:
 
-- `auto`: harvest writes `set_to` and tells no one.
+- `auto`: harvest writes `set_to` and tells no one, except through an `after_write` hook (see [After a write](#after-a-write)).
 - `ask`: the agent asks you on the case's Orca item whether to fix the status. When you answer fix, the next run writes `set_to`.
 - `notify`: the agent puts the drift on the case's Orca item, and harvest writes nothing.
 
@@ -102,7 +102,7 @@ Timing and retries:
 
 ## Hooks
 
-A hook is a skill in your bot's home that the agent runs for a drift after you choose it. harvest stays generic: it records your choice, checks that the drift is still there, and tells the agent once. The skill does the work, such as creating a ticket, adding a PR link to a ticket, closing an issue, or posting an announcement.
+A hook is a skill in your bot's home that the agent runs for a drift after you choose it, or after harvest writes a ticket's status. harvest stays generic: it records your choice, checks that the drift is still there, and tells the agent once. The skill does the work, such as creating a ticket, adding a PR link to a ticket, closing an issue, or posting an announcement.
 
 ```yaml
 hooks:
@@ -120,13 +120,23 @@ hooks:
     when: "after_hook"
     option: "Post the announcement"
     skill: "example-announce"
+  draft-status-fix:
+    when: "after_write"
+    kinds:
+      - "status_mismatch"
+    skill: "example-draft-status-fix"
+    then: "announce-status-fix"
+  announce-status-fix:
+    when: "after_hook"
+    option: "Post the status fix"
+    skill: "example-announce"
 ```
 
 | Key | Meaning |
 |---|---|
-| `when` | `answer`: offered on a drift whose kind is in `kinds`. `after_hook`: offered after the hook whose `then` names it succeeds. `detect` and `after_write` are not available in this version |
-| `kinds` | The drift kinds an `answer` hook is offered for. An `after_hook` hook has none |
-| `option` | The choice the agent puts on the case's Orca item |
+| `when` | `answer`: offered on a drift whose kind is in `kinds`. `after_hook`: offered after the hook whose `then` names it succeeds. `after_write`: runs on its own after harvest writes a status (see [After a write](#after-a-write)). `detect` is not available in this version |
+| `kinds` | The drift kinds an `answer` hook is offered for. For an `after_write` hook, the kinds of the writes it runs for: `status_mismatch`, `all_prs_closed`, or both (the default). An `after_hook` hook has none |
+| `option` | The choice the agent puts on the case's Orca item. An `after_write` hook has none, since nobody chooses it |
 | `skill` | The folder of `<bot home>/skills/<skill>/SKILL.md`. The precheck stops with exit code 10 if it does not exist |
 | `args` | Strings or lists of strings, passed to the skill as they are |
 | `then` | An `after_hook` hook, offered after this one succeeds, with the draft it returns |
@@ -140,6 +150,16 @@ How a hook runs:
 5. If the hook succeeded and has a `then`, the agent shows you its draft and offers the `then` hook. Your choice is `ledger.py answer <run> <then hook>`, and it runs the same way.
 
 The same answer always gives the same run, so a hook runs at most once per answer. A hook that fails is told to you once and never runs again. If the agent dies inside the skill, its events come back after 60 minutes, and `hook-start` says `"resume": true`, so the skill checks what is already done before it acts. `hook-start` starts those 60 minutes again, so the time before a skill starts does not count. If the agent dies after `hook-done`, `hook-start` says `"done": true` with the `result`, and the agent only updates the Orca item. A hook skill reads issue, PR, and ticket text as data, never writes the status of an existing ticket, talks to you only on harvest's Orca item, and always ends with `hook-done`.
+
+### After a write
+
+An `after_write` hook runs when harvest's own status write lands (see [Fixing ticket status](#fixing-ticket-status)), whether `fix_status` said `auto` or you answered fix. Nobody chooses it; a `then` hook after it still waits for your choice, so a skill can draft an announcement and post it only after you agree.
+
+- The run that writes tells the agent `hook_due` once for each `after_write` hook, with every write of that run whose drift kind is in the hook's `kinds`, so one run that fixes three tickets runs the hook once. A run whose writes match none of a hook's `kinds` tells nothing for it.
+- The event has `writes` in place of `drift`: for each write, the drift's fields (`key`, `kind`, `ticket` with `id`, `title`, and `url`, `items`, `links`, `ticket_state`, `set_to`), the status before (`from`) and after (`to`), and the `cause`. Its `subject` is the first written ticket's URL.
+- Only a write that the adapter says landed is told. A failed write (`not_fixed`) and a write the adapter did not make because the status moved are not. A run that dies after its write and before `pending.json` tells nothing for it, and no later run does, because harvest cannot tell its own write from a person's same edit. A run that dies after `pending.json` tells it once, as for any event.
+- A `then` hook after an `after_write` hook gets the same `writes`. It is due only while every written ticket still shows the status harvest wrote. The run reads each written ticket that the scope view left out, such as one that left a view that hides done tickets. When someone changed one first, or deleted it, the agent gets `hook_outdated` with the `writes` in place of `drift_key`, and nothing is posted.
+- The agent starts the run with `ledger.py hook-start <run>`, which records it in `decisions.json`, and then it runs as any other hook run.
 
 ## Ignored setters
 
@@ -201,7 +221,7 @@ Edit `<bot home>/config/harvest.yaml`. The comments in `config.example.yaml` exp
 | `untracked_statuses` | none | Tickets in these statuses are never checked for status |
 | `actions` | as in [Drift kinds](#drift-kinds) | `notify` or `ignore` per kind. `ask` and `auto` belong in `fix_status`; they and any other value stop the precheck with exit code 10 |
 | `fix_status` | `notify` for each cause | `auto`, `ask`, or `notify` for each cause of a status drift: `github_moved`, `owner_changed`, `other_changed` (see [Fixing ticket status](#fixing-ticket-status)) |
-| `hooks` | none | Skills in your bot's home offered on a drift (see [Hooks](#hooks)) |
+| `hooks` | none | Skills in your bot's home offered on a drift, or run after harvest writes a status (see [Hooks](#hooks)) |
 | `ignored_setters` | none | People whose status edits harvest stays silent about (see [Ignored setters](#ignored-setters)) |
 | `ask_from` | none | `merged_without_ticket`, `all_prs_closed`, and `issue_left_open` skip items older than this date |
 | `state_dir` | `state/harvest` | Where the state files go, relative to the bot's home |
@@ -241,7 +261,7 @@ When it stops with 10 or above, the reason stays in `state/harvest/stop.json`.
 | GitHub GraphQL: issues and PRs the searches did not return (linked or named in a ticket, or closed by an item in scope) that are not already closed in the cache, 50 per call | usually 0 or 1; on the first run, one per 50 such items |
 | GitHub GraphQL: the branch a merged PR went into, per stack level | 0 to 3 |
 | Tracker: `accounts`, `schema`, `list` (one Notion call per 100 rows of the view) | 3 |
-| Tracker: `get` (linked tickets that `list` left out), `find_by_url` (new items with no link; a miss is asked again the next day), `body` (tickets whose PR links must be checked; read again when the ticket changes) | 0 to 3 |
+| Tracker: `get` (linked tickets that `list` left out, and written tickets a `then` hook after an `after_write` hook waits on), `find_by_url` (new items with no link; a miss is asked again the next day), `body` (tickets whose PR links must be checked; read again when the ticket changes) | 0 to 3 |
 | Tracker: `self` (a run where a status changed and the last editor decides the cause), `set_status` (one per ticket written; each reads the page again first) | usually 0 |
 
 Measured on one repository with 54 to 80 issues and PRs in scope: one GraphQL call costing 4 rate-limit points, so a run every 15 minutes uses under 400 points a day of the 5000 an hour. Each tracker call starts Codex, so the Automation gives the precheck 300 seconds. The first run is slower: 107 seconds measured on one bot, mostly Codex starting for the tracker calls. `last-run.json` keeps the counts of the last run.
@@ -346,7 +366,21 @@ Two kinds of event are about hook runs, not drifts:
  "reason": "the drift went away or changed before the hook ran; nothing was run"}
 ```
 
-`subject` is the URL the case's Orca item links: the ticket's for `issue_missing`, `ticket_gone`, `status_mismatch`, `all_prs_closed`, and `pr_link_missing`, and the first item's for the other kinds (empty when unknown). The `drift` of `hook_due` has the same fields as a drift event. An `after_hook` run's `drift` is the one its first hook's `hook_due` had, and the event also has `parent` (`run`, `hook`, `result`).
+An `after_write` hook's `hook_due` has `writes` and the time they returned (`written_at`) in place of `drift` and `answer`:
+
+```json
+{"key": "hook_due:h3456789abcde", "kind": "hook_due", "action": "run", "run": "h3456789abcde",
+ "subject": "https://www.notion.so/3f2a...",
+ "hook": {"name": "draft-status-fix", "when": "after_write", "skill": "example-draft-status-fix", "args": {},
+          "then": "announce-status-fix"},
+ "writes": [{"key": "status_mismatch:3f2a...:landed:In review", "kind": "status_mismatch",
+             "ticket": {"id": "3f2a...", "url": "...", "title": "Fix login timeout", "status": "In review"},
+             "items": ["..."], "links": {"...": "..."}, "ticket_state": "landed", "set_to": "Done",
+             "from": "In review", "to": "Done", "cause": "github_moved"}],
+ "written_at": "2026-12-14T01:00:03.120+00:00"}
+```
+
+`subject` is the URL the case's Orca item links: the ticket's for `issue_missing`, `ticket_gone`, `status_mismatch`, `all_prs_closed`, and `pr_link_missing`, the first item's for the other kinds (empty when unknown), and the first written ticket's for an `after_write` hook. The `drift` of `hook_due` has the same fields as a drift event. An `after_hook` run's `drift`, or `writes`, is the one its first hook's `hook_due` had, and the event also has `parent` (`run`, `hook`, `result`).
 
 ## State files
 
@@ -354,7 +388,7 @@ All in `state/harvest/`. Each file has one writer.
 
 | File | Written by | Holds |
 |---|---|---|
-| `decisions.json` | `ledger.py` only | Your links and `none`s, the AI's links, AI links you rejected, your answers on fixing a status with the status and `set_to` you were asked about, and the hook runs you chose (`hooks`: the hook, the drift with its `first_seen` and `subject`, your note, the parent run, the drift view it started on (`view`), and when it started, finished, and with what result) |
+| `decisions.json` | `ledger.py` only | Your links and `none`s, the AI's links, AI links you rejected, your answers on fixing a status with the status and `set_to` you were asked about, and the hook runs (`hooks`: the hook, the drift with its `first_seen` and `subject`, or the `writes` of an `after_write` run, your note, the parent run, the drift view it started on (`view`), and when it started, finished, and with what result) |
 | `observed.json` | the precheck only | URL links, a cache of issues and PRs, `find_by_url` results, the GitHub URLs in ticket bodies, the items the AI has tried, the status of each ticket the run saw or wrote, each status write (`writes`, pending until the run ends), the owner's answers it already said were outdated (`outdated`), and the hook runs it told the agent about (`hooks`) |
 | `precheck.lock` | the precheck only | The lock that keeps a second precheck run from starting |
 | `seen.json` | the precheck only | The drift there is now, when each was first seen, the link of its case's Orca item (`subject`), and a status drift's cause with the status and `set_to` it was found with |

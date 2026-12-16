@@ -26,6 +26,8 @@ answer records a hook run once: the same answer prints the same run, with the dr
 case's Orca item). The precheck then tells the agent hook_due while the drift is still the one answered.
 hook-start keeps the drift view of the run's hook_due event (from processing.json) as the run's view, which an
 after_hook run is told, and marks processing.json as worked on from now. On a done run it prints the result.
+An after_write run is told by the precheck that wrote and recorded by its first hook-start, from that event's
+writes; an after_hook run after it carries those writes in place of a drift.
 <result JSON> is {"ok": bool, "summary"?, "link"?: {"item", "ticket"}, "draft"?, "error"?}; a link is recorded as
 the owner's.
 """
@@ -103,6 +105,9 @@ def answer_hook(home, state, decisions, target, name, note=""):
     if hook is None:
         print(f"{name} is not a hook in the config", file=sys.stderr)
         return 2
+    if hook.when == harvest.AFTER_WRITE:
+        print(f"{name} runs on its own after harvest writes a status; it is never answered", file=sys.stderr)
+        return 2
     runs = decisions.setdefault("hooks", {})
     if hook.when == harvest.ANSWER:
         seen = ((harvest.read_json(state.seen) or {}).get("drifts") or {}).get(target)
@@ -124,8 +129,8 @@ def answer_hook(home, state, decisions, target, name, note=""):
             print(f"{parent['hook']} is not followed by {name} (then: {then or 'none'})", file=sys.stderr)
             return 2
         rid = harvest.hook_run_id(name, target)
-        record = {"hook": name, "drift": parent["drift"], "first_seen": parent["first_seen"], "parent": target,
-                  "subject": parent["subject"]}
+        record = dict({k: parent[k] for k in ("drift", "first_seen", "writes") if k in parent}, hook=name,
+                      parent=target, subject=parent["subject"])
     if rid not in runs:
         runs[rid] = dict(record, at=harvest.now_iso(), **({"note": note} if note else {}))
         harvest.write_json(state.decisions, decisions)
@@ -167,10 +172,10 @@ def still_working(state):
         pass
 
 
-def due_view(state, rid):
-    """The drift view of the run's hook_due event in processing.json, or None."""
+def due_event(state, rid):
+    """The run's hook_due event in processing.json, or {}."""
     events = (harvest.read_json(state.processing) or {}).get("events") or []
-    return next((e.get("drift") for e in events if e.get("key") == f"hook_due:{rid}"), None)
+    return next((e for e in events if e.get("key") == f"hook_due:{rid}"), {})
 
 
 def start_run(state, decisions, rid, run, resume):
@@ -178,7 +183,7 @@ def start_run(state, decisions, rid, run, resume):
     changed = not resume
     if changed:
         run["started_at"] = harvest.now_iso()
-    view = None if "view" in run else due_view(state, rid)
+    view = None if "view" in run else due_event(state, rid).get("drift")
     if view is not None:
         run["view"] = view
         changed = True
@@ -225,8 +230,21 @@ HOOK_STEPS = {
 }
 
 
+def after_write_run(state, rid):
+    """The record of an after_write run from its hook_due event in processing.json, or None. The precheck tells
+    such a run without recording it, so the agent's hook-start records it."""
+    ev = due_event(state, rid)
+    if (ev.get("hook") or {}).get("when") != harvest.AFTER_WRITE:
+        return None
+    return {"hook": ev["hook"]["name"], "subject": ev["subject"], "writes": ev["writes"], "at": ev["written_at"]}
+
+
 def hook_step(state, decisions, cmd, rid, *rest):
     run = (decisions.get("hooks") or {}).get(rid)
+    if run is None and cmd == "hook-start":
+        run = after_write_run(state, rid)
+        if run is not None:
+            decisions.setdefault("hooks", {})[rid] = run
     if run is None:
         print(f"{rid} is not a hook run", file=sys.stderr)
         return 2

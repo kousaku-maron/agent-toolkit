@@ -82,7 +82,8 @@ fix_status:                         # status_mismatch and all_prs_closed, by cau
 
 hooks:                              # Your bot home skills, offered to you on a drift. See "Hooks" in the README
   create-ticket:                    # The hook's name, used by ledger.py answer and by then
-    when: "answer"                  # answer: you pick its option on a drift. after_hook: you pick it after a then
+    when: "answer"                  # answer: you pick its option on a drift. after_hook: you pick it after a then.
+                                    # after_write: runs on its own after harvest writes a status
     kinds:                          # The drift kinds it is offered for (answer only)
       - "ticket_missing"
       - "merged_without_ticket"
@@ -94,6 +95,18 @@ hooks:                              # Your bot home skills, offered to you on a 
   announce-ticket:
     when: "after_hook"
     option: "Post the announcement"
+    skill: "example-announce"
+    args:
+      channel: "#example-dev"
+  draft-status-fix:
+    when: "after_write"             # Told once per run, with every status that run wrote of these kinds
+    kinds:                          # status_mismatch, all_prs_closed, or both (the default)
+      - "status_mismatch"
+    skill: "example-draft-status-fix"  # No option: nobody picks it. It returns a draft for its then
+    then: "announce-status-fix"
+  announce-status-fix:
+    when: "after_hook"
+    option: "Post the status fix"   # Runs only while every written ticket still shows what harvest wrote
     skill: "example-announce"
     args:
       channel: "#example-dev"

@@ -19,7 +19,9 @@
 (*   Write, WriteFails  notion_adapter.set_status: notion-update-page,     *)
 (*                  as the owner: the version history names the owner      *)
 (*   ReReadAndWrite ReRead and Write as one step, when Gap is FALSE        *)
-(*   CommitPending  precheck.run: write pending.json when there are events *)
+(*   CommitPending  precheck.run: write pending.json when there are events,*)
+(*                  with the after_write hook_due of the run's own write   *)
+(*                  (precheck.after_write_events)                          *)
 (*   CommitSeen     precheck.save: write seen.json first                   *)
 (*   CommitObserved precheck.save: then observed.json (next_statuses; a    *)
 (*                  write's record is at the time apply_fixes saw it end)  *)
@@ -107,12 +109,15 @@ VARIABLES
     setBy,                       \* the people who set the status, when OncePerPerson
     \* ghosts: the truth the code cannot see
     ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, lastWriteKey, toldKey,
-    overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther
+    unannounced, announced,      \* drifts whose latest write landed: not yet, or already, told to after_write
+    overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther,
+    noticeWithoutWrite, doubleNotice
 
 notion  == <<status, hist, gh>>
 files   == <<seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsAt, fixes, fixesOcc, asked>>
+notices == <<unannounced, announced, noticeWithoutWrite, doubleNotice>>
 ghosts  == <<ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, lastWriteKey, toldKey,
-             overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther>>
+             overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, notices>>
 vars    == <<notion, files, pc, r, crashes, statusEdits, propEdits, setBy, ghosts>>
 
 Blank == [seen |-> [k \in Keys |-> "-"], seenOcc |-> [k \in Keys |-> 0],
@@ -138,6 +143,7 @@ Init ==
     /\ lastWriteKey = NoKey /\ toldKey = NoKey
     /\ overwroteFresh = FALSE /\ staleAnswer = FALSE /\ doubleWrite = FALSE
     /\ selfAsPerson = FALSE /\ wrongPerson = FALSE /\ silencedOther = FALSE
+    /\ unannounced = {} /\ announced = {} /\ noticeWithoutWrite = FALSE /\ doubleNotice = FALSE
 
 CurKey == KeyOf(gh, status)
 Drift  == CurKey # NoKey
@@ -154,7 +160,7 @@ PersonSetsStatus(p, s) ==
     /\ ver' = ver + 1 /\ setter' = p
     /\ lastWriteKey' = NoKey
     /\ UNCHANGED <<gh, files, pc, r, crashes, propEdits, ackVer, ackStatus, harvestVer, askVer, ansVer, toldKey,
-                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther>>
+                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, notices>>
 
 \* an edit of another property (such as the title) is in the version history;
 \* an edit of the body is not, so it changes nothing harvest reads
@@ -168,7 +174,7 @@ GitHubMoves ==
     /\ lastWriteKey' = NoKey
     /\ UNCHANGED <<status, hist, files, pc, r, crashes, statusEdits, propEdits,
                    ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, toldKey,
-                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy>>
+                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy, notices>>
 
 \* ledger.answer_fix refuses a key that seen.json no longer holds; the answer's
 \* `at` is after that drift's first_seen
@@ -180,7 +186,7 @@ OwnerAnswers(k, a) ==
     /\ ansVer' = [ansVer EXCEPT ![k] = askVer[k]]
     /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsAt, pc, r, crashes,
                    statusEdits, propEdits, ver, setter, ackVer, ackStatus, harvestVer, askVer, lastWriteKey, toldKey,
-                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy>>
+                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy, notices>>
 
 ------------------------------------------------------------------------------
 \* One precheck run
@@ -273,7 +279,7 @@ ReadGitHub(i) ==
           /\ silencedOther' = (silencedOther \/ (new /\ Mode(cause) = "ignore" /\ m.setter \in People \ Ignored))
     /\ UNCHANGED <<notion, files, crashes, statusEdits, propEdits,
                    ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, lastWriteKey, toldKey,
-                   overwroteFresh, staleAnswer, doubleWrite, setBy>>
+                   overwroteFresh, staleAnswer, doubleWrite, setBy, notices>>
 
 \* journal_to merges into observed.json as it is on disk now, at read_at
 Journal(i) ==
@@ -310,10 +316,11 @@ Lands(i) ==
     /\ staleAnswer' = (staleAnswer \/ (r[i].byAnswer /\ harvestVer > ansVer[k]))
     /\ doubleWrite' = (doubleWrite \/ lastWriteKey = k)
     /\ lastWriteKey' = k /\ toldKey' = NoKey
+    /\ unannounced' = unannounced \cup {k} /\ announced' = announced \ {k}
     /\ r' = [r EXCEPT ![i].result = "done"]
     /\ pc' = [pc EXCEPT ![i] = "commitPending"]
     /\ UNCHANGED <<gh, files, crashes, statusEdits, propEdits, ackVer, ackStatus, askVer, ansVer,
-                   selfAsPerson, wrongPerson, silencedOther, setBy>>
+                   selfAsPerson, wrongPerson, silencedOther, setBy, noticeWithoutWrite, doubleNotice>>
 
 Write(i) == pc[i] = "write" /\ Lands(i)
 
@@ -330,14 +337,20 @@ WriteFails(i) ==
     /\ r' = [r EXCEPT ![i].result = "failed", ![i].event = "notify"]
     /\ UNCHANGEDExceptRun
 
+\* pending.json also tells after_write about the run's own write, and only when
+\* set_status said it landed: a write a dead run left is never told (settle)
 CommitPending(i) ==
     /\ pc[i] = "commitPending"
     /\ pc' = [pc EXCEPT ![i] = "commitSeen"]
     /\ LET k == r[i].key IN
-       IF r[i].event = "none" THEN UNCHANGED <<asked, askVer, toldKey>>
-       ELSE /\ asked' = IF r[i].event = "ask" THEN asked \cup {k} ELSE asked
-            /\ askVer' = IF r[i].event = "ask" THEN [askVer EXCEPT ![k] = r[i].ver] ELSE askVer
-            /\ toldKey' = k
+       /\ IF r[i].event = "none" THEN UNCHANGED <<asked, askVer, toldKey>>
+          ELSE /\ asked' = IF r[i].event = "ask" THEN asked \cup {k} ELSE asked
+               /\ askVer' = IF r[i].event = "ask" THEN [askVer EXCEPT ![k] = r[i].ver] ELSE askVer
+               /\ toldKey' = k
+       /\ IF r[i].result # "done" THEN UNCHANGED notices
+          ELSE /\ noticeWithoutWrite' = (noticeWithoutWrite \/ k \notin unannounced \cup announced)
+               /\ doubleNotice' = (doubleNotice \/ k \in announced)
+               /\ unannounced' = unannounced \ {k} /\ announced' = announced \cup {k}
     /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsAt, fixes, fixesOcc, r,
                    crashes, statusEdits, propEdits,
                    ver, setter, ackVer, ackStatus, harvestVer, ansVer, lastWriteKey,
@@ -379,7 +392,7 @@ CommitObserved(i) ==
     /\ r' = [r EXCEPT ![i] = Blank]
     /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, fixes, fixesOcc, asked, crashes, statusEdits, propEdits,
                    ver, setter, harvestVer, askVer, ansVer, lastWriteKey,
-                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy>>
+                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy, notices>>
 
 Crash(i) ==
     /\ pc[i] \in CrashAt /\ crashes < MaxCrashes
@@ -426,6 +439,10 @@ NoSelfAsPerson == ~selfAsPerson
 RightPerson == ~wrongPerson
 \* 3d. a drift whose status the owner or someone not ignored set is never silenced
 NoSilenceOfOthers == ~silencedOther
+\* 5a. after_write is told only about a write of harvest's that landed
+NoNoticeWithoutWrite == ~noticeWithoutWrite
+\* 5b. after_write is told about each landed write at most once
+NoDoubleNotice == ~doubleNotice
 \* 4. a drift is fixed, or the owner is told about it, or harvest keeps silent
 \*    about it because only an ignored setter changed it (its seen.json cause)
 Silenced(k) == seen[k] = "ignored_setter"

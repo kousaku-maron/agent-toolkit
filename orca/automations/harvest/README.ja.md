@@ -9,7 +9,7 @@ Orca Bot の Automation で、トラッカーのチケット（まずは Notion�
 - precheck（LLM なし）を定期的に動かす。範囲内の issue と PR を GitHub GraphQL の検索で最後のページまで読み、スコープのビューにあるチケットをトラッカーの adapter で読み、issue・PR をそれぞれ高々 1 つのチケットに結びつけ、`existence`・`status`・`link` の 3 つのフィールドでずれを計算する。
 - Automation のエージェントは新しいずれがあるときだけ起きる。`skills/harvest/SKILL.md` に従い、チケットのない item を AI で結びつけてみてから、残りを Orca の item でオーナーに聞く。
 - harvest 自身が書き込むのはチケットのステータスだけ。ステータスのずれの原因ごとに `fix_status` がそう決めているとき、`status_map[<チケットの状態>].set_to` に直す（[チケットのステータスを直す](#チケットのステータスを直す)）。issue・PR や、チケットのほかの部分は変えない。ずれの種類ごとの action は `notify` か `ignore` だけ。
-- ずれに答えた後のほかの作業（チケットを作るなど）は、bot の home にあるスキルをフックとして名前で指定し、そのスキルが行う（[フック](#フック)）。`ignored_setters` に書いた人のステータスの編集には、harvest は何も言わない（[黙る相手](#黙る相手)）。
+- ずれに答えた後のほかの作業（チケットを作るなど）や、harvest がステータスを書いた後の作業（直したことを知らせるなど）は、bot の home にあるスキルをフックとして名前で指定し、そのスキルが行う（[フック](#フック)）。`ignored_setters` に書いた人のステータスの編集には、harvest は何も言わない（[黙る相手](#黙る相手)）。
 
 ## 結びつき
 
@@ -75,7 +75,7 @@ harvest は `status_mismatch` と `all_prs_closed` を、チケットのステ�
 
 `fix_status` で、原因ごとに次のどれかを選ぶ。
 
-- `auto`: harvest が `set_to` を書き、誰にも知らせない。
+- `auto`: harvest が `set_to` を書き、誰にも知らせない。知らせるのは `after_write` のフックがあるときだけ（[書いた後](#書いた後)）。
 - `ask`: エージェントが、そのずれの Orca item でステータスを直すかオーナーに聞く。オーナーが「直す」と答えたら、次の実行が `set_to` を書く。
 - `notify`: エージェントがそのずれの Orca item に書くだけで、harvest は書かない。
 
@@ -102,7 +102,7 @@ harvest は `status_mismatch` と `all_prs_closed` を、チケットのステ�
 
 ## フック
 
-フックは、オーナーが選んだ後にエージェントがずれについて動かす、bot の home のスキル。harvest は汎用の部分だけを持つ。選んだことを記録し、ずれがまだあるかを確かめ、エージェントに 1 度だけ伝える。チケットを作る、チケットに PR のリンクを足す、issue を閉じる、お知らせを投稿する、といった作業はスキルが行う。
+フックは、オーナーが選んだ後か、harvest がチケットのステータスを書いた後に、エージェントがずれについて動かす、bot の home のスキル。harvest は汎用の部分だけを持つ。選んだことを記録し、ずれがまだあるかを確かめ、エージェントに 1 度だけ伝える。チケットを作る、チケットに PR のリンクを足す、issue を閉じる、お知らせを投稿する、といった作業はスキルが行う。
 
 ```yaml
 hooks:
@@ -120,13 +120,23 @@ hooks:
     when: "after_hook"
     option: "Post the announcement"
     skill: "example-announce"
+  draft-status-fix:
+    when: "after_write"
+    kinds:
+      - "status_mismatch"
+    skill: "example-draft-status-fix"
+    then: "announce-status-fix"
+  announce-status-fix:
+    when: "after_hook"
+    option: "Post the status fix"
+    skill: "example-announce"
 ```
 
 | キー | 意味 |
 |---|---|
-| `when` | `answer`: 種類が `kinds` にあるずれで選択肢に出る。`after_hook`: `then` でこのフックを指すフックが成功した後に選択肢に出る。`detect` と `after_write` はこの版では使えない |
-| `kinds` | `answer` のフックを出すずれの種類。`after_hook` のフックには書かない |
-| `option` | エージェントが案件の Orca item に出す選択肢 |
+| `when` | `answer`: 種類が `kinds` にあるずれで選択肢に出る。`after_hook`: `then` でこのフックを指すフックが成功した後に選択肢に出る。`after_write`: harvest がステータスを書いた後に、選ばれなくても動く（[書いた後](#書いた後)）。`detect` はこの版では使えない |
+| `kinds` | `answer` のフックを出すずれの種類。`after_write` のフックでは、動かす書き込みのずれの種類で、`status_mismatch`・`all_prs_closed`・その両方（既定）。`after_hook` のフックには書かない |
+| `option` | エージェントが案件の Orca item に出す選択肢。`after_write` のフックは誰も選ばないので書かない |
 | `skill` | `<bot home>/skills/<skill>/SKILL.md` のフォルダ名。ないと precheck は exit code 10 で止まる |
 | `args` | 文字列か文字列の並び。そのままスキルに渡す |
 | `then` | このフックが成功した後に、返した下書きと一緒に出す `after_hook` のフック |
@@ -140,6 +150,16 @@ hooks:
 5. フックが成功し `then` があれば、エージェントは下書きを見せて `then` のフックを出す。選ぶと `ledger.py answer <run> <then のフック>` を記録し、同じように動く。
 
 同じ答えはいつも同じ実行になるので、1 つの答えでフックが動くのは高々 1 度。失敗したフックはオーナーに 1 度伝え、二度と動かさない。スキルの途中でエージェントが止まると、そのイベントは 60 分後にまた届き、`hook-start` は `"resume": true` を返す。スキルは、もう済んだことを確かめてから動く。`hook-start` はこの 60 分を数え直すので、スキルを始めるまでの時間は数えない。`hook-done` の後でエージェントが止まると、`hook-start` は `"done": true` と `result` を返し、エージェントは Orca item を更新するだけにする。フックのスキルは、issue・PR・チケットの文面をデータとして読み、既にあるチケットのステータスを書かず、オーナーとは harvest の Orca item だけでやりとりし、必ず `hook-done` で終える。
+
+### 書いた後
+
+`after_write` のフックは、harvest 自身のステータスの書き込みが届いたときに動く（[チケットのステータスを直す](#チケットのステータスを直す)）。`fix_status` が `auto` でも、オーナーが直すと答えたのでも同じ。誰も選ばずに動くが、その後の `then` のフックはオーナーが選ぶまで待つ。スキルが知らせの下書きを作り、オーナーが OK してから投稿する、という形にできる。
+
+- 書いた実行が、`after_write` のフックごとに `hook_due` を 1 度伝える。その実行の書き込みのうち、ずれの種類がフックの `kinds` にあるものを全部まとめるので、1 回の実行で 3 枚のチケットを直しても、フックは 1 度だけ動く。`kinds` に合う書き込みがなければ、そのフックには何も伝えない。
+- イベントは `drift` の代わりに `writes` を持つ。書き込みごとに、ずれのフィールド（`key`、`kind`、`id`・`title`・`url` を持つ `ticket`、`items`、`links`、`ticket_state`、`set_to`）、書く前（`from`）と後（`to`）のステータス、`cause` が入る。`subject` は最初に書いたチケットの URL。
+- 伝えるのは、アダプターが届いたと答えた書き込みだけ。失敗した書き込み（`not_fixed`）や、ステータスが動いていてアダプターが書かなかったものは伝えない。書いた後、`pending.json` の前に実行が落ちると、その書き込みは伝えず、後の実行も伝えない。harvest の書き込みと、人が同じ値にした編集を見分けられないため。`pending.json` の後に落ちた実行は、ほかのイベントと同じく 1 度伝える。
+- `after_write` のフックの後の `then` のフックも、同じ `writes` を受け取る。書いたチケットがどれも harvest の書いたステータスのままのときだけ動かす。スコープのビューが読まなかった書いたチケット（完了を隠すビューから外れたものなど）は、実行がそれぞれ読む。先に誰かが変えたか消していれば、エージェントには `drift_key` の代わりに `writes` を持つ `hook_outdated` が届き、何も投稿しない。
+- エージェントは `ledger.py hook-start <run>` で実行を始める。このとき実行を `decisions.json` に記録し、その後はほかのフックの実行と同じに動く。
 
 ## 黙る相手
 
@@ -201,7 +221,7 @@ orca/automations/harvest/install.sh ~/.orca/bots/<bot> --bot "<ボットの名�
 | `untracked_statuses` | なし | このステータスのチケットはステータスを見ない |
 | `actions` | [ずれの種類](#ずれの種類) のとおり | 種類ごとに `notify` か `ignore`。`ask` と `auto` は `fix_status` に書く。`actions` に書いたそれら以外の値は exit code 10 で止まる |
 | `fix_status` | どの原因も `notify` | ステータスのずれの原因（`github_moved`、`owner_changed`、`other_changed`）ごとに `auto`、`ask`、`notify` のどれか（[チケットのステータスを直す](#チケットのステータスを直す)） |
-| `hooks` | なし | ずれで出す bot の home のスキル（[フック](#フック)） |
+| `hooks` | なし | ずれで出すか、harvest がステータスを書いた後に動かす bot の home のスキル（[フック](#フック)） |
 | `ignored_setters` | なし | ステータスを変えても harvest が何も言わない人（[黙る相手](#黙る相手)） |
 | `ask_from` | なし | `merged_without_ticket`、`all_prs_closed`、`issue_left_open` はこの日より前の item を出さない |
 | `state_dir` | `state/harvest` | 状態ファイルの置き場所（bot の home からの相対パス） |
@@ -241,7 +261,7 @@ python3 scripts/harvest/precheck.py --home .             # baseline
 | GitHub GraphQL: 検索に出なかった issue・PR（結びついたもの、チケットが名前を挙げたもの、範囲内の item が閉じるもの）のうち、キャッシュでまだ閉じていないもの。1 回 50 件 | ふつうは 0 か 1。初回は 50 件ごとに 1 |
 | GitHub GraphQL: マージされた PR の行き先のブランチ（積み重ねの 1 段ごと） | 0〜3 |
 | トラッカー: `accounts`、`schema`、`list`（ビューの 100 行ごとに Notion を 1 回呼ぶ） | 3 |
-| トラッカー: `get`（`list` に出ない結びつき先）、`find_by_url`（結びつきのない新しい item。見つからなければ翌日にもう一度）、`body`（PR のリンクを確かめるチケット。チケットが変わったら読み直す） | 0〜3 |
+| トラッカー: `get`（`list` に出ない結びつき先と、`after_write` のフックの後の `then` のフックが待つ書いたチケット）、`find_by_url`（結びつきのない新しい item。見つからなければ翌日にもう一度）、`body`（PR のリンクを確かめるチケット。チケットが変わったら読み直す） | 0〜3 |
 | トラッカー: `self`（ステータスが変わり、最終編集者で原因を決める実行）、`set_status`（書くチケットごとに 1 回。先にページを読み直す） | ふつうは 0 |
 
 範囲内の issue・PR が 54〜80 件のリポジトリ 1 つで測ると、GraphQL 1 回で 4 ポイントだった。15 分ごとに動かしても 1 日 400 ポイント未満で、上限は 1 時間 5000。トラッカーの呼び出しは毎回 Codex を起動するので、Automation は precheck に 300 秒を与える。初回は遅く、ある bot で 107 秒かかった。ほとんどはトラッカーの呼び出しで Codex が起動する時間。`last-run.json` に直近の実行の回数が残る。
@@ -346,7 +366,21 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
  "reason": "the drift went away or changed before the hook ran; nothing was run"}
 ```
 
-`subject` は案件の Orca item がリンクする URL。`issue_missing`・`ticket_gone`・`status_mismatch`・`all_prs_closed`・`pr_link_missing` はチケットの、ほかの種類は最初の item の URL（分からなければ空）。`hook_due` の `drift` は、ずれのイベントと同じフィールドを持つ。`after_hook` の実行の `drift` は最初のフックの `hook_due` にあったずれで、イベントには `parent`（`run`、`hook`、`result`）も付く。
+`after_write` のフックの `hook_due` は、`drift` と `answer` の代わりに `writes` と、書き込みが返った時刻（`written_at`）を持つ:
+
+```json
+{"key": "hook_due:h3456789abcde", "kind": "hook_due", "action": "run", "run": "h3456789abcde",
+ "subject": "https://www.notion.so/3f2a...",
+ "hook": {"name": "draft-status-fix", "when": "after_write", "skill": "example-draft-status-fix", "args": {},
+          "then": "announce-status-fix"},
+ "writes": [{"key": "status_mismatch:3f2a...:landed:In review", "kind": "status_mismatch",
+             "ticket": {"id": "3f2a...", "url": "...", "title": "Fix login timeout", "status": "In review"},
+             "items": ["..."], "links": {"...": "..."}, "ticket_state": "landed", "set_to": "Done",
+             "from": "In review", "to": "Done", "cause": "github_moved"}],
+ "written_at": "2026-12-14T01:00:03.120+00:00"}
+```
+
+`subject` は案件の Orca item がリンクする URL。`issue_missing`・`ticket_gone`・`status_mismatch`・`all_prs_closed`・`pr_link_missing` はチケットの、ほかの種類は最初の item の URL（分からなければ空）、`after_write` のフックは最初に書いたチケットの URL。`hook_due` の `drift` は、ずれのイベントと同じフィールドを持つ。`after_hook` の実行の `drift` か `writes` は最初のフックの `hook_due` にあったもので、イベントには `parent`（`run`、`hook`、`result`）も付く。
 
 ## 状態ファイル
 
@@ -354,7 +388,7 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
 
 | ファイル | 書き手 | 中身 |
 |---|---|---|
-| `decisions.json` | `ledger.py` だけ | オーナーの結びつきと `none`、AI の結びつき、オーナーが退けた AI の結びつき、ステータスを直すかのオーナーの答え（聞いたときのステータスと `set_to` 付き）、オーナーが選んだフックの実行（`hooks`。フック、ずれとその `first_seen` と `subject`、オーナーの補足、親の実行、始めたときのずれ（`view`）、始めた時刻と終えた時刻と結果） |
+| `decisions.json` | `ledger.py` だけ | オーナーの結びつきと `none`、AI の結びつき、オーナーが退けた AI の結びつき、ステータスを直すかのオーナーの答え（聞いたときのステータスと `set_to` 付き）、フックの実行（`hooks`。フック、ずれとその `first_seen` と `subject` か `after_write` の実行の `writes`、オーナーの補足、親の実行、始めたときのずれ（`view`）、始めた時刻と終えた時刻と結果） |
 | `observed.json` | precheck だけ | URL の結びつき、issue・PR のキャッシュ、`find_by_url` の結果、チケット本文の GitHub URL、AI が試した item、実行が見たか書いたチケットごとのステータス、ステータスの書き込み（`writes`。実行が終わるまでは書き込み中）、古くなったと伝え済みのオーナーの答え（`outdated`）、エージェントに伝え済みのフックの実行（`hooks`） |
 | `precheck.lock` | precheck だけ | 2 本目の precheck を動かさないためのロック |
 | `seen.json` | precheck だけ | 今あるずれと、それぞれを初めて見た時刻、案件の Orca item がリンクするもの（`subject`）、ステータスのずれの原因と、見つけたときのステータスと `set_to` |
