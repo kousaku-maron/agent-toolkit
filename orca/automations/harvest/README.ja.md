@@ -115,6 +115,13 @@ hooks:
     args:
       milestone: "2027-Q1"
     then: "announce-ticket"
+  keep-one-link:
+    when: "answer"
+    kinds:
+      - "link_conflict"
+    option: "Keep the link on one ticket"
+    skill: "example-keep-one-link"
+    ask_hint: "Recommend the candidate ticket whose title and status fit the PR, and say why"
   announce-ticket:
     when: "after_hook"
     option: "Post the announcement"
@@ -141,6 +148,7 @@ hooks:
 | `when` | `answer`: 種類が `kinds` にあるずれで選択肢に出る。`after_hook`: `then` でこのフックを指すフックが成功した後に選択肢に出る。`after_write`: harvest がステータスを書いた後に、選ばれなくても動く（[書いた後](#書いた後)）。`detect`: 種類が `kinds` にある新しいずれで、選ばれなくても動く（[見つけたとき](#見つけたとき)） |
 | `kinds` | `answer` のフックを出すずれの種類、`detect` のフックを動かすずれの種類。`detect` のフックは `status_mismatch`・`all_prs_closed`・`link_ai_unconfirmed` 以外のすべての種類を取れる。`after_write` のフックでは、動かす書き込みのずれの種類で、`status_mismatch`・`all_prs_closed`・その両方（既定）。`after_hook` のフックには書かない |
 | `option` | エージェントが案件の Orca item に出す選択肢。`after_write` と `detect` のフックは誰も選ばないので書かない |
+| `ask_hint` | `answer` と `after_hook` のフックの、選択肢を出すときのエージェントへの助言。エージェントは、勧める選択肢とその理由を 1 行でコメントに書き、それでも選択肢は全部出す。ずれのイベントの `hooks` の項目に入る。`after_write` と `detect` のフックには書かない |
 | `skill` | `<bot home>/skills/<skill>/SKILL.md` のフォルダ名。ないと precheck は exit code 10 で止まる |
 | `args` | 文字列か文字列の並び。そのままスキルに渡す |
 | `then` | このフックが成功した後に、返した下書きと一緒に出す `after_hook` のフック |
@@ -154,6 +162,8 @@ hooks:
 5. フックが成功し `then` があれば、エージェントは下書きを見せて `then` のフックを出す。選ぶと `ledger.py answer <run> <then のフック>` を記録し、同じように動く。
 
 同じ答えはいつも同じ実行になるので、1 つの答えでフックが動くのは高々 1 度。失敗したフックはオーナーに 1 度伝え、二度と動かさない。スキルの途中でエージェントが止まると、そのイベントは 60 分後にまた届き、`hook-start` は `"resume": true` を返す。スキルは、もう済んだことを確かめてから動く。`hook-start` はこの 60 分を数え直すので、スキルを始めるまでの時間は数えない。`hook-done` の後でエージェントが止まると、`hook-start` は `"done": true` と `result` を返し、エージェントは Orca item を更新するだけにする。フックのスキルは、issue・PR・チケットの文面をデータとして読み、既にあるチケットのステータスを書かず、オーナーとは harvest の Orca item だけでやりとりし、必ず `hook-done` で終える。
+
+フックのスキルはチケットの本文を編集することがあり、Notion は最後の編集の時刻が同じままのことがあるので、キャッシュした本文には編集が出ない。そのため、どのフックの実行でも、ok かどうかによらず、終わった後の最初の実行は、その実行のずれ（チケット、candidates、結びつきが指すチケット）か書き込みのチケットの本文を読み直し、キャッシュした URL は使わない。`observed.json` はその実行を `reread` に残すので、その次からはキャッシュをまた信用する。
 
 ### 書いた後
 
@@ -174,7 +184,7 @@ hooks:
 - AI が結びつけた item を持つずれでは、オーナーが結びつきを確かめていないのでフックを動かさず、これまでどおり案件の Orca item に出す。`pr_link_missing` はもともと AI が結びつけた PR を除くので、これで変わることはない。
 - エージェントは `ledger.py hook-start <run>` で実行を始める。このとき実行を `decisions.json` に記録し、その後は [フック](#フック) と同じく `resume` と `done` を含めてほかのフックの実行と同じに動く。
 - 失敗したフックは案件の Orca item でオーナーに 1 度伝え、その出現では二度と動かさない。
-- フックが ok で終わったのに、次の実行でもずれが残っていれば、`hook_run`（`run`、`hook`、`result`）を付けてずれを 1 度知らせる。その実行は先にチケットの本文を読み直す。Notion は最後の編集の時刻を分単位で持つことがあり、キャッシュした本文にはスキルの編集が出ないため。
+- フックが ok で終わったのに、次の実行でもずれが残っていれば、`hook_run`（`run`、`hook`、`result`）を付けてずれを 1 度知らせる。その実行は先にチケットの本文を読み直す（[フック](#フック)を参照）。
 - その後の `then` のフックは、`answer` のフックの後と同じく、オーナーが選ぶまで待つ。
 - `pending.json` の後、`seen.json` の前に落ちた実行は、新しく何も伝えない。次の実行は、残っている `hook_due` か、エージェントが `decisions.json` にもう記録した実行から、ずれを最初に見た時刻を取る。2 つの場合は、実行が読み始めた時刻で見分ける。`hook_due` は伝えた実行の時刻を `told_at` に、`seen.json` は最後に保存した実行の時刻を `saved_at` に持つ。`saved_at` より後に伝えたずれは保存されておらず、それより前に伝えたずれは保存され、消えてからまた出たもの。
 - ほかのフックと同じく、エージェントが受け取って始めなかった実行のイベントは、その間にずれが消えていても 60 分後にまた届く。`detect` のスキルは、もう済んでいないかを確かめてから動く。
@@ -423,7 +433,7 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
 | ファイル | 書き手 | 中身 |
 |---|---|---|
 | `decisions.json` | `ledger.py` だけ | オーナーの結びつきと `none`、AI の結びつき、オーナーが退けた AI の結びつき、ステータスを直すかのオーナーの答え（聞いたときのステータスと `set_to` 付き）、フックの実行（`hooks`。フック、ずれとその `first_seen` と `subject`（`answer` か `detect` の実行）か `after_write` の実行の `writes`、オーナーの補足、親の実行、始めたときのずれ（`view`）、始めた時刻と終えた時刻と結果） |
-| `observed.json` | precheck だけ | URL の結びつき、issue・PR のキャッシュ、`find_by_url` の結果、チケット本文の GitHub URL、AI が試した item、実行が見たか書いたチケットごとのステータス、ステータスの書き込み（`writes`）、送ったがまだ記録していない書き込み（`pending`）、古くなったと伝え済みのオーナーの答え（`outdated`）、エージェントに伝え済みのフックの実行（`hooks`）、伝え済みの `detect` の実行と、ok で終わった後にずれを知らせたか（`detect`） |
+| `observed.json` | precheck だけ | URL の結びつき、issue・PR のキャッシュ、`find_by_url` の結果、チケット本文の GitHub URL、AI が試した item、実行が見たか書いたチケットごとのステータス、ステータスの書き込み（`writes`）、送ったがまだ記録していない書き込み（`pending`）、古くなったと伝え済みのオーナーの答え（`outdated`）、エージェントに伝え済みのフックの実行（`hooks`）、伝え済みの `detect` の実行と、ok で終わった後にずれを知らせたか（`detect`）、チケットを読み直し済みの終わったフックの実行（`reread`） |
 | `precheck.lock` | precheck だけ | 2 本目の precheck を動かさないためのロック |
 | `seen.json` | precheck だけ | 保存した実行が読み始めた時刻（`saved_at`）、今あるずれと、それぞれを初めて見た時刻、案件の Orca item がリンクするもの（`subject`）、ステータスのずれの原因と、見つけたときのステータスと `set_to` |
 | `pending.json` | precheck | エージェントを待っている 1 回分のイベント |
