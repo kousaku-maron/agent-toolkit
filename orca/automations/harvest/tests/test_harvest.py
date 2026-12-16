@@ -1256,7 +1256,7 @@ def skill_home(*skills):
     return home
 
 
-EXAMPLE_SKILLS = ("example-create-ticket", "example-announce", "example-draft-status-fix")
+EXAMPLE_SKILLS = ("example-create-ticket", "example-announce", "example-draft-status-fix", "example-add-pr-link")
 
 
 class ExampleConfigTest(unittest.TestCase):
@@ -1276,7 +1276,8 @@ class ExampleConfigTest(unittest.TestCase):
                          {"create-ticket": ("answer", "example-create-ticket", "announce-ticket"),
                           "announce-ticket": ("after_hook", "example-announce", ""),
                           "draft-status-fix": ("after_write", "example-draft-status-fix", "announce-status-fix"),
-                          "announce-status-fix": ("after_hook", "example-announce", "")})
+                          "announce-status-fix": ("after_hook", "example-announce", ""),
+                          "add-pr-link": ("detect", "example-add-pr-link", "")})
         self.assertEqual([(i.label, i.user, i.kinds) for i in cfg.ignored_setters],
                          [("teammate", "0" * 32, ("status_mismatch",))])
 
@@ -1344,9 +1345,20 @@ class HookConfigTest(unittest.TestCase):
         self.assertIn("hooks.h.skill: " + os.path.join(self.home, "skills", "nowhere", "SKILL.md") + " does not exist",
                       self.problems(hooks={"h": self.hook(skill="nowhere")}))
 
-    def test_detect_is_not_available(self):
-        self.assertIn("hooks.h.when: detect is not available in this version",
-                      self.problems(hooks={"h": self.hook(when="detect")}))
+    def test_a_detect_hook_takes_kinds_that_are_not_status_or_ai_links_and_no_option(self):
+        config = dict(base_config("./tracker"), hooks={
+            "add-link": {"when": "detect", "kinds": ["pr_link_missing"], "skill": "example-create-ticket",
+                         "then": "announce"},
+            "announce": {"when": "after_hook", "option": "Post it", "skill": "example-announce"}})
+        hook = self.harvest.parse_config(config, self.home).hooks["add-link"]
+        self.assertEqual((hook.when, hook.kinds, hook.option), ("detect", ("pr_link_missing",), ""))
+        for kind in ("status_mismatch", "all_prs_closed", "link_ai_unconfirmed"):
+            self.assertIn(f"hooks.d.kinds: {kind} is not one of ticket_missing,",
+                          self.problems(hooks={"d": {"when": "detect", "kinds": [kind], "skill": "example-announce"}}))
+        self.assertIn("hooks.d.kinds: list at least one drift kind",
+                      self.problems(hooks={"d": {"when": "detect", "skill": "example-announce"}}))
+        self.assertIn("hooks.d.option: an detect hook runs on its own; it has no option",
+                      self.problems(hooks={"d": self.hook(when="detect", kinds=["pr_link_missing"])}))
 
     def test_an_after_write_hook_takes_fixable_kinds_and_no_option(self):
         after = {"when": "after_hook", "option": "Post it", "skill": "example-announce"}
@@ -1654,6 +1666,210 @@ class HookTest(HookHome):
         note = self.answer(self.key, "note")
         self.run_hook(note, ok=True)
         self.assertEqual(self.ledger("answer", note, "announce").returncode, 2)  # note has no then
+
+
+class DetectTest(HookSteps, BotHome):
+    """A baseline with a detect hook that adds a missing PR link to the ticket body, with an after_hook announcement
+    as its then. PR 2 names T1 in its body, so a url link ties them, and T1's body lacks PR 2: pr_link_missing."""
+
+    def setUp(self):
+        super().setUp()
+        write_skills(self.home, "example-add-pr-link", "example-announce")
+        self.config["hooks"] = {
+            "add-pr-link": {"when": "detect", "kinds": ["pr_link_missing"], "skill": "example-add-pr-link",
+                            "then": "announce"},
+            "announce": {"when": "after_hook", "option": "Post the announcement", "skill": "example-announce"},
+        }
+        self.write_config()
+        self.baseline()
+        self.gh["items"] = [pr(2, body=tracker_url(T1))]
+        self.tracker["tickets"] = [ticket(T1, "In review")]
+        self.key = f"pr_link_missing:{T1}:{REPO}#2"
+
+    def due(self):
+        """The one event of the next run, a detect hook_due: (run, event)."""
+        events = self.events()
+        self.assertEqual([e["kind"] for e in events.values()], ["hook_due"], events)
+        ev = next(iter(events.values()))
+        return ev["run"], ev
+
+    def add_link(self):
+        """The skill adds PR 2 to T1's body. Notion's last_edited_time keeps its minute, so updated_at stays."""
+        self.tracker["tickets"][0]["body_urls"] = [gh_url(2)]
+
+    def bodies(self):
+        return [c["op"] for c in self.calls(self.tr_log)].count("body")
+
+    def test_a_new_drift_runs_its_detect_hook_once_in_place_of_the_drift(self):
+        run, ev = self.due()
+        self.assertEqual((ev["action"], ev["subject"]), ("run", tracker_url(T1)))
+        self.assertEqual(ev["hook"], {"name": "add-pr-link", "when": "detect", "skill": "example-add-pr-link",
+                                      "args": {}, "then": "announce"})
+        self.assertEqual((ev["drift"]["key"], ev["drift"]["ticket"]["id"], ev["drift"]["items"][0]["key"]),
+                         (self.key, T1, f"{REPO}#2"))
+        self.assertEqual(ev["drift"]["links"][f"{REPO}#2"]["by"], "url")
+        self.assertEqual(ev["detected_at"], self.read("seen")["drifts"][self.key]["first_seen"])
+        self.assertNotIn("answer", ev)
+        self.assertEqual(self.events(), {})  # told once
+        self.assertIsNone(self.read("decisions"))  # recorded only when the agent starts it
+
+        self.write_pending([ev])  # the agent claims the event it was told
+        self.claim()
+        self.assertEqual(json.loads(self.ledger("hook-start", run).stdout), {"run": run, "resume": False})
+        recorded = self.read("decisions")["hooks"][run]
+        self.assertEqual((recorded["hook"], recorded["drift"], recorded["first_seen"], recorded["view"]["key"]),
+                         ("add-pr-link", self.key, ev["detected_at"], self.key))
+        self.add_link()
+        self.done(run, ok=True, summary="added PR 2 to the ticket")
+        self.script("state.py", "release")
+        before = self.bodies()
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.bodies(), before + 1)  # the body is read again though updated_at did not change
+        self.assertNotIn(self.key, self.read("seen")["drifts"])
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.bodies(), before + 1)
+
+    def write_pending(self, events):
+        harvest_write(os.path.join(self.state, "pending.json"), {"generated_at": "x", "events": events})
+
+    def started(self):
+        """The agent claims the detect hook_due and starts it: run."""
+        self.assertEqual(self.precheck().returncode, 0)
+        [ev] = self.claim().values()
+        self.assertEqual(self.ledger("hook-start", ev["run"]).returncode, 0)
+        return ev["run"]
+
+    def test_a_hook_that_ends_ok_while_the_drift_stays_tells_the_drift_once(self):
+        run = self.started()
+        self.done(run, ok=True, summary="the link is there")
+        self.script("state.py", "release")
+        events = self.events()
+        self.assertEqual(list(events), [self.key])
+        ev = events[self.key]
+        self.assertEqual((ev["action"], ev["reason"]), ("notify", "the detect hook ended ok, and the drift is still there"))
+        self.assertEqual(ev["hook_run"], {"run": run, "hook": "add-pr-link",
+                                          "result": {"ok": True, "summary": "the link is there"}})
+        self.assertEqual(self.events(), {})
+
+    def test_a_failed_hook_never_runs_again_and_the_drift_is_not_told(self):
+        run = self.started()
+        self.done(run, ok=False, error="the ticket is locked")  # the agent tells the owner on the Orca item
+        self.script("state.py", "release")
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.read("observed")["detect"], {run: "due"})
+
+    def test_a_drift_that_comes_back_is_a_new_run(self):
+        first = self.started()
+        self.add_link()
+        self.done(first, ok=True)
+        self.script("state.py", "release")
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.read("observed")["detect"], {})
+        self.tracker["tickets"][0].update(body_urls=[], updated_at="2")  # someone removes the link again
+        second, ev = self.due()
+        self.assertNotEqual(second, first)
+        self.assertEqual(ev["drift"]["key"], self.key)
+
+    def test_ignore_tells_the_drift_to_nobody_but_the_hook_still_runs(self):
+        self.config["actions"] = {"pr_link_missing": "ignore"}
+        self.write_config()
+        self.due()
+
+    def test_an_ai_link_never_runs_a_detect_hook(self):
+        self.gh["items"] = [pr(2)]  # no URL ties PR 2 to T1
+        r = self.ledger("ai-link", f"{REPO}#2", T1, "same login timeout")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        events = self.events()  # pr_link_missing leaves out a PR linked by AI
+        self.assertEqual(list(events), [f"link_ai_unconfirmed:{REPO}#2:{T1}"])
+        self.ledger("link", f"{REPO}#2", T1)  # the owner confirms it
+        run, ev = self.due()
+        self.assertEqual(ev["drift"]["links"][f"{REPO}#2"]["by"], "owner")
+
+    def test_a_drift_whose_item_has_an_ai_link_is_told_to_the_owner(self):
+        self.config["hooks"]["close-issue"] = {"when": "detect", "kinds": ["issue_left_open"],
+                                               "skill": "example-add-pr-link"}
+        self.write_config()
+        self.gh["items"] = [issue(9), pr(4, state="MERGED", merged_at="2026-12-12T00:00:00Z", closes=(9,),
+                                         body=tracker_url(T1))]
+        self.tracker["tickets"] = [ticket(T1, "Done", body_urls=[gh_url(4)])]
+        self.ledger("ai-link", f"{REPO}#9", T1, "the same work")
+        events = self.events()
+        self.assertIn(f"issue_left_open:{REPO}#9", events)
+        self.assertEqual([e for e in events.values() if e["kind"] == "hook_due"], [])
+
+    def test_a_precheck_that_dies_after_pending_tells_the_detect_hook_once(self):
+        r = self.precheck_dying_after("pending.json")
+        self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
+        [told] = self.read("pending")["events"]
+        os.utime(os.path.join(self.state, "pending.json"), (time.time() - 30 * 60,) * 2)
+        self.assertEqual(list(self.events()), [told["key"]])
+        self.assertEqual(self.read("seen")["drifts"][self.key]["first_seen"], told["detected_at"])
+        self.assertEqual(self.events(), {})
+
+    def test_a_hook_the_agent_ran_after_its_precheck_died_is_not_told_again(self):
+        self.precheck_dying_after("pending.json")  # seen.json never records the drift
+        [ev] = self.claim().values()
+        self.run_hook(ev["run"], ok=False, error="the ticket is locked")
+        self.script("state.py", "release")
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.read("seen")["drifts"][self.key]["first_seen"], ev["detected_at"])
+        self.assertEqual(self.events(), {})
+
+    def test_a_drift_that_comes_back_after_a_run_saw_it_gone_runs_again_though_its_run_is_recorded(self):
+        run = self.started()
+        self.add_link()
+        self.done(run, ok=True)
+        self.script("state.py", "release")
+        self.assertEqual(self.events(), {})  # seen.json drops the drift
+        self.tracker["tickets"][0].update(body_urls=[], updated_at="2")
+        again, _ = self.due()
+        self.assertNotEqual(again, run)
+
+    def test_an_agent_that_dies_in_the_skill_gets_the_event_again_and_resumes(self):
+        run = self.started()
+        self.age_processing()  # the agent dies in the skill
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([e["key"] for e in self.read("pending")["events"]], [f"hook_due:{run}"])
+        self.assertEqual(json.loads(self.ledger("hook-start", run).stdout), {"run": run, "resume": True})
+
+    def test_then_asks_for_the_next_hook_with_the_draft(self):
+        run = self.started()
+        self.add_link()
+        self.done(run, ok=True, draft="PR 2 is on the ticket now")
+        self.script("state.py", "release")
+        self.assertEqual(self.events(), {})
+        then = self.answer(run, "announce")
+        ev = self.events()[f"hook_due:{then}"]
+        self.assertEqual((ev["drift"]["key"], ev["parent"]["result"]["draft"]), (self.key, "PR 2 is on the ticket now"))
+
+    def test_a_detect_hook_is_never_answered_and_a_dry_run_prints_it(self):
+        self.assertEqual(self.ledger("answer", self.key, "add-pr-link").returncode, 2)
+        r = self.precheck("--dry-run")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("hook due h", r.stdout)
+        self.assertEqual(self.read("observed")["detect"], {})  # the baseline's; the dry run wrote nothing
+        self.due()
+
+    def test_a_dry_run_reads_another_config_with_config(self):
+        other = os.path.join(self.home, "config", "production.yaml")
+        with open(other, "w", encoding="utf-8") as f:
+            f.write(to_yaml(dict(self.config, hooks={})) + "\n")
+        r = self.precheck("--dry-run", "--config", other)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"event notify {self.key}", r.stdout)  # no detect hook in that config
+        self.assertNotIn("hook due", r.stdout)
+        r = self.precheck("--dry-run", "--config", os.path.join(self.home, "config", "none.yaml"))
+        self.assertEqual(r.returncode, 10)
+        self.assertIn("none.yaml is missing", r.stdout)
+        self.assertEqual(self.precheck("--config", other).returncode, 2)  # live runs read config/harvest.yaml only
+        self.assertEqual(self.precheck("--shadow", "--config", other).returncode, 2)
+        self.due()
+
+
+def harvest_write(path, data):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f)
 
 
 class HookOnStatusTest(FixStatusHome):

@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Maps tracker tickets to GitHub issues and PRs, finds drift, and writes <state>/pending.json. No model.
 
-    precheck.py [--home DIR] [--dry-run | --shadow]
+    precheck.py [--home DIR] [--dry-run [--config FILE] | --shadow]
 
 A live run also fixes status drift: it writes status_map[<ticket state>].set_to to the ticket when fix_status
 says auto for the drift's cause, or when the owner answered fix (ledger.py fix). Each drift is written at most once.
 It tells the agent once about each hook run the owner answered (ledger.py answer): hook_due to run its skill, or
 hook_outdated when the drift went away first. A run that writes also tells hook_due once for each after_write hook,
-with the writes of that run whose kinds it names.
+with the writes of that run whose kinds it names. A new drift of a detect hook's kinds is told as hook_due for that
+hook in place of the drift; the drift is told once more only if the hook ended ok and the drift is still there.
 --dry-run computes everything, prints one line per drift, per event, per answered hook run, and per write it would
-make, and writes nothing.
+make, and writes nothing. --config FILE dry-runs another config (such as the production one) in this home.
 --shadow runs beside another bot: it keeps its own state, writes <state>/snapshot.jsonl (normalized.py),
 never writes pending.json or stop.json, and never exits 0. A shadow and a live run refuse each other's state.
 The first run records every drift there is as already reported and wakes nobody.
@@ -402,8 +403,9 @@ def plan(reader, cfg, decisions, observed, today):
         links, conflicts = model.resolve_links(items, tickets, decided, found)
 
     body_cache = dict(observed.get("bodies") or {})
+    recheck = detect_rechecks(decisions, observed)
     stale = sorted(tid for tid, t in tickets.items() if t.listed and model.needs_body(cfg, items, pr_states, links, tid)
-                   and not body_fresh(body_cache.get(tid), t, today))
+                   and (tid in recheck or not body_fresh(body_cache.get(tid), t, today)))
     if stale:
         read = reader.adapter("body", {"ids": stale}).get("bodies") or {}
         for tid in stale:
@@ -594,6 +596,86 @@ def hook_events(cfg, decisions, observed, found, first_seen):
         events.append(ev)
         told[rid] = {"told": "outdated"}
     return events, dict(sorted(told.items()))
+
+
+DETECT_REMAINS = "the detect hook ended ok, and the drift is still there"
+
+
+def detect_hooks(cfg, found, drift):
+    """The detect hooks that run for this drift in place of telling the owner: those naming its kind, unless an AI
+    link the owner has not confirmed ties one of its items."""
+    links = found["links"]
+    if any(links.get(k) and links[k].by == model.AI for k in drift.items):
+        return []
+    return [h for h in cfg.hooks.values() if h.when == harvest.DETECT and drift.kind in h.kinds]
+
+
+def detect_rechecks(decisions, observed):
+    """The tickets of detect runs told, done with ok, and not yet judged. Their body is read again, since a skill's
+    edit can keep Notion's minute-wide last_edited_time, so the run that judges them sees the body after the skill."""
+    told = observed.get("detect") or {}
+    return {((run.get("view") or {}).get("ticket") or {}).get("id")
+            for rid, run in (decisions.get("hooks") or {}).items()
+            if told.get(rid) == "due" and (run.get("result") or {}).get("ok")} - {None}
+
+
+def detect_events(cfg, found, new_keys, first_seen, decisions, observed, new_observed, read_at):
+    """(events, told): what to tell about the detect hooks, and observed.json's `detect`, {run: "due" | "remains"},
+    kept while the drift occurrence it was told for is in seen.json.
+
+    A detect run is one hook on one occurrence of a drift (its key and first_seen), so it runs at most once:
+    - a new drift that detect_hooks names is told as hook_due for each of them, in place of the drift event;
+    - once the run is done with ok and the drift is still there, the drift is told once with `hook_run`. A run done
+      without ok is told to the owner by the agent (skills/harvest/SKILL.md), and never runs again;
+    - a drift that goes away and comes back is another occurrence, with its own run."""
+    before = observed.get("detect") or {}
+    runs = decisions.get("hooks") or {}
+    drifts = {d.key: d for d in found["drifts"]}
+    events, told = [], {}
+    for key, seen_at in sorted(first_seen.items()):
+        kind = key.split(":", 1)[0]
+        for hook in (h for h in cfg.hooks.values() if h.when == harvest.DETECT and kind in h.kinds):
+            rid = harvest.hook_run_id(hook.name, key, seen_at)
+            mark, run, d = before.get(rid), runs.get(rid), drifts.get(key)
+            if d is not None and hook in detect_hooks(cfg, found, d):
+                if mark is None and run is None and key in new_keys:
+                    ev = hook_due(rid, subject(found, d), hook)
+                    ev["drift"] = drift_view(found, d)
+                    ev["detected_at"] = seen_at
+                    ev["told_at"] = read_at
+                    events.append(ev)
+                    mark = "due"
+                elif mark is None and run is not None:
+                    mark = "due"  # told by a run that died before observed.json; judged after its recheck
+                elif mark == "due" and harvest.hook_phase(run or {}) == harvest.DONE and run["result"].get("ok"):
+                    ev = event(cfg, found, d, new_observed)
+                    ev.update(action=harvest.NOTIFY, reason=DETECT_REMAINS,
+                              hook_run={"run": rid, "hook": hook.name, "result": run["result"]})
+                    events.append(ev)
+                    mark = "remains"
+            if mark:
+                told[rid] = mark
+    return events, told
+
+
+def adopt_told_detects(cfg, previous, saved_at, told, decisions):
+    """`previous` with the drift of each detect run a run that died after pending.json and before seen.json told:
+    a detect hook_due still waiting in `told` (pending.json or a stale processing.json), or a detect run the agent
+    already recorded in decisions.json. Such a drift is missing from seen.json, and the run that told it read later
+    than the run that last saved seen.json (`told_at` > `saved_at`, both its read_at); a drift that a saved run
+    told, that seen.json then dropped, and that came back is not. The drift keeps the first_seen it was told with,
+    so no run tells its hook again under another run id."""
+    runs = [(ev["drift"]["key"], ev["detected_at"], ev["told_at"], ev["subject"]) for ev in told
+            if ev.get("kind") == "hook_due" and (ev.get("hook") or {}).get("when") == harvest.DETECT]
+    runs += [(run["drift"], run["first_seen"], run["told_at"], run["subject"])
+             for run in (decisions.get("hooks") or {}).values()
+             if getattr(cfg.hooks.get(run["hook"]), "when", "") == harvest.DETECT and "parent" not in run]
+    out = dict(previous)
+    for key, first_seen, told_at, subject_url in runs:
+        kind = key.split(":", 1)[0]
+        if key not in out and told_at > saved_at and kind in cfg.actions:
+            out[key] = {"first_seen": first_seen, "action": cfg.actions[kind], "subject": subject_url}
+    return out
 
 
 # ---------------------------------------------------------------- fixing status
@@ -887,6 +969,8 @@ def run(home, cfg, state, mode):
     reverted = undone(observed, found) | uncertain
     observed = dict(observed, writes={k: v for k, v in (observed.get("writes") or {}).items() if k not in reverted})
     previous = {k: v for k, v in ((seen or {}).get("drifts") or {}).items() if k not in reverted}
+    previous = adopt_told_detects(cfg, previous, (seen or {}).get("saved_at", ""),
+                                  carried + (harvest.read_json(state.pending) or {}).get("events", []), decisions)
     # a drift is new when it was not there, or was there under ignore and is now reported
     new = [d for d in drifts if d.key not in previous
            or (previous[d.key].get("action") == harvest.IGNORE and cfg.actions[d.kind] != harvest.IGNORE)]
@@ -899,6 +983,8 @@ def run(home, cfg, state, mode):
         fix = fixes.get(d.key)
         if fix and (fix.done or fix.deferred or fix.mode == harvest.IGNORE or (fix.write and not fix.not_fixed)):
             continue  # written, an ignored setter's, or to decide again next run: nothing for the owner now
+        if detect_hooks(cfg, found, d):
+            continue  # its detect hooks run in place of telling the owner (detect_events)
         if seen is not None and ((d.key in new_keys and cfg.actions[d.kind] != harvest.IGNORE)
                                  or (fix and (fix.not_fixed or fix.outdated))):
             events.append(event(cfg, found, d, new_observed, fix))
@@ -906,7 +992,7 @@ def run(home, cfg, state, mode):
                 fix.asked = True
     new_observed["statuses"] = next_statuses(found, observed.get("statuses") or {}, records, read_at)
     new_observed["outdated"] = told_outdated(fixes, observed, decisions)
-    new_seen = {"baseline_at": (seen or {}).get("baseline_at") or now,
+    new_seen = {"baseline_at": (seen or {}).get("baseline_at") or now, "saved_at": read_at,
                 "drifts": {d.key: dict({"first_seen": (previous.get(d.key) or {}).get("first_seen") or now,
                                           "action": cfg.actions[d.kind], "subject": subject(found, d)},
                                          **({"fix": fixes[d.key].context()} if d.key in fixes else {}))
@@ -918,10 +1004,13 @@ def run(home, cfg, state, mode):
                               if k in new_seen["drifts"] or k in {d.key for d in drifts}}
     if seen is not None and mode != SHADOW:
         get_tickets(reader, found["tickets"], written_tickets(decisions, observed))
-        hooks, new_observed["hooks"] = hook_events(
-            cfg, decisions, observed, found, {k: v["first_seen"] for k, v in new_seen["drifts"].items()})
+        first_seen = {k: v["first_seen"] for k, v in new_seen["drifts"].items()}
+        hooks, new_observed["hooks"] = hook_events(cfg, decisions, observed, found, first_seen)
+        detected, new_observed["detect"] = detect_events(cfg, found, new_keys, first_seen, decisions, observed,
+                                                         new_observed, read_at)
+        hooks += detected
     else:
-        hooks, new_observed["hooks"] = [], {}
+        hooks, new_observed["hooks"], new_observed["detect"] = [], {}, {}
     hooks += after_write_events(cfg, found, fixes, records, read_at)
     if mode == SHADOW:
         new_seen["shadow"] = True
@@ -996,14 +1085,17 @@ def record_stop(state, stop):
 
 def main(argv):
     home, rest = harvest.home_arg(argv)
+    config = None
+    if rest[:1] == ["--dry-run"] and rest[1:2] == ["--config"] and len(rest) == 3:
+        rest, config = rest[:1], os.path.abspath(rest[2])  # only a dry run: ledger.py reads config/harvest.yaml
     modes = {(): LIVE, ("--dry-run",): DRY_RUN, ("--shadow",): SHADOW}
     mode = modes.get(tuple(rest))
     if mode is None:
-        return harvest.usage_exit("usage: precheck.py [--home DIR] [--dry-run | --shadow]")
+        return harvest.usage_exit("usage: precheck.py [--home DIR] [--dry-run [--config FILE] | --shadow]")
     state = harvest.State(os.path.join(home, harvest.DEFAULT_STATE_DIR))
     try:
         try:
-            cfg = harvest.load_config(home)
+            cfg = harvest.load_config(home, config)
         except harvest.ConfigError as e:
             raise Stop("config", str(e)) from None
         state = harvest.State(cfg.state_dir)
