@@ -1272,6 +1272,15 @@ class FixStatusTest(FixStatusHome):
         self.assertEqual(self.writes(), [])
         self.assertNotIn("uncertain", self.read("observed")["statuses"][T1])
 
+    def test_an_owners_edit_whose_write_never_landed_keeps_its_cause(self):
+        self.set_fix(github_moved="ask", owner_changed="auto", other_changed="ask")
+        self.edit("In review", OWNER)
+        r = self.precheck_dying_after("observed.json")  # the pending record, before set_status
+        self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.events(), {})  # the owner's edit, under auto: written, not asked as GitHub moving on
+        self.assertEqual(self.written(), [{"id": T1, "status": "In progress"}])
+
     def test_a_run_waits_for_no_other_run_and_writes_nothing_while_one_holds_the_state(self):
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
         with open(os.path.join(self.state, "precheck.lock"), "a") as held:
