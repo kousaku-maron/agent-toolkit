@@ -7,7 +7,8 @@ The fixture holds "threads" ({"<channel>-<thread_ts>": [{"ts", "user", "text"}]}
 "message", "skip", "times"}}: after `skip` more calls succeed, the op fails `times` times, or always). Each
 call is appended to the log as {"op", "payload"}. own_user returns the fixture's "owner" (default "UOWNER").
 read_thread returns up to `limit` messages newer than `cursor`, as Slack pages. post_reply appends the reply to the
-thread as "UOWNER", as the owner's account posts, and returns its ts unless "no_ts" is true.
+thread as "UOWNER", as the owner's account posts, and returns its ts unless "no_ts" is true. read_file writes the
+fixture's "files" ({"<file id>": "<content>"}) entry to `path`, or fails with "too_large" when it is over `max_bytes`.
 """
 import json
 import os
@@ -38,6 +39,16 @@ def main(argv):
         return 1
     if op == "own_user":
         print(json.dumps({"user": fx.get("owner", "UOWNER")}))
+        return 0
+    if op == "read_file":
+        content = fx["files"][payload["file_id"]].encode("utf-8")
+        if len(content) > payload["max_bytes"]:
+            print(json.dumps({"error": {"kind": "too_large", "message": f"over {payload['max_bytes']} bytes"}}))
+            return 1
+        os.makedirs(os.path.dirname(payload["path"]), exist_ok=True)
+        with open(payload["path"], "wb") as f:
+            f.write(content)
+        print(json.dumps({"name": payload["file_id"], "mime_type": "", "size": len(content)}))
         return 0
     key = f"{payload['channel']}-{payload['thread_ts']}"
     if op == "read_thread":

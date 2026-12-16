@@ -54,9 +54,9 @@ class Home(unittest.TestCase):
                     f'reply_to_owner: "{reply_to_owner}"\n'
                     f'max_active: "{max_active}"\n')
 
-    def threads(self, threads, no_ts=False):
+    def threads(self, threads, no_ts=False, files=None):
         with open(self.fixture, "w") as f:
-            json.dump({"threads": threads, "fail": {}, "no_ts": no_ts}, f)
+            json.dump({"threads": threads, "fail": {}, "no_ts": no_ts, "files": files or {}}, f)
 
     def fail_op(self, op, kind="slack", message="boom", times=None, skip=0):
         with open(self.fixture) as f:
@@ -425,6 +425,69 @@ print(json.dumps({{"user": "UOWNER"}} if sys.argv[-1] == "own_user" else
         self.ok("state.py", "ack-expired", ID)
         self.assertEqual(self.state("threads.json"), expired)
         self.assertNotEqual(before, expired)
+
+
+class Attachments(Home):
+    def setUp(self):
+        super().setUp()
+        self.ok("register.py", "add", LINK)
+
+    def attach(self, n, *files):
+        """The n-th message, with attachments (id, name, mime_type, size)."""
+        return dict(msg(n, ALICE, "see the attached"),
+                    files=[{"id": i, "name": name, "mime_type": mime, "size": size} for i, name, mime, size in files])
+
+    def test_saves_the_attachments_of_the_new_messages_and_skips_what_it_cannot_read(self):
+        big = 10 * 1000 * 1000 + 1
+        self.threads({ID: [PARENT, self.attach(1, ("F0SHOT", "shot 1.png", "image/png", 2000),
+                                               ("F0NOTES", "../notes.txt", "text/plain", 40)),
+                           self.attach(2, ("F0ZIP", "src.zip", "application/zip", 100),
+                                       ("F0HUGE", "huge.png", "image/png", big),
+                                       ("F0LIAR", "small.pdf", "application/pdf", 10))]},
+                     files={"F0SHOT": "PNG bytes", "F0NOTES": "the notes", "F0LIAR": "x" * big})
+        self.assertTrue(self.precheck().returncode == 0)
+        out = json.loads(self.ok("slack.py", "files", ID).stdout)
+        saved = {f["name"]: f["path"] for f in out["files"]}
+        self.assertEqual(sorted(saved), ["../notes.txt", "shot 1.png"])
+        for name, content in (("shot 1.png", "PNG bytes"), ("../notes.txt", "the notes")):
+            path = saved[name]
+            self.assertTrue(path.startswith(os.path.join(self.home, "state", "hierophant-green", "files", ID)), path)
+            with open(path) as f:
+                self.assertEqual(f.read(), content)
+        skipped = {f["name"]: f["reason"] for f in out["skipped"]}
+        self.assertEqual(sorted(skipped), ["huge.png", "small.pdf", "src.zip"])
+        self.assertIn("not an image, PDF, or text", skipped["src.zip"])
+        self.assertIn("larger than 10 MB", skipped["huge.png"])
+        self.assertIn("too_large", skipped["small.pdf"])  # listed as small, but larger when read
+        self.assertEqual(sorted(c["payload"]["file_id"] for c in self.calls("read_file")),
+                         ["F0LIAR", "F0NOTES", "F0SHOT"])
+
+    def test_only_the_messages_that_woke_it_and_none_without_a_run(self):
+        self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
+        r = self.run_script("slack.py", "files", ID)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("pending.json holds no messages", r.stderr)
+        self.assertTrue(self.precheck().returncode == 0)
+        self.assertEqual(json.loads(self.ok("slack.py", "files", ID).stdout), {"files": [], "skipped": []})
+        self.assertEqual(self.calls("read_file"), [])
+
+    def test_the_end_of_a_run_deletes_the_saved_files(self):
+        self.threads({ID: [PARENT, self.attach(1, ("F0SHOT", "shot.png", "image/png", 10))]},
+                     files={"F0SHOT": "PNG bytes"})
+        self.assertTrue(self.precheck().returncode == 0)
+        [saved] = json.loads(self.ok("slack.py", "files", ID).stdout)["files"]
+        self.assertTrue(os.path.exists(saved["path"]))
+        self.ok("slack.py", "files", ID)  # again: the same files, not a second copy
+        self.assertEqual(len(os.listdir(os.path.join(self.home, "state", "hierophant-green", "files", ID))), 1)
+        self.assertEqual(self.post().returncode, 0)
+        self.ok("state.py", "done")
+        self.assertFalse(os.path.exists(os.path.join(self.home, "state", "hierophant-green", "files")))
+
+    def test_a_malformed_attachment_is_an_error_not_a_traceback(self):
+        self.threads({ID: [PARENT, dict(msg(1, ALICE), files=[{"name": "no id"}])]})
+        r = self.precheck()
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("lists a malformed file", self.state("progress.json")[ID]["error"])
 
 
 class ReplyToOwner(Home):

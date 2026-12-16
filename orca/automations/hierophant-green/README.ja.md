@@ -44,6 +44,7 @@
 
 - 答えるべき書き込みに1つの返信で答える。聞かれたことにだけ端的に答え、Bot や AI の存在には触れない。自分の書き込みは、そのスレッドで `reply_to_owner` が有効なとき（既定は無効）だけ、エージェントを起こし、答える対象になる。無効なら、自分が書いた質問はほかの人に向けたものと見なす。
 - オーナーの判断が要ること、記録にないこと、日程の約束、分担の変更には、確認して後ほど回答するとだけ返す。そのうえで、質問をスレッドの Orca item に Needs you として書く。
+- 新しい書き込みに付いた画像、PDF、テキストファイル（それぞれ 10 MB まで）の中身を見る。`slack.py files` が `state/hierophant-green/files/<id>/` に保存し、エージェントが読み、`state.py done` が回の終わりに消す。ほかの型や大きすぎるファイルは飛ばし、それに頼る質問は記録にないこととして答える。
 - 分からず、登録に相談先の Bot があれば、その Bot に聞き、返事が来てから答える。待つあいだ（2 時間）、precheck はそのスレッドでエージェントを起こさない。
 - 登録が期限で切れたら、スレッドの Orca item で一度だけ知らせる。
 - スレッドを読めずに登録が止まったら、スレッドの Orca item を Needs you にして、エラーと再開のしかたを一度だけ知らせる。
@@ -117,14 +118,15 @@ Slack の読み書きはすべて、スレッドの Slack の連携の adapter �
 | Op | 入力 | 出力 |
 |---|---|---|
 | `own_user` | `{"workspace", "channel", "thread_ts", "url", "link_name"}` | `{"user"}`。adapter が読み書きに使うアカウントの Slack の user id。precheck は Slack の連携ごとに1回だけ聞き、このユーザーを自分として扱う |
-| `read_thread` | `{"workspace", "channel", "thread_ts", "url", "link_name", "cursor", "limit"}` | `{"messages": [{"ts", "user", "text"}], "next_cursor"}`。ts が `cursor` より新しい書き込みを古い順に `limit` 件まで（`""` なら最初から）。`next_cursor` は続きを読むときの ts で、終わりなら `""` |
+| `read_thread` | `{"workspace", "channel", "thread_ts", "url", "link_name", "cursor", "limit"}` | `{"messages": [{"ts", "user", "text", "files"}], "next_cursor"}`。ts が `cursor` より新しい書き込みを古い順に `limit` 件まで（`""` なら最初から）。`next_cursor` は続きを読むときの ts で、終わりなら `""`。`files` は書き込みの添付で、`[{"id", "name", "mime_type", "size"}]`（`size` はバイト数か `null`）。添付のない書き込みでは省いてよい |
+| `read_file` | `{"workspace", "channel", "thread_ts", "url", "link_name", "file_id", "path", "max_bytes"}` | `{"name", "mime_type", "size"}`。ファイルの中身を `path` に書く。`max_bytes` を超えるファイルは kind `too_large` で失敗する |
 | `post_reply` | `{"workspace", "channel", "thread_ts", "url", "link_name", "text"}` | `{"ok": true, "ts"}`。返信の ts。Slack の答えに ts がなければ `""` で、そのときは投稿した時刻までの書き込みをすべて答えたものとする |
 
 `link_name` は Slack の連携の `link_name` で、なければ `""`。Slack の回数制限はエラーの kind `rate_limited` で、続けても直らない失敗は `permanent` で返す。
 
 | Adapter | 投稿の名義 | 使うもの |
 |---|---|---|
-| `codex`（`scripts/slack_codex.py`） | 自分 | `orca/lib/codex_connector` 経由で、Codex の Slack コネクターの `slack.slack_read_user_profile`（自分のプロフィールを `response_format: detailed` で読み、`User ID` の行を使う）、`slack.slack_read_thread`（`oldest` と `limit` つき）、`slack.slack_send_message`。Codex は1ページごとに起動する。返信の ts は、ツールの答えにある ts かメッセージのリンクから取る |
+| `codex`（`scripts/slack_codex.py`） | 自分 | `orca/lib/codex_connector` 経由で、Codex の Slack コネクターの `slack.slack_read_user_profile`（自分のプロフィールを `response_format: detailed` で読み、`User ID` の行を使う）、`slack.slack_read_thread`（`oldest` と `limit` つき）、`slack.slack_read_file`、`slack.slack_send_message`。Codex は1ページごとに起動する。返信の ts は、ツールの答えにある ts かメッセージのリンクから取る。書き込みの添付は、その `Files:` の行から取る。`read_file` は、テキストファイルなら `slack_read_file` の答えの中身を、それ以外は答えにある署名付きの `download_url`（Slack のトークンは要らない）から取る |
 
 adapter の `post_reply` は、送る直前に `post_refusal` を呼ばなければならない。`codex` adapter はそうしている。独自のコネクターで Slack に投稿する Bot は、そのコネクターのガードから同じ判定を呼べる。
 
@@ -145,8 +147,9 @@ refusal = post_refusal(BOT_HOME, args.get("channel_id"), args.get("thread_ts"))
 | `threads.json` | `/emerald-splash`（`scripts/register.py`）だけ | 登録。`id`、`workspace`、`channel`、`thread_ts`、`url`、`expires_at`、`note`、`consult`、`reply_to_owner`（`null` なら設定に従う）、`slack`（コマンドで指定した `adapter` と `link_name`）、`created_at`（登録した時刻。それより前の書き込みには答えない） |
 | `progress.json` | `lock` を持った precheck と、エージェントの `state.py`・`slack.py` | 登録ごとに `read_at`、`changed_at`（新しい書き込みを最後に見た時刻）、`complete`、`rate_limited`、`backoff_until`、`error`、`failures`（続けて失敗した回数）、`stopped`（`at` と `reason`）、`stop_reported`（オーナーに知らせた停止の `at`）、`woke_ts`（エージェントを起こした最新の書き込み）、`handled_ts`、`posted`（最近の自分の返信の ts）、`unmatched_reply`（ts なしで投稿した返信。読んで見つかるまで）、`consult_until`、`expiry_reported` |
 | `mirror/<id>.json` | `lock` を持った precheck と `slack.py read` | ここまでに読んだスレッドの書き込み |
+| `files/<id>/` | `slack.py files`。`state.py done` が `files/` を消す | エージェントを起こした書き込みの添付。その回のあいだだけ置く |
 | `owners.json` | `lock` を持った precheck | Slack の連携ごとの自分の user id。キーは `<ワークスペースのホスト> <adapter> <link_name>`。項目を消すと、adapter にもう一度聞く |
-| `pending.json` | precheck。`state.py done` が消す | エージェントを起こしたスレッド（起こした書き込みつき）、期限の切れた登録、止まった登録（理由つき）。できてから 20 分未満のあいだ、precheck は誰も起こさない。`slack.py read` と `post` が触れて時刻を更新するので、長い回が止まったと見なされない |
+| `pending.json` | precheck。`state.py done` が消す | エージェントを起こしたスレッド（起こした書き込みつき）、期限の切れた登録、止まった登録（理由つき）。できてから 20 分未満のあいだ、precheck は誰も起こさない。`slack.py read`、`files`、`post` が触れて時刻を更新するので、長い回が止まったと見なされない |
 
 ## テスト
 

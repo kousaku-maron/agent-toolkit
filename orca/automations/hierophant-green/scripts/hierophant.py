@@ -7,6 +7,8 @@ reads <home>/config/hierophant-green.yaml, and keeps its files in <home>/state/h
     progress.json   per registration: when it was read, when it last changed, what was answered, the ts of
                     each reply it posted, so that its own replies never wake it, and why reading it stopped
     mirror/<id>.json  the thread's messages read so far; each read asks only for newer ones, PAGE at a time
+    files/<id>/     the attachments of the messages that woke the agent, as slack.py files saved them for this run;
+                    state.py done deletes the folder
     owners.json     the owner's Slack user id per Slack link, as its adapter's own_user told it
     pending.json    what the precheck woke the agent for; state.py done deletes it
     lock            held by whoever reads Slack into a mirror, so that two never overlap
@@ -38,6 +40,9 @@ POSTED_KEPT = 20  # the ts of the latest replies posted, which never wake the ag
 RATE_LIMITED = "rate_limited"  # the error kind an adapter gives when Slack refuses for its rate limit
 PERMANENT = "permanent"  # the error kind of a failure that retrying does not fix
 MAX_FAILURES = 5  # failed runs in a row, other than rate limits, after which a registration stops
+FILE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "application/json", "text/")
+MAX_FILE_BYTES = 10 * 1000 * 1000  # the most Codex's slack_read_file reads; a larger attachment is not saved
+FILE_ID = re.compile(r"F[A-Z0-9]+")
 TS_FIELD = re.compile(r"""["']ts["']\s*:\s*["'](\d{10}\.\d{6})["']""")
 TS_TEXT = re.compile(r"\d+\.\d+")
 USER_ID = re.compile(r"[UW][A-Z0-9]+")
@@ -532,10 +537,36 @@ def checked_page(out, cursor):
     for m in rows:
         if not isinstance(m, dict) or not isinstance(m.get("ts"), str) or not TS_TEXT.fullmatch(m["ts"]):
             raise AdapterError("adapter", f"read_thread: a message with no ts: {json.dumps(m)[:200]}")
-        page.append({"ts": m["ts"], "user": str(m.get("user") or ""), "text": str(m.get("text") or "")})
+        message = {"ts": m["ts"], "user": str(m.get("user") or ""), "text": str(m.get("text") or "")}
+        files = [checked_file(f, m["ts"]) for f in m.get("files") or []]
+        page.append(dict(message, files=files) if files else message)
     if next_cursor and (not TS_TEXT.fullmatch(str(next_cursor)) or float(next_cursor) <= float(cursor or 0)):
         raise AdapterError("adapter", f"read_thread: next_cursor {next_cursor!r} does not move past {cursor!r}")
     return page, next_cursor
+
+
+def checked_file(f, ts):
+    """One attachment a read_thread message lists: {"id", "name", "mime_type", "size"}, size in bytes or None."""
+    if not isinstance(f, dict) or not FILE_ID.fullmatch(str(f.get("id") or "")) or \
+            not (f.get("size") is None or isinstance(f["size"], int)):
+        raise AdapterError("adapter", f"read_thread: message {ts} lists a malformed file: {json.dumps(f)[:200]}")
+    return {"id": f["id"], "name": str(f.get("name") or f["id"]), "mime_type": str(f.get("mime_type") or ""),
+            "size": f.get("size")}
+
+
+# ---------------------------------------------------------------- attachments
+
+def files_dir(home, reg_id=None):
+    return state_path(home, "files" if reg_id is None else os.path.join("files", reg_id))
+
+
+def file_skip(f):
+    """Why an attachment is not saved for the agent, or None: a type it cannot read, or too large."""
+    if not f["mime_type"].lower().startswith(FILE_TYPES):
+        return f"type {f['mime_type'] or 'unknown'} is not an image, PDF, or text"
+    if f["size"] is not None and f["size"] > MAX_FILE_BYTES:
+        return f"larger than {MAX_FILE_BYTES // 1000 // 1000} MB"
+    return None
 
 
 # ---------------------------------------------------------------- CLI

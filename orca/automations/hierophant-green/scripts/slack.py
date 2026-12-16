@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Reads and answers a registered thread through the configured adapter. The agent's only way to post.
 
-    slack.py [--home DIR] read <id>                     the whole thread: {"messages": [{"ts", "user", "text"}],
-                                                        "complete"}, from the thread's mirror after reading
+    slack.py [--home DIR] read <id>                     the whole thread: {"messages": [{"ts", "user", "text",
+                                                        "files"}], "complete"}, from the thread's mirror after reading
                                                         into it what is newer, PAGE messages at a time
+    slack.py [--home DIR] files <id>                    saves the attachments of the messages that woke you (pending
+                                                        `new`) under state/hierophant-green/files/<id>/:
+                                                        {"files": [{"ts", "name", "mime_type", "path"}],
+                                                        "skipped": [{"ts", "name", "mime_type", "reason"}]}.
+                                                        Images, PDFs, and text up to 10 MB; state.py done deletes them
     slack.py [--home DIR] post <id> --text-file <path>  posts the file's text as one reply in that thread, then
                                                         marks it handled up to the messages that woke you
 
@@ -13,6 +18,8 @@ before it sends. Exit 0 done; 1 refused or failed (nothing is marked handled); 2
 """
 import json
 import os
+import re
+import shutil
 import sys
 
 import hierophant
@@ -29,11 +36,45 @@ def keep_alive(home):
     except FileNotFoundError:
         pass
 READ_PAGES = 100
+UNSAFE_NAME = re.compile(r"[^\w.\- ]+")
+
+
+def woke_messages(home, reg_id):
+    pending = hierophant.read_json(hierophant.state_path(home, "pending.json")) or {}
+    for entry in pending.get("threads") or []:
+        if entry.get("id") == reg_id:
+            return entry.get("new") or []
+    raise Problem(f"{reg_id}: pending.json holds no messages that woke you for it")
+
+
+def save_files(home, reg, messages):
+    """Saves each attachment the agent can read through the adapter's read_file, into a folder emptied first."""
+    folder = hierophant.files_dir(home, reg["id"])
+    shutil.rmtree(folder, ignore_errors=True)
+    cfg = hierophant.load_config(home)
+    saved, skipped = [], []
+    for m in messages:
+        for f in m.get("files") or []:
+            row = {"ts": m["ts"], "name": f["name"], "mime_type": f["mime_type"]}
+            reason = hierophant.file_skip(f)
+            if not reason:
+                name = UNSAFE_NAME.sub("_", f["name"]).lstrip(".") or "file"
+                path = os.path.join(folder, f["id"], name)
+                try:
+                    hierophant.run_adapter(home, cfg, reg, "read_file", {"file_id": f["id"], "path": path,
+                                                                         "max_bytes": hierophant.MAX_FILE_BYTES})
+                except AdapterError as e:
+                    reason = str(e)
+            if reason:
+                skipped.append(dict(row, reason=reason))
+            else:
+                saved.append(dict(row, path=path))
+    return {"files": saved, "skipped": skipped}
 
 
 def main(argv):
     home, rest = hierophant.home_arg(argv)
-    if rest[:1] in (["read"], ["post"]):
+    if rest[:1] in (["read"], ["files"], ["post"]):
         keep_alive(home)
     try:
         if len(rest) == 2 and rest[0] == "read":
@@ -50,6 +91,11 @@ def main(argv):
             if error:
                 print(f"stopped reading: {error}" + ("; run it again in a minute" if error.kind ==
                                                      hierophant.RATE_LIMITED else ""), file=sys.stderr)
+            return 0
+        if len(rest) == 2 and rest[0] == "files":
+            reg = state.registration(home, rest[1])
+            out = save_files(home, reg, woke_messages(home, reg["id"]))
+            print(json.dumps(out, ensure_ascii=False, indent=1))
             return 0
         if len(rest) == 4 and rest[0] == "post" and rest[2] == "--text-file":
             reg = state.registration(home, rest[1])

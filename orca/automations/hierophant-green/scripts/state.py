@@ -7,10 +7,12 @@
                                                  bot (default 2 hours); slack.py post or handled ends it
     state.py [--home DIR] ack-expired <id>       the owner has been told this registration expired
     state.py [--home DIR] ack-stopped <id>       the owner has been told why reading this thread stopped
-    state.py [--home DIR] done                   deletes pending.json at the end of a run
+    state.py [--home DIR] done                   deletes pending.json, and the attachments slack.py files saved,
+                                                 at the end of a run
 """
 import datetime
 import json
+import shutil
 import sys
 import time
 
@@ -85,6 +87,7 @@ def main(argv):
             print(json.dumps(update_progress(home, rest[1], stop_reported=stopped["at"])))
             return 0
         if rest == ["done"]:
+            shutil.rmtree(hierophant.files_dir(home), ignore_errors=True)
             hierophant.remove(hierophant.state_path(home, "pending.json"))
             return 0
     except (Problem, ValueError) as e:

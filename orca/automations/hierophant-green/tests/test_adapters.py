@@ -43,9 +43,14 @@ def make_home(registered=True, expired=False):
 
 
 class FakeServer:
-    def __init__(self, profile=PROFILE_TEXT):
+    def __init__(self, profile=PROFILE_TEXT, file=None):
         self.calls = []
         self.profile = profile
+        self.file = file
+
+    def call_tool_structured(self, tool, args):
+        self.calls.append((tool, args))
+        return self.file
 
     def links(self, app):
         return [{"link_name": "Example", "link_id": "L1"}]
@@ -134,6 +139,54 @@ class Codex(unittest.TestCase):
         self.assertFalse(hierophant.same_text("Sent using @ChatGPT", posted))
         self.assertFalse(hierophant.same_text("*Friday*, see the doc\nSent using email", posted))
         self.assertFalse(hierophant.same_text("Sent using @ChatGPT is how I post\n*Friday*, see the doc", posted))
+
+    def test_lists_the_attachments_on_a_messages_files_line(self):
+        text = THREAD_TEXT + "\n> Files: shot, final.png (ID: F0SHOT, image/png, 1.2 MB), notes.txt (ID: F0NOTES, " \
+            "text/plain, 512 B)"
+        reply = slack_codex.parse_thread(text)[1]
+        self.assertEqual(reply["files"], [
+            {"id": "F0SHOT", "name": "shot, final.png", "mime_type": "image/png", "size": 1200000},
+            {"id": "F0NOTES", "name": "notes.txt", "mime_type": "text/plain", "size": 512}])
+        self.assertIn("Files: shot, final.png", reply["text"])
+        self.assertNotIn("files", slack_codex.parse_thread(THREAD_TEXT)[1])
+
+    def read_file(self, file, max_bytes=100, downloads=None):
+        home = make_home()
+        path = os.path.join(home, "files", "F0SHOT", "shot.png")
+        fetched = []
+
+        def download(url, limit):
+            fetched.append(url)
+            return downloads[url][:limit + 1]
+        original, slack_codex.download = slack_codex.download, download
+        self.addCleanup(setattr, slack_codex, "download", original)
+        server, out = self.run_op(home, "read_file", {"file_id": "F0SHOT", "path": path, "max_bytes": max_bytes},
+                                  FakeServer(file=file))
+        self.assertEqual(server.calls, [(slack_codex.READ_FILE, {"link_id": "L1", "file_id": "F0SHOT"})])
+        with open(path, "rb") as f:
+            return out, f.read(), fetched
+
+    def test_reads_an_image_from_the_download_url_slack_read_file_gives(self):
+        url = "https://files.example.com/raw?sig=abc"
+        out, data, fetched = self.read_file({"file_id": "F0SHOT", "file_name": "shot.png", "mime_type": "image/png",
+                                             "file_uri": {"download_url": url, "file_id": "file_1"}},
+                                            downloads={url: b"\x89PNG data"})
+        self.assertEqual((out, data, fetched),
+                         ({"name": "shot.png", "mime_type": "image/png", "size": 9}, b"\x89PNG data", [url]))
+
+    def test_reads_a_text_file_from_its_inline_content(self):
+        out, data, fetched = self.read_file({"file_id": "F0SHOT", "title": "notes", "mime_type": "text/plain",
+                                             "text_content": "line one"}, downloads={})
+        self.assertEqual((out["name"], data, fetched), ("notes", b"line one", []))
+
+    def test_refuses_a_file_over_max_bytes_and_writes_nothing(self):
+        url = "https://files.example.com/raw"
+        with self.assertRaises(slack_codex.FileTooLarge):
+            self.read_file({"file_uri": {"download_url": url}}, max_bytes=4, downloads={url: b"12345"})
+
+    def test_downloads_only_over_https(self):
+        with self.assertRaises(slack_codex.ConnectorError):
+            slack_codex.download("http://files.example.com/raw", 10)
 
     def test_post_refusal_is_the_one_check(self):
         home = make_home()
