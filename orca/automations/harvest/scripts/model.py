@@ -422,10 +422,7 @@ def fix_cause(ticket, previous, owner, history, ignored=frozenset()):
 
 
 def fix_mode(cfg, cause):
-    """auto | ask | notify | ignore for a cause. An ignored setter's is ignore. An unknown cause takes the safe side:
-    ask when any cause is set to fix (auto or ask), else notify."""
+    """auto | ask | ignore for a cause. An ignored setter's is ignore. An unknown cause takes the safe side: ask."""
     if cause == harvest.IGNORED_SETTER:
         return harvest.IGNORE
-    if cause in cfg.fix_status:
-        return cfg.fix_status[cause]
-    return harvest.ASK if any(m != harvest.NOTIFY for m in cfg.fix_status.values()) else harvest.NOTIFY
+    return cfg.fix_status.get(cause, harvest.ASK)

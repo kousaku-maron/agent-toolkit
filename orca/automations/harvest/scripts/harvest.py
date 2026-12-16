@@ -46,7 +46,7 @@ FIX_CAUSES = (GITHUB_MOVED, OWNER_CHANGED, OTHER_CHANGED)
 # Only an ignored setter (ignored_setters) edited the ticket: harvest writes nothing and tells no one.
 IGNORED_SETTER = "ignored_setter"
 AUTO, ASK = "auto", "ask"
-FIX_MODES = (AUTO, ASK, NOTIFY)
+FIX_MODES = (AUTO, ASK)
 MASTERS = {"existence": ("github", "tracker"), "status": ("github_pr",), "link": ("github",)}
 DEFAULT_MASTERS = {"existence": "github", "status": "github_pr", "link": "github"}
 LATER_KEYS = ("create", "holds", "digest")
@@ -129,7 +129,7 @@ class Config:
     status_map: dict          # ticket_state -> StatusRule
     untracked_statuses: tuple
     actions: dict             # kind -> notify | ignore
-    fix_status: dict          # FIX_CAUSES -> auto | ask | notify
+    fix_status: dict          # FIX_CAUSES -> auto | ask
     ask_from: str             # YYYY-MM-DD or ""
     state_dir: str
     hooks: dict               # name -> Hook
@@ -271,7 +271,7 @@ def parse_config(data, home):
         else:
             problems.append(f"actions.{kind}: {action} is not one of {', '.join(ACTIONS)}")
 
-    fix_status = {cause: NOTIFY for cause in FIX_CAUSES}
+    fix_status = {cause: ASK for cause in FIX_CAUSES}
     for cause, mode in section("fix_status").items():
         if cause not in FIX_CAUSES:
             problems.append(f"fix_status.{cause}: unknown cause (one of {', '.join(FIX_CAUSES)})")
