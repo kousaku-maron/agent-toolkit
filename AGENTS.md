@@ -12,7 +12,7 @@ This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework 
 6. **Tests never touch the developer's real `~/.claude/`, `~/.config/`, or `~/.agents/`.** Run them in `mktemp -d` with an isolated `HOME`, as `overlays/pstack-out-of-tree/tests/test-install-wrapper.sh` does. The check only sees whether a test sets that up.
 7. **Public OSS hygiene.** No company, client, or product names anywhere in this repository. Checks catch home paths, tokens, and repository URLs, not names.
 8. **Write PR titles, descriptions, and comments in Japanese.** Use no `feat(scope):`-style title prefix. Keep headings such as `## Why`, and commit messages, in English.
-9. **English files, Japanese only in `*.ja.md`.** Every `README.md` has a Japanese `README.ja.md` beside it, and the reverse. Other files hold no Japanese, except tests, a `SKILL.md` frontmatter `description:` line (write it in Japanese), and the paths `dev/japanese-allowlist.txt` names with a reason.
+9. **English files, Japanese only in `*.ja.md`.** Every `README.md` and `CONTRIBUTING.md` has its Japanese `.ja.md` beside it, and the reverse. Other files hold no Japanese, except tests, a `SKILL.md` frontmatter `description:` line (write it in Japanese), and the paths `dev/japanese-allowlist.txt` names with a reason.
 10. **Tests live with what they test.** A test of one component, such as `overlays/pstack-out-of-tree/`, `plugins/mstack/`, `orca/lib/`, or one bot under `orca/automations/`, has its entry point at `<component>/tests/test-*.sh`. The root `dev/` holds only the development tools and the tests that span the repository, and no other folder is named `dev/`. `./dev/run-all.sh` finds every entry point, so a new test needs no list edit.
 11. **No compatibility code for past layouts, names, or versions.** A rename, move, or format change updates every caller and doc in the same PR. Fix existing installs by hand.
 12. **Every `plugins/mstack` skill runs only when a person calls it.** Its `SKILL.md` frontmatter sets `disable-model-invocation: true`. Skills under `orca/automations/` and `.claude/skills/` are exempt, because agents load them on their own.
@@ -29,7 +29,7 @@ This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework 
 | 6. Sandbox all tests | `dev/check-repo.sh` (a test entry point that runs `scripts/` sets up `mktemp -d` and `export HOME=`) |
 | 7. Public OSS hygiene | `dev/check-repo.sh` (home paths, tokens, GitHub repositories outside the lists in the script); names: Text only |
 | 8. Japanese PRs | `overlays/pstack-out-of-tree/recipes/ja-pr/ja-pr-gate.sh` (PreToolUse hook in `.claude/settings.json`), Claude Code only; Codex, Antigravity, heading language, and commit messages: Text only |
-| 9. English files, README pairs | `dev/check-repo.sh` (`dev/lib/check-language.pl`, allowlist in `dev/japanese-allowlist.txt`) |
+| 9. English files, README and CONTRIBUTING pairs | `dev/check-repo.sh` (`dev/lib/check-language.pl`, allowlist in `dev/japanese-allowlist.txt`) |
 | 10. Tests live with what they test | `dev/check-repo.sh` (a `dev/` folder outside the root; a root `dev/` test whose every `$ROOT` or `$REPO_ROOT` path opens one top-level folder) |
 | 11. No compatibility code | Text only |
 | 12. mstack skills run only when called | `dev/check-repo.sh` |
