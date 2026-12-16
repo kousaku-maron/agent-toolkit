@@ -1,11 +1,11 @@
 ---
-name: stand-hero
+name: jojo-stand-image
 description: orca/automations/ の Automation の README に載せる hero 画像を、オーナーが決めた手描きマンガの画風で作る。シーン案を選んでもらい、OpenAI の画像 API で生成し、直しを受けて、assets/hero.webp に置いて README から参照する。
 argument-hint: "<automation name>"
 disable-model-invocation: true
 ---
 
-# Stand hero image
+# JoJo stand image
 
 User request: $ARGUMENTS
 
