@@ -73,7 +73,7 @@ Each line below is a `breaks` row of `expected.tsv`, at the sync commit. Every o
 
 `RightPerson` holds in every config. The cause comes from everyone who edited the ticket in the version history since the status the last run saw, and the person who set the status now is always among them, so a cause that names one side is right. The same holds for `ignored_setter`, which needs every editor to be an ignored setter; an ignored setter among other editors gives `unknown`, and the owner is asked. It broke (`Editor` and `CrashAnywhere`) while the cause came from the page's last editor (`last_edited_by`).
 
-Fixed at `2277e3e`, each shown by a check that breaks when the fix is taken out of the model: the crash between `seen.json` and `observed.json` (`save`), the crash after the write and a revert (the edit check in `settle`), overlapping runs (`state_lock`), and a revert right after harvest's write that nobody was told about (`undone`). Fixed at `f84856c`: a write that never landed, then a body edit. The ticket still shows the status before the write, so `settle` cannot tell a write that never landed from one set back, and the cause is `unknown` instead of the body's editor. Fixed at `31bf70f`: a run that dies around a failed write. `journal_to` wrote the pending write over the drift's write record and the ticket's status record, and a failed write stayed pending, so the next run lost the record of a write that landed before (`FailedWriteCrashAuto`: `DriftNotLeft`) or took a person's later edit for harvest's write (`FailedWriteCrash`: `NoOverwriteOfFreshEdit` and `NoStaleAnswer`). Pending writes are now kept apart, and a write the adapter says it never made (deferred, or failed with kind `refused` or `write`) is dropped from them at once. Any other failure stays pending.
+Fixed at `2277e3e`, each shown by a check that breaks when the fix is taken out of the model: the crash between `seen.json` and `observed.json` (`save`), the crash after the write and a revert (the edit check in `settle`), overlapping runs (`state_lock`), and a revert right after harvest's write that nobody was told about (`undone`). Fixed at `f84856c`: a write that never landed, then a body edit. The ticket still shows the status before the write, so `settle` cannot tell a write that never landed from one set back, and the cause is `unknown` instead of the body's editor. Fixed at `20e21b8` and `a62b7c8`: a run that dies around a failed write. `journal_to` wrote the pending write over the drift's write record and the ticket's status record, and a failed write stayed pending, so the next run lost the record of a write that landed before (`FailedWriteCrashAuto`: `DriftNotLeft`) or took a person's later edit for harvest's write (`FailedWriteCrash`: `NoOverwriteOfFreshEdit` and `NoStaleAnswer`). Pending writes are now kept apart, and a write the adapter says it never made (deferred, or failed with kind `refused` or `write`) is dropped from them at once. Any other failure stays pending.
 
 Kept by checks that break when the guard is taken out of the model (see Changing the model): the mixed editors case of `fix_cause`, the check that the version history shows the status the run read, and the edit check in `settle`.
 
@@ -88,10 +88,10 @@ The header of `HarvestStatus.tla` maps each action to the code. Code that the mo
 - `orca/automations/harvest/scripts/notion_adapter.py`: `Notion.history`, `Notion.set_status`
 - `orca/lib/notion_codex.py`: `NotionSession.version_changes`
 
-Sync commit: `31bf70f` ("Keep harvest's pending writes apart from the writes that landed"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
+Sync commit: `a62b7c8` ("Keep a write pending when its failure may have landed"). The model describes the covered code at this commit. Move it forward only after you confirm that the model still describes the code at the new commit.
 
 ```bash
-git log --oneline 31bf70f..HEAD -- orca/automations/harvest/scripts/ orca/lib/notion_codex.py
+git log --oneline a62b7c8..HEAD -- orca/automations/harvest/scripts/ orca/lib/notion_codex.py
 ```
 
 Every commit this prints may need the model updated.
