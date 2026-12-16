@@ -475,9 +475,9 @@ def user_id(value):
 
 
 def hook_run_id(hook, *parts):
-    """A hook run's id: from (drift key, first_seen) for an answer or a detect hook, from the parent run for an
-    after_hook one, from the writing run's read time for an after_write one. The same answer gives the same id; a drift that went
-    away and came back has another first_seen."""
+    """A hook run's id: from (drift key, occurrence) for an answer or a detect hook, from the parent run for an
+    after_hook one, from the writing run's read time for an after_write one. The same answer gives the same id; a
+    drift that went away and came back has another occurrence."""
     return "h" + hashlib.sha1("|".join((hook,) + parts).encode()).hexdigest()[:12]
 
 

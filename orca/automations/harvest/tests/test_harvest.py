@@ -1810,7 +1810,7 @@ class DetectTest(HookSteps, BotHome):
         self.assertEqual((ev["drift"]["key"], ev["drift"]["ticket"]["id"], ev["drift"]["items"][0]["key"]),
                          (self.key, T1, f"{REPO}#2"))
         self.assertEqual(ev["drift"]["links"][f"{REPO}#2"]["by"], "url")
-        self.assertEqual(ev["detected_at"], self.read("seen")["drifts"][self.key]["first_seen"])
+        self.assertEqual(ev["occurrence"], self.read("seen")["drifts"][self.key]["occurrence"])
         self.assertNotIn("answer", ev)
         self.assertEqual(self.events(), {})  # told once
         self.assertIsNone(self.read("decisions"))  # recorded only when the agent starts it
@@ -1819,8 +1819,8 @@ class DetectTest(HookSteps, BotHome):
         self.claim()
         self.assertEqual(json.loads(self.ledger("hook-start", run).stdout), {"run": run, "resume": False})
         recorded = self.read("decisions")["hooks"][run]
-        self.assertEqual((recorded["hook"], recorded["drift"], recorded["first_seen"], recorded["view"]["key"]),
-                         ("add-pr-link", self.key, ev["detected_at"], self.key))
+        self.assertEqual((recorded["hook"], recorded["drift"], recorded["occurrence"], recorded["view"]["key"]),
+                         ("add-pr-link", self.key, ev["occurrence"], self.key))
         self.add_link()
         self.done(run, ok=True, summary="added PR 2 to the ticket")
         self.script("state.py", "release")
@@ -1906,7 +1906,7 @@ class DetectTest(HookSteps, BotHome):
         [told] = self.read("pending")["events"]
         os.utime(os.path.join(self.state, "pending.json"), (time.time() - 30 * 60,) * 2)
         self.assertEqual(list(self.events()), [told["key"]])
-        self.assertEqual(self.read("seen")["drifts"][self.key]["first_seen"], told["detected_at"])
+        self.assertEqual(self.read("seen")["drifts"][self.key]["occurrence"], told["occurrence"])
         self.assertEqual(self.events(), {})
 
     def test_a_hook_the_agent_ran_after_its_precheck_died_is_not_told_again(self):
@@ -1915,7 +1915,7 @@ class DetectTest(HookSteps, BotHome):
         self.run_hook(ev["run"], ok=False, error="the ticket is locked")
         self.script("state.py", "release")
         self.assertEqual(self.events(), {})
-        self.assertEqual(self.read("seen")["drifts"][self.key]["first_seen"], ev["detected_at"])
+        self.assertEqual(self.read("seen")["drifts"][self.key]["occurrence"], ev["occurrence"])
         self.assertEqual(self.events(), {})
 
     def test_a_drift_that_comes_back_after_a_run_saw_it_gone_runs_again_though_its_run_is_recorded(self):
