@@ -1141,6 +1141,20 @@ class FixStatusTest(FixStatusHome):
         self.assertEqual(self.events(), {})
         self.assertEqual(self.writes(), [])
 
+    def test_a_drift_that_went_away_while_a_run_died_after_pending_is_told_when_it_comes_back(self):
+        self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
+        self.tracker["fail"] = {"set_status": {"kind": "write", "message": "validation error"}}
+        key = f"status_mismatch:{T1}:landed:In progress"
+        self.assertIn("validation error", self.events()[key]["not_fixed"])
+        del self.tracker["fail"]
+        self.edit("In review", OTHER)
+        r = self.precheck_dying_after("pending.json")  # it tells the In review drift, then dies
+        self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
+        self.assertIn(f"status_mismatch:{T1}:landed:In review", {e["key"] for e in self.read("pending")["events"]})
+        os.remove(os.path.join(self.state, "pending.json"))  # the agent took it
+        self.edit("In progress", OTHER)  # back to the drift the owner was told about before
+        self.assertIn(key, self.events())
+
     def test_a_status_changed_after_a_write_whose_run_died_is_not_written_again(self):
         self.write_config()
         self.tracker["kill_after_write"] = True
