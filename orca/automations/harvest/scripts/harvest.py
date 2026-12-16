@@ -593,6 +593,10 @@ def graphql(query, variables=None, repo_aliases=None, missing_ok=False):
 
 # ---------------------------------------------------------------- tracker adapter
 
+# set_status error kinds that say the tracker took no write: refused before it sent one, or the tracker rejected it
+NOTHING_WRITTEN = ("refused", "write")
+
+
 class AdapterError(Exception):
     def __init__(self, kind, message):
         super().__init__(message)

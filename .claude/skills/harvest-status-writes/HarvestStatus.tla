@@ -17,9 +17,11 @@
 (*   Journal        precheck.journal_to: the pending write, beside the     *)
 (*                  writes and statuses, into observed.json                *)
 (*   ReRead         notion_adapter.set_status: read the page again         *)
-(*   Write, WriteFails  notion_adapter.set_status: notion-update-page,     *)
-(*                  as the owner: the version history names the owner. A   *)
-(*                  failed or deferred write leaves pending (journal_to)   *)
+(*   Write, WriteFails, WriteUnsure  notion_adapter.set_status:            *)
+(*                  notion-update-page, as the owner: the version history  *)
+(*                  names the owner. A deferred write, or one that fails   *)
+(*                  with a kind in harvest.NOTHING_WRITTEN, leaves pending *)
+(*                  (journal_to); any other failure may have landed        *)
 (*   ReReadAndWrite ReRead and Write as one step, when Gap is FALSE        *)
 (*   CommitPending  precheck.run: write pending.json when there are events,*)
 (*                  with the after_write hook_due of the run's own write   *)
@@ -45,6 +47,7 @@ CONSTANTS
     MaxStatusEdits,   \* status edits by people
     MaxPropEdits,     \* edits by people to a property other than the status
     HistoryFails,     \* TRUE: a run may find the version history unreadable
+    UnsureWrites,     \* TRUE: set_status may fail in a way that says nothing of the write (WriteUnsure)
     Ignored,          \* {}: no ignored_setters. {"ignored"}: one person every entry matches
     StatusSetters,    \* the people who may set the status
     OncePerPerson,    \* TRUE: each of them sets it at most once
@@ -316,7 +319,9 @@ ReRead(i) ==
        ELSE Deferred(i)
 
 \* the write lands: harvest writes as the owner, through Codex
-Lands(i) ==
+\* the write lands; set_status says so with result "done", or fails anyway
+\* (WriteUnsure) with result "failed"
+LandsAs(i, result, event) ==
     LET k == r[i].key
         \* a person set it since harvest last looked, and it is not just back
         \* where harvest saw it with no write of harvest's in between
@@ -331,10 +336,12 @@ Lands(i) ==
     /\ doubleWrite' = (doubleWrite \/ lastWriteKey = k)
     /\ lastWriteKey' = k /\ toldKey' = NoKey
     /\ unannounced' = unannounced \cup {k} /\ announced' = announced \ {k}
-    /\ r' = [r EXCEPT ![i].result = "done"]
+    /\ r' = [r EXCEPT ![i].result = result, ![i].event = event]
     /\ pc' = [pc EXCEPT ![i] = "commitPending"]
     /\ UNCHANGED <<gh, files, crashes, statusEdits, propEdits, ackVer, ackStatus, askVer, ansVer,
                    selfAsPerson, wrongPerson, silencedOther, setBy, noticeWithoutWrite, doubleNotice>>
+
+Lands(i) == LandsAs(i, "done", r[i].event)
 
 Write(i) == pc[i] = "write" /\ Lands(i)
 
@@ -343,13 +350,26 @@ ReReadAndWrite(i) ==
     /\ pc[i] = "rereadAndWrite"
     /\ IF status = r[i].s THEN Lands(i) ELSE Deferred(i)
 
-\* a failed write is reported once as notify (not_fixed)
-WriteFails(i) ==
+\* a failed write is reported once as notify (not_fixed). WriteFails: the
+\* adapter says it wrote nothing (refused, or the tracker rejected it).
+\* WriteUnsure: any other failure, such as a timeout; it may have landed, and
+\* its write stays pending
+CanWrite(i) ==
     /\ pc[i] \in {"write", "rereadAndWrite"}
     /\ (pc[i] = "rereadAndWrite" => status = r[i].s)
+
+WriteFails(i) ==
+    /\ CanWrite(i)
     /\ pc' = [pc EXCEPT ![i] = "commitPending"]
     /\ r' = [r EXCEPT ![i].result = "failed", ![i].event = "notify"]
     /\ Unsent(i)
+
+WriteUnsure(i) ==
+    /\ UnsureWrites /\ CanWrite(i)
+    /\ \/ LandsAs(i, "failed", "notify")
+       \/ /\ pc' = [pc EXCEPT ![i] = "commitPending"]
+          /\ r' = [r EXCEPT ![i].result = "failed", ![i].event = "notify"]
+          /\ UNCHANGEDExceptRun
 
 \* pending.json also tells after_write about the run's own write, and only when
 \* set_status said it landed: a write a dead run left is never told (settle)
@@ -417,7 +437,7 @@ Crash(i) ==
 
 RunStep(i) ==
     \/ Start(i) \/ LoadFiles(i) \/ ReadNotion(i) \/ ReadGitHub(i) \/ Journal(i)
-    \/ ReRead(i) \/ Write(i) \/ ReReadAndWrite(i) \/ WriteFails(i)
+    \/ ReRead(i) \/ Write(i) \/ ReReadAndWrite(i) \/ WriteFails(i) \/ WriteUnsure(i)
     \/ CommitPending(i) \/ CommitObserved(i) \/ CommitSeen(i)
 
 Next ==
@@ -427,7 +447,7 @@ Next ==
     \/ GitHubMoves
     \/ \E k \in Keys, a \in {"fix", "keep"} : OwnerAnswers(k, a)
 
-\* Every run keeps going; WriteFails needs no fairness. People, GitHub, the
+\* Every run keeps going; WriteFails and WriteUnsure need no fairness. People, GitHub, the
 \* owner, and crashes need none: they may never act.
 Progress(i) ==
     Start(i) \/ LoadFiles(i) \/ ReadNotion(i) \/ ReadGitHub(i) \/ Journal(i)

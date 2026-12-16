@@ -134,3 +134,12 @@ OverlapGap	NoSelfAsPerson	holds
 OverlapGap	NoStaleAnswer	holds
 OverlapGap	RightPerson	holds
 OverlapGap	TypeOK	holds
+UnsureWrite	DriftNotLeft	holds
+UnsureWrite	NoDoubleNotice	holds
+UnsureWrite	NoDoubleWrite	holds
+UnsureWrite	NoNoticeWithoutWrite	holds
+UnsureWrite	NoOverwriteOfFreshEdit	holds
+UnsureWrite	NoSelfAsPerson	breaks
+UnsureWrite	NoStaleAnswer	holds
+UnsureWrite	RightPerson	holds
+UnsureWrite	TypeOK	holds

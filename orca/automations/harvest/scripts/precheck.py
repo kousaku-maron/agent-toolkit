@@ -63,11 +63,12 @@ def stamp():
 
 
 class Stop(Exception):
-    def __init__(self, kind, message):
+    def __init__(self, kind, message, adapter_kind=""):
         super().__init__(message)
         self.kind = kind
         self.code = STOP_CODES[kind]
         self.message = message
+        self.adapter_kind = adapter_kind  # the error kind the tracker adapter gave, when it failed
 
 
 class Reader:
@@ -98,7 +99,7 @@ class Reader:
             return harvest.run_adapter(self.home, self.cfg, op, payload)
         except harvest.AdapterError as e:
             kind = e.kind if e.kind in ("account", "schema") else "adapter"
-            raise Stop(kind, f"{op}: {e.message}") from None
+            raise Stop(kind, f"{op}: {e.message}", e.kind) from None
 
     def ticket_ids(self, body):
         return [harvest.normalize_ticket_id(m.group("id")) for m in self.id_pattern.finditer(body or "")]
@@ -829,8 +830,9 @@ def apply_fixes(reader, fixes, now, journal):
     """Writes set_to for each Fix marked write, one write per ticket. The adapter reads the ticket again and writes
     only while its status is still fix.status; otherwise the Fix is deferred and nothing is recorded, so the next
     run decides again. Returns {drift key: record}: a write or a failed write, each reported once. Before each write,
-    journal saves each write as pending at `now` before it is sent, and drops it once the adapter says it failed or was
-    deferred, so a pending write is one whose outcome only the ticket can tell (settle).
+    journal saves each write as pending at `now` before it is sent, and drops it once the adapter says it wrote nothing:
+    deferred, or failed with a kind in harvest.NOTHING_WRITTEN. Any other failure, such as a timeout, may have landed,
+    so its write stays pending and a run that dies before saving leaves it to the ticket to tell (settle).
     The records of writes that landed are at the time the last write returned, so the next run reads the version
     history from after harvest's own edits, with one call for all of them."""
     done, records = {}, {}
@@ -843,9 +845,11 @@ def apply_fixes(reader, fixes, now, journal):
                 try:
                     result = reader.adapter("set_status", {"id": fix.ticket, "status": fix.set_to, "from": fix.status})
                     done[fix.ticket] = ("", None) if result.get("ok") else ("", result.get("status", ""))
+                    unwritten = not result.get("ok")
                 except Stop as e:
                     done[fix.ticket] = (e.message, None)
-                if done[fix.ticket] != ("", None):
+                    unwritten = e.adapter_kind in harvest.NOTHING_WRITTEN
+                if unwritten:
                     journal({}, drop=sent)
             fix.not_fixed, moved = done[fix.ticket]
             if moved is not None:
@@ -872,7 +876,7 @@ def journal_to(path):
 
 def settle(observed, found, history):
     """(observed, uncertain keys): each pending write a dead run left, settled by the ticket as this run reads it.
-    A write the adapter said failed or was deferred is never pending, so each one was sent and its outcome is unknown.
+    A write the adapter said it never made is not pending, so each one may have landed or not.
     - The status it wrote: written.
     - Another status than the one before it: someone changed it, before or after the write; taken as written, so
       undone makes the drift new again and its cause is decided anew.
@@ -1004,11 +1008,14 @@ def run(home, cfg, state, mode):
                            for d in drifts if not (d.key in fixes and fixes[d.key].deferred)}}
     if not found["complete"]:  # an unread ticket hides findings this run cannot judge; keep them so none wakes again
         new_seen["drifts"] = dict(previous, **new_seen["drifts"])
-    # a write is kept while its drift is, including one an incomplete run could not read
+    # a write is kept while its drift is, including one an incomplete run could not read, and so is a dead run's
+    # pending write that settle could not read the ticket of
+    kept = set(new_seen["drifts"]) | {d.key for d in drifts}
     new_observed["writes"] = {k: v for k, v in sorted(dict(observed.get("writes") or {}, **records).items())
-                              if k in new_seen["drifts"] or k in {d.key for d in drifts}}
-    if observed["pending"]:  # a dead run's write to a ticket this run could not read
-        new_observed["pending"] = observed["pending"]
+                              if k in kept}
+    pending = {k: v for k, v in sorted(observed["pending"].items()) if k in kept}
+    if pending:
+        new_observed["pending"] = pending
     if seen is not None and mode != SHADOW:
         get_tickets(reader, found["tickets"], written_tickets(decisions, observed))
         first_seen = {k: v["first_seen"] for k, v in new_seen["drifts"].items()}
