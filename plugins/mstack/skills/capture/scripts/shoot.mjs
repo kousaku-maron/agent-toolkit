@@ -89,12 +89,17 @@ async function record(page, viewport, dir, watch, run, dry) {
 		const now = await visibleBox(framed.locator)
 		if (!now || moved(now, framed.rect)) throw new CaptureError(`the framed element moved or disappeared after it was framed: ${framed.locator}. Call frame(null) before an action that moves it`)
 	}
-	// One step runs at a time. A step called while another runs, or still running when run ends, lacks an await.
+	// One step runs at a time. A step called while another runs, still running when run ends, or failed before the next step
+	// lacks an await.
 	let running
-	const unawaited = (name) => new CaptureError(`${name}() was called without await. Put await before every say, zoom, click, and other call`)
+	let failed
+	const unawaited = () => {
+		const { name, error } = running ? { name: running } : failed
+		return new CaptureError(`${name}() was called without await${error ? ` and failed: ${error.message}` : ""}. Put await before every say, zoom, click, and other call`)
+	}
 	const step = (name, fn) => (...args) => {
 		if (waiting) throw new CaptureError("inside fast, only wait. Put actions and captions outside it")
-		if (running) throw unawaited(running)
+		if (running || failed) throw unawaited()
 		running = name
 		const done = (async () => {
 			await check()
@@ -102,8 +107,8 @@ async function record(page, viewport, dir, watch, run, dry) {
 			await check()
 			return result
 		})().finally(() => (running = undefined))
-		// A step without await fails on its own once the browser closes. The missing await is the error to report.
-		done.catch(() => {})
+		// An awaited failure stops run first. An unawaited one would otherwise be lost, or show only as "browser has been closed".
+		done.catch((error) => (failed ??= { name, error }))
 		return done
 	}
 	const locate = async (locator) => {
@@ -197,7 +202,7 @@ async function record(page, viewport, dir, watch, run, dry) {
 		},
 	}
 	await run(Object.fromEntries(Object.entries(tools).map(([name, fn]) => [name, step(name, fn)])))
-	if (running) throw unawaited(running)
+	if (running || failed) throw unawaited()
 	await pause(PAINT_MS)
 	await check()
 	const duration = Date.now() - t0

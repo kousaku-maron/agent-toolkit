@@ -66,7 +66,7 @@ Do not fake success.
 
 Read `<skill>/references/scenario.md` and write the scenario at `.agents/capture/<name>.mjs` in the target repository. Name it after the screen or feature it shows. Create the dry run folder outside the repository with `mktemp -d /var/tmp/capture.XXXXXX`.
 
-1. Dry-run the scenario with `--dry`. It records nothing and skips the waits for viewers, so it takes seconds. It stops on the same problems a real capture stops on, such as a click outside the zoom, a framed element that moves, or a missing `await`. Fix the scenario as the message says and dry-run again until it prints `Dry run passed`.
+1. Dry-run the scenario with `--dry`. It records nothing and skips the waits for viewers, so it takes seconds. It stops on most problems a real capture stops on, such as a click outside the zoom, a framed element that moves, or a missing `await`. Movement during a skipped wait shows only in the real capture. Fix the scenario as the message says and dry-run again until it prints `Dry run passed`.
 2. Open and look at the first screen it saved. Fix a blank page, a loading state, a login screen, or anything you forgot to hide.
 3. For the real capture, run only this scenario through `replay.mjs`.
 

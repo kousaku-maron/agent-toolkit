@@ -168,6 +168,9 @@ else
   dry 'await say("a"); zoomOut()'
   fails_with "a missing await on the last step" 'zoomOut() was called without await'
 
+  dry 'await say("a"); await zoom(page.locator("#state")); click(page.getByRole("button", { name: "+1 hour" })); await page.waitForTimeout(3000); await say("b")'
+  fails_with "a step without await that failed before the next step" 'click() was called without await and failed: the element is outside the zoomed region'
+
   started=$SECONDS
   out="$(XDG_CACHE_HOME="$CAPTURE_BROWSER_CACHE" node "$CAPTURE/scripts/shoot.mjs" "$CAPTURE/example/demo.mjs" "$SANDBOX/dry-demo" --url "file://$CAPTURE/example/page.html" --dry 2>&1)" && rc=0 || rc=$?
   check "--dry passes the example scenario" test "$rc" -eq 0
