@@ -111,6 +111,13 @@ hooks:                              # Your bot home skills, offered to you on a 
     skill: "example-announce"
     args:
       channel: "#example-dev"
+  keep-one-link:
+    when: "answer"
+    kinds:
+      - "link_conflict"
+    option: "Keep the link on one ticket"
+    skill: "example-keep-one-link"
+    ask_hint: "Recommend the candidate ticket whose title and status fit the PR, and say why"  # How the agent recommends this option to you (answer and after_hook)
   add-pr-link:
     when: "detect"                  # Runs once per appearance of a new drift, in place of telling you about it
     kinds:                          # Any kind but status_mismatch, all_prs_closed, and link_ai_unconfirmed

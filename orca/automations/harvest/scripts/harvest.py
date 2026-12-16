@@ -100,6 +100,7 @@ class Hook:
     skill: str         # <home>/skills/<skill>/SKILL.md
     args: dict         # passed through to the skill
     then: str          # "" or the name of an AFTER_HOOK hook, offered after this one succeeds
+    ask_hint: str = ""  # how the agent recommends this option to the owner; "" for AFTER_WRITE and DETECT
 
 
 @dataclasses.dataclass(frozen=True)
@@ -352,7 +353,7 @@ def parse_hooks(raw, home, problems):
     hooks = {}
     for name, entry in raw.items():
         where = f"hooks.{name}"
-        entry = _entry(where, entry, ("when", "kinds", "option", "skill", "args", "then"), problems)
+        entry = _entry(where, entry, ("when", "kinds", "option", "skill", "args", "then", "ask_hint"), problems)
         if not NAME_RE.fullmatch(name):
             problems.append(f"{where}: a hook name is letters, digits, '_', '.', and '-'")
         when = entry.get("when")
@@ -364,12 +365,14 @@ def parse_hooks(raw, home, problems):
             kinds = kinds or FIXABLE
         if when in (AFTER_WRITE, DETECT) and "option" in entry:
             problems.append(f"{where}.option: an {when} hook runs on its own; it has no option")
+        if when in (AFTER_WRITE, DETECT) and "ask_hint" in entry:
+            problems.append(f"{where}.ask_hint: an {when} hook runs on its own; it offers no option")
         if when in (ANSWER, DETECT) and not kinds:
             problems.append(f"{where}.kinds: list at least one drift kind")
         if when == AFTER_HOOK and "kinds" in entry:
             problems.append(f"{where}.kinds: an after_hook hook runs after another hook, not for drift kinds")
         texts = {}
-        for key in ("option", "skill", "then"):
+        for key in ("option", "skill", "then", "ask_hint"):
             value = entry.get(key) or ""
             if not isinstance(value, str):
                 problems.append(f"{where}.{key}: must be a string")
@@ -389,7 +392,7 @@ def parse_hooks(raw, home, problems):
             problems.append(f"{where}.args: must be a mapping of strings or lists of strings")
             args = {}
         hooks[name] = Hook(name=name, when=when, kinds=kinds, option=texts["option"], skill=skill, args=args,
-                           then=texts["then"])
+                           then=texts["then"], ask_hint=texts["ask_hint"])
     for hook in hooks.values():
         if hook.then and (hook.then not in hooks or hooks[hook.then].when != AFTER_HOOK):
             problems.append(f"hooks.{hook.name}.then: {hook.then} is not an after_hook hook")
