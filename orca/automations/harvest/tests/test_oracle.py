@@ -42,7 +42,8 @@ OWNER_SELF = "AAAAAAAA-" + "a" * 24
 IGNORED_USER = "user://CCCCCCCC-" + "c" * 24
 MODES = ("auto", "ask")
 # the file the crash hook dies after, or the fake tracker's kill_after_write
-DIE_AFTER = {"after_journal": "observed.json", "after_seen": "seen.json", "after_pending": "pending.json"}
+DIE_AFTER = {"after_journal": "observed.json", "after_seen": "seen.json", "after_pending": "pending.json",
+             "after_saved_seen": "seen.json:2"}
 
 
 def stamp():
@@ -259,7 +260,8 @@ class Scenario:
                     ["normal", "crash", "write_fails", "moved", "unreadable"], [55, 15, 10, 10, 10])[0]
                 if kind == "crash" and crashes < 2:
                     crashes += 1
-                    rec.run(crash=rnd.choice(["after_journal", "after_write", "after_seen", "after_pending"]))
+                    rec.run(crash=rnd.choice(["after_journal", "after_write", "after_seen", "after_pending",
+                                                 "after_saved_seen"]))
                 elif kind == "write_fails":
                     rec.run(write_fails=True)
                 elif kind == "moved":
@@ -314,7 +316,7 @@ def check(trace, scenario, jar):
         constants = {
             "Runs": "{1}", "Gap": "FALSE",
             "MaxCrashes": str(sum(1 for s in runs if s["crash"] != "none")),
-            "CrashAt": '{"reread", "rereadAndWrite", "commitPending", "commitSeen", "commitObserved"}',
+            "CrashAt": '{"reread", "rereadAndWrite", "dropGone", "commitPending", "commitSeen", "commitObserved"}',
             "MaxStatusEdits": str(status_edits),
             "MaxPropEdits": str(sum(1 for s in trace if s["op"] == "edit_property")),
             "HistoryFails": "FALSE", "UnsureWrites": "FALSE",

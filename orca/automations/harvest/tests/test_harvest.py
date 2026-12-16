@@ -1133,7 +1133,7 @@ class FixStatusTest(FixStatusHome):
     def test_a_run_that_dies_between_its_state_files_does_not_take_its_own_ask_for_github_moving_on(self):
         self.edit("In review", OWNER)
         key = f"status_mismatch:{T1}:draft:In review"
-        r = self.precheck_dying_after("seen.json", "observed.json")
+        r = self.precheck_dying_after("seen.json:2", "observed.json")  # the seen.json of save
         self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
         ev = {e["key"]: e for e in self.read("pending")["events"]}[key]  # written before the state files
         self.assertEqual((ev["action"], ev["cause"]), ("ask", "owner_changed"))
@@ -1642,7 +1642,7 @@ class HookTest(HookHome):
         self.events()
         run = self.answer(self.key, "create-ticket")
         self.ledger("none", f"{REPO}#3")
-        self.precheck_dying_after("seen.json")  # seen.json drops the drift; observed.json does not say it was told
+        self.precheck_dying_after("seen.json:2")  # seen.json drops the drift; observed.json does not say it was told
         os.utime(os.path.join(self.state, "pending.json"), (time.time() - 30 * 60,) * 2)
         self.ledger("unlink", f"{REPO}#3")  # the same drift comes back, with a new first_seen
         events = self.events()

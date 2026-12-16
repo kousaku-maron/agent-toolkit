@@ -53,7 +53,7 @@ Editor	NoSelfAsPerson	holds
 Editor	NoStaleAnswer	holds
 Editor	RightPerson	holds
 Editor	TypeOK	holds
-FailedWriteCrash	DriftNotLeft	breaks
+FailedWriteCrash	DriftNotLeft	holds
 FailedWriteCrash	NoDoubleNotice	holds
 FailedWriteCrash	NoDoubleWrite	holds
 FailedWriteCrash	NoNoticeWithoutWrite	holds
