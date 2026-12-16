@@ -1318,7 +1318,8 @@ def skill_home(*skills):
     return home
 
 
-EXAMPLE_SKILLS = ("example-create-ticket", "example-announce", "example-draft-status-fix", "example-add-pr-link")
+EXAMPLE_SKILLS = ("example-create-ticket", "example-announce", "example-draft-status-fix", "example-add-pr-link",
+                  "example-keep-one-link")
 
 
 class ExampleConfigTest(unittest.TestCase):
@@ -1339,7 +1340,11 @@ class ExampleConfigTest(unittest.TestCase):
                           "announce-ticket": ("after_hook", "example-announce", ""),
                           "draft-status-fix": ("after_write", "example-draft-status-fix", "announce-status-fix"),
                           "announce-status-fix": ("after_hook", "example-announce", ""),
+                          "keep-one-link": ("answer", "example-keep-one-link", ""),
                           "add-pr-link": ("detect", "example-add-pr-link", "")})
+        self.assertEqual({h.name: h.ask_hint for h in cfg.hooks.values() if h.ask_hint},
+                         {"keep-one-link": "Recommend the candidate ticket whose title and status fit the PR, "
+                                           "and say why"})
         self.assertEqual([(i.label, i.user, i.kinds) for i in cfg.ignored_setters],
                          [("teammate", "0" * 32, ("status_mismatch",))])
 
@@ -1402,6 +1407,20 @@ class HookConfigTest(unittest.TestCase):
         hooks = self.harvest.parse_config(config, self.home).hooks
         self.assertEqual(hooks["create-ticket"].args, {"milestone": "2027-Q1", "labels": ["a", "b"]})
         self.assertEqual(hooks["announce"].kinds, ())
+
+    def test_ask_hint_is_for_the_hooks_that_offer_an_option(self):
+        after = {"when": "after_hook", "option": "Post it", "skill": "example-announce", "ask_hint": "Post it when done"}
+        config = dict(base_config("./tracker"), hooks={
+            "create-ticket": self.hook(ask_hint="Recommend this when no ticket exists", then="announce"),
+            "announce": after, "plain": self.hook()})
+        hooks = self.harvest.parse_config(config, self.home).hooks
+        self.assertEqual((hooks["create-ticket"].ask_hint, hooks["announce"].ask_hint, hooks["plain"].ask_hint),
+                         ("Recommend this when no ticket exists", "Post it when done", ""))
+        for when, extra in (("after_write", {}), ("detect", {"kinds": ["pr_link_missing"]})):
+            self.assertIn(f"hooks.w.ask_hint: an {when} hook runs on its own; it offers no option",
+                          self.problems(hooks={"w": dict({"when": when, "skill": "example-announce",
+                                                          "ask_hint": "x"}, **extra)}))
+        self.assertIn("hooks.h.ask_hint: must be a string", self.problems(hooks={"h": self.hook(ask_hint=["x"])}))
 
     def test_a_missing_skill_folder(self):
         self.assertIn("hooks.h.skill: " + os.path.join(self.home, "skills", "nowhere", "SKILL.md") + " does not exist",
@@ -1537,6 +1556,14 @@ class HookTest(HookHome):
         self.gh["items"] = [issue(3), pr(4, state="MERGED", merged_at="2026-12-12T00:00:00Z"), pr(5, state="CLOSED")]
         self.tracker["tickets"] = [ticket(T1, "In review", urls=[gh_url(5)])]
         self.assertNotIn("hooks", next(e for k, e in self.events().items() if k.startswith("all_prs_closed:")))
+
+    def test_a_hooks_entry_carries_ask_hint_only_when_the_hook_has_one(self):
+        self.config["hooks"]["note"]["ask_hint"] = "Recommend it when the issue is small"
+        self.write_config()
+        ev = self.events()[self.key]
+        self.assertEqual(ev["hooks"], [{"name": "create-ticket", "option": "Create a ticket"},
+                                       {"name": "note", "option": "Leave a note",
+                                        "ask_hint": "Recommend it when the issue is small"}])
 
     def test_an_answer_runs_its_hook_once_and_the_link_it_returns_closes_the_drift(self):
         self.events()
@@ -1927,6 +1954,65 @@ class DetectTest(HookSteps, BotHome):
         self.assertEqual(self.precheck("--config", other).returncode, 2)  # live runs read config/harvest.yaml only
         self.assertEqual(self.precheck("--shadow", "--config", other).returncode, 2)
         self.due()
+
+
+class HookRereadTest(HookSteps, BotHome):
+    """PR 2 is in the body of both T1 and T2. The PR names T1, and T2's body, which an earlier run cached, lists it,
+    so it is a link_conflict. An answer hook removes the URL from T2's body. Notion's last_edited_time keeps its
+    minute, so updated_at does not change."""
+
+    def setUp(self):
+        super().setUp()
+        write_skills(self.home, "example-keep-one-link")
+        self.config["hooks"] = {"keep-one-link": {"when": "answer", "kinds": ["link_conflict"],
+                                                  "option": "Keep the link on one ticket",
+                                                  "skill": "example-keep-one-link"}}
+        self.write_config()
+        self.baseline()
+        self.gh["items"] = [pr(2, body=tracker_url(T2))]
+        self.tracker["tickets"] = [ticket(T1, "In review", updated_at="5"),
+                                   ticket(T2, "In review", body_urls=[gh_url(2)], updated_at="5")]
+        self.assertEqual(self.events(), {})  # T2's body is read and cached
+        self.gh["items"] = [pr(2, body=tracker_url(T1))]  # the PR now names T1
+        self.tracker["tickets"][0]["body_urls"] = [gh_url(2)]
+        self.key = f"link_conflict:{REPO}#2:{T1},{T2}"
+
+    def bodies(self):
+        """The ticket ids the body ops asked for so far, in order."""
+        return [i for c in self.calls(self.tr_log) if c["op"] == "body" for i in c["payload"]["ids"]]
+
+    def run_hook_for_the_drift(self, **result):
+        """The owner answers, the agent claims the hook_due and runs the skill, which removes PR 2 from T2's body
+        with updated_at unchanged, and the agent releases. Returns the run."""
+        self.assertIn(self.key, self.events())
+        run = self.answer(self.key, "keep-one-link")
+        [due] = self.events().values()
+        self.assertEqual((due["run"], due["drift"]["candidates"]), (run, [T1, T2]))
+        harvest_write(os.path.join(self.state, "pending.json"), {"generated_at": "x", "events": [due]})
+        self.claim()
+        self.assertEqual(self.ledger("hook-start", run).returncode, 0)
+        self.tracker["tickets"][1]["body_urls"] = []
+        self.done(run, **result)
+        self.script("state.py", "release")
+        return run
+
+    def test_the_run_after_a_done_hook_reads_the_bodies_of_the_drifts_tickets_once(self):
+        run = self.run_hook_for_the_drift(ok=True, summary="kept the link on T1")
+        before = self.bodies()
+        self.assertEqual(self.events(), {})
+        self.assertNotIn(self.key, self.read("seen")["drifts"])  # T2's cached URL no longer ties PR 2 to it
+        self.assertEqual(sorted(self.bodies()[len(before):]), [T1, T2])
+        self.assertEqual(self.read("observed")["reread"], [run])
+        before = self.bodies()
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.bodies(), before)  # the cache is trusted again
+
+    def test_a_failed_hook_is_read_again_too(self):
+        run = self.run_hook_for_the_drift(ok=False, error="the tracker refused")
+        before = self.bodies()
+        self.assertEqual(self.events(), {})
+        self.assertEqual(sorted(self.bodies()[len(before):]), [T1, T2])
+        self.assertEqual(self.read("observed")["reread"], [run])
 
 
 def harvest_write(path, data):

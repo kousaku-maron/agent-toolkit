@@ -9,6 +9,7 @@ It tells the agent once about each hook run the owner answered (ledger.py answer
 hook_outdated when the drift went away first. A run that writes also tells hook_due once for each after_write hook,
 with the writes of that run whose kinds it names. A new drift of a detect hook's kinds is told as hook_due for that
 hook in place of the drift; the drift is told once more only if the hook ended ok and the drift is still there.
+The first run after a hook run is done reads again the bodies of the tickets in its drift or writes (hook_rechecks).
 --dry-run computes everything, prints one line per drift, per event, per answered hook run, and per write it would
 make, and writes nothing. --config FILE dry-runs another config (such as the production one) in this home.
 --shadow runs beside another bot: it keeps its own state, writes <state>/snapshot.jsonl (normalized.py),
@@ -336,9 +337,10 @@ def body_fresh(cached, ticket, today):
     return cached.get("date") == today
 
 
-def list_tickets(reader, cfg, observed, today):
+def list_tickets(reader, cfg, observed, today, reread):
     """({id: Ticket} of the tickets read from the scope view, with the GitHub URLs of their bodies when they are
-    cached and current, whether the whole view was read within NOTION_LIST_SECONDS)."""
+    cached and current (not for the ids in `reread`, whose cached body is not trusted), whether the whole view was
+    read within NOTION_LIST_SECONDS)."""
     bodies = observed.get("bodies") or {}
     tickets = {}
     listed = reader.adapter("list", {"view_url": cfg.view_url, "seconds": NOTION_LIST_SECONDS})
@@ -349,7 +351,7 @@ def list_tickets(reader, cfg, observed, today):
     for entry in listed.get("tickets") or []:
         t = ticket_from(entry, listed=True)
         cached = bodies.get(t.id)
-        if body_fresh(cached, t, today):
+        if t.id not in reread and body_fresh(cached, t, today):
             t = dataclasses.replace(t, urls=tuple(dict.fromkeys(t.urls + tuple(cached["urls"]))))
         tickets[t.id] = t
     return tickets, complete
@@ -372,7 +374,8 @@ def could_drift(cfg, item, pr_states):
 
 def plan(reader, cfg, decisions, observed, today):
     """Reads GitHub and the tracker and returns what the run found. Only reads; writes nothing."""
-    tickets, complete = list_tickets(reader, cfg, observed, today)
+    reread, reread_runs = hook_rechecks(decisions, observed)
+    tickets, complete = list_tickets(reader, cfg, observed, today, reread)
     items, bodies = read_universe(reader, cfg, decisions, observed, tickets, today)
     parents = read_parents(reader, cfg, items)
     pr_states = {k: model.pr_state(cfg, it, parents) for k, it in items.items() if it.is_pr}
@@ -404,9 +407,8 @@ def plan(reader, cfg, decisions, observed, today):
         links, conflicts = model.resolve_links(items, tickets, decided, found)
 
     body_cache = dict(observed.get("bodies") or {})
-    recheck = detect_rechecks(decisions, observed)
-    stale = sorted(tid for tid, t in tickets.items() if t.listed and model.needs_body(cfg, items, pr_states, links, tid)
-                   and (tid in recheck or not body_fresh(body_cache.get(tid), t, today)))
+    stale = sorted(tid for tid, t in tickets.items() if t.listed and (tid in reread or (
+        model.needs_body(cfg, items, pr_states, links, tid) and not body_fresh(body_cache.get(tid), t, today))))
     if stale:
         read = reader.adapter("body", {"ids": stale}).get("bodies") or {}
         for tid in stale:
@@ -427,6 +429,7 @@ def plan(reader, cfg, decisions, observed, today):
         "find": {k: v for k, v in sorted(found_cache.items()) if k in kept},
         "bodies": {tid: v for tid, v in sorted(body_cache.items()) if tid in tickets and tickets[tid].listed},
         "ai_tried": {k: v for k, v in (observed.get("ai_tried") or {}).items() if k in kept},
+        "reread": sorted((set(observed.get("reread") or ()) | reread_runs) & set(decisions.get("hooks") or {})),
     }
     return {"items": items, "bodies": bodies, "pr_states": pr_states, "tickets": tickets, "links": links,
             "drifts": drifts, "observed": new_observed, "complete": complete}
@@ -474,7 +477,8 @@ def event(cfg, found, drift, observed, fix=None):
             ev["not_fixed"] = fix.not_fixed
         if fix.outdated:
             ev["answer_outdated"] = fix.outdated
-    offered = [{"name": h.name, "option": h.option} for h in cfg.hooks.values()
+    offered = [dict({"name": h.name, "option": h.option}, **({"ask_hint": h.ask_hint} if h.ask_hint else {}))
+               for h in cfg.hooks.values()
                if h.when == harvest.ANSWER and drift.kind in h.kinds]
     if offered:
         ev["hooks"] = offered
@@ -611,13 +615,25 @@ def detect_hooks(cfg, found, drift):
     return [h for h in cfg.hooks.values() if h.when == harvest.DETECT and drift.kind in h.kinds]
 
 
-def detect_rechecks(decisions, observed):
-    """The tickets of detect runs told, done with ok, and not yet judged. Their body is read again, since a skill's
-    edit can keep Notion's minute-wide last_edited_time, so the run that judges them sees the body after the skill."""
-    told = observed.get("detect") or {}
-    return {((run.get("view") or {}).get("ticket") or {}).get("id")
-            for rid, run in (decisions.get("hooks") or {}).items()
-            if told.get(rid) == "due" and (run.get("result") or {}).get("ok")} - {None}
+def hook_rechecks(decisions, observed):
+    """(ticket ids, run ids): the tickets a hook run that is done may have edited, and the runs not yet read for.
+    A skill's edit can keep Notion's minute-wide last_edited_time, so the cached body of a ticket is not trusted
+    after it. The first run after a hook is done reads the bodies again, whether the hook ended ok or not (a failed
+    skill may have edited part way), and takes no cached URLs for them; observed.json's `reread` lists the runs
+    read for, so later runs trust the cache again. The tickets of a run are those of its drift view (its ticket,
+    its candidates, the tickets its links name) and of its writes."""
+    done = set(observed.get("reread") or ())
+    ids, runs = set(), set()
+    for rid, run in (decisions.get("hooks") or {}).items():
+        if harvest.hook_phase(run) != harvest.DONE or rid in done:
+            continue
+        view = run.get("view") or {}
+        found = [(view.get("ticket") or {}).get("id")] + list(view.get("candidates") or ())
+        found += [link.get("ticket") for link in (view.get("links") or {}).values()]
+        found += [w["ticket"]["id"] for w in run.get("writes") or ()]
+        ids |= {harvest.normalize_ticket_id(i) for i in found if i}
+        runs.add(rid)
+    return ids, runs
 
 
 def detect_events(cfg, found, new_keys, first_seen, decisions, observed, new_observed, read_at):
