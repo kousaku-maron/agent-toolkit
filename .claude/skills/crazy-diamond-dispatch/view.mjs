@@ -1,0 +1,47 @@
+// Plain-English chart labels for CrazyDiamond.tla, for the /statechart skill.
+export const title = "crazy-diamond starting a worker on one PR";
+
+const running = (v) => Object.values(v.cdw).filter((w) => w.st === "check" || w.st === "work").length;
+const holdText = (v) => {
+  if (v.hold === 0) return "no hold";
+  return v.now < v.hold ? `held until minute ${v.hold}` : `hold expired at minute ${v.hold}`;
+};
+const holderText = (v) => ({ idle: "", waiting: ", hold-taker waiting", working: ", hold-taker working",
+  checking: ", hold-taker checking", crashed: ", hold-taker gone", done: ", hold-taker done" })[v.holder.st];
+
+export const state = (v) => {
+  const n = running(v);
+  return `minute ${v.now}: PR ${v.gh.conflict ? "conflicts" : "merges"}, record ${v.rec}, `
+    + `${n} worker${n === 1 ? "" : "s"}, ${holdText(v)}${holderText(v)}`;
+};
+
+export const step = (action, from, to) => {
+  const name = action.split("(")[0];
+  switch (name) {
+    case "Tick": return "a minute passes";
+    case "BaseMoves": return "the base branch moves";
+    case "OtherPush": return "someone without a hold pushes to the PR";
+    case "PRead": return "the precheck reads GitHub and writes heads.json";
+    case "PWriteSeen": return "the precheck writes seen.json";
+    case "PCrash": return "the precheck dies before seen.json";
+    case "Claim": return "an agent run claims pending.json";
+    case "Route": return "the agent routes an event";
+    case "Next": case "NextWrite": return to.rec === "running" && from.rec !== "running"
+      ? "state.py next marks the PR running" : "state.py next starts nothing";
+    case "NextRead": return "state.py next reads the state (no lock)";
+    case "Start": return "the agent starts a worker";
+    case "Finish": return "the agent run finishes";
+    case "Done": return "a worker reports and its record is deleted";
+    case "SessionCrash": return "an agent session dies";
+    case "StaleDrop": return "the precheck drops a stale processing.json";
+    case "WorkerCheck": return "the worker compares the branch with head_sha";
+    case "WorkerPush": return "the worker pushes";
+    case "WorkerSkip": return "the worker finds nothing to do";
+    case "Hold": case "HoldCheck": return to.holder.st === "waiting" ? "hold exits 3: a worker is running" : "hold succeeds";
+    case "HoldWrite": return "hold writes holds.json (no lock)";
+    case "HolderPush": return "the hold-taker pushes";
+    case "HolderRelease": return "the hold-taker releases";
+    case "HolderCrash": return "the hold-taker dies";
+    default: return name;
+  }
+};

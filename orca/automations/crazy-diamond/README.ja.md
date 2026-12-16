@@ -12,6 +12,7 @@
 - 変化があるときだけ Automation のエージェントが起き、`skills/crazy-diamond/SKILL.md` に従って、変化をその PR の worker に渡す。worker は PR ごとに1つ。
 - worker は同時に `max_parallel_workers` 個（既定 2）まで動かす。あふれた PR は待ち、worker が空いたら古い順に始める。worker が動いている PR の変化は、その worker に渡す。
 - worker は PR 自身の head ブランチにだけ push し、force-push はしない。返信は自分の pending レビューに下書きとして書き、送るのは自分。PR を開く、マージする、閉じることはしない。
+- worker を始めるのは、head と base が `quiet_minutes`（既定 15 分）動いておらず、誰も hold していない PR だけ。precheck が見たあとでブランチが動いていたり、push が拒まれたりした worker は、人の作業の上に重ねずに止まって報告する。[crazy-diamond を PR から遠ざける](#crazy-diamond-を-pr-から遠ざける)を見る。
 
 ## アクション
 
@@ -62,6 +63,7 @@ orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot> --bot "<ボット�
 | `comment_authors` | 自分以外の全員 | このログインのコメントだけを数える。`name[bot]` は `name` と同じで、大文字小文字は区別しない。自分のコメントは数えない |
 | `actions` | [アクション](#アクション)のとおり | 変化の種類ごとのアクション |
 | `max_parallel_workers` | 2 | 同時に動かす worker の数 |
+| `quiet_minutes` | 15 | PR の head と base がこの分数だけ動かなかったあとで、はじめてその PR の変化でエージェントを起こす。`0` ならすぐに起こす |
 | `state_dir` | `state/crazy-diamond` | 状態ファイルの置き場所。ボットのホームからの相対パス |
 
 除外した PR も追い続ける。変化は記録し、誰も起こさないので、あとで除外を外しても過去の変化は流れない。
@@ -86,6 +88,30 @@ python3 scripts/crazy-diamond/precheck.py --home .
 
 10 以上で止まったときは、理由が `state/crazy-diamond/stop.json` に残る。
 
+## crazy-diamond を PR から遠ざける
+
+ほかの人が直している PR に crazy-diamond の worker が入らないように、2つの仕組みがある。
+
+**様子見の時間。** PR の head コミット、ベースブランチ、ベースのコミットのどれかが直近 `quiet_minutes` 分のうちに動いていると、precheck はその PR の変化をあとに回し、`state.py next` もその worker を始めない。積み上げた PR を順にマージしている人は数分おきに push するので、その人が何もしなくてもこの時間が重なりを防ぐ。PR が `quiet_minutes` 分動かなければ、残っている変化がふだんどおりエージェントを起こす。その間に解消したコンフリクトは誰も起こさない。
+
+**hold（一時停止）。** 自分の PR で作業を始める人やほかの worker は、その PR を hold できる。hold はボットのホームの `state/crazy-diamond/holds.json` にだけあり、GitHub ではほかの人に見えない。hold の間、対象の PR は様子見の時間と同じく worker を起こさない。hold は1つのリポジトリと、PR 番号か PR の head ブランチの glob を指し、必ず終わりの時刻を持つ。
+
+```bash
+cd ~/.orca/bots/<bot>
+python3 scripts/crazy-diamond/state.py --home . hold example-org/example-app 42 --for 2h
+python3 scripts/crazy-diamond/state.py --home . hold example-org/example-app 'feature-x/*' --for 90m
+# ... PR 42 と feature-x/* の PR での作業 ...
+python3 scripts/crazy-diamond/state.py --home . release example-org/example-app 42
+python3 scripts/crazy-diamond/state.py --home . release example-org/example-app 'feature-x/*'
+```
+
+- `--for` は分、時間、日（`30m`、`2h`、`1d`）で、省けない。同じ対象をもう一度 hold すると、終わりの時刻を新しくする。
+- 対象の PR のどれかで crazy-diamond の worker がもう動いていると、`hold` は終了コード 3 でその PR を並べる。hold は記録される。その worker の報告を待ち、作業を始める前にもう一度 `hold` を実行する。
+- `repositories` にないリポジトリや、`--for` がないか読めないときは、`hold` は終了コード 2 で終わる。
+- `release` されないまま終わりの時刻を過ぎた hold は外れ、エージェントが `state/crazy-diamond/holds.json` にリンクした item で一度だけ知らせる。そのあとの PR はふだんどおり扱うので、残っているコンフリクトには worker が付く。
+
+ほかの worker に自分の PR の作業を任せるときは、spec に2つの手順を書く。最初に、ボットのホームを `--home` にして hold する。最後に、作業が失敗したときも release する。`python3 scripts/crazy-diamond/state.py --home . show` で、hold と、各 PR が最後に動いた時刻を見られる。
+
 ## 1回の呼び出しで読むもの
 
 1回の実行は GraphQL の呼び出し1回で、レート制限のポイントを約 7 使う。毎分動かすと、1時間 5000 ポイントのうち約 420 を使う。検索に出なくなった PR があると、その回だけ、閉じたかどうかを確かめる小さな呼び出しを1回足す。閉じた PR やマージした PR は状態から消し、誰も起こさない。
@@ -108,7 +134,7 @@ python3 scripts/crazy-diamond/precheck.py --home .
 orca automations edit <id> --enabled
 ```
 
-`automation-precheck.sh` がエージェントを起こすのは、変化があるとき、待っている PR のために worker の枠が空いたとき、precheck が新しく止まったときだけ。エージェントは止まった理由を一度だけ、`state/crazy-diamond/stop.json` にリンクした item に書く。同じ理由で止まっている間は起こさない。
+`automation-precheck.sh` がエージェントを起こすのは、変化があるとき、待っている PR のために worker の枠が空いたとき、hold の期限が切れたとき、precheck が新しく止まったときだけ。エージェントは止まった理由を一度だけ、`state/crazy-diamond/stop.json` にリンクした item に書く。同じ理由で止まっている間は起こさない。
 
 `--results-to none` で実行結果を bot の home にもチャットにも残さないので、エージェントの最後のメッセージは誰にも届かない。エージェントはどの実行も `NO_REPLY` で終える。オーナーに伝えることは Orca の item にだけ書き、item はPRごとに1つにする。item を足す前に `orca bot item list --link <PR の URL>` で同じものの item を探すので、同じPRについての次の実行も同じ item に書く。worker の結果は PR の item へのコメントにし、PR が open の間 item は Waiting のまま残す。オーナーの確認や判断が要るとき（下書きした返信を送る、設計の判断が要るマージ、`notify` の変化、precheck の停止）は、item を質問と選択肢つきの Needs you にする。オーナーにすることがない実行は何も書かない。
 
@@ -126,13 +152,15 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
       "action": "fix_ci",
       "pr": {"key": "example-org/example-app#12", "repo": "example-org/example-app", "number": 12,
              "url": "...", "title": "...", "head_ref": "feature/x", "base_ref": "main",
-             "head_sha": "abc123", "is_draft": false},
+             "head_sha": "abc123", "base_sha": "def456", "is_draft": false},
       "detail": {"sha": "abc123", "failed": [{"name": "test", "url": "..."}], "new": ["test"]}
     }
   ],
   "workers": {"running": 1, "queued": 0, "max": 2, "startable": 0}
 }
 ```
+
+期限が切れた hold は、`"kind": "hold_expired"`、`"action": "notify"` で、`pr` がなく、`"hold": {"repo", "target", "until", "held_at"}` を持つイベントになる。
 
 `detail` は `conflict` では `{}`、`comment` では `{"comments": [{"id", "type", "author", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`。`type` は `issue_comment`、`review`、`review_comment` のどれか。コメントの本文は写さない。worker が `gh` で読む。
 
@@ -143,10 +171,13 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 | ファイル | 書くもの | 中身 |
 |---|---|---|
 | `seen.json` | precheck だけ | open な PR ごとの、最後の mergeable の状態、head コミットで伝えた CI 失敗、見たコメント |
+| `heads.json` | precheck だけ | open な PR ごとの head コミット、ベースブランチ、ベースのコミットと、precheck がそれらの変化を最後に見た時刻。precheck は `pending.json` より先に書く |
+| `holds.json` | `state.py hold` と `release`。期限が切れた hold は `route` が外す | hold と、それぞれの終わりの時刻 |
 | `workers.json` | `state.py` だけ | worker のある PR ごとに1件。`queued` か `running`、そのイベント、item、dispatch |
 | `pending.json` | precheck | 1回分のイベント。エージェントを待つ |
 | `processing.json` | `state.py claim` | エージェントが扱っているイベント |
 | `stop.json` | precheck | 止まった理由と、エージェントが伝えたかどうか |
+| `state.lock` | `state.py` | `workers.json` や `holds.json` を変える `state.py` のコマンドを1つずつ動かすためのロック |
 
 worker が終わらずに止まったときは、`python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N>` で枠を空ける。
 

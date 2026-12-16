@@ -4,21 +4,30 @@
     state.py [--home DIR] claim                                   pending.json -> processing.json, printed
     state.py [--home DIR] route <event key>                       sends a claimed event to the owner, the PR's
                                                                   running worker, or the PR's queued record
-    state.py [--home DIR] next                                    starts the oldest queued PR if a slot is free
+    state.py [--home DIR] next                                    starts the oldest queued PR that is not held
+                                                                  or moving, if a slot is free
     state.py [--home DIR] started <pr key> --item N --dispatch D  records a running worker's item and dispatch
     state.py [--home DIR] done <pr key>                           deletes the PR's worker record, frees its slot
-    state.py [--home DIR] release                                 deletes processing.json
+    state.py [--home DIR] hold <OWNER/REPO> <target> --for <n>m|h|d
+                                                                  no worker starts on matching PRs until then;
+                                                                  target is a PR number or a head branch glob;
+                                                                  exit 3 when a worker already runs on one
+    state.py [--home DIR] release <OWNER/REPO> <target>           deletes that hold
+    state.py [--home DIR] finish                                  deletes processing.json
     state.py [--home DIR] ack-stop                                the owner has been told about stop.json
     state.py [--home DIR] unreported-stop                         exit 0 when stop.json is not reported yet
     state.py [--home DIR] show
 """
+import datetime
 import json
 import os
+import re
 import sys
 
 import crazy_diamond
 
 USAGE = __doc__.split("\n\n", 1)[1]
+DURATION_UNITS = {"m": "minutes", "h": "hours", "d": "days"}
 
 
 def claim(state):
@@ -38,12 +47,24 @@ def emit(data):
     return 0
 
 
+def read_holds(state):
+    return (crazy_diamond.read_json(state.holds) or {}).get("holds") or {}
+
+
 def route(state, key):
     events = (crazy_diamond.read_json(state.processing) or {}).get("events", [])
     ev = next((e for e in events if e["key"] == key), None)
     if ev is None:
         print(f"{key} is not an event in processing.json", file=sys.stderr)
         return 1
+    if ev["kind"] == "hold_expired":
+        holds = read_holds(state)
+        hid = crazy_diamond.hold_id(ev["hold"]["repo"], ev["hold"]["target"])
+        if (holds.get(hid) or {}).get("until") != ev["hold"]["until"]:
+            return emit({"to": "none", "event": ev})  # released, renewed, or already told
+        del holds[hid]
+        crazy_diamond.write_json(state.holds, {"holds": holds})
+        return emit({"to": "owner", "event": ev})
     if ev["action"] == crazy_diamond.NOTIFY:
         return emit({"to": "owner", "event": ev})
     workers = crazy_diamond.read_json(state.workers, {}) or {}
@@ -63,28 +84,35 @@ def route(state, key):
 
 
 def next_worker(cfg, state):
-    """Marks the oldest queued PR running and prints its record; exit 1 when none is queued or no slot is free."""
+    """Marks the oldest queued PR that is not blocked running and prints its record, with the head and base
+    the quiet window saw; exit 1 when none is queued, no slot is free, or every queued PR is blocked."""
     seen = (crazy_diamond.read_json(state.seen) or {}).get("prs") or {}
     workers = crazy_diamond.live_workers(crazy_diamond.read_json(state.workers, {}) or {}, seen)
     running = [k for k, r in workers.items() if r["state"] == crazy_diamond.RUNNING]
     queued = sorted((k for k, r in workers.items() if r["state"] == crazy_diamond.QUEUED), key=lambda k: workers[k]["seq"])
+    crazy_diamond.write_json(state.workers, workers)
     if not queued:
-        crazy_diamond.write_json(state.workers, workers)
         print("no PR is queued", file=sys.stderr)
         return 1
     if len(running) >= cfg.max_parallel_workers:
-        crazy_diamond.write_json(state.workers, workers)
         print(f"all {cfg.max_parallel_workers} worker slots are busy; {len(queued)} queued", file=sys.stderr)
         return 1
-    key = queued[0]
-    workers[key].update(state=crazy_diamond.RUNNING, started_at=crazy_diamond.now_iso())
+    heads = (crazy_diamond.read_json(state.heads) or {}).get("prs") or {}
+    holds, now = read_holds(state), crazy_diamond.utcnow()
+    reasons = {k: crazy_diamond.blocked(cfg, k, workers[k]["head_ref"], heads.get(k), holds, now) for k in queued}
+    ready = [k for k in queued if reasons[k] is None]
+    if not ready:
+        held = sum(1 for r in reasons.values() if r.startswith("held:"))
+        print(f"{len(queued)} queued, none can start: {held} held, {len(queued) - held} moving", file=sys.stderr)
+        return 1
+    key = ready[0]
+    workers[key].update(state=crazy_diamond.RUNNING, started_at=now.isoformat())
     crazy_diamond.write_json(state.workers, workers)
-    return emit(dict(workers[key], key=key))
+    head = heads.get(key) or {}
+    return emit(dict(workers[key], key=key, **{k: head[k] for k in ("head_sha", "base_ref", "base_sha") if k in head}))
 
 
 def started(state, args):
-    if len(args) != 5 or args[1] != "--item" or not args[2].isdigit() or args[3] != "--dispatch" or not args[4]:
-        return crazy_diamond.usage_exit(USAGE)
     workers = crazy_diamond.read_json(state.workers, {}) or {}
     record = workers.get(args[0])
     if not record or record["state"] != crazy_diamond.RUNNING:
@@ -105,6 +133,42 @@ def done(state, key):
     return emit({"key": key, "item": record.get("item")})
 
 
+def hold_args(args):
+    """(repo, target) from <OWNER/REPO> <target>, or None."""
+    if not re.fullmatch(crazy_diamond.REPO_RE, args[0]):
+        return None
+    target = crazy_diamond.parse_target(args[1])
+    return (args[0], target) if target else None
+
+
+def hold(state, repo, target, duration):
+    now = crazy_diamond.utcnow()
+    until = (now + duration).isoformat()
+    hid = crazy_diamond.hold_id(repo, target)
+    holds = read_holds(state)
+    holds[hid] = {"repo": repo, "target": target, "until": until, "held_at": now.isoformat()}
+    crazy_diamond.write_json(state.holds, {"holds": holds})
+    workers = crazy_diamond.read_json(state.workers, {}) or {}
+    running = [{"key": k, "item": r.get("item")} for k, r in sorted(workers.items())
+               if r["state"] == crazy_diamond.RUNNING and crazy_diamond.hold_matches(holds[hid], *k.rsplit("#", 1),
+                                                                                       r["head_ref"])]
+    if running:
+        print(f"held, but a worker already runs on {', '.join(r['key'] for r in running)}; "
+              "wait for it to finish, then run hold again", file=sys.stderr)
+        print(json.dumps({"held": hid, "until": until, "running": running}, ensure_ascii=False))
+        return 3
+    return emit({"held": hid, "until": until})
+
+
+def release(state, repo, target):
+    hid = crazy_diamond.hold_id(repo, target)
+    holds = read_holds(state)
+    existed = holds.pop(hid, None) is not None
+    if existed:
+        crazy_diamond.write_json(state.holds, {"holds": holds})
+    return emit({"released": hid, "existed": existed})
+
+
 def ack_stop(state):
     stop = crazy_diamond.read_json(state.stop)
     if not stop:
@@ -115,28 +179,58 @@ def ack_stop(state):
     return 0
 
 
+def load_config(home):
+    try:
+        return crazy_diamond.load_config(home)
+    except crazy_diamond.ConfigError as e:
+        print(e, file=sys.stderr)
+        raise SystemExit(10) from None
+
+
 def main(argv):
     home, rest = crazy_diamond.home_arg(argv)
     if not rest:
         return crazy_diamond.usage_exit(USAGE)
     cmd, args = rest[0], rest[1:]
     if cmd == "next" and not args:
-        try:
-            cfg = crazy_diamond.load_config(home)
-        except crazy_diamond.ConfigError as e:
-            print(e, file=sys.stderr)
-            return 10
-        return next_worker(cfg, crazy_diamond.State(cfg.state_dir))
+        cfg = load_config(home)
+        state = crazy_diamond.State(cfg.state_dir)
+        with crazy_diamond.locked(state):
+            return next_worker(cfg, state)
+    if cmd == "hold":
+        target = hold_args(args) if len(args) == 4 and args[2] == "--for" else None
+        duration = re.fullmatch(r"([0-9]+)([mhd])", args[3]) if target else None
+        if not duration or int(duration.group(1)) < 1:
+            return crazy_diamond.usage_exit("usage: state.py hold <OWNER/REPO> <PR number or branch glob> "
+                                            "--for <n>m|<n>h|<n>d (n >= 1)")
+        cfg = load_config(home)
+        if target[0] not in cfg.repositories:
+            return crazy_diamond.usage_exit(f"{target[0]} is not in repositories: {', '.join(cfg.repositories)}")
+        state = crazy_diamond.State(cfg.state_dir)
+        delta = datetime.timedelta(**{DURATION_UNITS[duration.group(2)]: int(duration.group(1))})
+        with crazy_diamond.locked(state):
+            return hold(state, target[0], target[1], delta)
     state = crazy_diamond.State(crazy_diamond.resolve_state_dir(home))
     if cmd == "claim" and not args:
         return claim(state)
     if cmd == "route" and len(args) == 1:
-        return route(state, args[0])
+        with crazy_diamond.locked(state):
+            return route(state, args[0])
     if cmd == "started":
-        return started(state, args)
+        if len(args) != 5 or args[1] != "--item" or not args[2].isdigit() or args[3] != "--dispatch" or not args[4]:
+            return crazy_diamond.usage_exit(USAGE)
+        with crazy_diamond.locked(state):
+            return started(state, args)
     if cmd == "done" and len(args) == 1:
-        return done(state, args[0])
-    if cmd == "release" and not args:
+        with crazy_diamond.locked(state):
+            return done(state, args[0])
+    if cmd == "release" and len(args) == 2:
+        target = hold_args(args)
+        if not target:
+            return crazy_diamond.usage_exit("usage: state.py release <OWNER/REPO> <PR number or branch glob>")
+        with crazy_diamond.locked(state):
+            return release(state, *target)
+    if cmd == "finish" and not args:
         crazy_diamond.remove(state.processing)
         return 0
     if cmd == "ack-stop" and not args:
@@ -145,8 +239,7 @@ def main(argv):
         stop = crazy_diamond.read_json(state.stop)
         return 0 if stop and not stop.get("reported") else 1
     if cmd == "show" and not args:
-        print(json.dumps({name: crazy_diamond.read_json(getattr(state, name))
-                          for name in ("seen", "workers", "pending", "processing", "stop")},
+        print(json.dumps({name: crazy_diamond.read_json(getattr(state, name)) for name in crazy_diamond.FILES},
                          ensure_ascii=False, indent=2))
         return 0
     return crazy_diamond.usage_exit(USAGE)

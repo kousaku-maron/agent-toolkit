@@ -22,4 +22,5 @@ actions:                        # What each kind of change makes the bot do. The
                                 # skill:<name>: a worker runs that project skill on the event
 
 max_parallel_workers: 2         # Workers running at once, one per PR
+quiet_minutes: 15               # Wake a PR's worker only after its head and base have not moved for this long. 0: at once
 state_dir: "state/crazy-diamond"  # Relative to the bot's home
