@@ -287,16 +287,14 @@ ReadGitHub(i) ==
            \* a drift is new when seen.json does not hold it, or holds it under
            \* ignore and the config reports it now
            new    == k # NoKey /\ (~inSeen \/ (m.seenIgn[k] /\ reported))
-           \* plan_fixes leaves out a drift of an ignored kind, so seen.json keeps
-           \* no cause for it, and a later run reads unknown. A drift reported
-           \* again is new, and its cause is decided anew
-           decided == reported /\ new
+           \* plan_fixes decides the cause of a drift seen.json does not hold, under
+           \* any action, and keeps the one seen.json holds, also for a drift
+           \* reported again after ignore
+           decided == k # NoKey /\ ~inSeen
            cause  == IF k = NoKey THEN "github_moved"
-                     ELSE IF ~reported THEN "unknown"
                      ELSE IF decided THEN FixCause(m.s, prevRec[1], prevRec[2], unsure # {}, ok, h) ELSE seenR[k]
-           \* plan_fixes: an answer of fix for a drift that is gone, and was asked
-           \* about while reported
-           gone   == \E j \in Keys : j # k /\ m.fixes[j] = "fix" /\ seenR[j] # "-" /\ ~m.seenIgn[j] /\ wrote[j] = "-"
+           \* plan_fixes: an answer of fix for a drift that is gone
+           gone   == \E j \in Keys : j # k /\ m.fixes[j] = "fix" /\ seenR[j] # "-" /\ wrote[j] = "-"
            done   == k # NoKey /\ wrote[k] # "-"
            \* an answer counts only for the drift it was given to: not for a new
            \* drift, and not when given to an earlier occurrence of it
@@ -314,8 +312,9 @@ ReadGitHub(i) ==
        IN /\ r' = [r EXCEPT ![i] = [Blank EXCEPT !.s = m.s, !.ver = m.ver, !.g = g, !.key = k, !.n = m.n,
                                     !.cause = cause, !.byAnswer = (write /\ fix), !.new = new,
                                     !.inSeen = inSeen, !.act = m.act,
-                                    \* the occurrence of the drift seen.json holds, kept; 0 for a new one
-                                    !.occ = IF inSeen THEN m.seenOcc[k] ELSE 0,
+                                    \* the occurrence of the drift seen.json holds, kept; 0 for a new
+                                    \* one, a drift reported again after ignore included
+                                    !.occ = IF inSeen /\ ~new THEN m.seenOcc[k] ELSE 0,
                                     !.event = event,
                                     !.wroteK = IF k = NoKey THEN "-" ELSE wrote[k]]]
           /\ pc' = [pc EXCEPT ![i] = IF write THEN "journal" ELSE "dropGone"]

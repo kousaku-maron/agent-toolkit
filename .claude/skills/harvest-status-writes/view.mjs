@@ -19,6 +19,7 @@ const drift = (v) => {
   const k = key(v.gh, v.status);
   if (v.toldKey["1"] === v.gh && v.toldKey["2"] === v.status) return ", owner told";
   if (v.seen[k] === "ignored_setter") return ", silent: an ignored setter";
+  if (v.act === "ignore") return ", silent: actions ignore";
   if (v.obsWrites[k] === "done" && v.seen[k] !== "-") return ", harvest counts it written";
   return ", not told";
 };
@@ -38,6 +39,7 @@ export const step = (action, from, to) => {
     case "PersonEditsProperty": return `${who(last(to))} edits another property`;
     case "GitHubMoves": return "the PR lands";
     case "OwnerAnswers": return "the owner answers the ask";
+    case "OwnerSetsAction": return to.act === "ignore" ? "the owner sets status drifts to ignore" : "the owner reports status drifts again";
     case "Start": case "LoadFiles": case "ReadNotion": return "harvest reads";
     case "ReadGitHub": return "harvest decides";
     case "Journal": return "harvest notes the write it will make";

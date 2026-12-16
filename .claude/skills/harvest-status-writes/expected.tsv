@@ -5,8 +5,8 @@ ActionToggle	NoDoubleWrite	holds
 ActionToggle	NoNoticeWithoutWrite	holds
 ActionToggle	NoOverwriteOfFreshEdit	holds
 ActionToggle	NoSelfAsPerson	holds
-ActionToggle	NoStaleAnswer	breaks
-ActionToggle	RightPerson	breaks
+ActionToggle	NoStaleAnswer	holds
+ActionToggle	RightPerson	holds
 ActionToggle	TypeOK	holds
 AfterWrite	DriftNotLeft	holds
 AfterWrite	NoDoubleNotice	holds
