@@ -2,7 +2,7 @@
 
 Each scenario runs the real precheck.py and ledger.py against the fake tracker in random steps from a seed: people
 set the status or edit another property, the PR lands, the owner answers an ask (or a drift nobody asked about, which
-ledger.py must refuse), and precheck runs, now and then
+ledger.py must refuse), the owner switches status drifts to ignore and back, and precheck runs, now and then
 dying at a step, failing its write, finding the version history unreadable, or losing a race with a person's edit.
 After each step the recorder writes what the code did and left in the model's words, and TLC decides whether the
 model (.claude/skills/harvest-status-writes/HarvestStatus.tla) can take the same steps and end each run in the same
@@ -80,10 +80,9 @@ class Home:
         config["fix_status"] = dict(zip(("github_moved", "owner_changed", "other_changed"), modes))
         if ignored:
             config["ignored_setters"] = {"teammate": {"user": IGNORED_USER}}
-        path = os.path.join(root, "config", "harvest.yaml")
-        os.makedirs(os.path.dirname(path))
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(to_yaml(config) + "\n")
+        self.config = config
+        os.makedirs(os.path.join(root, "config"))
+        self.write_config()
         self.gh = {"repos": [REPO], "items": [pr(2)], "cost": 2}
         self.tracker = {"accounts": [{"name": "Example", "workspace": "Example Inc."}],
                         "schema": {"properties": {"Name": "title", "Status": "status", "PR URL": "url"},
@@ -92,6 +91,10 @@ class Home:
                         "edits": []}
         r = self.script("precheck.py")
         assert "baseline" in r.stdout, r.stdout + r.stderr
+
+    def write_config(self):
+        with open(os.path.join(self.root, "config", "harvest.yaml"), "w", encoding="utf-8") as f:
+            f.write(to_yaml(self.config) + "\n")
 
     def script(self, name, *args, env=None):
         for path, data in ((self.gh_fixture, self.gh), (self.tr_fixture, self.tracker)):
@@ -142,6 +145,12 @@ class Recorder:
     def edit_property(self, who):
         self.home.edit(who)
         self.trace.append({"op": "edit_property", "who": who})
+
+    def set_action(self, act):
+        """The owner sets actions.status_mismatch: "ignore", or "report" (the default, notify)."""
+        self.home.config["actions"] = {"status_mismatch": "ignore"} if act == "ignore" else {}
+        self.home.write_config()
+        self.trace.append({"op": "set_action", "act": act})
 
     def github_lands(self):
         self.home.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]
@@ -231,6 +240,7 @@ class Scenario:
         self.modes = (rnd.choice(("auto", "auto", "ask")), rnd.choice(MODES), rnd.choice(MODES))
         self.ignored = rnd.random() < 0.3
         self.steps = rnd.randint(6, 14)
+        self.toggles = rnd.random() < 0.3
 
     def people(self):
         return ["owner", "other"] + (["ignored"] if self.ignored else [])
@@ -238,10 +248,15 @@ class Scenario:
     def play(self, scripts, root):
         """Runs the scenario against the scripts in `scripts`; returns the Recorder with its trace."""
         rnd = random.Random(self.seed * 7919 + 1)
+        # its own stream, so a scenario without toggles takes the same steps as before they were added
+        flip = random.Random(self.seed * 7919 + 2)
         rec = Recorder(Home(root, scripts, self.modes, self.ignored))
-        crashes, landed = 0, False
+        crashes, landed, act = 0, False, "report"
         for i in range(self.steps):
             last = i == self.steps - 1
+            if self.toggles and not last and flip.random() < 0.2:
+                act = "ignore" if act == "report" else "report"
+                rec.set_action(act)
             pick = "run" if last else rnd.choices(
                 ["run", "set_status", "edit_property", "github_lands", "answer"], [40, 25, 8, 12, 15])[0]
             if pick == "set_status":
@@ -323,7 +338,8 @@ def check(trace, scenario, jar):
             "Ignored": '{"ignored"}' if scenario.ignored else "{}",
             "StatusSetters": people, "OncePerPerson": "FALSE", "PropEditors": people,
             "ModeGithubMoved": tla(scenario.modes[0]), "ModeOwnerChanged": tla(scenario.modes[1]),
-            "ModeOtherChanged": tla(scenario.modes[2])}
+            "ModeOtherChanged": tla(scenario.modes[2]),
+            "ActionFlips": str(sum(1 for s in trace if s["op"] == "set_action"))}
         with open(os.path.join(work, "TraceRun.cfg"), "w", encoding="utf-8") as f:
             f.write("INIT TraceInit\nNEXT TraceNext\nCONSTANTS\n    Trace <- TraceDef\n    HistoryOk <- TraceHistoryOk\n"
                     + "".join(f"    {k} = {v}\n" for k, v in constants.items())
@@ -391,6 +407,8 @@ MUTANTS = [
      '**({"not_fixed": fix.not_fixed} if fix.not_fixed else {}))', "**{})"),
     ("an answer taken for a drift no ask event asked about", "ledger.py",
      'if not asked or not asked.get("asked"):', "if not asked:"),
+    ("a drift reported again after ignore has its cause decided anew", "precheck.py",
+     "        if d.key not in seen_drifts:", "        if d.key in new_keys:"),
 ]
 
 

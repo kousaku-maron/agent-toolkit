@@ -875,6 +875,37 @@ class FixStatusTest(FixStatusHome):
         self.events()
         self.assertEqual(self.writes(), [])
 
+    def set_action(self, action=None):
+        self.config["actions"] = {"status_mismatch": action} if action else {}
+        self.write_config()
+
+    def test_a_drift_reported_again_after_ignore_keeps_its_cause_and_asks_anew(self):
+        self.edit("In review", OWNER)
+        key = f"status_mismatch:{T1}:draft:In review"
+        self.events()
+        self.assertEqual(self.ledger("fix", key).returncode, 0)
+        self.set_action("ignore")
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.ledger("fix", key).returncode, 2)  # nobody is asked about an ignored drift
+        self.set_action()
+        ev = self.events()[key]
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "owner_changed"))
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.writes(), [])  # the answer from before the ignore does not answer the new ask
+        self.assertEqual(self.ledger("fix", key).returncode, 0)
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.written(), [{"id": T1, "status": "In progress"}])
+
+    def test_a_drift_that_appears_while_ignored_is_reported_with_the_cause_it_appeared_with(self):
+        self.set_action("ignore")
+        self.edit("In review", OWNER)
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.events(), {})
+        self.set_action()
+        ev = self.events()[f"status_mismatch:{T1}:draft:In review"]
+        self.assertEqual((ev["action"], ev["cause"]), ("ask", "owner_changed"))
+        self.assertEqual(self.writes(), [])
+
     def test_the_owner_answering_keep_writes_nothing(self):
         self.edit("In review", OWNER)
         key = f"status_mismatch:{T1}:draft:In review"
@@ -1927,6 +1958,30 @@ class DetectTest(HookSteps, BotHome):
         self.tracker["tickets"][0].update(body_urls=[], updated_at="2")
         again, _ = self.due()
         self.assertNotEqual(again, run)
+
+    def test_a_drift_that_comes_back_after_two_dead_runs_runs_again(self):
+        run = self.started_by_a_dead_run()
+        self.add_link()
+        self.done(run, ok=True)
+        self.script("state.py", "release")
+        # the next run sees the drift gone, tells a new drift of T2, and dies after pending.json too
+        self.gh["items"] = [pr(2, body=tracker_url(T1)), pr(3, body=tracker_url(T2))]
+        self.tracker["tickets"].append(ticket(T2, "In review"))
+        other = self.started_by_a_dead_run()
+        self.done(other, ok=False, error="the ticket is locked")
+        self.script("state.py", "release")
+        self.tracker["tickets"][0].update(body_urls=[], updated_at="2")  # someone removes the link again
+        events = self.events()
+        self.assertEqual([e["drift"]["key"] for e in events.values() if e["kind"] == "hook_due"], [self.key])
+        self.assertNotIn(f"hook_due:{run}", events)
+
+    def started_by_a_dead_run(self):
+        """A run tells its one new detect hook_due and dies after pending.json; the agent starts it: run."""
+        r = self.precheck_dying_after("pending.json")
+        self.assertEqual(r.returncode, -signal.SIGKILL, r.stdout + r.stderr)
+        [ev] = self.claim().values()
+        self.assertEqual(self.ledger("hook-start", ev["run"]).returncode, 0)
+        return ev["run"]
 
     def test_an_agent_that_dies_in_the_skill_gets_the_event_again_and_resumes(self):
         run = self.started()

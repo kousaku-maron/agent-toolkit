@@ -679,10 +679,10 @@ def detect_events(cfg, found, new_keys, occurrences, decisions, observed, new_ob
 def adopt_told_detects(cfg, previous, saved_at, told, decisions):
     """`previous` with the drift of each detect run a run that died after pending.json and before seen.json told:
     a detect hook_due still waiting in `told` (pending.json or a stale processing.json), or a detect run the agent
-    already recorded in decisions.json. Such a drift is missing from seen.json, and the run that told it read later
-    than the run that last saved seen.json (`told_at` > `saved_at`, both its read_at); a drift that a saved run
-    told, that seen.json then dropped, and that came back is not. The drift keeps the occurrence it was told with,
-    so no run tells its hook again under another run id."""
+    already recorded in decisions.json. Such a drift is missing from seen.json, and the run that told it is the run
+    that last wrote seen.json, whose DropGone left its new drifts out, or a later one (`told_at` >= `saved_at`, both
+    its read_at). A drift told before that run is not: seen.json then held it, or that run found it gone, and it came
+    back. The drift keeps the occurrence it was told with, so no run tells its hook again under another run id."""
     runs = [(ev["drift"]["key"], ev["occurrence"], ev["told_at"], ev["subject"]) for ev in told
             if ev.get("kind") == "hook_due" and (ev.get("hook") or {}).get("when") == harvest.DETECT]
     runs += [(run["drift"], run["occurrence"], run["told_at"], run["subject"])
@@ -691,7 +691,7 @@ def adopt_told_detects(cfg, previous, saved_at, told, decisions):
     out = dict(previous)
     for key, occurrence, told_at, subject_url in runs:
         kind = key.split(":", 1)[0]
-        if key not in out and told_at > saved_at and kind in cfg.actions:
+        if key not in out and told_at >= saved_at and kind in cfg.actions:
             out[key] = {"occurrence": occurrence, "action": cfg.actions[kind], "subject": subject_url}
     return out
 
@@ -706,7 +706,7 @@ class Fix:
     set_to: str
     cause: str
     detail: str        # why the cause is unknown, or ""
-    mode: str          # auto | ask, from fix_status; ignore for an ignored setter
+    mode: str          # auto | ask, from fix_status; ignore for an ignored setter or a kind actions ignore
     write: bool        # this run writes set_to: auto on a new drift, or the owner answered fix
     not_fixed: str = ""   # why this run did not write, for the owner: a failed write
     outdated: str = ""    # why the owner's answer of fix no longer holds; the event asks again
@@ -772,8 +772,10 @@ class History:
 
 def plan_fixes(reader, cfg, found, new_keys, observed, decisions, seen_drifts, history):
     """{drift key: Fix} for each fixable drift with a set_to, and for each one with no set_to whose cause is an ignored
-    setter. A new drift's cause is decided now from the status the last run saw; an older one keeps what seen.json
-    recorded. An ignored setter's Fix has mode ignore: it never writes and tells no one, on this run and later ones.
+    setter. A drift seen.json does not hold has its cause decided now from the status the last run saw; one it holds
+    keeps the cause seen.json recorded, also when it was there under actions ignore and is reported now, since the last
+    run's status already shows it. A drift of a kind actions ignore, and an ignored setter's, has a Fix of mode ignore:
+    it never writes and tells no one, on this run and later ones, and has no open ask.
     A drift written once (observed writes) is never written again. An answer whose status or set_to no longer holds
     is not acted on: the drift's event asks again, once per answer (observed outdated), with the status as it is now."""
     statuses = observed.get("statuses") or {}
@@ -789,8 +791,9 @@ def plan_fixes(reader, cfg, found, new_keys, observed, decisions, seen_drifts, h
     owner = Owner(reader)
     fixes = {}
     for d in found["drifts"]:
-        if d.kind not in harvest.FIXABLE or cfg.actions[d.kind] == harvest.IGNORE:
+        if d.kind not in harvest.FIXABLE:
             continue
+        reported = cfg.actions[d.kind] != harvest.IGNORE
         detail = dict(d.detail)
         set_to = detail.get("set_to")
         ticket = found["tickets"][d.ticket]
@@ -798,16 +801,17 @@ def plan_fixes(reader, cfg, found, new_keys, observed, decisions, seen_drifts, h
                             if s.matches(d.kind, detail.get("ticket_state"), ticket.status))
         if not set_to and not ignored:
             continue
-        if d.key in new_keys:
+        if d.key not in seen_drifts:
             cause, why = model.fix_cause(ticket, statuses.get(d.ticket), owner, history, ignored)
             status, asked = ticket.status, False
         else:
-            seen = (seen_drifts.get(d.key) or {}).get("fix") or {}
+            seen = seen_drifts[d.key].get("fix") or {}
             cause, why = seen.get("cause", harvest.UNKNOWN_CAUSE), seen.get("cause_detail", "")
-            status, asked = seen.get("status", ticket.status), bool(seen.get("asked"))
+            status, asked = seen.get("status", ticket.status), bool(seen.get("asked")) and reported
         if not set_to and cause != harvest.IGNORED_SETTER:
             continue
-        fix = Fix(d.ticket, status, set_to, cause, why, model.fix_mode(cfg, cause), write=False, asked=asked)
+        mode = model.fix_mode(cfg, cause) if reported else harvest.IGNORE
+        fix = Fix(d.ticket, status, set_to, cause, why, mode, write=False, asked=asked)
         if fix.mode == harvest.IGNORE:
             fixes[d.key] = fix
             continue
@@ -1019,7 +1023,7 @@ def run(home, cfg, state, mode):
     new_observed["statuses"] = next_statuses(found, observed.get("statuses") or {}, records, read_at)
     new_observed["outdated"] = told_outdated(fixes, observed, decisions)
     new_seen = {"baseline_at": (seen or {}).get("baseline_at") or now, "saved_at": read_at,
-                "drifts": {d.key: dict({"occurrence": (previous.get(d.key) or {}).get("occurrence") or uuid.uuid4().hex,
+                "drifts": {d.key: dict({"occurrence": occurrence(previous, new_keys, d.key),
                                           "action": cfg.actions[d.kind], "subject": subject(found, d)},
                                          **({"fix": fixes[d.key].context()} if d.key in fixes else {}))
                            for d in drifts if not (d.key in fixes and fixes[d.key].deferred)}}
@@ -1092,13 +1096,23 @@ def run(home, cfg, state, mode):
         print("nothing to do")
         return 1
     # before pending.json, seen.json drops the drifts this run found gone and still leaves out the new ones: a run that
-    # dies after pending.json then tells a drift that comes back, and one that dies before it tells the new ones again
-    harvest.write_json(state.seen, dict(seen, drifts={k: v for k, v in previous.items() if k in new_seen["drifts"]}))
+    # dies after pending.json then tells a drift that comes back, and one that dies before it tells the new ones again.
+    # Its saved_at is this run's, since it holds this run's view of the drifts gone (adopt_told_detects)
+    harvest.write_json(state.seen, dict(seen, saved_at=read_at,
+                                        drifts={k: v for k, v in previous.items() if k in new_seen["drifts"]}))
     harvest.write_json(state.pending, {"generated_at": now, "events": events, "stats": stats})
     # after pending.json: a crash in between repeats events, never loses them
     save(state, new_seen, new_observed)
     print(f"pending: {len(events)} events -> {state.pending}")
     return 0
+
+
+def occurrence(previous, new_keys, key):
+    """The drift's occurrence in seen.json: the one it has, or a new one for a new drift. A drift reported again after
+    actions ignore is a new occurrence, so an answer the owner gave before it was ignored does not answer the new ask."""
+    if key in new_keys:
+        return uuid.uuid4().hex
+    return (previous.get(key) or {}).get("occurrence") or uuid.uuid4().hex
 
 
 def save(state, seen, observed):

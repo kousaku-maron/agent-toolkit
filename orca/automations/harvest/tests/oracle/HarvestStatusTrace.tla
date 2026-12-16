@@ -12,9 +12,11 @@
 (*   [op |-> "set_status", who, to]    PersonSetsStatus(who, to)           *)
 (*   [op |-> "edit_property", who]     PersonEditsProperty(who)            *)
 (*   [op |-> "github_lands"]           GitHubMoves                         *)
+(*   [op |-> "set_action", act]        OwnerSetsAction, to act             *)
 (*   [op |-> "answer", key, answer, accepted]  OwnerAnswers, or a refusal  *)
-(*                                     (no open ask, or seen.json does not *)
-(*                                     hold the key)                       *)
+(*                                     (no open ask, seen.json does not    *)
+(*                                     hold the key, or holds it under     *)
+(*                                     ignore)                             *)
 (*   [op |-> "run", crash, moved, out] one precheck run: every RunStep(1)  *)
 (*       from Start, then either CommitObserved or, when crash is not      *)
 (*       "none", Crash(1) at the step the crash names. moved is <<>> or    *)
@@ -79,8 +81,10 @@ Env ==
     /\ \/ Step.op = "set_status" /\ PersonSetsStatus(Step.who, Step.to)
        \/ Step.op = "edit_property" /\ PersonEditsProperty(Step.who)
        \/ Step.op = "github_lands" /\ GitHubMoves
+       \/ Step.op = "set_action" /\ OwnerSetsAction /\ act' = Step.act
        \/ Step.op = "answer" /\ Step.accepted /\ OwnerAnswers(Step.key, Step.answer)
-       \/ Step.op = "answer" /\ ~Step.accepted /\ (Step.key \notin asked \/ seen[Step.key] = "-") /\ UNCHANGED vars
+       \/ Step.op = "answer" /\ ~Step.accepted /\ (Step.key \notin asked \/ seen[Step.key] = "-" \/ seenIgn[Step.key])
+          /\ UNCHANGED vars
     /\ l' = l + 1
     /\ UNCHANGED <<ev, res, moved>>
 

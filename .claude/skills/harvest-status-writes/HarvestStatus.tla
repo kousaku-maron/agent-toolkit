@@ -38,6 +38,8 @@
 (*                  its status: PersonEditsProperty("owner")               *)
 (*   GitHubMoves    the linked PR lands                                    *)
 (*   OwnerAnswers   ledger.py fix|keep <key>, any time after the ask       *)
+(*   OwnerSetsAction  the owner sets actions.status_mismatch in the config *)
+(*                  to ignore, or back to one that reports it              *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, Sequences
 
@@ -56,7 +58,8 @@ CONSTANTS
     PropEditors,      \* the people who may edit another property
     ModeGithubMoved,  \* fix_status.github_moved: "auto" | "ask"
     ModeOwnerChanged, \* fix_status.owner_changed
-    ModeOtherChanged  \* fix_status.other_changed
+    ModeOtherChanged, \* fix_status.other_changed
+    ActionFlips       \* how many times the owner may switch actions.status_mismatch between reported and ignore
 
 People   == {"owner", "other"} \cup Ignored
 Statuses == {"InReview", "Done", "Blocked"}
@@ -109,6 +112,8 @@ FixCause(s, prev, prevAt, uncertain, ok, h) ==
 VARIABLES
     status, hist, gh,            \* Notion (hist: the version history) and GitHub
     seen, seenOcc, nextOcc,      \* seen.json drifts: cause, and occurrence
+    seenIgn,                     \* seen.json drifts recorded under action ignore
+    act, flips,                  \* the config's actions.status_mismatch: "report" | "ignore"
     obsStatus, obsStatusAt,      \* observed.json statuses: the status and its `at`
     obsWrites, obsPending, obsAt, \* observed.json writes, its pending writes, and each one's `at`
     fixes, fixesOcc, asked,      \* decisions.json fixes, and the occurrence each answered; open asks
@@ -117,28 +122,33 @@ VARIABLES
     setBy,                       \* the people who set the status, when OncePerPerson
     \* ghosts: the truth the code cannot see
     ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, lastWriteKey, toldKey,
+    byPerson,                    \* the drift a person's status edit made, while GitHub has not moved since
+    ansLatest,                   \* the drifts whose answer is to their latest ask
     unannounced, announced,      \* drifts whose latest write landed: not yet, or already, told to after_write
     overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther,
     noticeWithoutWrite, doubleNotice
 
 notion  == <<status, hist, gh>>
-files   == <<seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt, fixes, fixesOcc, asked>>
+files   == <<seen, seenOcc, nextOcc, seenIgn, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt, fixes, fixesOcc, asked>>
 notices == <<unannounced, announced, noticeWithoutWrite, doubleNotice>>
-ghosts  == <<ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, lastWriteKey, toldKey,
+ghosts  == <<ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, lastWriteKey, toldKey, byPerson, ansLatest,
              overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, notices>>
-vars    == <<notion, files, pc, r, crashes, statusEdits, propEdits, setBy, ghosts>>
+config  == <<act, flips>>
+vars    == <<notion, files, config, pc, r, crashes, statusEdits, propEdits, setBy, ghosts>>
 
-Blank == [seen |-> [k \in Keys |-> "-"], seenOcc |-> [k \in Keys |-> 0],
+Blank == [seen |-> [k \in Keys |-> "-"], seenOcc |-> [k \in Keys |-> 0], seenIgn |-> [k \in Keys |-> FALSE],
+          act |-> "report",
           fixes |-> [k \in Keys |-> "-"], fixesOcc |-> [k \in Keys |-> 0],
           obsStatus |-> "InReview", obsStatusAt |-> 0, obsWrites |-> [k \in Keys |-> "-"],
           obsPending |-> {}, obsAt |-> [k \in Keys |-> 0], n |-> 0,
-          s |-> "InReview", g |-> "open", ver |-> 0, setter |-> "init",
-          key |-> NoKey, cause |-> "github_moved", new |-> FALSE, occ |-> 0,
+          s |-> "InReview", g |-> "open", ver |-> 0, setter |-> "init", byPerson |-> NoKey,
+          key |-> NoKey, cause |-> "github_moved", new |-> FALSE, inSeen |-> FALSE, occ |-> 0,
           byAnswer |-> FALSE, event |-> "none", result |-> "none", wroteK |-> "-"]
 
 Init ==
     /\ status = "InReview" /\ hist = << >> /\ gh = "open"
     /\ seen = [k \in Keys |-> "-"] /\ seenOcc = [k \in Keys |-> 0] /\ nextOcc = 1
+    /\ seenIgn = [k \in Keys |-> FALSE] /\ act = "report" /\ flips = 0
     /\ obsStatus = "InReview" /\ obsStatusAt = 0
     /\ obsWrites = [k \in Keys |-> "-"] /\ obsPending = {} /\ obsAt = [k \in Keys |-> 0]
     /\ fixes = [k \in Keys |-> "-"] /\ fixesOcc = [k \in Keys |-> 0]
@@ -148,7 +158,7 @@ Init ==
     /\ crashes = 0 /\ statusEdits = 0 /\ propEdits = 0 /\ setBy = {}
     /\ ver = 0 /\ setter = "init" /\ ackVer = 0 /\ ackStatus = "InReview" /\ harvestVer = 0
     /\ askVer = [k \in Keys |-> 0] /\ ansVer = [k \in Keys |-> 0]
-    /\ lastWriteKey = NoKey /\ toldKey = NoKey
+    /\ lastWriteKey = NoKey /\ toldKey = NoKey /\ byPerson = NoKey /\ ansLatest = {}
     /\ overwroteFresh = FALSE /\ staleAnswer = FALSE /\ doubleWrite = FALSE
     /\ selfAsPerson = FALSE /\ wrongPerson = FALSE /\ silencedOther = FALSE
     /\ unannounced = {} /\ announced = {} /\ noticeWithoutWrite = FALSE /\ doubleNotice = FALSE
@@ -167,41 +177,53 @@ PersonSetsStatus(p, s) ==
     /\ statusEdits' = statusEdits + 1
     /\ ver' = ver + 1 /\ setter' = p
     /\ lastWriteKey' = NoKey
-    /\ UNCHANGED <<gh, files, pc, r, crashes, propEdits, ackVer, ackStatus, harvestVer, askVer, ansVer, toldKey,
-                   overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, notices>>
+    \* a status set back where harvest last saw it, with no write of harvest's in between, is not a fresh edit
+    /\ byPerson' = IF s # ackStatus \/ harvestVer > ackVer THEN KeyOf(gh, s) ELSE NoKey
+    /\ UNCHANGED <<gh, files, config, pc, r, crashes, propEdits, ackVer, ackStatus, harvestVer, askVer, ansVer, toldKey,
+                   ansLatest, overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, notices>>
 
 \* an edit of another property (such as the title) is in the version history;
 \* an edit of the body is not, so it changes nothing harvest reads
 PersonEditsProperty(p) ==
     /\ propEdits < MaxPropEdits
     /\ hist' = Append(hist, Entry(p, status)) /\ propEdits' = propEdits + 1
-    /\ UNCHANGED <<status, gh, files, pc, r, crashes, statusEdits, setBy, ghosts>>
+    /\ UNCHANGED <<status, gh, files, config, pc, r, crashes, statusEdits, setBy, ghosts>>
 
 GitHubMoves ==
     /\ gh = "open" /\ gh' = "landed"
-    /\ lastWriteKey' = NoKey
-    /\ UNCHANGED <<status, hist, files, pc, r, crashes, statusEdits, propEdits,
-                   ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, toldKey,
+    /\ lastWriteKey' = NoKey /\ byPerson' = NoKey
+    /\ UNCHANGED <<status, hist, files, config, pc, r, crashes, statusEdits, propEdits,
+                   ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, toldKey, ansLatest,
                    overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy, notices>>
 
 \* ledger.answer_fix refuses a key that seen.json does not mark asked (precheck
-\* marks a drift's fix context asked when its ask event goes out) or no longer
-\* holds, and records the occurrence of that drift
+\* marks a drift's fix context asked when its ask event goes out; a drift
+\* recorded under action ignore has no such mark) or no longer holds, and
+\* records the occurrence of that drift
 OwnerAnswers(k, a) ==
-    /\ k \in asked /\ seen[k] # "-"
+    /\ k \in asked /\ seen[k] # "-" /\ ~seenIgn[k]
     /\ fixes' = [fixes EXCEPT ![k] = a]
     /\ fixesOcc' = [fixesOcc EXCEPT ![k] = seenOcc[k]]
     /\ asked' = asked \ {k}
     /\ ansVer' = [ansVer EXCEPT ![k] = askVer[k]]
-    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt, pc, r, crashes,
-                   statusEdits, propEdits, ver, setter, ackVer, ackStatus, harvestVer, askVer, lastWriteKey, toldKey,
+    /\ ansLatest' = ansLatest \cup {k}
+    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, seenIgn, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt,
+                   config, pc, r, crashes, statusEdits, propEdits, ver, setter, ackVer, ackStatus, harvestVer, askVer,
+                   lastWriteKey, toldKey, byPerson,
                    overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy, notices>>
+
+\* the owner edits config/harvest.yaml; a run reads it when it starts
+OwnerSetsAction ==
+    /\ flips < ActionFlips
+    /\ act' = IF act = "report" THEN "ignore" ELSE "report"
+    /\ flips' = flips + 1
+    /\ UNCHANGED <<notion, files, pc, r, crashes, statusEdits, propEdits, setBy, ghosts>>
 
 ------------------------------------------------------------------------------
 \* One precheck run
 
 Others(i) == Runs \ {i}
-UNCHANGEDExceptRun == UNCHANGED <<notion, files, crashes, statusEdits, propEdits, setBy, ghosts>>
+UNCHANGEDExceptRun == UNCHANGED <<notion, files, config, crashes, statusEdits, propEdits, setBy, ghosts>>
 
 \* precheck.state_lock: one run holds precheck.lock; another exits busy. A run
 \* that dies lets the lock go.
@@ -209,7 +231,7 @@ Start(i) ==
     /\ pc[i] = "idle"
     /\ \A j \in Others(i) : pc[j] = "idle"
     /\ pc' = [pc EXCEPT ![i] = "loadFiles"]
-    /\ r' = [r EXCEPT ![i] = [Blank EXCEPT !.seen = seen, !.seenOcc = seenOcc]]
+    /\ r' = [r EXCEPT ![i] = [Blank EXCEPT !.seen = seen, !.seenOcc = seenOcc, !.seenIgn = seenIgn, !.act = act]]
     /\ UNCHANGEDExceptRun
 
 LoadFiles(i) ==
@@ -223,7 +245,8 @@ LoadFiles(i) ==
 ReadNotion(i) ==
     /\ pc[i] = "readNotion"
     /\ pc' = [pc EXCEPT ![i] = "readGitHub"]
-    /\ r' = [r EXCEPT ![i].s = status, ![i].n = Len(hist), ![i].ver = ver, ![i].setter = setter]
+    /\ r' = [r EXCEPT ![i].s = status, ![i].n = Len(hist), ![i].ver = ver, ![i].setter = setter,
+                       ![i].byPerson = byPerson]
     /\ UNCHANGEDExceptRun
 
 \* precheck.settle: a pending write is one a dead run sent. It is done when the
@@ -259,37 +282,52 @@ ReadGitHub(i) ==
            undone == k # NoKey /\ settled[k] = "done"
            wrote  == [j \in Keys |-> IF (undone /\ j = k) \/ j \in unsure THEN "-" ELSE settled[j]]
            seenR  == [j \in Keys |-> IF (undone /\ j = k) \/ j \in unsure THEN "-" ELSE m.seen[j]]
-           new    == k # NoKey /\ seenR[k] = "-"
+           reported == m.act = "report"
+           inSeen == k # NoKey /\ seenR[k] # "-"
+           \* a drift is new when seen.json does not hold it, or holds it under
+           \* ignore and the config reports it now
+           new    == k # NoKey /\ (~inSeen \/ (m.seenIgn[k] /\ reported))
+           \* plan_fixes decides the cause of a drift seen.json does not hold, under
+           \* any action, and keeps the one seen.json holds, also for a drift
+           \* reported again after ignore
+           decided == k # NoKey /\ ~inSeen
            cause  == IF k = NoKey THEN "github_moved"
-                     ELSE IF new THEN FixCause(m.s, prevRec[1], prevRec[2], unsure # {}, ok, h) ELSE seenR[k]
+                     ELSE IF decided THEN FixCause(m.s, prevRec[1], prevRec[2], unsure # {}, ok, h) ELSE seenR[k]
            \* plan_fixes: an answer of fix for a drift that is gone
            gone   == \E j \in Keys : j # k /\ m.fixes[j] = "fix" /\ seenR[j] # "-" /\ wrote[j] = "-"
            done   == k # NoKey /\ wrote[k] # "-"
            \* an answer counts only for the drift it was given to: not for a new
            \* drift, and not when given to an earlier occurrence of it
-           fix    == k # NoKey /\ ~new /\ m.fixes[k] = "fix" /\ m.fixesOcc[k] = m.seenOcc[k]
-           write  == k # NoKey /\ ~done /\ (fix \/ (new /\ Mode(cause) = "auto"))
-           outdtd == new /\ gone /\ ~write
-           \* an ignored setter's drift gets no write and no event, an outdated
-           \* answer included; a new drift whose write failed is told, not written
-           event  == IF k = NoKey \/ wrote[k] = "done" \/ write \/ Mode(cause) = "ignore" THEN "none"
+           fix    == k # NoKey /\ reported /\ ~new /\ m.fixes[k] = "fix" /\ m.fixesOcc[k] = m.seenOcc[k]
+           write  == k # NoKey /\ reported /\ ~done /\ (fix \/ (new /\ Mode(cause) = "auto"))
+           outdtd == reported /\ new /\ gone /\ ~write
+           \* an ignored kind's drift and an ignored setter's get no write and no
+           \* event, an outdated answer included; a new drift whose write failed
+           \* is told, not written
+           event  == IF k = NoKey \/ ~reported \/ wrote[k] = "done" \/ write \/ Mode(cause) = "ignore" THEN "none"
                      ELSE IF new \/ outdtd
                           THEN (IF Mode(cause) = "ask" \/ outdtd THEN "ask" ELSE "notify")
                           ELSE "none"
            \* the run keeps only what its later steps use
        IN /\ r' = [r EXCEPT ![i] = [Blank EXCEPT !.s = m.s, !.ver = m.ver, !.g = g, !.key = k, !.n = m.n,
                                     !.cause = cause, !.byAnswer = (write /\ fix), !.new = new,
-                                    !.occ = IF k = NoKey THEN 0 ELSE m.seenOcc[k],
+                                    !.inSeen = inSeen, !.act = m.act,
+                                    \* the occurrence of the drift seen.json holds, kept; 0 for a new
+                                    \* one, a drift reported again after ignore included
+                                    !.occ = IF inSeen /\ ~new THEN m.seenOcc[k] ELSE 0,
                                     !.event = event,
                                     !.wroteK = IF k = NoKey THEN "-" ELSE wrote[k]]]
           /\ pc' = [pc EXCEPT ![i] = IF write THEN "journal" ELSE "dropGone"]
           \* only a cause that names a person: unknown names no one
-          /\ selfAsPerson' = (selfAsPerson \/ (new /\ cause \in PersonCauses /\ m.setter = "harvest"))
-          /\ wrongPerson' = (wrongPerson \/ (new /\ cause \in PersonCauses /\ m.setter \in People
-                                                 /\ cause # CauseOf(m.setter)))
-          /\ silencedOther' = (silencedOther \/ (new /\ Mode(cause) = "ignore" /\ m.setter \in People \ Ignored))
-    /\ UNCHANGED <<notion, files, crashes, statusEdits, propEdits,
-                   ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, lastWriteKey, toldKey,
+          /\ selfAsPerson' = (selfAsPerson \/ (decided /\ cause \in PersonCauses /\ m.setter = "harvest"))
+          \* a person's cause names that person, and GitHub moving on is no
+          \* cause of a drift a person's edit made with GitHub as it is now
+          /\ wrongPerson' = (wrongPerson \/ (decided /\ cause \in PersonCauses /\ m.setter \in People
+                                                 /\ cause # CauseOf(m.setter))
+                                         \/ (decided /\ cause = "github_moved" /\ k = m.byPerson))
+          /\ silencedOther' = (silencedOther \/ (decided /\ Mode(cause) = "ignore" /\ m.setter \in People \ Ignored))
+    /\ UNCHANGED <<notion, files, config, crashes, statusEdits, propEdits,
+                   ver, setter, ackVer, ackStatus, harvestVer, askVer, ansVer, lastWriteKey, toldKey, byPerson, ansLatest,
                    overwroteFresh, staleAnswer, doubleWrite, setBy, notices>>
 
 \* journal_to merges into observed.json's pending writes as they are on disk
@@ -299,15 +337,15 @@ Journal(i) ==
     /\ obsPending' = obsPending \cup {r[i].key}
     /\ obsAt' = [obsAt EXCEPT ![r[i].key] = r[i].n]
     /\ pc' = [pc EXCEPT ![i] = IF Gap THEN "reread" ELSE "rereadAndWrite"]
-    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, fixes, fixesOcc, asked,
-                   r, crashes, statusEdits, propEdits, setBy, ghosts>>
+    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, seenIgn, obsStatus, obsStatusAt, obsWrites, fixes, fixesOcc, asked,
+                   config, r, crashes, statusEdits, propEdits, setBy, ghosts>>
 
 \* a write set_status did not make: journal_to drops it from the pending writes
 \* in the same step, as the code does before anything else
 Unsent(i) ==
     /\ obsPending' = obsPending \ {r[i].key}
-    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsAt, fixes, fixesOcc, asked,
-                   crashes, statusEdits, propEdits, setBy, ghosts>>
+    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, seenIgn, obsStatus, obsStatusAt, obsWrites, obsAt, fixes, fixesOcc,
+                   asked, config, crashes, statusEdits, propEdits, setBy, ghosts>>
 
 Deferred(i) ==
     /\ pc' = [pc EXCEPT ![i] = "dropGone"]
@@ -334,13 +372,14 @@ LandsAs(i, result, event) ==
     \* a write on the owner's answer is the owner's decision; NoStaleAnswer checks it
     /\ overwroteFresh' = (overwroteFresh \/ (fresh /\ ~r[i].byAnswer /\ status # SetTo(r[i].g)
                                               /\ Mode(CauseOf(setter)) # "auto"))
-    /\ staleAnswer' = (staleAnswer \/ (r[i].byAnswer /\ harvestVer > ansVer[k]))
+    \* and an answer to an ask that a later ask of the same drift replaced is stale too
+    /\ staleAnswer' = (staleAnswer \/ (r[i].byAnswer /\ (harvestVer > ansVer[k] \/ k \notin ansLatest)))
     /\ doubleWrite' = (doubleWrite \/ lastWriteKey = k)
-    /\ lastWriteKey' = k /\ toldKey' = NoKey
+    /\ lastWriteKey' = k /\ toldKey' = NoKey /\ byPerson' = NoKey
     /\ unannounced' = unannounced \cup {k} /\ announced' = announced \ {k}
     /\ r' = [r EXCEPT ![i].result = result, ![i].event = event]
     /\ pc' = [pc EXCEPT ![i] = "dropGone"]
-    /\ UNCHANGED <<gh, files, crashes, statusEdits, propEdits, ackVer, ackStatus, askVer, ansVer,
+    /\ UNCHANGED <<gh, files, config, crashes, statusEdits, propEdits, ackVer, ackStatus, askVer, ansVer, ansLatest,
                    selfAsPerson, wrongPerson, silencedOther, setBy, noticeWithoutWrite, doubleNotice>>
 
 Lands(i) == LandsAs(i, "done", r[i].event)
@@ -380,11 +419,12 @@ WriteUnsure(i) ==
 DropGone(i) ==
     /\ pc[i] = "dropGone"
     /\ LET m == r[i]
-           kept(k) == k = m.key /\ ~m.new /\ m.result # "deferred"
+           kept(k) == k = m.key /\ m.inSeen /\ m.result # "deferred"
        IN /\ seen' = [k \in Keys |-> IF kept(k) THEN seen[k] ELSE "-"]
           /\ seenOcc' = [k \in Keys |-> IF kept(k) THEN seenOcc[k] ELSE 0]
+          /\ seenIgn' = [k \in Keys |-> kept(k) /\ seenIgn[k]]
     /\ pc' = [pc EXCEPT ![i] = "commitPending"]
-    /\ UNCHANGED <<notion, nextOcc, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt, fixes, fixesOcc, asked, r,
+    /\ UNCHANGED <<notion, nextOcc, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt, fixes, fixesOcc, asked, config, r,
                    crashes, statusEdits, propEdits, setBy, ghosts>>
 
 \* pending.json also tells after_write about the run's own write, and only when
@@ -393,17 +433,18 @@ CommitPending(i) ==
     /\ pc[i] = "commitPending"
     /\ pc' = [pc EXCEPT ![i] = "commitSeen"]
     /\ LET k == r[i].key IN
-       /\ IF r[i].event = "none" THEN UNCHANGED <<asked, askVer, toldKey>>
+       /\ IF r[i].event = "none" THEN UNCHANGED <<asked, askVer, toldKey, ansLatest>>
           ELSE /\ asked' = IF r[i].event = "ask" THEN asked \cup {k} ELSE asked
                /\ askVer' = IF r[i].event = "ask" THEN [askVer EXCEPT ![k] = r[i].ver] ELSE askVer
+               /\ ansLatest' = IF r[i].event = "ask" THEN ansLatest \ {k} ELSE ansLatest
                /\ toldKey' = k
        /\ IF r[i].result # "done" THEN UNCHANGED notices
           ELSE /\ noticeWithoutWrite' = (noticeWithoutWrite \/ k \notin unannounced \cup announced)
                /\ doubleNotice' = (doubleNotice \/ k \in announced)
                /\ unannounced' = unannounced \ {k} /\ announced' = announced \cup {k}
-    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt, fixes, fixesOcc, r,
-                   crashes, statusEdits, propEdits,
-                   ver, setter, ackVer, ackStatus, harvestVer, ansVer, lastWriteKey,
+    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, seenIgn, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt, fixes,
+                   fixesOcc, config, r, crashes, statusEdits, propEdits,
+                   ver, setter, ackVer, ackStatus, harvestVer, ansVer, lastWriteKey, byPerson,
                    overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy>>
 
 \* precheck.save writes seen.json first. A deferred drift is left out, so the
@@ -412,12 +453,13 @@ CommitSeen(i) ==
     /\ pc[i] = "commitSeen"
     /\ LET m == r[i] IN
        /\ seen' = [k \in Keys |-> IF k = m.key /\ m.result # "deferred" THEN m.cause ELSE "-"]
-       \* occurrence: kept from the drift the run read, or a new one for a new drift
+       /\ seenIgn' = [k \in Keys |-> k = m.key /\ m.result # "deferred" /\ m.act = "ignore"]
+       \* occurrence: kept from the drift the run read, or a new one for a drift seen.json did not hold
        /\ seenOcc' = [k \in Keys |-> IF k = m.key /\ m.result # "deferred"
-                                     THEN (IF m.new THEN nextOcc ELSE m.occ) ELSE 0]
-       /\ nextOcc' = IF m.key # NoKey /\ m.new /\ m.result # "deferred" THEN (nextOcc % 3) + 1 ELSE nextOcc
+                                     THEN (IF m.occ = 0 THEN nextOcc ELSE m.occ) ELSE 0]
+       /\ nextOcc' = IF m.key # NoKey /\ m.occ = 0 /\ m.result # "deferred" THEN (nextOcc % 3) + 1 ELSE nextOcc
     /\ pc' = [pc EXCEPT ![i] = "commitObserved"]
-    /\ UNCHANGED <<notion, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt, fixes, fixesOcc, asked, r, crashes,
+    /\ UNCHANGED <<notion, obsStatus, obsStatusAt, obsWrites, obsPending, obsAt, fixes, fixesOcc, asked, config, r, crashes,
                    statusEdits, propEdits, setBy, ghosts>>
 
 \* then observed.json: next_statuses and the writes kept while their drift is,
@@ -440,8 +482,8 @@ CommitObserved(i) ==
        /\ toldKey' = IF m.key = toldKey THEN toldKey ELSE NoKey
     /\ pc' = [pc EXCEPT ![i] = "idle"]
     /\ r' = [r EXCEPT ![i] = Blank]
-    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, fixes, fixesOcc, asked, crashes, statusEdits, propEdits,
-                   ver, setter, harvestVer, askVer, ansVer, lastWriteKey,
+    /\ UNCHANGED <<notion, seen, seenOcc, nextOcc, seenIgn, fixes, fixesOcc, asked, config, crashes, statusEdits, propEdits,
+                   ver, setter, harvestVer, askVer, ansVer, lastWriteKey, byPerson, ansLatest,
                    overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy, notices>>
 
 Crash(i) ==
@@ -449,7 +491,7 @@ Crash(i) ==
     /\ pc' = [pc EXCEPT ![i] = "idle"]
     /\ crashes' = crashes + 1
     /\ r' = [r EXCEPT ![i] = Blank]
-    /\ UNCHANGED <<notion, files, statusEdits, propEdits, setBy, ghosts>>
+    /\ UNCHANGED <<notion, files, config, statusEdits, propEdits, setBy, ghosts>>
 
 RunStep(i) ==
     \/ Start(i) \/ LoadFiles(i) \/ ReadNotion(i) \/ ReadGitHub(i) \/ Journal(i)
@@ -462,6 +504,7 @@ Next ==
     \/ \E p \in PropEditors : PersonEditsProperty(p)
     \/ GitHubMoves
     \/ \E k \in Keys, a \in {"fix", "keep"} : OwnerAnswers(k, a)
+    \/ OwnerSetsAction
 
 \* Every run keeps going; WriteFails and WriteUnsure need no fairness. People, GitHub, the
 \* owner, and crashes need none: they may never act.
@@ -479,13 +522,14 @@ Spec == Init /\ [][Next]_vars /\ \A i \in Runs : WF_vars(Progress(i))
 \*    unless fix_status says auto for that person's cause
 NoOverwriteOfFreshEdit == ~overwroteFresh
 \* 2. a write on the owner's answer lands only on the status that was asked about,
-\*    unchanged since then
+\*    unchanged since then, and answers the latest ask about the drift
 NoStaleAnswer == ~staleAnswer
 \* 3a. one drift is written once
 NoDoubleWrite == ~doubleWrite
 \* 3b. harvest never takes its own write for a person's edit
 NoSelfAsPerson == ~selfAsPerson
-\* 3c. a person's cause names the person who changed the status
+\* 3c. a person's cause names the person who changed the status, and a drift a
+\*     person made is not taken for GitHub moving on
 RightPerson == ~wrongPerson
 \* 3d. a drift whose status the owner or someone not ignored set is never silenced
 NoSilenceOfOthers == ~silencedOther
@@ -495,7 +539,8 @@ NoNoticeWithoutWrite == ~noticeWithoutWrite
 NoDoubleNotice == ~doubleNotice
 \* 4. a drift is fixed, or the owner is told about it, or harvest keeps silent
 \*    about it because only an ignored setter changed it (its seen.json cause)
-Silenced(k) == seen[k] = "ignored_setter"
+\*    or the config ignores its kind
+Silenced(k) == seen[k] = "ignored_setter" \/ act = "ignore"
 DriftNotLeft == \A k \in Keys : [](CurKey = k => <>(CurKey # k \/ toldKey = k \/ Silenced(k)))
 
 TypeOK ==
