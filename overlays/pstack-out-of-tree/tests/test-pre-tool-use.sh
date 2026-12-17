@@ -43,11 +43,31 @@ chmod +x "$W/guardrails/scope1-diff/record.sh"
 
 FAILURES=0
 pass() { echo "ok   - $1"; }
-fail() { echo "FAIL - $1"; FAILURES=$((FAILURES + 1)); }
+# A check whose decision another part makes reports nothing here.
+fail() {
+  case "$1" in *"(got other part"*) return 0 ;; esac
+  echo "FAIL - $1"
+  FAILURES=$((FAILURES + 1))
+}
+
+# TEST_PART=<k>/<n> asks the gate only for the decisions whose harness and
+# input hash to part k of n, so CI can split this test across jobs. Every part
+# still builds the same wrappers and settings in the same order, and asks for
+# every decision while EVERY_PART is set, for checks that read what the gate
+# did.
+PART="${TEST_PART:-1/1}"
+PART_K="${PART%/*}" PART_N="${PART#*/}"
 
 decision() {
-  # decision <harness> <hook input>: prints allow, ask or deny
-  local out
+  # decision <harness> <hook input>: prints allow, ask or deny, or "other part"
+  local out key
+  # The hash leaves out the sandbox path, which differs from run to run.
+  key="${2//"$W"/W}"
+  key="${key//"$SANDBOX"/S}"
+  if [[ -z "${EVERY_PART:-}" && "$PART_N" -gt 1 && $(($(printf '%s %s' "$1" "$key" | cksum | cut -d' ' -f1) % PART_N)) -ne $((PART_K - 1)) ]]; then
+    echo "other part"
+    return
+  fi
   out="$(printf '%s' "$2" | "$GATE" "$1" 2>/dev/null)" || { echo "exit $?"; return; }
   case "$out" in
     '' | '{"decision":"allow"}') echo allow ;;
@@ -107,6 +127,7 @@ expect ask claude "git push of the wrapper repository asks" 'git push origin mai
 expect ask claude "git push from a wrapper subdirectory asks" 'git push' "$W/guardrails"
 
 # Rule 5: the runner passes before every push and PR, on the repository pushed.
+EVERY_PART=1
 : > "$LOG"
 expect allow claude "git -C app push passes when the runner passes" 'git -C app push -u origin HEAD' "$W"
 if grep -qx "$W/app" "$LOG"; then pass "the runner checked the team repo"; else fail "the runner checked the team repo (log: $(cat "$LOG"))"; fi
@@ -116,6 +137,7 @@ if grep -qx "$W/worktrees/task" "$LOG"; then pass "the runner checked the task w
 : > "$LOG"
 expect allow claude "git push and gh pr create in one command run the runner once" 'git push && gh pr create --fill' "$W/app"
 if [[ "$(wc -l < "$LOG" | tr -d ' ')" == 1 ]]; then pass "one runner run per repository"; else fail "one runner run per repository (log: $(cat "$LOG"))"; fi
+unset EVERY_PART
 touch "$SANDBOX/FAIL"
 expect deny claude "git push is denied when the runner fails" 'git push' "$W/app"
 expect deny claude "gh pr create is denied when the runner fails" 'cd worktrees/task && gh pr create --fill' "$W"
