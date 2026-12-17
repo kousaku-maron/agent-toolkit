@@ -142,14 +142,16 @@ done
 
 # Rule 4: shellcheck reports no warning. A missing or broken shellcheck fails
 # too, so a pass always means it ran. --norc and the empty SHELLCHECK_OPTS keep
-# a .shellcheckrc or a personal setting from hiding a warning.
+# a .shellcheckrc or a personal setting from hiding a warning. It checks four
+# files per run, as many runs at once as there are CPUs, and each run still
+# follows the files its four source.
 if [[ ${#SHELL_FILES[@]} -gt 0 ]]; then
   status=0
-  report="$(SHELLCHECK_OPTS="" shellcheck --norc --severity=warning --external-sources --source-path=SCRIPTDIR \
-    --format=gcc "${SHELL_FILES[@]}" 2>&1)" || status=$?
+  report="$(printf '%s\0' "${SHELL_FILES[@]}" | SHELLCHECK_OPTS="" xargs -0 -n 4 -P "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" \
+    shellcheck --norc --severity=warning --external-sources --source-path=SCRIPTDIR --format=gcc 2>&1)" || status=$?
   if [[ "$status" -ne 0 ]]; then
     printf '%s\n' "$report" >&2
-    fail "shellcheck exited $status with the output above. Fix each warning, or, if the code is right, put '# shellcheck disable=SC<n> # <why>' on the line above it. If shellcheck did not run, install it; CI uses the version pinned in .github/workflows/check.yml (AGENTS.md rule 4)."
+    fail "shellcheck failed (xargs exited $status) with the output above. Fix each warning, or, if the code is right, put '# shellcheck disable=SC<n> # <why>' on the line above it. If shellcheck did not run, install it; CI uses the version pinned in .github/workflows/check.yml (AGENTS.md rule 4)."
   fi
 fi
 
