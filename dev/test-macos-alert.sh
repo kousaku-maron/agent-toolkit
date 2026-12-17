@@ -21,7 +21,8 @@ export PATH="$SANDBOX/bin:$PATH" REPO=o/r RUN_URL=https://example.invalid/run/1 
 FAILURES=0
 
 # The fake gh keeps FAKE/open, one "<number> <title>" line per open issue the
-# bot opened, and FAKE/next, the next issue number. It answers the issue list
+# bot opened, FAKE/next, the next issue number, and FAKE/head, main's head.
+# FAKE/api-down makes the issue list fail. It answers the issue list
 # as gh does after --jq (the numbers whose title matches), and appends every
 # write to FAKE/calls.
 FAKE="$SANDBOX/fake"
@@ -30,7 +31,9 @@ cat > "$SANDBOX/bin/gh" <<'GH'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1 $2" in
+  "api repos/o/r/commits/main") cat "$FAKE/head" ;;
   "api --paginate")
+    [[ ! -f "$FAKE/api-down" ]] || { echo "fake gh: HTTP 502" >&2; exit 1; }
     [[ "$3" == "repos/o/r/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" ]] || { echo "fake gh: unexpected $3" >&2; exit 1; }
     title="$(sed -n 's/.*\.title == "\([^"]*\)".*/\1/p' <<<"$5")"
     while read -r n t; do [[ "$t" != "$title" ]] || echo "$n"; done < "$FAKE/open"
@@ -70,6 +73,7 @@ run() {
   : > "$FAKE/open"
   : > "$FAKE/calls"
   echo 7 > "$FAKE/next"
+  echo "$SHA" > "$FAKE/head"
   # Another issue of the bot with another title stays out of it.
   echo "3 Something else" >> "$FAKE/open"
   local r
@@ -87,6 +91,31 @@ check "a failure after the pass opens a new issue" "create 7;close 7;create 8;| 
 check "a pass with no open issue does nothing" "| open: " "$(run success)"
 check "a skipped run does nothing" "create 7;| open: 7 " "$(run failure skipped)"
 check "the other issue of the bot is left alone" "3 Something else" "$(grep '^3 ' "$FAKE/open")"
+
+# A run of a commit main has moved on from changes nothing: a newer run
+# reports for main.
+superseded() {
+  rm -rf "$FAKE"
+  mkdir -p "$FAKE"
+  echo "7 macOS tests fail on main" > "$FAKE/open"
+  : > "$FAKE/calls"
+  echo 8 > "$FAKE/next"
+  echo def456 > "$FAKE/head"
+  RESULT="$1" "$ALERT" > /dev/null
+  tr '\n' ';' < "$FAKE/calls"
+  echo "| open: $(cut -d' ' -f1 "$FAKE/open" | tr '\n' ' ')"
+}
+check "an older run's pass leaves the issue a newer failure opened" "| open: 7 " "$(superseded success)"
+check "an older run's failure adds nothing" "| open: 7 " "$(superseded failure)"
+
+# A failed issue lookup fails the job instead of opening a second issue or
+# leaving the issue open with a green job.
+for r in failure success; do
+  rm -rf "$FAKE"; mkdir -p "$FAKE"; : > "$FAKE/open"; : > "$FAKE/calls"; echo 7 > "$FAKE/next"; echo "$SHA" > "$FAKE/head"
+  touch "$FAKE/api-down"
+  rc=0; RESULT="$r" "$ALERT" > /dev/null 2>&1 || rc=$?
+  check "a failed issue lookup on a $r fails the alert" "1 " "$rc $(tr '\n' ';' < "$FAKE/calls")"
+done
 
 # check.yml runs the alert on the macOS test jobs' result, never for a pull
 # request, and only this job may write issues.

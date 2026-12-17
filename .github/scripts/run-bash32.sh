@@ -4,8 +4,9 @@ set -euo pipefail
 # Runs ./dev/run-all.sh --shard <k>/<n> <entry point>... in a bash:3.2
 # container, so `bash`, and every script that starts with
 # #!/usr/bin/env bash, is the Bash 3.2 that macOS ships. For the test-bash32
-# jobs in .github/workflows/check.yml. It runs locally too, given docker and
-# the pinned shellcheck on PATH.
+# jobs in .github/workflows/check.yml. Locally it needs docker, a clone (the
+# container cannot follow a worktree's .git file), and the static shellcheck
+# release on PATH (a version manager's shim does not run in the container).
 #
 #   .github/scripts/run-bash32.sh <k>/<n> <entry point>...
 

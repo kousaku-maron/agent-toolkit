@@ -143,7 +143,7 @@ for path in dev/run-all.sh .github/workflows/check.yml vscode-extensions/other/a
 done
 
 for event in push schedule workflow_dispatch; do
-  check "a $event run: everything, and Bash 3.2 without orca/'s tests" "$(outputs "$ALL" "" "$MAC_ALL")" "$("$REPO/dev/select-tests.sh" --event "$event")"
+  check "a $event run: everything, and macOS without orca/'s tests" "$(outputs "$ALL" "" "$MAC_ALL")" "$("$REPO/dev/select-tests.sh" --event "$event")"
 done
 check "a pull request with no parent to diff: everything, and Bash 3.2 without orca/'s tests" "$(outputs "$ALL" "$MAC_ALL")" \
   "$("$REPO/dev/select-tests.sh" --event pull_request 2> /dev/null)"

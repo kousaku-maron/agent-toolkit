@@ -11,6 +11,9 @@ set -euo pipefail
 #   comments on the one already open, so a failure that lasts opens one issue.
 # - success: closes the open issue with a comment.
 # - skipped or anything else: does nothing.
+# Only a run of main's current head counts: pushes run side by side, and an
+# older run that finishes later must not close the issue a newer failure
+# opened, or reopen one a newer pass closed.
 #
 #   REPO=o/r RESULT=failure RUN_URL=<url> SHA=<sha> .github/scripts/macos-alert.sh
 
@@ -23,13 +26,23 @@ TITLE="macOS tests fail on main"
 open_issue() {
   local found
   found="$(gh api --paginate "repos/$REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
-    --jq ".[] | select(.pull_request == null and .title == \"$TITLE\") | .number")"
+    --jq ".[] | select(.pull_request == null and .title == \"$TITLE\") | .number")" || return 1
   echo "${found%%$'\n'*}"
 }
 
 case "$RESULT" in
+  failure | cancelled | success)
+    head="$(gh api "repos/$REPO/commits/main" --jq .sha)"
+    if [[ "$head" != "$SHA" ]]; then
+      echo "main has moved on from $SHA to $head; its own run reports."
+      exit 0
+    fi
+    ;;
+esac
+
+case "$RESULT" in
   failure | cancelled)
-    issue="$(open_issue)"
+    issue="$(open_issue)" || exit 1
     if [[ -z "$issue" ]]; then
       gh issue create --repo "$REPO" --title "$TITLE" \
         --body "The macOS tests ($RESULT) on main at $SHA: $RUN_URL. Pull requests do not run macOS, so this is where a macOS-only failure shows. This issue closes when they pass again."
@@ -38,7 +51,7 @@ case "$RESULT" in
     fi
     ;;
   success)
-    issue="$(open_issue)"
+    issue="$(open_issue)" || exit 1
     if [[ -n "$issue" ]]; then
       gh issue close "$issue" --repo "$REPO" --comment "The macOS tests pass again at $SHA: $RUN_URL"
     fi
