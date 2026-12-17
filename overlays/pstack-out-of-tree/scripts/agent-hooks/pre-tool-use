@@ -44,11 +44,18 @@ actions="$(printf '%s' "$payload" | LC_ALL=C awk -v harness="$harness" -v pwd="$
     if (p ~ /^~\//) return home substr(p, 2)
     return base "/" p
   }
+  # The branch a refspec, owner:branch or branch written in the command names
+  # on the remote, or "-" when it names none.
+  function branch(t) {
+    gsub(/^["'\'']|["'\'']$/, "", t)
+    sub(/^\+/, "", t); sub(/^.*:/, "", t); sub(/^refs\/heads\//, "", t)
+    return (t == "" || t == "HEAD" || t ~ /[$`*~^ ]/) ? "-" : t
+  }
   { s = s $0 "\n" }
   END {
     read_call(s, harness)
     cmd = CALL_CMD; dir = CWD
-    if (CALL_TOOL ~ /^mcp__.*merge_pull_request$/) { printf "mcp-merge\t%s\n", dir; exit }
+    if (CALL_TOOL ~ /^mcp__.*merge_pull_request$/) { printf "mcp-merge\t-\t-\t-\t-\t%s\n", dir; exit }
     if (CALL_TOOL != "shell") exit
     gsub(/&&|\|\||;|\||\(|\)/, "\n", cmd)
     nseg = split(cmd, segs, "\n")
@@ -74,7 +81,12 @@ actions="$(printf '%s' "$payload" | LC_ALL=C awk -v harness="$harness" -v pwd="$
           force = 0
           for (w = z + 1; w <= ntok; w++)
             if (tk[w] ~ /^(--force|--force-with-lease|--force-if-includes)(=.*)?$/ || tk[w] ~ /^-[a-zA-Z]*f[a-zA-Z]*$/ || tk[w] ~ /^\+/) force = 1
-          printf "push\t%d\t%s\n", force, d
+          ref = "-"; npos = 0
+          for (w = z + 1; w <= ntok; w++) {
+            if (tk[w] ~ /^(-o|--push-option|--repo|--receive-pack|--exec|[0-9]*[<>]+)$/) { w++; continue }
+            if (tk[w] !~ /^(-|[0-9]*[<>])/ && ++npos == 2) ref = branch(tk[w])
+          }
+          printf "push\t%d\t-\t%s\t-\t%s\n", force, ref, d
           break
         }
         if (tk[y] ~ /^([^"'\'']*\/)?gh$/) {
@@ -86,7 +98,16 @@ actions="$(printf '%s' "$payload" | LC_ALL=C awk -v harness="$harness" -v pwd="$
             if (tk[z] ~ /^-/) continue
             break
           }
-          if (tk[z] == "pr") printf "gh\t%s\t%d\t%s\n", (tk[z + 1] == "" ? "-" : tk[z + 1]), repo, dir
+          if (tk[z] != "pr") break
+          head = base = "-"
+          if (tk[z + 1] == "create")
+            for (w = z + 2; w <= ntok; w++) {
+              if (tk[w] == "--base" || tk[w] == "-B") base = branch(tk[++w])
+              else if (tk[w] ~ /^(--base=|-B)/) { sub(/^(--base=|-B)/, "", tk[w]); base = branch(tk[w]) }
+              else if (tk[w] == "--head" || tk[w] == "-H") head = branch(tk[++w])
+              else if (tk[w] ~ /^(--head=|-H)/) { sub(/^(--head=|-H)/, "", tk[w]); head = branch(tk[w]) }
+            }
+          printf "gh\t%s\t%d\t%s\t%s\t%s\n", (tk[z + 1] == "" ? "-" : tk[z + 1]), repo, head, base, dir
           break
         }
       }
@@ -275,16 +296,36 @@ signed_commits() {
       { body = body $0 "\n" }
       END { judge() }'
 }
-add_target() { printf '%s\n' "$targets" | grep -Fqx -- "$1" || targets="$targets$1
+# add_target <dir> <branch or -> <base or ->: one row per command that needs
+# the runner on <dir>, "." for the wrapper's ./<target_repo>.
+add_target() { targets="$targets$(printf '%s\t%s\t%s' "$1" "$2" "$3")
 "; }
 
-while IFS="$(printf '\t')" read -r kind a b c; do
+# pr_base <top> <branch or -> <base or ->: the ref the runner compares <top>
+# with, origin/<base> of the pull request, or nothing for the runner's default.
+# With no <base>, it is the base of <branch>'s open pull request (the current
+# branch when -). It fetches a base that origin/ does not hold yet.
+pr_base() {
+  local b="$3" branch="$2"
+  if [[ "$b" == - ]]; then
+    [[ "$branch" != - ]] || branch="$(git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null)" || return 0
+    command -v gh >/dev/null 2>&1 || return 0
+    b="$(CDPATH='' cd -- "$1" && GH_PROMPT_DISABLED=1 gh pr view "$branch" --json baseRefName,state \
+      --jq 'select(.state == "OPEN") | .baseRefName' </dev/null 2>/dev/null)" || return 0
+  fi
+  [[ -n "$b" ]] && git check-ref-format --branch "$b" >/dev/null 2>&1 || return 0
+  git -C "$1" rev-parse --verify -q "refs/remotes/origin/$b" >/dev/null 2>&1 ||
+    GIT_TERMINAL_PROMPT=0 git -C "$1" fetch -q origin "+refs/heads/$b:refs/remotes/origin/$b" </dev/null >/dev/null 2>&1 ||
+    return 0
+  printf 'origin/%s\n' "$b"
+}
+
+while IFS="$(printf '\t')" read -r kind a b ref base dir; do
   [[ -n "$kind" ]] || continue
   if [[ "$kind" == "mcp-merge" ]]; then
     asks="${asks}Merging a pull request needs a human's approval (AGENTS.md rule 6). "
     continue
   fi
-  dir="$c"; [[ "$kind" == "push" ]] && dir="$b"
   real="$(CDPATH='' cd -- "$dir" 2>/dev/null && pwd -P)" || real="$dir"
   top="$(git -C "$real" rev-parse --show-toplevel 2>/dev/null)" && top="$(CDPATH='' cd -- "$top" && pwd -P)" || top=""
   is_wrapper=0
@@ -293,7 +334,7 @@ while IFS="$(printf '\t')" read -r kind a b c; do
     if [[ "$is_wrapper" == 1 ]]; then
       asks="${asks}This pushes the wrapper repository, not ./${target_repo:-<repo>}: git at the wrapper root means the wrapper (AGENTS.md rule 2). For product work use $in_repo push or push from the task worktree. "
     else
-      add_target "${top:-$real}"
+      add_target "${top:-$real}" "$ref" -
     fi
     [[ "$a" == 1 ]] && asks="${asks}Force-pushing needs a human's approval (AGENTS.md rule 6). "
     continue
@@ -303,7 +344,7 @@ while IFS="$(printf '\t')" read -r kind a b c; do
     continue
   fi
   if [[ "$a" == "create" ]]; then
-    if [[ "$is_wrapper" == 1 ]]; then add_target .; else add_target "${top:-$real}"; fi
+    if [[ "$is_wrapper" == 1 ]]; then add_target . "$ref" "$base"; else add_target "${top:-$real}" "$ref" "$base"; fi
   fi
   [[ "$a" == "merge" ]] && asks="${asks}Merging a pull request needs a human's approval (AGENTS.md rule 6). "
 done <<EOF
@@ -364,13 +405,17 @@ EOF
 
 [[ -z "$denies" ]] || decide deny "$denies"
 
-while IFS= read -r t; do
+# One runner run per directory; a --base written in the command wins.
+targets="$({ printf '%s' "$targets" | awk -F'\t' '$3 != "-"'; printf '%s' "$targets" | awk -F'\t' '$3 == "-"'; } | awk -F'\t' 'NF && !seen[$1]++')"
+while IFS="$(printf '\t')" read -r t ref base; do
   [[ -n "$t" ]] || continue
   set --
-  [[ "$t" == "." ]] || set -- --target "$t"
+  if [[ "$t" == "." ]]; then top="$wrapper/$target_repo"; else top="$t"; set -- --target "$t"; fi
+  base="$(pr_base "$top" "$ref" "$base")"
+  [[ -z "$base" ]] || set -- "$@" --base "$base"
   out="$(cd "$wrapper" && "$ENGINE_DIR/scripts/guardrail-runner.sh" "$@" </dev/null 2>&1)" && continue
   [[ "$t" == "." ]] && t="./$target_repo"
-  decide deny "guardrail-runner.sh failed on $t (AGENTS.md rule 5). Fix what it reports, then retry. Last lines:
+  decide deny "guardrail-runner.sh failed on $t${base:+ against $base} (AGENTS.md rule 5). Fix what it reports, then retry. Last lines:
 $(printf '%s\n' "$out" | tail -n 30)"
 done <<EOF
 $targets
