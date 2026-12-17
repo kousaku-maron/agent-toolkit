@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Tests plugins/mstack/skills/add-pr-supplements against a fake gh, a fake orca,
+# and made-up Claude Code and Codex sessions in a sandboxed HOME: that only the
+# user can start it, how it finds the last supplement and the range after it,
+# what it collects, how settings are found and checked, and that it posts only
+# in post mode and only drafts that link to the current head.
+#
+#   ./plugins/mstack/tests/test-add-pr-supplements.sh
+
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+. "$SCRIPT_DIR/../../../dev/lib/system-bash.sh"
+PLUGIN="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+SKILL="$PLUGIN/skills/add-pr-supplements"
+SANDBOX="$(mktemp -d)"
+trap 'rm -rf "$SANDBOX"' EXIT
+export HOME="$SANDBOX/home"
+unset CLAUDE_CONFIG_DIR CODEX_HOME
+mkdir -p "$HOME" "$SANDBOX/bin" "$SANDBOX/data"
+FAILURES=0
+
+check() {
+  # check <description> <command...>
+  local name="$1"
+  shift
+  if "$@"; then
+    echo "ok   - $name"
+  else
+    echo "FAIL - $name"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+C1="$(printf 'a%.0s' $(seq 40))"
+C2="$(printf 'b%.0s' $(seq 40))"
+C3="$(printf 'c%.0s' $(seq 40))"
+OLD="$(printf 'd%.0s' $(seq 40))"
+URL="https://github.com/acme/app/pull/7"
+
+# The fake gh logs each call and answers from $FAKE_GH.
+cat >"$SANDBOX/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+call="$*"; echo "${call//$'\n'/ }" >>"$FAKE_GH/calls"
+case "$1 $2" in
+  "api user") echo me ;;
+  "pr view") cat "$FAKE_GH/pr.json" ;;
+  "pr diff") echo "FULL DIFF" ;;
+  "pr comment") n="$(wc -l <"$FAKE_GH/calls" | tr -d ' ')"; cat >"$FAKE_GH/posted-$n"; echo "https://github.com/acme/app/pull/7#issuecomment-$n" ;;
+  "api --paginate")
+    case "$3" in
+      */issues/7/comments) cat "$FAKE_GH/issue-comments" ;;
+      */pulls/7/reviews) cat "$FAKE_GH/reviews" ;;
+      */pulls/7/comments) cat "$FAKE_GH/review-comments" ;;
+      *) echo "fake gh: unexpected path $3" >&2; exit 1 ;;
+    esac ;;
+  api\ repos/acme/app/compare/*) echo "RANGE DIFF ${2#repos/acme/app/compare/}" ;;
+  *) echo "fake gh: unexpected call: $*" >&2; exit 1 ;;
+esac
+EOF
+cat >"$SANDBOX/bin/orca" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  "bot list --json") echo '{"ok":true,"result":{"bots":[{"id":"b1","name":"Helper"}]}}' ;;
+  "bot item list --bot b1 --all --link https://github.com/acme/app/pull/7 --json")
+    echo '{"ok":true,"result":{"items":[{"uid":"u1","title":"Retry uploads","status":"done","description":"Uploads failed on flaky networks","doneMeans":"PR merged"}]}}' ;;
+  "bot item show u1 --json")
+    echo '{"ok":true,"result":{"item":{},"events":[{"kind":"comment","at":1764547200000,"data":{"text":"Owner asked for a retry cap of three"}},{"kind":"status","at":1764547300000,"data":{"status":"done"}}]}}' ;;
+  *) echo '{"ok":false,"error":{"message":"unexpected"}}' ;;
+esac
+EOF
+chmod +x "$SANDBOX/bin/gh" "$SANDBOX/bin/orca"
+export PATH="$SANDBOX/bin:$PATH" FAKE_GH="$SANDBOX/data"
+
+cat >"$FAKE_GH/pr.json" <<EOF
+{"number":7,"url":"$URL","title":"Retry failed uploads","body":"Adds retries to uploads.","author":{"login":"me"},
+ "baseRefName":"main","headRefName":"feature/retry-uploads","headRefOid":"$C3","createdAt":"2026-12-01T00:00:00Z",
+ "commits":[
+  {"oid":"$C1","authoredDate":"2026-12-01T01:00:00Z","committedDate":"2026-12-01T01:00:00Z","messageHeadline":"Retry uploads","messageBody":""},
+  {"oid":"$C2","authoredDate":"2026-12-02T01:00:00Z","committedDate":"2026-12-02T01:00:00Z","messageHeadline":"Cap retries","messageBody":""},
+  {"oid":"$C3","authoredDate":"2026-12-03T01:00:00Z","committedDate":"2026-12-03T01:00:00Z","messageHeadline":"Log the last error","messageBody":""}]}
+EOF
+: >"$FAKE_GH/issue-comments"
+echo '{"user":{"login":"rev"},"state":"CHANGES_REQUESTED","body":"Please cap the retries.","submitted_at":"2026-12-01T12:00:00Z","html_url":"https://github.com/acme/app/pull/7#pullrequestreview-1","commit_id":"'"$C1"'"}' >"$FAKE_GH/reviews"
+echo '{"id":11,"user":{"login":"rev"},"body":"Why log here?","created_at":"2026-12-02T12:00:00Z","html_url":"https://github.com/acme/app/pull/7#discussion_r11","path":"src/upload.js","line":12,"original_commit_id":"'"$C2"'"}' >"$FAKE_GH/review-comments"
+
+# Agent sessions. app is a checkout of acme/app, lib one of another repository.
+mkdir -p "$SANDBOX/work/app" "$SANDBOX/work/lib" "$SANDBOX/work/wrapper"
+git -C "$SANDBOX/work/app" init -q && git -C "$SANDBOX/work/app" remote add origin git@github.com:acme/app.git
+git -C "$SANDBOX/work/lib" init -q && git -C "$SANDBOX/work/lib" remote add origin https://github.com/o/web.git
+CLAUDE_PROJECTS="$HOME/.claude/projects"
+mkdir -p "$CLAUDE_PROJECTS/-work-app" "$CLAUDE_PROJECTS/-work-lib" "$CLAUDE_PROJECTS/-work-wrapper"
+cat >"$CLAUDE_PROJECTS/-work-app/s-branch.jsonl" <<EOF
+{"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T00:30:00Z","message":{"role":"user","content":"Uploads drop on bad networks; add retries."}}
+{"type":"assistant","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T00:31:00Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"SECRET THOUGHT"},{"type":"text","text":"I will retry with backoff."},{"type":"tool_use","name":"Bash","input":{}}]}}
+{"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T00:32:00Z","message":{"role":"user","content":[{"type":"tool_result","content":"TOOL OUTPUT"}]}}
+{"type":"user","isSidechain":true,"cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","message":{"role":"user","content":"SIDECHAIN"}}
+EOF
+cat >"$CLAUDE_PROJECTS/-work-app/s-other.jsonl" <<EOF
+{"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/other","timestamp":"2026-12-01T00:30:00Z","message":{"role":"user","content":"Unrelated work."}}
+EOF
+cat >"$CLAUDE_PROJECTS/-work-lib/s-lib.jsonl" <<EOF
+{"type":"user","cwd":"$SANDBOX/work/lib","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T00:30:00Z","message":{"role":"user","content":"Same branch name, other repository."}}
+EOF
+cat >"$CLAUDE_PROJECTS/-work-wrapper/s-wrapper.jsonl" <<EOF
+{"type":"user","cwd":"$SANDBOX/work/wrapper","gitBranch":"main","timestamp":"2026-12-02T00:30:00Z","message":{"role":"user","content":"Answer the review on $URL"}}
+EOF
+mkdir -p "$HOME/.codex/sessions/2026/12/02"
+cat >"$HOME/.codex/sessions/2026/12/02/rollout-2026-12-02-x1.jsonl" <<EOF
+{"timestamp":"2026-12-02T02:00:00Z","type":"session_meta","payload":{"id":"x1","cwd":"$SANDBOX/work/app","git":{"branch":"feature/retry-uploads"}}}
+{"timestamp":"2026-12-02T02:01:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Cap the retries at three."}]}}
+{"timestamp":"2026-12-02T02:02:00Z","type":"response_item","payload":{"type":"function_call","name":"shell"}}
+{"timestamp":"2026-12-02T02:03:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Capped at three."}]}}
+EOF
+
+frontmatter="$(awk 'NR > 1 && /^---$/ { exit } NR > 1' "$SKILL/SKILL.md")"
+check "the model cannot start /add-pr-supplements by itself" grep -qx 'disable-model-invocation: true' <<<"$frontmatter"
+
+supplements() { (cd "$SANDBOX/work/app" && node "$SKILL/scripts/supplements.mjs" "$@"); }
+field() { node -e 'const c=require(process.argv[1]); console.log(eval("c."+process.argv[2]))' "$1/context.json" "$2"; }
+
+# First run: no supplement yet, so the whole PR.
+supplements collect --out "$SANDBOX/out1" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
+check "the first run covers the whole PR" test "$(field "$SANDBOX/out1" 'commits.length')" = 3
+check "the first run diffs the whole PR" grep -qx 'FULL DIFF' "$SANDBOX/out1/range.diff"
+check "without a settings file the mode is draft" test "$(field "$SANDBOX/out1" 'settings.mode')" = draft
+check "the discussion holds the body, the review, and the review comment" test "$(field "$SANDBOX/out1" 'discussion.map(d=>d.kind).join()')" = "pr-body,review (CHANGES_REQUESTED),review-comment"
+check "Orca items linked to the PR are read with their events" test "$(field "$SANDBOX/out1" 'orca.items[0].events.map(e=>e.text).join()')" = "Owner asked for a retry cap of three"
+check "it only reads from GitHub" test -z "$(grep -vE '^(api user|pr view|pr diff|api --paginate )' "$FAKE_GH/calls")"
+
+sessions="$(field "$SANDBOX/out1" 'sessions.map(s=>s.file).sort().join(" ")')"
+check "a Claude Code session on the branch in the repository is read" grep -q 'claude-code-s-branch.md' <<<"$sessions"
+check "a session naming the PR URL is read" grep -q 'claude-code-s-wrapper.md' <<<"$sessions"
+check "a Codex session on the branch is read" grep -q 'codex-rollout-2026-12-02-x1.md' <<<"$sessions"
+check "a session on another branch is skipped" test -z "$(grep 's-other' <<<"$sessions")"
+check "the same branch name in another repository is skipped" test -z "$(grep 's-lib' <<<"$sessions")"
+branch_md="$SANDBOX/out1/sessions/claude-code-s-branch.md"
+check "user and assistant text is kept" grep -q 'I will retry with backoff.' "$branch_md"
+check "thinking, tool output, and sidechains are left out" test -z "$(grep -E 'SECRET THOUGHT|TOOL OUTPUT|SIDECHAIN' "$branch_md")"
+check "Codex messages are kept" grep -q 'Capped at three.' "$SANDBOX/out1/sessions/codex-rollout-2026-12-02-x1.md"
+
+# Later run: the newest supplement by me links to C2, so only C3 is left.
+cat >"$FAKE_GH/issue-comments" <<EOF
+{"user":{"login":"me"},"body":"https://github.com/acme/app/blob/$C1/src/upload.js#L1-L5\nOlder supplement.","created_at":"2026-12-01T10:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-1"}
+{"user":{"login":"me"},"body":"\nhttps://github.com/acme/app/blob/$C2/src/upload.js#L10-L20\nCapped retries.","created_at":"2026-12-02T10:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-2"}
+{"user":{"login":"rev"},"body":"https://github.com/acme/app/blob/$C3/src/upload.js#L1\nA reviewer's link.","created_at":"2026-12-03T10:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-3"}
+{"user":{"login":"me"},"body":"Thanks, see https://github.com/acme/app/blob/$C3/x.js","created_at":"2026-12-03T11:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-4"}
+EOF
+supplements collect --pr 7 --out "$SANDBOX/out2" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
+check "the newest supplement by the gh user is the boundary" test "$(field "$SANDBOX/out2" 'since.sha')" = "$C2"
+check "only commits after it are in range" test "$(field "$SANDBOX/out2" 'commits.map(c=>c.sha).join()')" = "$C3"
+check "the range is diffed from the supplement's commit" grep -qx "RANGE DIFF $C2...$C3" "$SANDBOX/out2/range.diff"
+
+# After a rebase the linked commit is gone, so commits authored after the comment count.
+sed "s/$C2/$OLD/" "$FAKE_GH/issue-comments" >"$FAKE_GH/tmp" && mv "$FAKE_GH/tmp" "$FAKE_GH/issue-comments"
+supplements collect --pr 7 --out "$SANDBOX/out3" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
+check "a rebased-away commit falls back to the comment time" test "$(field "$SANDBOX/out3" 'commits.map(c=>c.sha).join()')" = "$C3"
+
+# Settings.
+mkdir -p "$SANDBOX/work/app/.agents"
+printf -- '---\nmode: post\n---\n\n- Write in Japanese.\n' >"$SANDBOX/work/app/.agents/pr-supplements.md"
+supplements collect --out "$SANDBOX/out4" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
+check "settings are found at the checkout root" test "$(field "$SANDBOX/out4" 'settings.mode')" = post
+check "the settings body becomes the rules" test "$(field "$SANDBOX/out4" 'settings.rules')" = "- Write in Japanese."
+printf -- '---\nmode: draft\n---\nOther rules.\n' >"$SANDBOX/other.md"
+supplements collect --config "$SANDBOX/other.md" --out "$SANDBOX/out5" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
+check "--config wins over the checkout's file" test "$(field "$SANDBOX/out5" 'settings.mode')" = draft
+printf -- '---\nmode: publish\n---\n' >"$SANDBOX/bad.md"
+supplements collect --config "$SANDBOX/bad.md" --out "$SANDBOX/out6" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
+check "an unknown mode is refused" test "$rc" -ne 0
+printf -- '---\nlanguage: ja\n---\n' >"$SANDBOX/bad.md"
+supplements collect --config "$SANDBOX/bad.md" --out "$SANDBOX/out6" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
+check "an unknown setting is refused and named" grep -q 'unknown setting "language"' "$SANDBOX/log"
+
+# Posting.
+mkdir -p "$SANDBOX/drafts"
+printf 'https://github.com/acme/app/blob/%s/src/upload.js#L1-L3\nWhy and what.\n' "$C3" >"$SANDBOX/drafts/01.md"
+printf 'https://github.com/acme/app/blob/%s/src/log.js#L4\nSecond topic.\n' "$C3" >"$SANDBOX/drafts/02.md"
+printf 'https://github.com/acme/app/blob/%s/src/upload.js#L1\nStale.\n' "$C2" >"$SANDBOX/stale.md"
+printf 'No link.\n' >"$SANDBOX/nolink.md"
+
+: >"$FAKE_GH/calls"
+supplements post --pr 7 --config "$SANDBOX/other.md" "$SANDBOX/drafts/01.md" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
+check "draft mode refuses to post" test "$rc" -ne 0
+supplements post --pr 7 "$SANDBOX/drafts/01.md" "$SANDBOX/stale.md" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
+check "a draft linking to an old head is refused" grep -q 'head is now' "$SANDBOX/log"
+supplements post --pr 7 "$SANDBOX/nolink.md" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
+check "a draft without a permalink first is refused" grep -q 'first line must be a permalink' "$SANDBOX/log"
+check "nothing is posted when any draft is refused" test -z "$(grep '^pr comment' "$FAKE_GH/calls")"
+supplements post --pr 7 "$SANDBOX/drafts/01.md" "$SANDBOX/drafts/02.md" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
+check "post mode posts each draft as its own conversation comment" test "$(grep -c '^pr comment 7 -R acme/app --body-file -' "$FAKE_GH/calls")" = 2
+check "the posted bodies are the drafts, in order" test "$(cat "$FAKE_GH"/posted-* | grep -c 'topic\|Why and what')" = 2
+check "post prints each comment URL" test "$(grep -c 'issuecomment-' "$SANDBOX/log")" = 2
+
+if [[ "$FAILURES" -gt 0 ]]; then
+  echo "test-add-pr-supplements: $FAILURES failure(s)." >&2
+  exit 1
+fi
+echo "test-add-pr-supplements: all passed."
