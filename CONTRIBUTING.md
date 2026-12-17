@@ -14,7 +14,7 @@ It runs the checks in `dev/`, the tests that span the repository in `dev/test-*.
 
 ## CI
 
-`.github/workflows/check.yml` runs `./dev/run-all.sh --parallel` on Ubuntu and macOS. A push to `main` and the daily run at 03:00 JST run every entry point on both, except the tests under `orca/`, which run only on Ubuntu because the bots run only on Linux. A pull request runs `dev/check-repo.sh` and only the tests of the components it changes, as `dev/select-tests.sh` decides:
+`.github/workflows/check.yml` runs the entry points on Ubuntu and macOS, split into shards: one job per shard runs `./dev/run-all.sh --shard <k>/<n>`. A push to `main` and the daily run at 03:00 JST run every entry point on both, except the tests under `orca/`, which run only on Ubuntu because the bots run only on Linux. A pull request runs `dev/check-repo.sh` and only the tests of the components it changes, as `dev/select-tests.sh` decides:
 
 | A pull request that changes | Runs | macOS |
 |---|---|---|
@@ -30,7 +30,9 @@ It runs the checks in `dev/`, the tests that span the repository in `dev/test-*.
 | any other Markdown file, `.agents/skills/`, `.agents/capture/` | `dev/check-repo.sh` only | skipped |
 | any other file, such as `dev/`, `.github/`, or a file at the root | every entry point | runs |
 
-macOS also runs when the pull request changes a shell script outside `orca/`, a `.sh` file or one with a bash or sh shebang, wherever it is. On macOS the tests under `orca/` never run. A skipped `check-repo (macos-latest)` job runs on an Ubuntu runner, runs nothing, and passes, so it never waits for a macOS runner.
+macOS also runs when the pull request changes a shell script outside `orca/`, a `.sh` file or one with a bash or sh shebang, wherever it is. On macOS the tests under `orca/` never run. When macOS is skipped, no macOS job starts, and `check-repo (macos-latest)` passes without waiting for a macOS runner.
+
+`dev/select-tests.sh` gives each system one shard per budget of cost, up to 8 shards on Ubuntu and 4 on macOS. `cost_of` in `dev/run-all.sh` holds what each entry point costs and how many parts it splits into: `dev/test-check-repo.sh` and the tests under `orca/` read `TEST_PART=<k>/<n>` and run only that part of their cases. `--shard` gives each part, costliest first, to the shard with the least cost so far. `check-repo (ubuntu-latest)` and `check-repo (macos-latest)`, the checks the `main` ruleset requires, pass when every shard of their system passed. Inside a job, the tests use every CPU: `dev/test-check-repo.sh` runs its cases at once, `dev/check-repo.sh` runs shellcheck four files at a time, and the tests under `orca/` run through `dev/lib/unittest_parallel.py`, one process per CPU.
 
 ## Auto-merge
 
