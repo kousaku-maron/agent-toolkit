@@ -168,7 +168,7 @@ mode: draft
 - Do not mention the internal deploy tool; the reviewers do not use it.
 ```
 
-The skill always works out the trigger before what was done, links the trigger, uses a trigger only if it came before the change, and says "previously" only about the base branch. It skips a topic that the pull request already explains where a reviewer reading the conversation from the top sees it. An explanation only in a folded `<details>` block of the body, a resolved or outdated line-comment thread, or a hidden comment does not count, unless the body of the settings file says otherwise. A comment in the code never counts. When no record says why a change was made, the skill writes no supplement for it. It lists the change apart from the drafts, with what is unknown, and never posts that list.
+The skill always works out the trigger before what was done, links the trigger, uses a trigger only if it came before the change, and says "previously" only about the base branch. It skips a topic that the pull request already explains where a reviewer reading the conversation from the top sees it. An explanation only in a folded `<details>` block of the body, a resolved or outdated line-comment thread, or a hidden comment does not count, unless the body of the settings file says otherwise. A comment in the code never counts as an explanation already given, though the skill reads it for the reason. When no record says why a change was made, the skill writes no supplement for it. It lists the change apart from the drafts, with what is unknown, and never posts that list.
 
 ### How the skill knows what it covered
 
@@ -181,6 +181,6 @@ The skill reads user and assistant messages from sessions where a user or assist
 - Claude Code: `~/.claude/projects/*/*.jsonl` (or under `CLAUDE_CONFIG_DIR`).
 - Codex: `rollout-*.jsonl` under `~/.codex/sessions/` and `~/.codex/archived_sessions/` (or under `CODEX_HOME`). It skips compressed rollouts (`.zst`).
 
-From each session it keeps the messages within 3 of one that names the pull request, its branch, or a changed file. From a session with no such message, it keeps only the user's messages.
+From each session it keeps the messages within 3 of one that names the pull request, its branch, or a changed file. From a session with no such message, it keeps only the user's messages. It leaves out sessions that name `add-pr-supplements` or `supplements.mjs`, since those ran or reviewed this skill.
 
 It does not read Grok Build, OpenCode, or Antigravity sessions, because their documentation does not describe how a message is stored.

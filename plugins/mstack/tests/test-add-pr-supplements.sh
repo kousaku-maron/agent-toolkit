@@ -157,7 +157,16 @@ cat >"$CLAUDE_PROJECTS/-work-app/s-quiet.jsonl" <<EOF
 {"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T04:00:00Z","message":{"role":"user","content":"QUIET-USER: make it faster."}}
 {"type":"assistant","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T04:01:00Z","message":{"role":"assistant","content":[{"type":"text","text":"QUIET-ASSISTANT: a long answer."}]}}
 EOF
+cat >"$CLAUDE_PROJECTS/-work-app/s-own-run.jsonl" <<EOF
+{"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-02T05:00:00Z","message":{"role":"user","content":"<command-name>/mstack:add-pr-supplements</command-name> $URL"}}
+{"type":"assistant","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-02T05:01:00Z","message":{"role":"assistant","content":[{"type":"text","text":"Drafting supplements for $URL and src/upload.js."}]}}
+EOF
 mkdir -p "$HOME/.codex/sessions/2026/12/02"
+cat >"$HOME/.codex/sessions/2026/12/02/rollout-2026-12-02-x4.jsonl" <<EOF
+{"timestamp":"2026-12-02T06:00:00Z","type":"session_meta","payload":{"id":"x4","cwd":"$SANDBOX/work/app","git":{"branch":"feature/retry-uploads"}}}
+{"timestamp":"2026-12-02T06:01:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"How good were the supplements on $URL?"}]}}
+{"timestamp":"2026-12-02T06:02:00Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"node scripts/supplements.mjs collect --pr 7"}}
+EOF
 cat >"$HOME/.codex/sessions/2026/12/02/rollout-2026-12-02-x2.jsonl" <<EOF
 {"timestamp":"2026-12-02T03:00:00Z","type":"session_meta","payload":{"id":"x2","cwd":"$SANDBOX/work/lib","git":{"branch":"main"}}}
 {"timestamp":"2026-12-02T03:01:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"What is open?"}]}}
@@ -201,7 +210,10 @@ check "a Codex session whose user names the PR URL is read" grep -q 'codex-rollo
 check "a Claude Code session with the PR URL only in tool output is skipped" test -z "$(grep 's-tool-url' <<<"$sessions")"
 check "a Codex session with the PR URL only in tool output is skipped" test -z "$(grep 'x2' <<<"$sessions")"
 check "a session naming a longer PR number is skipped" test -z "$(grep 's-longer-pr' <<<"$sessions")"
-check "the summary gives the size of the sessions" grep -qE 'sessions: [0-9]+ \([0-9]+ KB\)' "$SANDBOX/log"
+check "the summary gives the size of the sessions" grep -qE 'sessions: [0-9]+ \([0-9]+ KB,' "$SANDBOX/log"
+check "a session that ran the skill is skipped" test -z "$(grep 's-own-run' <<<"$sessions")"
+check "a session that ran supplements.mjs is skipped" test -z "$(grep 'x4' <<<"$sessions")"
+check "the summary counts the skipped runs of the skill" grep -q '2 left out as runs of this skill' "$SANDBOX/log"
 check "a session whose folder is gone is skipped" test -z "$(grep 's-gone' <<<"$sessions")"
 check "a session on another branch is skipped" test -z "$(grep 's-other' <<<"$sessions")"
 check "the same branch name in another repository is skipped" test -z "$(grep 's-lib' <<<"$sessions")"
