@@ -1,6 +1,7 @@
 # shellcheck shell=bash
-# Sourced by dev/run-all.sh and dev/check-repo.sh, so both see the same files
-# and the same test entry points. Run from the repository root.
+# Sourced by dev/run-all.sh, dev/check-repo.sh, and dev/select-tests.sh, so
+# they see the same files, test entry points, and shell scripts. Run from the
+# repository root.
 
 # repo_files: prints the files a commit would carry, one per line, sorted:
 # tracked plus untracked-but-not-ignored, or, outside a git work tree, every
@@ -23,3 +24,15 @@ repo_files() {
 # dev/, or a component's test in that component's tests/ folder.
 # shellcheck disable=SC2034 # read by the scripts that source this file
 TEST_ENTRY_RE='^(dev|(.+/)?tests)/test-[^/]+\.sh$'
+
+# is_shell_file <path>: true for a .sh name or a first line with a bash or sh
+# shebang. Reads the line with the read builtin, because check-repo asks this
+# of every file and a head and grep per file cost seconds on macOS.
+SHELL_SHEBANG_RE='^#!.*[/ ](ba)?sh([[:space:]]|$)'
+is_shell_file() {
+  local first=""
+  case "$1" in *.sh) return 0 ;; esac
+  [[ -f "$1" ]] || return 1
+  IFS= read -r first < "$1" 2>/dev/null || true
+  [[ "$first" =~ $SHELL_SHEBANG_RE ]]
+}
