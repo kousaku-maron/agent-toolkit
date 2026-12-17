@@ -37,20 +37,23 @@ config の `replies` で、どのコメントが worker を起こすかと、wor
 
 それぞれに `include` と `exclude` を書ける。どちらもコメント本文と照らす文字列のリスト。本文が `include` のどれかを含み（`include` がなければすべて）、`exclude` のどれも含まないコメントだけを数える。行コメントは、属するレビューの本文でも照らすので、レビューにだけ目印を書く AI レビュアーの行コメントも数える。数えないコメントは記録だけして、誰も起こさない。
 
-worker は各コメントへの答えを1つの種類に分け、書き手の分類が種類ごとの動きを決める。
+worker は数えたコメント1件に返信をちょうど1件書く。スレッドのコメントならそのスレッドへの返信、それ以外は会話欄のコメント。`machine` も `human` も同じ。
+
+1件のコメントに複数の指摘が入っていることがある。worker は指摘ごとに答えを1つの種類に分け、書き手の分類が種類ごとの動きを決める。
 
 | 種類 | いつ | `machine` の既定 | `human` の既定 |
 |---|---|---|---|
-| `summary` | イベントごと書き手ごとに1つ。その書き手のコメント全体に何をしたかのまとめ | `draft` | `draft` |
 | `fixed` | 指摘を直した | `draft` | `draft` |
 | `wont_fix` | 何も変えなかった。理由も書く | `draft` | `draft` |
 | `needs_owner` | オーナーの判断が要る | `draft` | `draft` |
 | `agree` | 同意やお礼だけのコメント | `none` | `react` |
 
+返信には指摘ごとに1行を書く。直したこととコミット、直さないことと理由、オーナーへの確認のどれか。返信全体をどうするかは、コメントの中でいちばん慎重な指摘の種類の値で決まる。慎重な順は `needs_owner`、`wont_fix`、`fixed`、`agree`。たとえば下の例の `machine` の設定では、直した指摘2つと `needs_owner` の指摘1つが入ったコメントには返信が1件だけ付き、それは pending レビューへの下書きになる。
+
 | 値 | worker がすること |
 |---|---|
 | `post` | 普通のコメントとして投稿する。レビュースレッドへの返信か、それ以外は会話欄のコメント。行コメントや Submit したレビューにはしない。投稿で残った pending レビューは、中身がすべて自分の投稿のときだけ消し、投稿したコメントを読み直して確かめる。オーナーの pending レビューがある間はスレッドへの返信がそこに入るので、そこに下書きし、そう報告する |
-| `draft` | スレッドへの返信は pending レビューに下書きする。それ以外の下書き（まとめ、会話欄のコメントやレビューへの返信）は worker の報告に書き、オーナーが投稿する |
+| `draft` | スレッドへの返信は pending レビューに下書きする。会話欄のコメントやレビューへの返信は worker の報告に書き、オーナーが投稿する |
 | `react` | thumbs-up のリアクションだけ。文章は書かない |
 | `none` | 何もしない |
 
@@ -60,14 +63,12 @@ worker は各コメントへの答えを1つの種類に分け、書き手の分
 replies:
   machine:
     include: ["<!-- example-ai-review -->"]   # この目印を書く AI レビュアーだけ
-    summary: post
     fixed: post
     wont_fix: post
     needs_owner: draft
     agree: none
   human:
     exclude: ["[no-bot]"]
-    summary: draft
     fixed: post
     wont_fix: draft
     needs_owner: draft
@@ -213,7 +214,7 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 
 期限が切れた hold は、`"kind": "hold_expired"`、`"action": "notify"` で、`pr` がなく、`"hold": {"repo", "target", "until", "held_at"}` を持つイベントになる。
 
-`detail` は `conflict` では `{}`、`comment` では `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`。`type` は `issue_comment`、`review`、`review_comment` のどれか。`class` は `machine` か `human`。`replies` は `{"summary", "fixed", "wont_fix", "needs_owner", "agree"}` で、それぞれ `post`、`draft`、`react`、`none` のどれか。`overrides` を当てた後の値。コメントの本文は写さない。worker が `gh` で読む。
+`detail` は `conflict` では `{}`、`comment` では `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`。`type` は `issue_comment`、`review`、`review_comment` のどれか。`class` は `machine` か `human`。`replies` は `{"needs_owner", "wont_fix", "fixed", "agree"}` で、それぞれ `post`、`draft`、`react`、`none` のどれか。`overrides` を当てた後の値。コメントの本文は写さない。worker が `gh` で読む。
 
 ## 状態ファイル
 

@@ -17,6 +17,8 @@
     state.py [--home DIR] ack-stop                                the owner has been told about stop.json
     state.py [--home DIR] unreported-stop                         exit 0 when stop.json is not reported yet
     state.py [--home DIR] show
+    state.py reply '<comment replies JSON>' <kind>...             prints what to do with one reply covering
+                                                                  findings of these kinds
 """
 import datetime
 import json
@@ -179,6 +181,19 @@ def ack_stop(state):
     return 0
 
 
+def reply(replies_json, kinds):
+    try:
+        replies = json.loads(replies_json)
+    except ValueError:
+        replies = None
+    unknown = [k for k in kinds if k not in crazy_diamond.REPLY_KINDS]
+    if not isinstance(replies, dict) or unknown or any(k not in replies for k in kinds):
+        return crazy_diamond.usage_exit(f"usage: state.py reply '<comment replies JSON>' <kind>...; "
+                                        f"kinds are {', '.join(crazy_diamond.REPLY_KINDS)}")
+    print(crazy_diamond.reply_for(replies, kinds))
+    return 0
+
+
 def load_config(home):
     try:
         return crazy_diamond.load_config(home)
@@ -192,6 +207,8 @@ def main(argv):
     if not rest:
         return crazy_diamond.usage_exit(USAGE)
     cmd, args = rest[0], rest[1:]
+    if cmd == "reply" and len(args) >= 2:
+        return reply(args[0], args[1:])
     if cmd == "next" and not args:
         cfg = load_config(home)
         state = crazy_diamond.State(cfg.state_dir)

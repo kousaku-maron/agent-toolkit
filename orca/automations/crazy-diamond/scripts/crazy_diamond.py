@@ -31,7 +31,8 @@ NOTIFY, IGNORE = "notify", "ignore"
 ACTIONS = ("merge_base", "fix_ci", "triage_comments", NOTIFY, IGNORE)  # or skill:<name>
 
 # How a worker answers a comment, by author class (machine: a GitHub Bot account; human: anyone else).
-REPLY_KINDS = ("summary", "fixed", "wont_fix", "needs_owner", "agree")
+# Most cautious first: a reply that covers several findings follows the first kind among them.
+REPLY_KINDS = ("needs_owner", "wont_fix", "fixed", "agree")
 REPLY_VALUES = ("post", "draft", "react", "none")
 MACHINE, HUMAN = "machine", "human"
 DEFAULT_REPLIES = {
@@ -251,6 +252,11 @@ def parse_replies(value, problems):
             problems.append(f"{name}: set at least one reply kind")
         overrides.append((norm_login(who) if "/" not in who else who.lower(), values))
     return Replies(classes=classes, overrides=tuple(overrides))
+
+
+def reply_for(replies, kinds):
+    """What to do with one reply covering findings of these kinds: the most cautious kind's value."""
+    return replies[min(kinds, key=REPLY_KINDS.index)]
 
 
 def load_config(home):
