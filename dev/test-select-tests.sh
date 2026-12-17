@@ -132,7 +132,7 @@ changed "a project skill whose name only starts like a bot's: the oracle skill's
 changed "a shell script in a bot's project skill: those tests, and macOS with the oracle skill's" \
   "$SKILL_A" "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" .claude/skills/bot-a-model/check.sh
 changed "a shell script known by its shebang: macOS too" dev/check-repo.sh dev/check-repo.sh .agents/skills/s/run
-UBUNTU_SHARDS=4 MACOS_SHARDS=4
+UBUNTU_SHARDS=4 MACOS_SHARDS=2
 for path in dev/run-all.sh .github/workflows/check.yml vscode-extensions/other/a newfolder/a; do
   changed "$path: everything, and macOS without orca/'s tests" "$ALL" "$MAC_ALL" orca/lib/install.py "$path"
 done

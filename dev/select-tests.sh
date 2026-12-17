@@ -27,11 +27,11 @@ set -euo pipefail
 #
 # Each system gets one shard per BUDGET of cost (run-all.sh --cost), at most
 # MAX shards and no more than the parts to run: a shard of ubuntu-latest's
-# four CPUs takes about 15s for its budget. A macOS runner has three slower
-# CPUs and an account runs at most five at once, so its budget is smaller and
-# its MAX lower.
+# four CPUs takes about 15s for its budget. An account runs at most five
+# macOS jobs at once, and with four shards a pull request's macOS jobs waited
+# for a runner until their 15-minute limit, so macOS gets two.
 UBUNTU_BUDGET=60 UBUNTU_MAX=10
-MACOS_BUDGET=30 MACOS_MAX=4
+MACOS_BUDGET=60 MACOS_MAX=2
 
 # scope_of <path>: prints the systems a change to <path> runs on, "linux" or
 # "both", then the prefixes of the entry points it runs, or "all" for a file
