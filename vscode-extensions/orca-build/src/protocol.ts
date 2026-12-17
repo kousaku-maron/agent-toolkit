@@ -1,36 +1,37 @@
 // Messages and rows shared by the extension and the sidebar webview. Types only.
-import type { PullRequest, SessionStatus } from "./model";
+/** An open PR, or a draft one. */
+export type PrState = "open" | "draft";
 
+/** A GitHub repository with PRs on screen. */
 export interface RepoRow {
   readonly kind: "repo";
   readonly key: string;
+  /** The repository's key (`host/owner/name`), which collapsing goes by. */
+  readonly repo: string;
   readonly label: string;
-  readonly path: string;
   readonly tooltip: string;
-  /** Whether its sessions are shown; undefined when it has none. */
-  readonly expanded: boolean | undefined;
-  /** While collapsed: the strongest marker among the hidden sessions, if any needs noticing. */
-  readonly summary: "running" | "unread" | undefined;
+  /** Whether its PRs are shown. */
+  readonly expanded: boolean;
 }
 
-export interface SessionRow {
-  readonly kind: "session";
+export interface PrRow {
+  readonly kind: "pr";
   readonly key: string;
+  /** The PR's title. */
   readonly label: string;
+  readonly number: number;
+  readonly state: PrState;
+  readonly url: string;
+  /** The worktree that has the PR's branch checked out. */
   readonly path: string;
-  readonly status: SessionStatus;
-  /** "now", "5m", "3h", "2d", or "" when unknown. */
-  readonly age: string;
   readonly tooltip: string;
   /** The worktree this window has open. */
   readonly current: boolean;
   /** Key of the repo row it sits under. */
   readonly parentKey: string;
-  /** Shown as a second line under the label. */
-  readonly pr?: PullRequest;
 }
 
-export type Row = RepoRow | SessionRow;
+export type Row = RepoRow | PrRow;
 
 export type ToWebview = {
   readonly type: "state";
@@ -42,15 +43,15 @@ export type ToWebview = {
 
 export type FromWebview =
   | { readonly type: "ready" }
+  /** Open the worktree at `path`. */
   | { readonly type: "open"; readonly path: string }
-  /** Collapse or expand the repo at `path`. */
-  | { readonly type: "toggle"; readonly path: string }
-  /** Open a session's PR in the browser. */
-  | { readonly type: "openPr"; readonly url: string };
+  /** Collapse or expand the repository with this key (RepoRow.repo). */
+  | { readonly type: "toggle"; readonly repo: string };
 
-/** `data-vscode-context` on a row; VS Code passes it to the right-click menu commands. */
+/** `data-vscode-context` on a PR row; VS Code passes it to the right-click menu commands. */
 export interface RowContext {
-  readonly webviewSection: Row["kind"];
+  readonly webviewSection: "pr";
   readonly path: string;
+  readonly url: string;
   readonly preventDefaultContextMenuItems: true;
 }

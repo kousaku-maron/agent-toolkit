@@ -22,7 +22,7 @@ function parse(stored: unknown): [string, Toggle][] {
   });
 }
 
-/** Repo paths whose sessions are hidden. Everything is expanded by default. */
+/** Keys of the GitHub repositories whose PRs are hidden. Everything is expanded by default. */
 export class CollapsedRepos {
   private readonly toggles: GlobalRecords<Toggle>;
 
@@ -33,13 +33,13 @@ export class CollapsedRepos {
     this.toggles = store.open(KEY, parse, (a, b) => a.at - b.at);
   }
 
-  get paths(): ReadonlySet<string> {
-    return new Set([...this.toggles.read()].filter(([, t]) => t.collapsed).map(([path]) => path));
+  get keys(): ReadonlySet<string> {
+    return new Set([...this.toggles.read()].filter(([, t]) => t.collapsed).map(([key]) => key));
   }
 
-  async toggle(path: string): Promise<void> {
-    const last = this.toggles.read().get(path);
+  async toggle(key: string): Promise<void> {
+    const last = this.toggles.read().get(key);
     // Always later than the click it replaces, also when the clock was set back.
-    await this.toggles.set(path, { collapsed: !last?.collapsed, at: Math.max(this.now(), (last?.at ?? 0) + 1) });
+    await this.toggles.set(key, { collapsed: !last?.collapsed, at: Math.max(this.now(), (last?.at ?? 0) + 1) });
   }
 }

@@ -2,90 +2,48 @@
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-Orca のリポジトリと AI セッションを VS Code のサイドバーに並べる拡張機能。
+自分の開いている PR を VS Code のサイドバーに並べ、その PR の worktree を開く拡張機能。
 
-Activity Bar の「Orca Build」を開くと、Orca に登録したリポジトリと、その下にワーカーの作業（worktree と会話）が並ぶ。セッションを押すと、その worktree のフォルダを VS Code で開く。
+Activity Bar の「Orca Build」を開くと、自分が作った開いている PR のうち、ブランチをこのマシンの worktree が出しているものが、GitHub のリポジトリごとに並ぶ。PR を押すと、その worktree のフォルダを VS Code で開く。
+
+Pull Requests ビュー、その通知、設定の説明は日本語（文字は `src/ui-text.ts` と `package.json` にある）。
 
 ゲーミング PC（WSL）で動く VS Code サーバーに入れて、MacBook から Remote Tunnels でつないで使う前提の workspace 拡張機能（`extensionKind: ["workspace"]`）。マーケットプレイスには出さない。
 
 ## 画面
 
-Grok Build（旧 Cursor の Cloud Agent）の左サイドバーの Repositories をお手本にした、平らな一覧（WebviewView）。
+Grok Build（旧 Cursor の Cloud Agent）の左サイドバーの Repositories 一覧をまねた、平らな一覧（WebviewView）。
 
 ```
-ORCA BUILD: REPOSITORIES                    ⟳
- 🗀  pstack-out-of-tree
- •   Poteto mode task                      1d
- •   trial-linux-verify-pr30               1d
- 🗀  orca-build
- ◌   Vscode extension orca sidebar        46m   ← 今のウィンドウで開いている worktree は塗られる
+ORCA BUILD: PULL REQUESTS                   ⟳
+ 🗀  agent-toolkit
+ ⎇   サイドバーに PR を並べる               ← このウィンドウで開いている worktree が選ばれる
+ ⎇   トンネルの再起動を直す                 （下書き: 灰色のアイコン）
+ 🗀  sample-app
+ ⎇   決済のテストを準備する
 ```
 
-- リポジトリ行: 線のフォルダアイコン（codicon `folder`）＋名前。`orca repo list --json` の順。
-- セッション行: 印＋題名、右端に最終活動からの経過（`now` / `5m` / `3h` / `2d`）。`orca worktree ps --json` のうち、そのリポジトリの AI セッションを新しく動いた順に、リポジトリ行の直後に並べる。開閉や字下げはなく、印はフォルダアイコンと同じ列に並ぶ。
-- 行の印:
+- リポジトリの行: 線のフォルダのアイコン（codicon `folder`）と GitHub のリポジトリの名前。ツールチップに `owner/name`（GitHub Enterprise ならホストも）。出す PR があるリポジトリだけ出る。並びは、Orca の順（`orca repo list --json`、その中は各リポジトリの worktree の順）で最初に出てくる worktree の順。
+- PR の行: 状態で形と色が変わるアイコン（開いていれば緑の codicon `git-pull-request`、下書きなら灰色の `git-pull-request-draft`。GitHub の色で、色を付けるのはアイコンだけ）と PR のタイトル。新しい PR が上。行には PR の番号も GitHub のアイコンも出さない。ツールチップにタイトル、番号と状態、ブランチ、worktree の場所。
+- 出す PR: `gh` がログインしているユーザーが作った、開いている PR（下書きを含む）のうち、head のブランチをこのマシンの worktree が出しているもの。出さない: レビューを頼まれた PR、マージ・クローズした PR、どの worktree もブランチを出していない PR。PR の無い AI セッションも出さない（Orca で見る）。
+- 見る worktree: `orca worktree ps --json` の、このマシンの git の worktree（本体のチェックアウトも含む。Bot のホーム、アーカイブしたもの、別ホストのものは除く）と、pstack のラッパーの worktree（下の「pstack のラッパー」）。
+- 結びつけ方: worktree の GitHub のリポジトリは、そのフォルダで `gh repo view` が選ぶもの。PR のリポジトリ（フォークからの PR なら head のリポジトリ）がそれと同じで、PR の head のブランチが worktree のブランチなら、その worktree の PR。git は 1 つのクローンで同じブランチを 2 つの worktree に出せないので一意に決まる。同じ PR に 2 か所から届くとき（チームのリポジトリも Orca に登録したラッパーの worktree、または 2 つのクローン）も 1 回だけ、Orca の順で先のほうに出す。
+- 最初の読み込みが終わるまでは、回転するアイコンと読み込み中の文を出し、ビューの上端に VS Code の進捗バーも出す。右上の ⟳ で読み直したときも進捗バーを出す（自動の読み直しでは出さない）。
+- 開いた直後は、前回最後まで読めた一覧をすぐ出し、Orca と GitHub の答えがそろったら差し替える。前回の一覧は拡張機能の `globalStorage` のフォルダの `last-list.json` に置く（`globalState` は保存のたびに全ウィンドウに知らせるので使わない）。
+- 読み込みに失敗したら、エラーのアイコン付きの赤い文と、右上の ⟳ で読み直せる案内を出す。`gh` が無いときや GitHub への問い合わせが失敗したときは、一覧の下に理由を出し、前に見つけた PR は残す。
+- 出すものが無いときは、手元に worktree がある自分の開いている PR は無い、と出す。
+- 色・フォント・大きさは VS Code のテーマの変数（`--vscode-*`）に従う。ライトテーマでも読める。
 
-| 印 | 意味 | 判定（`orca worktree ps --json` の行） |
-|---|---|---|
-| 回転するアイコン（codicon `loading`） | 動作中 | `status === "working"`、または `agents[].state` のどれかが `"working"` |
-| 青い点 | 未読 | 動作中でなく `unread === true` |
-| 灰色の点 | 終了 | それ以外（`status` が `inactive` / `done`、エージェントが `done` か無し） |
-| なし | — | pstack のラッパーの worktree。Orca からは状態が分からないので印を出さない（下の「pstack のラッパー」） |
+## PR の探し方
 
-- 出さないもの: Bot のホーム（`botHome: true`。`~/.orca/bots` 配下の `folder-workspace`）、アーカイブ済み（`isArchived`）、別ホストのもの（`hostId` が `local` 以外）、エージェントのいない本体のチェックアウト（`isMainWorktree` で `agents` が空）。
-- 行にマウスを載せると、ブランチ・場所・最後の依頼・最後の返事がツールチップに出る。
-- 最初の読み込みが終わるまでは、回転するアイコンと「Orca を読み込んでいます…」を出し、ビューの上端に VS Code の進捗バーも出す。右上の ⟳ で読み直すときも進捗バーが出る（自動の読み直しでは出さない）。
-- 開いた直後は、前回うまく読めた一覧をすぐ出し、裏で読み直して新しい一覧に置き換える。置き換わるまでは進捗バーが出たままで、前回の一覧がまだ無いときだけ上の読み込み中の表示になる。前回の一覧は拡張の `globalStorage` のフォルダの `last-tree.json` に置く（`globalState` は保存のたびに全ウィンドウへ通知が飛び、同じ時間帯に保存した他のキーを巻き込むので使わない）。
-- 読み込みに失敗したら、エラーのアイコン付きの赤い文と、「右上の ⟳ で読み直せます。」を出す。
-- 色・フォント・大きさは VS Code のテーマ変数（`--vscode-*`）に従う。ライトテーマでも読める。
-
-## セッションの題名
-
-Orca のセッション行の題名は、その worktree でいちばん最近のエージェント（`agents[].updatedAt` が最大のもの、無ければ `stateStartedAt`）の会話から、次の順で決める。pstack のラッパーの worktree も、それを作った会話から同じ順で決める（下の「pstack のラッパー」）。
-
-1. **エージェントの題名**: Claude Code や Codex が会話に自動で付けた題名。会話が進むと変わることがあるので、読み直しのたびに最新を読む。
-   - Claude Code: 会話記録 `~/.claude/projects/<作業フォルダの英数字以外を - にしたもの>/<セッション ID>.jsonl`（`CLAUDE_CONFIG_DIR` があればそちら）の、最後の `{"type":"ai-title","aiTitle":…}`。Orca のエージェント（`agents[].orcaSessionId`）とは、会話の最初の依頼にある「Your Orca session ID is: orca_session_id:<id>」で結ぶ。同じ ID の記録が複数あれば新しいもの。
-   - Codex: `~/.codex/state_<n>.sqlite`（`CODEX_HOME` があればそちら）の `threads.title`。Orca のエージェントとは、`first_user_message` の中の同じ一文で結ぶ。VS Code の拡張ホストの `node:sqlite` で読む（読めなければ無いものとして扱う）。
-2. **Orca Build が作った題名**: 1 が無い会話は、バックグラウンドでログイン済みの `claude` CLI に短い題名を作らせる。モデルは既定で Haiku、effort は既定で `low`。設定 `orcaBuild.titleModel` と `orcaBuild.titleEffort` で変えられる。一度作ったら固定し、あとから 1 が付けば 1 を出す。
-3. **会話の冒頭**: 1 も 2 もまだ無い間（作っている最中、失敗、設定でオフ）は、会話名 `conversationName`、無ければ最初の依頼を 1 行・40 文字までに縮めたもの。
-4. **worktree 名**: 会話が見つからないとき（エージェントのいない worktree など）だけ、worktree の `displayName`。
-
-Bot が付けた作業名（`taskTitle` / `displayName`）は題名には使わず、ツールチップに出す。
-
-2 の作り方:
-
-- 入力は最初の依頼（Orca の前置きの `=== TASK ===` より後）と、あれば最後の返事。どちらも 2000 文字で切る。プロンプトは [`prompts/session-title.md`](prompts/session-title.md)。
-- 作った題名は VS Code の `globalState` に、セッション（`agents[].orcaSessionId`、無ければ `address`。ラッパーの worktree は作った会話の `claude:<セッション ID>` / `codex:<スレッド ID>`）ごとに保存し、一度作ったら変えない。読み直しのたびに呼び直さない。モデルや effort の設定を変えても、作り済みの題名は作り直さず、変えた後の設定はまだ題名の無いセッションにだけ使う。
-- `claude` の出力は、最初の行から全体を囲む引用符と「題名:」を外し、40 文字で切って使う。題名の一部のかっこ（例「（WSL2移行後）」）は残す。
-- 失敗（ログインしていない、タイムアウト、空の出力など）も記録し、1 時間は同じセッションで再試行しない。
-- 同時に 1 本だけ、順番に作る。1 本 60 秒で打ち切る。終わったら（タイムアウトでも）`claude` のプロセスグループごと終わらせる。
-- `claude` は Orca や他のセッションと混ざらないように、次の形で動かす:
-  - 毎回作る空の一時フォルダで動かし、終わったら消す。
-  - 環境変数から `ORCA_*` と `CLAUDE*`（ログインの場所を示す `CLAUDE_CONFIG_DIR` は残す）を除く。VS Code が Orca の端末から起動されていても、その Orca や Claude Code のセッションにつながらない。
-  - `-p --no-session-persistence`: 会話を保存しないので、再開できるセッションとして残らない。
-  - `--restricted --tools ""`: ユーザー・プロジェクトの設定（フックやプラグイン）を読まず、道具も使わせない。
-  - `--strict-mcp-config --disable-slash-commands`: MCP サーバーもスキルも読まない。
-  - `--system-prompt`: 既定のプロンプトの代わりに上のプロンプトを使う。
-  - `--bare` はもっと絞れるが、API キーしか受け付けず、ログイン済みのアカウントでは動かないので使わない。
-- ツールチップには、題名の出どころ（エージェントの題名・Orca Build が作った題名・会話の冒頭）と、作業名・会話名・worktree 名・ブランチが出る。
-- 1 がある会話には作らない。Orca には何も書き戻さない。会話記録とデータベースは読むだけ。
-- 作った結果は「出力」パネルの「Orca Build」に出る（かかった秒数、失敗の理由）。
+- GitHub のホストごとに 1 回の `gh api graphql` で、ログインしているユーザーの開いている PR を聞く（`viewer.pullRequests(states: OPEN)`、新しい 100 件）。
+- worktree のリポジトリは `gh repo view` で、リモートの設定（`git config --get-regexp '^(remote|url)\.'` の出力）ごとに 1 回だけ聞く。GitHub のリポジトリでないフォルダは黙って飛ばす。
+- ホストには 5 分ごとに聞き直し、まだ聞いていないリポジトリとブランチの組を worktree が出したとき（新しい worktree やブランチの切り替え）はすぐ聞く。⟳ でもすぐ聞く。ビューが隠れている間は聞かない。Orca は 5 秒ごとに読み直す（`orcaBuild.refreshIntervalSeconds`）。
+- 結果はメモリにだけ持つ。GitHub にも Orca にも書かない。
 
 ## pstack のラッパー
 
-Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`）があると、`<リポジトリ>/<名前>` を本体のチェックアウトとみなし、その `git worktree list --porcelain` の worktree をリポジトリの下に AI セッションと同じ形で並べる。本体のチェックアウト自身、`prunable` のもの、Orca のセッションとして既に出ているパスは出さない。Orca には何も登録しない。
-
-- ラッパーのリポジトリ自身の本体（main / master）の行は、エージェントがいても出さない。そこで動くエージェントはラッパーの worktree で作業していて、その worktree の行が別にあるため。ラッパー以外のリポジトリの本体の行の扱いは上のとおり。
-- 題名は、その worktree を `git worktree add` で作った会話から、上の「セッションの題名」と同じ順（エージェントの題名 → Orca Build が作った題名 → 最初の依頼の冒頭）で決める。作った会話が見つからなければフォルダ名。ブランチやコミットからは作らない。
-- ツールチップには作った会話（例「Claude Code の会話 f2d7329f（2026-12-03）」）、元のフォルダ名、ブランチ（detached なら `detached HEAD (<短い SHA>)`）、パス、最初の依頼が出る。
-  - 読む記録: Claude Code はラッパーの根元で始めた会話（`~/.claude/projects/<根元のパスの英数字以外を - にしたもの>/*.jsonl`、`CLAUDE_CONFIG_DIR` があればそちら）、Codex は根元で始めたセッション（`~/.codex/sessions/` と `archived_sessions/`、`CODEX_HOME` があればそちら）。読むだけで書かない。
-  - コマンドは `cd`・`git -C`・`$HOME`・`~`（サブシェルや `{ }`、`if` / `for` の中も）だけを追って追加先を決める。ほかの変数で決まる場所は分からないものとして扱う。
-  - 同じパスに `git worktree add` した会話が複数あれば、今の worktree を作った会話（worktree の `.git` が書かれる前のいちばん新しい追加。分からなければいちばん早い追加）。消して同じパスに作り直した worktree に、前の会話の題名が付かない。
-  - 会話記録は追記しかされないので、ファイルごとに読んだ位置を覚え、大きくなった分だけを読む。Codex の記録は先頭行でラッパーで始めた会話か確かめてから読み、一覧は 30 秒使い回す。
-- クリック・右クリックは Orca のセッションと同じ。
-- 印は出さない。行は題名（またはフォルダ名）と経過時間だけ。閉じたリポジトリ行の右端の印にも数えない。
-- 経過時間は、最終更新時刻（worktree の git の index・HEAD・reflog と、ファイル・フォルダの mtime の新しいほう）から出す。
-- 重くしないため、ファイルの走査は `.git`・`node_modules`・`dist`・`build` などを飛ばし、1 回 4000 項目・深さ 8 まで。`git worktree list` と走査の結果は 30 秒使い回す（5 秒ごとの読み直しでは使い回した結果を出す）。
+Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`）があれば、`<リポジトリ>/<名前>` を本体のチェックアウトとみなし、その `git worktree list --porcelain` の worktree（本体のチェックアウトを含み、`prunable` は除く）をそのリポジトリの worktree として扱う。Orca には何も登録しない。チームのリポジトリのクローンが Orca にも登録されていても、PR は 1 回だけ出る。
 
 `.pstack-wrapper` が無いリポジトリは、設定 `orcaBuild.wrappedRepos` に「リポジトリのパス → 本体のフォルダ」を書く:
 
@@ -97,7 +55,7 @@ Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`�
 
 ## 制限モード（信頼していないフォルダ）でも動く
 
-セッションを開くと、まだ信頼していないフォルダは VS Code の制限モード（Restricted Mode）で開く。この拡張機能は `capabilities.untrustedWorkspaces.supported: true` を宣言しているので、制限モードでも止められず、サイドバーに Orca Build が残る。開いたフォルダの中身は読まず、実行するのはマシン単位の設定（`orcaBuild.orcaPath`、`orcaBuild.wrappedRepos`、`orcaBuild.claudePath`。ワークスペースの設定では変えられない）で決まる `orca`・`git`・`claude` だけなので、制限モードで動かしても開いたフォルダからは何も実行されない。差分の比較先は開いたフォルダの git を読むので、信頼するまで動かない。
+worktree を開くと、まだ信頼していないフォルダは VS Code の制限モード（Restricted Mode）で開く。この拡張機能は `capabilities.untrustedWorkspaces.supported: true` を宣言しているので、制限モードでも止められず、サイドバーに Orca Build が残る。開いたフォルダの中身は読まず、実行するのはマシン単位の設定（`orcaBuild.orcaPath`。ワークスペースの設定では変えられない）で決まる `orca` と、`git`・`gh` だけなので、制限モードで動かしても開いたフォルダからは何も実行されない。差分の比較先は開いたフォルダの git を読むので、信頼するまで動かない。
 
 ## 差分の比較先（ステータスバー）
 
@@ -239,14 +197,13 @@ GitHub Pull Requests を入れていて、そのファイルにもあちらの�
 
 ## 操作
 
-- セッションをクリック: その worktree を開く。既定は今のウィンドウで開き直す（設定 `orcaBuild.openIn`）。
+- PR をクリック: その worktree を開く。既定は今のウィンドウで開き直す（設定 `orcaBuild.openIn`）。
   - 前回の一覧に残っていて、もう無い worktree をクリックしたときは、フォルダが無いというエラーを出し、あわせて読み直す。新しい一覧が届けばその行は消える。
-- リポジトリ（フォルダ）の行をクリック: その下のセッション（pstack のラッパーの worktree も含む）を隠す／出す。行のどこを押してもよい。開いているときは開いたフォルダ（codicon `folder-opened`）、閉じているときは閉じたフォルダ（codicon `folder`）。矢印は出さない。
-  - 閉じたリポジトリは覚えていて、読み直しでも、ウィンドウの開き直し（worktree を開いたときの再読み込みを含む）でも閉じたまま。VS Code の `globalState`（リポジトリのパスで識別）に保存するので、ウィンドウをまたいで同じ。最初はすべて開いている。
-  - 閉じていても、中に動作中・未読のセッションがあれば、フォルダの行の右端に小さな印（回転・青い点のうち強いほう）が出る。pstack のラッパーの worktree は数えない。
-- キーボード: ↑↓ で行を移動、Home / End で先頭・末尾。リポジトリ行では ← で閉じる、→ で開く（開いていれば最初のセッションへ）、Enter / Space で切り替え。セッション行では Enter / Space で開く、← で親のリポジトリ行へ。
-- 右クリック: 「Open in This Window」「Open in New Window」「Add Folder to Workspace」（マルチルートに足す）。リポジトリの行でも使え、本体のチェックアウトを開く。
-- 右上の ⟳: 今すぐ読み直す。
+- リポジトリ（フォルダ）の行をクリック: その下の PR を隠す／出す。行のどこを押してもよい。開いているときは開いたフォルダ（codicon `folder-opened`）、閉じているときは閉じたフォルダ（codicon `folder`）。矢印は出さない。
+  - 閉じたリポジトリは覚えていて、読み直しでも、ウィンドウの開き直し（worktree を開いたときの再読み込みを含む）でも閉じたまま。VS Code の `globalState`（`ホスト/owner/name` で識別）に保存するので、ウィンドウをまたいで同じ。最初はすべて開いている。
+- キーボード: ↑↓ で行を移動、Home / End で先頭・末尾。リポジトリ行では ← で閉じる、→ で開く（開いていれば最初の PR へ）、Enter / Space で切り替え。PR の行では Enter / Space で開く、← で親のリポジトリ行へ。
+- PR を右クリック: 「Open in This Window」「Open in New Window」「Add Folder to Workspace」（マルチルートに足す）「Open Pull Request in Browser」。
+- 右上の ⟳: 今すぐ Orca を読み直し、GitHub にも聞き直す。
 
 開く URI: 拡張機能は `file://<worktree のパス>` を `vscode.openFolder` に渡す。トンネル接続中、この拡張機能はリモートの拡張機能ホスト（`--transformURIs` 付きで起動される）で動き、VS Code が外へ出す `file://` を今の接続先の `vscode-remote://<authority><パス>`（例: `vscode-remote://tunnel+gaming-pc/home/...`）に書き換える。逆に入ってくる `vscode-remote://` は `file://` に書き換えられるので、拡張機能からは authority が見えない。結果として、ウィンドウには今の接続先を引き継いだ `vscode-remote://` の URI が届き、ローカルでは `file://` のまま開く。
 
@@ -256,12 +213,8 @@ GitHub Pull Requests を入れていて、そのファイルにもあちらの�
 |---|---|---|
 | `orcaBuild.orcaPath` | `orca` | `orca` コマンドの場所。既定のまま PATH に無いときは `~/.config/orca/cli/bin/orca` も試す。見つからないときはビューに案内が出る。マシン単位の設定（リモートでは「Remote」タブで設定する） |
 | `orcaBuild.wrappedRepos` | `{}` | pstack のラッパーのように、リポジトリの中に本体のチェックアウトがあるときの「リポジトリのパス → 本体のフォルダ」。`.pstack-wrapper` があれば不要。マシン単位の設定 |
-| `orcaBuild.generateTitles` | `true` | Claude Code や Codex の題名が無い会話に、`claude` で短い題名を作る。オフの間は会話の冒頭を出す。マシン単位の設定 |
-| `orcaBuild.claudePath` | `claude` | 題名を作る `claude` コマンドの場所。既定のまま PATH に無いときは `~/.local/bin/claude` も試す。マシン単位の設定 |
-| `orcaBuild.titleModel` | `haiku` | 題名を作るモデル。`claude --model` にそのまま渡す（`haiku`・`sonnet` などの別名か正式名）。マシン単位の設定 |
-| `orcaBuild.titleEffort` | `low` | 題名を作るときの `claude --effort`。`low` / `medium` / `high` / `xhigh` / `max`。`default` なら渡さず claude に任せる。マシン単位の設定 |
-| `orcaBuild.refreshIntervalSeconds` | `5` | ビューが見えている間、何秒ごとに読み直すか。`0` で自動更新しない |
-| `orcaBuild.openIn` | `sameWindow` | クリックで開くウィンドウ。`sameWindow` / `newWindow` |
+| `orcaBuild.refreshIntervalSeconds` | `5` | ビューが見えている間、何秒ごとに Orca を読み直すか。`0` で自動更新しない。GitHub には 5 分ごと、新しい worktree やブランチはすぐ聞く |
+| `orcaBuild.openIn` | `sameWindow` | PR をクリックしたときに worktree を開くウィンドウ。`sameWindow` / `newWindow` |
 
 ## ゲーミング PC の VS Code サーバーに入れる
 
@@ -298,28 +251,27 @@ cd vscode-extensions/orca-build  # agent-toolkit の根元から
 npm ci
 npm run typecheck          # 型チェック（src・単体テスト・統合テスト）
 npm run lint               # ESLint
-npm test                   # 単体テスト（JSON のパース、行の組み立て、読み直し、HTML の CSP、URI、CLI 呼び出し）
+npm test                   # 単体テスト（JSON のパース、PR の取得と結びつけ、行の組み立て、読み直し、HTML の CSP、URI、CLI 呼び出し）
 npm run test:integration   # VS Code を落として拡張機能ホストで動かす（画面が無い環境では xvfb-run -a を前に付ける）
 npm run package            # orca-build.vsix を作る
 ```
 
-統合テストは `test/fixtures` の JSON を出す偽の `orca` を使い、本物の Orca には触らない。
+統合テストは `test/fixtures` の JSON を出す偽の `orca` と偽の `gh` を使い、本物の Orca にも GitHub にも触らない。
 
 構成:
 
-- `src/model.ts` — `orca` の JSON のパース、印の判定、ツリーの組み立て（`vscode` に依存しない）
+- `src/model.ts` — `orca` の JSON をリポジトリと worktree にパースする（`vscode` に依存しない）
+- `src/pr.ts` — `gh` に、ユーザーの開いている PR と各 worktree の GitHub のリポジトリを聞く（`vscode` に依存しない）
+- `src/list.ts` — worktree と PR を結んで一覧にする（`vscode` に依存しない）
 - `src/rows.ts` — サイドバーに出す平らな行の組み立て（`vscode` に依存しない）
 - `src/store.ts` — `orca` を読み直し、変わったときだけ知らせる（`vscode` に依存しない）
+- `src/savedlist.ts` — 最後まで読めた一覧をファイルに残す（`vscode` に依存しない）
 - `src/html.ts` — Webview の HTML（CSP と nonce）
 - `src/uri.ts` — 開くフォルダの URI の組み立て（`vscode` に依存しない）
 - `src/orca.ts` — `orca` コマンドの実行
 - `src/wrapper.ts` — pstack のラッパーの worktree の一覧（`vscode` に依存しない）
-- `src/transcripts.ts` — Claude Code・Codex の会話記録から、worktree を作った会話と最初の依頼を探す（`vscode` に依存しない）
-- `src/titles.ts` — 作った題名の保存と、1 本ずつの生成の順番待ち（`vscode` に依存しない）
-- `src/claude.ts` — `claude` CLI を 1 回だけ動かす（`vscode` に依存しない）
-- `prompts/session-title.md` — 題名を作るプロンプト
 - `src/collapsed.ts` — 閉じたリポジトリの記憶（`vscode` に依存しない）
-- `src/globalrecords.ts` — 題名と閉じたリポジトリを `globalState` に項目ごとに保存し、VS Code があとから古い値に戻しても失わない（`vscode` に依存しない）
+- `src/globalrecords.ts` — 閉じたリポジトリを `globalState` に項目ごとに保存し、VS Code があとから古い値に戻しても失わない（`vscode` に依存しない）
 - `src/view.ts` — WebviewViewProvider
 - `src/webview/main.ts` — Webview の中で行を描き、マウス・キーボードを扱う（`media/sidebar.css` と合わせて dist に入る）
 - `src/search/diff.ts` — `git diff -U0` と追跡外のファイルから、変わった行を読む（`vscode` に依存しない）

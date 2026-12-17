@@ -1,4 +1,4 @@
-// Loads the tree from orca and tells listeners when it changed. No `vscode` import.
+// Loads the worktrees from orca and tells listeners when they changed. No `vscode` import.
 import type { RepoNode } from "./model";
 import { OrcaNotFoundError } from "./orca";
 import { UI } from "./ui-text";
@@ -7,33 +7,21 @@ export interface TreeSource {
   loadTree(): Promise<RepoNode[]>;
 }
 
-/** Shown instead of rows: a failed load, or "no repositories". */
-export interface Message {
-  readonly kind: "error" | "empty";
-  readonly text: string;
-}
-
 export interface Snapshot {
   readonly nodes: readonly RepoNode[];
-  readonly message: Message | undefined;
+  /** Why the last load failed. */
+  readonly error: string | undefined;
   /** True from construction until the first load settles (success or failure). */
   readonly loading: boolean;
 }
 
-export class SessionsStore {
-  private snapshot: Snapshot;
+export class WorktreeStore {
+  private snapshot: Snapshot = { nodes: [], error: undefined, loading: true };
   private signature = "";
   private inFlight: Promise<void> | undefined;
   private readonly listeners = new Set<(s: Snapshot) => void>();
 
-  /** `saved` is shown (still `loading`) until the first load settles; `onLoaded` gets the nodes of each successful load. */
-  constructor(
-    private source: TreeSource,
-    saved: readonly RepoNode[] = [],
-    private readonly onLoaded: (nodes: readonly RepoNode[]) => void = () => {},
-  ) {
-    this.snapshot = { nodes: saved, message: undefined, loading: true };
-  }
+  constructor(private source: TreeSource) {}
 
   get current(): Snapshot {
     return this.snapshot;
@@ -57,28 +45,15 @@ export class SessionsStore {
   private async load(): Promise<void> {
     let next: Snapshot;
     try {
-      const nodes = await this.source.loadTree();
-      this.onLoaded(nodes);
-      next = {
-        nodes,
-        message: nodes.length === 0 ? { kind: "empty", text: UI.noRepos } : undefined,
-        loading: false,
-      };
+      next = { nodes: await this.source.loadTree(), error: undefined, loading: false };
     } catch (error) {
-      next = {
-        nodes: [],
-        message: {
-          kind: "error",
-          text:
-            error instanceof OrcaNotFoundError
-              ? UI.orcaNotFound(error.command)
-              : UI.cannotRead(error instanceof Error ? error.message : String(error)),
-        },
-        loading: false,
-      };
+      const text =
+        error instanceof OrcaNotFoundError
+          ? UI.orcaNotFound(error.command)
+          : UI.cannotRead(error instanceof Error ? error.message : String(error));
+      next = { nodes: [], error: text, loading: false };
     }
-    // Ages ("3m") change every minute, so the minute is part of the signature.
-    const signature = JSON.stringify([next, Math.floor(Date.now() / 60_000)]);
+    const signature = JSON.stringify(next);
     if (signature === this.signature) return;
     this.signature = signature;
     this.snapshot = next;

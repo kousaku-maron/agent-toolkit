@@ -1,26 +1,22 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { readFile } from "node:fs/promises";
 import * as vscode from "vscode";
 import { expandHome, OrcaCli } from "./orca";
-import { parseEffort, runClaude } from "./claude";
 import { CollapsedRepos } from "./collapsed";
 import { ChangesView } from "./changes/view";
 import { CommentsController } from "./comments/controller";
 import { DiffBaseController } from "./diffbase/controller";
 import { GlobalStore } from "./globalrecords";
-import { applyPrs, PrLookup, prTargets } from "./pr";
-import { readSavedTree, SavedTree } from "./savedtree";
-import { SessionsStore, type TreeSource } from "./store";
-import { applyTitles, TitleGenerator, titleRequests, withAgentTitles } from "./titles";
+import { PrLookup } from "./pr";
+import { readSavedList, SavedList } from "./savedlist";
+import { WorktreeStore, type TreeSource } from "./store";
 import { UI } from "./ui-text";
 import { folderUriParts } from "./uri";
-import { SessionsView } from "./view";
-import { ConversationIndex } from "./transcripts";
+import { PullRequestsView } from "./view";
 import { SearchController } from "./search/controller";
 import { ViewedController } from "./viewed/controller";
 import { ViewedMarks } from "./viewed/store";
-import { WrappedWorktrees } from "./wrapper";
+import { addWrappedWorktrees } from "./wrapper";
 
 type OpenMode = "sameWindow" | "newWindow" | "addToWorkspace";
 
@@ -29,10 +25,6 @@ function config() {
   return {
     orcaPath: c.get<string>("orcaPath", "orca"),
     wrappedRepos: c.get<Record<string, string>>("wrappedRepos", {}),
-    claudePath: c.get<string>("claudePath", "claude"),
-    titleModel: c.get<string>("titleModel", "haiku"),
-    titleEffort: c.get<string>("titleEffort", "low"),
-    generateTitles: c.get<boolean>("generateTitles", true),
     refreshIntervalSeconds: c.get<number>("refreshIntervalSeconds", 5),
     openIn: c.get<OpenMode>("openIn", "sameWindow"),
   };
@@ -47,10 +39,18 @@ function expandKeys(map: Record<string, string>): Record<string, string> {
   );
 }
 
-/** Right-click menu commands get the row's `data-vscode-context`. */
-function contextPath(arg: unknown): string | undefined {
-  const path = typeof arg === "object" && arg !== null ? (arg as { path?: unknown }).path : undefined;
-  return typeof path === "string" ? path : undefined;
+/** Right-click menu commands get the row's `data-vscode-context` (RowContext). */
+function contextField(arg: unknown, key: "path" | "url"): string | undefined {
+  const value = typeof arg === "object" && arg !== null ? (arg as Record<string, unknown>)[key] : undefined;
+  return typeof value === "string" ? value : undefined;
+}
+
+function isHttpsUrl(url: string | undefined): url is string {
+  try {
+    return url !== undefined && new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 async function openFolder(path: string | undefined, mode: OpenMode, onMissing: () => void): Promise<void> {
@@ -78,9 +78,8 @@ async function openFolder(path: string | undefined, mode: OpenMode, onMissing: (
 }
 
 export interface OrcaBuildApi {
-  readonly store: SessionsStore;
-  readonly view: SessionsView;
-  readonly titles: TitleGenerator;
+  readonly store: WorktreeStore;
+  readonly view: PullRequestsView;
   readonly prs: PrLookup;
   readonly diffBase: DiffBaseController;
   readonly viewed: ViewedController;
@@ -90,60 +89,22 @@ export interface OrcaBuildApi {
 }
 
 export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
-  // Titles come from the agents' own logs: Orca agents' conversations, and the conversation that made a wrapper worktree.
-  const conversations = new ConversationIndex();
-  const wrappers = new WrappedWorktrees(Date.now, (root) => conversations.creators(root));
   const source = (): TreeSource => {
     const cli = new OrcaCli(config().orcaPath);
-    return {
-      loadTree: async () =>
-        withAgentTitles(await wrappers.augment(await cli.loadTree(), expandKeys(config().wrappedRepos)), (cwd, ref) =>
-          conversations.orcaTitle(cwd, ref),
-        ),
-    };
+    return { loadTree: async () => addWrappedWorktrees(await cli.loadTree(), expandKeys(config().wrappedRepos)) };
   };
-  const savedFile = join(context.globalStorageUri.fsPath, "last-tree.json");
-  const savedTree = new SavedTree(savedFile);
-  const store = new SessionsStore(source(), readSavedTree(savedFile), (nodes) => savedTree.save(nodes));
+  const store = new WorktreeStore(source());
   const open = (path: string | undefined, mode: OpenMode) => openFolder(path, mode, () => void store.refresh());
-
-  // Titles for conversations the agent has not titled, made by claude one at a time.
-  const promptPath = vscode.Uri.joinPath(context.extensionUri, "prompts", "session-title.md").fsPath;
-  const log = vscode.window.createOutputChannel("Orca Build", { log: true });
-  context.subscriptions.push(log);
-  const globalStore = new GlobalStore(context.globalState);
-  const titles = new TitleGenerator(globalStore, async (request) => {
-    const started = Date.now();
-    try {
-      // Read per call: a changed model or effort applies to titles not made yet, never to stored ones.
-      const { claudePath, titleModel, titleEffort } = config();
-      const options = { model: titleModel, effort: parseEffort(titleEffort) };
-      const output = await runClaude(claudePath, await readFile(promptPath, "utf8"), request, options);
-      log.info(`title for ${request.key} (${options.model}${options.effort ? `, effort ${options.effort}` : ""}) in ${((Date.now() - started) / 1000).toFixed(1)}s: ${output.trim()}`);
-      return output;
-    } catch (error) {
-      log.warn(`title for ${request.key} failed after ${((Date.now() - started) / 1000).toFixed(1)}s: ${error}`);
-      throw error;
-    }
-  });
-  const requestTitles = () => {
-    if (!config().generateTitles) return;
-    titles.request(titleRequests(store.current.nodes));
-  };
-
   const prs = new PrLookup();
-
-  const view = new SessionsView(
+  const savedFile = join(context.globalStorageUri.fsPath, "last-list.json");
+  const view = new PullRequestsView(
     context.extensionUri,
     store,
-    new CollapsedRepos(globalStore),
+    prs,
+    new CollapsedRepos(new GlobalStore(context.globalState)),
+    { groups: readSavedList(savedFile), file: new SavedList(savedFile) },
     (path) => void open(path, config().openIn),
-    (nodes) => applyPrs(applyTitles(nodes, (key) => titles.title(key)), (path, branch) => prs.pr(path, branch)),
-    (nodes, visible, collapsed) => prs.request(prTargets(nodes, visible, collapsed)),
   );
-  store.onChange(requestTitles);
-  titles.onChange(() => view.post());
-  prs.onChange(() => view.post());
 
   let timer: NodeJS.Timeout | undefined;
   const schedule = () => {
@@ -152,7 +113,11 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
     if (!(seconds > 0)) return;
     timer = setTimeout(
       async () => {
-        if (view.visible) await store.refresh();
+        if (view.visible) {
+          await store.refresh();
+          // An unchanged Orca list draws nothing, so the PRs' own five minutes are checked here.
+          view.requestPrs();
+        }
         schedule();
       },
       Math.max(1, seconds) * 1000,
@@ -160,27 +125,29 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
   };
 
   context.subscriptions.push(
-    vscode.window.registerWebviewViewProvider(SessionsView.id, view),
+    vscode.window.registerWebviewViewProvider(PullRequestsView.id, view),
     { dispose: () => clearTimeout(timer) },
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("orcaBuild.orcaPath") || e.affectsConfiguration("orcaBuild.wrappedRepos")) {
-        wrappers.clear();
         store.setSource(source());
         void store.refresh();
       }
       if (e.affectsConfiguration("orcaBuild.refreshIntervalSeconds")) schedule();
-      if (e.affectsConfiguration("orcaBuild.generateTitles")) requestTitles();
     }),
-    vscode.commands.registerCommand("orcaBuild.refresh", () => view.refreshWithProgress()),
-    vscode.commands.registerCommand("orcaBuild.openSessionInSameWindow", (arg: unknown) =>
-      open(contextPath(arg), "sameWindow"),
+    vscode.commands.registerCommand("orcaBuild.refresh", () => view.reload()),
+    vscode.commands.registerCommand("orcaBuild.openWorktreeInSameWindow", (arg: unknown) =>
+      open(contextField(arg, "path"), "sameWindow"),
     ),
-    vscode.commands.registerCommand("orcaBuild.openSessionInNewWindow", (arg: unknown) =>
-      open(contextPath(arg), "newWindow"),
+    vscode.commands.registerCommand("orcaBuild.openWorktreeInNewWindow", (arg: unknown) =>
+      open(contextField(arg, "path"), "newWindow"),
     ),
-    vscode.commands.registerCommand("orcaBuild.addSessionToWorkspace", (arg: unknown) =>
-      open(contextPath(arg), "addToWorkspace"),
+    vscode.commands.registerCommand("orcaBuild.addWorktreeToWorkspace", (arg: unknown) =>
+      open(contextField(arg, "path"), "addToWorkspace"),
     ),
+    vscode.commands.registerCommand("orcaBuild.openPullRequest", async (arg: unknown) => {
+      const url = contextField(arg, "url");
+      if (isHttpsUrl(url)) await vscode.env.openExternal(vscode.Uri.parse(url));
+    }),
   );
 
   const marks = new ViewedMarks(context.workspaceState);
@@ -192,7 +159,7 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
   context.subscriptions.push(diffBase, viewed, search, comments, changes, vscode.window.registerWebviewViewProvider(ChangesView.id, changes));
 
   schedule();
-  return { store, view, titles, prs, diffBase, viewed, search, changes, comments };
+  return { store, view, prs, diffBase, viewed, search, changes, comments };
 }
 
 export function deactivate(): void {}

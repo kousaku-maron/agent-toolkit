@@ -1,23 +1,17 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
-import { renderHtml, SESSIONS_BODY } from "./html";
+import type { CollapsedRepos } from "./collapsed";
+import { LIST_BODY, renderHtml } from "./html";
+import { pullRequestList, type PrGroup } from "./list";
+import type { PrLookup, PrTarget } from "./pr";
 import type { FromWebview, ToWebview } from "./protocol";
 import { buildRows } from "./rows";
-import type { CollapsedRepos } from "./collapsed";
-import type { RepoNode } from "./model";
-import type { SessionsStore } from "./store";
+import type { SavedList } from "./savedlist";
+import type { WorktreeStore } from "./store";
+import { UI } from "./ui-text";
 
-function isHttpsUrl(url: unknown): url is string {
-  if (typeof url !== "string") return false;
-  try {
-    return new URL(url).protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
-export class SessionsView implements vscode.WebviewViewProvider {
-  static readonly id = "orcaBuild.sessions";
+export class PullRequestsView implements vscode.WebviewViewProvider {
+  static readonly id = "orcaBuild.pullRequests";
 
   private view: vscode.WebviewView | undefined;
   /** Last state sent to the webview (read by the integration test). */
@@ -25,15 +19,15 @@ export class SessionsView implements vscode.WebviewViewProvider {
 
   constructor(
     private readonly extensionUri: vscode.Uri,
-    private readonly store: SessionsStore,
+    private readonly store: WorktreeStore,
+    private readonly prs: PrLookup,
     private readonly collapsed: CollapsedRepos,
+    /** Shown until the first load settles, then replaced by each complete list. */
+    private readonly saved: { readonly groups: readonly PrGroup[]; readonly file: SavedList },
     private readonly onOpen: (path: string) => void,
-    /** Last touches before drawing, e.g. generated titles over conversation names. */
-    private readonly decorate: (nodes: readonly RepoNode[]) => readonly RepoNode[] = (n) => n,
-    /** Called on every draw: new rows, a repo collapsed or expanded, and the view shown again (its webview reloads). */
-    private readonly onDraw: (nodes: readonly RepoNode[], visible: boolean, collapsed: ReadonlySet<string>) => void = () => {},
   ) {
     store.onChange(() => this.post());
+    prs.onChange(() => this.post());
   }
 
   get visible(): boolean {
@@ -51,13 +45,12 @@ export class SessionsView implements vscode.WebviewViewProvider {
       styleUri: view.webview.asWebviewUri(vscode.Uri.joinPath(dist, "sidebar.css")).toString(),
       codiconUri: view.webview.asWebviewUri(vscode.Uri.joinPath(dist, "codicons", "codicon.css")).toString(),
       lang: "ja",
-      body: SESSIONS_BODY,
+      body: LIST_BODY,
     });
     view.webview.onDidReceiveMessage((message: FromWebview) => {
       if (message.type === "ready") this.post();
       else if (message.type === "open" && typeof message.path === "string") this.onOpen(message.path);
-      else if (message.type === "toggle" && typeof message.path === "string") void this.toggle(message.path);
-      else if (message.type === "openPr" && isHttpsUrl(message.url)) void vscode.env.openExternal(vscode.Uri.parse(message.url));
+      else if (message.type === "toggle" && typeof message.repo === "string") void this.toggle(message.repo);
     });
     view.onDidChangeVisibility(() => {
       if (view.visible) void this.store.refresh();
@@ -69,22 +62,56 @@ export class SessionsView implements vscode.WebviewViewProvider {
 
   /** Reloads with VS Code's progress bar over this view. Periodic and visibility refreshes stay silent. */
   refreshWithProgress(): Promise<void> {
-    return Promise.resolve(vscode.window.withProgress({ location: { viewId: SessionsView.id } }, () => this.store.refresh()));
+    return Promise.resolve(
+      vscode.window.withProgress({ location: { viewId: PullRequestsView.id } }, async () => {
+        await this.store.refresh();
+        await this.prs.idle();
+      }),
+    );
   }
 
-  /** Collapses or expands a repo, remembers it, and redraws without reloading from orca. */
-  async toggle(repoPath: string): Promise<void> {
-    await this.collapsed.toggle(repoPath);
+  /** The ⟳ button: asks orca and gh again now, whatever is cached. */
+  reload(): Promise<void> {
+    this.prs.expire();
+    this.post();
+    return this.refreshWithProgress();
+  }
+
+  /** Collapses or expands a repo, remembers it, and redraws without reloading. */
+  async toggle(repoKey: string): Promise<void> {
+    await this.collapsed.toggle(repoKey);
     this.post();
   }
 
-  /** Redraws from the last loaded data (no orca call). */
+  /** Redraws from the last loaded data, and asks gh for what is due. */
   post(): void {
-    const nodes = this.decorate(this.store.current.nodes);
-    const { message, loading } = this.store.current;
+    const { nodes, error, loading: orcaLoading } = this.store.current;
+    const targets = this.targets();
+    const loading = orcaLoading || !this.prs.answered(targets);
+    const fresh = pullRequestList(nodes, this.prs);
+    const prErrors = this.prs.errors(targets);
+    if (!loading && !error && prErrors.length === 0) this.saved.file.save(fresh);
+    const groups = loading && fresh.length === 0 ? this.saved.groups : fresh;
     const currentPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    this.lastState = { type: "state", rows: buildRows(nodes, Date.now(), currentPath, this.collapsed.paths), message, loading };
+    const rows = buildRows(groups, currentPath, this.collapsed.keys);
+    const errorText = error ?? (prErrors.length > 0 ? prErrors.join("\n") : undefined);
+    const message: ToWebview["message"] = errorText
+      ? { kind: "error", text: errorText }
+      : !loading && rows.length === 0
+        ? { kind: "empty", text: UI.noPrs }
+        : undefined;
+    this.lastState = { type: "state", rows, message, loading };
     void this.view?.webview.postMessage(this.lastState);
-    this.onDraw(this.store.current.nodes, this.visible, this.collapsed.paths);
+    this.requestPrs();
+  }
+
+  /** Asks gh for what is due while the view is visible; a changed answer redraws. */
+  requestPrs(): void {
+    if (this.visible) this.prs.request(this.targets());
+  }
+
+  /** Every worktree with a branch: the ones that can have a PR. */
+  private targets(): PrTarget[] {
+    return this.store.current.nodes.flatMap((n) => n.worktrees.flatMap((w) => (w.branch ? [{ path: w.path, branch: w.branch }] : [])));
   }
 }

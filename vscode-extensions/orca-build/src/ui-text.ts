@@ -1,43 +1,29 @@
-// The Japanese text the Repositories view and its notifications show. Every Japanese UI string of
+// The Japanese text the Pull Requests view and its notifications show. Every Japanese UI string of
 // the extension lives here (and in package.json), so dev/japanese-allowlist.txt names one file.
 // No `vscode` import: the webview bundles it too.
 
-import type { SessionStatus } from "./model";
+import type { PrState } from "./protocol";
 
-export type StatusKey = Exclude<SessionStatus, "none">;
-
-export const STATUS: Readonly<Record<StatusKey, string>> = { running: "動作中", unread: "未読", done: "終了" };
+/** GitHub's own words for a PR's state. */
+export const PR_STATE_TEXT: Readonly<Record<PrState, string>> = { open: "Open", draft: "Draft" };
 
 export const UI = {
-  loading: "Orca を読み込んでいます…",
+  loading: "Orca と GitHub を読み込んでいます…",
   reloadHint: "右上の ⟳ で読み直せます。",
-  noRepos: "Orca にリポジトリがありません。Orca でリポジトリを追加してください。",
+  noPrs: "手元に worktree がある、自分の開いている PR はありません。",
   orcaNotFound: (command: string) => `orca コマンドが見つかりません（${command}）。設定 orcaBuild.orcaPath に orca の絶対パスを入れてください。`,
   cannotRead: (message: string) => `Orca を読めませんでした: ${message}`,
+  ghNotFound: "gh コマンドが見つかりません。GitHub CLI を入れて gh auth login してください。",
+  ghFailed: (host: string, message: string) => `${host} から PR を読めませんでした: ${message}`,
+  ghRepoFailed: (message: string) => `gh で worktree の GitHub のリポジトリを調べられませんでした: ${message}`,
   folderMissing: (path: string) => `フォルダがありません（worktree が消された可能性があります）: ${path}`,
   alreadyOpen: (path: string) => `すでに開いています: ${path}`,
 
-  /** Screen-reader label of a session row, and of a repo row that holds sessions in that state. */
-  rowStatus: (label: string, status: StatusKey) => `${label}、${STATUS[status]}`,
-  repoSummary: (label: string, status: StatusKey) => `${label}、中に${STATUS[status]}あり`,
-
-  /** Session tooltip. */
-  nameWithStatus: (name: string, status: StatusKey) => `${name}（${STATUS[status]}）`,
-  conversation: (madeWorktree: boolean) => (madeWorktree ? "この worktree を作った会話" : "会話"),
-  titleByAgent: (agent: string, of: string) => `題名は ${agent} が${of}に付けたもの`,
-  titleGenerated: (of: string) => `題名は、${of}の最初の依頼と最後の返事から Orca Build が claude で作ったもの`,
-  titleOpening: (of: string) => `題名は${of}の冒頭（エージェントの題名も生成した題名もまだ無い）`,
-  createdBy: (origin: string) => `作った会話: ${origin}`,
-  task: (name: string) => `作業名: ${name}`,
-  conversationName: (name: string) => `会話名: ${name}`,
-  branch: (name: string) => `ブランチ: ${name}`,
-  path: (path: string) => `場所: ${path}`,
-  request: (text: string) => `依頼: ${text}`,
-  lastReply: (text: string) => `最後の返事: ${text}`,
-
-  /** A pstack wrapper worktree, which Orca does not know. */
-  wrapperOrigin: (agent: string, id: string, date: string | undefined) => `${agent} の会話 ${id}${date ? `（${date}）` : ""}`,
-  wrapperNote: "pstack のラッパーの worktree。Orca に無いので状態の印は出さない（経過時間はファイルの最終更新から）",
+  /** PR row tooltip. */
+  prTooltip: (pr: { number: number; title: string; state: PrState; branch: string }, path: string) =>
+    [`${pr.title}`, `#${pr.number}（${PR_STATE_TEXT[pr.state]}）`, `ブランチ: ${pr.branch}`, `worktree: ${path}`].join("\n"),
+  /** Screen-reader label of a PR row. */
+  prLabel: (title: string, number: number, state: PrState) => `${title}、PR #${number} ${PR_STATE_TEXT[state]}`,
 
   /** Errors that reach the view through cannotRead or a notification. */
   orcaNotJson: "orca の出力が JSON ではありません",
@@ -47,6 +33,4 @@ export const UI = {
   orcaCommandMissing: (command: string) => `orca コマンドが見つかりません: ${command}`,
   orcaFailed: (args: string, detail: string) => `orca ${args} が失敗しました: ${detail}`,
   notAbsolute: (path: string) => `worktree のパスが絶対パスではありません: ${path}`,
-  claudeTimeout: (seconds: number) => `claude が ${seconds} 秒で終わらなかった`,
-  claudeExit: (code: number | null, stderr: string) => `claude が終了コード ${code} で終わった: ${stderr}`,
 } as const;

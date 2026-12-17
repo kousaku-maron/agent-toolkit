@@ -16,8 +16,8 @@ export interface HtmlParts {
 /** Shown until the first load settles. */
 export const LOADING_TEXT = UI.loading;
 
-/** The Repositories view's body: rows are drawn by dist/webview.js. The message starts as the loading line, so the view is not blank before the first state. */
-export const SESSIONS_BODY = `<div id="list" role="tree" tabindex="0" aria-label="Repositories"></div>
+/** The Pull Requests view's body: rows are drawn by dist/webview.js. The message starts as the loading line, so the view is not blank before the first state. */
+export const LIST_BODY = `<div id="list" role="tree" tabindex="0" aria-label="Pull Requests"></div>
 <p id="message"><span class="codicon codicon-loading spin" aria-hidden="true"></span> ${LOADING_TEXT}</p>`;
 
 /** The Explorer section's body: drawn by dist/changes.js. */

@@ -21,7 +21,7 @@ describe("OrcaCli", () => {
     );
     const tree = await new OrcaCli(orca).loadTree();
     expect(tree.map((n) => n.repo.name)).toEqual(["alpha", "beta", "gamma"]);
-    expect(tree[0]!.sessions).toHaveLength(3);
+    expect(tree[0]!.worktrees).toHaveLength(4);
   });
 
   it("surfaces the JSON error envelope even on a non-zero exit", async () => {

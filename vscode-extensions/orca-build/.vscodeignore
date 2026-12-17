@@ -6,7 +6,6 @@
 !dist/changes.css
 !dist/codicons/**
 !resources/**
-!prompts/**
 !package.json
 !README.md
 !LICENSE*

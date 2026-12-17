@@ -1,5 +1,6 @@
 import * as assert from "node:assert/strict";
-import { appendFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import Mocha from "mocha";
 import * as vscode from "vscode";
@@ -23,202 +24,108 @@ async function until<T>(get: () => T | undefined, what: string): Promise<T> {
 }
 
 const summary = (rows: readonly Row[]) =>
-  rows.map((r) => (r.kind === "repo" ? `[${r.label}]` : `${r.label} (${r.status})`));
+  rows.map((r) => (r.kind === "repo" ? `[${r.label}]` : `${r.label} (${r.state})`));
+
+const sandbox = () => process.env.ORCA_BUILD_SANDBOX ?? "";
+const ghQueries = () => readFileSync(join(sandbox(), "gh-queries"), "utf8").trim().split("\n").length;
 
 function tests(): void {
   suite("Orca Build", () => {
-    test("the sidebar webview gets repos and sessions from orca", async () => {
+    test("the sidebar lists the user's open PRs whose branch a worktree has, each once", async () => {
       const api = await activate();
-      await vscode.commands.executeCommand("orcaBuild.sessions.focus");
-      const state = await until(() => (api.view.lastState?.rows.length ? api.view.lastState : undefined), "rows");
+      await vscode.commands.executeCommand("orcaBuild.pullRequests.focus");
+      const state = await until(() => (api.view.lastState?.loading === false && api.view.lastState.rows.length ? api.view.lastState : undefined), "rows");
       assert.equal(api.view.visible, true);
-      assert.deepEqual(summary(state.rows), [
-        "[alpha]",
-        // No agent title yet and titles off: the conversation's opening.
-        "ログイン画面の不具合を直して (unread)",
-        // The title Claude Code gave the conversation, found by its Orca session ID; never the bot's task name.
-        "Claude が付けた題名 (running)",
-        // No agent: the worktree name.
-        "Old task (done)",
-        "[beta]",
-        "main で作業 (running)",
-        "[gamma]",
-        // The wrapper's own main checkout row is not shown; its worktree shows the opening of the conversation that made it.
-        "[wrapped]",
-        "WORKTREE-TASK: 決済のテストを準備する (none)",
-      ]);
-      const running = state.rows.find((r) => r.label === "Claude が付けた題名");
-      assert.deepEqual(running?.kind === "session" ? running.pr : undefined, {
-        number: 18,
-        title: "機能 X を追加する",
-        url: "https://github.com/me/alpha/pull/18",
-        state: "merged",
-      });
-      assert.match(running?.tooltip ?? "", /題名は Claude Code が会話に付けたもの[\s\S]*作業名: 機能 X の実装/);
-      const wrapped = state.rows.at(-1);
-      assert.match(wrapped?.tooltip ?? "", /作った会話: Claude Code の会話 0f1e2d3c[\s\S]*worktree: feature-x[\s\S]*ブランチ: feature\/x[\s\S]*依頼: WORKTREE-TASK[\s\S]*印は出さない/);
+      // Newest first. Not shown: the PR without a worktree, and the branch without a PR. feature-x is listed by
+      // both the wrapper and the clone's own Orca repo, and shows once.
+      assert.deepEqual(summary(state.rows), ["[wrapped]", "下書きの PR (draft)", "決済のテストを準備する (open)"]);
+      const feature = state.rows.at(-1);
+      assert.ok(feature?.kind === "pr");
+      assert.equal(feature.path, join(sandbox(), "wrapped", "worktrees", "feature-x"));
+      assert.equal(feature.url, "https://github.com/me/wrapped/pull/1");
+      assert.match(feature.tooltip, /#1（Open）\nブランチ: feature\/x\nworktree: /);
+      assert.equal(state.rows[0]?.tooltip, "me/wrapped");
       assert.equal(state.message, undefined);
-      assert.equal(state.loading, false);
     });
 
     test("collapses a repo, keeps it collapsed across refreshes, and expands it again", async () => {
       const api = await activate();
-      await vscode.commands.executeCommand("orcaBuild.sessions.focus");
-      const alpha = await until(
-        () => api.view.lastState?.rows.find((r) => r.kind === "repo" && r.label === "alpha"),
-        "alpha row",
-      );
-      await api.view.toggle(alpha.path);
+      await vscode.commands.executeCommand("orcaBuild.pullRequests.focus");
+      const repo = await until(() => api.view.lastState?.rows.find((r) => r.kind === "repo"), "repo row");
+      const key = repo.repo;
+      await api.view.toggle(key);
       try {
         await vscode.commands.executeCommand("orcaBuild.refresh");
-        const rows = api.view.lastState?.rows ?? [];
-        assert.deepEqual(summary(rows).slice(0, 2), ["[alpha]", "[beta]"]);
-        assert.deepEqual(rows[0], { ...alpha, expanded: false, summary: "running" });
+        assert.deepEqual(api.view.lastState?.rows, [{ ...repo, expanded: false }]);
       } finally {
-        await api.view.toggle(alpha.path);
+        await api.view.toggle(key);
       }
-      assert.equal(api.view.lastState?.rows[1]?.label, "ログイン画面の不具合を直して");
+      assert.equal(api.view.lastState?.rows.length, 3);
     });
 
-    test("looks PRs up with gh only for the sessions on screen", async () => {
+    test("asks gh at once for a new branch, but only while the sidebar is visible", async () => {
       const api = await activate();
-      const sandbox = process.env.ORCA_BUILD_SANDBOX ?? "";
-      const queries = () => readFileSync(join(sandbox, "gh-queries"), "utf8").trim().split("\n");
-      const prTitle = (path: string) => {
-        const row = api.view.lastState?.rows.find((r) => r.kind === "session" && r.path === path);
-        return row?.kind === "session" ? row.pr?.title : undefined;
-      };
-      const focus = () => vscode.commands.executeCommand("orcaBuild.sessions.focus");
-      const hide = async () => {
+      const app = join(sandbox(), "wrapped", "app");
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: app, stdio: "ignore" });
+      const extra = join(sandbox(), "gh-extra-prs.json");
+      const title = (t: string) => api.view.lastState?.rows.some((r) => r.label === t) || undefined;
+      const focus = () => vscode.commands.executeCommand("orcaBuild.pullRequests.focus");
+      await focus();
+      await until(() => title("決済のテストを準備する"), "the first PRs");
+      await api.prs.idle();
+      const before = ghQueries();
+      writeFileSync(
+        extra,
+        JSON.stringify([
+          {
+            number: 4,
+            title: "あとから作った PR",
+            url: "https://github.com/me/wrapped/pull/4",
+            isDraft: false,
+            createdAt: "2026-12-04T00:00:00Z",
+            headRefName: "feature/later",
+            repository: { nameWithOwner: "me/wrapped" },
+            headRepository: { nameWithOwner: "me/wrapped" },
+          },
+        ]),
+      );
+      const later = join(sandbox(), "wrapped", "worktrees", "later");
+      try {
         await vscode.commands.executeCommand("workbench.view.explorer");
         await until(() => (api.view.visible ? undefined : true), "the sidebar to hide");
-      };
-      const list = join(sandbox, "worktree-ps.json");
-      const before = readFileSync(list, "utf8");
-      const feature = join(sandbox, "wrapped", "worktrees", "feature-x");
-      const onBranch = async (branch: string) => {
-        const json = JSON.parse(before);
-        json.result.worktrees.push({ workspaceKind: "git", worktreeId: "wt-x", repoId: "repo-wrapped", hostId: "local", path: feature, branch });
-        writeFileSync(list, JSON.stringify(json));
-        await vscode.commands.executeCommand("orcaBuild.refresh");
-      };
-      const toggleWrapped = () => api.view.toggle(join(sandbox, "wrapped"));
-
-      await focus();
-      await until(() => (prTitle(feature) === "PR of feature/x" ? true : undefined), "the PR row");
-      assert.deepEqual(queries(), ["feature/x"]);
-      try {
-        await toggleWrapped();
-        await onBranch("collapsed");
+        git("worktree", "add", "-q", "-b", "feature/later", later);
+        await api.store.refresh();
         await api.prs.idle();
-        assert.deepEqual(queries(), ["feature/x"]);
-        await toggleWrapped();
-        await until(() => (prTitle(feature) === "PR of collapsed" ? true : undefined), "the PR after expanding");
-        assert.deepEqual(queries(), ["feature/x", "collapsed"]);
-
-        await hide();
-        await onBranch("hidden");
-        await api.prs.idle();
-        assert.deepEqual(queries(), ["feature/x", "collapsed"]);
+        assert.equal(ghQueries(), before);
         await focus();
-        await until(() => (prTitle(feature) === "PR of hidden" ? true : undefined), "the PR after showing the sidebar");
-        assert.deepEqual(queries(), ["feature/x", "collapsed", "hidden"]);
+        await until(() => title("あとから作った PR"), "the new PR");
+        assert.equal(ghQueries(), before + 1);
       } finally {
-        writeFileSync(list, before);
+        rmSync(extra);
+        git("worktree", "remove", "--force", later);
         await focus();
         await vscode.commands.executeCommand("orcaBuild.refresh");
       }
+      assert.equal(title("あとから作った PR"), undefined);
     });
 
     test("a repo collapsed and expanded again within 0.2 seconds stays expanded", async () => {
       const api = await activate();
-      const alpha = await until(
-        () => api.view.lastState?.rows.find((r) => r.kind === "repo" && r.label === "alpha"),
-        "alpha row",
-      );
+      const repo = await until(() => api.view.lastState?.rows.find((r) => r.kind === "repo"), "repo row");
+      const key = repo.repo;
       // Past the saves of earlier tests.
       await new Promise((r) => setTimeout(r, 500));
-      await api.view.toggle(alpha.path);
+      await api.view.toggle(key);
       await new Promise((r) => setTimeout(r, 150));
-      await api.view.toggle(alpha.path);
+      await api.view.toggle(key);
       const seen = new Set<boolean>();
       for (let i = 0; i < 40; i++) {
         api.view.post();
-        const row = api.view.lastState?.rows.find((r) => r.path === alpha.path);
-        if (row?.kind === "repo") seen.add(row.expanded !== false);
+        const row = api.view.lastState?.rows.find((r) => r.key === repo.key);
+        if (row?.kind === "repo") seen.add(row.expanded);
         await new Promise((r) => setTimeout(r, 10));
       }
       assert.deepEqual([...seen], [true]);
-    });
-
-    test("generates a title once for rows the agent has not titled, and prefers an agent title that arrives later", async () => {
-      const api = await activate();
-      await vscode.commands.executeCommand("orcaBuild.sessions.focus");
-      await until(() => api.view.lastState?.rows.length || undefined, "rows");
-      const config = vscode.workspace.getConfiguration("orcaBuild");
-      // The user collapses and expands a repo while titles are made. Those saves share globalState with the titles,
-      // and VS Code hands a window its own older save back some 200 ms later (see src/globalrecords.ts).
-      const alpha = api.view.lastState?.rows.find((r) => r.kind === "repo" && r.label === "alpha");
-      assert.ok(alpha);
-      const seen: (string | undefined)[] = [];
-      const watch = setInterval(() => {
-        const title = api.titles.title("s-unread");
-        if (title !== seen.at(-1)) seen.push(title);
-      }, 5);
-      const toggles = (async () => {
-        for (let i = 0; i < 20; i++) {
-          await api.view.toggle(alpha.path);
-          await new Promise((r) => setTimeout(r, 150));
-        }
-      })();
-      await config.update("generateTitles", true, vscode.ConfigurationTarget.Global);
-      try {
-        await toggles;
-        await api.titles.idle();
-        assert.deepEqual(seen, ["生成した題名"], "a title that was made never goes away");
-        const row = await until(
-          () => api.view.lastState?.rows.find((r) => r.kind === "session" && r.label === "生成した題名"),
-          "generated title",
-        );
-        assert.match(row.tooltip, /Orca Build が claude で作った[\s\S]*会話名: ログイン画面の不具合を直して[\s\S]*worktree: me\/fix-y/);
-        assert.equal(api.titles.title("s-unread"), "生成した題名");
-
-        // The wrapper worktree's title is made from the conversation that made it.
-        const worktree = await until(
-          () => api.view.lastState?.rows.find((r) => r.kind === "session" && r.label === "決済テストの準備"),
-          "worktree title",
-        );
-        assert.match(worktree.tooltip, /作った会話の最初の依頼と最後の返事から Orca Build が claude で作った[\s\S]*Claude Code の会話 0f1e2d3c[\s\S]*worktree: feature-x/);
-        await api.titles.idle();
-        // A row Claude Code titled is never generated for.
-        assert.ok(api.view.lastState?.rows.some((r) => r.label === "Claude が付けた題名"));
-        assert.equal(api.titles.title("s-running"), undefined);
-
-        // Claude Code titles the wrapper's conversation later: its title wins over the generated one.
-        const log = join(process.env.ORCA_BUILD_SANDBOX ?? "", "claude-config", "projects");
-        const wrapperLog = readdirSync(log, { recursive: true, encoding: "utf8" }).find((f) => f.endsWith("0f1e2d3c-aaaa-bbbb-cccc-000000000000.jsonl"));
-        assert.ok(wrapperLog);
-        appendFileSync(join(log, wrapperLog), `${JSON.stringify({ type: "ai-title", aiTitle: "後から付いた Claude の題名" })}\n`);
-        await vscode.commands.executeCommand("orcaBuild.refresh");
-        assert.ok(api.view.lastState?.rows.some((r) => r.label === "後から付いた Claude の題名"));
-        const args = readFileSync(join(process.env.ORCA_BUILD_SANDBOX ?? "", "claude-args"), "utf8");
-        // Defaults: Haiku with effort low.
-        assert.match(args, /-p --model haiku --effort low --no-session-persistence --restricted/);
-
-        // Changing the model or effort must not remake a title that exists.
-        await config.update("titleModel", "sonnet", vscode.ConfigurationTarget.Global);
-        await config.update("titleEffort", "high", vscode.ConfigurationTarget.Global);
-        await vscode.commands.executeCommand("orcaBuild.refresh");
-        await api.titles.idle();
-        assert.equal(api.titles.title("s-unread"), "生成した題名");
-        assert.equal(readFileSync(join(process.env.ORCA_BUILD_SANDBOX ?? "", "claude-args"), "utf8"), args);
-      } finally {
-        clearInterval(watch);
-        await toggles;
-        await config.update("generateTitles", false, vscode.ConfigurationTarget.Global);
-        await config.update("titleModel", undefined, vscode.ConfigurationTarget.Global);
-        await config.update("titleEffort", undefined, vscode.ConfigurationTarget.Global);
-      }
     });
 
     test("explains a missing orca command in the view", async () => {
@@ -241,13 +148,13 @@ function tests(): void {
       await activate();
       const open = vscode.workspace.workspaceFolders?.[0];
       assert.ok(open);
-      await vscode.commands.executeCommand("orcaBuild.openSessionInSameWindow", rowContext(open.uri.fsPath));
+      await vscode.commands.executeCommand("orcaBuild.openWorktreeInSameWindow", rowContext(open.uri.fsPath));
       assert.equal(vscode.workspace.workspaceFolders?.[0]?.uri.toString(), open.uri.toString());
     });
 
     test("refuses to open a folder that does not exist", async () => {
       await activate();
-      await vscode.commands.executeCommand("orcaBuild.openSessionInNewWindow", rowContext("/nonexistent/worktree"));
+      await vscode.commands.executeCommand("orcaBuild.openWorktreeInNewWindow", rowContext("/nonexistent/worktree"));
     });
 
     test("diff base: PR changes by default, then Off and Unpushed", async () => {
@@ -571,7 +478,7 @@ function tests(): void {
 }
 
 function rowContext(path: string): RowContext & { webview: string } {
-  return { webview: "orcaBuild.sessions", webviewSection: "session", path, preventDefaultContextMenuItems: true };
+  return { webview: "orcaBuild.pullRequests", webviewSection: "pr", path, url: "https://github.com/me/wrapped/pull/1", preventDefaultContextMenuItems: true };
 }
 
 export function run(): Promise<void> {
