@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { buildTree, parseRepoList, parseSessions, type RepoNode } from "./model";
+import { buildTree, parseRepoList, parseWorktrees, type RepoNode } from "./model";
 import { UI } from "./ui-text";
 
 /** `orca` could not be started at all (not installed / wrong path). */
@@ -52,9 +52,9 @@ export class OrcaCli {
   async loadTree(): Promise<RepoNode[]> {
     const [repos, worktrees] = await Promise.all([
       this.runWithFallback(["repo", "list", "--json"]),
-      // ps caps its page by default; ask for all rows so no session goes missing.
+      // ps caps its page by default; ask for all rows so no worktree goes missing.
       this.runWithFallback(["worktree", "ps", "--json", "--limit", "1000"]),
     ]);
-    return buildTree(parseRepoList(repos), parseSessions(worktrees));
+    return buildTree(parseRepoList(repos), parseWorktrees(worktrees));
   }
 }

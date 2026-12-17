@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CollapsedRepos, type Memento } from "../../src/collapsed";
-import { GlobalStore } from "../../src/globalrecords";
-import type { TitleRequest } from "../../src/model";
-import { TitleGenerator } from "../../src/titles";
+import { entriesOf, GlobalStore } from "../../src/globalrecords";
 
 type Value = Readonly<Record<string, unknown>>;
 
@@ -18,7 +16,7 @@ class GlobalState {
   private readonly windows: { copy: Value }[] = [];
   private notice: NodeJS.Timeout | undefined;
 
-  window(title = "題名") {
+  window(note = "メモ") {
     const window = { copy: this.disk };
     this.windows.push(window);
     let sending: Promise<void> | undefined;
@@ -41,10 +39,17 @@ class GlobalState {
       },
     };
     const store = new GlobalStore(memento);
-    /** Keys claude was called for. */
-    const made: string[] = [];
-    const titles = new TitleGenerator(store, async (r) => (made.push(r.key), `${title} ${r.key}`));
-    return { repos: new CollapsedRepos(store), titles, made, make: (key: string) => titles.request([request(key)]) };
+    // A second key next to the collapsed repos, written once per entry like any other record.
+    const notes = store.open(
+      "notes",
+      (stored) => entriesOf(stored).filter((e): e is [string, string] => typeof e[1] === "string"),
+      () => 0,
+    );
+    const read = (key: string) => notes.read().get(key);
+    const make = (key: string) => {
+      if (read(key) === undefined) void notes.set(key, `${note} ${key}`);
+    };
+    return { repos: new CollapsedRepos(store), note: read, make };
   }
 
   private store(value: Value): void {
@@ -56,7 +61,6 @@ class GlobalState {
   }
 }
 
-const request = (key: string): TitleRequest => ({ key, firstPrompt: `依頼 ${key}`, lastReply: undefined });
 
 /** Times between two changes: before, during and after the notice about the first. */
 const GAPS = Array.from({ length: 41 }, (_, i) => i * 10);
@@ -65,7 +69,7 @@ beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 describe("one window", () => {
-  it("never loses a title made soon after a click, and does not make it again", async () => {
+  it("never loses an entry of another key written soon after a click", async () => {
     for (const gap of GAPS) {
       const state = new GlobalState();
       const w = state.window();
@@ -74,11 +78,9 @@ describe("one window", () => {
       w.make("s1");
       await wait(1);
       for (let t = 0; t < 500; t += 5) {
-        expect(w.titles.title("s1"), `gap ${gap}, after ${t}`).toBe("題名 s1");
-        w.make("s1");
+        expect(w.note("s1"), `gap ${gap}, after ${t}`).toBe("メモ s1");
         await wait(5);
       }
-      expect(w.made).toEqual(["s1"]);
     }
   });
 
@@ -94,8 +96,8 @@ describe("one window", () => {
         void w.repos.toggle("/b");
         await wait(3000);
         const reloaded = state.window();
-        expect(reloaded.titles.title("s1"), `gaps ${gap}, ${next}`).toBe("題名 s1");
-        expect([...reloaded.repos.paths].sort(), `gaps ${gap}, ${next}`).toEqual(["/a", "/b"]);
+        expect(reloaded.note("s1"), `gaps ${gap}, ${next}`).toBe("メモ s1");
+        expect([...reloaded.repos.keys].sort(), `gaps ${gap}, ${next}`).toEqual(["/a", "/b"]);
       }
     }
   });
@@ -107,7 +109,7 @@ describe("one window", () => {
       await wait(gap);
       void w.repos.toggle("/a");
       for (let t = 0; t < 500; t += 5) {
-        expect([...w.repos.paths], `gap ${gap}, after ${t}`).toEqual([]);
+        expect([...w.repos.keys], `gap ${gap}, after ${t}`).toEqual([]);
         await wait(5);
       }
     }
@@ -115,7 +117,7 @@ describe("one window", () => {
 });
 
 describe("two windows", () => {
-  it("end up with the titles and clicks of both", async () => {
+  it("end up with the entries and clicks of both", async () => {
     for (const gap of GAPS) {
       const state = new GlobalState();
       const [a, b] = [state.window(), state.window()];
@@ -128,16 +130,16 @@ describe("two windows", () => {
       void b.repos.toggle("/both");
       await wait(5000);
       for (const w of [a, b, state.window()]) {
-        expect([w.titles.title("s1"), w.titles.title("s2")], `gap ${gap}`).toEqual(["題名 s1", "題名 s2"]);
-        expect([...w.repos.paths], `gap ${gap}`).toEqual(["/a"]);
+        expect([w.note("s1"), w.note("s2")], `gap ${gap}`).toEqual(["メモ s1", "メモ s2"]);
+        expect([...w.repos.keys], `gap ${gap}`).toEqual(["/a"]);
       }
     }
   });
 
-  it("agree on one title when both made one, and then stop saving", async () => {
+  it("agree on one entry when both wrote one, and then stop saving", async () => {
     for (const gap of GAPS) {
       const state = new GlobalState();
-      const [a, b] = [state.window("A の題名"), state.window("B の題名")];
+      const [a, b] = [state.window("A のメモ"), state.window("B のメモ")];
       a.make("s1");
       await wait(gap);
       b.make("s1");
@@ -145,8 +147,8 @@ describe("two windows", () => {
       const saved = state.disk;
       await wait(5000);
       expect(state.disk).toBe(saved);
-      expect(["A の題名 s1", "B の題名 s1"]).toContain(a.titles.title("s1"));
-      for (const w of [b, state.window()]) expect(w.titles.title("s1"), `gap ${gap}`).toBe(a.titles.title("s1"));
+      expect(["A のメモ s1", "B のメモ s1"]).toContain(a.note("s1"));
+      for (const w of [b, state.window()]) expect(w.note("s1"), `gap ${gap}`).toBe(a.note("s1"));
     }
   });
 });

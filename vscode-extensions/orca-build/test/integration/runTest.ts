@@ -23,61 +23,27 @@ async function main(): Promise<void> {
   git("worktree", "add", "-q", "-b", "feature/x", join(wrapper, "worktrees", "feature-x"));
   writeFileSync(join(wrapper, ".pstack-wrapper"), "target_repo=app\n");
 
-  // A Claude Code log of the conversation that made feature-x, started in the wrapper's root.
-  const claudeConfig = join(sandbox, "claude-config");
-  const project = join(claudeConfig, "projects", wrapper.replace(/[^A-Za-z0-9]/g, "-"));
-  mkdirSync(project, { recursive: true });
-  writeFileSync(
-    join(project, "0f1e2d3c-aaaa-bbbb-cccc-000000000000.jsonl"),
-    [
-      { type: "user", timestamp: "2026-12-01T00:00:00.000Z", message: { role: "user", content: "You are working inside Orca.\n=== TASK ===\nWORKTREE-TASK: 決済のテストを準備する" } },
-      {
-        type: "assistant",
-        cwd: wrapper,
-        timestamp: "2026-12-01T00:01:00.000Z",
-        message: { role: "assistant", content: [{ type: "tool_use", name: "Bash", input: { command: "git -C app worktree add ../worktrees/feature-x -b feature/x 2>&1 | tail -2" } }] },
-      },
-    ]
-      .map((line) => `${JSON.stringify(line)}\n`)
-      .join(""),
-  );
+  // A worktree whose PR is a draft, and one whose branch has no PR.
+  git("worktree", "add", "-q", "-b", "feature/draft", join(wrapper, "worktrees", "draft"));
+  git("worktree", "add", "-q", "-b", "feature/no-pr", join(wrapper, "worktrees", "no-pr"));
 
-  // The Claude Code log of the Orca agent s-running, which Claude Code titled.
-  const runningProject = join(claudeConfig, "projects", "/home/me/orca/workspaces/alpha/running".replace(/[^A-Za-z0-9]/g, "-"));
-  mkdirSync(runningProject, { recursive: true });
-  writeFileSync(
-    join(runningProject, "9a8b7c6d-aaaa-bbbb-cccc-000000000000.jsonl"),
-    [
-      { type: "user", timestamp: "2026-12-01T00:00:00.000Z", message: { role: "user", content: "You are working inside Orca.\nYour Orca session ID is: orca_session_id:s-running\n=== TASK ===\n実装して" } },
-      { type: "ai-title", aiTitle: "Claude が付けた題名", sessionId: "9a8b7c6d" },
-    ]
-      .map((line) => `${JSON.stringify(line)}\n`)
-      .join(""),
-  );
-
-  // The unit-test repo list plus the wrapper.
+  // The unit-test repo list plus the wrapper, and the team repository's clone inside it as an Orca repo of its own.
   const repoList = JSON.parse(readFileSync(join(fixtures, "repo-list.json"), "utf8"));
   repoList.result.repos.push({ id: "repo-wrapped", path: wrapper, displayName: "wrapped", kind: "git" });
+  repoList.result.repos.push({ id: "repo-app", path: app, displayName: "app", kind: "git" });
   writeFileSync(join(sandbox, "repo-list.json"), JSON.stringify(repoList));
 
-  // The unit-test worktrees plus the wrapper's own main checkout with a working agent: its row must not show.
+  // The unit-test worktrees (their folders do not exist, so they have no GitHub repository), plus feature-x as Orca
+  // knows it through the clone's own repo: the same PR must not show twice.
   const worktreePs = JSON.parse(readFileSync(join(fixtures, "worktree-ps.json"), "utf8"));
-  for (const w of worktreePs.result.worktrees) {
-    for (const a of w.agents ?? []) if (a.orcaSessionId === "s-running") a.agentType = "claude";
-  }
   worktreePs.result.worktrees.push({
     workspaceKind: "git",
-    worktreeId: `repo-wrapped::${wrapper}`,
-    repoId: "repo-wrapped",
+    worktreeId: "repo-app::feature-x",
+    repoId: "repo-app",
     hostId: "local",
-    path: wrapper,
-    branch: "refs/heads/main",
+    path: join(wrapper, "worktrees", "feature-x"),
+    branch: "refs/heads/feature/x",
     isArchived: false,
-    isMainWorktree: true,
-    displayName: "main",
-    lastActivityAt: 9999,
-    status: "working",
-    agents: [{ state: "working", prompt: "feature-x を直して", conversationName: "WRAPPER-ROOT" }],
   });
   writeFileSync(join(sandbox, "worktree-ps.json"), JSON.stringify(worktreePs));
 
@@ -89,24 +55,6 @@ async function main(): Promise<void> {
   );
   chmodSync(fakeOrca, 0o755);
 
-  // A stand-in for the claude CLI: records its arguments and prints a fixed title.
-  const fakeClaude = join(sandbox, "claude");
-  writeFileSync(
-    fakeClaude,
-    [
-      "#!/bin/sh",
-      `echo "$@" > "${sandbox}/claude-args"`,
-      'input=$(cat)',
-      'case "$input" in',
-      "  *WORKTREE-TASK*)",
-      '    echo "決済テストの準備";;',
-      '  *) echo "「生成した題名」";;',
-      "esac",
-      "",
-    ].join("\n"),
-  );
-  chmodSync(fakeClaude, 0o755);
-
   git("remote", "add", "origin", "https://github.com/me/wrapped.git");
   const bin = join(sandbox, "bin");
   mkdirSync(bin);
@@ -114,15 +62,25 @@ async function main(): Promise<void> {
   writeFileSync(
     fakeGh,
     `#!${process.execPath}
-const { appendFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readFileSync } = require("node:fs");
+const extraFile = ${JSON.stringify(join(sandbox, "gh-extra-prs.json"))};
+const extra = () => (existsSync(extraFile) ? JSON.parse(readFileSync(extraFile, "utf8")) : []);
 const args = process.argv.slice(2);
 if (args[0] === "repo") {
   console.log(JSON.stringify({ name: "wrapped", owner: { login: "me" }, url: "https://github.com/me/wrapped" }));
 } else if (args[0] === "api") {
-  const branches = args.flatMap((a) => /^b\\d+=(.*)$/.exec(a)?.[1] ?? []);
-  appendFileSync(${JSON.stringify(join(sandbox, "gh-queries"))}, branches.join(" ") + "\\n");
-  const pr = (branch) => ({ number: 1, title: "PR of " + branch, url: "https://github.com/me/wrapped/pull/1", state: "OPEN", isDraft: false });
-  console.log(JSON.stringify({ data: { repository: Object.fromEntries(branches.map((b, i) => ["b" + i, { nodes: [pr(b)] }])) } }));
+  appendFileSync(${JSON.stringify(join(sandbox, "gh-queries"))}, args[3] + "\\n");
+  const pr = (number, title, branch, isDraft, createdAt) => ({
+    number, title, url: "https://github.com/me/wrapped/pull/" + number, isDraft, createdAt, headRefName: branch,
+    repository: { nameWithOwner: "me/wrapped" }, headRepository: { nameWithOwner: "me/wrapped" },
+  });
+  const nodes = [
+    pr(3, "PR without a worktree", "feature/elsewhere", false, "2026-12-03T00:00:00Z"),
+    pr(2, "下書きの PR", "feature/draft", true, "2026-12-02T00:00:00Z"),
+    pr(1, "決済のテストを準備する", "feature/x", false, "2026-12-01T00:00:00Z"),
+    ...extra(),
+  ];
+  console.log(JSON.stringify({ data: { viewer: { pullRequests: { nodes } } } }));
 } else process.exit(1);
 `,
   );
@@ -136,9 +94,6 @@ if (args[0] === "repo") {
     JSON.stringify({
       "orcaBuild.orcaPath": fakeOrca,
       "orcaBuild.refreshIntervalSeconds": 0,
-      "orcaBuild.claudePath": fakeClaude,
-      // Off at first so the first test sees conversation openings; a test turns it on.
-      "orcaBuild.generateTitles": false,
       // On Linux, VS Code's file watcher sometimes misses a folder created inside a new folder, and then reports
       // nothing in it. Excluding the folder makes that happen on every run of the comments test.
       "files.watcherExclude": { "**/app/**": true },
@@ -174,9 +129,6 @@ if (args[0] === "repo") {
       VSCODE_CLI_DATA_DIR: join(sandbox, "vscode-cli"),
       ORCA_BUILD_FAKE_ORCA: fakeOrca,
       ORCA_BUILD_SANDBOX: sandbox,
-      // Conversation logs are read from the sandbox, never from the real ~/.claude or ~/.codex.
-      CLAUDE_CONFIG_DIR: claudeConfig,
-      CODEX_HOME: join(sandbox, "codex"),
     },
   });
 }

@@ -53,21 +53,6 @@ body {
   color: var(--vscode-icon-foreground);
 }
 
-.dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-
-.dot.unread {
-  background: var(--vscode-charts-blue);
-}
-
-.dot.done {
-  background: var(--vscode-descriptionForeground);
-  opacity: 0.55;
-}
-
 .spin {
   animation: orca-spin 1.5s linear infinite;
 }
@@ -92,48 +77,6 @@ body {
   white-space: nowrap;
 }
 
-.row.has-pr {
-  height: auto;
-  min-height: 28px;
-  padding-top: 4px;
-  padding-bottom: 4px;
-  box-sizing: border-box;
-}
-
-.text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.pr {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  font-size: 0.9em;
-  line-height: 1.4;
-}
-
-.pr .codicon {
-  flex: none;
-  font-size: 12px;
-}
-
-/* Dimmed rather than descriptionForeground, which is the same color as the label in Light Modern. */
-.pr-title {
-  min-width: 0;
-  opacity: 0.75;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pr:hover .pr-title {
-  text-decoration: underline;
-}
-
 /* GitHub's colors, a shade lighter on dark themes. */
 .pr-open {
   color: #1a7f37;
@@ -141,14 +84,6 @@ body {
 
 .pr-draft {
   color: #59636e;
-}
-
-.pr-merged {
-  color: #8250df;
-}
-
-.pr-closed {
-  color: #cf222e;
 }
 
 body.vscode-dark .pr-open,
@@ -161,29 +96,9 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) .pr-draft {
   color: #9198a1;
 }
 
-body.vscode-dark .pr-merged,
-body.vscode-high-contrast:not(.vscode-high-contrast-light) .pr-merged {
-  color: #a371f7;
-}
-
-body.vscode-dark .pr-closed,
-body.vscode-high-contrast:not(.vscode-high-contrast-light) .pr-closed {
-  color: #f85149;
-}
-
-/* Right-edge marker on a collapsed repo. */
-.icon.summary {
-  font-size: 14px;
-}
-
-.age {
-  flex: none;
-  color: var(--vscode-descriptionForeground);
-  font-variant-numeric: tabular-nums;
-}
-
 #message {
   margin: 8px 16px;
+  white-space: pre-line;
   color: var(--vscode-descriptionForeground);
   line-height: 1.5;
 }

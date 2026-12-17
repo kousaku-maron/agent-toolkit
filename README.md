@@ -52,7 +52,7 @@ Each part installs on its own, and none needs the others.
 |--------|---------------|------------|
 | [`orca/`](./orca/) | Automations that Orca bots run on a schedule or on an event, and the installer that registers them | [Install an automation](./orca/README.md#install-an-automation) |
 | [`plugins/mstack/`](./plugins/) | Agent skills that work from any repository, such as `/mstack:capture` | [Install](./plugins/README.md#install) |
-| [`vscode-extensions/orca-build/`](./vscode-extensions/orca-build/) | A VS Code extension that lists Orca's repositories and AI sessions in the sidebar | [Install](./vscode-extensions/orca-build/README.md#install-on-the-gaming-pcs-vs-code-server) |
+| [`vscode-extensions/orca-build/`](./vscode-extensions/orca-build/) | A VS Code extension that lists your open PRs in the sidebar and opens the worktree of each | [Install](./vscode-extensions/orca-build/README.md#install-on-the-gaming-pcs-vs-code-server) |
 
 ## Who this is for
 

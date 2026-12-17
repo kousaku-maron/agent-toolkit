@@ -13,24 +13,24 @@ function memento(initial: Record<string, unknown> = {}): Memento & { data: Recor
 
 describe("CollapsedRepos", () => {
   it("starts with everything expanded", () => {
-    expect([...new CollapsedRepos(new GlobalStore(memento())).paths]).toEqual([]);
+    expect([...new CollapsedRepos(new GlobalStore(memento())).keys]).toEqual([]);
   });
 
   it("toggles a repo path and keeps it in the memento", async () => {
     const m = memento();
     const repos = new CollapsedRepos(new GlobalStore(m));
-    await repos.toggle("/repos/web");
-    await repos.toggle("/repos/api");
-    expect([...repos.paths].sort()).toEqual(["/repos/api", "/repos/web"]);
-    await repos.toggle("/repos/web");
-    expect([...repos.paths]).toEqual(["/repos/api"]);
+    await repos.toggle("github.com/o/web");
+    await repos.toggle("github.com/acme/app");
+    expect([...repos.keys].sort()).toEqual(["github.com/acme/app", "github.com/o/web"]);
+    await repos.toggle("github.com/o/web");
+    expect([...repos.keys]).toEqual(["github.com/acme/app"]);
     // A new instance on the same storage (e.g. after a window reload) sees the same state.
-    expect([...new CollapsedRepos(new GlobalStore(m)).paths]).toEqual(["/repos/api"]);
+    expect([...new CollapsedRepos(new GlobalStore(m)).keys]).toEqual(["github.com/acme/app"]);
   });
 
   it("ignores malformed stored values", () => {
-    expect([...new CollapsedRepos(new GlobalStore(memento({ "orcaBuild.collapsedRepos": "oops" }))).paths]).toEqual([]);
-    expect([...new CollapsedRepos(new GlobalStore(memento({ "orcaBuild.collapsedRepos": ["/a", 3] }))).paths]).toEqual([]);
+    expect([...new CollapsedRepos(new GlobalStore(memento({ "orcaBuild.collapsedRepos": "oops" }))).keys]).toEqual([]);
+    expect([...new CollapsedRepos(new GlobalStore(memento({ "orcaBuild.collapsedRepos": ["/a", 3] }))).keys]).toEqual([]);
   });
 
   it("applies every click, also when the clock was set back", async () => {
@@ -39,6 +39,6 @@ describe("CollapsedRepos", () => {
     await repos.toggle("/a");
     now = 1000;
     await repos.toggle("/a");
-    expect([...repos.paths]).toEqual([]);
+    expect([...repos.keys]).toEqual([]);
   });
 });

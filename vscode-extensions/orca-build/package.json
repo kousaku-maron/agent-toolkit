@@ -1,7 +1,7 @@
 {
   "name": "orca-build",
   "displayName": "Orca Build",
-  "description": "Orca のリポジトリと AI セッションを VS Code のサイドバーに並べる",
+  "description": "自分の開いている PR を VS Code のサイドバーに並べ、その PR のブランチの worktree を開く",
   "version": "0.1.0",
   "publisher": "kousaku-maron",
   "icon": "resources/icon.png",
@@ -24,7 +24,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": true,
-      "description": "サイドバーはワークスペースの中身を読まず、実行するのはマシン単位の設定で決まる orca・git・claude だけなので、制限モードでも動かす。差分の比較先（ステータスバー）は、リポジトリの設定で git がコマンドを実行しうるので、信頼したフォルダでだけ動く。"
+      "description": "サイドバーはワークスペースの中身を読まず、実行するのはマシン単位の設定で決まる orca と、git・gh だけなので、制限モードでも動かす。差分の比較先（ステータスバー）は、リポジトリの設定で git がコマンドを実行しうるので、信頼したフォルダでだけ動く。"
     },
     "virtualWorkspaces": false
   },
@@ -46,8 +46,8 @@
       "orcaBuild": [
         {
           "type": "webview",
-          "id": "orcaBuild.sessions",
-          "name": "Repositories",
+          "id": "orcaBuild.pullRequests",
+          "name": "Pull Requests",
           "icon": "resources/orca-707b3002.svg"
         }
       ],
@@ -68,18 +68,23 @@
         "icon": "$(refresh)"
       },
       {
-        "command": "orcaBuild.openSessionInNewWindow",
+        "command": "orcaBuild.openWorktreeInNewWindow",
         "title": "Open in New Window",
         "category": "Orca Build"
       },
       {
-        "command": "orcaBuild.openSessionInSameWindow",
+        "command": "orcaBuild.openWorktreeInSameWindow",
         "title": "Open in This Window",
         "category": "Orca Build"
       },
       {
-        "command": "orcaBuild.addSessionToWorkspace",
+        "command": "orcaBuild.addWorktreeToWorkspace",
         "title": "Add Folder to Workspace",
+        "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.openPullRequest",
+        "title": "Open Pull Request in Browser",
         "category": "Orca Build"
       },
       {
@@ -159,7 +164,7 @@
       "view/title": [
         {
           "command": "orcaBuild.refresh",
-          "when": "view == orcaBuild.sessions",
+          "when": "view == orcaBuild.pullRequests",
           "group": "navigation"
         }
       ],
@@ -216,15 +221,19 @@
       ],
       "commandPalette": [
         {
-          "command": "orcaBuild.openSessionInNewWindow",
+          "command": "orcaBuild.openWorktreeInNewWindow",
           "when": "false"
         },
         {
-          "command": "orcaBuild.openSessionInSameWindow",
+          "command": "orcaBuild.openWorktreeInSameWindow",
           "when": "false"
         },
         {
-          "command": "orcaBuild.addSessionToWorkspace",
+          "command": "orcaBuild.addWorktreeToWorkspace",
+          "when": "false"
+        },
+        {
+          "command": "orcaBuild.openPullRequest",
           "when": "false"
         },
         {
@@ -262,19 +271,24 @@
       ],
       "webview/context": [
         {
-          "command": "orcaBuild.openSessionInSameWindow",
-          "when": "webviewId == 'orcaBuild.sessions' && webviewSection =~ /^(session|repo)$/",
+          "command": "orcaBuild.openWorktreeInSameWindow",
+          "when": "webviewId == 'orcaBuild.pullRequests' && webviewSection == 'pr'",
           "group": "open@1"
         },
         {
-          "command": "orcaBuild.openSessionInNewWindow",
-          "when": "webviewId == 'orcaBuild.sessions' && webviewSection =~ /^(session|repo)$/",
+          "command": "orcaBuild.openWorktreeInNewWindow",
+          "when": "webviewId == 'orcaBuild.pullRequests' && webviewSection == 'pr'",
           "group": "open@2"
         },
         {
-          "command": "orcaBuild.addSessionToWorkspace",
-          "when": "webviewId == 'orcaBuild.sessions' && webviewSection =~ /^(session|repo)$/",
+          "command": "orcaBuild.addWorktreeToWorkspace",
+          "when": "webviewId == 'orcaBuild.pullRequests' && webviewSection == 'pr'",
           "group": "open@3"
+        },
+        {
+          "command": "orcaBuild.openPullRequest",
+          "when": "webviewId == 'orcaBuild.pullRequests' && webviewSection == 'pr'",
+          "group": "pr@1"
         }
       ],
       "orcaBuild.comments.menu": [
@@ -348,53 +362,13 @@
             "type": "string"
           },
           "scope": "machine",
-          "markdownDescription": "pstack のラッパーのように、Orca のリポジトリの中に本体のチェックアウトがあるときの対応表。キーは Orca のリポジトリのパス、値は本体のフォルダ（絶対パスか、リポジトリからの相対パス）。本体の `git worktree list` の worktree をそのリポジトリの下に並べる。リポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`）があれば書かなくてよい。例: `{ \"~/workspace/foo-wrapped\": \"foo\" }`"
-        },
-        "orcaBuild.generateTitles": {
-          "type": "boolean",
-          "default": true,
-          "scope": "machine",
-          "markdownDescription": "Claude Code や Codex が題名を付けていない会話に、ログイン済みの `claude` CLI（Haiku）で短い題名を作って付ける。作った題名は会話ごとに保存して固定する。オフの間は会話の冒頭を出す。"
-        },
-        "orcaBuild.claudePath": {
-          "type": "string",
-          "default": "claude",
-          "scope": "machine",
-          "markdownDescription": "題名を作るときに使う `claude` コマンドの場所。既定のまま PATH に無いときは `~/.local/bin/claude` も試す。"
-        },
-        "orcaBuild.titleModel": {
-          "type": "string",
-          "default": "haiku",
-          "scope": "machine",
-          "markdownDescription": "題名を作るときのモデル。`claude --model` にそのまま渡す（`haiku`・`sonnet` などの別名か、モデルの正式名）。変えても、作り済みの題名は作り直さない。まだ題名の無いセッションにだけ使う。"
-        },
-        "orcaBuild.titleEffort": {
-          "type": "string",
-          "enum": [
-            "default",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max"
-          ],
-          "enumDescriptions": [
-            "--effort を渡さない（claude に任せる）",
-            "low（既定。題名は短いので軽く速く作る）",
-            "medium",
-            "high",
-            "xhigh",
-            "max"
-          ],
-          "default": "low",
-          "scope": "machine",
-          "markdownDescription": "題名を作るときの `claude --effort`。既定は `low`。`default` なら `--effort` を渡さず claude に任せる。変えても、作り済みの題名は作り直さない。まだ題名の無いセッションにだけ使う。"
+          "markdownDescription": "pstack のラッパーのように、Orca のリポジトリの中に本体のチェックアウトがあるときの対応表。キーは Orca のリポジトリのパス、値は本体のフォルダ（絶対パスか、リポジトリからの相対パス）。本体の `git worktree list` の worktree の PR も一覧に出す。リポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`）があれば書かなくてよい。例: `{ \"~/workspace/foo-wrapped\": \"foo\" }`"
         },
         "orcaBuild.refreshIntervalSeconds": {
           "type": "number",
           "default": 5,
           "minimum": 0,
-          "markdownDescription": "ビューが見えている間、何秒ごとに Orca を読み直すか。`0` で自動更新しない。"
+          "markdownDescription": "ビューが見えている間、何秒ごとに Orca を読み直すか。`0` で自動更新しない。GitHub の PR は 5 分ごと（新しい worktree やブランチはすぐ）に読み直す。"
         },
         "orcaBuild.openIn": {
           "type": "string",
@@ -407,7 +381,7 @@
             "新しいウィンドウで開く"
           ],
           "default": "sameWindow",
-          "markdownDescription": "AI セッションをクリックしたときに worktree をどのウィンドウで開くか。右クリックからはもう一方も選べる。"
+          "markdownDescription": "PR をクリックしたときに worktree をどのウィンドウで開くか。右クリックからはもう一方も選べる。"
         }
       }
     },

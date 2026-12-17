@@ -17,9 +17,6 @@ describe("package.json", () => {
     const props = manifest.contributes.configuration.properties;
     expect(props["orcaBuild.orcaPath"].scope).toBe("machine");
     expect(props["orcaBuild.wrappedRepos"].scope).toBe("machine");
-    expect(props["orcaBuild.claudePath"].scope).toBe("machine");
-    expect(props["orcaBuild.titleModel"].scope).toBe("machine");
-    expect(props["orcaBuild.titleEffort"].scope).toBe("machine");
   });
 
   // The Viewed commands make sense only for files changed since the diff base; every menu must say so.
