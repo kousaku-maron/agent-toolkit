@@ -146,7 +146,7 @@ shards() {
     echo "[]"
     return
   fi
-  cost="$(./dev/run-all.sh --cost "$@")"
+  cost="$(./dev/run-all.sh --cost "$@")" || return 1
   read -r cost parts <<<"$cost"
   n=$(((cost + budget - 1) / budget))
   if [[ "$n" -gt "$max" ]]; then n="$max"; fi
@@ -161,9 +161,13 @@ shards() {
 }
 
 [[ -n "$macos" ]] || mac_tests=""
+# Each list is taken before it is printed, so a failed cost fails the run.
+# shellcheck disable=SC2086 # entry points hold no spaces
+ubuntu_shards="$(shards "$UBUNTU_BUDGET" "$UBUNTU_MAX" $tests)"
+# shellcheck disable=SC2086 # entry points hold no spaces
+macos_shards="$(shards "$MACOS_BUDGET" "$MACOS_MAX" $mac_tests)"
 if [[ -n "$ubuntu_shard" ]]; then
-  # shellcheck disable=SC2086 # entry points hold no spaces
-  shard="$(shards "$UBUNTU_BUDGET" "$UBUNTU_MAX" $tests | grep -o "\"$ubuntu_shard/[0-9]*\"" | tr -d '"' || true)"
+  shard="$(grep -o "\"$ubuntu_shard/[0-9]*\"" <<<"$ubuntu_shards" | tr -d '"' || true)"
   needs_shellcheck=no
   # Only these two run shellcheck.
   # shellcheck disable=SC2086 # entry points hold no spaces
@@ -177,7 +181,5 @@ if [[ -n "$ubuntu_shard" ]]; then
 fi
 echo "ubuntu_tests=$tests"
 echo "macos_tests=$mac_tests"
-# shellcheck disable=SC2086 # entry points hold no spaces
-echo "ubuntu_shards=$(shards "$UBUNTU_BUDGET" "$UBUNTU_MAX" $tests)"
-# shellcheck disable=SC2086 # entry points hold no spaces
-echo "macos_shards=$(shards "$MACOS_BUDGET" "$MACOS_MAX" $mac_tests)"
+echo "ubuntu_shards=$ubuntu_shards"
+echo "macos_shards=$macos_shards"
