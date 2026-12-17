@@ -43,7 +43,7 @@ call="$*"; echo "${call//$'\n'/ }" >>"$FAKE_GH/calls"
 case "$1 $2" in
   "api user") echo me ;;
   "pr view") cat "$FAKE_GH/pr.json" ;;
-  "pr diff") echo "FULL DIFF" ;;
+  "pr diff") printf 'FULL DIFF\n--- a/src/upload.js\n+++ b/src/upload.js\n@@ -1 +1 @@\n+retry()\n' ;;
   "pr comment")
     n="$(wc -l <"$FAKE_GH/calls" | tr -d ' ')"; cat >"$FAKE_GH/posted-$n"
     if grep -q FAILME "$FAKE_GH/posted-$n"; then echo "HTTP 502" >&2; exit 1; fi
@@ -104,7 +104,7 @@ git -C "$SANDBOX/work/lib" init -q && git -C "$SANDBOX/work/lib" remote add orig
 CLAUDE_PROJECTS="$HOME/.claude/projects"
 mkdir -p "$CLAUDE_PROJECTS/-work-app" "$CLAUDE_PROJECTS/-work-lib" "$CLAUDE_PROJECTS/-work-wrapper" "$CLAUDE_PROJECTS/-work-gone"
 cat >"$CLAUDE_PROJECTS/-work-app/s-branch.jsonl" <<EOF
-{"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T00:30:00Z","message":{"role":"user","content":"Uploads drop on bad networks; add retries."}}
+{"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T00:30:00Z","message":{"role":"user","content":"Uploads drop on bad networks; add retries in src/upload.js."}}
 {"type":"assistant","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T00:31:00Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"SECRET THOUGHT"},{"type":"text","text":"I will retry with backoff."},{"type":"tool_use","name":"Bash","input":{}}]}}
 {"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T00:32:00Z","message":{"role":"user","content":[{"type":"tool_result","content":"TOOL OUTPUT"}]}}
 {"type":"user","isSidechain":true,"cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","message":{"role":"user","content":"SIDECHAIN"}}
@@ -138,6 +138,25 @@ EOF
 cat >"$CLAUDE_PROJECTS/-work-lib/s-longer-pr.jsonl" <<EOF
 {"type":"user","cwd":"$SANDBOX/work/lib","gitBranch":"main","timestamp":"2026-12-02T00:30:00Z","message":{"role":"user","content":"Review ${URL}0 please."}}
 EOF
+long_line() {
+  # long_line <role> <text>: one Claude Code message on the PR's branch, padded to about 2 KB.
+  printf '{"type":"%s","cwd":"%s","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T03:00:00Z","message":{"role":"%s","content":"%s %s"}}\n' \
+    "$1" "$SANDBOX/work/app" "$1" "$2" "$(printf 'x%.0s' $(seq 2000))"
+}
+i=0
+while [[ "$i" -lt 200 ]]; do
+  case "$i" in
+    20) long_line user "FAR-AWAY talk about the release notes." ;;
+    98) long_line user "REASON-NEAR: uploads time out on trains, so they need retries." ;;
+    100) long_line assistant "I changed src/upload.js to retry." ;;
+    *) long_line assistant "Working on step $i." ;;
+  esac
+  i=$((i + 1))
+done >"$CLAUDE_PROJECTS/-work-app/s-long.jsonl"
+cat >"$CLAUDE_PROJECTS/-work-app/s-quiet.jsonl" <<EOF
+{"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T04:00:00Z","message":{"role":"user","content":"QUIET-USER: make it faster."}}
+{"type":"assistant","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T04:01:00Z","message":{"role":"assistant","content":[{"type":"text","text":"QUIET-ASSISTANT: a long answer."}]}}
+EOF
 mkdir -p "$HOME/.codex/sessions/2026/12/02"
 cat >"$HOME/.codex/sessions/2026/12/02/rollout-2026-12-02-x2.jsonl" <<EOF
 {"timestamp":"2026-12-02T03:00:00Z","type":"session_meta","payload":{"id":"x2","cwd":"$SANDBOX/work/lib","git":{"branch":"main"}}}
@@ -151,7 +170,7 @@ cat >"$HOME/.codex/sessions/2026/12/02/rollout-2026-12-02-x3.jsonl" <<EOF
 EOF
 cat >"$HOME/.codex/sessions/2026/12/02/rollout-2026-12-02-x1.jsonl" <<EOF
 {"timestamp":"2026-12-02T02:00:00Z","type":"session_meta","payload":{"id":"x1","cwd":"$SANDBOX/work/app","git":{"branch":"feature/retry-uploads"}}}
-{"timestamp":"2026-12-02T02:01:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Cap the retries at three."}]}}
+{"timestamp":"2026-12-02T02:01:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Cap the retries at three in upload.js."}]}}
 {"timestamp":"2026-12-02T02:02:00Z","type":"response_item","payload":{"type":"function_call","name":"shell"}}
 {"timestamp":"2026-12-02T02:03:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Capped at three."}]}}
 EOF
@@ -189,6 +208,15 @@ check "the same branch name in another repository is skipped" test -z "$(grep 's
 branch_md="$SANDBOX/out1/sessions/claude-code-s-branch.md"
 check "user and assistant text is kept" grep -q 'I will retry with backoff.' "$branch_md"
 check "thinking, tool output, and sidechains are left out" test -z "$(grep -E 'SECRET THOUGHT|TOOL OUTPUT|SIDECHAIN' "$branch_md")"
+long_md="$SANDBOX/out1/sessions/claude-code-s-long.md"
+check "the reason next to a message naming a changed file is kept" grep -q 'REASON-NEAR' "$long_md"
+check "a message far from any mention of the PR is left out" test -z "$(grep 'FAR-AWAY' "$long_md")"
+check "left-out messages are counted in place" grep -q '^\[\.\.\. 97 message(s) left out\]' "$long_md"
+check "the excerpt says what it kept" grep -q '^- kept: 7 of 200 messages' "$long_md"
+check "the excerpt is a small part of the session" test "$(wc -c <"$long_md")" -lt "$(($(wc -c <"$CLAUDE_PROJECTS/-work-app/s-long.jsonl") / 10))"
+quiet_md="$SANDBOX/out1/sessions/claude-code-s-quiet.md"
+check "a session that never names the PR keeps what the user wrote" grep -q 'QUIET-USER' "$quiet_md"
+check "and leaves out the assistant" test -z "$(grep 'QUIET-ASSISTANT' "$quiet_md")"
 check "Codex messages are kept" grep -q 'Capped at three.' "$SANDBOX/out1/sessions/codex-rollout-2026-12-02-x1.md"
 
 cat >"$FAKE_GH/issue-comments" <<EOF
@@ -233,16 +261,19 @@ check "an unknown setting is refused and named" grep -q 'unknown setting "langua
 mkdir -p "$SANDBOX/drafts"
 printf 'https://github.com/acme/app/blob/%s/src/upload.js#L1-L3\nWhy and what.\n' "$C3" >"$SANDBOX/drafts/01.md"
 printf 'https://github.com/acme/app/blob/%s/src/log.js#L4\nSecond topic.\n' "$C3" >"$SANDBOX/drafts/02.md"
-printf 'https://github.com/acme/app/blob/%s/src/upload.js#L1\nStale.\n' "$C2" >"$SANDBOX/stale.md"
-printf 'No link.\n' >"$SANDBOX/nolink.md"
+printf 'https://github.com/acme/app/blob/%s/src/upload.js#L1\nStale.\n' "$C2" >"$SANDBOX/drafts/stale.md"
+printf 'No link.\n' >"$SANDBOX/drafts/nolink.md"
+printf 'https://github.com/acme/app/blob/%s/src/log.js#L4\nNo record says why the log line moved.\n' "$C3" >"$SANDBOX/unexplained.md"
 
 : >"$FAKE_GH/calls"
 supplements post --pr 7 --config "$SANDBOX/other.md" "$SANDBOX/drafts/01.md" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
 check "draft mode refuses to post" test "$rc" -ne 0
-supplements post --pr 7 "$SANDBOX/drafts/01.md" "$SANDBOX/stale.md" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
+supplements post --pr 7 "$SANDBOX/drafts/01.md" "$SANDBOX/drafts/stale.md" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
 check "a draft linking to an old head is refused" grep -q 'head is now' "$SANDBOX/log"
-supplements post --pr 7 "$SANDBOX/nolink.md" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
+supplements post --pr 7 "$SANDBOX/drafts/nolink.md" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
 check "a draft without a permalink first is refused" grep -q 'first line must be a permalink' "$SANDBOX/log"
+supplements post --pr 7 "$SANDBOX/drafts/01.md" "$SANDBOX/unexplained.md" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
+check "the list of changes without a reason is never posted" grep -q 'unexplained.md: post only files in a drafts/ folder' "$SANDBOX/log"
 check "nothing is posted when any draft is refused" test -z "$(grep '^pr comment' "$FAKE_GH/calls")"
 supplements post --pr 7 "$SANDBOX/drafts/01.md" "$SANDBOX/drafts/02.md" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
 check "post mode posts each draft as its own conversation comment" test "$(grep -c '^pr comment 7 -R acme/app --body-file -' "$FAKE_GH/calls")" = 2
