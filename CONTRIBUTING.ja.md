@@ -14,19 +14,22 @@
 
 ## CI
 
-`.github/workflows/check.yml` は Ubuntu と macOS で `./dev/run-all.sh --parallel` を実行します。`main` への push と、毎日 03:00（日本時間）の定期実行では、両方ですべてのテストを実行します。PR では、`dev/select-tests.sh` が決めるとおり、`dev/check-repo.sh` と、変わった部品のテストだけを実行します。
+`.github/workflows/check.yml` は Ubuntu と macOS で `./dev/run-all.sh --parallel` を実行します。`main` への push と、毎日 03:00（日本時間）の定期実行では、両方ですべてのテストを実行します。ただし `orca/` の下のテストは Ubuntu でだけ実行します。Bot は Linux でしか動かないためです。PR では、`dev/select-tests.sh` が決めるとおり、`dev/check-repo.sh` と、変わった部品のテストだけを実行します。
 
 | PR が変えるもの | 実行するもの | macOS |
 |---|---|---|
 | `orca/automations/<Bot>/` | その Bot のテストと `orca/automations/tests/` | 飛ばす |
 | `orca/lib/` | そのテストと `orca/automations/` の下のすべてのテスト | 飛ばす |
 | `orca/` の下のそれ以外 | `orca/` の下のすべてのテスト | 飛ばす |
-| `overlays/pstack-out-of-tree/` | そのテスト | 実行する |
-| `plugins/mstack/` | そのテストと `dev/test-marketplace.sh` | 実行する |
-| `vscode-extensions/orca-build/` | `dev/check-repo.sh` だけ | 実行する |
+| `.claude/skills/` のプロジェクトのスキル | 名前の先頭が Bot の名前なら（`harvest-status-writes` など）その Bot のテスト、そうでなければ `dev/check-repo.sh` だけ | 飛ばす |
+| `overlays/pstack-out-of-tree/` | そのテスト | Markdown 以外なら実行する |
+| `plugins/mstack/` | そのテストと `dev/test-marketplace.sh` | Markdown 以外なら実行する |
+| `plugins/README.md`、`plugins/README.ja.md`、`.claude-plugin/marketplace.json` | `dev/test-marketplace.sh` | 飛ばす |
+| `vscode-extensions/orca-build/` | `dev/check-repo.sh` だけ | 飛ばす |
+| それ以外の Markdown、`.agents/skills/`、`.agents/capture/`、`dev/japanese-allowlist.txt` | `dev/check-repo.sh` だけ | 飛ばす |
 | それ以外のファイル（`dev/`、`.github/`、リポジトリ直下のファイルなど） | すべてのテスト | 実行する |
 
-変えたファイルがすべて `orca/` の下にある PR では macOS を飛ばします。Bot は Linux でしか動かないためです。飛ばした `check-repo (macos-latest)` のジョブは Ubuntu の runner で動き、何も実行せずに成功するので、macOS の runner を待ちません。
+`orca/` の外のシェルスクリプト（`.sh` のファイルか、bash か sh のシバンを持つファイル）を変えた PR では、場所にかかわらず macOS も実行します。macOS では `orca/` の下のテストは実行しません。飛ばした `check-repo (macos-latest)` のジョブは Ubuntu の runner で動き、何も実行せずに成功するので、macOS の runner を待ちません。
 
 ## Auto-merge
 
