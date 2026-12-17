@@ -113,20 +113,10 @@ if [[ "$mode" == cost ]]; then
   exit 0
 fi
 
-# kill_tree <pid>: stops the process and every process under it.
-kill_tree() {
-  local child
-  for child in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$child"; done
-  kill -TERM "$1" 2>/dev/null || true
-}
-
 # run_units <unit lines>: runs every unit at once, each line of its output
 # prefixed with [<entry point> <part>] as it comes, and fails if any failed.
-# After RUN_ALL_TIMEOUT seconds (600) it names the units still running and
-# stops them, so a hung test fails with its output instead of running into
-# the CI job's time limit, which keeps no log.
 run_units() {
-  local status cost t part label failed="" i=0 pids="" watchdog
+  local status cost t part label failed="" i=0
   status="$(mktemp -d)"
   while read -r cost t part; do
     [[ -n "$t" ]] || continue
@@ -134,27 +124,15 @@ run_units() {
     label="$t"
     [[ "$part" == - ]] || label="$t $part"
     echo "$label" > "$status/$i.label"
-    (
+    {
       rc=0
       if [[ "$part" == - ]]; then "./$t" 2>&1 || rc=$?; else TEST_PART="$part" "./$t" 2>&1 || rc=$?; fi
       echo "$rc" > "$status/$i"
-    ) > >(awk -v p="[$label] " '{ print p $0; fflush() }') 2>&1 &
-    pids="$pids $!"
+    } | awk -v p="[$label] " '{ print p $0; fflush() }' &
   done <<EOF
 $1
 EOF
-  (
-    sleep "${RUN_ALL_TIMEOUT:-600}"
-    for f in "$status"/*.label; do
-      [[ -f "${f%.label}" ]] || echo "run-all: $(cat "$f") still runs after ${RUN_ALL_TIMEOUT:-600}s; stopping it." >&2
-    done
-    # shellcheck disable=SC2086 # process IDs
-    for pid in $pids; do kill_tree "$pid"; done
-  ) &
-  watchdog=$!
-  # shellcheck disable=SC2086 # process IDs
-  wait $pids || true
-  kill "$watchdog" 2>/dev/null || true
+  wait
   while [[ "$i" -gt 0 ]]; do
     [[ "$(cat "$status/$i" 2>/dev/null)" == 0 ]] || failed="$(cat "$status/$i.label"), $failed"
     i=$((i - 1))

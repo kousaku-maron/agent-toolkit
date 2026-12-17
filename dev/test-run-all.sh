@@ -56,7 +56,6 @@ for t in $STANDINS; do
   cat > "$REPO/$t" <<'STANDIN'
 #!/usr/bin/env bash
 echo "${0#./}${TEST_PART:+ $TEST_PART}" >> "$RAN"
-if [[ "$(cat "$FAILS/$(basename "$0")" 2>/dev/null)" == hang ]]; then sleep 60; fi
 exit "$(cat "$FAILS/$(basename "$0")" 2>/dev/null || echo 0)"
 STANDIN
   chmod +x "$REPO/$t"
@@ -123,15 +122,6 @@ rc=0; "$REPO/dev/run-all.sh" --shard 9/9 dev/test-a.sh > "$SANDBOX/out" 2>&1 || 
 check "a shard with nothing to run passes" 0 "$rc"
 rc=0; "$REPO/dev/run-all.sh" --shard 4/3 > "$SANDBOX/out" 2>&1 || rc=$?
 check "a shard past the last stops the run" 2 "$rc"
-
-# A test that hangs is stopped and named after RUN_ALL_TIMEOUT seconds.
-echo hang > "$FAILS/test-b.sh"
-start=$SECONDS
-rc=0; RUN_ALL_TIMEOUT=2 "$REPO/dev/run-all.sh" --parallel some/component/tests/test-b.sh dev/test-a.sh > "$SANDBOX/out" 2>&1 || rc=$?
-check "a hung test fails the run" 1 "$rc"
-check "a hung test is named" yes "$(grep -q 'run-all: some/component/tests/test-b.sh still runs after 2s' "$SANDBOX/out" && echo yes || echo no)"
-check "a hung test is stopped, not waited for" yes "$([[ $((SECONDS - start)) -lt 30 ]] && echo yes || echo no)"
-rm -f "$FAILS"/*
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-run-all: $FAILURES failure(s)." >&2
