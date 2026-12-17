@@ -24,7 +24,7 @@ This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework 
 | 1. No `overlays/pstack-out-of-tree/playbooks/` links | `dev/check-repo.sh` |
 | 2. `CLAUDE.md` is `@AGENTS.md` | `dev/check-repo.sh` |
 | 3. No `pstack-models.md` but the root sheet | `dev/check-repo.sh` |
-| 4. Bash 3.2 portability | `dev/check-repo.sh` (`bash -n`, `shellcheck`, GNU-only flags, `dev/lib/system-bash.sh` in every test entry point) |
+| 4. Bash 3.2 portability | `dev/check-repo.sh` (`bash -n`, `shellcheck`, GNU-only flags, `dev/lib/system-bash.sh` in every test entry point); in a pull request, the tests under Bash 3.2 in a `bash:3.2` container (`.github/scripts/run-bash32.sh`); on `main`, the tests on macOS |
 | 5. Playbook anchors | `./overlays/pstack-out-of-tree/scripts/install.sh --check-only`, local only |
 | 6. Sandbox all tests | `dev/check-repo.sh` (a test entry point that runs `scripts/` sets up `mktemp -d` and `export HOME=`) |
 | 7. Public OSS hygiene | `dev/check-repo.sh` (home paths, tokens, GitHub repositories outside the lists in the script); names: Text only |
