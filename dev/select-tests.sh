@@ -34,7 +34,11 @@ scope_of() {
     orca/automations/*/*) echo linux "orca/automations/$(echo "$1" | cut -d/ -f3)/tests/" orca/automations/tests/ ;;
     orca/*) echo linux orca/ ;;
     # A project skill named <bot>-<what> models that bot, and its tests read it.
-    .claude/skills/*) echo linux "$(bot_tests_of_skill "$(echo "$1" | cut -d/ -f3)")" ;;
+    # The add-formal-verification-oracle test checks the skill files it cites.
+    .claude/skills/*)
+      echo linux plugins/mstack/tests/test-add-formal-verification-oracle.sh \
+        "$(bot_tests_of_skill "$(echo "$1" | cut -d/ -f3)")"
+      ;;
     overlays/pstack-out-of-tree/*.md) echo linux overlays/pstack-out-of-tree/tests/ ;;
     overlays/pstack-out-of-tree/*) echo both overlays/pstack-out-of-tree/tests/ ;;
     # dev/test-marketplace.sh checks how every plugin and skill is listed.
@@ -43,8 +47,10 @@ scope_of() {
     plugins/README.md | plugins/README.ja.md | .claude-plugin/marketplace.json) echo linux dev/test-marketplace.sh ;;
     # .github/workflows/orca-build.yml builds and tests it.
     vscode-extensions/orca-build/*) echo linux ;;
+    # dev/test-check-repo.sh appends to the allowlist.
+    dev/japanese-allowlist.txt) echo linux dev/test-check-repo.sh ;;
     # Only dev/check-repo.sh reads these.
-    *.md | .agents/skills/* | .agents/capture/* | dev/japanese-allowlist.txt) echo linux ;;
+    *.md | .agents/skills/* | .agents/capture/*) echo linux ;;
     *) echo both all ;;
   esac
 }

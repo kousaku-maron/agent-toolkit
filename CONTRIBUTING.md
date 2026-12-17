@@ -21,12 +21,13 @@ It runs the checks in `dev/`, the tests that span the repository in `dev/test-*.
 | `orca/automations/<bot>/` | that bot's tests and `orca/automations/tests/` | skipped |
 | `orca/lib/` | its tests and every test under `orca/automations/` | skipped |
 | anything else under `orca/` | every test under `orca/` | skipped |
-| a project skill in `.claude/skills/` | the tests of the bot its name starts with, as `harvest-status-writes` does, or `dev/check-repo.sh` only | skipped |
+| a project skill in `.claude/skills/` | the tests of the bot its name starts with, as `harvest-status-writes` does, and `plugins/mstack/tests/test-add-formal-verification-oracle.sh` | skipped |
 | `overlays/pstack-out-of-tree/` | its tests | runs, except for Markdown |
 | `plugins/mstack/` | its tests and `dev/test-marketplace.sh` | runs, except for Markdown |
 | `plugins/README.md`, `plugins/README.ja.md`, `.claude-plugin/marketplace.json` | `dev/test-marketplace.sh` | skipped |
 | `vscode-extensions/orca-build/` | `dev/check-repo.sh` only | skipped |
-| any other Markdown file, `.agents/skills/`, `.agents/capture/`, `dev/japanese-allowlist.txt` | `dev/check-repo.sh` only | skipped |
+| `dev/japanese-allowlist.txt` | `dev/test-check-repo.sh` | skipped |
+| any other Markdown file, `.agents/skills/`, `.agents/capture/` | `dev/check-repo.sh` only | skipped |
 | any other file, such as `dev/`, `.github/`, or a file at the root | every entry point | runs |
 
 macOS also runs when the pull request changes a shell script outside `orca/`, a `.sh` file or one with a bash or sh shebang, wherever it is. On macOS the tests under `orca/` never run. A skipped `check-repo (macos-latest)` job runs on an Ubuntu runner, runs nothing, and passes, so it never waits for a macOS runner.

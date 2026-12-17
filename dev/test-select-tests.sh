@@ -40,13 +40,14 @@ for t in dev/check-repo.sh dev/test-check-repo.sh dev/test-marketplace.sh \
   orca/automations/bot-a/tests/test-bot-a.sh \
   orca/automations/bot-b/tests/test-bot-b.sh \
   overlays/pstack-out-of-tree/tests/test-framework.sh \
+  plugins/mstack/tests/test-add-formal-verification-oracle.sh \
   plugins/mstack/tests/test-mstack.sh; do
   mkdir -p "$REPO/$(dirname "$t")"
   printf '#!/usr/bin/env bash\n' > "$REPO/$t"
   chmod +x "$REPO/$t"
 done
-ALL="dev/check-repo.sh dev/test-check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-mstack.sh"
-MAC_ALL="dev/check-repo.sh dev/test-check-repo.sh dev/test-marketplace.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-mstack.sh"
+ALL="dev/check-repo.sh dev/test-check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
+MAC_ALL="dev/check-repo.sh dev/test-check-repo.sh dev/test-marketplace.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
 # A shell script known only by its shebang, outside orca/.
 mkdir -p "$REPO/.agents/skills/s"
 printf '#!/bin/sh\necho run\n' > "$REPO/.agents/skills/s/run"
@@ -73,7 +74,7 @@ changed() {
 
 BOT_A="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh"
 ORCA="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh"
-MSTACK="dev/check-repo.sh dev/test-marketplace.sh plugins/mstack/tests/test-mstack.sh"
+MSTACK="dev/check-repo.sh dev/test-marketplace.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
 FRAMEWORK="dev/check-repo.sh overlays/pstack-out-of-tree/tests/test-framework.sh"
 
 changed "one bot: its tests and the shared bot test, Linux only" "$BOT_A" "" \
@@ -93,23 +94,26 @@ changed "framework Markdown: its tests, Linux only" "$FRAMEWORK" "" overlays/pst
 changed "orca-build: dev/check-repo.sh, Linux only" dev/check-repo.sh "" \
   vscode-extensions/orca-build/src/extension.ts
 changed "orca/ and plugins/mstack together: both sets, and macOS without orca/'s" \
-  "dev/check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh plugins/mstack/tests/test-mstack.sh" \
+  "dev/check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh" \
   "$MSTACK" orca/automations/bot-a/x plugins/mstack/y
 for path in README.md README.ja.md AGENTS.md CLAUDE.md docs/guide.md .agents/skills/s/SKILL.md \
-  .agents/capture/page.mjs dev/japanese-allowlist.txt; do
+  .agents/capture/page.mjs; do
   changed "$path: dev/check-repo.sh, Linux only" dev/check-repo.sh "" "$path"
 done
+changed "the Japanese allowlist: dev/test-check-repo.sh, which appends to it, Linux only" \
+  "dev/check-repo.sh dev/test-check-repo.sh" "" dev/japanese-allowlist.txt
 for path in plugins/README.md plugins/README.ja.md .claude-plugin/marketplace.json; do
   changed "$path: the marketplace test, Linux only" "dev/check-repo.sh dev/test-marketplace.sh" "" "$path"
 done
-changed "a project skill named after a bot: that bot's tests, Linux only" \
-  "dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh" "" .claude/skills/bot-a-model/Model.tla
-changed "a project skill named as a bot: that bot's tests, Linux only" \
-  "dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh" "" .claude/skills/bot-a/SKILL.md
-changed "a project skill whose name only starts like a bot's: dev/check-repo.sh, Linux only" \
-  dev/check-repo.sh "" .claude/skills/bot-ab-model/SKILL.md
-changed "a shell script in a bot's project skill: that bot's tests, and macOS without them" \
-  "dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh" dev/check-repo.sh .claude/skills/bot-a-model/check.sh
+SKILL_A="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh"
+changed "a project skill named after a bot: that bot's tests and the oracle skill's, Linux only" \
+  "$SKILL_A" "" .claude/skills/bot-a-model/Model.tla
+changed "a project skill named as a bot: that bot's tests and the oracle skill's, Linux only" \
+  "$SKILL_A" "" .claude/skills/bot-a/SKILL.md
+changed "a project skill whose name only starts like a bot's: the oracle skill's tests, Linux only" \
+  "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" "" .claude/skills/bot-ab-model/SKILL.md
+changed "a shell script in a bot's project skill: those tests, and macOS with the oracle skill's" \
+  "$SKILL_A" "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" .claude/skills/bot-a-model/check.sh
 changed "a shell script known by its shebang: macOS too" dev/check-repo.sh dev/check-repo.sh .agents/skills/s/run
 for path in dev/run-all.sh .github/workflows/check.yml vscode-extensions/other/a newfolder/a; do
   changed "$path: everything, and macOS without orca/'s tests" "$ALL" "$MAC_ALL" orca/lib/install.py "$path"
