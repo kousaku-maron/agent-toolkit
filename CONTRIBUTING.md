@@ -14,19 +14,23 @@ It runs the checks in `dev/`, the tests that span the repository in `dev/test-*.
 
 ## CI
 
-`.github/workflows/check.yml` runs `./dev/run-all.sh --parallel` on Ubuntu and macOS. A push to `main` and the daily run at 03:00 JST run every entry point on both. A pull request runs `dev/check-repo.sh` and only the tests of the components it changes, as `dev/select-tests.sh` decides:
+`.github/workflows/check.yml` runs `./dev/run-all.sh --parallel` on Ubuntu and macOS. A push to `main` and the daily run at 03:00 JST run every entry point on both, except the tests under `orca/`, which run only on Ubuntu because the bots run only on Linux. A pull request runs `dev/check-repo.sh` and only the tests of the components it changes, as `dev/select-tests.sh` decides:
 
 | A pull request that changes | Runs | macOS |
 |---|---|---|
 | `orca/automations/<bot>/` | that bot's tests and `orca/automations/tests/` | skipped |
 | `orca/lib/` | its tests and every test under `orca/automations/` | skipped |
 | anything else under `orca/` | every test under `orca/` | skipped |
-| `overlays/pstack-out-of-tree/` | its tests | runs |
-| `plugins/mstack/` | its tests and `dev/test-marketplace.sh` | runs |
-| `vscode-extensions/orca-build/` | `dev/check-repo.sh` only | runs |
+| a project skill in `.claude/skills/` | the tests of the bot its name starts with, as `harvest-status-writes` does, and `plugins/mstack/tests/test-add-formal-verification-oracle.sh` | skipped |
+| `overlays/pstack-out-of-tree/` | its tests | runs, except for Markdown |
+| `plugins/mstack/` | its tests and `dev/test-marketplace.sh` | runs, except for Markdown |
+| `plugins/README.md`, `plugins/README.ja.md`, `.claude-plugin/marketplace.json` | `dev/test-marketplace.sh` | skipped |
+| `vscode-extensions/orca-build/` | `dev/check-repo.sh` only | skipped |
+| `dev/japanese-allowlist.txt` | `dev/test-check-repo.sh` | skipped |
+| any other Markdown file, `.agents/skills/`, `.agents/capture/` | `dev/check-repo.sh` only | skipped |
 | any other file, such as `dev/`, `.github/`, or a file at the root | every entry point | runs |
 
-A pull request whose every file is under `orca/` skips macOS, because the bots run only on Linux. The skipped `check-repo (macos-latest)` job then runs on an Ubuntu runner, runs nothing, and passes, so it never waits for a macOS runner.
+macOS also runs when the pull request changes a shell script outside `orca/`, a `.sh` file or one with a bash or sh shebang, wherever it is. On macOS the tests under `orca/` never run. A skipped `check-repo (macos-latest)` job runs on an Ubuntu runner, runs nothing, and passes, so it never waits for a macOS runner.
 
 ## Auto-merge
 

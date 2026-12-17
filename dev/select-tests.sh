@@ -16,27 +16,54 @@ set -euo pipefail
 # cannot be read.
 #
 # A pull request runs dev/check-repo.sh and the tests of the components its
-# files belong to (scope_of). macOS runs the same entry points unless every
-# changed file is under orca/, whose bots run only on Linux. A skipped macOS
-# job runs on ubuntu-latest and runs nothing, so it reports its required check
-# without waiting for a macOS runner.
+# files belong to (scope_of). macOS runs them only when a file needs macOS: a
+# shell script outside orca/, a file of a component users run on macOS, or a
+# file scope_of does not place. macOS never runs the tests under orca/, whose
+# bots run only on Linux. A skipped macOS job runs on ubuntu-latest and runs
+# nothing, so it reports its required check without waiting for a macOS
+# runner.
 
-# scope_of <path>: prints the prefixes of the entry points a change to <path>
-# runs, or "all" for a file this table does not place.
+# scope_of <path>: prints the systems a change to <path> runs on, "linux" or
+# "both", then the prefixes of the entry points it runs, or "all" for a file
+# this table does not place. dev/check-repo.sh always runs.
 scope_of() {
   case "$1" in
     # The bots import orca/lib.
-    orca/lib/*) echo orca/lib/tests/ orca/automations/ ;;
+    orca/lib/*) echo linux orca/lib/tests/ orca/automations/ ;;
     # orca/automations/tests/ checks every bot's automation.json and skill.
-    orca/automations/*/*) echo "orca/automations/$(echo "$1" | cut -d/ -f3)/tests/" orca/automations/tests/ ;;
-    orca/*) echo orca/ ;;
-    overlays/pstack-out-of-tree/*) echo overlays/pstack-out-of-tree/tests/ ;;
+    orca/automations/*/*) echo linux "orca/automations/$(echo "$1" | cut -d/ -f3)/tests/" orca/automations/tests/ ;;
+    orca/*) echo linux orca/ ;;
+    # A project skill named <bot>-<what> models that bot, and its tests read it.
+    # The add-formal-verification-oracle test checks the skill files it cites.
+    .claude/skills/*)
+      echo linux plugins/mstack/tests/test-add-formal-verification-oracle.sh \
+        "$(bot_tests_of_skill "$(echo "$1" | cut -d/ -f3)")"
+      ;;
+    overlays/pstack-out-of-tree/*.md) echo linux overlays/pstack-out-of-tree/tests/ ;;
+    overlays/pstack-out-of-tree/*) echo both overlays/pstack-out-of-tree/tests/ ;;
     # dev/test-marketplace.sh checks how every plugin and skill is listed.
-    plugins/mstack/*) echo plugins/mstack/tests/ dev/test-marketplace.sh ;;
+    plugins/mstack/*.md) echo linux plugins/mstack/tests/ dev/test-marketplace.sh ;;
+    plugins/mstack/*) echo both plugins/mstack/tests/ dev/test-marketplace.sh ;;
+    plugins/README.md | plugins/README.ja.md | .claude-plugin/marketplace.json) echo linux dev/test-marketplace.sh ;;
     # .github/workflows/orca-build.yml builds and tests it.
-    vscode-extensions/orca-build/*) echo ;;
-    *) echo all ;;
+    vscode-extensions/orca-build/*) echo linux ;;
+    # dev/test-check-repo.sh appends to the allowlist.
+    dev/japanese-allowlist.txt) echo linux dev/test-check-repo.sh ;;
+    # Only dev/check-repo.sh reads these.
+    *.md | .agents/skills/* | .agents/capture/*) echo linux ;;
+    *) echo both all ;;
   esac
+}
+
+# bot_tests_of_skill <skill>: prints orca/automations/<bot>/tests/ for the bot
+# whose name is <skill> or begins it before a "-", or nothing.
+bot_tests_of_skill() {
+  local dir bot
+  for dir in orca/automations/*/tests; do
+    bot="${dir#orca/automations/}"
+    bot="${bot%/tests}"
+    if [[ "$1" == "$bot" || "$1" == "$bot"-* ]]; then echo "$dir/"; fi
+  done
 }
 
 usage() {
@@ -45,6 +72,7 @@ usage() {
 }
 
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+. dev/lib/repo-files.sh
 
 changed="" prefixes="" macos=""
 case "${1:-}" in
@@ -63,27 +91,31 @@ esac
 
 while IFS= read -r path; do
   [[ -n "$path" ]] || continue
-  prefixes="$prefixes $(scope_of "$path")"
-  [[ "$path" == orca/* ]] || macos=1
+  scope="$(scope_of "$path") "
+  prefixes="$prefixes ${scope#* }"
+  if [[ "$scope" == both* ]]; then macos=1; fi
+  if [[ "$path" != orca/* ]] && is_shell_file "$path"; then macos=1; fi
 done <<EOF
 $changed
 EOF
 
-tests=""
+tests="" mac_tests=""
 while IFS= read -r t; do
   keep=""
   if [[ "$t" == dev/check-repo.sh || " $prefixes " == *" all "* ]]; then keep=1; fi
   for p in $prefixes; do
     if [[ "$t" == "$p"* ]]; then keep=1; fi
   done
-  if [[ -n "$keep" ]]; then tests="${tests:+$tests }$t"; fi
+  [[ -n "$keep" ]] || continue
+  tests="${tests:+$tests }$t"
+  if [[ "$t" != orca/* ]]; then mac_tests="${mac_tests:+$mac_tests }$t"; fi
 done <<EOF
 $(./dev/run-all.sh --list)
 EOF
 
 if [[ -n "$macos" ]]; then
   echo "runners={\"ubuntu-latest\":\"ubuntu-latest\",\"macos-latest\":\"macos-latest\"}"
-  echo "tests={\"ubuntu-latest\":\"$tests\",\"macos-latest\":\"$tests\"}"
+  echo "tests={\"ubuntu-latest\":\"$tests\",\"macos-latest\":\"$mac_tests\"}"
 else
   echo "runners={\"ubuntu-latest\":\"ubuntu-latest\",\"macos-latest\":\"ubuntu-latest\"}"
   echo "tests={\"ubuntu-latest\":\"$tests\",\"macos-latest\":\"\"}"

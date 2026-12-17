@@ -92,10 +92,7 @@ done
 # Shell scripts: a .sh name or a bash/sh shebang, in any directory.
 SHELL_FILES=()
 for f in "${FILES[@]}"; do
-  case "$f" in
-    *.sh) SHELL_FILES+=("$f") ;;
-    *) if grep -qE '^#!.*[/ ](ba)?sh([[:space:]]|$)' < <(head -n 1 "$f"); then SHELL_FILES+=("$f"); fi ;;
-  esac
+  if is_shell_file "$f"; then SHELL_FILES+=("$f"); fi
 done
 
 # Rule 1: this repository never links or copies overlays/pstack-out-of-tree/playbooks/

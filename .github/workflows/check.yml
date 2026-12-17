@@ -22,8 +22,9 @@ concurrency:
 jobs:
   # dev/select-tests.sh decides, per system, the runner and the entry points:
   # a pull request runs the tests of the components it changes, and macOS
-  # runs on ubuntu-latest and runs nothing when the pull request changes only
-  # orca/. Any other event runs everything on both systems.
+  # runs on ubuntu-latest and runs nothing unless a changed file needs macOS.
+  # Any other event runs everything on both systems. macOS never runs orca/'s
+  # tests, whose bots run only on Linux.
   select:
     name: Select tests
     runs-on: ubuntu-latest
@@ -59,7 +60,7 @@ jobs:
       TESTS: ${{ fromJSON(needs.select.outputs.tests)[matrix.os] }} # zizmor: ignore[obfuscation]
     steps:
       - if: env.TESTS == ''
-        run: echo "::notice::This pull request changes only orca/, whose bots run only on Linux, so this job runs nothing."
+        run: echo "::notice::This pull request changes no file that needs macOS, such as a shell script outside orca/, so this job runs nothing."
       - if: env.TESTS != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
