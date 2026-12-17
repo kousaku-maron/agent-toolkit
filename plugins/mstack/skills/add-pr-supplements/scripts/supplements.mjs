@@ -3,6 +3,7 @@
 //
 //   node supplements.mjs collect [--pr NUMBER|URL] [--repo OWNER/NAME] [--config FILE] [--out DIR]
 //   node supplements.mjs post --pr NUMBER|URL [--repo OWNER/NAME] [--config FILE] FILE...
+//   node supplements.mjs around SESSION.jsonl TEXT
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
@@ -14,8 +15,9 @@ const MODES = ["draft", "post"]
 const PR_FIELDS = "number,url,title,body,author,baseRefName,headRefName,headRefOid,createdAt,commits"
 const MESSAGE_LIMIT = 4000
 const AROUND = 3
-// A session that ran or tested this skill names the PR too, but its talk is about supplements, not the change.
+// A turn that ran this skill names the PR too, but its talk is about supplements, not the change.
 const SELF = /add-pr-supplements|supplements\.mjs/
+const AROUND_CHARS = 1500
 const DAY = 24 * 60 * 60 * 1000
 
 function fail(message) {
@@ -152,10 +154,14 @@ function discussion(pr) {
 
 const clip = (s) => (s.length > MESSAGE_LIMIT ? `${s.slice(0, MESSAGE_LIMIT)}\n[... ${s.length - MESSAGE_LIMIT} more characters]` : s)
 
-// Reads a session's lines into { id, cwd, branches, messages }. Only the last line may be cut off,
-// by a session that is still writing.
+// Reads a session's lines into { id, cwd, branches, messages, ownRun }. Only the last line may be cut off,
+// by a session that is still writing. A turn runs from one user message to the next; every message of a turn
+// that names this skill on any line, such as the skill's start, a supplements.mjs call, or its output, is
+// left out and counted in ownRun.
 function readSession(file, raw, take) {
-  const s = { id: file.replace(/^.*\//, "").replace(/\.jsonl$/, ""), cwd: null, branches: new Set(), messages: [] }
+  const s = { id: file.replace(/^.*\//, "").replace(/\.jsonl$/, ""), cwd: null, branches: new Set(), messages: [], ownRun: 0 }
+  const own = new Set()
+  let turn = 0
   const lines = raw.split("\n").filter(Boolean)
   lines.forEach((line, i) => {
     let o
@@ -165,8 +171,14 @@ function readSession(file, raw, take) {
       if (i < lines.length - 1) fail(`${file}:${i + 1}: ${e.message}`)
       return
     }
+    const from = s.messages.length
     take(s, o)
+    for (const m of s.messages.slice(from)) m.turn = m.role === "user" ? ++turn : turn
+    if (SELF.test(line)) own.add(turn)
   })
+  const kept = s.messages.filter((m) => !own.has(m.turn))
+  s.ownRun = s.messages.length - kept.length
+  s.messages = kept
   return s
 }
 
@@ -269,18 +281,15 @@ function sessions(pr, outDir, paths, env = process.env) {
   const names = [...new Set(paths.flatMap((p) => [p, p.replace(/^.*\//, "")]))]
   const isAnchor = (t) => urlToken.test(t) || (branchToken && branchToken.test(t)) || names.some((n) => t.includes(n))
   const found = []
-  let ownRuns = 0
+  let ownRun = 0
   mkdirSync(join(outDir, "sessions"), { recursive: true })
   for (const h of HARNESSES) {
     for (const file of h.files(env)) {
       if (statSync(file).mtimeMs < since) continue
       const raw = readFileSync(file, "utf8")
       if (!raw.includes(pr.headRefName) && !raw.includes(pr.url)) continue
-      if (SELF.test(raw)) {
-        ownRuns++
-        continue
-      }
       const s = readSession(file, raw, h.take)
+      ownRun += s.ownRun
       const why = sessionMatch(raw, s, pr, urlToken, branchToken)
       if (!why || !s.messages.length) continue
       const name = `${h.name.toLowerCase().replace(/\W+/g, "-")}-${s.id}.md`
@@ -288,12 +297,12 @@ function sessions(pr, outDir, paths, env = process.env) {
       const how = anchors
         ? `${kept} of ${s.messages.length} messages: those within ${AROUND} of the ${anchors} that name the PR, its branch, or a changed file`
         : `${kept} of ${s.messages.length} messages: none names the PR, its branch, or a changed file, so only the user's`
-      const text = `# ${h.name} session ${s.id}\n\n- file: ${file}\n- cwd: ${s.cwd}\n- matched: ${why}\n- kept: ${how}\n\n${body}`
+      const text = `# ${h.name} session ${s.id}\n\n- file: ${file}\n- cwd: ${s.cwd}\n- matched: ${why}\n- kept: ${how}${s.ownRun ? `; ${s.ownRun} more from runs of this skill left out` : ""}\n\n${body}`
       writeFileSync(join(outDir, "sessions", name), text)
       found.push({ harness: h.name, file: `sessions/${name}`, matched: why, messages: s.messages.length, kept, bytes: Buffer.byteLength(text) })
     }
   }
-  return { found, ownRuns }
+  return { found, ownRun }
 }
 
 function orcaItems(pr) {
@@ -346,7 +355,7 @@ function collect(values) {
   const diff = range.from === 0 ? gh(["pr", "diff", String(pr.number), "-R", pr.repo]) : commits.map((c) => commitDiff(pr.repo, c)).join("\n")
   writeFileSync(join(out, "range.diff"), diff)
 
-  const { found, ownRuns } = sessions(pr, out, changedPaths(diff))
+  const { found, ownRun } = sessions(pr, out, changedPaths(diff))
   const orca = orcaItems(pr)
   const context = {
     pr: { repo: pr.repo, number: pr.number, url: pr.url, title: pr.title, base: pr.baseRefName, head: pr.headRefName, headSha: pr.headRefOid },
@@ -363,7 +372,7 @@ function collect(values) {
   console.log(`PR: ${pr.url} (head ${pr.headRefOid.slice(0, 7)})`)
   console.log(`Settings: ${config.path ?? "none, so the defaults"}; mode: ${config.mode}`)
   console.log(`Range: ${range.how}; ${commits.length} commit(s)`)
-  console.log(`Discussion: ${talk.length} item(s); sessions: ${found.length} (${Math.ceil(found.reduce((n, f) => n + f.bytes, 0) / 1024)} KB, ${ownRuns} left out as runs of this skill); Orca items: ${orca.items ? orca.items.length : `skipped (${orca.skipped})`}`)
+  console.log(`Discussion: ${talk.length} item(s); sessions: ${found.length} (${Math.ceil(found.reduce((n, f) => n + f.bytes, 0) / 1024)} KB, ${ownRun} message(s) from runs of this skill left out); Orca items: ${orca.items ? orca.items.length : `skipped (${orca.skipped})`}`)
   console.log(`Written to ${out}: context.json, range.diff${found.length ? ", sessions/" : ""}`)
 }
 
@@ -391,6 +400,31 @@ function post(values, files) {
   })
 }
 
+const strings = (o) => (typeof o === "string" ? [o] : o && typeof o === "object" ? Object.values(o).flatMap(strings) : [])
+
+// Prints every record of a session file that names the text, tool calls and their output included,
+// with AROUND_CHARS of its text on each side of each mention.
+function around(file, text) {
+  if (!file || !text) fail("Usage: supplements.mjs around SESSION.jsonl TEXT")
+  let hits = 0
+  readFileSync(file, "utf8").split("\n").forEach((line, i) => {
+    if (!line.includes(text)) return
+    let o
+    try {
+      o = JSON.parse(line)
+    } catch {
+      return
+    }
+    const body = strings(o).join("\n")
+    const kind = [o.type, o.payload?.type, o.message?.content?.[0]?.type].filter((k) => typeof k === "string").join(" ")
+    for (let at = body.indexOf(text); at >= 0; at = body.indexOf(text, at + text.length)) {
+      hits++
+      console.log(`## line ${i + 1} (${kind}) ${o.timestamp ?? ""}\n\n${body.slice(Math.max(0, at - AROUND_CHARS), at + text.length + AROUND_CHARS)}\n`)
+    }
+  })
+  if (!hits) console.log(`${text} does not appear in ${file}`)
+}
+
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: { pr: { type: "string" }, repo: { type: "string" }, config: { type: "string" }, out: { type: "string" } },
@@ -398,4 +432,5 @@ const { values, positionals } = parseArgs({
 const [command, ...files] = positionals
 if (command === "collect") collect(values)
 else if (command === "post") post(values, files)
-else fail("Usage: supplements.mjs collect|post [--pr NUMBER|URL] [--repo OWNER/NAME] [--config FILE] [--out DIR] [FILE...]")
+else if (command === "around") around(...files)
+else fail("Usage: supplements.mjs collect|post [--pr NUMBER|URL] [--repo OWNER/NAME] [--config FILE] [--out DIR] [FILE...], or around SESSION.jsonl TEXT")

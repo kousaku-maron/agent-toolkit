@@ -161,6 +161,19 @@ cat >"$CLAUDE_PROJECTS/-work-app/s-own-run.jsonl" <<EOF
 {"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-02T05:00:00Z","message":{"role":"user","content":"<command-name>/mstack:add-pr-supplements</command-name> $URL"}}
 {"type":"assistant","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-02T05:01:00Z","message":{"role":"assistant","content":[{"type":"text","text":"Drafting supplements for $URL and src/upload.js."}]}}
 EOF
+cat >"$CLAUDE_PROJECTS/-work-app/s-mixed.jsonl" <<EOF
+{"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-02T07:00:00Z","message":{"role":"user","content":"MIXED-WORK: uploads stall on hotel wifi, so retry in src/upload.js."}}
+{"type":"assistant","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-02T07:01:00Z","message":{"role":"assistant","content":[{"type":"text","text":"MIXED-WORK-REPLY: added the retry."}]}}
+{"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-02T07:10:00Z","message":{"role":"user","content":"Now draft the notes for $URL."}}
+{"type":"assistant","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-02T07:11:00Z","message":{"role":"assistant","content":[{"type":"text","text":"MIXED-RUN: collecting first."},{"type":"tool_use","name":"Bash","input":{"command":"node scripts/supplements.mjs collect --pr 7"}}]}}
+{"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-02T07:12:00Z","message":{"role":"user","content":[{"type":"tool_result","content":"PR: $URL"}]}}
+{"type":"assistant","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-02T07:13:00Z","message":{"role":"assistant","content":[{"type":"text","text":"MIXED-RUN-REPLY: here are two drafts about src/upload.js."}]}}
+{"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-02T07:20:00Z","message":{"role":"user","content":"MIXED-LATER: cap the retries in src/upload.js, a test hung."}}
+EOF
+cat >"$CLAUDE_PROJECTS/-work-app/s-tool-reason.jsonl" <<EOF
+{"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-02T08:00:00Z","message":{"role":"user","content":"Read the notes file."}}
+{"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-02T08:01:00Z","message":{"role":"user","content":[{"type":"tool_result","content":"notes: src/log.js logs the last error because TOOL-REASON support asked for it."}]}}
+EOF
 mkdir -p "$HOME/.codex/sessions/2026/12/02"
 cat >"$HOME/.codex/sessions/2026/12/02/rollout-2026-12-02-x4.jsonl" <<EOF
 {"timestamp":"2026-12-02T06:00:00Z","type":"session_meta","payload":{"id":"x4","cwd":"$SANDBOX/work/app","git":{"branch":"feature/retry-uploads"}}}
@@ -213,7 +226,17 @@ check "a session naming a longer PR number is skipped" test -z "$(grep 's-longer
 check "the summary gives the size of the sessions" grep -qE 'sessions: [0-9]+ \([0-9]+ KB,' "$SANDBOX/log"
 check "a session that ran the skill is skipped" test -z "$(grep 's-own-run' <<<"$sessions")"
 check "a session that ran supplements.mjs is skipped" test -z "$(grep 'x4' <<<"$sessions")"
-check "the summary counts the skipped runs of the skill" grep -q '2 left out as runs of this skill' "$SANDBOX/log"
+check "the summary counts the messages left out as runs of the skill" grep -q '6 message(s) from runs of this skill left out' "$SANDBOX/log"
+mixed_md="$SANDBOX/out1/sessions/claude-code-s-mixed.md"
+check "PR work before a run of the skill is kept" grep -q 'MIXED-WORK-REPLY' "$mixed_md"
+check "PR work after a run of the skill is kept" grep -q 'MIXED-LATER' "$mixed_md"
+check "the turn that ran the skill is left out, with its reply" test -z "$(grep -E 'MIXED-RUN|draft the notes' "$mixed_md")"
+check "the excerpt counts what the run left out" grep -q '3 more from runs of this skill left out' "$mixed_md"
+node "$SKILL/scripts/supplements.mjs" around "$CLAUDE_PROJECTS/-work-app/s-tool-reason.jsonl" src/log.js >"$SANDBOX/around" 2>&1 || true
+check "around finds a reason that only a tool result holds" grep -q 'TOOL-REASON support asked' "$SANDBOX/around"
+check "around names the line and the record kind" grep -q '^## line 2 (user tool_result)' "$SANDBOX/around"
+node "$SKILL/scripts/supplements.mjs" around "$CLAUDE_PROJECTS/-work-app/s-tool-reason.jsonl" src/none.js >"$SANDBOX/around" 2>&1 || true
+check "around says when the text is not there" grep -q 'src/none.js does not appear' "$SANDBOX/around"
 check "a session whose folder is gone is skipped" test -z "$(grep 's-gone' <<<"$sessions")"
 check "a session on another branch is skipped" test -z "$(grep 's-other' <<<"$sessions")"
 check "the same branch name in another repository is skipped" test -z "$(grep 's-lib' <<<"$sessions")"
