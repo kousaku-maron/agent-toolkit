@@ -2,10 +2,7 @@
 set -euo pipefail
 
 # Tests plugins/mstack/skills/add-pr-supplements against a fake gh, a fake orca,
-# and made-up Claude Code and Codex sessions in a sandboxed HOME: that only the
-# user can start it, how it finds the last supplement and the range after it,
-# what it collects, how settings are found and checked, and that it posts only
-# in post mode and only drafts that link to the current head.
+# and made-up Claude Code and Codex sessions in a sandboxed HOME.
 #
 #   ./plugins/mstack/tests/test-add-pr-supplements.sh
 
@@ -38,7 +35,6 @@ C3="$(printf 'c%.0s' $(seq 40))"
 OLD="$(printf 'd%.0s' $(seq 40))"
 URL="https://github.com/acme/app/pull/7"
 
-# The fake gh logs each call and answers from $FAKE_GH.
 cat >"$SANDBOX/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -85,7 +81,6 @@ EOF
 echo '{"user":{"login":"rev"},"state":"CHANGES_REQUESTED","body":"Please cap the retries.","submitted_at":"2026-12-01T12:00:00Z","html_url":"https://github.com/acme/app/pull/7#pullrequestreview-1","commit_id":"'"$C1"'"}' >"$FAKE_GH/reviews"
 echo '{"id":11,"user":{"login":"rev"},"body":"Why log here?","created_at":"2026-12-02T12:00:00Z","html_url":"https://github.com/acme/app/pull/7#discussion_r11","path":"src/upload.js","line":12,"original_commit_id":"'"$C2"'"}' >"$FAKE_GH/review-comments"
 
-# Agent sessions. app is a checkout of acme/app, lib one of another repository.
 mkdir -p "$SANDBOX/work/app" "$SANDBOX/work/lib" "$SANDBOX/work/wrapper"
 git -C "$SANDBOX/work/app" init -q && git -C "$SANDBOX/work/app" remote add origin git@github.com:acme/app.git
 git -C "$SANDBOX/work/lib" init -q && git -C "$SANDBOX/work/lib" remote add origin https://github.com/o/web.git
@@ -96,6 +91,7 @@ cat >"$CLAUDE_PROJECTS/-work-app/s-branch.jsonl" <<EOF
 {"type":"assistant","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T00:31:00Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"SECRET THOUGHT"},{"type":"text","text":"I will retry with backoff."},{"type":"tool_use","name":"Bash","input":{}}]}}
 {"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T00:32:00Z","message":{"role":"user","content":[{"type":"tool_result","content":"TOOL OUTPUT"}]}}
 {"type":"user","isSidechain":true,"cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","message":{"role":"user","content":"SIDECHAIN"}}
+{"type":"assistant","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-
 EOF
 cat >"$CLAUDE_PROJECTS/-work-app/s-other.jsonl" <<EOF
 {"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/other","timestamp":"2026-12-01T00:30:00Z","message":{"role":"user","content":"Unrelated work."}}
@@ -120,7 +116,6 @@ check "the model cannot start /add-pr-supplements by itself" grep -qx 'disable-m
 supplements() { (cd "$SANDBOX/work/app" && node "$SKILL/scripts/supplements.mjs" "$@"); }
 field() { node -e 'const c=require(process.argv[1]); console.log(eval("c."+process.argv[2]))' "$1/context.json" "$2"; }
 
-# First run: no supplement yet, so the whole PR.
 supplements collect --out "$SANDBOX/out1" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
 check "the first run covers the whole PR" test "$(field "$SANDBOX/out1" 'commits.length')" = 3
 check "the first run diffs the whole PR" grep -qx 'FULL DIFF' "$SANDBOX/out1/range.diff"
@@ -140,7 +135,6 @@ check "user and assistant text is kept" grep -q 'I will retry with backoff.' "$b
 check "thinking, tool output, and sidechains are left out" test -z "$(grep -E 'SECRET THOUGHT|TOOL OUTPUT|SIDECHAIN' "$branch_md")"
 check "Codex messages are kept" grep -q 'Capped at three.' "$SANDBOX/out1/sessions/codex-rollout-2026-12-02-x1.md"
 
-# Later run: the newest supplement by me links to C2, so only C3 is left.
 cat >"$FAKE_GH/issue-comments" <<EOF
 {"user":{"login":"me"},"body":"https://github.com/acme/app/blob/$C1/src/upload.js#L1-L5\nOlder supplement.","created_at":"2026-12-01T10:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-1"}
 {"user":{"login":"me"},"body":"\nhttps://github.com/acme/app/blob/$C2/src/upload.js#L10-L20\nCapped retries.","created_at":"2026-12-02T10:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-2"}
@@ -152,12 +146,10 @@ check "the newest supplement by the gh user is the boundary" test "$(field "$SAN
 check "only commits after it are in range" test "$(field "$SANDBOX/out2" 'commits.map(c=>c.sha).join()')" = "$C3"
 check "the range is diffed from the supplement's commit" grep -qx "RANGE DIFF $C2...$C3" "$SANDBOX/out2/range.diff"
 
-# After a rebase the linked commit is gone, so commits authored after the comment count.
 sed "s/$C2/$OLD/" "$FAKE_GH/issue-comments" >"$FAKE_GH/tmp" && mv "$FAKE_GH/tmp" "$FAKE_GH/issue-comments"
 supplements collect --pr 7 --out "$SANDBOX/out3" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
 check "a rebased-away commit falls back to the comment time" test "$(field "$SANDBOX/out3" 'commits.map(c=>c.sha).join()')" = "$C3"
 
-# Settings.
 mkdir -p "$SANDBOX/work/app/.agents"
 printf -- '---\nmode: post\n---\n\n- Write in Japanese.\n' >"$SANDBOX/work/app/.agents/pr-supplements.md"
 supplements collect --out "$SANDBOX/out4" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
@@ -173,7 +165,6 @@ printf -- '---\nlanguage: ja\n---\n' >"$SANDBOX/bad.md"
 supplements collect --config "$SANDBOX/bad.md" --out "$SANDBOX/out6" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
 check "an unknown setting is refused and named" grep -q 'unknown setting "language"' "$SANDBOX/log"
 
-# Posting.
 mkdir -p "$SANDBOX/drafts"
 printf 'https://github.com/acme/app/blob/%s/src/upload.js#L1-L3\nWhy and what.\n' "$C3" >"$SANDBOX/drafts/01.md"
 printf 'https://github.com/acme/app/blob/%s/src/log.js#L4\nSecond topic.\n' "$C3" >"$SANDBOX/drafts/02.md"

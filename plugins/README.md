@@ -179,6 +179,6 @@ The first line of each supplement is a permalink pinned to the head commit. The 
 The skill reads user and assistant messages from sessions that ran on the pull request's branch in a checkout of its repository, or that name the pull request's URL or branch:
 
 - Claude Code: `~/.claude/projects/*/*.jsonl` (or under `CLAUDE_CONFIG_DIR`).
-- Codex: `rollout-*.jsonl` under `~/.codex/sessions/` and `~/.codex/archived_sessions/` (or under `CODEX_HOME`).
+- Codex: `rollout-*.jsonl` under `~/.codex/sessions/` and `~/.codex/archived_sessions/` (or under `CODEX_HOME`). It skips compressed rollouts (`.zst`).
 
 It does not read Grok Build, OpenCode, or Antigravity sessions, because their documentation does not describe how a message is stored.

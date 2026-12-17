@@ -3,11 +3,6 @@
 //
 //   node supplements.mjs collect [--pr NUMBER|URL] [--repo OWNER/NAME] [--config FILE] [--out DIR]
 //   node supplements.mjs post --pr NUMBER|URL [--repo OWNER/NAME] [--config FILE] FILE...
-//
-// A supplement is a conversation comment by the gh user whose first line is a permalink
-// (https://github.com/<org>/<repo>/blob/<head sha>/...). The newest one marks how far the PR is covered.
-// collect writes the PR, the range since that supplement, the discussion, matching agent sessions,
-// and Orca items into --out. It only reads. post refuses unless the settings say `mode: post`.
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
@@ -39,8 +34,6 @@ function gh(args, input) {
 // gh --paginate --jq '.[]' prints one JSON object per line.
 const ghList = (path) => gh(["api", "--paginate", path, "--jq", ".[]"]).split("\n").filter(Boolean).map((l) => JSON.parse(l))
 
-// Settings: --config, else .agents/pr-supplements.md at the root of the git checkout the agent started in
-// (a pstack-out-of-tree wrapper's root, when it runs from one), else none.
 function loadConfig(explicit, cwd = process.cwd()) {
   let path = explicit && resolve(explicit)
   if (path && !existsSync(path)) fail(`No settings file at ${path}`)
@@ -80,7 +73,6 @@ function loadPr(values) {
 
 const permalinkRe = (repo) => new RegExp(`^https://github\\.com/${repo.replace(/[.]/g, "\\.")}/blob/([0-9a-f]{40})/`)
 
-// The newest conversation comment by `viewer` whose first non-empty line is a permalink into `repo`.
 function lastSupplement(talk, viewer, repo) {
   const re = permalinkRe(repo)
   let last = null
@@ -92,8 +84,6 @@ function lastSupplement(talk, viewer, repo) {
   return last
 }
 
-// The commits after the supplement: those after its sha, or, when a rebase dropped that sha,
-// those authored after the comment.
 function commitsSince(commits, since) {
   if (!since) return { from: 0, how: "first supplement: the whole PR" }
   const i = commits.findIndex((c) => c.oid === since.sha)
@@ -132,18 +122,24 @@ function discussion(pr) {
   return items.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
 }
 
-
 const clip = (s) => (s.length > MESSAGE_LIMIT ? `${s.slice(0, MESSAGE_LIMIT)}\n[... ${s.length - MESSAGE_LIMIT} more characters]` : s)
 
-function* jsonl(file) {
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    if (!line) continue
+// Reads a session's lines into { id, cwd, branches, messages }. Only the last line may be cut off,
+// by a session that is still writing.
+function readSession(file, raw, take) {
+  const s = { id: file.replace(/^.*\//, "").replace(/\.jsonl$/, ""), cwd: null, branches: new Set(), messages: [] }
+  const lines = raw.split("\n").filter(Boolean)
+  lines.forEach((line, i) => {
+    let o
     try {
-      yield JSON.parse(line)
-    } catch {
-      // A line cut off by a session that is still writing.
+      o = JSON.parse(line)
+    } catch (e) {
+      if (i < lines.length - 1) fail(`${file}:${i + 1}: ${e.message}`)
+      return
     }
-  }
+    take(s, o)
+  })
+  return s
 }
 
 function filesUnder(dir, keep, depth) {
@@ -163,54 +159,43 @@ function originMatches(cwd, repo) {
   return new RegExp(`github\\.com[:/]${repo.toLowerCase().replace(/[.]/g, "\\.")}(\\.git)?\\s`).test(r.stdout.toLowerCase())
 }
 
-// Each harness reads its files into { id, cwd, branches, messages: [{ role, at, text }] }.
 const HARNESSES = [
   {
     name: "Claude Code",
     // ~/.claude/projects/<cwd with every non-alphanumeric character as ->/<session id>.jsonl.
-    // Every line carries cwd and gitBranch; subagent transcripts sit in <session id>/subagents/.
+    // Subagent transcripts sit one level deeper, in <session id>/subagents/.
     files: (env) => filesUnder(join(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects"), (n) => n.endsWith(".jsonl"), 1),
-    read(file) {
-      const s = { id: file.replace(/^.*\//, "").replace(/\.jsonl$/, ""), cwd: null, branches: new Set(), messages: [] }
-      for (const o of jsonl(file)) {
-        if (o.cwd) s.cwd = o.cwd
-        if (o.gitBranch) s.branches.add(o.gitBranch)
-        if ((o.type !== "user" && o.type !== "assistant") || o.isSidechain || o.isMeta) continue
-        const content = o.message?.content
-        const text = typeof content === "string" ? content : (content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n")
-        if (text.trim()) s.messages.push({ role: o.type, at: o.timestamp, text })
-      }
-      return s
+    take(s, o) {
+      if (o.cwd) s.cwd = o.cwd
+      if (o.gitBranch) s.branches.add(o.gitBranch)
+      if ((o.type !== "user" && o.type !== "assistant") || o.isSidechain || o.isMeta) return
+      const content = o.message?.content
+      const text = typeof content === "string" ? content : (content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n")
+      if (text.trim()) s.messages.push({ role: o.type, at: o.timestamp, text })
     },
   },
   {
     name: "Codex",
-    // $CODEX_HOME/{sessions/YYYY/MM/DD,archived_sessions}/rollout-*.jsonl, per openai/codex codex-rs/rollout.
-    // The first line is session_meta with cwd and git.branch; messages are response_item lines of type message.
+    // $CODEX_HOME/{sessions/YYYY/MM/DD,archived_sessions}/rollout-*.jsonl, per openai/codex codex-rs/rollout;
+    // the line format is in codex-rs/history/src/rollout_payload.rs. Compressed rollouts (.zst) are skipped.
     files: (env) => {
       const home = env.CODEX_HOME || join(homedir(), ".codex")
       const keep = (n) => n.startsWith("rollout-") && n.endsWith(".jsonl")
       return [...filesUnder(join(home, "sessions"), keep, 3), ...filesUnder(join(home, "archived_sessions"), keep, 3)]
     },
-    read(file) {
-      const s = { id: file.replace(/^.*\//, "").replace(/\.jsonl$/, ""), cwd: null, branches: new Set(), messages: [] }
-      for (const o of jsonl(file)) {
-        const p = o.payload ?? {}
-        if (o.type === "session_meta") {
-          s.cwd = p.cwd ?? null
-          if (p.git?.branch) s.branches.add(p.git.branch)
-        } else if (o.type === "response_item" && p.type === "message" && (p.role === "user" || p.role === "assistant")) {
-          const text = (p.content ?? []).filter((c) => c.type === "input_text" || c.type === "output_text").map((c) => c.text).join("\n")
-          if (text.trim()) s.messages.push({ role: p.role, at: o.timestamp, text })
-        }
+    take(s, o) {
+      const p = o.payload ?? {}
+      if (o.type === "session_meta") {
+        s.cwd = p.cwd ?? null
+        if (p.git?.branch) s.branches.add(p.git.branch)
+      } else if (o.type === "response_item" && p.type === "message" && (p.role === "user" || p.role === "assistant")) {
+        const text = (p.content ?? []).filter((c) => c.type === "input_text" || c.type === "output_text").map((c) => c.text).join("\n")
+        if (text.trim()) s.messages.push({ role: p.role, at: o.timestamp, text })
       }
-      return s
     },
   },
 ]
 
-// A session belongs to the PR when it ran on the head branch in a checkout of the PR's repository,
-// or when it names the PR's URL or its head branch (a wrapper session runs at the wrapper's root).
 function sessionMatch(raw, s, pr, branchToken) {
   if (raw.includes(pr.url)) return "names the PR URL"
   if (s.branches.has(pr.headRefName)) {
@@ -233,7 +218,7 @@ function sessions(pr, outDir, env = process.env) {
       if (statSync(file).mtimeMs < since) continue
       const raw = readFileSync(file, "utf8")
       if (!raw.includes(pr.headRefName) && !raw.includes(pr.url)) continue
-      const s = h.read(file)
+      const s = readSession(file, raw, h.take)
       const why = sessionMatch(raw, s, pr, branchToken)
       if (!why || !s.messages.length) continue
       const name = `${h.name.toLowerCase().replace(/\W+/g, "-")}-${s.id}.md`
@@ -244,7 +229,6 @@ function sessions(pr, outDir, env = process.env) {
   }
   return found
 }
-
 
 function orcaItems(pr) {
   const call = (...args) => {
@@ -273,7 +257,6 @@ function orcaItems(pr) {
   }
   return { items }
 }
-
 
 function collect(values) {
   const config = loadConfig(values.config)

@@ -179,6 +179,6 @@ mode: draft
 PR のブランチでそのリポジトリの clone を開いていたセッションと、PR の URL かブランチ名が出てくるセッションから、ユーザーとエージェントの発言を読みます。
 
 - Claude Code: `~/.claude/projects/*/*.jsonl`（`CLAUDE_CONFIG_DIR` があればその下）
-- Codex: `~/.codex/sessions/` と `~/.codex/archived_sessions/` の下の `rollout-*.jsonl`（`CODEX_HOME` があればその下）
+- Codex: `~/.codex/sessions/` と `~/.codex/archived_sessions/` の下の `rollout-*.jsonl`（`CODEX_HOME` があればその下）。圧縮したもの（`.zst`）は読みません。
 
 Grok Build、OpenCode、Antigravity のセッションは読みません。発言の保存の形が、公式の資料に書かれていないためです。
