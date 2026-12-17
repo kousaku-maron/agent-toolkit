@@ -72,33 +72,47 @@ if grep -qx release-only.txt "\$CHANGED_FILES_FILE"; then echo "release-only.txt
 EOF
 chmod +x "$W/guardrails/scope1-diff/base.sh"
 
+# TEST_PART=<k>/<n> splits the decisions across n parts, so CI can split this
+# test across jobs: each part asks the gate for every n-th decision, counted in
+# the order the test makes them, which is the same in every part. Every part
+# still builds the same wrappers and settings in the same order. A check that
+# reads what the runner recorded for a decision runs in a block (block <name>):
+# the block counts as one decision, and its decisions and checks all run in
+# the part it falls to.
+PART="${TEST_PART:-1/1}"
+PART_K="${PART%/*}" PART_N="${PART#*/}"
+SEQ=0 BLOCK=""
+# mine: counts one decision, or one block, and is true when it is this part's.
+mine() {
+  SEQ=$((SEQ + 1))
+  [[ $(((SEQ - 1) % PART_N)) -eq $((PART_K - 1)) ]]
+}
+# block <name>: the checks from here to the next block or end_block belong to
+# one part.
+block() { if mine; then BLOCK=mine; else BLOCK=other; fi; }
+end_block() { BLOCK=""; }
+# mine_check: true when the next decision is this part's, inside or outside a
+# block.
+mine_check() {
+  case "$BLOCK" in
+    mine) return 0 ;;
+    other) return 1 ;;
+    *) mine ;;
+  esac
+}
+
 FAILURES=0
-pass() { echo "ok   - $1"; }
-# A check whose decision another part makes reports nothing here.
+# A check in another part's block reports nothing here.
+pass() { [[ "$BLOCK" == other ]] || echo "ok   - $1"; }
 fail() {
-  case "$1" in *"(got other part"*) return 0 ;; esac
+  [[ "$BLOCK" != other ]] || return 0
   echo "FAIL - $1"
   FAILURES=$((FAILURES + 1))
 }
 
-# TEST_PART=<k>/<n> asks the gate only for the decisions whose harness and
-# input hash to part k of n, so CI can split this test across jobs. Every part
-# still builds the same wrappers and settings in the same order. The rule 5
-# checks read what the runner recorded, so every part asks for each of their
-# decisions, while EVERY_PART is set.
-PART="${TEST_PART:-1/1}"
-PART_K="${PART%/*}" PART_N="${PART#*/}"
-
 decision() {
-  # decision <harness> <hook input>: prints allow, ask or deny, or "other part"
-  local out key
-  # The hash leaves out the sandbox path, which differs from run to run.
-  key="${2//"$W"/W}"
-  key="${key//"$SANDBOX"/S}"
-  if [[ -z "${EVERY_PART:-}" && "$PART_N" -gt 1 && $(($(printf '%s %s' "$1" "$key" | cksum | cut -d' ' -f1) % PART_N)) -ne $((PART_K - 1)) ]]; then
-    echo "other part"
-    return
-  fi
+  # decision <harness> <hook input>: prints allow, ask or deny
+  local out
   out="$(printf '%s' "$2" | "$GATE" "$1" 2>/dev/null)" || { echo "exit $?"; return; }
   case "$out" in
     '' | '{"decision":"allow"}') echo allow ;;
@@ -106,6 +120,14 @@ decision() {
     *'"permissionDecision":"ask"'* | *'"decision":"force_ask"'*) echo ask ;;
     *) echo "unknown output: $out" ;;
   esac
+}
+# decide <want> <description> <harness> <hook input>: checks one decision, if
+# it is this part's.
+decide() {
+  local got
+  mine_check || return 0
+  got="$(decision "$3" "$4")"
+  if [[ "$got" == "$1" ]]; then pass "$2"; else fail "$2 (got $got, want $1)"; fi
 }
 bash_input() { printf '{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"%s","description":"d"},"cwd":"%s"}' "$1" "$2"; }
 agy_input() { printf '{"toolCall":{"name":"run_command","args":{"CommandLine":"%s","Cwd":"%s","WaitMsBeforeAsync":5000}},"stepIdx":3,"workspacePaths":["%s"]}' "$1" "$2" "$W"; }
@@ -140,10 +162,14 @@ grok_mcp() {
 }
 expect() {
   # expect <want> <harness> <description> <command> <cwd>
-  local input got
+  mine_check || return 0
+  ask "$@"
+}
+# ask: what expect checks, in whichever part runs it.
+ask() {
+  local input
   if [[ "$2" == antigravity ]]; then input="$(agy_input "$4" "$5")"; else input="$(bash_input "$4" "$5")"; fi
-  got="$(decision "$2" "$input")"
-  if [[ "$got" == "$1" ]]; then pass "$3"; else fail "$3 (got $got, want $1)"; fi
+  BLOCK=mine decide "$1" "$3" "$2" "$input"
 }
 
 # Rule 2: gh and git at the wrapper root mean the wrapper repository.
@@ -158,16 +184,19 @@ expect ask claude "git push of the wrapper repository asks" 'git push origin mai
 expect ask claude "git push from a wrapper subdirectory asks" 'git push' "$W/guardrails"
 
 # Rule 5: the runner passes before every push and PR, on the repository pushed.
-EVERY_PART=1
+block "runner: team repo"
 : > "$LOG"
 expect allow claude "git -C app push passes when the runner passes" 'git -C app push -u origin HEAD' "$W"
 if grep -qx "$W/app" "$LOG"; then pass "the runner checked the team repo"; else fail "the runner checked the team repo (log: $(cat "$LOG"))"; fi
+block "runner: task worktree"
 : > "$LOG"
 expect allow claude "gh pr create in a task worktree passes when the runner passes" 'make verify && gh pr create --fill' "$W/worktrees/task"
 if grep -qx "$W/worktrees/task" "$LOG"; then pass "the runner checked the task worktree"; else fail "the runner checked the task worktree (log: $(cat "$LOG"))"; fi
+block "runner: once"
 : > "$LOG"
 expect allow claude "git push and gh pr create in one command run the runner once" 'git push && gh pr create --fill' "$W/app"
 if [[ "$(wc -l < "$LOG" | tr -d ' ')" == 1 ]]; then pass "one runner run per repository"; else fail "one runner run per repository (log: $(cat "$LOG"))"; fi
+block "runner: fails"
 touch "$SANDBOX/FAIL"
 expect deny claude "git push is denied when the runner fails" 'git push' "$W/app"
 expect deny claude "gh pr create is denied when the runner fails" 'cd worktrees/task && gh pr create --fill' "$W"
@@ -185,7 +214,9 @@ echo "feature" > "$W/worktrees/rel/feature.txt"
 git -C "$W/worktrees/rel" add -A
 git -C "$W/worktrees/rel" commit -qm feature
 # base_case <want> <description> <command> <cwd> <base the runner used> [<gh call>]
+# The checks after a base_case that read what it recorded belong to its block.
 base_case() {
+  block "base: $2"
   : > "$BASES"; : > "$SANDBOX/gh-calls.txt"
   expect "$1" claude "$2" "$3" "$4"
   if grep -qx "$(CDPATH='' cd -- "$4" && pwd -P) $5" "$BASES"; then pass "$2: the runner compared with $5"; else fail "$2: the runner compared with $5 (bases: $(cat "$BASES"))"; fi
@@ -218,8 +249,7 @@ base_case allow "a pull request base that origin/ lacks is fetched" 'git push' "
 echo gone > "$SANDBOX/gh-pr-base"
 base_case deny "a base that the remote lacks too keeps the runner's default" 'git push' "$W/worktrees/rel" origin/HEAD "$VIEW"
 : > "$SANDBOX/gh-pr-base"
-
-unset EVERY_PART
+end_block
 
 # Rule 6: merges and force pushes need a human.
 expect ask claude "gh pr merge asks" 'gh pr merge 3 --squash' "$W/app"
@@ -229,36 +259,32 @@ expect ask claude "git push -f asks" 'git push -f' "$W/app"
 expect ask claude "git push -uf asks" 'git push -uf origin task' "$W/app"
 expect ask claude "git push --force-with-lease asks" 'git push --force-with-lease=task' "$W/app"
 expect ask claude "git push of a +refspec asks" 'git push origin +task' "$W/app"
-got="$(decision claude '{"tool_name":"mcp__github__merge_pull_request","tool_input":{"pullNumber":3},"cwd":"'"$W"'"}')"
-if [[ "$got" == ask ]]; then pass "an MCP merge tool asks"; else fail "an MCP merge tool asks (got $got)"; fi
-got="$(decision codex '{"tool_name":"mcp__github__merge_pull_request","tool_input":{"pullNumber":3},"cwd":"'"$W"'"}')"
-if [[ "$got" == deny ]]; then pass "Codex: an MCP merge tool is denied"; else fail "Codex: an MCP merge tool is denied (got $got)"; fi
+decide ask "an MCP merge tool asks" claude '{"tool_name":"mcp__github__merge_pull_request","tool_input":{"pullNumber":3},"cwd":"'"$W"'"}'
+decide deny "Codex: an MCP merge tool is denied" codex '{"tool_name":"mcp__github__merge_pull_request","tool_input":{"pullNumber":3},"cwd":"'"$W"'"}'
 expect deny codex "Codex: gh pr merge is denied, since Codex cannot ask" 'gh pr merge 3' "$W/app"
 out="$(bash_input 'gh pr merge 3' "$W/app" | "$GATE" codex)"
 case "$out" in *'ask the user to run it'*) pass "Codex: the deny tells the agent to hand it to a human" ;; *) fail "Codex: the deny tells the agent to hand it to a human (got $out)" ;; esac
 expect ask antigravity "Antigravity: gh pr merge force-asks" 'gh pr merge 3' "$W/app"
 for form in lazy lazy-string eager; do
-  got="$(decision antigravity "$(agy_mcp "$form" mcp__github__merge_pull_request '{"owner":"o","repo":"team","pullNumber":3}' "$W")")"
-  if [[ "$got" == ask ]]; then pass "Antigravity $form: an MCP merge tool force-asks"; else fail "Antigravity $form: an MCP merge tool force-asks (got $got)"; fi
-  got="$(decision antigravity "$(agy_mcp "$form" mcp__github__pull_request_read '{"owner":"o","repo":"team","pullNumber":3}' "$W")")"
-  if [[ "$got" == allow ]]; then pass "Antigravity $form: an MCP read passes"; else fail "Antigravity $form: an MCP read passes (got $got)"; fi
-  got="$(decision antigravity "$(agy_mcp "$form" mcp__context7__resolve_library_id '{"libraryName":"react"}' "$W")")"
-  if [[ "$got" == allow ]]; then pass "Antigravity $form: another MCP tool passes"; else fail "Antigravity $form: another MCP tool passes (got $got)"; fi
+  decide ask "Antigravity $form: an MCP merge tool force-asks" antigravity "$(agy_mcp "$form" mcp__github__merge_pull_request '{"owner":"o","repo":"team","pullNumber":3}' "$W")"
+  decide allow "Antigravity $form: an MCP read passes" antigravity "$(agy_mcp "$form" mcp__github__pull_request_read '{"owner":"o","repo":"team","pullNumber":3}' "$W")"
+  decide allow "Antigravity $form: another MCP tool passes" antigravity "$(agy_mcp "$form" mcp__context7__resolve_library_id '{"libraryName":"react"}' "$W")"
 done
 # Grok Build runs the .claude/settings.json entry (harness claude) with its own
 # tool names, and honors the Claude Code decision, ask included.
 grok() {
   # grok <want> <description> <input>
   local got
-  got="$(decision claude "$3")"
-  if [[ "$got" == "$1" ]]; then pass "Grok: $2"; else fail "Grok: $2 (got $got, want $1)"; fi
+  decide "$1" "Grok: $2" claude "$3"
 }
 grok deny "gh pr view at the wrapper root is denied" "$(grok_input 'gh pr view' '' "$W")"
 grok deny "gh pr view with working_directory at the wrapper root is denied" "$(grok_input 'gh pr view' "$W" "$W/app")"
 grok allow "gh pr view with working_directory in the team repo passes" "$(grok_input 'gh pr view' "$W/app" "$W")"
 grok ask "gh pr merge asks" "$(grok_input 'gh pr merge 3' "$W/app" "$W")"
-got="$(cd / && decision claude "$(grok_input 'gh pr view' . "$W")")"
-if [[ "$got" == deny ]]; then pass "Grok: a relative working_directory resolves against cwd"; else fail "Grok: a relative working_directory resolves against cwd (got $got)"; fi
+if mine_check; then
+  got="$(cd / && decision claude "$(grok_input 'gh pr view' . "$W")")"
+  if [[ "$got" == deny ]]; then pass "Grok: a relative working_directory resolves against cwd"; else fail "Grok: a relative working_directory resolves against cwd (got $got)"; fi
+fi
 grok ask "git push --force asks" "$(grok_input 'git push --force' '' "$W/app")"
 grok allow "git status passes" "$(grok_input 'git status' '' "$W")"
 grok ask "an MCP merge tool asks" "$(grok_mcp mcp__gh__merge_pull_request '{"owner":"o","repo":"team","pullNumber":3}' "$W")"
@@ -267,12 +293,9 @@ grok allow "another tool passes" '{"hookEventName":"pre_tool_use","cwd":"'"$W"'"
 grok deny "the desktop app's Shell tool is read too" '{"conversation_id":"c","hook_event_name":"preToolUse","workspace_roots":["'"$W"'"],"tool_name":"Shell","tool_input":{"command":"gh pr view","working_directory":"'"$W"'"},"tool_use_id":"t","cwd":"'"$W"'"}'
 # The working directory is the top-level cwd: an MCP argument named cwd or Cwd
 # does not move it out of the wrapper.
-got="$(decision antigravity '{"toolCall":{"id":"t1","name":"mcp_github_merge_pull_request","args":{"owner":"o","repo":"r","pullNumber":3,"cwd":"/tmp"}},"stepIdx":3,"cwd":"'"$W"'"}')"
-if [[ "$got" == ask ]]; then pass "Antigravity: an MCP argument named cwd does not replace the cwd"; else fail "Antigravity: an MCP argument named cwd does not replace the cwd (got $got)"; fi
-got="$(decision antigravity '{"toolCall":{"id":"t1","name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"merge_pull_request","Arguments":{"pullNumber":3,"Cwd":"/tmp"}}},"cwd":"'"$W"'"}')"
-if [[ "$got" == ask ]]; then pass "Antigravity: an MCP argument named Cwd does not replace the cwd"; else fail "Antigravity: an MCP argument named Cwd does not replace the cwd (got $got)"; fi
-got="$(decision antigravity '{"cwd":"'"$W"'","toolCall":{"args":{"name":"x","ServerName":"github","ToolName":"merge_pull_request","Arguments":{}},"name":"call_mcp_tool"}}')"
-if [[ "$got" == ask ]]; then pass "Antigravity: an argument named name does not replace the tool name"; else fail "Antigravity: an argument named name does not replace the tool name (got $got)"; fi
+decide ask "Antigravity: an MCP argument named cwd does not replace the cwd" antigravity '{"toolCall":{"id":"t1","name":"mcp_github_merge_pull_request","args":{"owner":"o","repo":"r","pullNumber":3,"cwd":"/tmp"}},"stepIdx":3,"cwd":"'"$W"'"}'
+decide ask "Antigravity: an MCP argument named Cwd does not replace the cwd" antigravity '{"toolCall":{"id":"t1","name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"merge_pull_request","Arguments":{"pullNumber":3,"Cwd":"/tmp"}}},"cwd":"'"$W"'"}'
+decide ask "Antigravity: an argument named name does not replace the tool name" antigravity '{"cwd":"'"$W"'","toolCall":{"args":{"name":"x","ServerName":"github","ToolName":"merge_pull_request","Arguments":{}},"name":"call_mcp_tool"}}'
 expect ask antigravity "Antigravity: git push of the wrapper force-asks" 'git push' "$W"
 expect deny antigravity "Antigravity: gh pr view at the wrapper root is denied" 'gh pr view' "$W"
 
@@ -291,22 +314,23 @@ printf '{"event":"COMMENT","comments":[{"path":"a","body":"see artifacts/login-f
 BAD='Checked with guardrail-runner'
 text() {
   # text <want> <description> <command> [<cwd>]: the same decision in each harness
-  local h
-  for h in claude codex antigravity; do expect "$1" "$h" "text: $h: $2" "$(json "$3")" "${4:-$W/app}"; done
+  local h command=""
+  for h in claude codex antigravity; do
+    mine_check || continue
+    [[ -n "$command" ]] || command="$(json "$3")"
+    ask "$1" "$h" "text: $h: $2" "$command" "${4:-$W/app}"
+  done
 }
 mcp() {
   # mcp <want> <description> <tool> <tool_input>
   local got h form
   for h in claude codex; do
-    got="$(decision "$h" '{"tool_name":"'"$3"'","tool_input":'"$4"',"cwd":"'"$W"'"}')"
-    if [[ "$got" == "$1" ]]; then pass "text: $h: $2"; else fail "text: $h: $2 (got $got, want $1)"; fi
+    decide "$1" "text: $h: $2" "$h" '{"tool_name":"'"$3"'","tool_input":'"$4"',"cwd":"'"$W"'"}'
   done
   for form in lazy lazy-string eager; do
-    got="$(decision antigravity "$(agy_mcp "$form" "$3" "$4" "$W")")"
-    if [[ "$got" == "$1" ]]; then pass "text: antigravity $form: $2"; else fail "text: antigravity $form: $2 (got $got, want $1)"; fi
+    decide "$1" "text: antigravity $form: $2" antigravity "$(agy_mcp "$form" "$3" "$4" "$W")"
   done
-  got="$(decision claude "$(grok_mcp "$3" "$4" "$W")")"
-  if [[ "$got" == "$1" ]]; then pass "text: grok: $2"; else fail "text: grok: $2 (got $got, want $1)"; fi
+  decide "$1" "text: grok: $2" claude "$(grok_mcp "$3" "$4" "$W")"
 }
 
 text deny "a gh pr create body that names the runner" "gh pr create --title x --body '$BAD'"
@@ -639,8 +663,7 @@ expect allow claude "git status passes" 'git status && git log -1' "$W"
 expect allow claude "git push in a quoted string passes" 'echo \"git push --force\"' "$W/app"
 expect allow codex "Codex: gh pr view in the team repo passes" 'gh pr view' "$W/app"
 expect allow antigravity "Antigravity: git status passes" 'git status' "$W"
-got="$(decision claude '{"tool_name":"Edit","tool_input":{"file_path":"x"},"cwd":"'"$W"'"}')"
-if [[ "$got" == allow ]]; then pass "other tools pass"; else fail "other tools pass (got $got)"; fi
+decide allow "other tools pass" claude '{"tool_name":"Edit","tool_input":{"file_path":"x"},"cwd":"'"$W"'"}'
 mkdir -p "$SANDBOX/elsewhere"
 expect allow claude "outside a wrapper nothing is gated" 'gh pr merge 3 && git push --force' "$SANDBOX/elsewhere"
 out="$(agy_input 'git status' "$W" | "$GATE" antigravity)"

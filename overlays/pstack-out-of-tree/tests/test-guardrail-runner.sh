@@ -40,6 +40,29 @@ git clone -q "$SANDBOX/team" "$WRAPPER/app"
 
 FAILURES=0
 
+# TEST_PART=<k>/<n> runs the runner only for every n-th expect, counted in the
+# order the test makes them, so CI can split this test across jobs. Every part
+# still sets up each case the same way. A check that reads the last expect's
+# output runs where that expect ran (LAST). A section whose checks read what
+# several runs left behind is a block (block): its expects all run in the part
+# the block falls to.
+PART="${TEST_PART:-1/1}"
+PART_K="${PART%/*}" PART_N="${PART#*/}"
+SEQ=0 BLOCK="" LAST=mine
+mine() {
+  SEQ=$((SEQ + 1))
+  [[ $(((SEQ - 1) % PART_N)) -eq $((PART_K - 1)) ]]
+}
+block() { if mine; then BLOCK=mine; else BLOCK=other; fi; }
+end_block() { BLOCK=""; }
+mine_check() {
+  case "$BLOCK" in
+    mine) return 0 ;;
+    other) return 1 ;;
+    *) mine ;;
+  esac
+}
+
 reset_case() {
   git -C "$WRAPPER/app" reset -q --hard origin/HEAD
   git -C "$WRAPPER/app" clean -qfd
@@ -62,6 +85,7 @@ expect() {
   # expect <pass|fail> <case name> [runner args...]
   local want="$1" name="$2" got
   shift 2
+  if mine_check; then LAST=mine; else LAST=other; return 0; fi
   if (cd "$WRAPPER" && "$RUNNER" "$@" >"$SANDBOX/out.txt" 2>&1); then got="pass"; else got="fail"; fi
   if [[ "$got" == "$want" ]]; then
     echo "ok   - $name"
@@ -74,6 +98,7 @@ expect() {
 
 expect_output() {
   # expect_output <case name> <fixed string>: the last expect run printed it
+  [[ "$LAST" == mine ]] || return 0
   if grep -Fq -- "$2" "$SANDBOX/out.txt"; then
     echo "ok   - $1"
   else
@@ -396,7 +421,9 @@ expect_output "unused: it is reported as a warning" 'WARN: [exceptions] exceptio
 reset_case
 write_match_exception 'match: "FROM orders"' 'max: 1'
 expect pass "unused: an entry whose path is not in the diff passes"
-if grep -Fq "WARN: [exceptions]" "$SANDBOX/out.txt"; then
+if [[ "$LAST" != mine ]]; then
+  :
+elif grep -Fq "WARN: [exceptions]" "$SANDBOX/out.txt"; then
   echo "FAIL - unused: an entry for another branch's file is not reported"; FAILURES=$((FAILURES + 1))
 else
   echo "ok   - unused: an entry for another branch's file is not reported"
@@ -438,6 +465,8 @@ cp "$TEMPLATE/scope4-invariants/example-todo-ratchet.sh" "$WRAPPER/guardrails/sc
 chmod +x "$WRAPPER/guardrails/scope4-invariants/example-todo-ratchet.sh"
 rm -rf "$WRAPPER/artifacts"
 
+# The ratchet cases read the baseline an earlier run recorded.
+block
 reset_case
 expect pass "ratchet: 0 violations need no baseline" --scope 4
 
@@ -461,6 +490,7 @@ printf 'a // TODO\n' > "$WRAPPER/app/src/legacy.ts"
 expect pass "ratchet: count below the baseline" --scope 4
 
 rm -f "$WRAPPER/guardrails/scope4-invariants/example-todo-ratchet.sh"
+end_block
 
 # --- requires: a rule's check runs only once the target holds what it needs.
 cat > "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh" <<'EOT'
@@ -488,6 +518,7 @@ add_widget() {
   printf 'package widget\n\nfunc NewWidgetRepo() {}\n' > "$WRAPPER/app/src/widget/repo.go"
 }
 expect_no_output() {
+  [[ "$LAST" == mine ]] || return 0
   if grep -Fq -- "$2" "$SANDBOX/out.txt"; then
     echo "FAIL - $1 (output has '$2')"; sed 's/^/       /' "$SANDBOX/out.txt"; FAILURES=$((FAILURES + 1))
   else
@@ -592,6 +623,8 @@ expect_no_output "requires: a partly merged entry is not unused" "WARN: [require
 rm -f "$WRAPPER/guardrails/scope4-invariants/widget-invariants.sh"
 
 # --- Exit codes: 0 passed, 75 not checked on this machine, anything else failed.
+# The timing and impact checks read what several runs wrote.
+block
 write_check() {
   # write_check <name> <exit code>: a scope1 check that prints 7 lines, then exits
   cat > "$WRAPPER/guardrails/scope1-diff/$1.sh" <<EOT
@@ -643,6 +676,7 @@ TIMINGS="$WRAPPER/artifacts/guardrail-timings.tsv"
 TARGET_HEAD="$(git -C "$WRAPPER/app" rev-parse HEAD)"
 expect_timing() {
   # expect_timing <case name> <awk condition on the TSV rows>
+  [[ "$LAST" == mine ]] || return 0
   if [[ -f "$TIMINGS" ]] && awk -F'\t' -v head="$TARGET_HEAD" "$2 { found = 1 } END { exit !found }" "$TIMINGS"; then
     echo "ok   - $1"
   else
@@ -652,7 +686,9 @@ expect_timing() {
 expect_timing "timings: a new file starts with a header" 'NR == 1 && $0 == "datetime\trule\ttarget_head\texit\tseconds"'
 expect_timing "timings: a row has the rule, target HEAD, exit code, and seconds" '$2 == "quick-pass" && $3 == head && $4 == "0" && $5 ~ /^[0-9]+$/'
 expect_timing "timings: an exit 75 is recorded too" '$2 == "needs-docker" && $4 == "75"'
-if grep -Fq "widget-invariants" "$TIMINGS"; then
+if [[ "$LAST" != mine ]]; then
+  :
+elif grep -Fq "widget-invariants" "$TIMINGS"; then
   echo "FAIL - timings: a check skipped by requires gets no row"; FAILURES=$((FAILURES + 1))
 else
   echo "ok   - timings: a check skipped by requires gets no row"
@@ -666,7 +702,9 @@ printf '#!/usr/bin/env bash\nsleep 6 &\necho started\nexit 0\n' > "$WRAPPER/guar
 chmod +x "$WRAPPER/guardrails/scope1-diff/bg-server.sh"
 bg_started="$(date +%s)"
 expect pass "a check that leaves a background process passes" --scope 1
-if [[ $(( $(date +%s) - bg_started )) -lt 4 ]]; then
+if [[ "$LAST" != mine ]]; then
+  :
+elif [[ $(( $(date +%s) - bg_started )) -lt 4 ]]; then
   echo "ok   - the runner does not wait for a check's background process"
 else
   echo "FAIL - the runner does not wait for a check's background process"; FAILURES=$((FAILURES + 1))
@@ -688,7 +726,9 @@ write_impact_check 0
 expect pass "scope 3: a passing check writes its impact list" --scope 3
 expect_output "scope 3: its stderr reaches the terminal" "callers: scanned 1 file"
 expect_no_output "scope 3: its stdout stays out of the terminal" "src/caller.ts"
-if [[ "$(cat "$IMPACT")" == "src/caller.ts" ]]; then
+if [[ "$LAST" != mine ]]; then
+  :
+elif [[ "$(cat "$IMPACT")" == "src/caller.ts" ]]; then
   echo "ok   - scope 3: the impact file holds the check's stdout"
 else
   echo "FAIL - scope 3: the impact file holds the check's stdout"; FAILURES=$((FAILURES + 1))
@@ -698,12 +738,16 @@ reset_case
 write_impact_check 75
 expect pass "scope 3: an exit 75 does not fail the run" --scope 3
 expect_output "scope 3: the warning quotes the check's stderr" "    callers: scanned 1 file"
-if [[ ! -s "$IMPACT" ]]; then
+if [[ "$LAST" != mine ]]; then
+  :
+elif [[ ! -s "$IMPACT" ]]; then
   echo "ok   - scope 3: a check that was not checked adds no impact candidates"
 else
   echo "FAIL - scope 3: a check that was not checked adds no impact candidates"; FAILURES=$((FAILURES + 1))
 fi
 rm -rf "$WRAPPER/guardrails/scope3-impact"
+
+end_block
 
 # --- guardrail_diff_matches, called the way a check calls it.
 mkdir -p "$SANDBOX/tmp"
@@ -851,8 +895,9 @@ start_merge() {
 expect_same_after_commit() {
   # expect_same_after_commit <case name> <checkout>: committing the merge
   # changes neither the base nor the changed files of the last expect run
-  grep -E '^(guardrail-runner: target|changed: )' "$SANDBOX/out.txt" > "$SANDBOX/during.txt"
   git -C "$2" commit -qm merge
+  [[ "$LAST" == mine ]] || return 0
+  grep -E '^(guardrail-runner: target|changed: )' "$SANDBOX/out.txt" > "$SANDBOX/during.txt"
   (cd "$WRAPPER" && "$RUNNER" --target "$2" >"$SANDBOX/out.txt" 2>&1) || true
   grep -E '^(guardrail-runner: target|changed: )' "$SANDBOX/out.txt" > "$SANDBOX/after.txt"
   if diff "$SANDBOX/during.txt" "$SANDBOX/after.txt" > "$SANDBOX/same.txt"; then
