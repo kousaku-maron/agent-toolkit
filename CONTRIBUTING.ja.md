@@ -14,7 +14,7 @@
 
 ## CI
 
-`.github/workflows/check.yml` は Ubuntu と macOS で `./dev/run-all.sh --parallel` を実行します。`main` への push と、毎日 03:00（日本時間）の定期実行では、両方ですべてのテストを実行します。ただし `orca/` の下のテストは Ubuntu でだけ実行します。Bot は Linux でしか動かないためです。PR では、`dev/select-tests.sh` が決めるとおり、`dev/check-repo.sh` と、変わった部品のテストだけを実行します。
+`.github/workflows/check.yml` は Ubuntu と macOS で、テストをシャードに分けて実行します。シャードごとのジョブが `./dev/run-all.sh --shard <k>/<n>` を実行します。`main` への push と、毎日 03:00（日本時間）の定期実行では、両方ですべてのテストを実行します。ただし `orca/` の下のテストは Ubuntu でだけ実行します。Bot は Linux でしか動かないためです。PR では、`dev/select-tests.sh` が決めるとおり、`dev/check-repo.sh` と、変わった部品のテストだけを実行します。
 
 | PR が変えるもの | 実行するもの | macOS |
 |---|---|---|
@@ -30,7 +30,9 @@
 | それ以外の Markdown、`.agents/skills/`、`.agents/capture/` | `dev/check-repo.sh` だけ | 飛ばす |
 | それ以外のファイル（`dev/`、`.github/`、リポジトリ直下のファイルなど） | すべてのテスト | 実行する |
 
-`orca/` の外のシェルスクリプト（`.sh` のファイルか、bash か sh のシバンを持つファイル）を変えた PR では、場所にかかわらず macOS も実行します。macOS では `orca/` の下のテストは実行しません。飛ばした `check-repo (macos-latest)` のジョブは Ubuntu の runner で動き、何も実行せずに成功するので、macOS の runner を待ちません。
+`orca/` の外のシェルスクリプト（`.sh` のファイルか、bash か sh のシバンを持つファイル）を変えた PR では、場所にかかわらず macOS も実行します。macOS では `orca/` の下のテストは実行しません。macOS を飛ばすときは macOS のジョブを起動せず、`check-repo (macos-latest)` は macOS の runner を待たずに成功します。
+
+`dev/select-tests.sh` は、コストの予算ごとに 1 つのシャードを割り当てます。上限は Ubuntu で 10、macOS で 2 です。各テストのコストと分割数は `dev/run-all.sh` の `cost_of` にあります。`dev/test-check-repo.sh`、`overlays/pstack-out-of-tree/tests/test-pre-tool-use.sh`、`orca/` の下のテストは `TEST_PART=<k>/<n>` を読み、その部分のケースだけを実行します。`--shard` は、コストの大きい部分から順に、その時点でコストの合計がいちばん小さいシャードへ割り当てます。`main` の ruleset が求める `check-repo (ubuntu-latest)` と `check-repo (macos-latest)` は、その OS のシャードがすべて成功したときに成功します。ジョブの中では、テストはすべての CPU を使います。`dev/test-check-repo.sh` はケースを同時に実行し、`dev/check-repo.sh` は shellcheck を 4 ファイルずつ並列に実行し、`orca/` の下のテストは `dev/lib/unittest_parallel.py` で CPU ごとに 1 プロセスずつ実行します。
 
 ## Auto-merge
 

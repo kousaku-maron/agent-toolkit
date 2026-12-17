@@ -18,4 +18,4 @@ export PYTHONDONTWRITEBYTECODE=1
 unset CODEX_HOME CODEX_BIN
 
 cd "$SCRIPT_DIR/.."
-python3 -m unittest discover -s tests
+python3 "$SCRIPT_DIR/../../../../dev/lib/unittest_parallel.py" tests

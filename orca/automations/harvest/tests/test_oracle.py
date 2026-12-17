@@ -420,33 +420,44 @@ def seeds():
     return range(first, first + int(os.environ.get("HARVEST_ORACLE_SCENARIOS", "24")))
 
 
+# The scenarios run as SEED_GROUPS tests and each mutant as a test of its own, so a parallel runner can spread them.
+SEED_GROUPS = 4
+
+
 @unittest.skipUnless(shutil.which("java") or os.environ.get("CI"), "java is not on PATH")
 class OracleTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.jar = tla2tools()
 
-    def test_the_model_accepts_every_trace_of_the_code(self):
-        rejected = validate(seeds(), SCRIPTS, self.jar)
+    def accepts(self, group):
+        rejected = validate(list(seeds())[group::SEED_GROUPS], SCRIPTS, self.jar)
         self.assertEqual(rejected, [], "\n\n".join(rejected))
 
-    def test_the_model_rejects_a_trace_of_each_broken_copy_of_the_code(self):
-        for name, file, text, broken in MUTANTS:
-            with self.subTest(name):
-                copy = tempfile.mkdtemp(prefix="harvest-mutant.")
-                self.addCleanup(shutil.rmtree, copy, True)
-                # harvest.py finds orca/lib three folders up from scripts/
-                scripts = os.path.join(copy, "orca", "automations", "harvest", "scripts")
-                shutil.copytree(SCRIPTS, scripts)
-                os.symlink(os.path.join(ROOT, "orca", "lib"), os.path.join(copy, "orca", "lib"))
-                path = os.path.join(scripts, file)
-                with open(path, encoding="utf-8") as f:
-                    code = f.read()
-                self.assertEqual(code.count(text), 1, f"{file} no longer has the text this mutant breaks")
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(code.replace(text, broken))
-                self.assertTrue(validate(MUTANT_SEEDS, scripts, self.jar, stop_at_first=True),
-                                "no scenario tells this broken copy from the code")
+    def rejects(self, file, text, broken):
+        copy = tempfile.mkdtemp(prefix="harvest-mutant.")
+        self.addCleanup(shutil.rmtree, copy, True)
+        # harvest.py finds orca/lib three folders up from scripts/
+        scripts = os.path.join(copy, "orca", "automations", "harvest", "scripts")
+        shutil.copytree(SCRIPTS, scripts)
+        os.symlink(os.path.join(ROOT, "orca", "lib"), os.path.join(copy, "orca", "lib"))
+        path = os.path.join(scripts, file)
+        with open(path, encoding="utf-8") as f:
+            code = f.read()
+        self.assertEqual(code.count(text), 1, f"{file} no longer has the text this mutant breaks")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(code.replace(text, broken))
+        self.assertTrue(validate(MUTANT_SEEDS, scripts, self.jar, stop_at_first=True),
+                        "no scenario tells this broken copy from the code")
+
+
+for _group in range(SEED_GROUPS):
+    setattr(OracleTest, f"test_the_model_accepts_every_trace_of_the_code_{_group + 1}_of_{SEED_GROUPS}",
+            lambda self, g=_group: self.accepts(g))
+for _n, (_name, *_mutant) in enumerate(MUTANTS, 1):
+    _test = lambda self, m=tuple(_mutant): self.rejects(*m)  # noqa: E731
+    _test.__doc__ = _name
+    setattr(OracleTest, f"test_the_model_rejects_a_trace_of_broken_copy_{_n}", _test)
 
 
 if __name__ == "__main__":

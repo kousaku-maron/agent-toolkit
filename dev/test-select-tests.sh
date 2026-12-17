@@ -55,13 +55,26 @@ git -C "$REPO" init -q -b main
 git -C "$REPO" add -A
 git -C "$REPO" commit -qm base
 
+# shard_list <n>: the JSON list of n shards.
+shard_list() {
+  local k=1 list=""
+  while [[ "$k" -le "$1" ]]; do
+    list="$list${list:+,}\"$k/$1\""
+    k=$((k + 1))
+  done
+  echo "[$list]"
+}
+
 # outputs <ubuntu tests> <macOS tests>: the lines select-tests.sh prints when
-# Linux runs the first list and macOS the second, an empty one meaning skipped.
+# Linux runs the first list and macOS the second, an empty one meaning skipped,
+# in $UBUNTU_SHARDS and $MACOS_SHARDS shards, by default one each, or none.
 outputs() {
-  local mac_runner="macos-latest"
-  [[ -n "$2" ]] || mac_runner="ubuntu-latest"
-  echo "runners={\"ubuntu-latest\":\"ubuntu-latest\",\"macos-latest\":\"$mac_runner\"}"
-  echo "tests={\"ubuntu-latest\":\"$1\",\"macos-latest\":\"$2\"}"
+  local mac_shards=0
+  [[ -z "$2" ]] || mac_shards="${MACOS_SHARDS:-1}"
+  echo "ubuntu_tests=$1"
+  echo "macos_tests=$2"
+  echo "ubuntu_shards=$(shard_list "${UBUNTU_SHARDS:-1}")"
+  echo "macos_shards=$(shard_list "$mac_shards")"
 }
 
 # changed <what> <ubuntu tests> <macOS tests> <path>...: checks a pull request
@@ -100,8 +113,12 @@ for path in README.md README.ja.md AGENTS.md CLAUDE.md docs/guide.md .agents/ski
   .agents/capture/page.mjs; do
   changed "$path: dev/check-repo.sh, Linux only" dev/check-repo.sh "" "$path"
 done
-changed "the Japanese allowlist: dev/test-check-repo.sh, which appends to it, Linux only" \
+# dev/test-check-repo.sh costs 250 in four parts, so a change that runs it
+# takes four shards on each system that runs it; ubuntu's budget is 80 a shard.
+UBUNTU_SHARDS=4
+changed "the Japanese allowlist: dev/test-check-repo.sh, which appends to it, Linux only, in four shards" \
   "dev/check-repo.sh dev/test-check-repo.sh" "" dev/japanese-allowlist.txt
+unset UBUNTU_SHARDS
 for path in plugins/README.md plugins/README.ja.md .claude-plugin/marketplace.json; do
   changed "$path: the marketplace test, Linux only" "dev/check-repo.sh dev/test-marketplace.sh" "" "$path"
 done
@@ -115,16 +132,18 @@ changed "a project skill whose name only starts like a bot's: the oracle skill's
 changed "a shell script in a bot's project skill: those tests, and macOS with the oracle skill's" \
   "$SKILL_A" "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" .claude/skills/bot-a-model/check.sh
 changed "a shell script known by its shebang: macOS too" dev/check-repo.sh dev/check-repo.sh .agents/skills/s/run
+UBUNTU_SHARDS=4 MACOS_SHARDS=2
 for path in dev/run-all.sh .github/workflows/check.yml vscode-extensions/other/a newfolder/a; do
   changed "$path: everything, and macOS without orca/'s tests" "$ALL" "$MAC_ALL" orca/lib/install.py "$path"
 done
-changed "no change: dev/check-repo.sh, Linux only" dev/check-repo.sh ""
 
 for event in push schedule workflow_dispatch; do
   check "a $event run: everything, and macOS without orca/'s tests" "$(outputs "$ALL" "$MAC_ALL")" "$("$REPO/dev/select-tests.sh" --event "$event")"
 done
 check "a pull request with no parent to diff: everything, and macOS without orca/'s tests" "$(outputs "$ALL" "$MAC_ALL")" \
   "$("$REPO/dev/select-tests.sh" --event pull_request 2> /dev/null)"
+unset UBUNTU_SHARDS MACOS_SHARDS
+changed "no change: dev/check-repo.sh, Linux only" dev/check-repo.sh ""
 
 # A pull request run checks out the merge commit, whose first parent is the base.
 git -C "$REPO" switch -q -c topic

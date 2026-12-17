@@ -19,4 +19,4 @@ export PYTHONDONTWRITEBYTECODE=1
 unset GH_TOKEN GITHUB_TOKEN GH_HOST
 
 cd "$SCRIPT_DIR/.."
-python3 -m unittest discover -s tests
+python3 "$SCRIPT_DIR/../../../../dev/lib/unittest_parallel.py" tests

@@ -74,11 +74,31 @@ chmod +x "$W/guardrails/scope1-diff/base.sh"
 
 FAILURES=0
 pass() { echo "ok   - $1"; }
-fail() { echo "FAIL - $1"; FAILURES=$((FAILURES + 1)); }
+# A check whose decision another part makes reports nothing here.
+fail() {
+  case "$1" in *"(got other part"*) return 0 ;; esac
+  echo "FAIL - $1"
+  FAILURES=$((FAILURES + 1))
+}
+
+# TEST_PART=<k>/<n> asks the gate only for the decisions whose harness and
+# input hash to part k of n, so CI can split this test across jobs. Every part
+# still builds the same wrappers and settings in the same order. The rule 5
+# checks read what the runner recorded, so every part asks for each of their
+# decisions, while EVERY_PART is set.
+PART="${TEST_PART:-1/1}"
+PART_K="${PART%/*}" PART_N="${PART#*/}"
 
 decision() {
-  # decision <harness> <hook input>: prints allow, ask or deny
-  local out
+  # decision <harness> <hook input>: prints allow, ask or deny, or "other part"
+  local out key
+  # The hash leaves out the sandbox path, which differs from run to run.
+  key="${2//"$W"/W}"
+  key="${key//"$SANDBOX"/S}"
+  if [[ -z "${EVERY_PART:-}" && "$PART_N" -gt 1 && $(($(printf '%s %s' "$1" "$key" | cksum | cut -d' ' -f1) % PART_N)) -ne $((PART_K - 1)) ]]; then
+    echo "other part"
+    return
+  fi
   out="$(printf '%s' "$2" | "$GATE" "$1" 2>/dev/null)" || { echo "exit $?"; return; }
   case "$out" in
     '' | '{"decision":"allow"}') echo allow ;;
@@ -138,6 +158,7 @@ expect ask claude "git push of the wrapper repository asks" 'git push origin mai
 expect ask claude "git push from a wrapper subdirectory asks" 'git push' "$W/guardrails"
 
 # Rule 5: the runner passes before every push and PR, on the repository pushed.
+EVERY_PART=1
 : > "$LOG"
 expect allow claude "git -C app push passes when the runner passes" 'git -C app push -u origin HEAD' "$W"
 if grep -qx "$W/app" "$LOG"; then pass "the runner checked the team repo"; else fail "the runner checked the team repo (log: $(cat "$LOG"))"; fi
@@ -197,6 +218,8 @@ base_case allow "a pull request base that origin/ lacks is fetched" 'git push' "
 echo gone > "$SANDBOX/gh-pr-base"
 base_case deny "a base that the remote lacks too keeps the runner's default" 'git push' "$W/worktrees/rel" origin/HEAD "$VIEW"
 : > "$SANDBOX/gh-pr-base"
+
+unset EVERY_PART
 
 # Rule 6: merges and force pushes need a human.
 expect ask claude "gh pr merge asks" 'gh pr merge 3 --squash' "$W/app"

@@ -10,59 +10,8 @@ set -euo pipefail
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/lib/system-bash.sh"
 REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
-SANDBOX="$(mktemp -d)"
-trap 'rm -rf "$SANDBOX"' EXIT
-# A version manager's shellcheck shim finds the tool through the real HOME.
-mkdir "$SANDBOX/bin"
-printf '#!/bin/bash\nHOME=%q exec %q "$@"\n' "$HOME" "$(command -v shellcheck)" > "$SANDBOX/bin/shellcheck"
-chmod +x "$SANDBOX/bin/shellcheck"
-PATH="$SANDBOX/bin:$PATH"
-export HOME="$SANDBOX/home"
-export GIT_CONFIG_NOSYSTEM=1
-mkdir -p "$HOME"
-
-BASE="$SANDBOX/base"
-T="$SANDBOX/tree"
 GATE_REL="overlays/pstack-out-of-tree/scripts/lib/cleanliness.sh"
 OK_EXCEPTION="reason: test; approved: PR #1; expires: 2999-12-31"
-FAILURES=0
-
-# The tree a commit would carry, as a fresh git work tree so check-repo lists
-# files the same way it does here.
-mkdir -p "$BASE"
-(cd "$REPO_ROOT" && git ls-files --cached --others --exclude-standard) | while IFS= read -r f; do
-  [[ -e "$REPO_ROOT/$f" || -L "$REPO_ROOT/$f" ]] || continue
-  mkdir -p "$BASE/$(dirname "$f")"
-  cp -P "$REPO_ROOT/$f" "$BASE/$f"
-done
-git -C "$BASE" init -q
-
-# expect <pass|fail> <case name> [<command> [args...]]: runs <command> inside a
-# fresh copy of the tree, then check-repo on it. A failing "rule N: ..." case
-# must fail on rule N, and one that names a shellcheck code must report it.
-expect() {
-  local want="$1" name="$2" got rule
-  shift 2
-  rm -rf "$T"
-  cp -R "$BASE" "$T"
-  if [[ $# -gt 0 ]]; then (cd "$T" && "$@"); fi
-  if "$T/dev/check-repo.sh" "$T" >"$SANDBOX/out.txt" 2>&1; then got="pass"; else got="fail"; fi
-  rule="${name#rule }"
-  rule="${rule%%:*}"
-  if [[ "$got" == fail && "$name" == rule* ]] && ! grep -q "(AGENTS.md rule $rule)" "$SANDBOX/out.txt"; then
-    got="fail on another rule"
-  fi
-  if [[ "$got" == fail && "$name" =~ SC[0-9]+ ]] && ! grep -qF "[${BASH_REMATCH[0]}]" "$SANDBOX/out.txt"; then
-    got="fail without ${BASH_REMATCH[0]}"
-  fi
-  if [[ "$got" == "$want" ]]; then
-    echo "ok   - $name"
-  else
-    echo "FAIL - $name (want $want, got $got)"
-    sed 's/^/       /' "$SANDBOX/out.txt"
-    FAILURES=$((FAILURES + 1))
-  fi
-}
 
 # put <path> <line>...: writes the lines as the file's whole content.
 put() {
@@ -70,13 +19,6 @@ put() {
   shift
   mkdir -p "$(dirname "$f")"
   printf '%s\n' "$@" > "$f"
-}
-# expect_output <text>: the last case printed <text>.
-expect_output() {
-  if ! grep -qF "$1" "$SANDBOX/out.txt"; then
-    echo "FAIL - the output above does not name $1"
-    FAILURES=$((FAILURES + 1))
-  fi
 }
 # add <path> <line>: appends one line.
 add() { printf '%s\n' "$2" >> "$1"; }
@@ -92,6 +34,95 @@ gate_marker() {
 }
 script() { put "$1" '#!/usr/bin/env bash' "$2"; }
 
+# run_case <dir>: runs the case <dir>/case describes in <dir>/tree, a fresh
+# copy of $BASE, then check-repo on it with the shellcheck of $SC_BIN, and
+# writes check-repo's output to <dir>/out.txt and the verdict to <dir>/result.
+# A failing "rule N: ..." case must fail on rule N, and a case that names
+# an SC code must report it.
+run_case() {
+  local dir="$1" got rule WANT NAME SC_BIN
+  . "$dir/case"
+  cp -R "$BASE" "$dir/tree"
+  if [[ $# -gt 0 ]]; then (cd "$dir/tree" && "$@"); fi
+  if PATH="$SC_BIN:$PATH" "$dir/tree/dev/check-repo.sh" "$dir/tree" >"$dir/out.txt" 2>&1; then got="pass"; else got="fail"; fi
+  rm -rf "$dir/tree"
+  rule="${NAME#rule }"
+  rule="${rule%%:*}"
+  if [[ "$got" == fail && "$NAME" == rule* ]] && ! grep -q "(AGENTS.md rule $rule)" "$dir/out.txt"; then
+    got="fail on another rule"
+  fi
+  if [[ "$got" == fail && "$NAME" =~ SC[0-9]+ ]] && ! grep -qF "[${BASH_REMATCH[0]}]" "$dir/out.txt"; then
+    got="fail without ${BASH_REMATCH[0]}"
+  fi
+  if [[ "$got" == "$WANT" ]]; then
+    echo "ok   - $NAME" > "$dir/result"
+  else
+    echo "FAIL - $NAME (want $WANT, got $got)" > "$dir/result"
+  fi
+}
+
+# The cases below run this script again, one case each, in parallel.
+if [[ "${1:-}" == --case ]]; then
+  run_case "$2"
+  exit 0
+fi
+
+SANDBOX="$(mktemp -d)"
+trap 'rm -rf "$SANDBOX"' EXIT
+# A version manager's shellcheck shim finds the tool through the real HOME.
+# bin-127 and bin-0 hold stubs that cannot run and that find nothing.
+mkdir "$SANDBOX/bin" "$SANDBOX/bin-127" "$SANDBOX/bin-0"
+printf '#!/bin/bash\nHOME=%q exec %q "$@"\n' "$HOME" "$(command -v shellcheck)" > "$SANDBOX/bin/shellcheck"
+put "$SANDBOX/bin-127/shellcheck" '#!/bin/sh' 'exit 127'
+put "$SANDBOX/bin-0/shellcheck" '#!/bin/sh' 'exit 0'
+chmod +x "$SANDBOX"/bin*/shellcheck
+SC_BIN="$SANDBOX/bin"
+export HOME="$SANDBOX/home"
+export GIT_CONFIG_NOSYSTEM=1
+mkdir -p "$HOME"
+
+export BASE="$SANDBOX/base"
+FAILURES=0
+
+# The tree a commit would carry, as a fresh git work tree so check-repo lists
+# files the same way it does here.
+mkdir -p "$BASE"
+(cd "$REPO_ROOT" && git ls-files --cached --others --exclude-standard) | while IFS= read -r f; do
+  [[ -e "$REPO_ROOT/$f" || -L "$REPO_ROOT/$f" ]] || continue
+  mkdir -p "$BASE/$(dirname "$f")"
+  cp -P "$REPO_ROOT/$f" "$BASE/$f"
+done
+git -C "$BASE" init -q
+
+# TEST_PART=<k>/<n> runs only every n-th case, starting at the k-th, so CI can
+# split the cases across jobs.
+PART="${TEST_PART:-1/1}"
+PART_K="${PART%/*}" PART_N="${PART#*/}"
+CASES=0 LAST=""
+
+# expect <pass|fail> <case name> [<command> [args...]]: adds a case that runs
+# <command> inside a fresh copy of the tree, then check-repo on it, with
+# $SC_BIN and SHELLCHECK_OPTS as they are now.
+expect() {
+  CASES=$((CASES + 1))
+  LAST=""
+  if [[ $(((CASES - 1) % PART_N)) -ne $((PART_K - 1)) ]]; then return; fi
+  LAST="$(printf '%s/cases/%03d' "$SANDBOX" "$CASES")"
+  mkdir -p "$LAST"
+  {
+    printf 'WANT=%q NAME=%q SC_BIN=%q\n' "$1" "$2" "$SC_BIN"
+    if [[ -n "${SHELLCHECK_OPTS+set}" ]]; then printf 'export SHELLCHECK_OPTS=%q\n' "$SHELLCHECK_OPTS"; fi
+    shift 2
+    printf 'set --'
+    if [[ $# -gt 0 ]]; then printf ' %q' "$@"; fi
+    echo
+  } > "$LAST/case"
+}
+# expect_output <text>: the last case printed <text>.
+expect_output() {
+  if [[ -n "$LAST" ]]; then printf '%s\n' "$1" >> "$LAST/expect-output"; fi
+}
+
 [[ -f "$REPO_ROOT/.claude/pstack-models.md" ]] || { echo "FAIL - ./.claude/pstack-models.md is missing" >&2; exit 1; }
 expect pass "current repository, with its ./.claude/pstack-models.md"
 
@@ -105,11 +136,11 @@ expect fail "rule 4: shellcheck SC2034 hidden by SHELLCHECK_OPTS" script overlay
 unset SHELLCHECK_OPTS
 expect pass "rule 4: shellcheck SC2034 with a disable directive" put overlays/pstack-out-of-tree/scripts/newdir/tool.sh '#!/usr/bin/env bash' \
   '# shellcheck disable=SC2034 # test' "$unused"
-# The stub replaces shellcheck from here on, so a case below fails only on the
+# A stub replaces shellcheck from here on, so a case below fails only on the
 # check it names.
-put "$SANDBOX/bin/shellcheck" '#!/bin/sh' 'exit 127'
+SC_BIN="$SANDBOX/bin-127"
 expect fail "rule 4: shellcheck that cannot run"
-put "$SANDBOX/bin/shellcheck" '#!/bin/sh' 'exit 0'
+SC_BIN="$SANDBOX/bin-0"
 
 # Rule 1: overlays/pstack-out-of-tree/playbooks/ never reaches this repository's .agents/playbooks/.
 expect fail "rule 1: a playbook linked into .agents/playbooks" sh -c 'mkdir -p .agents/playbooks && ln -s ../../overlays/pstack-out-of-tree/playbooks/wrapper-pr.md .agents/playbooks/wrapper-pr.md'
@@ -264,6 +295,28 @@ expect fail "rule 12: an empty mstack skill" put "$SKILL"
 expect fail "rule 12: an existing mstack skill that drops the key" sh -c 'grep -v "^disable-model-invocation:" plugins/mstack/skills/capture/SKILL.md > s.tmp && mv s.tmp plugins/mstack/skills/capture/SKILL.md'
 expect pass "rule 12: an automation skill an agent loads" put orca/automations/aerosmith/skills/probe/SKILL.md '---' 'name: probe' '---'
 expect pass "rule 12: a project skill an agent loads" put .claude/skills/probe/SKILL.md '---' 'name: probe' '---'
+
+# Run the cases, as many at once as there are CPUs, then report them in order.
+if [[ -d "$SANDBOX/cases" ]]; then
+  JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+  for dir in "$SANDBOX"/cases/*; do echo "$dir"; done | xargs -n 1 -P "$JOBS" "$SCRIPT_DIR/test-check-repo.sh" --case
+  for dir in "$SANDBOX"/cases/*; do
+    cat "$dir/result"
+    if [[ "$(cat "$dir/result")" == FAIL* ]]; then
+      sed 's/^/       /' "$dir/out.txt"
+      FAILURES=$((FAILURES + 1))
+    fi
+    if [[ -f "$dir/expect-output" ]]; then
+      while IFS= read -r text; do
+        if ! grep -qF "$text" "$dir/out.txt"; then
+          echo "FAIL - the output above does not name $text"
+          sed 's/^/       /' "$dir/out.txt"
+          FAILURES=$((FAILURES + 1))
+        fi
+      done < "$dir/expect-output"
+    fi
+  done
+fi
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-check-repo: $FAILURES failure(s)." >&2

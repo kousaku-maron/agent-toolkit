@@ -37,13 +37,15 @@ fetch_tlc() {
   fi
   mkdir -p "$(dirname "$JAR")"
   echo "downloading tla2tools.jar $TLA_VERSION into $JAR"
-  curl -fsSL -o "$JAR.tmp" "$TLA_URL"
-  if [[ "$(sha256 "$JAR.tmp")" != "$TLA_SHA256" ]]; then
-    rm -f "$JAR.tmp"
+  # Each run downloads to a file of its own and renames it into place, so
+  # runs that start together, as the harvest oracle tests do, never clash.
+  curl -fsSL -o "$JAR.tmp.$$" "$TLA_URL"
+  if [[ "$(sha256 "$JAR.tmp.$$")" != "$TLA_SHA256" ]]; then
+    rm -f "$JAR.tmp.$$"
     echo "tla2tools.jar from $TLA_URL does not match TLA_SHA256" >&2
     exit 1
   fi
-  mv "$JAR.tmp" "$JAR"
+  mv -f "$JAR.tmp.$$" "$JAR"
 }
 
 command -v java >/dev/null 2>&1 || { echo "java is not on PATH; install a JDK 11 or later" >&2; exit 1; }

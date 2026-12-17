@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Decides what the check-repo jobs in .github/workflows/check.yml run, and
-# prints it as GitHub step outputs:
+# Decides what the test jobs in .github/workflows/check.yml run, and prints
+# it as GitHub step outputs: the entry points each system runs, and the
+# shards its jobs split them into, as run-all.sh --shard takes them:
 #
-#   runners={"ubuntu-latest":"ubuntu-latest","macos-latest":"<runner>"}
-#   tests={"ubuntu-latest":"<entry points>","macos-latest":"<entry points>"}
+#   ubuntu_tests=<entry points>
+#   macos_tests=<entry points, or nothing when macOS is skipped>
+#   ubuntu_shards=["1/<n>",...]
+#   macos_shards=["1/<n>",...], or [] when macOS is skipped
 #
 #   ./dev/select-tests.sh --event <event>  # CI: pull_request reads the diff
 #   ./dev/select-tests.sh --changed        # reads changed paths on stdin
@@ -19,9 +22,16 @@ set -euo pipefail
 # files belong to (scope_of). macOS runs them only when a file needs macOS: a
 # shell script outside orca/, a file of a component users run on macOS, or a
 # file scope_of does not place. macOS never runs the tests under orca/, whose
-# bots run only on Linux. A skipped macOS job runs on ubuntu-latest and runs
-# nothing, so it reports its required check without waiting for a macOS
-# runner.
+# bots run only on Linux. When macOS is skipped, no macOS job starts, so the
+# required check-repo (macos-latest) passes without waiting for a runner.
+#
+# Each system gets one shard per BUDGET of cost (run-all.sh --cost), at most
+# MAX shards and no more than the parts to run: a shard of ubuntu-latest's
+# four CPUs takes about 15s for its budget. An account runs at most five
+# macOS jobs at once, and with four shards a pull request's macOS jobs waited
+# for a runner until their 15-minute limit, so macOS gets two.
+UBUNTU_BUDGET=60 UBUNTU_MAX=10
+MACOS_BUDGET=60 MACOS_MAX=2
 
 # scope_of <path>: prints the systems a change to <path> runs on, "linux" or
 # "both", then the prefixes of the entry points it runs, or "all" for a file
@@ -113,10 +123,31 @@ done <<EOF
 $(./dev/run-all.sh --list)
 EOF
 
-if [[ -n "$macos" ]]; then
-  echo "runners={\"ubuntu-latest\":\"ubuntu-latest\",\"macos-latest\":\"macos-latest\"}"
-  echo "tests={\"ubuntu-latest\":\"$tests\",\"macos-latest\":\"$mac_tests\"}"
-else
-  echo "runners={\"ubuntu-latest\":\"ubuntu-latest\",\"macos-latest\":\"ubuntu-latest\"}"
-  echo "tests={\"ubuntu-latest\":\"$tests\",\"macos-latest\":\"\"}"
-fi
+# shards <budget> <max> [<entry point>...]: prints the JSON list of shards.
+shards() {
+  local budget="$1" max="$2" cost parts n k list=""
+  shift 2
+  if [[ $# -eq 0 ]]; then
+    echo "[]"
+    return
+  fi
+  read -r cost parts <<<"$(./dev/run-all.sh --cost "$@")"
+  n=$(((cost + budget - 1) / budget))
+  if [[ "$n" -gt "$max" ]]; then n="$max"; fi
+  if [[ "$n" -gt "$parts" ]]; then n="$parts"; fi
+  if [[ "$n" -lt 1 ]]; then n=1; fi
+  k=1
+  while [[ "$k" -le "$n" ]]; do
+    list="$list${list:+,}\"$k/$n\""
+    k=$((k + 1))
+  done
+  echo "[$list]"
+}
+
+[[ -n "$macos" ]] || mac_tests=""
+echo "ubuntu_tests=$tests"
+echo "macos_tests=$mac_tests"
+# shellcheck disable=SC2086 # entry points hold no spaces
+echo "ubuntu_shards=$(shards "$UBUNTU_BUDGET" "$UBUNTU_MAX" $tests)"
+# shellcheck disable=SC2086 # entry points hold no spaces
+echo "macos_shards=$(shards "$MACOS_BUDGET" "$MACOS_MAX" $mac_tests)"

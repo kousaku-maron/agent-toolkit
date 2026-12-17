@@ -6,56 +6,62 @@ set -euo pipefail
 # <component>/tests/test-*.sh for each component. A new test-*.sh in either
 # place runs here without an edit.
 #
-#   ./dev/run-all.sh                 # every entry point, one at a time
-#   ./dev/run-all.sh --parallel      # every entry point, the groups at once
-#   ./dev/run-all.sh --group <name>  # only the entry points of one group
-#   ./dev/run-all.sh --groups        # prints the group names
-#   ./dev/run-all.sh --list [--group <name>]  # prints entry points, runs none
-#   ./dev/run-all.sh [--parallel] <entry point>...  # only the entry points named
+#   ./dev/run-all.sh                    # every entry point, one at a time
+#   ./dev/run-all.sh --parallel         # every entry point, all at once
+#   ./dev/run-all.sh --shard <k>/<n>    # the k-th of n shards, its parts at once
+#   ./dev/run-all.sh --plan <k>/<n>     # prints the parts of that shard, runs none
+#   ./dev/run-all.sh --cost             # prints the cost and the parts, runs none
+#   ./dev/run-all.sh --list             # prints entry points, runs none
+#   ./dev/run-all.sh [<mode>] <entry point>...  # only the entry points named
 #
-# CI runs --parallel with the entry points dev/select-tests.sh picks, so the
-# slowest group, not the sum, sets how long a run takes. Each test works in its
-# own mktemp -d, so the groups share no files.
+# CI splits the entry points dev/select-tests.sh picks into shards, one job
+# each, and runs --shard in every job. An entry point that cost_of splits into
+# parts runs once per part with TEST_PART=<i>/<parts>, and each part goes to
+# a shard on its own. Each test works in its own mktemp -d, so the parts share
+# no files.
 
-TEST_GROUPS=(test-check-repo aerosmith-pre-tool-use harvest other)
-
-# group_of <entry point>: prints the group the entry point runs in. Every entry
-# point not named here is in "other", so a new test runs without an edit. Name
-# a test here when "other" grows slower than the slowest group.
-group_of() {
+# cost_of <entry point>: prints the CPU seconds the entry point takes, measured
+# with /usr/bin/time on a six-CPU Linux machine, and the number of parts it
+# splits into. Only an entry point that reads TEST_PART splits. Name an entry
+# point here when it costs more than the default; shards are balanced by
+# these numbers.
+cost_of() {
   case "$1" in
-    dev/test-check-repo.sh) echo test-check-repo ;;
-    orca/automations/aerosmith/tests/test-aerosmith.sh | overlays/pstack-out-of-tree/tests/test-pre-tool-use.sh)
-      echo aerosmith-pre-tool-use ;;
-    orca/automations/harvest/tests/test-harvest.sh) echo harvest ;;
-    *) echo other ;;
+    orca/automations/harvest/tests/test-harvest.sh) echo 780 16 ;;
+    dev/test-check-repo.sh) echo 180 4 ;;
+    # Each part also builds the wrapper and runs the runner checks: 8s.
+    overlays/pstack-out-of-tree/tests/test-pre-tool-use.sh) echo 150 6 ;;
+    orca/automations/aerosmith/tests/test-aerosmith.sh) echo 96 2 ;;
+    orca/automations/crazy-diamond/tests/test-crazy-diamond.sh) echo 30 1 ;;
+    orca/automations/hierophant-green/tests/test-hierophant-green.sh) echo 26 1 ;;
+    # These wait more than they compute, so the cost is the time they take.
+    plugins/mstack/tests/test-image-skills.sh) echo 18 1 ;;
+    overlays/pstack-out-of-tree/tests/test-guardrail-runner.sh) echo 14 1 ;;
+    overlays/pstack-out-of-tree/tests/test-opencode-plugin.sh) echo 12 1 ;;
+    dev/check-repo.sh) echo 12 1 ;;
+    plugins/mstack/tests/test-add-pr-supplements.sh) echo 10 1 ;;
+    *) echo 5 1 ;;
   esac
 }
 
 usage() {
-  echo "usage: $0 [--parallel | --list | --group <$(IFS='|'; echo "${TEST_GROUPS[*]}")> | --list --group <name> | --groups] [<entry point>...]" >&2
+  echo "usage: $0 [--parallel | --shard <k>/<n> | --plan <k>/<n> | --cost | --list] [<entry point>...]" >&2
   exit 2
 }
 
-group="" list="" parallel="" only=""
+mode="" shard="" only=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --group)
-      [[ $# -ge 2 ]] || usage
-      group="$2"
+    --parallel | --cost | --list)
+      [[ -z "$mode" ]] || usage
+      mode="${1#--}"
+      shift
+      ;;
+    --shard | --plan)
+      [[ -z "$mode" && $# -ge 2 && "$2" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]] || usage
+      mode="${1#--}" shard="$2"
       shift 2
-      ;;
-    --groups)
-      printf '%s\n' "${TEST_GROUPS[@]}"
-      exit 0
-      ;;
-    --list)
-      list=1
-      shift
-      ;;
-    --parallel)
-      parallel=1
-      shift
+      [[ "${shard%/*}" -le "${shard#*/}" ]] || usage
       ;;
     -*) usage ;;
     *)
@@ -64,11 +70,6 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
-if [[ -n "$parallel" && -n "$group$list" ]]; then usage; fi
-if [[ -n "$group" && " ${TEST_GROUPS[*]} " != *" $group "* ]]; then
-  echo "run-all: no group '$group'." >&2
-  usage
-fi
 
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 
@@ -80,50 +81,108 @@ for t in $only; do
     exit 2
   fi
 done
-
-if [[ -n "$parallel" ]]; then
-  # Each group's lines print as they come, prefixed with [<group>], so a run
-  # cut off by a timeout still shows how far each group got. A group passed
-  # only if it wrote 0 to its status file.
-  STATUS="$(mktemp -d)"
-  trap 'rm -rf "$STATUS"' EXIT
-  for g in "${TEST_GROUPS[@]}"; do
-    # shellcheck disable=SC2086 # entry points hold no spaces
-    { ./dev/run-all.sh --group "$g" $only 2>&1; echo "$?" > "$STATUS/$g"; } |
-      awk -v p="[$g] " '{ print p $0; fflush() }' &
-  done
-  wait
-  failed=""
-  for g in "${TEST_GROUPS[@]}"; do
-    [[ "$(cat "$STATUS/$g" 2>/dev/null)" == 0 ]] || failed="$failed $g"
-  done
-  if [[ -n "$failed" ]]; then
-    echo "run-all: failed groups:$failed (${SECONDS}s)" >&2
-    exit 1
-  fi
-  echo "run-all: all ${#TEST_GROUPS[@]} groups passed in ${SECONDS}s."
-  exit 0
-fi
-
 ENTRIES=()
 while IFS= read -r t; do
-  if [[ -n "$only" && "$only" != *" $t "* ]]; then continue; fi
-  if [[ -z "$group" || "$(group_of "$t")" == "$group" ]]; then ENTRIES+=("$t"); fi
+  if [[ -z "$only" || "$only" == *" $t "* ]]; then ENTRIES+=("$t"); fi
 done <<EOF
 $ALL
 EOF
-if [[ ${#ENTRIES[@]} -eq 0 && -n "$only" ]]; then
-  echo "run-all: no entry point named is in this group."
-  exit 0
-fi
-if [[ ${#ENTRIES[@]} -eq 0 ]]; then
-  echo "run-all: group '$group' has no entry points. Remove it from TEST_GROUPS and group_of in dev/run-all.sh." >&2
-  exit 1
-fi
-if [[ -n "$list" ]]; then
+
+if [[ "$mode" == list ]]; then
   printf '%s\n' "${ENTRIES[@]}"
   exit 0
 fi
+
+# UNITS: one line "<cost> <entry point> <part>" per part, the costliest first,
+# where <part> is <i>/<parts>, or "-" for an entry point that does not split.
+UNITS="$(for t in "${ENTRIES[@]}"; do
+  read -r cost parts <<<"$(cost_of "$t")"
+  if [[ "$parts" -eq 1 ]]; then
+    echo "$cost $t -"
+  else
+    i=1
+    while [[ "$i" -le "$parts" ]]; do
+      echo "$(((cost + parts - 1) / parts)) $t $i/$parts"
+      i=$((i + 1))
+    done
+  fi
+done | LC_ALL=C sort -k1,1nr -k2,2 -k3,3)"
+
+if [[ "$mode" == cost ]]; then
+  echo "$UNITS" | awk '{ cost += $1; n++ } END { print cost + 0, n + 0 }'
+  exit 0
+fi
+
+# run_units <unit lines>: runs every unit at once, each line of its output
+# prefixed with [<entry point> <part>] as it comes, and fails if any failed.
+run_units() {
+  local status cost t part label failed="" i=0
+  status="$(mktemp -d)"
+  while read -r cost t part; do
+    [[ -n "$t" ]] || continue
+    i=$((i + 1))
+    label="$t"
+    [[ "$part" == - ]] || label="$t $part"
+    echo "$label" > "$status/$i.label"
+    {
+      rc=0
+      if [[ "$part" == - ]]; then "./$t" 2>&1 || rc=$?; else TEST_PART="$part" "./$t" 2>&1 || rc=$?; fi
+      echo "$rc" > "$status/$i"
+    } | awk -v p="[$label] " '{ print p $0; fflush() }' &
+  done <<EOF
+$1
+EOF
+  wait
+  while [[ "$i" -gt 0 ]]; do
+    [[ "$(cat "$status/$i" 2>/dev/null)" == 0 ]] || failed="$(cat "$status/$i.label"), $failed"
+    i=$((i - 1))
+  done
+  rm -rf "$status"
+  if [[ -n "$failed" ]]; then
+    echo "run-all: failed: ${failed%, } (${SECONDS}s)" >&2
+    return 1
+  fi
+}
+
+if [[ "$mode" == parallel ]]; then
+  run_units "$(for t in "${ENTRIES[@]}"; do echo "0 $t -"; done)"
+  echo "run-all: all ${#ENTRIES[@]} passed in ${SECONDS}s."
+  exit 0
+fi
+
+if [[ "$mode" == shard || "$mode" == plan ]]; then
+  # Longest processing time first: each unit, costliest first, goes to the
+  # shard with the least cost so far, the lowest numbered on a tie.
+  k="${shard%/*}" n="${shard#*/}"
+  LOAD=()
+  j=1
+  while [[ "$j" -le "$n" ]]; do LOAD[j]=0; j=$((j + 1)); done
+  MINE=""
+  while read -r cost t part; do
+    [[ -n "$t" ]] || continue
+    best=1 j=2
+    while [[ "$j" -le "$n" ]]; do
+      if [[ "${LOAD[j]}" -lt "${LOAD[best]}" ]]; then best="$j"; fi
+      j=$((j + 1))
+    done
+    LOAD[best]=$((LOAD[best] + cost))
+    if [[ "$best" -eq "$k" ]]; then MINE="$MINE$cost $t $part"$'\n'; fi
+  done <<EOF
+$UNITS
+EOF
+  if [[ "$mode" == plan ]]; then
+    printf '%s' "$MINE" | cut -d' ' -f2-
+    exit 0
+  fi
+  if [[ -z "$MINE" ]]; then
+    echo "run-all: shard $shard has nothing to run."
+    exit 0
+  fi
+  run_units "${MINE%$'\n'}"
+  echo "run-all: shard $shard passed in ${SECONDS}s."
+  exit 0
+fi
+
 failed=""
 for t in "${ENTRIES[@]}"; do
   echo "== $t"
