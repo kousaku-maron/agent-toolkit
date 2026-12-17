@@ -2,13 +2,15 @@
 set -euo pipefail
 
 # Decides what the test jobs in .github/workflows/check.yml run, and prints
-# it as GitHub step outputs: the entry points each system runs, and the
+# it as GitHub step outputs: the entry points each kind of job runs, and the
 # shards its jobs split them into, as run-all.sh --shard takes them:
 #
 #   ubuntu_tests=<entry points>
-#   macos_tests=<entry points, or nothing when macOS is skipped>
 #   ubuntu_shards=["1/<n>",...]
-#   macos_shards=["1/<n>",...], or [] when macOS is skipped
+#   macos_tests=<entry points, or nothing when macOS does not run>
+#   macos_shards=["1/<n>",...], or [] when macOS does not run
+#   bash32_tests=<entry points, or nothing when the Bash 3.2 jobs do not run>
+#   bash32_shards=["1/<n>",...], or [] when the Bash 3.2 jobs do not run
 #
 #   ./dev/select-tests.sh --event <event>  # CI: pull_request reads the diff
 #   ./dev/select-tests.sh --changed        # reads changed paths on stdin
@@ -22,27 +24,30 @@ set -euo pipefail
 #   needs_shellcheck=<yes when the shard runs a test that runs shellcheck, else no>
 #
 # A pull_request run checks out the merge commit, so HEAD^1..HEAD is what the
-# pull request changes. Any other event, such as a push to main or the daily
-# schedule, runs every entry point on both systems, and so does a diff that
-# cannot be read.
+# pull request changes, and --changed reads a pull request's paths too. Any
+# other event, such as a push to main or the daily schedule, runs every entry
+# point on ubuntu and on macOS, and a pull request whose diff cannot be read
+# runs every entry point on ubuntu and in the Bash 3.2 jobs.
 #
 # A pull request runs dev/check-repo.sh and the tests of the components its
-# files belong to (scope_of). macOS runs them only when a file needs macOS: a
-# shell script outside orca/, a file of a component users run on macOS, or a
-# file scope_of does not place. macOS never runs the tests under orca/, whose
-# bots run only on Linux. When macOS is skipped, no macOS job starts, so the
-# required check-repo (macos-latest) passes without waiting for a runner.
+# files belong to (scope_of), and never runs macOS. When a file needs a check
+# under the Bash 3.2 that macOS ships, the Bash 3.2 jobs run the same tests
+# in a bash:3.2 container on ubuntu: for a shell script outside orca/, a file
+# of a component users run on macOS, or a file scope_of does not place.
+# Neither macOS nor the Bash 3.2 jobs run the tests under orca/, whose bots
+# run only on Linux.
 #
-# Each system gets one shard per BUDGET of cost (run-all.sh --cost), at most
-# MAX shards and no more than the parts to run: a shard of ubuntu-latest's
-# four CPUs takes about 15s for its budget. An account runs at most five
-# macOS jobs at once, and with four shards a pull request's macOS jobs waited
-# for a runner until their 15-minute limit, so macOS gets two.
+# Each kind of job gets one shard per BUDGET of cost (run-all.sh --cost), at
+# most MAX shards and no more than the parts to run: a shard of
+# ubuntu-latest's four CPUs takes about 15s for its budget. An account runs
+# at most five macOS jobs at once, and with four shards macOS jobs waited for
+# a runner until their 15-minute limit, so macOS gets two.
 UBUNTU_BUDGET=60 UBUNTU_MAX=10
 MACOS_BUDGET=60 MACOS_MAX=2
+BASH32_BUDGET=60 BASH32_MAX=3
 
-# scope_of <path>: prints the systems a change to <path> runs on, "linux" or
-# "both", then the prefixes of the entry points it runs, or "all" for a file
+# scope_of <path>: prints "linux", or "bash32" for a change the Bash 3.2 jobs
+# check too, then the prefixes of the entry points it runs, or "all" for a file
 # this table does not place. dev/check-repo.sh always runs.
 scope_of() {
   case "$1" in
@@ -58,10 +63,10 @@ scope_of() {
         "$(bot_tests_of_skill "$(echo "$1" | cut -d/ -f3)")"
       ;;
     overlays/pstack-out-of-tree/*.md) echo linux overlays/pstack-out-of-tree/tests/ ;;
-    overlays/pstack-out-of-tree/*) echo both overlays/pstack-out-of-tree/tests/ ;;
+    overlays/pstack-out-of-tree/*) echo bash32 overlays/pstack-out-of-tree/tests/ ;;
     # dev/test-marketplace.sh checks how every plugin and skill is listed.
     plugins/mstack/*.md) echo linux plugins/mstack/tests/ dev/test-marketplace.sh ;;
-    plugins/mstack/*) echo both plugins/mstack/tests/ dev/test-marketplace.sh ;;
+    plugins/mstack/*) echo bash32 plugins/mstack/tests/ dev/test-marketplace.sh ;;
     plugins/README.md | plugins/README.ja.md | .claude-plugin/marketplace.json) echo linux dev/test-marketplace.sh ;;
     # .github/workflows/orca-build.yml builds and tests it.
     vscode-extensions/orca-build/*) echo linux ;;
@@ -69,7 +74,7 @@ scope_of() {
     dev/japanese-allowlist.txt) echo linux dev/test-check-repo.sh ;;
     # Only dev/check-repo.sh reads these.
     *.md | .agents/skills/* | .agents/capture/*) echo linux ;;
-    *) echo both all ;;
+    *) echo bash32 all ;;
   esac
 }
 
@@ -99,12 +104,16 @@ fi
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 . dev/lib/repo-files.sh
 
-changed="" prefixes="" macos=""
+# macos: every entry point but orca/'s runs on macOS. bash32: the selection
+# runs in the Bash 3.2 jobs too.
+changed="" prefixes="" macos="" bash32=""
 case "${1:-}" in
   --event)
     [[ $# -eq 2 ]] || usage
-    if [[ "$2" != pull_request ]] || ! changed=$(git -c core.quotePath=false diff --name-only HEAD^1 HEAD); then
+    if [[ "$2" != pull_request ]]; then
       prefixes=all macos=1
+    elif ! changed=$(git -c core.quotePath=false diff --name-only HEAD^1 HEAD); then
+      prefixes=all bash32=1
     fi
     ;;
   --changed)
@@ -118,13 +127,13 @@ while IFS= read -r path; do
   [[ -n "$path" ]] || continue
   scope="$(scope_of "$path") "
   prefixes="$prefixes ${scope#* }"
-  if [[ "$scope" == both* ]]; then macos=1; fi
-  if [[ "$path" != orca/* ]] && is_shell_file "$path"; then macos=1; fi
+  if [[ "$scope" == bash32* ]]; then bash32=1; fi
+  if [[ "$path" != orca/* ]] && is_shell_file "$path"; then bash32=1; fi
 done <<EOF
 $changed
 EOF
 
-tests="" mac_tests=""
+tests="" unix_tests=""
 while IFS= read -r t; do
   keep=""
   if [[ "$t" == dev/check-repo.sh || " $prefixes " == *" all "* ]]; then keep=1; fi
@@ -133,7 +142,7 @@ while IFS= read -r t; do
   done
   [[ -n "$keep" ]] || continue
   tests="${tests:+$tests }$t"
-  if [[ "$t" != orca/* ]]; then mac_tests="${mac_tests:+$mac_tests }$t"; fi
+  if [[ "$t" != orca/* ]]; then unix_tests="${unix_tests:+$unix_tests }$t"; fi
 done <<EOF
 $(./dev/run-all.sh --list)
 EOF
@@ -160,12 +169,16 @@ shards() {
   echo "[$list]"
 }
 
-[[ -n "$macos" ]] || mac_tests=""
+mac_tests="" bash32_tests=""
+[[ -z "$macos" ]] || mac_tests="$unix_tests"
+[[ -z "$bash32" ]] || bash32_tests="$unix_tests"
 # Each list is taken before it is printed, so a failed cost fails the run.
 # shellcheck disable=SC2086 # entry points hold no spaces
 ubuntu_shards="$(shards "$UBUNTU_BUDGET" "$UBUNTU_MAX" $tests)"
 # shellcheck disable=SC2086 # entry points hold no spaces
 macos_shards="$(shards "$MACOS_BUDGET" "$MACOS_MAX" $mac_tests)"
+# shellcheck disable=SC2086 # entry points hold no spaces
+bash32_shards="$(shards "$BASH32_BUDGET" "$BASH32_MAX" $bash32_tests)"
 if [[ -n "$ubuntu_shard" ]]; then
   shard="$(grep -o "\"$ubuntu_shard/[0-9]*\"" <<<"$ubuntu_shards" | tr -d '"' || true)"
   needs_shellcheck=no
@@ -180,6 +193,8 @@ if [[ -n "$ubuntu_shard" ]]; then
   exit 0
 fi
 echo "ubuntu_tests=$tests"
-echo "macos_tests=$mac_tests"
 echo "ubuntu_shards=$ubuntu_shards"
+echo "macos_tests=$mac_tests"
 echo "macos_shards=$macos_shards"
+echo "bash32_tests=$bash32_tests"
+echo "bash32_shards=$bash32_shards"

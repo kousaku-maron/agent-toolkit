@@ -20,11 +20,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # dev/select-tests.sh decides, per system, the entry points and the shards
-  # the test jobs split them into: a pull request runs the tests of the
-  # components it changes, and macOS only when a changed file needs macOS.
-  # Any other event runs everything on both systems. macOS never runs orca/'s
-  # tests, whose bots run only on Linux. The macOS jobs wait for this job; the
+  # dev/select-tests.sh decides the entry points and the shards each kind of
+  # test job splits them into: a pull request runs the tests of the components
+  # it changes on ubuntu, and in the Bash 3.2 jobs when a changed file needs
+  # them. A push to main and the daily run run everything on ubuntu and on
+  # macOS. Neither macOS nor the Bash 3.2 jobs run orca/'s tests, whose bots
+  # run only on Linux. The macOS and Bash 3.2 jobs wait for this job; the
   # ubuntu jobs each ask dev/select-tests.sh for their own shard instead.
   select:
     name: Select tests
@@ -33,6 +34,8 @@ jobs:
     outputs:
       macos_tests: ${{ steps.select.outputs.macos_tests }}
       macos_shards: ${{ steps.select.outputs.macos_shards }}
+      bash32_tests: ${{ steps.select.outputs.bash32_tests }}
+      bash32_shards: ${{ steps.select.outputs.bash32_shards }}
     steps:
       # A pull request checks out its merge commit, whose first parent is the
       # base, so two commits are enough to list what it changes.
@@ -83,6 +86,8 @@ jobs:
           # shellcheck disable=SC2086 # entry points hold no spaces
           ./dev/run-all.sh --shard "$SHARD" $TESTS
 
+  # macOS runs only for a push to main and the daily run, so a macOS runner
+  # never holds up a pull request; macos-alert reports its failures.
   test-macos:
     name: test (macos-latest, ${{ matrix.shard }})
     needs: select
@@ -105,37 +110,75 @@ jobs:
           # shellcheck disable=SC2086 # entry points hold no spaces
           ./dev/run-all.sh --shard "$SHARD" $TESTS
 
-  # The main ruleset requires check-repo (ubuntu-latest) and
-  # check-repo (macos-latest). Each always runs and passes only when every
-  # shard of its system passed, or when its system had nothing to run.
+  # A pull request's check of the Bash 3.2 that macOS ships: the same tests
+  # macOS would run, in a bash:3.2 container on ubuntu, so `bash` and every
+  # script's #!/usr/bin/env bash is Bash 3.2. The tools around it are Linux's,
+  # so a BSD-only difference still shows only on macOS.
+  test-bash32:
+    name: test (bash 3.2, ${{ matrix.shard }})
+    needs: select
+    if: needs.select.outputs.bash32_shards != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.select.outputs.bash32_shards) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/install-shellcheck.sh
+      - env:
+          SHARD: ${{ matrix.shard }}
+          TESTS: ${{ needs.select.outputs.bash32_tests }}
+        run: |
+          # shellcheck disable=SC2086 # entry points hold no spaces
+          .github/scripts/run-bash32.sh "$SHARD" $TESTS
+
+  # The main ruleset requires check-repo (ubuntu-latest). It passes when every
+  # ubuntu shard and every Bash 3.2 shard passed, or the Bash 3.2 jobs had
+  # nothing to run.
   check-repo-ubuntu:
     name: check-repo (ubuntu-latest)
-    needs: test-ubuntu
+    needs: [select, test-ubuntu, test-bash32]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
           TESTS: ${{ needs.test-ubuntu.result }}
+          SELECT: ${{ needs.select.result }}
+          BASH32: ${{ needs.test-bash32.result }}
+          BASH32_SHARDS: ${{ needs.select.outputs.bash32_shards }}
         run: |
-          echo "test shards: $TESTS"
-          [ "$TESTS" = success ]
+          echo "test shards: $TESTS, Select tests: $SELECT, Bash 3.2 shards ($BASH32_SHARDS): $BASH32"
+          [ "$TESTS" = success ] && [ "$SELECT" = success ] || exit 1
+          [ "$BASH32" = success ] || { [ "$BASH32" = skipped ] && [ "$BASH32_SHARDS" = "[]" ]; }
 
-  check-repo-macos:
-    name: check-repo (macos-latest)
-    needs: [select, test-macos]
-    if: always()
+  # A macOS failure on main opens an issue, and the next pass closes it.
+  macos-alert:
+    name: macOS alert
+    needs: test-macos
+    if: always() && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write # to open, comment on, and close the alert issue
+    # Runs one at a time, so two failing runs cannot both open an issue.
+    concurrency:
+      group: macos-alert
+      cancel-in-progress: false
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - env:
-          SELECT: ${{ needs.select.result }}
-          SHARDS: ${{ needs.select.outputs.macos_shards }}
-          TESTS: ${{ needs.test-macos.result }}
-        run: |
-          echo "Select tests: $SELECT, shards: $SHARDS, test shards: $TESTS"
-          if [ "$SELECT" = success ] && [ "$SHARDS" = "[]" ] && [ "$TESTS" = skipped ]; then
-            echo "::notice::This pull request changes no file that needs macOS, such as a shell script outside orca/, so no macOS job ran."
-            exit 0
-          fi
-          [ "$SELECT" = success ] && [ "$TESTS" = success ]
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RESULT: ${{ needs.test-macos.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: .github/scripts/macos-alert.sh

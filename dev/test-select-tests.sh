@@ -3,9 +3,10 @@ set -euo pipefail
 
 # Tests that dev/select-tests.sh, which .github/workflows/check.yml runs, picks
 # the entry points each kind of change needs: a pull request runs the tests of
-# the components it changes and runs macOS only for a file that needs it, while
-# a push to main, the daily schedule, and a change it cannot place run every
-# entry point on both systems, except orca/'s tests, which never run on macOS.
+# the components it changes on ubuntu, and in the Bash 3.2 jobs only for a file
+# that needs them, and never runs macOS, while a push to main and the daily
+# schedule run every entry point on ubuntu and on macOS. Neither macOS nor the
+# Bash 3.2 jobs run orca/'s tests.
 #
 #   ./dev/test-select-tests.sh
 
@@ -65,24 +66,28 @@ shard_list() {
   echo "[$list]"
 }
 
-# outputs <ubuntu tests> <macOS tests>: the lines select-tests.sh prints when
-# Linux runs the first list and macOS the second, an empty one meaning skipped,
-# in $UBUNTU_SHARDS and $MACOS_SHARDS shards, by default one each, or none.
+# outputs <ubuntu tests> <Bash 3.2 tests> [<macOS tests>]: the lines
+# select-tests.sh prints when ubuntu runs the first list, the Bash 3.2 jobs the
+# second and macOS the third, an empty one meaning they do not run, in
+# $UBUNTU_SHARDS, $BASH32_SHARDS and $MACOS_SHARDS shards, by default one each.
 outputs() {
-  local mac_shards=0
-  [[ -z "$2" ]] || mac_shards="${MACOS_SHARDS:-1}"
+  local bash32_shards=0 mac_shards=0
+  [[ -z "$2" ]] || bash32_shards="${BASH32_SHARDS:-1}"
+  [[ -z "${3:-}" ]] || mac_shards="${MACOS_SHARDS:-1}"
   echo "ubuntu_tests=$1"
-  echo "macos_tests=$2"
   echo "ubuntu_shards=$(shard_list "${UBUNTU_SHARDS:-1}")"
+  echo "macos_tests=${3:-}"
   echo "macos_shards=$(shard_list "$mac_shards")"
+  echo "bash32_tests=$2"
+  echo "bash32_shards=$(shard_list "$bash32_shards")"
 }
 
-# changed <what> <ubuntu tests> <macOS tests> <path>...: checks a pull request
+# changed <what> <ubuntu tests> <Bash 3.2 tests> <path>...: checks a pull request
 # that changes the paths.
 changed() {
-  local what="$1" ubuntu="$2" mac="$3"
+  local what="$1" ubuntu="$2" bash32="$3"
   shift 3
-  check "$what" "$(outputs "$ubuntu" "$mac")" "$(printf '%s\n' "$@" | "$REPO/dev/select-tests.sh" --changed)"
+  check "$what" "$(outputs "$ubuntu" "$bash32")" "$(printf '%s\n' "$@" | "$REPO/dev/select-tests.sh" --changed)"
 }
 
 BOT_A="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh"
@@ -90,60 +95,60 @@ ORCA="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automati
 MSTACK="dev/check-repo.sh dev/test-marketplace.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
 FRAMEWORK="dev/check-repo.sh overlays/pstack-out-of-tree/tests/test-framework.sh"
 
-changed "one bot: its tests and the shared bot test, Linux only" "$BOT_A" "" \
+changed "one bot: its tests and the shared bot test, ubuntu only" "$BOT_A" "" \
   orca/automations/bot-a/scripts/run.py orca/automations/bot-a/README.md
-changed "the shared bot test: itself, Linux only" "dev/check-repo.sh orca/automations/tests/test-owner-contact.sh" "" \
+changed "the shared bot test: itself, ubuntu only" "dev/check-repo.sh orca/automations/tests/test-owner-contact.sh" "" \
   orca/automations/tests/test-owner-contact.sh
-changed "orca/lib: every bot and orca/lib, Linux only" "$ORCA" "" orca/lib/install.py
-changed "the orca/ README: every orca/ test, Linux only" "$ORCA" "" orca/README.md
-changed "a shell script in a bot: Linux only" "$BOT_A" "" orca/automations/bot-a/scripts/run.sh
-changed "plugins/mstack code: its tests and the marketplace test, both systems" "$MSTACK" "$MSTACK" \
+changed "orca/lib: every bot and orca/lib, ubuntu only" "$ORCA" "" orca/lib/install.py
+changed "the orca/ README: every orca/ test, ubuntu only" "$ORCA" "" orca/README.md
+changed "a shell script in a bot: ubuntu only" "$BOT_A" "" orca/automations/bot-a/scripts/run.sh
+changed "plugins/mstack code: its tests and the marketplace test, ubuntu and Bash 3.2" "$MSTACK" "$MSTACK" \
   plugins/mstack/skills/capture/scripts/capture.mjs
-changed "plugins/mstack Markdown: its tests and the marketplace test, Linux only" "$MSTACK" "" \
+changed "plugins/mstack Markdown: its tests and the marketplace test, ubuntu only" "$MSTACK" "" \
   plugins/mstack/skills/capture/SKILL.md
-changed "the framework: its tests, both systems" "$FRAMEWORK" "$FRAMEWORK" \
+changed "the framework: its tests, ubuntu and Bash 3.2" "$FRAMEWORK" "$FRAMEWORK" \
   overlays/pstack-out-of-tree/scripts/install.sh
-changed "framework Markdown: its tests, Linux only" "$FRAMEWORK" "" overlays/pstack-out-of-tree/playbooks/wrapper-pr.md
-changed "orca-build: dev/check-repo.sh, Linux only" dev/check-repo.sh "" \
+changed "framework Markdown: its tests, ubuntu only" "$FRAMEWORK" "" overlays/pstack-out-of-tree/playbooks/wrapper-pr.md
+changed "orca-build: dev/check-repo.sh, ubuntu only" dev/check-repo.sh "" \
   vscode-extensions/orca-build/src/extension.ts
-changed "orca/ and plugins/mstack together: both sets, and macOS without orca/'s" \
+changed "orca/ and plugins/mstack together: both sets, and Bash 3.2 without orca/'s" \
   "dev/check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh" \
   "$MSTACK" orca/automations/bot-a/x plugins/mstack/y
 for path in README.md README.ja.md AGENTS.md CLAUDE.md docs/guide.md .agents/skills/s/SKILL.md \
   .agents/capture/page.mjs; do
-  changed "$path: dev/check-repo.sh, Linux only" dev/check-repo.sh "" "$path"
+  changed "$path: dev/check-repo.sh, ubuntu only" dev/check-repo.sh "" "$path"
 done
 # dev/test-check-repo.sh costs 250 in four parts, so a change that runs it
 # takes four shards on each system that runs it; ubuntu's budget is 80 a shard.
 UBUNTU_SHARDS=4
-changed "the Japanese allowlist: dev/test-check-repo.sh, which appends to it, Linux only, in four shards" \
+changed "the Japanese allowlist: dev/test-check-repo.sh, which appends to it, ubuntu only, in four shards" \
   "dev/check-repo.sh dev/test-check-repo.sh" "" dev/japanese-allowlist.txt
 unset UBUNTU_SHARDS
 for path in plugins/README.md plugins/README.ja.md .claude-plugin/marketplace.json; do
-  changed "$path: the marketplace test, Linux only" "dev/check-repo.sh dev/test-marketplace.sh" "" "$path"
+  changed "$path: the marketplace test, ubuntu only" "dev/check-repo.sh dev/test-marketplace.sh" "" "$path"
 done
 SKILL_A="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh"
-changed "a project skill named after a bot: that bot's tests and the oracle skill's, Linux only" \
+changed "a project skill named after a bot: that bot's tests and the oracle skill's, ubuntu only" \
   "$SKILL_A" "" .claude/skills/bot-a-model/Model.tla
-changed "a project skill named as a bot: that bot's tests and the oracle skill's, Linux only" \
+changed "a project skill named as a bot: that bot's tests and the oracle skill's, ubuntu only" \
   "$SKILL_A" "" .claude/skills/bot-a/SKILL.md
-changed "a project skill whose name only starts like a bot's: the oracle skill's tests, Linux only" \
+changed "a project skill whose name only starts like a bot's: the oracle skill's tests, ubuntu only" \
   "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" "" .claude/skills/bot-ab-model/SKILL.md
-changed "a shell script in a bot's project skill: those tests, and macOS with the oracle skill's" \
+changed "a shell script in a bot's project skill: those tests, and Bash 3.2 with the oracle skill's" \
   "$SKILL_A" "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" .claude/skills/bot-a-model/check.sh
-changed "a shell script known by its shebang: macOS too" dev/check-repo.sh dev/check-repo.sh .agents/skills/s/run
-UBUNTU_SHARDS=4 MACOS_SHARDS=2
+changed "a shell script known by its shebang: Bash 3.2 too" dev/check-repo.sh dev/check-repo.sh .agents/skills/s/run
+UBUNTU_SHARDS=4 BASH32_SHARDS=3 MACOS_SHARDS=2
 for path in dev/run-all.sh .github/workflows/check.yml vscode-extensions/other/a newfolder/a; do
-  changed "$path: everything, and macOS without orca/'s tests" "$ALL" "$MAC_ALL" orca/lib/install.py "$path"
+  changed "$path: everything, and Bash 3.2 without orca/'s tests" "$ALL" "$MAC_ALL" orca/lib/install.py "$path"
 done
 
 for event in push schedule workflow_dispatch; do
-  check "a $event run: everything, and macOS without orca/'s tests" "$(outputs "$ALL" "$MAC_ALL")" "$("$REPO/dev/select-tests.sh" --event "$event")"
+  check "a $event run: everything, and macOS without orca/'s tests" "$(outputs "$ALL" "" "$MAC_ALL")" "$("$REPO/dev/select-tests.sh" --event "$event")"
 done
-check "a pull request with no parent to diff: everything, and macOS without orca/'s tests" "$(outputs "$ALL" "$MAC_ALL")" \
+check "a pull request with no parent to diff: everything, and Bash 3.2 without orca/'s tests" "$(outputs "$ALL" "$MAC_ALL")" \
   "$("$REPO/dev/select-tests.sh" --event pull_request 2> /dev/null)"
-unset UBUNTU_SHARDS MACOS_SHARDS
-changed "no change: dev/check-repo.sh, Linux only" dev/check-repo.sh ""
+unset UBUNTU_SHARDS BASH32_SHARDS MACOS_SHARDS
+changed "no change: dev/check-repo.sh, ubuntu only" dev/check-repo.sh ""
 
 # --ubuntu-shard <k>: what the k-th ubuntu job runs.
 shard_of() { printf '%s\n' "$2" | "$REPO/dev/select-tests.sh" --changed --ubuntu-shard "$1"; }

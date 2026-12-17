@@ -676,12 +676,14 @@ for spec in ".claude/settings.json:claude" ".codex/hooks.json:codex" ".agents/ho
   file="${spec%%:*}"; h="${spec#*:}"
   cmd="$(registered "$file")"
   if [[ "$h" == antigravity ]]; then input="$(agy_input 'gh pr merge 3' "$W/app")"; else input="$(bash_input 'gh pr merge 3' "$W/app")"; fi
-  out="$(cd "$W" && printf '%s' "$input" | CLAUDE_PROJECT_DIR="$W" sh -c "$cmd" 2>/dev/null)" && rc=0 || rc=$?
+  # A here-string, not a pipe: a command that exits without reading its input
+  # would leave a writer to die of SIGPIPE under pipefail.
+  out="$(cd "$W" && CLAUDE_PROJECT_DIR="$W" sh -c "$cmd" 2>/dev/null <<<"$input")" && rc=0 || rc=$?
   case "$h:$rc:$out" in
     claude:0:*'"ask"'* | codex:0:*'"deny"'* | antigravity:0:*'"force_ask"'*) pass "$file registers the gate" ;;
     *) fail "$file registers the gate (exit $rc, got $out)" ;;
   esac
-  out="$(cd "$W" && printf '%s' "$input" | PSTACK_OUT_OF_TREE_DIR="$SANDBOX/missing" sh -c "$cmd" 2>/dev/null)" && rc=0 || rc=$?
+  out="$(cd "$W" && PSTACK_OUT_OF_TREE_DIR="$SANDBOX/missing" sh -c "$cmd" 2>/dev/null <<<"$input")" && rc=0 || rc=$?
   case "$h:$rc:$out" in
     claude:2:* | codex:2:* | antigravity:0:*'"decision":"deny"'*) pass "$file fails closed without pstack-out-of-tree" ;;
     *) fail "$file fails closed without pstack-out-of-tree (exit $rc, got $out)" ;;
