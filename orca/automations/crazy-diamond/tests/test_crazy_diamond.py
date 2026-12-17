@@ -301,12 +301,12 @@ class Events(BotHome):
 
 
 AI_MARK = "<!-- example-ai-review -->"
-FULL_DRAFT = {"summary": "draft", "fixed": "draft", "wont_fix": "draft", "needs_owner": "draft"}
+FULL_DRAFT = {"fixed": "draft", "wont_fix": "draft", "needs_owner": "draft"}
 
 
 def replies_config(**extra):
     return dict(base_config(), replies=dict({
-        "machine": {"include": [AI_MARK], "summary": "post", "fixed": "post", "wont_fix": "post",
+        "machine": {"include": [AI_MARK], "fixed": "post", "wont_fix": "post",
                     "needs_owner": "draft", "agree": "none"},
         "human": {"exclude": ["[skip-bot]"], "fixed": "post", "agree": "react"},
     }, **extra))
@@ -332,11 +332,31 @@ class Replies(BotHome):
                                          comment("C4", body="Note to self [skip-bot]")]), pr_node(2))
         got = self.comment_entries()
         self.assertEqual(sorted(got), ["C1", "C3"])
-        self.assertEqual(got["C1"]["replies"], {"summary": "post", "fixed": "post", "wont_fix": "post",
+        self.assertEqual(got["C1"]["replies"], {"fixed": "post", "wont_fix": "post",
                                                 "needs_owner": "draft", "agree": "none"})
         self.assertEqual(got["C3"]["replies"], dict(FULL_DRAFT, fixed="post", agree="react"))
         self.assertIn("C2", self.state_file("seen.json")["prs"][f"{REPO}#1"]["comments"])
         self.assert_quiet()
+
+    def test_one_reply_with_several_findings_follows_the_most_cautious_finding(self):
+        self.write_config(replies_config())
+        self.set_prs(pr_node(1, comments=[comment("C1", author="review-bot", bot=True, body=f"Three findings.\n{AI_MARK}"),
+                                         comment("C2", body="Two nits.")]), pr_node(2))
+        got = self.comment_entries()
+
+        def reply(entry, *kinds):
+            r = self.run_script("state.py", "reply", json.dumps(entry["replies"]), *kinds)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout.strip()
+
+        self.assertEqual(reply(got["C1"], "fixed", "fixed"), "post")
+        self.assertEqual(reply(got["C1"], "fixed", "needs_owner", "fixed"), "draft")
+        self.assertEqual(reply(got["C1"], "agree", "wont_fix"), "post")
+        self.assertEqual(reply(got["C1"], "agree"), "none")
+        self.assertEqual(reply(got["C2"], "agree", "fixed"), "post")
+        self.assertEqual(reply(got["C2"], "fixed", "wont_fix"), "draft")
+        self.assertEqual(reply(got["C2"], "agree", "agree"), "react")
+        self.assertEqual(self.run_script("state.py", "reply", json.dumps(got["C1"]["replies"]), "summary").returncode, 2)
 
     def test_only_out_of_scope_comments_wake_nobody(self):
         self.write_config(replies_config())
@@ -469,6 +489,7 @@ class Stops(BotHome):
                     dict(base_config(), quiet_minutes="x"),
                     dict(base_config(), exclude={"drafts": "maybe"}),
                     dict(base_config(), replies={"machine": {"praise": "post"}}),
+                    dict(base_config(), replies={"machine": {"summary": "post"}}),
                     dict(base_config(), replies={"human": {"fixed": "submit"}}),
                     dict(base_config(), replies={"robots": {"fixed": "post"}}),
                     dict(base_config(), replies={"machine": {"include": "<!-- x -->"}}),

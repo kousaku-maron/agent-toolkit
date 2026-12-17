@@ -56,7 +56,7 @@ For each event, run `python3 S/state.py route <event key>` and act on `to` in it
 Repeat `python3 S/state.py next` until its exit code is 1. Each time it exits 0, it prints one PR's record (`key`, `url`, `title`, `head_ref`, `base_ref`, `events`, and `head_sha` and `base_sha`, the commits the precheck last saw), marked `running`, so no PR starts twice. It skips a PR that is held or whose head or base moved within `quiet_minutes`; that PR starts on a later run.
 
 1. Find the PR's item, or add it, by its link as in "Telling the owner".
-2. Write the worker's spec to a file: the record's `events`, its `head_sha`, and the instructions in step 4 for each event's `action`.
+2. Write the worker's spec to a file: the record's `events`, its `head_sha`, and the instructions in step 4 for each event's `action`, with `<bot home>` replaced by this bot's home (`$PWD`).
 3. Start the worker on the PR's head branch with `orca orchestration worker-start --item <number> --agent <agent> --spec-file <file> --json`. Add `--worktree branch:<head_ref>` when Orca has a worktree for that branch. Otherwise add `--worktree new-child` and make the spec's first step `gh pr checkout <PR number>`. If the bot's own rules (its `SOUL.md` or similar) say where to start workers, follow them instead; the worker still works on the PR's head branch.
 4. Run `python3 S/state.py started <key> --item <number> --dispatch <dispatch id from the JSON output>`.
 
@@ -75,33 +75,36 @@ These rules hold for every action:
 
 `fix_ci`: if the event's `detail.sha` is not `head_sha`, or the checks it names no longer fail on `head_sha`, change nothing and report that. Otherwise read the failed logs (`gh run view <run> --log-failed`), find the cause, fix it, run the related checks, and push. If the PR did not cause the failure (an outage or a flaky test), do not change code; report it.
 
-`triage_comments`: skip a comment that is already resolved or already has a reply after it, and report which you skipped. Sort each other comment into "act" (bugs, typos, missing tests, rule mismatches: small and easy to revert) or "wait" (direction, design, scope, or anything ambiguous). Fix the "act" comments and push. Then reply as "Replies" says.
+`triage_comments`: skip a comment that is already resolved or already has a reply after it, and report which you skipped. Sort each finding in each other comment into "act" (bugs, typos, missing tests, rule mismatches: small and easy to revert) or "wait" (direction, design, scope, or anything ambiguous). Fix the "act" findings and push. Then reply as "Replies" says.
 
 `skill:<name>`: load that project skill and follow it for the event, under the same rules, "Replies" included.
 
 ### Replies
 
-Each comment's answer has one kind:
+Give every counted comment exactly one reply: a reply in its review thread for a thread comment, and a conversation comment for anything else. This holds for `machine` and `human` comments alike. Never write a reply that covers several comments.
+
+A comment can hold several findings. Give each finding one kind:
 
 | Kind | When |
 |---|---|
 | `fixed` | You fixed what it asked |
 | `wont_fix` | You decided not to change anything, and why |
-| `needs_owner` | It needs the owner's decision (every "wait" comment) |
+| `needs_owner` | It needs the owner's decision (every "wait" finding) |
 | `agree` | It only agrees or thanks (LGTM, thanks) |
-| `summary` | One per author per event: what you did about all of that author's comments, written after the others |
 
-The comment's `replies[<kind>]` (for `summary`, that author's comments' value) says what to do:
+The reply has one line per finding: fixed, with the commit; not changed, with the reason; or asking the owner. A comment with one finding gets a reply with one line.
+
+What to do with the reply is the comment's `replies` value for its most cautious finding, in the order `needs_owner`, `wont_fix`, `fixed`, `agree`. For example, a `machine` comment with one `needs_owner` finding among its fixes is drafted whole when `needs_owner` is `draft`. Get the value from `python3 <bot home>/scripts/crazy-diamond/state.py reply '<the comment's replies JSON>' <kind of each finding>...`:
 
 - `none`: nothing.
 - `react`: a thumbs-up reaction (`addReaction` with `THUMBS_UP`) and no text.
-- `draft`: a reply to a review thread goes into the owner's one pending review: create it once with GraphQL `addPullRequestReview` without `event` and without a body, reuse it if it exists, and add replies with `addPullRequestReviewThreadReply`. Never submit it; the owner sends it. Any other draft (a `summary`, or a reply to a conversation comment or a review) goes in your report as text for the owner to post.
+- `draft`: a reply to a review thread goes into the owner's one pending review: create it once with GraphQL `addPullRequestReview` without `event` and without a body, reuse it if it exists, and add replies with `addPullRequestReviewThreadReply`. Never submit it; the owner sends it. A reply to a conversation comment or a review goes in your report as text for the owner to post.
 - `post`: a public comment, never a line comment or a submitted review. A reply to a review thread goes through `gh api repos/<repo>/pulls/<number>/comments/<databaseId of the thread's first comment>/replies -f body=...`; anything else is a conversation comment (`gh api repos/<repo>/issues/<number>/comments -f body=...`).
 
 Write the replies in this order, so a post never lands in a pending review:
 
 1. Read the owner's pending review on the PR (`reviews(states: PENDING, first: 1)` by the viewer). If one exists, turn every `post` to a review thread into `draft`, and say so in your report.
-2. End the body of every reply you post with `<!-- crazy-diamond reply:<comment id> -->`, or `<!-- crazy-diamond summary:<author>:<newest comment id of that author in the event> -->` for a summary. Before each post, list all of the PR's conversation and review comments (`gh api --paginate`) and skip the post if one already holds that marker. This keeps a retried or repeated worker from posting twice.
+2. End the body of every reply you post with `<!-- crazy-diamond reply:<comment id> -->`. Before each post, list all of the PR's conversation and review comments (`gh api --paginate`) and skip the post if one already holds that marker. This keeps a retried or repeated worker from posting twice.
 3. Post. Then read the owner's pending review again. If one exists now, step 1 found none, and every comment in it holds one of your markers, your posts made it: delete it with `deletePullRequestReview`. If any comment in it lacks your marker, the owner started it; leave it alone and report your posts in it as not posted.
 4. Read each posted comment back by its id. It must exist, not be pending, and have the body you sent. Report one that fails the check as not posted.
 5. Write the drafts and the reactions.

@@ -37,20 +37,23 @@ For behavior specific to your project, such as handling an AI reviewer's comment
 
 Each class takes `include` and `exclude`, lists of texts matched against the comment's body. A comment counts only when its body holds one of the `include` texts (no `include`: every comment) and none of the `exclude` texts. A line comment also matches through the body of the review it belongs to, so an AI reviewer that marks only its review still counts. A comment that does not count is recorded and wakes nobody.
 
-The worker gives each comment one kind of answer, and the class sets what it does for each kind:
+The worker gives each counted comment exactly one reply: a reply in its review thread for a thread comment, and a conversation comment for anything else. This holds for `machine` and `human` comments alike.
+
+A comment can hold several findings. The worker gives each finding one kind, and the class sets what it does for each kind:
 
 | Kind | When | `machine` default | `human` default |
 |---|---|---|---|
-| `summary` | One per author per event: what the worker did about all of that author's comments | `draft` | `draft` |
-| `fixed` | It fixed what the comment asked | `draft` | `draft` |
+| `fixed` | It fixed what the finding asked | `draft` | `draft` |
 | `wont_fix` | It changed nothing, and says why | `draft` | `draft` |
 | `needs_owner` | It needs your decision | `draft` | `draft` |
 | `agree` | The comment only agrees or thanks | `none` | `react` |
 
+The reply has one line per finding: fixed, with the commit; not changed, with the reason; or asking you. The class's value for the most cautious finding in the comment decides what the worker does with the whole reply, in the order `needs_owner`, `wont_fix`, `fixed`, `agree`. For example, with `machine` set as below, a comment with two fixed findings and one `needs_owner` finding gets one reply, drafted in your pending review.
+
 | Value | What the worker does |
 |---|---|
 | `post` | Posts an ordinary comment: a reply in the review thread, or a conversation comment for anything else. Never a line comment or a submitted review. It then deletes the pending review its posts left, if every comment in it is one of its posts, and reads each posted comment back to check it. While you have a pending review on the PR, a thread reply would land in it, so the worker drafts it there instead and says so |
-| `draft` | Drafts a thread reply in your pending review. Any other draft (a summary, or a reply to a conversation comment or a review) goes in the worker's report for you to post |
+| `draft` | Drafts a thread reply in your pending review. A reply to a conversation comment or a review goes in the worker's report for you to post |
 | `react` | A thumbs-up reaction, no text |
 | `none` | Nothing |
 
@@ -60,14 +63,12 @@ The worker gives each comment one kind of answer, and the class sets what it doe
 replies:
   machine:
     include: ["<!-- example-ai-review -->"]   # only the AI reviewer that writes this mark
-    summary: post
     fixed: post
     wont_fix: post
     needs_owner: draft
     agree: none
   human:
     exclude: ["[no-bot]"]
-    summary: draft
     fixed: post
     wont_fix: draft
     needs_owner: draft
@@ -213,7 +214,7 @@ The precheck writes one event per change. `workers` tells the agent how many wor
 
 A hold that ran out is an event with `"kind": "hold_expired"`, `"action": "notify"`, no `pr`, and `"hold": {"repo", "target", "until", "held_at"}`.
 
-`detail` is `{}` for `conflict`, and for `comment` it is `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`. `type` is `issue_comment`, `review`, or `review_comment`. `class` is `machine` or `human`, and `replies` is `{"summary", "fixed", "wont_fix", "needs_owner", "agree"}`, each `post`, `draft`, `react`, or `none`, with `overrides` applied. Comment bodies are not copied; the worker reads them with `gh`.
+`detail` is `{}` for `conflict`, and for `comment` it is `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`. `type` is `issue_comment`, `review`, or `review_comment`. `class` is `machine` or `human`, and `replies` is `{"needs_owner", "wont_fix", "fixed", "agree"}`, each `post`, `draft`, `react`, or `none`, with `overrides` applied. Comment bodies are not copied; the worker reads them with `gh`.
 
 ## State files
 
