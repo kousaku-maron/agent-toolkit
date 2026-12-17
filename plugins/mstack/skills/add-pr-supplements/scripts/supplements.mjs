@@ -14,6 +14,8 @@ const MODES = ["draft", "post"]
 const PR_FIELDS = "number,url,title,body,author,baseRefName,headRefName,headRefOid,createdAt,commits"
 const MESSAGE_LIMIT = 4000
 const AROUND = 3
+// A session that ran or tested this skill names the PR too, but its talk is about supplements, not the change.
+const SELF = /add-pr-supplements|supplements\.mjs/
 const DAY = 24 * 60 * 60 * 1000
 
 function fail(message) {
@@ -267,12 +269,17 @@ function sessions(pr, outDir, paths, env = process.env) {
   const names = [...new Set(paths.flatMap((p) => [p, p.replace(/^.*\//, "")]))]
   const isAnchor = (t) => urlToken.test(t) || (branchToken && branchToken.test(t)) || names.some((n) => t.includes(n))
   const found = []
+  let ownRuns = 0
   mkdirSync(join(outDir, "sessions"), { recursive: true })
   for (const h of HARNESSES) {
     for (const file of h.files(env)) {
       if (statSync(file).mtimeMs < since) continue
       const raw = readFileSync(file, "utf8")
       if (!raw.includes(pr.headRefName) && !raw.includes(pr.url)) continue
+      if (SELF.test(raw)) {
+        ownRuns++
+        continue
+      }
       const s = readSession(file, raw, h.take)
       const why = sessionMatch(raw, s, pr, urlToken, branchToken)
       if (!why || !s.messages.length) continue
@@ -286,7 +293,7 @@ function sessions(pr, outDir, paths, env = process.env) {
       found.push({ harness: h.name, file: `sessions/${name}`, matched: why, messages: s.messages.length, kept, bytes: Buffer.byteLength(text) })
     }
   }
-  return found
+  return { found, ownRuns }
 }
 
 function orcaItems(pr) {
@@ -339,7 +346,7 @@ function collect(values) {
   const diff = range.from === 0 ? gh(["pr", "diff", String(pr.number), "-R", pr.repo]) : commits.map((c) => commitDiff(pr.repo, c)).join("\n")
   writeFileSync(join(out, "range.diff"), diff)
 
-  const found = sessions(pr, out, changedPaths(diff))
+  const { found, ownRuns } = sessions(pr, out, changedPaths(diff))
   const orca = orcaItems(pr)
   const context = {
     pr: { repo: pr.repo, number: pr.number, url: pr.url, title: pr.title, base: pr.baseRefName, head: pr.headRefName, headSha: pr.headRefOid },
@@ -356,7 +363,7 @@ function collect(values) {
   console.log(`PR: ${pr.url} (head ${pr.headRefOid.slice(0, 7)})`)
   console.log(`Settings: ${config.path ?? "none, so the defaults"}; mode: ${config.mode}`)
   console.log(`Range: ${range.how}; ${commits.length} commit(s)`)
-  console.log(`Discussion: ${talk.length} item(s); sessions: ${found.length} (${Math.ceil(found.reduce((n, f) => n + f.bytes, 0) / 1024)} KB); Orca items: ${orca.items ? orca.items.length : `skipped (${orca.skipped})`}`)
+  console.log(`Discussion: ${talk.length} item(s); sessions: ${found.length} (${Math.ceil(found.reduce((n, f) => n + f.bytes, 0) / 1024)} KB, ${ownRuns} left out as runs of this skill); Orca items: ${orca.items ? orca.items.length : `skipped (${orca.skipped})`}`)
   console.log(`Written to ${out}: context.json, range.diff${found.length ? ", sessions/" : ""}`)
 }
 
