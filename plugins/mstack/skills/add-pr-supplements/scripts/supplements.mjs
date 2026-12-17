@@ -6,13 +6,14 @@
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 
 const CONFIG = ".agents/pr-supplements.md"
 const MODES = ["draft", "post"]
 const PR_FIELDS = "number,url,title,body,author,baseRefName,headRefName,headRefOid,createdAt,commits"
 const MESSAGE_LIMIT = 4000
+const AROUND = 3
 const DAY = 24 * 60 * 60 * 1000
 
 function fail(message) {
@@ -236,12 +237,35 @@ function sessionMatch(raw, s, pr, urlToken, branchToken) {
   return null
 }
 
-function sessions(pr, outDir, env = process.env) {
+// Keeps the messages within AROUND of one that names the PR, its branch, or a changed file, since the reason
+// for a change sits next to where it is discussed. A session with no such message keeps only what the user wrote.
+function excerpt(messages, isAnchor) {
+  const anchors = messages.flatMap((m, i) => (isAnchor(m.text) ? [i] : []))
+  const keep = anchors.length
+    ? messages.map((_, i) => anchors.some((a) => Math.abs(a - i) <= AROUND))
+    : messages.map((m) => m.role === "user")
+  const parts = []
+  let gap = 0
+  messages.forEach((m, i) => {
+    if (!keep[i]) return void gap++
+    if (gap) parts.push(`[... ${gap} message(s) left out]\n`)
+    gap = 0
+    parts.push(`### ${m.role} ${m.at ?? ""}\n\n${clip(m.text)}\n`)
+  })
+  if (gap) parts.push(`[... ${gap} message(s) left out]\n`)
+  return { body: parts.join("\n"), kept: keep.filter(Boolean).length, anchors: anchors.length }
+}
+
+const changedPaths = (diff) => [...new Set([...diff.matchAll(/^(?:\+\+\+ b|--- a)\/(.+)$/gm)].map((m) => m[1]))]
+
+function sessions(pr, outDir, paths, env = process.env) {
   const since = Date.parse(pr.commits[0]?.authoredDate ?? pr.createdAt) - 2 * DAY
   const generic = pr.headRefName === pr.baseRefName || ["main", "master", "develop"].includes(pr.headRefName)
   const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const urlToken = new RegExp(`${esc(pr.url)}(?![0-9])`)
   const branchToken = generic ? null : new RegExp(`(^|[^A-Za-z0-9._/-])${esc(pr.headRefName)}($|[^A-Za-z0-9._/-])`)
+  const names = [...new Set(paths.flatMap((p) => [p, p.replace(/^.*\//, "")]))]
+  const isAnchor = (t) => urlToken.test(t) || (branchToken && branchToken.test(t)) || names.some((n) => t.includes(n))
   const found = []
   mkdirSync(join(outDir, "sessions"), { recursive: true })
   for (const h of HARNESSES) {
@@ -253,10 +277,13 @@ function sessions(pr, outDir, env = process.env) {
       const why = sessionMatch(raw, s, pr, urlToken, branchToken)
       if (!why || !s.messages.length) continue
       const name = `${h.name.toLowerCase().replace(/\W+/g, "-")}-${s.id}.md`
-      const body = s.messages.map((m) => `### ${m.role} ${m.at ?? ""}\n\n${clip(m.text)}\n`).join("\n")
-      const text = `# ${h.name} session ${s.id}\n\n- file: ${file}\n- cwd: ${s.cwd}\n- matched: ${why}\n\n${body}`
+      const { body, kept, anchors } = excerpt(s.messages, isAnchor)
+      const how = anchors
+        ? `${kept} of ${s.messages.length} messages: those within ${AROUND} of the ${anchors} that name the PR, its branch, or a changed file`
+        : `${kept} of ${s.messages.length} messages: none names the PR, its branch, or a changed file, so only the user's`
+      const text = `# ${h.name} session ${s.id}\n\n- file: ${file}\n- cwd: ${s.cwd}\n- matched: ${why}\n- kept: ${how}\n\n${body}`
       writeFileSync(join(outDir, "sessions", name), text)
-      found.push({ harness: h.name, file: `sessions/${name}`, matched: why, messages: s.messages.length, bytes: Buffer.byteLength(text) })
+      found.push({ harness: h.name, file: `sessions/${name}`, matched: why, messages: s.messages.length, kept, bytes: Buffer.byteLength(text) })
     }
   }
   return found
@@ -312,7 +339,7 @@ function collect(values) {
   const diff = range.from === 0 ? gh(["pr", "diff", String(pr.number), "-R", pr.repo]) : commits.map((c) => commitDiff(pr.repo, c)).join("\n")
   writeFileSync(join(out, "range.diff"), diff)
 
-  const found = sessions(pr, out)
+  const found = sessions(pr, out, changedPaths(diff))
   const orca = orcaItems(pr)
   const context = {
     pr: { repo: pr.repo, number: pr.number, url: pr.url, title: pr.title, base: pr.baseRefName, head: pr.headRefName, headSha: pr.headRefOid },
@@ -341,6 +368,7 @@ function post(values, files) {
   const pr = loadPr(values)
   const re = permalinkRe(pr.repo)
   const bodies = files.map((f) => {
+    if (basename(dirname(resolve(f))) !== "drafts") fail(`${f}: post only files in a drafts/ folder. unexplained.md and other notes are never posted.`)
     const body = readFileSync(f, "utf8").trim()
     const m = (body.split("\n").find((l) => l.trim()) ?? "").trim().match(re)
     if (!m) fail(`${f}: the first line must be a permalink https://github.com/${pr.repo}/blob/<sha>/...`)
