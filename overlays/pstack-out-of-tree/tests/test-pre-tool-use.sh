@@ -23,10 +23,31 @@ git config --global user.email "test@example.invalid"
 git config --global user.name "test"
 git config --global init.defaultBranch main
 
+# A fake gh: "gh pr view" prints the base in gh-pr-base, as for an open pull
+# request, fails like gh with no pull request when the file is empty, and
+# fails like a network error while GH_FAIL exists. It logs every call.
+mkdir -p "$SANDBOX/bin"
+cat > "$SANDBOX/bin/gh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$SANDBOX/gh-calls.txt"
+[ "\$1 \$2" = "pr view" ] || exit 1
+if [ -e "$SANDBOX/GH_FAIL" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
+if [ ! -s "$SANDBOX/gh-pr-base" ]; then echo "no pull requests found for branch \"\$3\"" >&2; exit 1; fi
+cat "$SANDBOX/gh-pr-base"
+EOF
+chmod +x "$SANDBOX/bin/gh"
+export PATH="$SANDBOX/bin:$PATH"
+
 git init -q "$SANDBOX/team"
 echo "app" > "$SANDBOX/team/app.ts"
 git -C "$SANDBOX/team" add -A
 git -C "$SANDBOX/team" commit -qm init
+# A release branch with a teammate's change that main does not have.
+git -C "$SANDBOX/team" switch -q -c release
+echo "release" > "$SANDBOX/team/release-only.txt"
+git -C "$SANDBOX/team" add -A
+git -C "$SANDBOX/team" commit -qm release
+git -C "$SANDBOX/team" switch -q main
 W="$SANDBOX/w"
 "$REPO_ROOT/scripts/init-wrapper.sh" "$W" app >/dev/null 2>&1
 git clone -q "$SANDBOX/team" "$W/app"
@@ -40,6 +61,16 @@ echo "\$TARGET_DIR" >> "$LOG"
 if [ -e "$SANDBOX/FAIL" ]; then echo "no debug prints"; exit 1; fi
 EOF
 chmod +x "$W/guardrails/scope1-diff/record.sh"
+BASES="$SANDBOX/runner-bases.txt"
+# A wrapper check that records the base the runner used and fails when the
+# diff from it holds the release branch's change, as a rule unrelated to the
+# branch would when the runner compares a branch cut from release with main.
+cat > "$W/guardrails/scope1-diff/base.sh" <<EOF
+#!/bin/sh
+echo "\$TARGET_DIR \$BASE_REF" >> "$BASES"
+if grep -qx release-only.txt "\$CHANGED_FILES_FILE"; then echo "release-only.txt is not this branch's change"; exit 1; fi
+EOF
+chmod +x "$W/guardrails/scope1-diff/base.sh"
 
 FAILURES=0
 pass() { echo "ok   - $1"; }
@@ -126,6 +157,46 @@ case "$out" in *'no debug prints'*'guardrail-runner finished'*) pass "the deny r
 expect deny claude "a force push is denied, not asked, when the runner fails" 'git push --force' "$W/app"
 expect allow claude "git commit is not gated" 'git commit -m x' "$W/app"
 rm -f "$SANDBOX/FAIL"
+
+# Rule 5: the runner compares a branch with its pull request's base.
+git -C "$W/app" worktree add -q ../worktrees/rel -b rel-task origin/release
+echo "feature" > "$W/worktrees/rel/feature.txt"
+git -C "$W/worktrees/rel" add -A
+git -C "$W/worktrees/rel" commit -qm feature
+# base_case <want> <description> <command> <cwd> <base the runner used> [<gh call>]
+base_case() {
+  : > "$BASES"; : > "$SANDBOX/gh-calls.txt"
+  expect "$1" claude "$2" "$3" "$4"
+  if grep -qx "$(CDPATH='' cd -- "$4" && pwd -P) $5" "$BASES"; then pass "$2: the runner compared with $5"; else fail "$2: the runner compared with $5 (bases: $(cat "$BASES"))"; fi
+  [[ -z "${6:-}" ]] || if grep -qx -- "$6" "$SANDBOX/gh-calls.txt"; then pass "$2: gh $6"; else fail "$2: gh $6 (calls: $(cat "$SANDBOX/gh-calls.txt"))"; fi
+}
+VIEW='pr view rel-task --json baseRefName,state --jq select(.state == "OPEN") | .baseRefName'
+echo release > "$SANDBOX/gh-pr-base"
+base_case allow "a push of a branch whose pull request targets release" 'git push' "$W/worktrees/rel" origin/release "$VIEW"
+base_case allow "gh pr create for a branch whose pull request targets release" 'gh pr create --fill' "$W/worktrees/rel" origin/release "$VIEW"
+base_case allow "a push that names the branch looks up that branch" 'git push -u origin rel-task' "$W/app" origin/release "$VIEW"
+base_case allow "a push of src:dst looks up dst" 'git push 2>&1 origin HEAD:refs/heads/rel-task' "$W/app" origin/release "$VIEW"
+base_case allow "gh pr create --head owner:branch looks up the branch" 'gh pr create --head someone:rel-task --fill' "$W/app" origin/release "$VIEW"
+: > "$SANDBOX/gh-pr-base"
+base_case deny "a push with no pull request keeps the runner's default base" 'git push' "$W/worktrees/rel" origin/HEAD "$VIEW"
+base_case allow "gh pr create --base release" 'gh pr create --base release --fill' "$W/worktrees/rel" origin/release
+if [[ ! -s "$SANDBOX/gh-calls.txt" ]]; then pass "gh pr create --base asks gh nothing"; else fail "gh pr create --base asks gh nothing (calls: $(cat "$SANDBOX/gh-calls.txt"))"; fi
+base_case allow "gh pr create -B release" 'gh pr create -B release --fill' "$W/worktrees/rel" origin/release
+base_case allow "a push and gh pr create --base in one command use that base" 'git push -u origin HEAD && gh pr create --base=release --fill' "$W/worktrees/rel" origin/release
+if [[ "$(wc -l < "$BASES" | tr -d ' ')" == 1 ]]; then pass "one runner run for the push and the pull request"; else fail "one runner run for the push and the pull request (bases: $(cat "$BASES"))"; fi
+echo release > "$SANDBOX/gh-pr-base"
+touch "$SANDBOX/GH_FAIL"
+base_case deny "a push keeps the runner's default base when gh fails" 'git push' "$W/worktrees/rel" origin/HEAD "$VIEW"
+out="$(bash_input 'git push' "$W/worktrees/rel" | "$GATE" claude)"
+case "$out" in *"release-only.txt is not this branch's change"*) pass "the deny reason carries the runner's output" ;; *) fail "the deny reason carries the runner's output (got $out)" ;; esac
+rm -f "$SANDBOX/GH_FAIL"
+# A base the clone has not fetched yet: the gate fetches it.
+git -C "$SANDBOX/team" branch stack release
+echo stack > "$SANDBOX/gh-pr-base"
+base_case allow "a pull request base that origin/ lacks is fetched" 'git push' "$W/worktrees/rel" origin/stack "$VIEW"
+echo gone > "$SANDBOX/gh-pr-base"
+base_case deny "a base that the remote lacks too keeps the runner's default" 'git push' "$W/worktrees/rel" origin/HEAD "$VIEW"
+: > "$SANDBOX/gh-pr-base"
 
 # Rule 6: merges and force pushes need a human.
 expect ask claude "gh pr merge asks" 'gh pr merge 3 --squash' "$W/app"
