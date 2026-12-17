@@ -87,7 +87,7 @@ check "an entry point that does not exist stops the run" 2 "$rc"
 
 # Three shards run every entry point once, and the ones run-all.sh splits once
 # per part: dev/test-check-repo.sh in 4, test-aerosmith.sh in 2,
-# test-pre-tool-use.sh in 6, and test-harvest.sh in 16.
+# test-pre-tool-use.sh in 8, and test-harvest.sh in 16.
 rm -f "$FAILS"/*
 : > "$RAN"
 for k in 1 2 3; do
@@ -99,7 +99,7 @@ parts_of() {
     dev/test-check-repo.sh) echo 4 ;;
     */test-aerosmith.sh) echo 2 ;;
     */test-harvest.sh) echo 16 ;;
-    */test-pre-tool-use.sh) echo 6 ;;
+    */test-pre-tool-use.sh) echo 8 ;;
     *) echo 1 ;;
   esac
 }

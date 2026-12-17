@@ -145,6 +145,24 @@ check "a pull request with no parent to diff: everything, and macOS without orca
 unset UBUNTU_SHARDS MACOS_SHARDS
 changed "no change: dev/check-repo.sh, Linux only" dev/check-repo.sh ""
 
+# --ubuntu-shard <k>: what the k-th ubuntu job runs.
+shard_of() { printf '%s\n' "$2" | "$REPO/dev/select-tests.sh" --changed --ubuntu-shard "$1"; }
+for k in 1 2 3 4; do
+  check "everything, ubuntu job $k of the 4 shards: its shard, with shellcheck for its part of dev/test-check-repo.sh" \
+    "$(printf 'shard=%s\ntests=%s\nneeds_shellcheck=yes' "$k/4" "$ALL")" "$(shard_of "$k" newfolder/a)"
+done
+check "everything, ubuntu job 5: nothing to run" "$(printf 'shard=\ntests=%s\nneeds_shellcheck=no' "$ALL")" "$(shard_of 5 newfolder/a)"
+check "one bot, ubuntu job 1: the one shard, with shellcheck for dev/check-repo.sh" \
+  "$(printf 'shard=1/1\ntests=%s\nneeds_shellcheck=yes' "$BOT_A")" "$(shard_of 1 orca/automations/bot-a/x)"
+check "one bot, ubuntu job 2: nothing to run" "$(printf 'shard=\ntests=%s\nneeds_shellcheck=no' "$BOT_A")" "$(shard_of 2 orca/automations/bot-a/x)"
+rc=0; shard_of 0 README.md > /dev/null 2>&1 || rc=$?
+check "--ubuntu-shard 0 is a usage error" 2 "$rc"
+
+# check.yml starts one ubuntu job for each of the UBUNTU_MAX shards.
+max="$(sed -n 's/^UBUNTU_BUDGET=[0-9]* UBUNTU_MAX=\([0-9]*\)$/\1/p' "$ROOT/dev/select-tests.sh")"
+jobs="$(sed -n 's/^ *k: \[\(.*\)\]$/\1/p' "$ROOT/.github/workflows/check.yml" | tr ',' '\n' | grep -c .)"
+check "check.yml starts UBUNTU_MAX ubuntu jobs" "$max" "$jobs"
+
 # A pull request run checks out the merge commit, whose first parent is the base.
 git -C "$REPO" switch -q -c topic
 echo change >> "$REPO/orca/automations/bot-b/tests/test-bot-b.sh"

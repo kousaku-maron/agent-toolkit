@@ -24,15 +24,14 @@ jobs:
   # the test jobs split them into: a pull request runs the tests of the
   # components it changes, and macOS only when a changed file needs macOS.
   # Any other event runs everything on both systems. macOS never runs orca/'s
-  # tests, whose bots run only on Linux.
+  # tests, whose bots run only on Linux. The macOS jobs wait for this job; the
+  # ubuntu jobs each ask dev/select-tests.sh for their own shard instead.
   select:
     name: Select tests
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      ubuntu_tests: ${{ steps.select.outputs.ubuntu_tests }}
       macos_tests: ${{ steps.select.outputs.macos_tests }}
-      ubuntu_shards: ${{ steps.select.outputs.ubuntu_shards }}
       macos_shards: ${{ steps.select.outputs.macos_shards }}
     steps:
       # A pull request checks out its merge commit, whose first parent is the
@@ -44,27 +43,42 @@ jobs:
       - id: select
         env:
           EVENT: ${{ github.event_name }}
-        run: ./dev/select-tests.sh --event "$EVENT" | tee -a "$GITHUB_OUTPUT"
+        run: |
+          set -o pipefail
+          ./dev/select-tests.sh --event "$EVENT" | tee -a "$GITHUB_OUTPUT"
 
   # One job per shard: dev/run-all.sh --shard runs that shard's parts of the
-  # entry points, balanced by the costs in run-all.sh.
+  # entry points, balanced by the costs in run-all.sh. There are always
+  # UBUNTU_MAX ubuntu jobs (dev/select-tests.sh); one past the shards the
+  # selection needs runs nothing.
   test-ubuntu:
-    name: test (ubuntu-latest, ${{ matrix.shard }})
-    needs: select
+    name: test (ubuntu-latest, ${{ matrix.k }})
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.select.outputs.ubuntu_shards) }}
+        k: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # A pull request checks out its merge commit, whose first parent is the
+      # base, so two commits are enough to list what it changes.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: .github/scripts/install-shellcheck.sh
-      - env:
-          SHARD: ${{ matrix.shard }}
-          TESTS: ${{ needs.select.outputs.ubuntu_tests }}
+          fetch-depth: 2
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          K: ${{ matrix.k }}
+        run: |
+          set -o pipefail
+          ./dev/select-tests.sh --event "$EVENT" --ubuntu-shard "$K" | tee -a "$GITHUB_OUTPUT"
+      - if: steps.plan.outputs.needs_shellcheck == 'yes'
+        run: .github/scripts/install-shellcheck.sh
+      - if: steps.plan.outputs.shard != ''
+        env:
+          SHARD: ${{ steps.plan.outputs.shard }}
+          TESTS: ${{ steps.plan.outputs.tests }}
         run: |
           # shellcheck disable=SC2086 # entry points hold no spaces
           ./dev/run-all.sh --shard "$SHARD" $TESTS
@@ -96,17 +110,16 @@ jobs:
   # shard of its system passed, or when its system had nothing to run.
   check-repo-ubuntu:
     name: check-repo (ubuntu-latest)
-    needs: [select, test-ubuntu]
+    needs: test-ubuntu
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
-          SELECT: ${{ needs.select.result }}
           TESTS: ${{ needs.test-ubuntu.result }}
         run: |
-          echo "Select tests: $SELECT, test shards: $TESTS"
-          [ "$SELECT" = success ] && [ "$TESTS" = success ]
+          echo "test shards: $TESTS"
+          [ "$TESTS" = success ]
 
   check-repo-macos:
     name: check-repo (macos-latest)

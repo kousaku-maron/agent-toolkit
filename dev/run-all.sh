@@ -27,16 +27,16 @@ set -euo pipefail
 # these numbers.
 cost_of() {
   case "$1" in
-    orca/automations/harvest/tests/test-harvest.sh) echo 780 16 ;;
+    orca/automations/harvest/tests/test-harvest.sh) echo 400 16 ;;
     dev/test-check-repo.sh) echo 180 4 ;;
-    # Each part also builds the wrapper and runs the runner checks: 8s.
-    overlays/pstack-out-of-tree/tests/test-pre-tool-use.sh) echo 150 6 ;;
+    # Each part of these two also builds the wrapper: about 2s.
+    overlays/pstack-out-of-tree/tests/test-pre-tool-use.sh) echo 115 8 ;;
+    overlays/pstack-out-of-tree/tests/test-guardrail-runner.sh) echo 20 3 ;;
     orca/automations/aerosmith/tests/test-aerosmith.sh) echo 96 2 ;;
     orca/automations/crazy-diamond/tests/test-crazy-diamond.sh) echo 30 1 ;;
     orca/automations/hierophant-green/tests/test-hierophant-green.sh) echo 26 1 ;;
     # These wait more than they compute, so the cost is the time they take.
     plugins/mstack/tests/test-image-skills.sh) echo 18 1 ;;
-    overlays/pstack-out-of-tree/tests/test-guardrail-runner.sh) echo 14 1 ;;
     overlays/pstack-out-of-tree/tests/test-opencode-plugin.sh) echo 12 1 ;;
     dev/check-repo.sh) echo 12 1 ;;
     plugins/mstack/tests/test-add-pr-supplements.sh) echo 10 1 ;;
@@ -76,7 +76,9 @@ cd "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 . dev/lib/repo-files.sh
 ALL=$(echo dev/check-repo.sh; repo_files | grep -E "$TEST_ENTRY_RE")
 for t in $only; do
-  if ! printf '%s\n' "$ALL" | grep -qxF "$t"; then
+  # A here-string, not a pipe: grep -q stops reading at the first match, and
+  # under pipefail the writer's SIGPIPE would fail the check.
+  if ! grep -qxF "$t" <<<"$ALL"; then
     echo "run-all: '$t' is not a test entry point. ./dev/run-all.sh --list prints them." >&2
     exit 2
   fi

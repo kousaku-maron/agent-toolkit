@@ -13,6 +13,14 @@ set -euo pipefail
 #   ./dev/select-tests.sh --event <event>  # CI: pull_request reads the diff
 #   ./dev/select-tests.sh --changed        # reads changed paths on stdin
 #
+# With --ubuntu-shard <k> after either, it prints what the k-th of the
+# UBUNTU_MAX ubuntu jobs runs, so those jobs start without waiting for a
+# select job:
+#
+#   shard=<k>/<n>, or nothing when the selection needs fewer than k shards
+#   tests=<the ubuntu entry points>
+#   needs_shellcheck=<yes when the shard runs a test that runs shellcheck, else no>
+#
 # A pull_request run checks out the merge commit, so HEAD^1..HEAD is what the
 # pull request changes. Any other event, such as a push to main or the daily
 # schedule, runs every entry point on both systems, and so does a diff that
@@ -77,9 +85,16 @@ bot_tests_of_skill() {
 }
 
 usage() {
-  echo "usage: $0 --event <event> | --changed" >&2
+  echo "usage: $0 (--event <event> | --changed) [--ubuntu-shard <k>]" >&2
   exit 2
 }
+
+ubuntu_shard=""
+if [[ $# -ge 2 && "${*: -2:1}" == --ubuntu-shard ]]; then
+  ubuntu_shard="${*: -1}"
+  [[ "$ubuntu_shard" =~ ^[1-9][0-9]*$ ]] || usage
+  set -- "${@:1:$(($# - 2))}"
+fi
 
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 . dev/lib/repo-files.sh
@@ -131,7 +146,8 @@ shards() {
     echo "[]"
     return
   fi
-  read -r cost parts <<<"$(./dev/run-all.sh --cost "$@")"
+  cost="$(./dev/run-all.sh --cost "$@")" || return 1
+  read -r cost parts <<<"$cost"
   n=$(((cost + budget - 1) / budget))
   if [[ "$n" -gt "$max" ]]; then n="$max"; fi
   if [[ "$n" -gt "$parts" ]]; then n="$parts"; fi
@@ -145,9 +161,25 @@ shards() {
 }
 
 [[ -n "$macos" ]] || mac_tests=""
+# Each list is taken before it is printed, so a failed cost fails the run.
+# shellcheck disable=SC2086 # entry points hold no spaces
+ubuntu_shards="$(shards "$UBUNTU_BUDGET" "$UBUNTU_MAX" $tests)"
+# shellcheck disable=SC2086 # entry points hold no spaces
+macos_shards="$(shards "$MACOS_BUDGET" "$MACOS_MAX" $mac_tests)"
+if [[ -n "$ubuntu_shard" ]]; then
+  shard="$(grep -o "\"$ubuntu_shard/[0-9]*\"" <<<"$ubuntu_shards" | tr -d '"' || true)"
+  needs_shellcheck=no
+  # Only these two run shellcheck.
+  # shellcheck disable=SC2086 # entry points hold no spaces
+  if [[ -n "$shard" ]] && grep -qE '^dev/(test-)?check-repo\.sh ' <<<"$(./dev/run-all.sh --plan "$shard" $tests)"; then
+    needs_shellcheck=yes
+  fi
+  echo "shard=$shard"
+  echo "tests=$tests"
+  echo "needs_shellcheck=$needs_shellcheck"
+  exit 0
+fi
 echo "ubuntu_tests=$tests"
 echo "macos_tests=$mac_tests"
-# shellcheck disable=SC2086 # entry points hold no spaces
-echo "ubuntu_shards=$(shards "$UBUNTU_BUDGET" "$UBUNTU_MAX" $tests)"
-# shellcheck disable=SC2086 # entry points hold no spaces
-echo "macos_shards=$(shards "$MACOS_BUDGET" "$MACOS_MAX" $mac_tests)"
+echo "ubuntu_shards=$ubuntu_shards"
+echo "macos_shards=$macos_shards"
