@@ -83,9 +83,9 @@ fail() {
 
 # TEST_PART=<k>/<n> asks the gate only for the decisions whose harness and
 # input hash to part k of n, so CI can split this test across jobs. Every part
-# still builds the same wrappers and settings in the same order, and asks for
-# every decision while EVERY_PART is set, for checks that read what the gate
-# did.
+# still builds the same wrappers and settings in the same order. The rule 5
+# checks read what the runner recorded, so every part asks for each of their
+# decisions, while EVERY_PART is set.
 PART="${TEST_PART:-1/1}"
 PART_K="${PART%/*}" PART_N="${PART#*/}"
 
@@ -168,7 +168,6 @@ if grep -qx "$W/worktrees/task" "$LOG"; then pass "the runner checked the task w
 : > "$LOG"
 expect allow claude "git push and gh pr create in one command run the runner once" 'git push && gh pr create --fill' "$W/app"
 if [[ "$(wc -l < "$LOG" | tr -d ' ')" == 1 ]]; then pass "one runner run per repository"; else fail "one runner run per repository (log: $(cat "$LOG"))"; fi
-unset EVERY_PART
 touch "$SANDBOX/FAIL"
 expect deny claude "git push is denied when the runner fails" 'git push' "$W/app"
 expect deny claude "gh pr create is denied when the runner fails" 'cd worktrees/task && gh pr create --fill' "$W"
@@ -219,6 +218,8 @@ base_case allow "a pull request base that origin/ lacks is fetched" 'git push' "
 echo gone > "$SANDBOX/gh-pr-base"
 base_case deny "a base that the remote lacks too keeps the runner's default" 'git push' "$W/worktrees/rel" origin/HEAD "$VIEW"
 : > "$SANDBOX/gh-pr-base"
+
+unset EVERY_PART
 
 # Rule 6: merges and force pushes need a human.
 expect ask claude "gh pr merge asks" 'gh pr merge 3 --squash' "$W/app"
