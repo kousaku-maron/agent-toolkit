@@ -172,11 +172,11 @@ The skill always works out the trigger before what was done, links the trigger, 
 
 ### How the skill knows what it covered
 
-The first line of each supplement is a permalink pinned to the head commit. The newest conversation comment by your `gh` account that starts with such a link is the last supplement, and its commit is where the next run starts. If a rebase removed that commit, the next run starts at the commits authored after that comment. Nothing else marks a supplement.
+The first line of each supplement is a permalink pinned to the head commit, and nothing else. The newest conversation comment by your `gh` account whose first line is such a link is the last supplement, and its commit is where the next run starts. If a rebase removed that commit, the next run covers the whole pull request again and skips what earlier supplements already explain. Nothing else marks a supplement.
 
 ### Agent sessions
 
-The skill reads user and assistant messages from sessions that ran on the pull request's branch in a checkout of its repository, or that name the pull request's URL or branch:
+The skill reads user and assistant messages from sessions that name the pull request's URL, and from sessions in a checkout of its repository, or in a wrapper that holds one, that ran on its branch or name it:
 
 - Claude Code: `~/.claude/projects/*/*.jsonl` (or under `CLAUDE_CONFIG_DIR`).
 - Codex: `rollout-*.jsonl` under `~/.codex/sessions/` and `~/.codex/archived_sessions/` (or under `CODEX_HOME`). It skips compressed rollouts (`.zst`).

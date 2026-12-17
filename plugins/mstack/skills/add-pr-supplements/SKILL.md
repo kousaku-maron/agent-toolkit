@@ -22,8 +22,8 @@ node <skill>/scripts/supplements.mjs collect [--pr NUMBER|URL] [--repo OWNER/NAM
 Pass the PR and options from the request. Without `--pr`, it uses the PR of the current branch. In a pstack-out-of-tree wrapper, the root is on the wrapper's branch, so pass the PR's URL. The script only reads. It prints a summary and the folder it wrote:
 
 - `context.json`: the PR, the gh user (`viewer`), the settings, the range (`since`), its commits, the discussion (PR body, conversation comments, reviews, review comments and replies, oldest first), the agent sessions it found, and Orca items linked to the PR.
-- `range.diff`: the diff of the range only.
-- `sessions/*.md`: user and assistant messages from Claude Code and Codex sessions that ran on the PR's branch or name the PR. Read them for why a change was made. Never quote them in a supplement.
+- `range.diff`: the whole PR's diff on the first run; later, each commit in the range, with merge commits left out.
+- `sessions/*.md`: user and assistant messages from Claude Code and Codex sessions that name the PR, or that ran on its branch or name it in a checkout of its repository. Read them for why a change was made. Never quote them in a supplement.
 
 The range starts after the newest earlier supplement, so do not write about older commits. If the range has no commits, say so and stop.
 
@@ -45,7 +45,7 @@ Drop a topic when any text in `discussion` already explains why that change was 
 
 Each supplement is one file in a new `drafts/` folder inside the collect folder, `01.md`, `02.md`, and so on.
 
-- Line 1: a permalink to the code the topic is about, pinned to `pr.headSha`: `https://github.com/<repo>/blob/<headSha>/<path>#L<start>-L<end>`. The next run finds this supplement by that line, so never change its shape.
+- Line 1: only a permalink to the code the topic is about, pinned to `pr.headSha`: `https://github.com/<repo>/blob/<headSha>/<path>#L<start>-L<end>`. The next run finds this supplement by that line, so put nothing else on it.
 - Then the trigger, with a link, and then what was done. Keep it to a few sentences.
 - Follow `settings.rules`. Without them, write in the language of the PR body and comments.
 - Never use review line comments, and never edit or delete existing comments.
@@ -59,4 +59,4 @@ Each supplement is one file in a new `drafts/` folder inside the collect folder,
   node <skill>/scripts/supplements.mjs post --pr <pr.url> [--config FILE] <folder>/drafts/01.md ...
   ```
 
-  It refuses if the mode is not `post`, or if a file's first line is not a permalink to the current head. When the head has moved, collect again.
+  It refuses if the mode is not `post`, or if a file's first line is not a permalink to the current head. When the head has moved, collect again. If a post fails partway, it names the files left; post only those.

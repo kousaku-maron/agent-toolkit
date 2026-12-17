@@ -24,8 +24,8 @@ function run(cmd, args, opts = {}) {
   return spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, ...opts })
 }
 
-function gh(args, input) {
-  const r = run("gh", args, { input })
+function gh(args) {
+  const r = run("gh", args)
   if (r.error) fail(`Cannot start gh: ${r.error.message}`)
   if (r.status) fail(`gh ${args.slice(0, 2).join(" ")} failed: ${r.stderr.trim()}`)
   return r.stdout
@@ -50,7 +50,7 @@ function loadConfig(explicit, cwd = process.cwd()) {
     if (!line.trim() || line.trim().startsWith("#")) continue
     const kv = line.match(/^([A-Za-z-]+):\s*(.*?)\s*$/)
     if (!kv) fail(`${path}: cannot read the frontmatter line "${line}"`)
-    settings[kv[1]] = kv[2]
+    settings[kv[1]] = kv[2].replace(/^(["'])(.*)\1$/, "$2")
   }
   for (const key of Object.keys(settings)) {
     if (key !== "mode") fail(`${path}: unknown setting "${key}". The frontmatter holds only mode; write other rules in the body.`)
@@ -71,7 +71,8 @@ function loadPr(values) {
   return pr
 }
 
-const permalinkRe = (repo) => new RegExp(`^https://github\\.com/${repo.replace(/[.]/g, "\\.")}/blob/([0-9a-f]{40})/`)
+// The whole first line of a supplement is a permalink, so a reply that starts with a link is not one.
+const permalinkRe = (repo) => new RegExp(`^https://github\\.com/${repo.replace(/[.]/g, "\\.")}/blob/([0-9a-f]{40})/\\S+$`)
 
 function lastSupplement(talk, viewer, repo) {
   const re = permalinkRe(repo)
@@ -88,11 +89,7 @@ function commitsSince(commits, since) {
   if (!since) return { from: 0, how: "first supplement: the whole PR" }
   const i = commits.findIndex((c) => c.oid === since.sha)
   if (i >= 0) return { from: i + 1, how: `after ${since.sha.slice(0, 7)}, the commit the last supplement links to` }
-  const j = commits.findIndex((c) => c.authoredDate > since.at)
-  return {
-    from: j < 0 ? commits.length : j,
-    how: `the last supplement links to ${since.sha.slice(0, 7)}, which is no longer in the PR, so: commits authored after ${since.at}`,
-  }
+  return { from: 0, how: `the last supplement links to ${since.sha.slice(0, 7)}, which a rebase removed, so the whole PR` }
 }
 
 function discussion(pr) {
@@ -153,10 +150,16 @@ function filesUnder(dir, keep, depth) {
   return out
 }
 
-function originMatches(cwd, repo) {
-  const r = run("git", ["-C", cwd, "remote", "-v"])
-  if (r.status !== 0) return null
-  return new RegExp(`github\\.com[:/]${repo.toLowerCase().replace(/[.]/g, "\\.")}(\\.git)?\\s`).test(r.stdout.toLowerCase())
+function originMatches(dir, repo) {
+  const r = run("git", ["-C", dir, "remote", "-v"])
+  return r.status === 0 && new RegExp(`github\\.com[:/]${repo.toLowerCase().replace(/[.]/g, "\\.")}(\\.git)?\\s`).test(r.stdout.toLowerCase())
+}
+
+// A checkout of the repository, or a pstack-out-of-tree wrapper that holds one as a subfolder.
+function holdsCheckout(dir, repo) {
+  if (!dir || !existsSync(dir)) return false
+  if (originMatches(dir, repo)) return true
+  return readdirSync(dir, { withFileTypes: true }).some((e) => e.isDirectory() && !e.name.startsWith(".") && originMatches(join(dir, e.name), repo))
 }
 
 const HARNESSES = [
@@ -198,11 +201,9 @@ const HARNESSES = [
 
 function sessionMatch(raw, s, pr, branchToken) {
   if (raw.includes(pr.url)) return "names the PR URL"
-  if (s.branches.has(pr.headRefName)) {
-    if (!s.cwd || !existsSync(s.cwd)) return `ran on branch ${pr.headRefName}; its folder is gone, so the repository is unchecked`
-    if (originMatches(s.cwd, pr.repo)) return `ran on branch ${pr.headRefName} in a checkout of ${pr.repo}`
-  }
-  if (branchToken && branchToken.test(raw.replace(/"(gitBranch|branch)":"[^"]*"/g, ""))) return `names branch ${pr.headRefName}`
+  if (!holdsCheckout(s.cwd, pr.repo)) return null
+  if (s.branches.has(pr.headRefName)) return `ran on branch ${pr.headRefName} in a checkout of ${pr.repo}`
+  if (branchToken && branchToken.test(raw.replace(/"(gitBranch|branch)":"[^"]*"/g, ""))) return `names branch ${pr.headRefName} in a folder that holds ${pr.repo}`
   return null
 }
 
@@ -250,12 +251,20 @@ function orcaItems(pr) {
     for (const item of list.items ?? []) {
       const shown = call("bot", "item", "show", item.uid)
       const events = (shown.events ?? [])
-        .map((e) => ({ at: new Date(e.at).toISOString(), kind: e.kind, text: e.data?.text ?? e.data?.ask?.context }))
+        .map((e) => ({ at: Number.isFinite(e.at) ? new Date(e.at).toISOString() : null, kind: e.kind, text: e.data?.text ?? e.data?.ask?.context }))
         .filter((e) => e.text)
       items.push({ bot: bot.name, title: item.title, status: item.status, description: item.description, doneMeans: item.doneMeans, events })
     }
   }
   return { items }
+}
+
+// Diffs one commit at a time, so changes a merge brought in from the base stay out.
+function commitDiff(repo, commit) {
+  const c = JSON.parse(gh(["api", `repos/${repo}/commits/${commit.oid}`]))
+  const head = `# commit ${commit.oid} ${commit.messageHeadline}\n`
+  if (c.parents.length > 1) return `${head}# merge commit: its changes come from the branches it merged\n`
+  return head + c.files.map((f) => `--- a/${f.previous_filename ?? f.filename}\n+++ b/${f.filename}\n${f.patch ?? "(binary or too large)"}\n`).join("")
 }
 
 function collect(values) {
@@ -269,12 +278,7 @@ function collect(values) {
   const out = resolve(values.out ?? mkdtempSync(join(tmpdir(), `pr-supplements-${pr.number}-`)))
   mkdirSync(out, { recursive: true })
 
-  let diff = ""
-  if (commits.length && range.from === 0) diff = gh(["pr", "diff", String(pr.number), "-R", pr.repo])
-  else if (commits.length) {
-    const base = pr.commits[range.from - 1].oid
-    diff = gh(["api", `repos/${pr.repo}/compare/${base}...${pr.headRefOid}`, "-H", "Accept: application/vnd.github.diff"])
-  }
+  const diff = range.from === 0 ? gh(["pr", "diff", String(pr.number), "-R", pr.repo]) : commits.map((c) => commitDiff(pr.repo, c)).join("\n")
   writeFileSync(join(out, "range.diff"), diff)
 
   const found = sessions(pr, out)
@@ -312,10 +316,13 @@ function post(values, files) {
     if (m[1] !== pr.headRefOid) fail(`${f}: the permalink names ${m[1].slice(0, 7)}, but the head is now ${pr.headRefOid.slice(0, 7)}. Collect again.`)
     return body
   })
-  for (const body of bodies) {
-    const url = gh(["pr", "comment", String(pr.number), "-R", pr.repo, "--body-file", "-"], body)
-    console.log(url.trim())
-  }
+  bodies.forEach((body, i) => {
+    const r = run("gh", ["pr", "comment", String(pr.number), "-R", pr.repo, "--body-file", "-"], { input: body })
+    if (r.error || r.status) {
+      fail(`Posting ${files[i]} failed: ${r.error?.message ?? r.stderr.trim()}\nPosted ${i} of ${files.length}. Post only the rest: ${files.slice(i).join(" ")}`)
+    }
+    console.log(r.stdout.trim())
+  })
 }
 
 const { values, positionals } = parseArgs({

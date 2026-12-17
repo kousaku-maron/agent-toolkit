@@ -33,6 +33,7 @@ C1="$(printf 'a%.0s' $(seq 40))"
 C2="$(printf 'b%.0s' $(seq 40))"
 C3="$(printf 'c%.0s' $(seq 40))"
 OLD="$(printf 'd%.0s' $(seq 40))"
+MERGE="$(printf 'e%.0s' $(seq 40))"
 URL="https://github.com/acme/app/pull/7"
 
 cat >"$SANDBOX/bin/gh" <<'EOF'
@@ -43,7 +44,10 @@ case "$1 $2" in
   "api user") echo me ;;
   "pr view") cat "$FAKE_GH/pr.json" ;;
   "pr diff") echo "FULL DIFF" ;;
-  "pr comment") n="$(wc -l <"$FAKE_GH/calls" | tr -d ' ')"; cat >"$FAKE_GH/posted-$n"; echo "https://github.com/acme/app/pull/7#issuecomment-$n" ;;
+  "pr comment")
+    n="$(wc -l <"$FAKE_GH/calls" | tr -d ' ')"; cat >"$FAKE_GH/posted-$n"
+    if grep -q FAILME "$FAKE_GH/posted-$n"; then echo "HTTP 502" >&2; exit 1; fi
+    echo "https://github.com/acme/app/pull/7#issuecomment-$n" ;;
   "api --paginate")
     case "$3" in
       */issues/7/comments) cat "$FAKE_GH/issue-comments" ;;
@@ -51,7 +55,8 @@ case "$1 $2" in
       */pulls/7/comments) cat "$FAKE_GH/review-comments" ;;
       *) echo "fake gh: unexpected path $3" >&2; exit 1 ;;
     esac ;;
-  api\ repos/acme/app/compare/*) echo "RANGE DIFF ${2#repos/acme/app/compare/}" ;;
+  api\ repos/acme/app/commits/eeee*) echo '{"parents":[{},{}],"files":[{"filename":"FROM_MAIN","patch":"@@ main @@"}]}' ;;
+  api\ repos/acme/app/commits/*) echo '{"parents":[{}],"files":[{"filename":"src/log.js","patch":"@@ -1 +1 @@\n+log(lastError)"}]}' ;;
   *) echo "fake gh: unexpected call: $*" >&2; exit 1 ;;
 esac
 EOF
@@ -75,17 +80,19 @@ cat >"$FAKE_GH/pr.json" <<EOF
  "commits":[
   {"oid":"$C1","authoredDate":"2026-12-01T01:00:00Z","committedDate":"2026-12-01T01:00:00Z","messageHeadline":"Retry uploads","messageBody":""},
   {"oid":"$C2","authoredDate":"2026-12-02T01:00:00Z","committedDate":"2026-12-02T01:00:00Z","messageHeadline":"Cap retries","messageBody":""},
+  {"oid":"$MERGE","authoredDate":"2026-12-02T20:00:00Z","committedDate":"2026-12-02T20:00:00Z","messageHeadline":"Merge main","messageBody":""},
   {"oid":"$C3","authoredDate":"2026-12-03T01:00:00Z","committedDate":"2026-12-03T01:00:00Z","messageHeadline":"Log the last error","messageBody":""}]}
 EOF
 : >"$FAKE_GH/issue-comments"
 echo '{"user":{"login":"rev"},"state":"CHANGES_REQUESTED","body":"Please cap the retries.","submitted_at":"2026-12-01T12:00:00Z","html_url":"https://github.com/acme/app/pull/7#pullrequestreview-1","commit_id":"'"$C1"'"}' >"$FAKE_GH/reviews"
 echo '{"id":11,"user":{"login":"rev"},"body":"Why log here?","created_at":"2026-12-02T12:00:00Z","html_url":"https://github.com/acme/app/pull/7#discussion_r11","path":"src/upload.js","line":12,"original_commit_id":"'"$C2"'"}' >"$FAKE_GH/review-comments"
 
-mkdir -p "$SANDBOX/work/app" "$SANDBOX/work/lib" "$SANDBOX/work/wrapper"
+mkdir -p "$SANDBOX/work/app" "$SANDBOX/work/lib" "$SANDBOX/work/wrapper/app"
+git -C "$SANDBOX/work/wrapper/app" init -q && git -C "$SANDBOX/work/wrapper/app" remote add origin https://github.com/acme/app.git
 git -C "$SANDBOX/work/app" init -q && git -C "$SANDBOX/work/app" remote add origin git@github.com:acme/app.git
 git -C "$SANDBOX/work/lib" init -q && git -C "$SANDBOX/work/lib" remote add origin https://github.com/o/web.git
 CLAUDE_PROJECTS="$HOME/.claude/projects"
-mkdir -p "$CLAUDE_PROJECTS/-work-app" "$CLAUDE_PROJECTS/-work-lib" "$CLAUDE_PROJECTS/-work-wrapper"
+mkdir -p "$CLAUDE_PROJECTS/-work-app" "$CLAUDE_PROJECTS/-work-lib" "$CLAUDE_PROJECTS/-work-wrapper" "$CLAUDE_PROJECTS/-work-gone"
 cat >"$CLAUDE_PROJECTS/-work-app/s-branch.jsonl" <<EOF
 {"type":"user","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T00:30:00Z","message":{"role":"user","content":"Uploads drop on bad networks; add retries."}}
 {"type":"assistant","cwd":"$SANDBOX/work/app","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T00:31:00Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"SECRET THOUGHT"},{"type":"text","text":"I will retry with backoff."},{"type":"tool_use","name":"Bash","input":{}}]}}
@@ -102,6 +109,12 @@ EOF
 cat >"$CLAUDE_PROJECTS/-work-wrapper/s-wrapper.jsonl" <<EOF
 {"type":"user","cwd":"$SANDBOX/work/wrapper","gitBranch":"main","timestamp":"2026-12-02T00:30:00Z","message":{"role":"user","content":"Answer the review on $URL"}}
 EOF
+cat >"$CLAUDE_PROJECTS/-work-wrapper/s-wrapper-branch.jsonl" <<EOF
+{"type":"user","cwd":"$SANDBOX/work/wrapper","gitBranch":"main","timestamp":"2026-12-02T00:40:00Z","message":{"role":"user","content":"Push feature/retry-uploads from the worktree."}}
+EOF
+cat >"$CLAUDE_PROJECTS/-work-gone/s-gone.jsonl" <<EOF
+{"type":"user","cwd":"$SANDBOX/work/deleted","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T00:30:00Z","message":{"role":"user","content":"A deleted worktree of some repository."}}
+EOF
 mkdir -p "$HOME/.codex/sessions/2026/12/02"
 cat >"$HOME/.codex/sessions/2026/12/02/rollout-2026-12-02-x1.jsonl" <<EOF
 {"timestamp":"2026-12-02T02:00:00Z","type":"session_meta","payload":{"id":"x1","cwd":"$SANDBOX/work/app","git":{"branch":"feature/retry-uploads"}}}
@@ -117,7 +130,7 @@ supplements() { (cd "$SANDBOX/work/app" && node "$SKILL/scripts/supplements.mjs"
 field() { node -e 'const c=require(process.argv[1]); console.log(eval("c."+process.argv[2]))' "$1/context.json" "$2"; }
 
 supplements collect --out "$SANDBOX/out1" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
-check "the first run covers the whole PR" test "$(field "$SANDBOX/out1" 'commits.length')" = 3
+check "the first run covers the whole PR" test "$(field "$SANDBOX/out1" 'commits.length')" = 4
 check "the first run diffs the whole PR" grep -qx 'FULL DIFF' "$SANDBOX/out1/range.diff"
 check "without a settings file the mode is draft" test "$(field "$SANDBOX/out1" 'settings.mode')" = draft
 check "the discussion holds the body, the review, and the review comment" test "$(field "$SANDBOX/out1" 'discussion.map(d=>d.kind).join()')" = "pr-body,review (CHANGES_REQUESTED),review-comment"
@@ -128,6 +141,8 @@ sessions="$(field "$SANDBOX/out1" 'sessions.map(s=>s.file).sort().join(" ")')"
 check "a Claude Code session on the branch in the repository is read" grep -q 'claude-code-s-branch.md' <<<"$sessions"
 check "a session naming the PR URL is read" grep -q 'claude-code-s-wrapper.md' <<<"$sessions"
 check "a Codex session on the branch is read" grep -q 'codex-rollout-2026-12-02-x1.md' <<<"$sessions"
+check "a wrapper session naming the branch is read" grep -q 'claude-code-s-wrapper-branch.md' <<<"$sessions"
+check "a session whose folder is gone is skipped" test -z "$(grep 's-gone' <<<"$sessions")"
 check "a session on another branch is skipped" test -z "$(grep 's-other' <<<"$sessions")"
 check "the same branch name in another repository is skipped" test -z "$(grep 's-lib' <<<"$sessions")"
 branch_md="$SANDBOX/out1/sessions/claude-code-s-branch.md"
@@ -140,15 +155,17 @@ cat >"$FAKE_GH/issue-comments" <<EOF
 {"user":{"login":"me"},"body":"\nhttps://github.com/acme/app/blob/$C2/src/upload.js#L10-L20\nCapped retries.","created_at":"2026-12-02T10:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-2"}
 {"user":{"login":"rev"},"body":"https://github.com/acme/app/blob/$C3/src/upload.js#L1\nA reviewer's link.","created_at":"2026-12-03T10:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-3"}
 {"user":{"login":"me"},"body":"Thanks, see https://github.com/acme/app/blob/$C3/x.js","created_at":"2026-12-03T11:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-4"}
+{"user":{"login":"me"},"body":"https://github.com/acme/app/blob/$C3/x.js#L3 is the reason.","created_at":"2026-12-03T12:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-5"}
 EOF
 supplements collect --pr 7 --out "$SANDBOX/out2" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
 check "the newest supplement by the gh user is the boundary" test "$(field "$SANDBOX/out2" 'since.sha')" = "$C2"
-check "only commits after it are in range" test "$(field "$SANDBOX/out2" 'commits.map(c=>c.sha).join()')" = "$C3"
-check "the range is diffed from the supplement's commit" grep -qx "RANGE DIFF $C2...$C3" "$SANDBOX/out2/range.diff"
+check "only commits after it are in range" test "$(field "$SANDBOX/out2" 'commits.map(c=>c.sha).join()')" = "$MERGE,$C3"
+check "the range diff holds the commits' own changes" grep -qx '+log(lastError)' "$SANDBOX/out2/range.diff"
+check "changes a merge brought in from the base stay out" test -z "$(grep FROM_MAIN "$SANDBOX/out2/range.diff")"
 
 sed "s/$C2/$OLD/" "$FAKE_GH/issue-comments" >"$FAKE_GH/tmp" && mv "$FAKE_GH/tmp" "$FAKE_GH/issue-comments"
 supplements collect --pr 7 --out "$SANDBOX/out3" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
-check "a rebased-away commit falls back to the comment time" test "$(field "$SANDBOX/out3" 'commits.map(c=>c.sha).join()')" = "$C3"
+check "a rebased-away commit falls back to the whole PR" test "$(field "$SANDBOX/out3" 'commits.length')" = 4
 
 mkdir -p "$SANDBOX/work/app/.agents"
 printf -- '---\nmode: post\n---\n\n- Write in Japanese.\n' >"$SANDBOX/work/app/.agents/pr-supplements.md"
@@ -158,6 +175,9 @@ check "the settings body becomes the rules" test "$(field "$SANDBOX/out4" 'setti
 printf -- '---\nmode: draft\n---\nOther rules.\n' >"$SANDBOX/other.md"
 supplements collect --config "$SANDBOX/other.md" --out "$SANDBOX/out5" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
 check "--config wins over the checkout's file" test "$(field "$SANDBOX/out5" 'settings.mode')" = draft
+printf -- '---\nmode: "draft"\n---\n' >"$SANDBOX/quoted.md"
+supplements collect --config "$SANDBOX/quoted.md" --out "$SANDBOX/out7" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
+check "a quoted mode is read" test "$(field "$SANDBOX/out7" 'settings.mode')" = draft
 printf -- '---\nmode: publish\n---\n' >"$SANDBOX/bad.md"
 supplements collect --config "$SANDBOX/bad.md" --out "$SANDBOX/out6" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
 check "an unknown mode is refused" test "$rc" -ne 0
@@ -183,6 +203,9 @@ supplements post --pr 7 "$SANDBOX/drafts/01.md" "$SANDBOX/drafts/02.md" >"$SANDB
 check "post mode posts each draft as its own conversation comment" test "$(grep -c '^pr comment 7 -R acme/app --body-file -' "$FAKE_GH/calls")" = 2
 check "the posted bodies are the drafts, in order" test "$(cat "$FAKE_GH"/posted-* | grep -c 'topic\|Why and what')" = 2
 check "post prints each comment URL" test "$(grep -c 'issuecomment-' "$SANDBOX/log")" = 2
+printf 'https://github.com/acme/app/blob/%s/src/a.js#L1\nFAILME\n' "$C3" >"$SANDBOX/drafts/03.md"
+supplements post --pr 7 "$SANDBOX/drafts/01.md" "$SANDBOX/drafts/03.md" "$SANDBOX/drafts/02.md" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
+check "a failed post stops and says which drafts are left" grep -q "Posted 1 of 3. Post only the rest: $SANDBOX/drafts/03.md $SANDBOX/drafts/02.md" "$SANDBOX/log"
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-add-pr-supplements: $FAILURES failure(s)." >&2
