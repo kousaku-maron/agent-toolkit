@@ -146,7 +146,8 @@ shards() {
     echo "[]"
     return
   fi
-  read -r cost parts <<<"$(./dev/run-all.sh --cost "$@")"
+  cost="$(./dev/run-all.sh --cost "$@")"
+  read -r cost parts <<<"$cost"
   n=$(((cost + budget - 1) / budget))
   if [[ "$n" -gt "$max" ]]; then n="$max"; fi
   if [[ "$n" -gt "$parts" ]]; then n="$parts"; fi
@@ -166,7 +167,7 @@ if [[ -n "$ubuntu_shard" ]]; then
   needs_shellcheck=no
   # Only these two run shellcheck.
   # shellcheck disable=SC2086 # entry points hold no spaces
-  if [[ -n "$shard" ]] && ./dev/run-all.sh --plan "$shard" $tests | grep -qE '^dev/(test-)?check-repo\.sh '; then
+  if [[ -n "$shard" ]] && grep -qE '^dev/(test-)?check-repo\.sh ' <<<"$(./dev/run-all.sh --plan "$shard" $tests)"; then
     needs_shellcheck=yes
   fi
   echo "shard=$shard"

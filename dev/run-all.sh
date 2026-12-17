@@ -76,7 +76,9 @@ cd "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 . dev/lib/repo-files.sh
 ALL=$(echo dev/check-repo.sh; repo_files | grep -E "$TEST_ENTRY_RE")
 for t in $only; do
-  if ! printf '%s\n' "$ALL" | grep -qxF "$t"; then
+  # A here-string, not a pipe: grep -q stops reading at the first match, and
+  # under pipefail the writer's SIGPIPE would fail the check.
+  if ! grep -qxF "$t" <<<"$ALL"; then
     echo "run-all: '$t' is not a test entry point. ./dev/run-all.sh --list prints them." >&2
     exit 2
   fi
