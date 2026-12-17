@@ -23,7 +23,7 @@ Pass the PR and options from the request. Without `--pr`, it uses the PR of the 
 
 - `context.json`: the PR, the gh user (`viewer`), the settings, the range (`since`), its commits, the discussion (PR body, conversation comments, reviews, review comments and replies, oldest first), the agent sessions it found, and Orca items linked to the PR.
 - `range.diff`: the whole PR's diff on the first run; later, each commit in the range, with merge commits left out.
-- `sessions/*.md`: user and assistant messages from Claude Code and Codex sessions that name the PR, or that ran on its branch or name it in a checkout of its repository. Read them for why a change was made. Never quote them in a supplement.
+- `sessions/*.md`: user and assistant messages from Claude Code and Codex sessions where a user or assistant message names the PR URL, or that ran on its branch or name it in a checkout of its repository. Read them for why a change was made. Never quote them in a supplement. `context.json` gives each one's `matched` reason and `bytes`; when they are too large to read in full, start with the ones that name the PR URL.
 
 The range starts after the newest earlier supplement, so do not write about older commits. If the range has no commits, say so and stop.
 
@@ -34,19 +34,27 @@ Read `range.diff` and the commits, then group the changes into topics a reviewer
 For each topic, find what triggered it: a review comment, an issue, or a problem that was occurring. Take it from the discussion, the commit messages, the sessions, and the Orca items.
 
 - Use a review comment or issue as the trigger only if it was posted before the commit that answers it. Compare its `at` with the commit's `authored` time.
-- Say "before this PR" or "previously" only about what is on the base branch. Earlier commits in the same PR are not "before".
+- Say "before this PR" or "previously" only about what is on the base branch. Earlier commits in the same PR are not "before". On the first run, when the trigger is how an earlier commit in this PR did something, do not write "previously": write the problem that way of doing it causes.
+- Do not write a trigger a reviewer cannot open, such as a local review, a talk with the owner, or an Orca item. Write the problem that was occurring instead.
 - With no trigger, open with the problem the change solves.
 
 ## 3. Drop what the PR already explains
 
-Drop a topic when any text in `discussion` already explains why that change was made. Who wrote it does not matter: the author, a reviewer, an automation that answers AI reviews, or an earlier supplement. A reply that says only "fixed" does not explain why.
+Drop a topic when text a reviewer sees while reading the conversation from the top already explains why that change was made: the PR body, a conversation comment, a review, or a line comment in an open thread. Who wrote it does not matter: the author, a reviewer, an automation that answers AI reviews, or an earlier supplement. A reply that says only "fixed" does not explain why.
+
+An explanation found only where a reviewer is likely to miss it does not count. Write the supplement even though it repeats that explanation. By default, these places are easy to miss:
+
+- a folded `<details>` block in the PR body
+- an item in `discussion` with `missable` set: a `hidden comment`, a `resolved thread`, or an `outdated thread`
+
+`settings.rules` can change this list.
 
 ## 4. Write
 
 Each supplement is one file in a new `drafts/` folder inside the collect folder, `01.md`, `02.md`, and so on.
 
 - Line 1: only a permalink to the code the topic is about, pinned to `pr.headSha`: `https://github.com/<repo>/blob/<headSha>/<path>#L<start>-L<end>`. The next run finds this supplement by that line, so put nothing else on it.
-- Then the trigger, with a link, and then what was done. Keep it to a few sentences.
+- Then the trigger, with a link, or the problem when the trigger has no link, and then what was done. Keep it to a few sentences.
 - Follow `settings.rules`. Without them, write in the language of the PR body and comments.
 - Never use review line comments, and never edit or delete existing comments.
 

@@ -92,15 +92,42 @@ function commitsSince(commits, since) {
   return { from: 0, how: `the last supplement links to ${since.sha.slice(0, 7)}, which a rebase removed, so the whole PR` }
 }
 
+// Each connection's nodes, and a jq filter that turns them into { id, minimized, resolved, outdated } with the REST id.
+const MISSABLE = {
+  comments: { nodes: "databaseId isMinimized", jq: ".[] | {id: .databaseId, minimized: .isMinimized}" },
+  reviews: { nodes: "databaseId isMinimized", jq: ".[] | {id: .databaseId, minimized: .isMinimized}" },
+  reviewThreads: {
+    nodes: "isResolved isOutdated comments(first: 100) { nodes { databaseId isMinimized } }",
+    jq: ".[] | . as $t | .comments.nodes[] | {id: .databaseId, minimized: .isMinimized, resolved: $t.isResolved, outdated: $t.isOutdated}",
+  },
+}
+
+// The items a reviewer reading the conversation from the top is likely to miss, by REST id.
+function missableIds(pr, field) {
+  const [owner, name] = pr.repo.split("/")
+  const { nodes, jq } = MISSABLE[field]
+  const query = `query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { ${field}(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { ${nodes} } } } } }`
+  const args = ["api", "graphql", "--paginate", "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `number=${pr.number}`, "-f", `query=${query}`]
+  const marks = new Map()
+  for (const line of gh([...args, "--jq", `.data.repository.pullRequest.${field}.nodes | ${jq}`]).split("\n").filter(Boolean)) {
+    const n = JSON.parse(line)
+    const why = n.minimized ? "hidden comment" : n.resolved ? "resolved thread" : n.outdated ? "outdated thread" : null
+    if (why) marks.set(n.id, why)
+  }
+  return marks
+}
+
 function discussion(pr) {
   const at = (x) => x.created_at ?? x.submitted_at
+  const missed = { comment: missableIds(pr, "comments"), review: missableIds(pr, "reviews"), line: missableIds(pr, "reviewThreads") }
+  const mark = (map, id) => (map.has(id) ? { missable: map.get(id) } : {})
   const items = [{ kind: "pr-body", author: pr.author?.login, at: pr.createdAt, url: pr.url, text: pr.body ?? "" }]
   for (const c of ghList(`repos/${pr.repo}/issues/${pr.number}/comments`)) {
-    items.push({ kind: "comment", author: c.user?.login, at: at(c), url: c.html_url, text: c.body ?? "" })
+    items.push({ kind: "comment", author: c.user?.login, at: at(c), url: c.html_url, text: c.body ?? "", ...mark(missed.comment, c.id) })
   }
   for (const r of ghList(`repos/${pr.repo}/pulls/${pr.number}/reviews`)) {
     if (!r.body) continue
-    items.push({ kind: `review (${r.state})`, author: r.user?.login, at: at(r), url: r.html_url, commit: r.commit_id, text: r.body })
+    items.push({ kind: `review (${r.state})`, author: r.user?.login, at: at(r), url: r.html_url, commit: r.commit_id, text: r.body, ...mark(missed.review, r.id) })
   }
   for (const c of ghList(`repos/${pr.repo}/pulls/${pr.number}/comments`)) {
     items.push({
@@ -114,6 +141,7 @@ function discussion(pr) {
       replyTo: c.in_reply_to_id,
       id: c.id,
       text: c.body ?? "",
+      ...mark(missed.line, c.id),
     })
   }
   return items.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
@@ -199,8 +227,9 @@ const HARNESSES = [
   },
 ]
 
-function sessionMatch(raw, s, pr, branchToken) {
-  if (raw.includes(pr.url)) return "names the PR URL"
+// The PR URL counts only in what a person or the model wrote. Tool output, such as a gh listing, names many PRs.
+function sessionMatch(raw, s, pr, urlToken, branchToken) {
+  if (s.messages.some((m) => urlToken.test(m.text))) return "names the PR URL in a message"
   if (!holdsCheckout(s.cwd, pr.repo)) return null
   if (s.branches.has(pr.headRefName)) return `ran on branch ${pr.headRefName} in a checkout of ${pr.repo}`
   if (branchToken && branchToken.test(raw.replace(/"(gitBranch|branch)":"[^"]*"/g, ""))) return `names branch ${pr.headRefName} in a folder that holds ${pr.repo}`
@@ -210,8 +239,9 @@ function sessionMatch(raw, s, pr, branchToken) {
 function sessions(pr, outDir, env = process.env) {
   const since = Date.parse(pr.commits[0]?.authoredDate ?? pr.createdAt) - 2 * DAY
   const generic = pr.headRefName === pr.baseRefName || ["main", "master", "develop"].includes(pr.headRefName)
-  const esc = pr.headRefName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  const branchToken = generic ? null : new RegExp(`(^|[^A-Za-z0-9._/-])${esc}($|[^A-Za-z0-9._/-])`)
+  const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const urlToken = new RegExp(`${esc(pr.url)}(?![0-9])`)
+  const branchToken = generic ? null : new RegExp(`(^|[^A-Za-z0-9._/-])${esc(pr.headRefName)}($|[^A-Za-z0-9._/-])`)
   const found = []
   mkdirSync(join(outDir, "sessions"), { recursive: true })
   for (const h of HARNESSES) {
@@ -220,12 +250,13 @@ function sessions(pr, outDir, env = process.env) {
       const raw = readFileSync(file, "utf8")
       if (!raw.includes(pr.headRefName) && !raw.includes(pr.url)) continue
       const s = readSession(file, raw, h.take)
-      const why = sessionMatch(raw, s, pr, branchToken)
+      const why = sessionMatch(raw, s, pr, urlToken, branchToken)
       if (!why || !s.messages.length) continue
       const name = `${h.name.toLowerCase().replace(/\W+/g, "-")}-${s.id}.md`
       const body = s.messages.map((m) => `### ${m.role} ${m.at ?? ""}\n\n${clip(m.text)}\n`).join("\n")
-      writeFileSync(join(outDir, "sessions", name), `# ${h.name} session ${s.id}\n\n- file: ${file}\n- cwd: ${s.cwd}\n- matched: ${why}\n\n${body}`)
-      found.push({ harness: h.name, file: `sessions/${name}`, matched: why, messages: s.messages.length })
+      const text = `# ${h.name} session ${s.id}\n\n- file: ${file}\n- cwd: ${s.cwd}\n- matched: ${why}\n\n${body}`
+      writeFileSync(join(outDir, "sessions", name), text)
+      found.push({ harness: h.name, file: `sessions/${name}`, matched: why, messages: s.messages.length, bytes: Buffer.byteLength(text) })
     }
   }
   return found
@@ -298,7 +329,7 @@ function collect(values) {
   console.log(`PR: ${pr.url} (head ${pr.headRefOid.slice(0, 7)})`)
   console.log(`Settings: ${config.path ?? "none, so the defaults"}; mode: ${config.mode}`)
   console.log(`Range: ${range.how}; ${commits.length} commit(s)`)
-  console.log(`Discussion: ${talk.length} item(s); sessions: ${found.length}; Orca items: ${orca.items ? orca.items.length : `skipped (${orca.skipped})`}`)
+  console.log(`Discussion: ${talk.length} item(s); sessions: ${found.length} (${Math.ceil(found.reduce((n, f) => n + f.bytes, 0) / 1024)} KB); Orca items: ${orca.items ? orca.items.length : `skipped (${orca.skipped})`}`)
   console.log(`Written to ${out}: context.json, range.diff${found.length ? ", sessions/" : ""}`)
 }
 

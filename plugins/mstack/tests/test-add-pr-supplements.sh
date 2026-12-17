@@ -48,6 +48,13 @@ case "$1 $2" in
     n="$(wc -l <"$FAKE_GH/calls" | tr -d ' ')"; cat >"$FAKE_GH/posted-$n"
     if grep -q FAILME "$FAKE_GH/posted-$n"; then echo "HTTP 502" >&2; exit 1; fi
     echo "https://github.com/acme/app/pull/7#issuecomment-$n" ;;
+  "api graphql")
+    case "$*" in
+      *"reviewThreads("*) cat "$FAKE_GH/graphql-threads" ;;
+      *"comments("*) cat "$FAKE_GH/graphql-comments" ;;
+      *"reviews("*) cat "$FAKE_GH/graphql-reviews" ;;
+      *) echo "fake gh: unexpected query" >&2; exit 1 ;;
+    esac ;;
   "api --paginate")
     case "$3" in
       */issues/7/comments) cat "$FAKE_GH/issue-comments" ;;
@@ -84,6 +91,9 @@ cat >"$FAKE_GH/pr.json" <<EOF
   {"oid":"$C3","authoredDate":"2026-12-03T01:00:00Z","committedDate":"2026-12-03T01:00:00Z","messageHeadline":"Log the last error","messageBody":""}]}
 EOF
 : >"$FAKE_GH/issue-comments"
+: >"$FAKE_GH/graphql-comments"
+: >"$FAKE_GH/graphql-reviews"
+echo '{"id":11,"minimized":false,"resolved":false,"outdated":true}' >"$FAKE_GH/graphql-threads"
 echo '{"user":{"login":"rev"},"state":"CHANGES_REQUESTED","body":"Please cap the retries.","submitted_at":"2026-12-01T12:00:00Z","html_url":"https://github.com/acme/app/pull/7#pullrequestreview-1","commit_id":"'"$C1"'"}' >"$FAKE_GH/reviews"
 echo '{"id":11,"user":{"login":"rev"},"body":"Why log here?","created_at":"2026-12-02T12:00:00Z","html_url":"https://github.com/acme/app/pull/7#discussion_r11","path":"src/upload.js","line":12,"original_commit_id":"'"$C2"'"}' >"$FAKE_GH/review-comments"
 
@@ -115,7 +125,30 @@ EOF
 cat >"$CLAUDE_PROJECTS/-work-gone/s-gone.jsonl" <<EOF
 {"type":"user","cwd":"$SANDBOX/work/deleted","gitBranch":"feature/retry-uploads","timestamp":"2026-12-01T00:30:00Z","message":{"role":"user","content":"A deleted worktree of some repository."}}
 EOF
+cat >"$CLAUDE_PROJECTS/-work-lib/s-tool-url.jsonl" <<EOF
+{"type":"user","cwd":"$SANDBOX/work/lib","gitBranch":"main","timestamp":"2026-12-02T00:30:00Z","message":{"role":"user","content":"List my open pull requests."}}
+{"type":"assistant","cwd":"$SANDBOX/work/lib","gitBranch":"main","timestamp":"2026-12-02T00:31:00Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash","input":{"command":"gh pr list"}}]}}
+{"type":"user","cwd":"$SANDBOX/work/lib","gitBranch":"main","timestamp":"2026-12-02T00:32:00Z","message":{"role":"user","content":[{"type":"tool_result","content":"$URL Retry failed uploads"}]}}
+{"type":"assistant","cwd":"$SANDBOX/work/lib","gitBranch":"main","timestamp":"2026-12-02T00:33:00Z","message":{"role":"assistant","content":[{"type":"text","text":"You have one open pull request."}]}}
+EOF
+cat >"$CLAUDE_PROJECTS/-work-lib/s-assistant-url.jsonl" <<EOF
+{"type":"user","cwd":"$SANDBOX/work/lib","gitBranch":"main","timestamp":"2026-12-02T00:30:00Z","message":{"role":"user","content":"Which pull request caps the retries?"}}
+{"type":"assistant","cwd":"$SANDBOX/work/lib","gitBranch":"main","timestamp":"2026-12-02T00:31:00Z","message":{"role":"assistant","content":[{"type":"text","text":"It is $URL, so the cap lives there."}]}}
+EOF
+cat >"$CLAUDE_PROJECTS/-work-lib/s-longer-pr.jsonl" <<EOF
+{"type":"user","cwd":"$SANDBOX/work/lib","gitBranch":"main","timestamp":"2026-12-02T00:30:00Z","message":{"role":"user","content":"Review ${URL}0 please."}}
+EOF
 mkdir -p "$HOME/.codex/sessions/2026/12/02"
+cat >"$HOME/.codex/sessions/2026/12/02/rollout-2026-12-02-x2.jsonl" <<EOF
+{"timestamp":"2026-12-02T03:00:00Z","type":"session_meta","payload":{"id":"x2","cwd":"$SANDBOX/work/lib","git":{"branch":"main"}}}
+{"timestamp":"2026-12-02T03:01:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"What is open?"}]}}
+{"timestamp":"2026-12-02T03:02:00Z","type":"response_item","payload":{"type":"function_call_output","output":"$URL Retry failed uploads"}}
+{"timestamp":"2026-12-02T03:03:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"One pull request is open."}]}}
+EOF
+cat >"$HOME/.codex/sessions/2026/12/02/rollout-2026-12-02-x3.jsonl" <<EOF
+{"timestamp":"2026-12-02T04:00:00Z","type":"session_meta","payload":{"id":"x3","cwd":"$SANDBOX/work/lib","git":{"branch":"main"}}}
+{"timestamp":"2026-12-02T04:01:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Fix the review on $URL"}]}}
+EOF
 cat >"$HOME/.codex/sessions/2026/12/02/rollout-2026-12-02-x1.jsonl" <<EOF
 {"timestamp":"2026-12-02T02:00:00Z","type":"session_meta","payload":{"id":"x1","cwd":"$SANDBOX/work/app","git":{"branch":"feature/retry-uploads"}}}
 {"timestamp":"2026-12-02T02:01:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Cap the retries at three."}]}}
@@ -134,14 +167,22 @@ check "the first run covers the whole PR" test "$(field "$SANDBOX/out1" 'commits
 check "the first run diffs the whole PR" grep -qx 'FULL DIFF' "$SANDBOX/out1/range.diff"
 check "without a settings file the mode is draft" test "$(field "$SANDBOX/out1" 'settings.mode')" = draft
 check "the discussion holds the body, the review, and the review comment" test "$(field "$SANDBOX/out1" 'discussion.map(d=>d.kind).join()')" = "pr-body,review (CHANGES_REQUESTED),review-comment"
+check "a line comment in an outdated thread is marked easy to miss" test "$(field "$SANDBOX/out1" 'discussion.find(d=>d.id===11).missable')" = "outdated thread"
+check "the PR body and a review in view are not marked" test "$(field "$SANDBOX/out1" 'discussion.filter(d=>d.missable).length')" = 1
 check "Orca items linked to the PR are read with their events" test "$(field "$SANDBOX/out1" 'orca.items[0].events.map(e=>e.text).join()')" = "Owner asked for a retry cap of three"
-check "it only reads from GitHub" test -z "$(grep -vE '^(api user|pr view|pr diff|api --paginate )' "$FAKE_GH/calls")"
+check "it only reads from GitHub" test -z "$(grep -vE '^(api user|pr view|pr diff|api --paginate |api graphql --paginate )' "$FAKE_GH/calls")"
 
 sessions="$(field "$SANDBOX/out1" 'sessions.map(s=>s.file).sort().join(" ")')"
 check "a Claude Code session on the branch in the repository is read" grep -q 'claude-code-s-branch.md' <<<"$sessions"
 check "a session naming the PR URL is read" grep -q 'claude-code-s-wrapper.md' <<<"$sessions"
 check "a Codex session on the branch is read" grep -q 'codex-rollout-2026-12-02-x1.md' <<<"$sessions"
 check "a wrapper session naming the branch is read" grep -q 'claude-code-s-wrapper-branch.md' <<<"$sessions"
+check "a Claude Code session whose assistant names the PR URL is read" grep -q 'claude-code-s-assistant-url.md' <<<"$sessions"
+check "a Codex session whose user names the PR URL is read" grep -q 'codex-rollout-2026-12-02-x3.md' <<<"$sessions"
+check "a Claude Code session with the PR URL only in tool output is skipped" test -z "$(grep 's-tool-url' <<<"$sessions")"
+check "a Codex session with the PR URL only in tool output is skipped" test -z "$(grep 'x2' <<<"$sessions")"
+check "a session naming a longer PR number is skipped" test -z "$(grep 's-longer-pr' <<<"$sessions")"
+check "the summary gives the size of the sessions" grep -qE 'sessions: [0-9]+ \([0-9]+ KB\)' "$SANDBOX/log"
 check "a session whose folder is gone is skipped" test -z "$(grep 's-gone' <<<"$sessions")"
 check "a session on another branch is skipped" test -z "$(grep 's-other' <<<"$sessions")"
 check "the same branch name in another repository is skipped" test -z "$(grep 's-lib' <<<"$sessions")"
@@ -155,10 +196,14 @@ cat >"$FAKE_GH/issue-comments" <<EOF
 {"user":{"login":"me"},"body":"\nhttps://github.com/acme/app/blob/$C2/src/upload.js#L10-L20\nCapped retries.","created_at":"2026-12-02T10:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-2"}
 {"user":{"login":"rev"},"body":"https://github.com/acme/app/blob/$C3/src/upload.js#L1\nA reviewer's link.","created_at":"2026-12-03T10:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-3"}
 {"user":{"login":"me"},"body":"Thanks, see https://github.com/acme/app/blob/$C3/x.js","created_at":"2026-12-03T11:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-4"}
-{"user":{"login":"me"},"body":"https://github.com/acme/app/blob/$C3/x.js#L3 is the reason.","created_at":"2026-12-03T12:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-5"}
+{"id":5,"user":{"login":"me"},"body":"https://github.com/acme/app/blob/$C3/x.js#L3 is the reason.","created_at":"2026-12-03T12:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-5"}
 EOF
+echo '{"id":5,"minimized":true}' >"$FAKE_GH/graphql-comments"
+echo '{"id":11,"minimized":false,"resolved":true,"outdated":true}' >"$FAKE_GH/graphql-threads"
 supplements collect --pr 7 --out "$SANDBOX/out2" >"$SANDBOX/log" 2>&1 || cat "$SANDBOX/log"
 check "the newest supplement by the gh user is the boundary" test "$(field "$SANDBOX/out2" 'since.sha')" = "$C2"
+check "a hidden comment is marked easy to miss" test "$(field "$SANDBOX/out2" 'discussion.find(d=>/-5$/.test(d.url)).missable')" = "hidden comment"
+check "a resolved thread is marked easy to miss" test "$(field "$SANDBOX/out2" 'discussion.find(d=>d.id===11).missable')" = "resolved thread"
 check "only commits after it are in range" test "$(field "$SANDBOX/out2" 'commits.map(c=>c.sha).join()')" = "$MERGE,$C3"
 check "the range diff holds the commits' own changes" grep -qx '+log(lastError)' "$SANDBOX/out2/range.diff"
 check "changes a merge brought in from the base stay out" test -z "$(grep FROM_MAIN "$SANDBOX/out2/range.diff")"

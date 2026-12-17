@@ -168,7 +168,7 @@ mode: draft
 - Do not mention the internal deploy tool; the reviewers do not use it.
 ```
 
-The skill always works out the trigger before what was done, links the trigger, uses a trigger only if it came before the change, and says "previously" only about the base branch.
+The skill always works out the trigger before what was done, links the trigger, uses a trigger only if it came before the change, and says "previously" only about the base branch. It skips a topic that the pull request already explains where a reviewer reading the conversation from the top sees it. An explanation only in a folded `<details>` block of the body, a resolved or outdated line-comment thread, or a hidden comment does not count, unless the body of the settings file says otherwise.
 
 ### How the skill knows what it covered
 
@@ -176,7 +176,7 @@ The first line of each supplement is a permalink pinned to the head commit, and 
 
 ### Agent sessions
 
-The skill reads user and assistant messages from sessions that name the pull request's URL, and from sessions in a checkout of its repository, or in a wrapper that holds one, that ran on its branch or name it:
+The skill reads user and assistant messages from sessions where a user or assistant message names the pull request's URL (a URL only in tool output does not count), and from sessions in a checkout of its repository, or in a wrapper that holds one, that ran on its branch or name it:
 
 - Claude Code: `~/.claude/projects/*/*.jsonl` (or under `CLAUDE_CONFIG_DIR`).
 - Codex: `rollout-*.jsonl` under `~/.codex/sessions/` and `~/.codex/archived_sessions/` (or under `CODEX_HOME`). It skips compressed rollouts (`.zst`).
