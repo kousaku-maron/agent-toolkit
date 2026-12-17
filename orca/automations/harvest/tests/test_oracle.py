@@ -393,22 +393,24 @@ def validate(seeds, scripts, jar, stop_at_first=False):
     return rejected
 
 
-# Broken copies of the code: (name, file, the text, its broken form). Each must make some trace of MUTANT_SEEDS one
-# the model rejects; one that never does is a break the oracle cannot see. MUTANT_SEEDS stays fixed, whatever the
-# environment asks the other test for, so a smaller sweep cannot hide a blind spot or invent one.
+# Broken copies of the code: (name, file, the text, its broken form, the seed whose trace the model rejected when the
+# mutant was added). Each must make some trace of MUTANT_SEEDS one the model rejects; one that never does is a break
+# the oracle cannot see. MUTANT_SEEDS stays fixed, whatever the environment asks the other test for, so a smaller sweep
+# cannot hide a blind spot or invent one. The test plays the recorded seed first and sweeps the rest only when it no
+# longer tells the copy apart, so the check stays the same and usually takes one scenario instead of up to 24.
 MUTANTS = [
     ("a person's edit taken for GitHub moving on: no check that the status changed", "model.py",
-     'if ticket.status == previous.get("status"):', "if True:"),
+     'if ticket.status == previous.get("status"):', "if True:", 1),
     ("an editor taken for the one who set the status, with no check that the history shows that status", "model.py",
-     'if row["status"] != ticket.status or not row["editors"]:', 'if not row["editors"]:'),
+     'if row["status"] != ticket.status or not row["editors"]:', 'if not row["editors"]:', 8),
     ("a write changed back is not a new drift (no undone)", "precheck.py",
-     "            out.add(key)\n    return out", "            out.add(key)\n    return set()"),
+     "            out.add(key)\n    return out", "            out.add(key)\n    return set()", 7),
     ("a failed write is reported as written", "precheck.py",
-     '**({"not_fixed": fix.not_fixed} if fix.not_fixed else {}))', "**{})"),
+     '**({"not_fixed": fix.not_fixed} if fix.not_fixed else {}))', "**{})", 13),
     ("an answer taken for a drift no ask event asked about", "ledger.py",
-     'if not asked or not asked.get("asked"):', "if not asked:"),
+     'if not asked or not asked.get("asked"):', "if not asked:", 15),
     ("a drift reported again after ignore has its cause decided anew", "precheck.py",
-     "        if d.key not in seen_drifts:", "        if d.key in new_keys:"),
+     "        if d.key not in seen_drifts:", "        if d.key in new_keys:", 5),
 ]
 
 
@@ -420,8 +422,7 @@ def seeds():
     return range(first, first + int(os.environ.get("HARVEST_ORACLE_SCENARIOS", "24")))
 
 
-# The scenarios run as SEED_GROUPS tests and each mutant as a test of its own, so a parallel runner can spread them.
-SEED_GROUPS = 4
+# Each scenario and each mutant is a test of its own, so a parallel runner can spread them.
 
 
 @unittest.skipUnless(shutil.which("java") or os.environ.get("CI"), "java is not on PATH")
@@ -430,11 +431,11 @@ class OracleTest(unittest.TestCase):
     def setUpClass(cls):
         cls.jar = tla2tools()
 
-    def accepts(self, group):
-        rejected = validate(list(seeds())[group::SEED_GROUPS], SCRIPTS, self.jar)
+    def accepts(self, seed):
+        rejected = validate([seed], SCRIPTS, self.jar)
         self.assertEqual(rejected, [], "\n\n".join(rejected))
 
-    def rejects(self, file, text, broken):
+    def rejects(self, file, text, broken, seed):
         copy = tempfile.mkdtemp(prefix="harvest-mutant.")
         self.addCleanup(shutil.rmtree, copy, True)
         # harvest.py finds orca/lib three folders up from scripts/
@@ -447,13 +448,16 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(code.count(text), 1, f"{file} no longer has the text this mutant breaks")
         with open(path, "w", encoding="utf-8") as f:
             f.write(code.replace(text, broken))
-        self.assertTrue(validate(MUTANT_SEEDS, scripts, self.jar, stop_at_first=True),
+        self.assertIn(seed, MUTANT_SEEDS)
+        if validate([seed], scripts, self.jar):
+            return
+        self.assertTrue(validate([s for s in MUTANT_SEEDS if s != seed], scripts, self.jar, stop_at_first=True),
                         "no scenario tells this broken copy from the code")
 
 
-for _group in range(SEED_GROUPS):
-    setattr(OracleTest, f"test_the_model_accepts_every_trace_of_the_code_{_group + 1}_of_{SEED_GROUPS}",
-            lambda self, g=_group: self.accepts(g))
+for _seed in seeds():
+    setattr(OracleTest, f"test_the_model_accepts_the_trace_of_the_code_for_seed_{_seed}",
+            lambda self, s=_seed: self.accepts(s))
 for _n, (_name, *_mutant) in enumerate(MUTANTS, 1):
     _test = lambda self, m=tuple(_mutant): self.rejects(*m)  # noqa: E731
     _test.__doc__ = _name
