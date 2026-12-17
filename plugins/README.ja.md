@@ -8,6 +8,7 @@
 |------------|--------|----------|
 | `mstack` | [`capture`](./mstack/skills/capture/) | 動いているアプリの画面を、操作の動画、スクリーンショット、修正前後の比較にします。PR の作業中なら、自分で確かめてから、確認を待たずに PR の説明に付けます。「付けないで」と言えば、手元に残すだけにします。 |
 | `mstack` | [`pr-summary`](./mstack/skills/pr-summary/) | 自分が出した open の PR を全部、何を待っているかで分け、積み上げは下から順に、1本ずつ1行の状況つきで並べます。今いるリポジトリか、`--repo OWNER/NAME` で指定したリポジトリを読み、GitHub には書きません。 |
+| `mstack` | [`add-pr-supplements`](./mstack/skills/add-pr-supplements/) | PR の会話欄に、レビュアー向けの補足コメントを話題ごとに書きます。変更のきっかけと何をしたかを伝えます。前回の補足より後のコミットだけを扱い、PR にすでにある説明は繰り返しません。差分、コミット、コメントに加えて、見つかればそのブランチの Claude Code と Codex のセッションと、PR に結びついた Orca のアイテムを読みます。既定では下書きを出すだけで、プロジェクトの設定にあるときだけ投稿します。 |
 | `mstack` | [`add-formal-verification-oracle`](./mstack/skills/add-formal-verification-oracle/) | pstack の `/create-formal-verification-skill` が書いた TLA+ のモデルを、実際のコードの判定役（テストオラクル）にします。コードをランダムな手順で動かし、1手ずつモデルの言葉で記録して、同じ手順がモデルでも起こりうるかを TLC に判定させるテストを書きます。わざと壊したコードでそのテストが落ちることも確かめ、差分をコードのバグ・古いモデル・記録の誤りに分け、モデルの反例をコードのテストに落とします。製品のコードとモデルは変えません。 |
 | `mstack` | [`openai-image`](./mstack/skills/openai-image/) | OpenAI の画像 API で、文章から画像を作るか、手元の画像を直して、PNG で保存します。ファイルを上書きすることはありません。 |
 | `mstack` | [`nano-banana`](./mstack/skills/nano-banana/) | Gemini API の Nano Banana のモデルで、文章から画像を作るか、手元の画像を直して、PNG で保存します。ファイルを上書きすることはありません。 |
@@ -140,6 +141,8 @@ Claude Code 以外では、`$mstack:pr-summary --repo OWNER/NAME` のように�
 
 `pr-summary` には、Node.js 18.11 以上と、そのリポジトリを読めるアカウントで `gh auth login` した `gh` が要ります。
 
+`add-pr-supplements` には、Node.js 18.11 以上と、そのリポジトリを読めるアカウントで `gh auth login` した `gh` が要ります。投稿するなら、そのアカウントがコメントを書ける必要があります。Orca のアイテムは、`orca` コマンドが動くときだけ読みます。
+
 `add-formal-verification-oracle` には、`/create-formal-verification-skill` が TLA+ のモデルで書いたスキルと、その中の TLC を動かすコマンドと、`java`（JDK 11 以上）が要ります。書いたテストは、そのリポジトリのテストのコマンドで動きます。
 
 `openai-image` と `nano-banana` には、Node.js 18.11 以上と API キーが要ります。`openai-image` は `OPENAI_API_KEY` かファイル `~/.config/mstack/openai-api-key` から、`nano-banana` は `GEMINI_API_KEY` か `~/.config/mstack/gemini-api-key` からキーを読みます。キーをファイルに置くときは、`chmod 600` で自分だけが読めるようにします。実行するたびに、API の提供元がキーのアカウントに料金を請求します。
@@ -147,3 +150,35 @@ Claude Code 以外では、`$mstack:pr-summary --repo OWNER/NAME` のように�
 ## アプリごとの設定
 
 アプリの起動、ログインの代役、テスト用データは、そのアプリのリポジトリの `.agents/capture.md` に書きます。[`mstack/skills/capture/app-template.md`](./mstack/skills/capture/app-template.md) を写して使います。
+
+## PR の補足の設定
+
+`add-pr-supplements` は、プロジェクトの書き方の決まりを、エージェントを起動したフォルダのルートの `.agents/pr-supplements.md` か、`--config` で渡したファイルから読みます。pstack-out-of-tree の wrapper では、エージェントは wrapper のルートで起動するので、ファイルは wrapper に置きます。ファイルがなければ、PR と同じ言語で下書きを出します。
+
+frontmatter には `mode` だけを書きます。`draft`（既定）は下書きを会話に出すだけで、GitHub には何も書きません。`post` は `gh` で投稿します。言語、口調、書き出し、避ける話題などは本文に書きます。架空のチームの例です。
+
+```markdown
+---
+mode: draft
+---
+
+- 日本語の、です・ます調で書く。
+- なぜ変えたかから書き、そのあと何をしたかを書く。
+- 言い切りを和らげる。「すべて直した」ではなく、変更のねらいを書く。
+- 社内のデプロイツールには触れない。レビュアーは使っていない。
+```
+
+どのプロジェクトでも、スキルはきっかけを先に、何をしたかを後に書き、きっかけにはリンクを付けます。きっかけは変更より前にあったものだけを使い、「以前は」と書くのは base のブランチにあったことだけです。
+
+### どこまで書いたかの見分け方
+
+補足の1行目は、head のコミットに固定したリンクだけです。自分の `gh` のアカウントが会話欄に書いた、1行目がこのリンクだけのコメントのうち最新のものが前回の補足で、次はそのコミットの後から書きます。rebase でそのコミットがなくなったときは、PR 全体をもう一度見て、前の補足で説明したことは書きません。ほかの目印は付けません。
+
+### エージェントのセッション
+
+PR の URL が出てくるセッションと、そのリポジトリの clone（か、clone を中に持つ wrapper）で、PR のブランチで動いたかブランチ名が出てくるセッションから、ユーザーとエージェントの発言を読みます。
+
+- Claude Code: `~/.claude/projects/*/*.jsonl`（`CLAUDE_CONFIG_DIR` があればその下）
+- Codex: `~/.codex/sessions/` と `~/.codex/archived_sessions/` の下の `rollout-*.jsonl`（`CODEX_HOME` があればその下）。圧縮したもの（`.zst`）は読みません。
+
+Grok Build、OpenCode、Antigravity のセッションは読みません。発言の保存の形が、公式の資料に書かれていないためです。

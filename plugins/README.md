@@ -8,6 +8,7 @@ Skills for coding agents, grouped into plugins in this repository's plugin marke
 |--------|-------|--------------|
 | `mstack` | [`capture`](./mstack/skills/capture/) | Turns a running app into a screen recording, a screenshot, or a before/after comparison. When you are working on a pull request, it checks the result and attaches it to the description without asking first. Say "do not attach" to keep the file on your machine. Its instructions and captions are in Japanese. |
 | `mstack` | [`pr-summary`](./mstack/skills/pr-summary/) | Lists every open pull request you authored, grouped by what each one waits on, with stacks in order from the bottom and a one-line status under each. It reads the repository you are in, or each `--repo OWNER/NAME` you pass, and never writes to GitHub. Its output is in Japanese. |
+| `mstack` | [`add-pr-supplements`](./mstack/skills/add-pr-supplements/) | Writes supplement comments in a pull request's conversation, one per topic, so a reviewer sees why each change was made and what was done. It covers only the commits since its last supplement and skips what the pull request already explains. It reads the diff, the commits, the comments, and, when it finds them, Claude Code and Codex sessions on the branch and Orca items linked to the pull request. By default it only shows drafts; it posts only when the project's settings say so. |
 | `mstack` | [`add-formal-verification-oracle`](./mstack/skills/add-formal-verification-oracle/) | Uses a TLA+ model that pstack's `/create-formal-verification-skill` wrote as the test oracle for the real code. It writes a test that runs the code in random scenarios, records each step in the model's words, and asks TLC whether the model can take the same steps. It also proves that broken copies of the code fail that test, sorts each difference into a bug in the code, a stale model, or a recording error, and turns the model's counterexamples into tests of the code. It never changes product code or the model. |
 | `mstack` | [`openai-image`](./mstack/skills/openai-image/) | Makes images from a text description, or edits local images, through the OpenAI Images API, and saves them as PNG files. It never overwrites a file. |
 | `mstack` | [`nano-banana`](./mstack/skills/nano-banana/) | Makes images from a text description, or edits local images, through the Nano Banana models in the Gemini API, and saves them as PNG files. It never overwrites a file. |
@@ -140,6 +141,8 @@ Outside Claude Code, write what you want in the same message as the skill name, 
 
 `pr-summary` needs Node.js 18.11 or later and `gh`, signed in with `gh auth login` to an account that can read the repositories.
 
+`add-pr-supplements` needs Node.js 18.11 or later and `gh`, signed in with `gh auth login` to an account that can read the repository, and that can comment on it if you turn posting on. It reads Orca items only when the `orca` command works.
+
 `add-formal-verification-oracle` needs a skill that `/create-formal-verification-skill` wrote with a TLA+ model, the command in it that runs TLC, and `java` (JDK 11 or later). The test it writes runs in the repository's own test command.
 
 `openai-image` and `nano-banana` need Node.js 18.11 or later and an API key. `openai-image` reads the key from `OPENAI_API_KEY` or the file `~/.config/mstack/openai-api-key`, and `nano-banana` from `GEMINI_API_KEY` or `~/.config/mstack/gemini-api-key`. If you keep the key in a file, run `chmod 600` on it so that only you can read it. The API's vendor bills each run to the account that owns the key.
@@ -147,3 +150,35 @@ Outside Claude Code, write what you want in the same message as the skill name, 
 ## Set up an app
 
 Write how to start the app, sign in with a stand-in, and load test data in `.agents/capture.md` in the app's repository. Copy [`mstack/skills/capture/app-template.md`](./mstack/skills/capture/app-template.md).
+
+## Set up PR supplements
+
+`add-pr-supplements` reads a project's writing rules from `.agents/pr-supplements.md` at the root of the folder you start the agent in, or from the file you pass with `--config`. In a pstack-out-of-tree wrapper, put the file in the wrapper, since the agent starts at its root. Without the file, the skill shows drafts in the language of the pull request.
+
+The frontmatter holds only `mode`: `draft` (the default) shows the drafts in the conversation and writes nothing to GitHub, and `post` posts them with `gh`. Write everything else in the body: the language, the tone, how to open, and the topics to avoid. An example for a made-up team:
+
+```markdown
+---
+mode: draft
+---
+
+- Write in Japanese, in the polite desu/masu form.
+- Open with why the change was made, then what was done.
+- Soften claims: say what the change is meant to do, not that it fixes everything.
+- Do not mention the internal deploy tool; the reviewers do not use it.
+```
+
+The skill always works out the trigger before what was done, links the trigger, uses a trigger only if it came before the change, and says "previously" only about the base branch.
+
+### How the skill knows what it covered
+
+The first line of each supplement is a permalink pinned to the head commit, and nothing else. The newest conversation comment by your `gh` account whose first line is such a link is the last supplement, and its commit is where the next run starts. If a rebase removed that commit, the next run covers the whole pull request again and skips what earlier supplements already explain. Nothing else marks a supplement.
+
+### Agent sessions
+
+The skill reads user and assistant messages from sessions that name the pull request's URL, and from sessions in a checkout of its repository, or in a wrapper that holds one, that ran on its branch or name it:
+
+- Claude Code: `~/.claude/projects/*/*.jsonl` (or under `CLAUDE_CONFIG_DIR`).
+- Codex: `rollout-*.jsonl` under `~/.codex/sessions/` and `~/.codex/archived_sessions/` (or under `CODEX_HOME`). It skips compressed rollouts (`.zst`).
+
+It does not read Grok Build, OpenCode, or Antigravity sessions, because their documentation does not describe how a message is stored.
