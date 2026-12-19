@@ -6,7 +6,7 @@ codex:
   link_name: "Example"          # Name of Codex's Notion connector (check with notion_codex_adapter.py raw links notion)
   workspace_name: "Example Inc."  # That connector's workspace name. Empty skips the check
 
-notion:
+notion:                         # The data source needs a "Last edited time" property (hidden in every view is fine)
   data_source_id: "00000000-0000-0000-0000-000000000000"
   title_property: "Name"
   status_property: "Status"
@@ -15,6 +15,8 @@ notion:
   exclude_statuses:
     - Done
     - Canceled
+  url_properties:               # Properties read for GitHub issue URLs, besides the body (optional)
+    - "PR URL"
   # To filter on properties other than status, write include and exclude (both optional).
   # List values per property name; "" means empty. A property with several values (such as a
   # multi-select) matches when any of its values is in the list.
@@ -26,14 +28,14 @@ notion:
   #   Priority:
   #     - ""                    # Skip tickets with no priority
 
-repository: "example-org/example-app"   # Repository to fix (gh's OWNER/REPO)
+repository: "example-org/example-app"   # Repository to fix (gh's OWNER/REPO); only its issues become tasks
 state_dir: "state/aerosmith"  # Relative to the bot's home
-max_parallel_workers: 2         # Reproduce-and-fix workers that run at once. Extra tickets wait as queued and start oldest first
+max_parallel_workers: 2         # Bundle workers that run at once. Extra bundles wait as queued and start oldest first
 
-# Labels for tickets and what each does. Omit this to get the four below as defaults. Write it to use only the labels you write.
+# Labels for tasks and what each does. Omit this to get the four below as defaults. Write it to use only the labels you write.
 # description is what Jev and the agent read to pick a label. action is one of:
-#   fix:     queue for reproduction; a worker reproduces twice with /capture, fixes, confirms, and opens a PR
-#   improve: queue for reproduction; a worker records the current behavior, changes it, records the result, and opens a PR
+#   fix:     open the task for a bundle; a worker reproduces twice with /capture, fixes, confirms, and puts it in the PR
+#   improve: open the task for a bundle; a worker records the current behavior, changes it, records the result, and puts it in the PR
 #   skip:    record only (no item and no write to Notion)
 # The descriptions below are the defaults from scripts/aerosmith.py, kept in Japanese as Jev receives them.
 # labels:
@@ -50,7 +52,7 @@ max_parallel_workers: 2         # Reproduce-and-fix workers that run at once. Ex
 #     description: "コードを変えることが目的でないもの: 検証、計測、調査、手作業や運用の作業、設定や構成の変更、データの修正、調整・連絡"
 #     action: skip
 
-jev:                            # Have Jev (typesafe's judging model) label tickets in the precheck
+jev:                            # Have Jev (typesafe's judging model) label new tickets' body tasks in the precheck
   enabled: false                # When true, new tickets' titles and bodies are sent to typesafe
   api_key_file: "~/.config/typesafe/api-key"   # File that holds the API key. When true and no key is here, the precheck stops
   timeout_seconds: 15           # Past this, the ticket stays unclassified and the agent picks
