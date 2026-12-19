@@ -9,12 +9,12 @@ An Automation in which an Orca Bot takes the work on the tickets assigned to you
 Like the stand Aerosmith, whose carbon dioxide radar finds its targets, it finds the tickets that are yours.
 
 - A precheck (no LLM) reads the whole list of your tickets on a schedule, with each ticket's last edit time. It reads the body only of a ticket that is new or was edited since, and turns each GitHub issue of the configured repository that the body or a URL property names into a task. A new ticket also gets a task for its body. A task added to an existing ticket, such as an issue linked when its PR merged, is found the same way.
-- The Automation's agent wakes only when there is work to do. It follows `skills/aerosmith/SKILL.md`: it gives each task one label ([Labels](#labels)), puts a ticket's open tasks in a bundle, and has a worker settle the bundle in one draft PR, reproducing, fixing, and recording before and after as each task's label says.
+- The Automation's agent wakes only when there is work to do. It follows `skills/aerosmith/SKILL.md`: it gives each task one label ([Labels](#labels)) and a goal, the PR that caused it ([Goals](#goals)), puts the open tasks of one goal in a bundle, and has a worker settle the bundle in one PR, reproducing, fixing, and recording before and after as each task's label says.
 - At most `max_parallel_workers` bundle workers (default 2) run at once. Each worker's `/capture` starts a browser, so the limit keeps the machine responsive. Bundles over the limit wait as queued and start oldest first when a worker frees up.
-- An Orca item is created only for a ticket whose bundle starts, and for a precheck stop. The agent never asks the owner how to classify a task.
-- For each bundle a worker settles, the agent adds one heading at the end of the ticket body that names the bundle's tasks, with before-and-after images or videos and the PR link. It never changes the original body.
+- An Orca item is created only for a ticket whose bundle starts or whose task's goal the agent cannot tell, and for a precheck stop. The agent never asks the owner how to classify a task.
+- For each bundle a worker settles, the agent adds one heading at the end of the body of each of its tickets that names the bundle's tasks, with before-and-after images or videos and the PR link. It never changes the original body.
 
-The bot connects to Notion through Codex's Notion connector, without running a model (`../../lib/codex_connector`). It can call only `notion.fetch`, `notion.query-data-sources`, `notion.notion-get-version-changes`, `notion.notion-update-page`, and `notion.notion-create-file-upload`. The only write is an append (`insert_content`) to the end of the body of a ticket whose bundle has a running worker, at most once per run of that bundle. Images and videos (20 MiB each at most; any other file is refused) are uploaded to Notion with `notion-create-file-upload` and placed in the append. An append that contains tags that move pages or databases (such as `<page>`) is also refused.
+The bot connects to Notion through Codex's Notion connector, without running a model (`../../lib/codex_connector`). It can call only `notion.fetch`, `notion.query-data-sources`, `notion.notion-get-version-changes`, `notion.notion-update-page`, and `notion.notion-create-file-upload`. The only write is an append (`insert_content`) to the end of the body of a ticket while a bundle holding a task of it has a running worker, at most once per run of that bundle for each ticket. Images and videos (20 MiB each at most; any other file is refused) are uploaded to Notion with `notion-create-file-upload` and placed in the append. An append that contains tags that move pages or databases (such as `<page>`) is also refused.
 
 ## Tickets, tasks, and bundles
 
@@ -22,26 +22,52 @@ The bot connects to Notion through Codex's Notion connector, without running a m
 |---|---|---|
 | Ticket | A Notion page you track. aerosmith holds its tasks | The page's 32-hex id |
 | Task | One piece of work: the ticket's body, or one issue of `repository` named in the body or in a `notion.url_properties` property | `<ticket>#body`, or `OWNER/REPO#N` (lowercase) |
-| Bundle | The tasks one worker settles in one PR | `<ticket>-b<n>` |
+| Goal | The PR that caused a task (the goal PR), or, when none did, the task's ticket. A body task's goal is its ticket | `pr#N`, or the ticket's id |
+| Bundle | The tasks of one goal that one worker settles in one PR. It may hold tasks of several tickets | `<goal>-b<n>` |
 
 - An issue is one task even when several tickets name it; the first ticket that names it holds it. An issue of another repository and a PR URL never become tasks.
 - An issue that is closed before work starts becomes `closed` and is never worked on.
-- `state.py route` puts a ticket's open tasks in a new bundle when the ticket has no open bundle, or in its queued bundle that has not started. When a bundle of the ticket runs or its PR is open, `merge` in the config says, by the PR's state, whether new tasks join it or the agent asks you first ([Adding to an open PR](#adding-to-an-open-pr)). Once that PR merges or closes, new tasks go to a new bundle and a new PR.
+- `state.py route` puts a goal's open tasks in a new bundle when the goal has no open bundle, or in its queued bundle that has not started. When a bundle of the goal runs or its PR is open, `merge` in the config says, by the PR's state, whether new tasks join it or the agent asks you first ([Adding to an open PR](#adding-to-an-open-pr)). Once that PR merges or closes, new tasks go to a new bundle and a new PR.
+- A task with no goal yet waits (`awaiting_target`) while the agent asks you for it. Only that task waits.
 - The precheck follows each bundle's PR. When it merges, its tasks are merged. When it closes without merging, its tasks stop and the agent says so on the ticket's item; `state.py reopen-task <task>` opens one again.
-- A worker reports which tasks its PR holds. With a PR, the tasks it left out open again for a later bundle, and one left out twice stops. Without a PR, the bundle and its tasks stop, but those the report lists as left.
+- A worker reports which tasks its PR holds. With a PR, the tasks it left out open again for a later bundle, and one left out twice stops. Without a PR, the bundle and its tasks stop, but those the report lists as left. A task the worker found under the wrong goal (`retarget` in the report) opens again with no goal, and the agent asks you for it.
 - A ticket that is no longer assigned to you, or is in a status in `notion.exclude_statuses`, is left alone. Its tasks are neither labeled nor routed.
 
 The precheck stores this in `state/aerosmith/state.json`, which the baseline creates.
 
+### Goals
+
+An issue is fixed in the PR of its goal, so issues that follow up on one change land together, apart from the other work on the same ticket.
+
+| Goal | Where its tasks go |
+|---|---|
+| An open goal PR | That PR itself (`join_target`), under `merge` for its state, the same as [Adding to an open PR](#adding-to-an-open-pr). When someone other than the `gh` user wrote it, the agent always asks first |
+| A merged goal PR | A new PR on the branch the goal PR landed on: its base while that branch exists, else the base of the PR that branch was the head of, down the stack, else the default branch. Never a PR stacked on the goal PR |
+| A goal PR closed without merging | Nowhere. The agent asks you for another goal |
+| A ticket | A new PR on the default branch, one bundle per ticket |
+
+How the goal is found, in order:
+
+1. The precheck (no LLM) gathers candidates for each issue: the PRs its body and comments name (`#N`, `OWNER/REPO#N`, or a URL), and the PRs that mention it (cross-references in its timeline). It leaves out the PRs that close the issue (closing keywords and Development links) and aerosmith's own PRs.
+2. The agent reads the candidates and picks the one that caused the issue (`--source candidates`).
+3. With no candidate that did, the agent follows the git history of the files the issue names to the PRs that changed them (`--source inferred`), or decides there is no goal PR (the ticket).
+4. When it cannot tell, it asks you on the ticket's item (`--source owner`).
+
+The worker confirms the goal with `git blame` before it fixes anything, and writes the goal PR and the agent's evidence in the PR description.
+
+A deadline, such as fixing something before a change that enables it ships, is kept by merge order. When the issue says so, the agent records the PRs the fix must merge before (`before`). The worker states it at the top of the PR description, and if one of those PRs merges first, the agent says so once on the ticket's item (`order_broken`).
+
+A change of a different kind of risk, such as a migration, goes in the same PR as its own commit.
+
 ### Adding to an open PR
 
-| PR state of the ticket's open bundle | Default | `auto` | `ask` |
+| PR state of the goal's open bundle, or of the open goal PR | Default | `auto` | `ask` |
 |---|---|---|---|
 | `draft` (also a running bundle with no PR yet) | `auto` | Running worker: the agent hands it the tasks. Worker done: the bundle is queued again, and a new worker adds the tasks to the same PR | The agent asks on the ticket's item whether to put the tasks in that PR or a new one |
 | `review` (open, not a draft, not approved) | `ask` | Same as above | Same as above |
 | `approved` | `ask` | Same as above | Same as above |
 
-The agent asks once per open bundle and records your answer with `state.py answer <ticket> merge|new`; the next run follows it. While it waits for the answer, it does not wake for that ticket. If the PR merges or closes first, the tasks go to a new bundle.
+`auto` applies only to a PR the `gh` user wrote; for anyone else's, the agent asks. The agent asks once per PR and records your answer with `state.py answer <goal> merge|new`; the next run follows it. `new` for an open goal PR makes a new PR on its head branch. While it waits for the answer, it does not wake for that goal. If the PR merges or closes first, the tasks go to a new bundle.
 
 ### How a change is found
 
@@ -73,7 +99,7 @@ Put the API key in `jev.api_key_file` (default `~/.config/typesafe/api-key`). If
 
 - Python 3 (standard library only)
 - Codex CLI, logged in under the `CODEX_HOME` the bot uses, with Notion connected.
-- The Orca CLI (`orca`) and the GitHub CLI (`gh`), logged in. The precheck reads issue and PR states with `gh`.
+- The Orca CLI (`orca`) and the GitHub CLI (`gh`), logged in as you. The precheck reads issues, their comments and timelines, PRs, and branches with `gh`, and treats a PR whose author is the `gh` user as yours.
 - A "Last edited time" property (type `last_edited_time`) on the ticket database. It may stay hidden in every view. Without it the precheck stops with exit code 16, and the agent asks you once to add it.
 
 ## Install
@@ -139,7 +165,7 @@ When it stops with 10 or above, the reason stays in `state/aerosmith/stop.json`.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `merge.draft`, `merge.review`, `merge.approved` | `auto`, `ask`, `ask` | Whether a new task joins the ticket's open bundle by itself (`auto`) or after you answer (`ask`), by its PR's state ([Adding to an open PR](#adding-to-an-open-pr)) |
+| `merge.draft`, `merge.review`, `merge.approved` | `auto`, `ask`, `ask` | Whether a new task joins the goal's open bundle, or the open goal PR, by itself (`auto`) or after you answer (`ask`), by its PR's state ([Adding to an open PR](#adding-to-an-open-pr)) |
 | `max_parallel_workers` | 2 | How many bundle workers run at once. While the limit is reached, bundles wait as queued and start oldest first on the next run after a worker finishes. `workers` in `pending.json` shows how many are running, how many are waiting, and how many can start now |
 | `notion.url_properties` | none | Properties whose values are read for issue URLs, besides the body |
 | `notion.include` | none | A list of values per property name. Picks up only tickets that have one of the listed values in every property given |
