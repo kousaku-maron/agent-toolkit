@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""The state of aerosmith, for the Automation agent.
+"""The state of aerosmith, for the Automation agent: tickets, their tasks, and the bundles workers settle.
 
-    state.py [--home DIR] claim                                   pending.json -> processing.json, printed
-    state.py [--home DIR] mark <id> in_progress|done|stopped [--item N]
-    state.py [--home DIR] label <id> [<label>]                    acts on the ticket's label: fix and improve
-                                                                  queue it for a worker, skip records it skipped.
-                                                                  <label> only when precheck left it unlabeled
-    state.py [--home DIR] next                                    starts the oldest queued ticket if a slot is free
-    state.py [--home DIR] release                                 deletes processing.json
-    state.py [--home DIR] ack-stop                                the owner has been told about stop.json
-    state.py [--home DIR] unreported-stop                         exit 0 when stop.json is not reported yet
+    state.py [--home DIR] claim                          pending.json -> processing.json, printed
+    state.py [--home DIR] label <task> [<label>]         labels an unlabeled task: fix and improve open it for a
+                                                         bundle, skip records it skipped. <label> only when Jev
+                                                         left it unlabeled
+    state.py [--home DIR] stop-task <task> <reason>      a task not to work on (a stop condition holds)
+    state.py [--home DIR] reopen-task <task>             a stopped task, open again (the owner asked)
+    state.py [--home DIR] route                          puts every ticket's open tasks in a bundle; prints where
+    state.py [--home DIR] next                           starts the oldest queued bundle if a slot is free
+    state.py [--home DIR] started <bundle> --item N --dispatch D   records the worker of a bundle `next` started
+    state.py [--home DIR] done <bundle> --report FILE    the worker's report: {"pr", "handled", "left", "reason"}
+    state.py [--home DIR] stop <bundle> <reason>         stops a bundle and its tasks
+    state.py [--home DIR] release                        deletes processing.json
+    state.py [--home DIR] ack-stop                       the owner has been told about stop.json
+    state.py [--home DIR] unreported-stop                exit 0 when stop.json is not reported yet
     state.py [--home DIR] show
 """
 import json
@@ -21,144 +26,203 @@ import aerosmith
 USAGE = __doc__.split("\n\n", 1)[1]
 
 
+def emit(data):
+    print(json.dumps(data, ensure_ascii=False))
+    return 0
+
+
+def fail(message):
+    print(message, file=sys.stderr)
+    return 1
+
+
 def claim(state):
     try:
         os.replace(state.pending, state.processing)
     except FileNotFoundError:
-        print("nothing pending", file=sys.stderr)
-        return 1
+        return fail("nothing pending")
     os.utime(state.processing)
     with open(state.processing, encoding="utf-8") as f:
         sys.stdout.write(f.read())
     return 0
 
 
-def snapshot(state, ticket_id):
-    """The ticket as processing.json has it, with the label precheck gave a new ticket, or None."""
-    batch = aerosmith.read_json(state.processing) or {}
-    candidates = batch.get("new", []) + [c["ticket"] for c in batch.get("changed", []) if c.get("ticket")]
-    for t in candidates:
-        if aerosmith.normalize_id(t.get("id", "")) == ticket_id:
-            return dict(aerosmith.Ticket.from_dict(t).to_dict(), label=t.get("label"))
-    return None
+def task_of(ledger, raw):
+    """(id, task) or raises SystemExit."""
+    for key in (raw, raw.lower()):
+        if key in ledger["tasks"]:
+            return key, ledger["tasks"][key]
+    raise SystemExit(fail(f"{raw} is not a task (state.py show lists them)"))
 
 
-def split_item(args):
-    """(item or None, the other args), or raises SystemExit on a bad --item."""
-    if "--item" not in args:
-        return None, args
-    i = args.index("--item")
-    value = args[i + 1] if i + 1 < len(args) else ""
-    if not value.isdigit():
-        raise SystemExit(aerosmith.usage_exit("--item needs a number"))
-    return int(value), args[:i] + args[i + 2:]
+def bundle_of(ledger, bid, *states):
+    b = ledger["bundles"].get(bid)
+    if b is None:
+        raise SystemExit(fail(f"{bid} is not a bundle"))
+    if states and b["state"] not in states:
+        raise SystemExit(fail(f"{bid} is {b['state']}, not {' or '.join(states)}"))
+    return b
 
 
-def mark(state, args):
-    item, args = split_item(args)
-    if len(args) != 2 or args[1] not in aerosmith.OUTCOMES:
-        return aerosmith.usage_exit(USAGE)
-    ticket_id, outcome = aerosmith.normalize_id(args[0]), args[1]
-    if not ticket_id:
-        return aerosmith.usage_exit(f"{args[0]}: not a Notion page id or URL")
-    processed = aerosmith.read_json(state.processed, {}) or {}
-    record = processed.get(ticket_id, {})
-    snap = snapshot(state, ticket_id)
-    if snap is None and not record:
-        print(f"{ticket_id} is neither in processing.json nor in processed.json", file=sys.stderr)
-        return 1
-    if snap:
-        record = dict(record, **{k: snap[k] for k in ("title", "url", "status", "assignees")})
-        if snap["label"]:
-            record["label"] = snap["label"]
-    record.update(outcome=outcome, item=item if item is not None else record.get("item"), updated=aerosmith.now_iso())
-    if outcome != aerosmith.IN_PROGRESS:
-        record.pop("worker", None)
-    processed[ticket_id] = record
-    aerosmith.write_json(state.processed, processed)
-    print(f"{ticket_id}: {outcome}")
-    return 0
-
-
-def in_progress_record(processed, raw_id):
-    """(id, record) of an in_progress ticket, or raises SystemExit."""
-    ticket_id = aerosmith.normalize_id(raw_id)
-    record = processed.get(ticket_id) if ticket_id else None
-    if not record or record.get("outcome") != aerosmith.IN_PROGRESS:
-        print(f"{raw_id} is not an in_progress ticket (state.py mark <id> in_progress first)", file=sys.stderr)
-        raise SystemExit(1)
-    return ticket_id, record
-
-
-def label(home, state, args):
+def label(home, state, ledger, args):
     if len(args) not in (1, 2):
         return aerosmith.usage_exit(USAGE)
-    try:
-        cfg = aerosmith.load_config(home)
-    except aerosmith.ConfigError as e:
-        print(e, file=sys.stderr)
-        return 10
-    processed = aerosmith.read_json(state.processed, {}) or {}
-    ticket_id, record = in_progress_record(processed, args[0])
+    cfg = aerosmith.load_config(home)
+    tid, task = task_of(ledger, args[0])
     given = args[1] if len(args) == 2 else None
-    name = record.get("label")
-    if name and given and given != name:
-        print(f"{ticket_id} is labeled {name}; only an unlabeled ticket takes a label from the agent", file=sys.stderr)
-        return 1
-    name = name or given
-    lab = cfg.label(name) if name else None
+    if task["state"] != aerosmith.UNLABELED:
+        return fail(f"{tid} is {task['state']}" + (f" and labeled {task['label']}" if task.get("label") else "")
+                    + "; only an unlabeled task takes a label")
+    lab = cfg.label(given) if given else None
     if lab is None:
         names = ", ".join(lab.name for lab in cfg.labels)
-        print(f"{ticket_id}: pick one of the labels: {names}" if not name else f"{name} is not a label ({names})",
-              file=sys.stderr)
-        return 1
-    if record.get("worker"):
-        print(f"{ticket_id}: already {record['worker']['state']}", file=sys.stderr)
-        return 1
-    record.update(label=lab.name, action=lab.action, updated=aerosmith.now_iso())
-    if lab.action == aerosmith.SKIP:
-        record.update(outcome=aerosmith.SKIPPED)
-    else:
-        seq = 1 + max((r["worker"]["seq"] for r in processed.values() if r.get("worker")), default=0)
-        record["worker"] = {"state": aerosmith.QUEUED, "seq": seq, "queued_at": aerosmith.now_iso()}
-    aerosmith.write_json(state.processed, processed)
-    print(json.dumps({"id": ticket_id, "label": lab.name, "action": lab.action,
-                      "outcome": record["outcome"], "worker": (record.get("worker") or {}).get("state")}))
-    return 0
+        return fail(f"{tid}: pick one of the labels: {names}" if not given else f"{given} is not a label ({names})")
+    task.update(label=lab.name, action=lab.action,
+                state=aerosmith.SKIPPED if lab.action == aerosmith.SKIP else aerosmith.OPEN)
+    aerosmith.write_json(state.ledger, ledger)
+    return emit({"id": tid, "label": lab.name, "action": lab.action, "state": task["state"]})
 
 
-def next_worker(home, state):
-    """Marks the oldest queued ticket running and prints it; exit 1 when none is queued or no slot is free."""
-    try:
-        limit = aerosmith.load_config(home).max_parallel_workers
-    except aerosmith.ConfigError as e:
-        print(e, file=sys.stderr)
-        return 10
-    processed = aerosmith.read_json(state.processed, {}) or {}
-    running, queued = aerosmith.workers(processed, aerosmith.RUNNING), aerosmith.workers(processed, aerosmith.QUEUED)
+def stop_task(state, ledger, args):
+    if len(args) != 2:
+        return aerosmith.usage_exit(USAGE)
+    tid, task = task_of(ledger, args[0])
+    if task["state"] not in (aerosmith.UNLABELED, aerosmith.OPEN):
+        return fail(f"{tid} is {task['state']}; stop its bundle instead (state.py stop <bundle> <reason>)")
+    task.update(state=aerosmith.STOPPED, reason=args[1])
+    aerosmith.write_json(state.ledger, ledger)
+    return emit({"id": tid, "state": task["state"]})
+
+
+def reopen_task(state, ledger, args):
+    if len(args) != 1:
+        return aerosmith.usage_exit(USAGE)
+    tid, task = task_of(ledger, args[0])
+    if task["state"] != aerosmith.STOPPED:
+        return fail(f"{tid} is {task['state']}; only a stopped task opens again")
+    task.update(state=aerosmith.OPEN if task.get("label") else aerosmith.UNLABELED, bundle=None, reason=None)
+    aerosmith.write_json(state.ledger, ledger)
+    return emit({"id": tid, "state": task["state"]})
+
+
+def route(home, state, ledger):
+    """Puts each ticket's open tasks where route_plan says; prints one line per ticket with open tasks."""
+    cfg = aerosmith.load_config(home)
+    now = aerosmith.now_iso()
+    out = []
+    for ticket_id in sorted(ledger["tickets"]):
+        plan = aerosmith.route_plan(cfg, ledger, ticket_id)
+        if not plan["tasks"]:
+            continue
+        if plan["to"] == aerosmith.NEW:
+            plan["bundle"] = aerosmith.new_bundle(ledger, ticket_id, plan["tasks"], now)
+        elif plan["to"] == aerosmith.QUEUE:
+            aerosmith.join_bundle(ledger, plan["bundle"], plan["tasks"])
+        out.append(dict(plan, ticket=ticket_id))
+    aerosmith.write_json(state.ledger, ledger)
+    return emit({"routes": out})
+
+
+def bundle_view(ledger, bid):
+    b = ledger["bundles"][bid]
+    ticket = ledger["tickets"][b["ticket"]]
+    tasks = [dict({k: ledger["tasks"][t][k] for k in ("kind", "ref", "title", "label", "action")}, id=t)
+             for t in b["tasks"] if ledger["tasks"][t]["state"] == aerosmith.BUNDLED]
+    return {"bundle": bid, "ticket": b["ticket"], "url": ticket.get("url", ""), "title": ticket.get("title", ""),
+            "item": ticket.get("item"), "run": b["run"], "pr": b["pr"], "tasks": tasks}
+
+
+def next_bundle(home, state, ledger):
+    """Marks the oldest queued bundle running and prints it; exit 1 when none is queued or no slot is free."""
+    limit = aerosmith.load_config(home).max_parallel_workers
+    running, queued = (aerosmith.bundles(ledger, (aerosmith.RUNNING,)),
+                       aerosmith.bundles(ledger, (aerosmith.QUEUED,)))
     if not queued:
-        print("no ticket is queued", file=sys.stderr)
-        return 1
+        return fail("no bundle is queued")
     if len(running) >= limit:
-        print(f"all {limit} worker slots are busy; {len(queued)} queued", file=sys.stderr)
-        return 1
-    ticket_id, record = queued[0]
-    record["worker"] = dict(record["worker"], state=aerosmith.RUNNING, started_at=aerosmith.now_iso())
-    record["updated"] = aerosmith.now_iso()
-    aerosmith.write_json(state.processed, processed)
-    print(json.dumps({"id": ticket_id, "title": record.get("title", ""), "url": record.get("url", ""),
-                      "item": record.get("item"), "label": record.get("label"), "action": record.get("action")},
-                     ensure_ascii=False))
-    return 0
+        return fail(f"all {limit} worker slots are busy; {len(queued)} queued")
+    bid, b = queued[0]
+    b.update(state=aerosmith.RUNNING, dispatch=None, started_at=aerosmith.now_iso())
+    aerosmith.write_json(state.ledger, ledger)
+    return emit(bundle_view(ledger, bid))
+
+
+def started(state, ledger, args):
+    if len(args) != 5 or args[1] != "--item" or not args[2].isdigit() or args[3] != "--dispatch" or not args[4]:
+        return aerosmith.usage_exit(USAGE)
+    b = bundle_of(ledger, args[0], aerosmith.RUNNING)
+    b["dispatch"] = args[4]
+    ledger["tickets"][b["ticket"]]["item"] = int(args[2])
+    aerosmith.write_json(state.ledger, ledger)
+    return emit({"bundle": args[0], "item": int(args[2]), "dispatch": args[4]})
+
+
+def read_report(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            report = json.load(f)
+    except (OSError, ValueError) as e:
+        raise SystemExit(fail(f"cannot read the report {path}: {e}")) from None
+    if not isinstance(report, dict):
+        raise SystemExit(fail("the report must be a JSON object"))
+    return report
+
+
+def done(state, ledger, args):
+    """With a PR: the handled tasks are in it, and every other task of the bundle is open again for the next
+    bundle. Without one: the bundle stopped, and its tasks with it, but those the report lists as left."""
+    if len(args) != 3 or args[1] != "--report":
+        return aerosmith.usage_exit(USAGE)
+    bid = args[0]
+    b = bundle_of(ledger, bid, aerosmith.RUNNING)
+    report = read_report(args[2])
+    handled, left = set(report.get("handled") or []), set(report.get("left") or [])
+    pr = report.get("pr")
+    reason = report.get("reason") or "the worker opened no PR"
+    kept = []
+    for tid in b["tasks"]:
+        task = ledger["tasks"][tid]
+        if task["state"] not in (aerosmith.BUNDLED, aerosmith.IN_PR):
+            continue
+        if pr and (tid in handled or task["state"] == aerosmith.IN_PR):
+            task["state"] = aerosmith.IN_PR
+            kept.append(tid)
+        elif pr or tid in left:
+            task.update(state=aerosmith.OPEN, bundle=None)
+        else:
+            task.update(state=aerosmith.STOPPED, reason=reason)
+            kept.append(tid)
+    b["tasks"] = kept
+    if pr:
+        b.update(state=aerosmith.PR_OPEN, pr=dict(b.get("pr") or {}, url=pr, state=(b.get("pr") or {}).get("state")),
+                 dispatch=None)
+    else:
+        b.update(state=aerosmith.BUNDLE_STOPPED, reason=reason, dispatch=None)
+    aerosmith.write_json(state.ledger, ledger)
+    return emit({"bundle": bid, "state": b["state"], "item": ledger["tickets"][b["ticket"]].get("item"),
+                 "tasks": {t: ledger["tasks"][t]["state"] for t in sorted(handled | left | set(kept))
+                           if t in ledger["tasks"]}})
+
+
+def stop(state, ledger, args):
+    if len(args) != 2:
+        return aerosmith.usage_exit(USAGE)
+    b = bundle_of(ledger, args[0], *aerosmith.OPEN_BUNDLE_STATES)
+    for tid in b["tasks"]:
+        if ledger["tasks"][tid]["state"] in (aerosmith.BUNDLED, aerosmith.IN_PR):
+            ledger["tasks"][tid].update(state=aerosmith.STOPPED, reason=args[1])
+    b.update(state=aerosmith.BUNDLE_STOPPED, reason=args[1], dispatch=None)
+    aerosmith.write_json(state.ledger, ledger)
+    return emit({"bundle": args[0], "state": b["state"]})
 
 
 def ack_stop(state):
-    stop = aerosmith.read_json(state.stop)
-    if not stop:
+    stop_file = aerosmith.read_json(state.stop)
+    if not stop_file:
         print("no stop to acknowledge")
         return 0
-    aerosmith.write_json(state.stop, dict(stop, reported=True))
-    print(f"acknowledged: {stop.get('message')}")
+    aerosmith.write_json(state.stop, dict(stop_file, reported=True))
+    print(f"acknowledged: {stop_file.get('message')}")
     return 0
 
 
@@ -170,27 +234,36 @@ def main(argv):
     cmd, args = rest[0], rest[1:]
     if cmd == "claim" and not args:
         return claim(state)
-    if cmd == "mark":
-        return mark(state, args)
-    if cmd == "label":
-        return label(home, state, args)
-    if cmd == "next" and not args:
-        return next_worker(home, state)
     if cmd == "release" and not args:
         aerosmith.remove(state.processing)
         return 0
     if cmd == "ack-stop" and not args:
         return ack_stop(state)
     if cmd == "unreported-stop" and not args:
-        stop = aerosmith.read_json(state.stop)
-        return 0 if stop and not stop.get("reported") else 1
+        stop_file = aerosmith.read_json(state.stop)
+        return 0 if stop_file and not stop_file.get("reported") else 1
     if cmd == "show" and not args:
         print(json.dumps({name: aerosmith.read_json(getattr(state, name))
-                          for name in ("baseline", "processed", "pending", "processing", "stop")},
-                         ensure_ascii=False, indent=2))
+                          for name in ("ledger", "pending", "processing", "stop")}, ensure_ascii=False, indent=2))
         return 0
-    return aerosmith.usage_exit(USAGE)
-
+    commands = {"label": lambda: label(home, state, ledger, args),
+                "route": lambda: route(home, state, ledger) if not args else aerosmith.usage_exit(USAGE),
+                "next": lambda: next_bundle(home, state, ledger) if not args else aerosmith.usage_exit(USAGE),
+                "stop-task": lambda: stop_task(state, ledger, args),
+                "reopen-task": lambda: reopen_task(state, ledger, args),
+                "started": lambda: started(state, ledger, args),
+                "done": lambda: done(state, ledger, args),
+                "stop": lambda: stop(state, ledger, args)}
+    if cmd not in commands:
+        return aerosmith.usage_exit(USAGE)
+    ledger = aerosmith.read_ledger(state)
+    if ledger is None:
+        return fail("no state.json yet; record the baseline first (precheck.py --baseline)")
+    try:
+        return commands[cmd]()
+    except aerosmith.ConfigError as e:
+        print(e, file=sys.stderr)
+        return 10
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

@@ -1,4 +1,4 @@
-"""Behavior of aerosmith against a fake Codex app-server (tests/fake_codex.py).
+"""Behavior of aerosmith against a fake Codex app-server (tests/fake_codex.py) and a fake gh (tests/fake_gh.py).
 
 Every test runs the real scripts as subprocesses in a temporary bot home and asserts exit codes,
 state files, and output. Run: python3 -m unittest discover -s tests (tests/test-aerosmith.sh).
@@ -18,12 +18,27 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 AUTOMATION = os.path.dirname(HERE)
 SCRIPTS = os.path.join(AUTOMATION, "scripts")
 FAKE = os.path.join(HERE, "fake_codex.py")
+FAKE_GH = os.path.join(HERE, "fake_gh.py")
 
 DS = "00000000-0000-0000-0000-000000000000"
 OWNER = "00000000-0000-0000-0000-000000000001"
 OTHER = "00000000-0000-0000-0000-000000000002"
 A, B, C, D, E = ("a" * 32, "b" * 32, "c" * 32, "d" * 32, "e" * 32)
 F, G, H = ("f" * 32, "1" * 32, "2" * 32)
+REPO = "example-org/example-app"
+T0 = "2026-12-01T00:00:00.000Z"
+
+
+def issue(n, repo=REPO):
+    return f"https://github.com/{repo}/issues/{n}"
+
+
+def key(n):
+    return f"{REPO}#{n}"
+
+
+def body(ticket):
+    return f"{ticket}#body"
 
 
 def base_config():
@@ -31,8 +46,8 @@ def base_config():
         "codex": {"home": "", "link_name": "Example", "workspace_name": "Example Inc."},
         "notion": {"data_source_id": DS, "title_property": "Name", "status_property": "Status",
                    "assignee_property": "Assignee", "assignee_user_id": OWNER,
-                   "exclude_statuses": ["Done", "Canceled"]},
-        "repository": "example-org/example-app",
+                   "exclude_statuses": ["Done", "Canceled"], "url_properties": ["Links"]},
+        "repository": REPO,
         "state_dir": "state/aerosmith",
         "adapter": "",
     }
@@ -41,21 +56,24 @@ def base_config():
 def to_yaml(value, indent=0):
     pad = " " * indent
     lines = []
-    for key, v in value.items():
+    for k, v in value.items():
         if isinstance(v, dict):
-            lines.append(f"{pad}{key}:  # a comment")
+            lines.append(f"{pad}{k}:  # a comment")
             lines.append(to_yaml(v, indent + 2))
         elif isinstance(v, list):
-            lines.append(f"{pad}{key}:")
+            lines.append(f"{pad}{k}:")
             lines += [f"{pad}  - {item}" for item in v]
         else:
-            lines.append(f'{pad}{key}: "{v}"')
+            lines.append(f'{pad}{k}: "{v}"')
     return "\n".join(lines)
 
 
-def row(rid, status="Todo", assignees=(OWNER,), title=None, inside=True, props=None):
-    return {"id": rid, "title": title or f"ticket {rid[0]}", "status": status, "assignees": list(assignees),
-            "in_data_source": inside, "props": props or {}}
+def row(rid, status="Todo", assignees=(OWNER,), title=None, inside=True, props=None, text=None, edited=T0):
+    r = {"id": rid, "title": title or f"ticket {rid[0]}", "status": status, "assignees": list(assignees),
+         "in_data_source": inside, "props": props or {}, "edited": edited}
+    if text is not None:
+        r["body"] = text
+    return r
 
 
 def base_fixture():
@@ -63,7 +81,7 @@ def base_fixture():
         "links": [{"link_id": "link-1", "link_name": "Example", "profile_workspace_name": "Example Inc."}],
         "data_source_id": DS,
         "schema": {"Name": "title", "Status": "status", "Assignee": "person", "Due": "date",
-                   "Priority": "select", "Tags": "multi_select"},
+                   "Priority": "select", "Tags": "multi_select", "Links": "url", "Edited": "last_edited_time"},
         "rows": [row(A), row(B, status="Done"), row(C, assignees=(OTHER,)), row(D, status="In progress"), row(E)],
         "history": "Status: Todo -> In progress",
     }
@@ -75,7 +93,15 @@ class BotHome(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.home)
         self.state = os.path.join(self.home, "state", "aerosmith")
         self.fixture = os.path.join(self.home, "fixture.json")
+        self.gh_fixture = os.path.join(self.home, "gh.json")
         self.log = os.path.join(self.home, "calls.jsonl")
+        self.gh_log = os.path.join(self.home, "gh-calls.jsonl")
+        self.bin = os.path.join(self.home, "bin")
+        os.makedirs(self.bin)
+        with open(os.path.join(self.bin, "gh"), "w") as f:
+            f.write(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_GH}" "$@"\n')
+        os.chmod(os.path.join(self.bin, "gh"), 0o755)
+        self.write_gh({})
         self.write_config(base_config())
         self.write_fixture(dict(base_fixture(), rows=[]))
         self.baseline()
@@ -96,14 +122,31 @@ class BotHome(unittest.TestCase):
         with open(self.fixture, "w") as f:
             json.dump(fx, f)
 
+    def write_gh(self, fx):
+        self.gh = fx
+        with open(self.gh_fixture, "w") as f:
+            json.dump(fx, f)
+
+    def set_pr(self, url, state="OPEN", draft=True, review=""):
+        prs = dict(self.gh.get("prs", {}), **{url: {"state": state, "isDraft": draft, "reviewDecision": review}})
+        self.write_gh(dict(self.gh, prs=prs))
+
     def edit_rows(self, **changes):
-        fx = self.fx
+        """Edits rows as a person would in Notion; the fixture on disk wins, since the fake writes appends to it."""
+        with open(self.fixture) as f:
+            fx = json.load(f)
         for r in fx["rows"]:
             r.update(changes.get(r["id"], {}))
         self.write_fixture(fx)
 
+    def fixture_row(self, rid):
+        with open(self.fixture) as f:
+            return next(r for r in json.load(f)["rows"] if r["id"] == rid)
+
     def run_script(self, name, *args, stdin=""):
-        env = dict(os.environ, CODEX_BIN=FAKE, FAKE_CODEX_FIXTURE=self.fixture, FAKE_CODEX_LOG=self.log)
+        env = dict(os.environ, CODEX_BIN=FAKE, FAKE_CODEX_FIXTURE=self.fixture, FAKE_CODEX_LOG=self.log,
+                   FAKE_GH_FIXTURE=self.gh_fixture, FAKE_GH_LOG=self.gh_log,
+                   PATH=self.bin + os.pathsep + os.environ.get("PATH", ""))
         cmd = ([os.path.join(SCRIPTS, name)] if name.endswith(".sh")
                else [sys.executable, os.path.join(SCRIPTS, name), "--home", self.home])
         return subprocess.run(cmd + list(args), input=stdin, capture_output=True, text=True, env=env, timeout=120)
@@ -118,15 +161,44 @@ class BotHome(unittest.TestCase):
         with open(path) as f:
             return json.load(f)
 
-    def take_all(self, outcome="in_progress"):
-        """What the agent does with a batch: claim, mark each ticket, release."""
+    def ledger(self):
+        return self.state_file("state.json")
+
+    def tasks(self, ticket=None):
+        return {t: v["state"] for t, v in self.ledger()["tasks"].items() if ticket is None or v["ticket"] == ticket}
+
+    def ok(self, *args, stdin=""):
+        r = self.run_script("state.py", *args, stdin=stdin)
+        self.assertEqual(r.returncode, 0, f"state.py {' '.join(args)}: {r.stdout}{r.stderr}")
+        return json.loads(r.stdout) if r.stdout.strip().startswith("{") else r.stdout
+
+    def agent_run(self, labels=None, default="bug"):
+        """What the agent does with a batch: claim, label every unlabeled task, route, release. Returns the batch
+        and the routes."""
         claimed = self.run_script("state.py", "claim")
         self.assertEqual(claimed.returncode, 0, claimed.stderr)
         batch = json.loads(claimed.stdout)
-        for n, t in enumerate(batch["new"], 1):
-            self.assertEqual(self.run_script("state.py", "mark", t["url"], outcome, "--item", str(n)).returncode, 0)
-        self.assertEqual(self.run_script("state.py", "release").returncode, 0)
-        return batch
+        for entry in batch["triage"]:
+            for t in entry["tasks"]:
+                self.ok("label", t["id"], (labels or {}).get(t["id"], default))
+        routes = self.ok("route")["routes"]
+        self.ok("release")
+        return batch, routes
+
+    def start(self, item=1):
+        """`next` and `started`; returns the bundle `next` printed, or None."""
+        r = self.run_script("state.py", "next")
+        if r.returncode != 0:
+            return None
+        b = json.loads(r.stdout)
+        self.ok("started", b["bundle"], "--item", str(item), "--dispatch", f"dispatch-{b['bundle']}")
+        return b
+
+    def report(self, bundle, **report):
+        path = os.path.join(self.home, f"report-{bundle}.json")
+        with open(path, "w") as f:
+            json.dump(report, f)
+        return self.ok("done", bundle, "--report", path)
 
     def calls(self, tool):
         if not os.path.exists(self.log):
@@ -137,92 +209,331 @@ class BotHome(unittest.TestCase):
     def appends(self):
         return self.calls("notion.notion-update-page")
 
+    def append(self, page, files=(), heading="Bot: reproduced and fixed", text="PR: https://example.com/pr/1"):
+        payload = {"id": page, "heading": heading, "text": text, "files": list(files)}
+        return self.run_script("notion_codex_adapter.py", "append", stdin=json.dumps(payload))
 
-class Picking(BotHome):
-    def test_picks_only_new_tickets_assigned_to_the_owner(self):
+
+class Detection(BotHome):
+    def baseline_only(self, *rows):
+        """A fresh home whose baseline holds `rows`."""
+        shutil.rmtree(self.state)
+        self.write_fixture(dict(base_fixture(), rows=list(rows)))
+        self.baseline()
+
+    def fetched(self, page):
+        return [c for c in self.calls("notion.fetch") if c["arguments"]["id"] == page]
+
+    def test_a_new_ticket_gets_a_body_task_and_a_task_per_issue_of_the_repository(self):
+        self.edit_rows(**{A: {"body": f"see {issue(1)}, {issue(9, 'other-org/other')}, and "
+                                      f"https://github.com/{REPO}/pull/5"}})
         r = self.precheck()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         pending = self.state_file("pending.json")
-        self.assertEqual(sorted(t["id"] for t in pending["new"]), [A, D, E])
-        self.assertEqual(pending["changed"], [])
+        self.assertEqual([t["ticket"]["id"] for t in pending["triage"]], [A, D, E])
+        self.assertEqual(self.tasks(A), {body(A): "unlabeled", key(1): "unlabeled"})
+        self.assertEqual(self.ledger()["tasks"][key(1)]["ref"], issue(1))
+        self.assertEqual((pending["route"], pending["changed"], pending["events"]), ([], [], []))
         self.assertIsNone(self.state_file("stop.json"))
 
-    def test_rechecks_assignee_and_status_from_a_replaced_adapter(self):
-        script = os.path.join(self.home, "my-adapter")
-        rows = [{"id": A, "url": "u", "title": "a", "status": "Todo", "assignees": [OWNER]},
-                {"id": B, "url": "u", "title": "b", "status": "Done", "assignees": [OWNER]},
-                {"id": C, "url": "u", "title": "c", "status": "Todo", "assignees": [OTHER]}]
-        answers = {"accounts": {"accounts": [{"name": "Example", "workspace": "Example Inc."}]},
-                   "schema": {"properties": {"Name": "title", "Status": "status", "Assignee": "person"}},
-                   "query": {"tickets": rows}}
-        with open(script, "w") as f:
-            f.write(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps({answers!r}[sys.argv[-1]]))\n")
-        os.chmod(script, 0o755)
-        cfg = base_config()
-        cfg["adapter"] = "my-adapter"
-        self.write_config(cfg)
-        self.assertEqual(self.precheck().returncode, 0)
-        self.assertEqual([t["id"] for t in self.state_file("pending.json")["new"]], [A])
-
-    def test_does_not_pick_a_ticket_twice(self):
-        self.assertEqual(self.precheck().returncode, 0)
-        self.take_all()
-        processed = self.state_file("processed.json")
-        self.assertEqual(processed[A]["outcome"], "in_progress")
-        self.assertEqual(processed[A]["item"], 1)
-        r = self.precheck()
-        self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("nothing to do", r.stdout)
-        self.assertIsNone(self.state_file("pending.json"))
-        self.assertIsNone(self.state_file("processing.json"))
-
-    def test_picks_status_and_assignee_changes_of_in_progress_tickets(self):
-        self.precheck()
-        self.take_all()
-        self.edit_rows(**{A: {"status": "In review"}, D: {"assignees": [OWNER, OTHER]},
-                          E: {"assignees": [OTHER]}})
+    def test_a_baseline_ticket_that_gains_two_issues_gets_two_tasks_and_one_bundle(self):
+        self.baseline_only(row(A, status="In review", text=f"fixed in a PR; see {issue(1)}"))
+        self.assertEqual(self.tasks(A), {body(A): "baseline", key(1): "baseline"})
+        self.assertEqual(self.precheck().returncode, 1)
+        self.edit_rows(**{A: {"status": "Testing", "edited": "2026-12-02T00:00:00.000Z",
+                              "body": f"fixed in a PR; see {issue(1)}\n## Links\n{issue(2)}\n{issue(3)}"}})
         r = self.precheck()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        changed = {c["id"]: c for c in self.state_file("pending.json")["changed"]}
+        [entry] = self.state_file("pending.json")["triage"]
+        self.assertEqual([t["id"] for t in entry["tasks"]], [key(2), key(3)])
+        _, routes = self.agent_run()
+        self.assertEqual(routes, [{"to": "new", "bundle": f"{A}-b1", "tasks": [key(2), key(3)], "ticket": A}])
+        self.assertEqual(self.tasks(A), {body(A): "baseline", key(1): "baseline", key(2): "bundled",
+                                         key(3): "bundled"})
+        self.assertEqual(self.start()["tasks"][0]["ref"], issue(2))
+
+    def test_a_status_or_assignee_edit_alone_starts_nothing(self):
+        self.baseline_only(row(A, text=f"see {issue(1)}"))
+        self.assertEqual(self.precheck().returncode, 1)
+        self.assertEqual(len(self.fetched(A)), 1, "only the baseline read the body")
+        self.edit_rows(**{A: {"status": "In review", "assignees": [OWNER, OTHER],
+                              "edited": "2026-12-02T00:00:00.000Z"}})
+        self.assertEqual(self.precheck().returncode, 1)
+        self.assertEqual(len(self.fetched(A)), 2, "an edit time that moved reads the body once")
+        self.assertEqual(self.precheck().returncode, 1)
+        self.assertEqual(len(self.fetched(A)), 2, "an unchanged edit time reads nothing")
+
+    def test_an_issue_in_a_url_property_is_a_task(self):
+        self.baseline_only(row(A))
+        self.edit_rows(**{A: {"props": {"Links": issue(4)}, "edited": "2026-12-02T00:00:00.000Z"}})
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual(self.tasks(A), {body(A): "baseline", key(4): "unlabeled"})
+
+    def test_a_closed_issue_is_closed_and_not_worked(self):
+        self.write_gh({"issues": {issue(1): "CLOSED"}})
+        self.edit_rows(**{A: {"body": f"see {issue(1)} and {issue(2)}"}})
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual(self.tasks(A), {body(A): "unlabeled", key(1): "closed", key(2): "unlabeled"})
+        [entry] = [e for e in self.state_file("pending.json")["triage"] if e["ticket"]["id"] == A]
+        self.assertEqual([t["id"] for t in entry["tasks"]], [body(A), key(2)])
+
+    def test_an_issue_already_a_task_of_another_ticket_is_not_a_second_task(self):
+        self.edit_rows(**{A: {"body": issue(1)}, D: {"body": issue(1)}})
+        self.precheck()
+        self.assertEqual(self.ledger()["tasks"][key(1)]["ticket"], A)
+        self.assertNotIn(key(1), self.tasks(D))
+
+    def test_a_ticket_in_an_excluded_status_is_neither_triaged_nor_routed(self):
+        self.precheck()
+        self.agent_run()
+        self.edit_rows(**{A: {"status": "Done", "body": issue(3), "edited": "2026-12-02T00:00:00.000Z"}})
+        self.edit_rows(**{D: {"body": issue(4), "edited": "2026-12-02T00:00:00.000Z"}})
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([e["ticket"]["id"] for e in self.state_file("pending.json")["triage"]], [D])
+
+
+class OwnEdits(BotHome):
+    """A's bundle runs; D's and E's are queued."""
+
+    def setUp(self):
+        super().setUp()
+        self.precheck()
+        self.agent_run()
+        self.assertEqual(self.start()["bundle"], f"{A}-b1")
+        r = self.append(A)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.own = self.ledger()["tickets"][A]["own_writes"][-1]
+
+    def body_reads(self):
+        return [c for c in self.calls("notion.fetch") if c["arguments"]["id"] == A]
+
+    def test_the_append_records_the_edit_time_it_left(self):
+        self.assertEqual(self.own["at"], self.fixture_row(A)["edited"])
+        self.assertNotEqual(self.own["at"], T0)
+        self.assertEqual(self.own["heading"], "Bot: reproduced and fixed")
+
+    def test_its_own_append_starts_no_triage(self):
+        reads = len(self.body_reads())
+        self.precheck()
+        self.assertEqual(len(self.body_reads()), reads, "the edit time is its own: the body is not read")
+        self.assertEqual(self.tasks(A), {body(A): "bundled"})
+
+    def test_a_person_edit_in_the_same_minute_is_read(self):
+        same_minute = self.own["at"][:-4] + "500Z"
+        self.edit_rows(**{A: {"body": self.fixture_row(A)["body"] + f"\n{issue(7)}", "edited": same_minute}})
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual(self.tasks(A)[key(7)], "unlabeled")
+
+    def test_an_edit_time_that_moved_with_only_its_own_section_starts_nothing(self):
+        self.edit_rows(**{A: {"edited": "2026-12-03T00:00:00.000Z"}})
+        reads = len(self.body_reads())
+        self.precheck()
+        self.assertEqual(len(self.body_reads()), reads + 1)
+        self.assertEqual(self.tasks(A), {body(A): "bundled"})
+        self.assertEqual(self.state_file("pending.json")["triage"], [])
+
+
+class Bundles(BotHome):
+    """A has a body task and two issue tasks, all in A-b1; D and E have one bundle each."""
+
+    PR = f"https://github.com/{REPO}/pull/11"
+
+    def setUp(self):
+        super().setUp()
+        self.edit_rows(**{A: {"body": f"{issue(1)} {issue(2)}"}})
+        self.precheck()
+        _, routes = self.agent_run()
+        self.assertEqual([r["bundle"] for r in routes], [f"{A}-b1", f"{D}-b1", f"{E}-b1"])
+        self.assertEqual(self.start()["bundle"], f"{A}-b1")
+
+    def bundle(self, bid):
+        return self.ledger()["bundles"][bid]
+
+    def test_a_bundle_takes_every_open_task_of_its_ticket(self):
+        self.assertEqual(self.bundle(f"{A}-b1")["tasks"], [body(A), key(1), key(2)])
+        self.assertEqual(set(self.tasks(A).values()), {"bundled"})
+
+    def test_tasks_the_report_leaves_out_open_again_and_wait_while_the_pr_is_open(self):
+        self.report(f"{A}-b1", pr=self.PR, handled=[body(A), key(1)])
+        self.assertEqual(self.tasks(A), {body(A): "in_pr", key(1): "in_pr", key(2): "open"})
+        self.assertEqual(self.bundle(f"{A}-b1")["state"], "pr_open")
+        self.set_pr(self.PR)
+        self.precheck()
+        self.assertNotIn(A, self.state_file("pending.json")["route"])
+        self.assertEqual(self.bundle(f"{A}-b1")["pr"]["state"], "draft")
+
+    def test_a_merged_pr_merges_its_tasks_and_a_later_task_gets_a_new_bundle(self):
+        self.report(f"{A}-b1", pr=self.PR, handled=[body(A), key(1), key(2)])
+        self.set_pr(self.PR, state="MERGED", draft=False)
+        self.edit_rows(**{A: {"body": f"{issue(1)} {issue(2)} {issue(3)}", "edited": "2026-12-02T00:00:00.000Z"}})
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual(self.bundle(f"{A}-b1")["state"], "merged")
+        self.assertEqual(self.tasks(A), {body(A): "merged", key(1): "merged", key(2): "merged", key(3): "unlabeled"})
+        _, routes = self.agent_run()
+        self.assertEqual([(r["ticket"], r["to"], r.get("bundle"), r["tasks"]) for r in routes if r["ticket"] == A],
+                         [(A, "new", f"{A}-b2", [key(3)])])
+
+    def test_a_closed_pr_stops_its_tasks_and_tells_the_owner(self):
+        self.report(f"{A}-b1", pr=self.PR, handled=[body(A), key(1), key(2)])
+        self.set_pr(self.PR, state="CLOSED", draft=False)
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual(set(self.tasks(A).values()), {"stopped"})
+        [event] = self.state_file("pending.json")["events"]
+        self.assertEqual((event["kind"], event["bundle"], event["pr"], event["item"]),
+                         ("pr_closed", f"{A}-b1", self.PR, 1))
+
+    def test_without_a_pr_its_tasks_stop_but_those_left(self):
+        out = self.report(f"{A}-b1", pr=None, handled=[body(A)], left=[key(2)], reason="did not reproduce")
+        self.assertEqual(out["state"], "stopped")
+        self.assertEqual(self.tasks(A), {body(A): "stopped", key(1): "stopped", key(2): "open"})
+        self.assertEqual(self.ledger()["tasks"][key(1)]["reason"], "did not reproduce")
+        self.assertEqual(self.ok("reopen-task", key(1))["state"], "open")
+        self.precheck()
+        _, routes = self.agent_run()
+        self.assertEqual([r["tasks"] for r in routes if r["ticket"] == A], [[key(1), key(2)]])
+
+    def test_a_stop_condition_stops_one_task(self):
+        self.report(f"{A}-b1", pr=None, left=[body(A), key(1), key(2)])
+        self.assertEqual(self.ok("stop-task", key(2), "an existing PR fixes it")["state"], "stopped")
+        self.assertEqual(self.run_script("state.py", "stop-task", key(2), "again").returncode, 1)
+        self.precheck()
+        _, routes = self.agent_run()
+        self.assertEqual([r["tasks"] for r in routes if r["ticket"] == A], [[body(A), key(1)]])
+
+    def test_stopping_a_bundle_stops_its_tasks(self):
+        self.ok("stop", f"{D}-b1", "the owner took it")
+        self.assertEqual(self.tasks(D), {body(D): "stopped"})
+        self.assertEqual(self.start()["bundle"], f"{E}-b1")
+
+
+class Workers(BotHome):
+    def setUp(self):
+        super().setUp()
+        self.fx["rows"] += [row(F), row(G)]
+        self.write_fixture(self.fx)
+        self.precheck()
+        self.agent_run()
+
+    def bundle_ids(self, n):
+        return [(b or {}).get("bundle") for b in (self.start() for _ in range(n))]
+
+    # route makes the bundles in ticket id order: G (1...), A, D, E, F.
+
+    def test_bundles_over_the_limit_wait(self):
+        self.assertEqual(self.bundle_ids(3), [f"{G}-b1", f"{A}-b1", None])
+        self.assertEqual(self.precheck().returncode, 1, "full: nothing to wake for")
+
+    def test_a_free_slot_starts_the_oldest_queued_bundle_next_run(self):
+        self.bundle_ids(2)
+        self.report(f"{G}-b1", pr=None)
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        workers = self.state_file("pending.json")["workers"]
+        self.assertEqual((workers["running"], workers["queued"], workers["startable"]), (1, 3, 1))
+        self.assertEqual(self.bundle_ids(2), [f"{D}-b1", None])
+
+    def test_a_run_that_died_before_started_puts_its_bundle_back(self):
+        self.assertEqual(self.run_script("state.py", "next").returncode, 0)
+        self.assertEqual(self.ledger()["bundles"][f"{G}-b1"]["state"], "running")
+        self.precheck()
+        self.assertEqual(self.ledger()["bundles"][f"{G}-b1"]["state"], "queued")
+
+    def test_a_bundle_is_never_started_twice(self):
+        self.assertEqual(self.bundle_ids(1), [f"{G}-b1"])
+        self.assertEqual(self.run_script("state.py", "started", f"{D}-b1", "--item", "2", "--dispatch", "x").returncode,
+                         1, "only a bundle next started takes a worker")
+        self.assertEqual(self.bundle_ids(2), [f"{A}-b1", None])
+
+    def test_the_limit_is_configurable(self):
+        cfg = base_config()
+        cfg["max_parallel_workers"] = "1"
+        self.write_config(cfg)
+        self.assertEqual(self.bundle_ids(2), [f"{G}-b1", None])
+
+    def test_a_bad_limit_stops(self):
+        cfg = base_config()
+        cfg["max_parallel_workers"] = "0"
+        self.write_config(cfg)
+        r = self.precheck()
+        self.assertEqual(r.returncode, 10)
+        self.assertIn("max_parallel_workers: must be a whole number of 1 or more", r.stdout)
+
+
+class Changes(BotHome):
+    def setUp(self):
+        super().setUp()
+        self.precheck()
+        self.agent_run()
+        self.start()
+
+    def changed(self):
+        return {c["id"]: c for c in self.state_file("pending.json")["changed"]}
+
+    def test_status_and_assignee_changes_of_tickets_with_an_open_bundle_are_told_once(self):
+        self.edit_rows(**{A: {"status": "In review"}, D: {"assignees": [OWNER, OTHER]}, E: {"assignees": [OTHER]}})
+        self.assertEqual(self.precheck().returncode, 0)
+        changed = self.changed()
         self.assertEqual(sorted(changed), [A, D, E])
-        self.assertEqual(changed[A]["reason"], "status changed")
-        self.assertEqual(changed[A]["before"]["status"], "Todo")
-        self.assertEqual(changed[A]["ticket"]["status"], "In review")
+        self.assertEqual((changed[A]["reason"], changed[A]["before"]["status"], changed[A]["bundles"]),
+                         ("status changed", "Todo", [f"{A}-b1"]))
         self.assertEqual(changed[D]["reason"], "assignees changed")
         self.assertEqual(changed[E]["reason"], "assignee removed")
-
-    def test_reports_a_deleted_or_finished_ticket_as_changed(self):
+        self.ok("claim")
+        self.ok("release")
         self.precheck()
-        self.take_all()
-        fx = self.fx
+        self.assertEqual(self.changed(), {})
+
+    def test_an_unclaimed_change_is_told_by_the_next_pending(self):
+        self.edit_rows(**{A: {"status": "In review"}})
+        self.precheck()
+        path = os.path.join(self.state, "pending.json")
+        old = time.time() - 20 * 60
+        os.utime(path, (old, old))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual(sorted(self.changed()), [A])
+
+    def test_a_deleted_or_finished_ticket_is_told(self):
+        with open(self.fixture) as f:
+            fx = json.load(f)
         fx["rows"] = [r for r in fx["rows"] if r["id"] != A]
         self.write_fixture(fx)
         self.edit_rows(**{D: {"status": "Done"}})
         self.assertEqual(self.precheck().returncode, 0)
-        changed = {c["id"]: c for c in self.state_file("pending.json")["changed"]}
-        self.assertEqual(changed[A]["reason"], "missing")
-        self.assertIsNone(changed[A]["ticket"])
+        changed = self.changed()
+        self.assertEqual((changed[A]["reason"], changed[A]["ticket"]), ("missing", None))
         self.assertEqual(changed[D]["reason"], "status is now Done")
 
-    def test_ignores_changes_of_done_tickets(self):
-        self.precheck()
-        self.take_all(outcome="done")
-        self.edit_rows(**{A: {"status": "In review"}, D: {"assignees": [OTHER]}})
-        r = self.precheck()
-        self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIsNone(self.state_file("pending.json"))
 
-    def test_marking_a_change_takes_the_new_snapshot(self):
-        self.precheck()
-        self.take_all()
-        self.edit_rows(**{A: {"status": "In review"}})
-        self.precheck()
-        self.run_script("state.py", "claim")
-        self.assertEqual(self.run_script("state.py", "mark", A, "in_progress").returncode, 0)
-        self.run_script("state.py", "release")
-        self.assertEqual(self.state_file("processed.json")[A]["status"], "In review")
-        self.assertEqual(self.state_file("processed.json")[A]["item"], 1)
-        self.assertEqual(self.precheck().returncode, 1)
+class EditedColumn(BotHome):
+    def without_column(self):
+        with open(self.fixture) as f:
+            fx = json.load(f)
+        del fx["schema"]["Edited"]
+        self.write_fixture(fx)
+
+    def test_stops_asks_once_and_starts_when_the_column_is_added(self):
+        before = self.ledger()
+        self.without_column()
+        r = self.precheck()
+        self.assertEqual(r.returncode, 16, r.stdout + r.stderr)
+        self.assertIn('add a "Last edited time" property', r.stdout)
+        self.assertEqual(self.state_file("stop.json")["kind"], "edited_column")
+        self.assertEqual(self.ledger(), before, "a stop writes nothing")
+        self.assertIsNone(self.state_file("pending.json"))
+        wake = lambda: self.run_script("automation-precheck.sh", self.home).returncode  # noqa: E731
+        self.assertEqual(wake(), 0, "wakes the agent to ask the owner")
+        self.ok("ack-stop")
+        self.assertEqual(wake(), 1, "asked once")
+        self.assertEqual(self.state_file("stop.json")["kind"], "edited_column", "the ask stays recorded")
+        self.write_fixture(base_fixture())
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertIsNone(self.state_file("stop.json"), "the column is there: the record of the ask goes")
+
+    def test_the_baseline_needs_the_column(self):
+        shutil.rmtree(self.state)
+        self.without_column()
+        self.assertEqual(self.run_script("precheck.py", "--baseline").returncode, 16)
+        self.assertIsNone(self.ledger())
 
 
 class Baseline(BotHome):
@@ -240,116 +551,28 @@ class Baseline(BotHome):
         self.assertEqual(self.run_script("automation-precheck.sh", self.home).returncode, 0,
                          "wakes the agent once to tell the owner")
 
-    def test_after_the_baseline_only_new_tickets_are_picked(self):
+    def test_after_the_baseline_only_new_tickets_and_issues_are_worked(self):
+        self.edit_rows(**{A: {"body": issue(1)}})
         r = self.baseline()
         self.assertIn("recorded 3 tickets", r.stdout)
-        self.assertEqual(self.state_file("processed.json")[A]["outcome"], "baseline")
+        self.assertEqual(self.tasks(A), {body(A): "baseline", key(1): "baseline"})
         self.assertIsNone(self.state_file("stop.json"))
         self.assertEqual(self.precheck().returncode, 1)
         self.fx["rows"].append(row(F))
         self.write_fixture(self.fx)
         self.assertEqual(self.precheck().returncode, 0)
-        self.assertEqual([t["id"] for t in self.state_file("pending.json")["new"]], [F])
-
-    def test_changes_of_baseline_tickets_are_not_picked(self):
-        self.baseline()
-        self.edit_rows(**{A: {"status": "In review"}, D: {"assignees": [OWNER, OTHER]},
-                          E: {"assignees": [OTHER]}})
-        self.assertEqual(self.precheck().returncode, 1)
-        self.edit_rows(**{E: {"assignees": [OWNER]}})
-        self.assertEqual(self.precheck().returncode, 1, "reassigned back: still a baseline ticket")
+        self.assertEqual([e["ticket"]["id"] for e in self.state_file("pending.json")["triage"]], [F])
 
     def test_running_the_baseline_again_keeps_the_records_it_has(self):
         self.baseline()
-        self.precheck()
         self.fx["rows"].append(row(F))
         self.write_fixture(self.fx)
         self.assertEqual(self.precheck().returncode, 0)
-        self.take_all()
+        self.agent_run()
         self.fx["rows"].append(row(G))
         self.write_fixture(self.fx)
         self.assertIn("recorded 1 tickets", self.baseline().stdout)
-        processed = self.state_file("processed.json")
-        self.assertEqual((processed[F]["outcome"], processed[G]["outcome"]), ("in_progress", "baseline"))
-
-
-class Workers(BotHome):
-    def setUp(self):
-        super().setUp()
-        self.fx["rows"] += [row(F), row(G)]
-        self.write_fixture(self.fx)
-        self.assertEqual(self.precheck().returncode, 0)
-        self.take_all()
-
-    def queue(self, *ids):
-        for t in ids:
-            r = self.run_script("state.py", "label", t, "bug")
-            self.assertEqual(r.returncode, 0, r.stderr)
-
-    def next(self):
-        r = self.run_script("state.py", "next")
-        return json.loads(r.stdout)["id"] if r.returncode == 0 else None
-
-    def test_every_new_ticket_is_picked_in_one_run(self):
-        self.assertEqual(sorted(self.state_file("processed.json")), sorted([A, D, E, F, G]))
-
-    def test_tickets_over_the_limit_wait(self):
-        self.queue(A, D, E)
-        self.assertEqual([self.next(), self.next(), self.next()], [A, D, None])
-        processed = self.state_file("processed.json")
-        self.assertEqual([processed[t]["worker"]["state"] for t in (A, D, E)], ["running", "running", "queued"])
-        r = self.precheck()
-        self.assertEqual(r.returncode, 1, "full: nothing to wake for")
-
-    def test_a_free_slot_starts_the_oldest_queued_ticket_next_run(self):
-        self.queue(A, D, G, E)
-        self.next()
-        self.next()
-        self.run_script("state.py", "mark", A, "done")
-        r = self.precheck()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        workers = self.state_file("pending.json")["workers"]
-        self.assertEqual((workers["running"], workers["queued"], workers["startable"]), (1, 2, 1))
-        self.assertEqual([self.next(), self.next()], [G, None])
-
-    def test_a_queued_ticket_is_never_started_twice(self):
-        self.queue(A)
-        self.assertEqual(self.next(), A)
-        self.assertEqual(self.run_script("state.py", "label", A, "bug").returncode, 1)
-        self.assertEqual(self.state_file("processed.json")[A]["worker"]["state"], "running")
-        self.assertIsNone(self.next())
-        self.queue(D)
-        self.assertEqual([self.next(), self.next()], [D, None])
-
-    def test_a_queued_ticket_is_not_picked_again_as_unfinished(self):
-        self.queue(A)
-        self.run_script("state.py", "mark", D, "done")
-        self.run_script("state.py", "mark", E, "done")
-        self.run_script("state.py", "mark", F, "done")
-        self.run_script("state.py", "mark", G, "done")
-        self.next()
-        self.assertEqual(self.precheck().returncode, 1)
-
-    def test_stopping_a_queued_ticket_takes_it_out_of_the_queue(self):
-        self.queue(A, D)
-        self.run_script("state.py", "mark", A, "stopped")
-        self.assertEqual(self.next(), D)
-        self.assertNotIn("worker", self.state_file("processed.json")[A])
-
-    def test_the_limit_is_configurable(self):
-        cfg = base_config()
-        cfg["max_parallel_workers"] = "1"
-        self.write_config(cfg)
-        self.queue(A, D)
-        self.assertEqual([self.next(), self.next()], [A, None])
-
-    def test_a_bad_limit_stops(self):
-        cfg = base_config()
-        cfg["max_parallel_workers"] = "0"
-        self.write_config(cfg)
-        r = self.precheck()
-        self.assertEqual(r.returncode, 10)
-        self.assertIn("max_parallel_workers: must be a whole number of 1 or more", r.stdout)
+        self.assertEqual((self.tasks(F), self.tasks(G)), ({body(F): "bundled"}, {body(G): "baseline"}))
 
 
 class PropertyFilters(BotHome):
@@ -366,7 +589,7 @@ class PropertyFilters(BotHome):
         self.write_config(cfg)
         r = self.precheck()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        return [t["id"] for t in self.state_file("pending.json")["new"]]
+        return [e["ticket"]["id"] for e in self.state_file("pending.json")["triage"]]
 
     def test_exclude_empty_values(self):
         self.assertEqual(self.picked(exclude={"Priority": ['""']}), [A, E, F])
@@ -385,7 +608,7 @@ class PropertyFilters(BotHome):
         self.assertIn("recorded 3 tickets", self.baseline().stdout)
         self.edit_rows(**{D: {"props": {"Priority": "Low"}}})
         self.assertEqual(self.precheck().returncode, 0)
-        self.assertEqual([t["id"] for t in self.state_file("pending.json")["new"]], [D])
+        self.assertEqual([e["ticket"]["id"] for e in self.state_file("pending.json")["triage"]], [D])
 
     def test_an_unknown_filter_property_stops(self):
         cfg = base_config()
@@ -394,6 +617,14 @@ class PropertyFilters(BotHome):
         r = self.precheck()
         self.assertEqual(r.returncode, 12, r.stdout)
         self.assertIn("'Severity' is not a property", r.stdout)
+
+    def test_an_unknown_url_property_stops(self):
+        cfg = base_config()
+        cfg["notion"]["url_properties"] = ["PR URL"]
+        self.write_config(cfg)
+        r = self.precheck()
+        self.assertEqual(r.returncode, 12, r.stdout)
+        self.assertIn("notion.url_properties 'PR URL' is not a property", r.stdout)
 
     def test_a_filter_must_be_a_list(self):
         cfg = base_config()
@@ -519,7 +750,7 @@ class AutomationPrecheck(BotHome):
 
     def test_wakes_for_work_and_not_for_nothing(self):
         self.assertEqual(self.wake(), 0)
-        self.take_all()
+        self.agent_run(default="feature")
         self.assertEqual(self.wake(), 1)
 
     def test_wakes_once_per_new_stop(self):
@@ -612,10 +843,9 @@ class JevHome(BotHome):
         os.makedirs(os.path.dirname(self.key_file))
         with open(self.key_file, "w") as f:
             f.write(SECRET + "\n")
-        self.fx["rows"] = [row(A, title="saving crashes"), row(D, title="make the list faster"),
-                           row(E, title="add an export button", props={}),
+        self.fx["rows"] = [row(A, title="saving crashes", text="Pressing save shows an error."),
+                           row(D, title="make the list faster"), row(E, title="add an export button"),
                            row(F, title="check the access logs")]
-        self.fx["rows"][0]["body"] = "Pressing save shows an error."
         self.write_fixture(self.fx)
         self.jev.answers = {"saving crashes": "bug", "make the list faster": "improvement",
                             "add an export button": "feature", "check the access logs": "verification"}
@@ -632,17 +862,17 @@ class JevHome(BotHome):
         self.__dict__.setdefault("outputs", []).append(r.stdout + r.stderr)
         return r
 
-    def pending_labels(self):
-        return {t["id"]: (t["label"], t["action"]) for t in self.state_file("pending.json")["new"]}
+    def body_labels(self):
+        tasks = self.ledger()["tasks"]
+        return {t: (tasks[body(t)]["label"], tasks[body(t)]["state"]) for t in (A, D, E, F)}
 
-    def test_labels_send_bugs_to_fix_improvements_to_improve_and_skip_the_rest(self):
+    def test_labels_send_bugs_and_improvements_to_a_bundle_and_skip_the_rest(self):
         r = self.precheck()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.pending_labels(), {A: ("bug", "fix"), D: ("improvement", "improve")})
-        processed = self.state_file("processed.json")
-        self.assertEqual({t: (processed[t]["outcome"], processed[t]["label"]) for t in (E, F)},
-                         {E: ("skipped", "feature"), F: ("skipped", "verification")})
-        self.assertNotIn(A, processed, "fix and improve tickets are left to the agent")
+        self.assertEqual(self.body_labels(), {A: ("bug", "open"), D: ("improvement", "open"),
+                                              E: ("feature", "skipped"), F: ("verification", "skipped")})
+        pending = self.state_file("pending.json")
+        self.assertEqual((pending["triage"], pending["route"]), ([], [A, D]))
         self.assertEqual(self.appends(), [])
         sent = {q["body"]["state"]["title"]: q for q in self.jev.requests}
         self.assertEqual(sent["saving crashes"]["body"]["state"]["body"], "Pressing save shows an error.")
@@ -651,47 +881,42 @@ class JevHome(BotHome):
         self.assertEqual(list(criteria), ["bug", "improvement", "feature", "verification"])
         self.assertIn("検証", criteria["verification"])
         self.assertEqual(sent["saving crashes"]["body"]["model"], "jev-1.14.0")
-        self.take_all()
-        self.assertEqual(self.precheck().returncode, 1, "skipped tickets are never picked again")
+        _, routes = self.agent_run()
+        self.assertEqual([r["ticket"] for r in routes], [A, D])
+        self.assertEqual(self.start()["tasks"][0]["action"], "fix")
 
-    def test_only_skipped_tickets_do_not_wake_the_agent(self):
+    def test_only_skipped_tasks_do_not_wake_the_agent(self):
         self.fx["rows"] = [r for r in self.fx["rows"] if r["id"] in (E, F)]
         self.write_fixture(self.fx)
         self.assertEqual(self.precheck().returncode, 1)
-        self.assertEqual(self.state_file("processed.json")[E]["outcome"], "skipped")
+        self.assertEqual(self.tasks(E), {body(E): "skipped"})
         self.assertEqual(self.run_script("automation-precheck.sh", self.home).returncode, 1)
 
-    def test_a_jev_error_leaves_the_tickets_unlabeled_and_the_agent_picks(self):
+    def test_a_jev_error_leaves_the_tasks_unlabeled_and_the_agent_picks(self):
         self.jev.mode = "error"
         r = self.precheck()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("HTTP 500", r.stdout)
-        self.assertEqual(self.pending_labels(), {t: (None, None) for t in (A, D, E, F)})
+        self.assertEqual(self.body_labels(), {t: (None, "unlabeled") for t in (A, D, E, F)})
         self.assertEqual(len(self.jev.requests), 1, "one failure stops asking Jev for this run")
-        self.run_script("state.py", "claim")
-        for t in (A, E):
-            self.run_script("state.py", "mark", t, "in_progress")
-        r = self.run_script("state.py", "label", A)
+        r = self.run_script("state.py", "label", body(A))
         self.assertEqual(r.returncode, 1)
         self.assertIn("pick one of the labels: bug, improvement, feature, verification", r.stderr)
-        self.assertEqual(self.run_script("state.py", "label", A, "chore").returncode, 1)
-        self.assertEqual(json.loads(self.run_script("state.py", "label", A, "improvement").stdout)["worker"], "queued")
-        self.assertEqual(json.loads(self.run_script("state.py", "label", E, "feature").stdout)["outcome"], "skipped")
-        processed = self.state_file("processed.json")
-        self.assertEqual((processed[A]["action"], processed[E]["outcome"]), ("improve", "skipped"))
-        self.assertEqual(json.loads(self.run_script("state.py", "next").stdout)["action"], "improve")
+        self.assertEqual(self.run_script("state.py", "label", body(A), "chore").returncode, 1)
+        self.assertEqual(self.ok("label", body(A), "improvement")["state"], "open")
+        self.assertEqual(self.ok("label", body(E), "feature")["state"], "skipped")
+        self.assertEqual(self.ledger()["tasks"][body(A)]["action"], "improve")
 
-    def test_a_jev_timeout_leaves_the_tickets_unlabeled(self):
+    def test_a_jev_timeout_leaves_the_tasks_unlabeled(self):
         self.jev.mode = "slow"
-        r = self.precheck()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.pending_labels(), {t: (None, None) for t in (A, D, E, F)})
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual(self.body_labels(), {t: (None, "unlabeled") for t in (A, D, E, F)})
 
     def test_a_redirect_is_not_followed_with_the_key(self):
         self.jev.mode = "redirect"
         self.assertEqual(self.precheck().returncode, 0)
         self.assertEqual(self.jev.redirected, [])
-        self.assertEqual(self.pending_labels()[A], (None, None))
+        self.assertEqual(self.body_labels()[A], (None, "unlabeled"))
 
     def test_the_key_goes_only_over_https(self):
         self.write_config(self.jev_config(url="http://jev.example.com/v1/systemone"))
@@ -699,15 +924,17 @@ class JevHome(BotHome):
         self.assertEqual(r.returncode, 10, r.stdout)
         self.assertIn("jev.url: must be https", r.stdout)
 
-    def test_the_agent_cannot_relabel_a_ticket_jev_labeled(self):
+    def test_the_agent_cannot_relabel_a_task_jev_labeled(self):
         self.precheck()
-        self.run_script("state.py", "claim")
-        self.run_script("state.py", "mark", A, "in_progress")
-        r = self.run_script("state.py", "label", A, "feature")
+        r = self.run_script("state.py", "label", body(A), "feature")
         self.assertEqual(r.returncode, 1)
         self.assertIn("labeled bug", r.stderr)
-        out = json.loads(self.run_script("state.py", "label", A).stdout)
-        self.assertEqual((out["label"], out["action"], out["worker"]), ("bug", "fix", "queued"))
+
+    def test_issue_tasks_are_left_to_the_agent(self):
+        self.edit_rows(**{A: {"body": f"Pressing save shows an error. {issue(1)}"}})
+        self.precheck()
+        self.assertEqual(self.tasks(A), {body(A): "open", key(1): "unlabeled"})
+        self.assertEqual(len(self.jev.requests), 4, "one request per ticket body")
 
     def test_enabled_without_a_key_stops_and_names_where_the_key_goes(self):
         for content in (None, "  \n"):
@@ -728,8 +955,10 @@ class JevHome(BotHome):
     def test_the_key_never_appears_in_output_or_state(self):
         self.jev.mode = "error"
         self.precheck()
-        os.remove(os.path.join(self.state, "pending.json"))
         self.jev.mode = "ok"
+        self.fx["rows"].append(row(G, title="saving crashes"))
+        self.write_fixture(self.fx)
+        os.remove(os.path.join(self.state, "pending.json"))
         self.precheck()
         self.assertTrue(self.jev.requests and all(q["auth"] == "Bearer " + SECRET for q in self.jev.requests))
         for out in self.outputs:
@@ -746,15 +975,16 @@ class JevHome(BotHome):
         self.jev.answers = {"saving crashes": "defect", "make the list faster": "chore",
                             "add an export button": "defect", "check the access logs": "chore"}
         self.assertEqual(self.precheck().returncode, 0)
-        self.assertEqual(self.pending_labels(), {A: ("defect", "improve"), E: ("defect", "improve")})
-        self.assertEqual(self.state_file("processed.json")[D]["label"], "chore")
+        self.assertEqual(self.body_labels(), {A: ("defect", "open"), D: ("chore", "skipped"),
+                                              E: ("defect", "open"), F: ("chore", "skipped")})
+        self.assertEqual(self.ledger()["tasks"][body(A)]["action"], "improve")
         self.assertEqual(self.jev.requests[0]["body"]["questions"]["label"]["criteria"],
                          {"defect": "it is broken", "chore": "no code change"})
 
     def test_a_label_jev_did_not_offer_counts_as_an_error(self):
         self.jev.answers["saving crashes"] = "question"
         self.assertEqual(self.precheck().returncode, 0)
-        self.assertEqual(self.pending_labels()[A], (None, None))
+        self.assertEqual(self.body_labels()[A], (None, "unlabeled"))
 
     def test_a_bad_label_config_stops(self):
         cfg = self.jev_config(enabled="yes")
@@ -771,14 +1001,14 @@ class JevHome(BotHome):
         self.write_config(base_config())
         r = self.precheck()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.pending_labels(), {t: (None, None) for t in (A, D, E, F)})
+        self.assertEqual(self.body_labels(), {t: (None, "unlabeled") for t in (A, D, E, F)})
         self.assertEqual(self.jev.requests, [])
         self.assertEqual([lab["name"] for lab in self.state_file("pending.json")["labels"]],
                          ["bug", "improvement", "feature", "verification"])
 
 
 class AppendGuard(BotHome):
-    """A is in_progress with a running worker; D and E are in_progress without one."""
+    """A's bundle runs; D's and E's are queued; C is not the owner's."""
 
     def setUp(self):
         super().setUp()
@@ -787,9 +1017,8 @@ class AppendGuard(BotHome):
         self.fx["upload_url"] = self.uploads.url + "/upload"
         self.write_fixture(self.fx)
         self.precheck()
-        self.take_all()
-        self.assertEqual(self.run_script("state.py", "label", A, "bug").returncode, 0)
-        self.assertEqual(json.loads(self.run_script("state.py", "next").stdout)["id"], A)
+        self.agent_run()
+        self.assertEqual(self.start()["bundle"], f"{A}-b1")
         self.files = []
         for name, data in (("before.png", b"\x89PNG fake"), ("after.mp4", b"fake video")):
             path = os.path.join(self.home, name)
@@ -797,15 +1026,11 @@ class AppendGuard(BotHome):
                 f.write(data)
             self.files.append(path)
 
-    def append(self, page, files=(), heading="Bot: reproduced and fixed", text="PR: https://example.com/pr/1"):
-        payload = {"id": page, "heading": heading, "text": text, "files": list(files)}
-        return self.run_script("notion_codex_adapter.py", "append", stdin=json.dumps(payload))
-
     def raw_update(self, **args):
         return self.run_script("notion_codex_adapter.py", "raw", "call", "notion.notion-update-page",
                                "--args", json.dumps(args))
 
-    def test_appends_one_section_with_the_files_at_the_end_of_the_running_ticket(self):
+    def test_appends_one_section_with_the_files_once_per_run_of_the_running_bundle(self):
         r = self.append(f"https://app.notion.com/p/{A}", self.files)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(r.stdout), {"ok": True, "files": 2})
@@ -824,17 +1049,18 @@ class AppendGuard(BotHome):
         self.assertIn(b"Content-Type: image/png", bodies["upload-before.png"])
         second = self.append(A)
         self.assertEqual(second.returncode, 3)
-        self.assertIn("already has this worker's section", second.stdout)
+        self.assertIn(f"already has the section of this run of {A}-b1", second.stdout)
         self.assertEqual(len(self.appends()), 1)
+        self.assertEqual(self.ledger()["bundles"][f"{A}-b1"]["appended_runs"], [1])
 
-    def test_refuses_every_ticket_but_the_one_whose_worker_runs(self):
-        self.run_script("state.py", "mark", E, "done")
-        for page, needle in ((D, "no running worker"), (E, "not the ticket being processed"),
-                             (C, "not the ticket being processed")):
+    def test_refuses_every_ticket_but_one_whose_bundle_runs(self):
+        for page, needle in ((D, "no running worker"), (C, "not a ticket aerosmith holds")):
             r = self.append(page, self.files)
             self.assertEqual(r.returncode, 3, r.stdout)
             self.assertEqual(json.loads(r.stdout)["error"]["kind"], "refused")
             self.assertIn(needle, r.stdout)
+        self.report(f"{A}-b1", pr=None)
+        self.assertIn("no running worker", self.append(A).stdout)
         self.assertEqual((self.appends(), self.uploads.uploads), ([], []))
 
     def test_refuses_a_page_outside_the_data_source(self):
@@ -891,6 +1117,7 @@ class AppendGuard(BotHome):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.raw_update(page_id=A, command="insert_content", content="## again").returncode, 3)
         self.assertEqual(len(self.appends()), 1)
+        self.assertEqual(self.ledger()["tickets"][A]["own_writes"][-1]["heading"], "Bot")
 
     def test_raw_call_refuses_a_tool_outside_the_allowlist(self):
         for tool in ("notion.search", "notion.notion-create-comment"):

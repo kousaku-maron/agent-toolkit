@@ -4,9 +4,13 @@
     FAKE_CODEX_FIXTURE=fixture.json FAKE_CODEX_LOG=calls.jsonl fake_codex.py app-server
 
 The fixture holds "links", "data_source_id", "schema" {name: type}, "rows" [{id, title, status, assignees,
-in_data_source, props?: {name: value}, body?}], "history", and "upload_url" (where notion-create-file-upload
-sends the file). Each tool call is appended to the log as one JSON line.
+in_data_source, edited?, props?: {name: value}, body?}], "history", and "upload_url" (where
+notion-create-file-upload sends the file). A row's "edited" is its last edit time: the value of the schema's
+last_edited_time property and fetch's page_last_edited_at. An insert_content append adds its content to the
+row's body and moves "edited" one second on, writing the fixture back as Notion would keep the edit. Each
+tool call is appended to the log as one JSON line.
 """
+import datetime
 import json
 import os
 import sys
@@ -19,6 +23,12 @@ TOOLS = ("notion.fetch", "notion.query-data-sources", "notion.notion-get-version
 def load():
     with open(os.environ["FAKE_CODEX_FIXTURE"], encoding="utf-8") as f:
         return json.load(f)
+
+
+def save(fx):
+    out = {k: v for k, v in fx.items() if k != "schema_names"}
+    with open(os.environ["FAKE_CODEX_FIXTURE"], "w", encoding="utf-8") as f:
+        json.dump(out, f)
 
 
 def log(entry):
@@ -45,8 +55,16 @@ def dashed(hex32):
 
 def props_of(fx, row):
     s = fx["schema_names"]
-    return dict(row.get("props", {}), **{s["title"]: row["title"], s["status"]: row["status"],
-                                         s["person"]: json.dumps([f"user://{a}" for a in row["assignees"]])})
+    props = dict(row.get("props", {}), **{s["title"]: row["title"], s["status"]: row["status"],
+                                          s["person"]: json.dumps([f"user://{a}" for a in row["assignees"]])})
+    if s["edited"]:
+        props[s["edited"]] = row.get("edited", "")
+    return props
+
+
+def later(stamp):
+    t = datetime.datetime.fromisoformat((stamp or "2026-01-01T00:00:00.000Z").replace("Z", "+00:00"))
+    return (t + datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
 
 
 def call(fx, tool, args):
@@ -67,7 +85,8 @@ def call(fx, tool, args):
         text = (f"<ancestor-path>collection://{parent}</ancestor-path>\n"
                 f"<properties>\n{json.dumps(props_of(fx, row))}\n</properties>\n"
                 f"<content>\n{row.get('body', 'body of ' + row['title'])}\n</content>")
-        return text_result(json.dumps({"id": dashed(row["id"]), "title": row["title"], "text": text}))
+        return text_result(json.dumps({"id": dashed(row["id"]), "title": row["title"], "text": text,
+                                       "page_last_edited_at": row.get("edited", "")}))
     if tool == "notion.query-data-sources":
         data = args["data"]
         picked = [r for r in fx.get("rows", []) if r.get("in_data_source", True)]
@@ -90,6 +109,11 @@ def call(fx, tool, args):
     if tool == "notion.notion-get-version-changes":
         return text_result(fx.get("history", "no changes"))
     if tool == "notion.notion-update-page":
+        row = rows.get(str(args["page_id"]).replace("-", ""))
+        if row is not None and args.get("command") == "insert_content":
+            row["body"] = row.get("body", "body of " + row["title"]) + "\n" + args["content"]
+            row["edited"] = later(row.get("edited"))
+            save(fx)
         return text_result(json.dumps({"page_id": args["page_id"]}))
     if tool == "notion.notion-create-file-upload":
         upload_id = "upload-" + args["filename"]
@@ -104,7 +128,7 @@ def main():
     fx = load()
     names = {t: n for n, t in fx["schema"].items()}
     fx["schema_names"] = {"title": names.get("title", "Name"), "status": names.get("status", "Status"),
-                          "person": names.get("person", "Assignee")}
+                          "person": names.get("person", "Assignee"), "edited": names.get("last_edited_time")}
     for line in sys.stdin:
         msg = json.loads(line)
         if "id" not in msg:

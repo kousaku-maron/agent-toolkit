@@ -4,34 +4,58 @@
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-An Automation in which an Orca Bot takes the tickets assigned to you on a Notion kanban board and works them.
+An Automation in which an Orca Bot takes the work on the tickets assigned to you on a Notion kanban board and does it.
 
 Like the stand Aerosmith, whose carbon dioxide radar finds its targets, it finds the tickets that are yours.
 
-- A precheck (no LLM) looks at the board on a schedule for new tickets and for changes to tickets in progress. It gives each new ticket one label ([Labels](#labels)).
-- The Automation's agent wakes only when there is work to do. It follows `skills/aerosmith/SKILL.md` and, as the label's behavior says, reproduces, fixes, and opens a draft PR.
-- At most `max_parallel_workers` reproduce-and-fix workers (default 2) run at once. Each worker's `/capture` starts a browser, so the limit keeps the machine responsive. Tickets over the limit wait as "queued for reproduction" and start oldest first when a worker frees up.
-- An Orca item is created only for a ticket whose worker starts, and for a precheck stop. The agent never asks the owner how to classify a ticket.
-- For each piece of worker output, the agent adds one heading at the end of the ticket body, with before-and-after images or videos of the reproduction and fix, and the PR link. It never changes the original body.
+- A precheck (no LLM) reads the whole list of your tickets on a schedule, with each ticket's last edit time. It reads the body only of a ticket that is new or was edited since, and turns each GitHub issue of the configured repository that the body or a URL property names into a task. A new ticket also gets a task for its body. A task added to an existing ticket, such as an issue linked when its PR merged, is found the same way.
+- The Automation's agent wakes only when there is work to do. It follows `skills/aerosmith/SKILL.md`: it gives each task one label ([Labels](#labels)), puts a ticket's open tasks in a bundle, and has a worker settle the bundle in one draft PR, reproducing, fixing, and recording before and after as each task's label says.
+- At most `max_parallel_workers` bundle workers (default 2) run at once. Each worker's `/capture` starts a browser, so the limit keeps the machine responsive. Bundles over the limit wait as queued and start oldest first when a worker frees up.
+- An Orca item is created only for a ticket whose bundle starts, and for a precheck stop. The agent never asks the owner how to classify a task.
+- For each bundle a worker settles, the agent adds one heading at the end of the ticket body that names the bundle's tasks, with before-and-after images or videos and the PR link. It never changes the original body.
 
-The bot connects to Notion through Codex's Notion connector, without running a model (`../../lib/codex_connector`). It can call only `notion.fetch`, `notion.query-data-sources`, `notion.notion-get-version-changes`, `notion.notion-update-page`, and `notion.notion-create-file-upload`. The only write is an append (`insert_content`) to the end of the body of the one in-progress ticket whose worker is running, at most once per worker run. Images and videos (20 MiB each at most; any other file is refused) are uploaded to Notion with `notion-create-file-upload` and placed in the append. An append that contains tags that move pages or databases (such as `<page>`) is also refused.
+The bot connects to Notion through Codex's Notion connector, without running a model (`../../lib/codex_connector`). It can call only `notion.fetch`, `notion.query-data-sources`, `notion.notion-get-version-changes`, `notion.notion-update-page`, and `notion.notion-create-file-upload`. The only write is an append (`insert_content`) to the end of the body of a ticket whose bundle has a running worker, at most once per run of that bundle. Images and videos (20 MiB each at most; any other file is refused) are uploaded to Notion with `notion-create-file-upload` and placed in the append. An append that contains tags that move pages or databases (such as `<page>`) is also refused.
+
+## Tickets, tasks, and bundles
+
+| Unit | What it is | Id |
+|---|---|---|
+| Ticket | A Notion page you track. aerosmith holds its tasks | The page's 32-hex id |
+| Task | One piece of work: the ticket's body, or one issue of `repository` named in the body or in a `notion.url_properties` property | `<ticket>#body`, or `OWNER/REPO#N` (lowercase) |
+| Bundle | The tasks one worker settles in one PR | `<ticket>-b<n>` |
+
+- An issue is one task even when several tickets name it; the first ticket that names it holds it. An issue of another repository and a PR URL never become tasks.
+- An issue that is closed before work starts becomes `closed` and is never worked on.
+- `state.py route` puts a ticket's open tasks in a new bundle when the ticket has no open bundle, or in its queued bundle that has not started. While a bundle of the ticket runs or its PR is open, new tasks wait for it to end and then go to a new bundle.
+- The precheck follows each bundle's PR. When it merges, its tasks are merged. When it closes without merging, its tasks stop and the agent says so on the ticket's item; `state.py reopen-task <task>` opens one again.
+- A worker reports which tasks its PR holds. With a PR, the tasks it left out open again for a later bundle. Without a PR, the bundle and its tasks stop, but those the report lists as left.
+- A ticket that is no longer assigned to you, or is in a status in `notion.exclude_statuses`, is left alone. Its tasks are neither labeled nor routed.
+
+The precheck stores this in `state/aerosmith/state.json`, which the baseline creates.
+
+### How a change is found
+
+1. Each run reads every one of your tickets, 100 per request, with its `last_edited_time` property, to the millisecond.
+2. A ticket whose edit time equals the one recorded is not read further. Nor is one whose edit time equals the one recorded right after aerosmith's own last append to it.
+3. Any other ticket has its body read. Its issues are read from the whole body and its URL properties; each one that is not a task yet becomes one.
+4. The ticket's fingerprint, its body without aerosmith's own sections and its URL properties, is recorded for later runs. A status or assignee edit adds no task.
 
 ## Labels
 
-Each new ticket gets one of the `labels` in the config, and that label's `action` decides what happens. There are four default labels.
+Each task gets one of the `labels` in the config, and that label's `action` decides what happens. There are four default labels.
 
 | Label | Meaning | action | Behavior |
 |---|---|---|---|
-| `bug` | Defect | `fix` | Queue for reproduction; a worker reproduces it twice with `/capture`, fixes it, confirms the fix, and opens a PR |
-| `improvement` | Improvement | `improve` | Queue for reproduction; a worker records the current behavior, changes it, records the result, and opens a PR |
+| `bug` | Defect | `fix` | Opens the task for a bundle; a worker reproduces it twice with `/capture`, fixes it, confirms the fix, and puts it in the bundle's PR |
+| `improvement` | Improvement | `improve` | Opens the task for a bundle; a worker records the current behavior, changes it, records the result, and puts it in the bundle's PR |
 | `feature` | New feature | `skip` | Record only. No item and no write to Notion |
 | `verification` | Verification (work whose goal is not a code change) | `skip` | Same as above |
 
 You can change the label names, descriptions, and `action`s in the config. The comments in `config.example.yaml` show how.
 
-With `jev.enabled` set to `true`, the precheck has Jev (typesafe's judging model) pick the label. The precheck records a ticket with a `skip` label and stops there, so the agent does not wake. When Jev returns an error, times out, or answers with a label the config does not have, the precheck passes that ticket and the rest of that run's tickets on unclassified, and the agent picks one of the same labels. With `jev.enabled` set to `false` (the default), the agent picks the label for every ticket.
+With `jev.enabled` set to `true`, the precheck has Jev (typesafe's judging model) pick the label of a new ticket's body task. A task with a `skip` label is recorded and stops there, so the agent does not wake for it. When Jev returns an error, times out, or answers with a label the config does not have, the precheck leaves that task and the rest of that run's body tasks unlabeled, and the agent picks one of the same labels. Issue tasks, and every task with `jev.enabled` set to `false` (the default), are labeled by the agent.
 
-With Jev on, each ticket's title and body are sent to typesafe.
+With Jev on, each new ticket's title and body are sent to typesafe.
 
 Put the API key in `jev.api_key_file` (default `~/.config/typesafe/api-key`). If Jev is on and the key is missing, the precheck stops with exit code 15.
 
@@ -39,7 +63,8 @@ Put the API key in `jev.api_key_file` (default `~/.config/typesafe/api-key`). If
 
 - Python 3 (standard library only)
 - Codex CLI, logged in under the `CODEX_HOME` the bot uses, with Notion connected.
-- The Orca CLI (`orca`) and the GitHub CLI (`gh`)
+- The Orca CLI (`orca`) and the GitHub CLI (`gh`), logged in. The precheck reads issue and PR states with `gh`.
+- A "Last edited time" property (type `last_edited_time`) on the ticket database. It may stay hidden in every view. Without it the precheck stops with exit code 16, and the agent asks you once to add it.
 
 ## Install
 
@@ -71,13 +96,14 @@ After you check them, record the baseline.
 python3 scripts/aerosmith/precheck.py --home . --baseline
 ```
 
-The baseline records every matching ticket assigned to the owner now as "do not process". The bot then picks up only tickets that appear after it.
+The baseline records every matching ticket assigned to the owner now, with its body and the issues it names, as "do not process". The bot then works only on tickets that appear after it, and on issues added to any ticket after it.
 
-- A baseline ticket is never treated as new, even if its assignee or status changes later.
+- A baseline ticket's body and its issues at the baseline are never worked on. An issue added to it later is.
 - A ticket that `include` and `exclude` filtered out does not go into the baseline. If it matches the filters later, the bot picks it up as new.
-- You can run it any number of times. Each run adds matching tickets not yet recorded to the baseline and leaves recorded tickets alone. Use it also when you decide not to process a batch of tickets assigned at once.
+- You can run it any number of times. Each run adds matching tickets not yet recorded and leaves recorded tickets alone. Use it also when you decide not to process a batch of tickets assigned at once.
+- It reads the body of every ticket it records, so run it by hand: it can take longer than the Automation's 120 seconds.
 
-While there is no baseline and no recorded ticket, the precheck picks up nothing and stops with exit code 14.
+While there is no `state.json`, the precheck picks up nothing and stops with exit code 14.
 
 After you record the baseline, run the precheck by hand.
 
@@ -92,27 +118,25 @@ python3 scripts/aerosmith/precheck.py --home .
 | 10 | Config error |
 | 11 | Codex has no Notion connector, or its name or workspace differs |
 | 12 | The data source lacks a property, or a property has the wrong type |
-| 13 | The adapter or Codex failed, or Notion said there are more tickets than it returned and gave no cursor to read them |
+| 13 | The adapter, Codex, or `gh` failed, or Notion said there are more tickets than it returned and gave no cursor to read them |
 | 14 | No baseline yet (run `--baseline` first) |
 | 15 | `jev.enabled` is `true` but `jev.api_key_file` holds no API key |
+| 16 | The data source has no `last_edited_time` property. Add one; the precheck starts on its own once it is there |
 
-When it stops with 10 or above, the reason stays in `state/aerosmith/stop.json`.
+When it stops with 10 or above, the reason stays in `state/aerosmith/stop.json`. A stop writes nothing to `state.json` and starts no worker.
 
-### Settings that limit volume
+### Settings
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `max_parallel_workers` | 2 | How many reproduce-and-fix workers run at once. While the limit is reached, `fix` and `improve` tickets are recorded as "queued for reproduction" and start oldest first on the next run after a worker finishes. `workers` in `pending.json` shows how many are running, how many are waiting, and how many can start now |
+| `max_parallel_workers` | 2 | How many bundle workers run at once. While the limit is reached, bundles wait as queued and start oldest first on the next run after a worker finishes. `workers` in `pending.json` shows how many are running, how many are waiting, and how many can start now |
+| `notion.url_properties` | none | Properties whose values are read for issue URLs, besides the body |
 | `notion.include` | none | A list of values per property name. Picks up only tickets that have one of the listed values in every property given |
 | `notion.exclude` | none | A list of values per property name. Never picks up a ticket that has one of the listed values in any property given |
 
 In `include` and `exclude`, the value `""` means empty. For example, `Priority: [""]` under `exclude` skips tickets with no priority. When a property name is not in the data source, the precheck stops with exit code 12.
 
-When a worker stops without finishing, stop its ticket with `state.py mark <id> stopped` to free its slot.
-
-A ticket the agent took but left in progress with no item and not queued counts as unfinished, and the next run picks it up again.
-
-A ticket whose status is in development or in review and that has a PR falls under the stop conditions "someone else is already fixing it" or "an existing PR may fix it".
+When a worker stops without reporting, stop its bundle with `state.py stop <bundle> '<reason>'` to free its slot.
 
 ## Enable the Automation
 
@@ -122,9 +146,9 @@ Once the precheck runs by hand as [Configuration](#configuration) shows, enable 
 orca automations edit <id> --enabled
 ```
 
-`automation-precheck.sh` wakes the agent only when there is work to do or when it has newly stopped. The agent puts the stop reason once on an item linked to `state/aerosmith/stop.json`; for exit code 14 (no baseline yet) it asks whether to record the baseline. While it stays stopped for the same reason, it does not wake the agent.
+`automation-precheck.sh` wakes the agent only when there is work to do or when it has newly stopped. The agent puts the stop reason once on an item linked to `state/aerosmith/stop.json`. For exit code 14 (no baseline yet) it asks whether to record the baseline; for exit code 16 it asks you to add the last edited time property. While it stays stopped for the same reason, it does not wake the agent.
 
-`--results-to none` keeps run results out of the bot's home and chat, so the agent's final message reaches no one and it ends every run with `NO_REPLY`. It writes to you only on Orca items, one per ticket. It finds a case's item again with `orca bot item list --link <ticket URL>` before it adds one, so a new run on the same case writes to the same item. A worker's result, with its PR link, is a comment on the ticket's item. When you have something to check or decide (a question a worker could not settle, a stop), the item turns Needs you with a question and options. A run with nothing for you writes nothing.
+`--results-to none` keeps run results out of the bot's home and chat, so the agent's final message reaches no one and it ends every run with `NO_REPLY`. It writes to you only on Orca items, one per ticket. It finds a ticket's item again with `orca bot item list --link <ticket URL>` before it adds one, so a new run on the same ticket writes to the same item. A worker's result, with its PR link, is a comment on the ticket's item. When you have something to check or decide (a question a worker could not settle, a stop), the item turns Needs you with a question and options. A run with nothing for you writes nothing.
 
 ## Replace the adapter
 
@@ -134,14 +158,14 @@ Set `adapter` to an executable's path (relative to the bot's home is fine) to us
 |---|---|---|
 | `accounts` | none | `{"accounts": [{"name", "workspace"}]}` |
 | `schema` | none | `{"properties": {name: type}}` |
-| `query` | none | `{"tickets": [ticket]}` (assigned to the owner and not in an excluded status; the precheck applies `include` and `exclude`) |
+| `query` | `{"edited_property"}` | `{"tickets": [ticket]}` (every one assigned to the owner and not in an excluded status; the precheck applies `include` and `exclude`) |
 | `get` | `{"ids": [...]}` | `{"tickets": [ticket + "in_data_source"]}`; a missing page is `{"id", "missing": true}` |
 | `fetch` | `{"id"}` | `{"text"}` (the whole page) |
-| `bodies` | `{"ids": [...]}` | `{"bodies": {id: body}}` (the body sent to Jev; called only when `jev.enabled`) |
+| `bodies` | `{"ids": [...]}` | `{"bodies": {id: body}}` |
 | `history` | `{"id", "since"?}` | `{"text"}` (change history) |
-| `append` | `{"id", "heading", "text", "files"?}` | `{"ok": true, "files": number uploaded}` (adds a heading, text, and images or videos at the end of the body) |
+| `append` | `{"id", "heading", "text", "files"?}` | `{"ok": true, "files": number uploaded}` (adds a heading, text, and images or videos at the end of the body, and records the ticket's edit time after it in the ticket's `own_writes`) |
 
-A ticket is `{"id", "url", "title", "status", "assignees", "properties"}`. `id` is 32 hex digits, and `assignees` is an array of user UUIDs. `properties` holds the values of the properties named in `include` and `exclude`, as `{name: [values]}` (`[]` when empty). A failure is exit code 1 with `{"error": {"kind", "message"}}`, and a refusal is exit code 3 with `kind: "refused"`. `kind: "account"` becomes precheck exit code 11, and any other kind becomes 13.
+A ticket is `{"id", "url", "title", "status", "assignees", "properties", "edited_at", "urls"}`. `id` is 32 hex digits, and `assignees` is an array of user UUIDs. `properties` holds the values of the properties named in `include` and `exclude`, as `{name: [values]}` (`[]` when empty). `edited_at` is the last edit time (ISO 8601, milliseconds), and `urls` the values of `notion.url_properties`. A failure is exit code 1 with `{"error": {"kind", "message"}}`, and a refusal is exit code 3 with `kind: "refused"`. `kind: "account"` becomes precheck exit code 11, and any other kind becomes 13.
 
 ## Tests
 
@@ -149,4 +173,4 @@ A ticket is `{"id", "url", "title", "status", "assignees", "properties"}`. `id` 
 ./orca/automations/aerosmith/tests/test-aerosmith.sh
 ```
 
-They use no real Codex, Notion, or Jev. `tests/fake_codex.py` stands in for Codex's app-server, and a small HTTP server inside the tests stands in for Jev and for Notion's upload endpoint.
+They use no real Codex, Notion, GitHub, or Jev. `tests/fake_codex.py` stands in for Codex's app-server, `tests/fake_gh.py` for `gh`, and a small HTTP server inside the tests for Jev and for Notion's upload endpoint.

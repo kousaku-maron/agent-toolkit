@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""Finds tickets to work on without running a model, and writes <state>/pending.json.
+"""Finds work without running a model: new tasks on the owner's tickets, labels to give, bundles to route or
+start, and PRs that landed or closed. Writes <state>/state.json and <state>/pending.json.
 
-    precheck.py [--home DIR]              pick new tickets, changes, and free worker slots for queued tickets
-    precheck.py [--home DIR] --baseline   record every ticket there now as baseline, never to be picked
+    precheck.py [--home DIR]              detect changes and write pending.json when there is work
+    precheck.py [--home DIR] --baseline   record every ticket there now, with its issues, as never to be worked
 
-With jev.enabled, each new ticket's title and body go to Jev for one of the configured labels. A ticket
-whose label's action is skip is recorded as skipped here and never reaches the agent; the others go to
-pending.json with their label and action. When Jev fails or times out, that ticket and the rest of the
-run go unlabeled ("label": null) and the agent picks a label.
+Detection reads the whole list of the owner's tickets every run, with each ticket's last_edited_time column.
+Only a ticket that is new, or whose edit time differs from the one recorded, has its body read; an edit time
+that equals the one recorded right after aerosmith's own append is skipped. A body is judged changed by its
+fingerprint (the body without aerosmith's own sections, and the URL properties), so a status or assignee edit
+starts nothing. Each issue URL of the configured repository in the body or the URL properties that is not a
+task yet becomes an unlabeled task (its id is OWNER/REPO#N); a new ticket also gets one task for its body.
+
+With jev.enabled, a new ticket's body task goes to Jev for a label; a label whose action is skip records the
+task as skipped. When Jev fails or times out, that task and the rest of the run's stay unlabeled for the agent.
 
 Exit codes: 0 wrote pending.json (or recorded the baseline); 1 nothing to do or busy; 2 usage;
-10 config, 11 account, 12 schema, 13 adapter or connector, 14 no baseline yet, 15 Jev enabled with no
-API key. A stop (10 and up) is printed as `stopped (<code> <kind>): <message>` and written to
-<state>/stop.json.
+10 config, 11 account, 12 schema, 13 adapter, connector, or gh, 14 no baseline yet, 15 Jev enabled with no
+API key, 16 the data source has no last_edited_time property. A stop (10 and up) is printed as
+`stopped (<code> <kind>): <message>` and written to <state>/stop.json.
 """
 import os
 import sys
@@ -24,9 +30,10 @@ import aerosmith
 BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
 
-STOP_CODES = {"config": 10, "account": 11, "schema": 12, "baseline": 14, "jev_key": 15}
+STOP_CODES = {"config": 10, "account": 11, "schema": 12, "baseline": 14, "jev_key": 15, "edited_column": 16}
 ADAPTER_CODE = 13
 REQUIRED_TYPES = (("title_property", "title"), ("status_property", "status"), ("assignee_property", "person"))
+PR_CLOSED_REASON = "the PR was closed without merging"
 
 
 class Stop(Exception):
@@ -44,6 +51,13 @@ def adapter(home, cfg, op, payload=None):
         raise Stop("account" if e.kind == "account" else "adapter", f"{op}: {e.message}") from None
 
 
+def gh(args):
+    try:
+        return aerosmith.gh_json(args)
+    except aerosmith.GhError as e:
+        raise Stop("github", str(e)) from None
+
+
 def check_account(cfg, accounts):
     where = f"CODEX_HOME={cfg.codex_home}" if cfg.codex_home else "Codex's default CODEX_HOME"
     if not accounts:
@@ -59,6 +73,7 @@ def check_account(cfg, accounts):
 
 
 def check_schema(cfg, properties):
+    """The name of the data source's last_edited_time property, or raises Stop."""
     problems = []
     for key, want in REQUIRED_TYPES:
         name = getattr(cfg, key)
@@ -71,54 +86,157 @@ def check_schema(cfg, properties):
     for name in aerosmith.filter_properties(cfg):
         if name not in properties:
             problems.append(f"notion.include/exclude {name!r} is not a property of the data source")
+    for name in cfg.url_properties:
+        if name not in properties:
+            problems.append(f"notion.url_properties {name!r} is not a property of the data source")
     if problems:
         raise Stop("schema", "; ".join(problems))
+    edited = next((name for name, kind in sorted(properties.items()) if kind == "last_edited_time"), None)
+    if not edited:
+        raise Stop("edited_column", "the data source has no last_edited_time property; add a \"Last edited time\" "
+                                    "property to it (it may stay hidden in every view), and the bot starts on its own")
+    return edited
 
 
 def is_assigned(cfg, ticket):
     return cfg.assignee_user_id.replace("-", "") in {a.replace("-", "") for a in ticket.assignees}
 
 
-def unfinished(record):
-    """An in_progress ticket that a run claimed but left with neither an item nor a worker."""
-    return record.get("outcome") == aerosmith.IN_PROGRESS and not record.get("item") and not record.get("worker")
+def needs_body(ledger, ticket):
+    """Whether the ticket is new, or was edited since the time recorded and not only by aerosmith's own append."""
+    record = ledger["tickets"].get(ticket.id)
+    if record is None:
+        return True
+    if ticket.edited_at and ticket.edited_at == record.get("edited_at"):
+        return False
+    own = [w.get("at") for w in record.get("own_writes", [])]
+    return not (ticket.edited_at and own and ticket.edited_at == own[-1])
 
 
-def plan(cfg, processed, queried, fetched):
-    """(new, changed) from the processed records, the query result, and `get` results for
-    in_progress tickets the query did not return. Pure: no I/O."""
-    new = [t for t in queried if aerosmith.is_wanted(cfg, t) and (t.id not in processed or unfinished(processed[t.id]))]
-    picked = {t.id for t in new}
-    now = {t.id: (t, True) for t in queried}
+def absorb(cfg, ledger, ticket, body, origin, now):
+    """Records the ticket as read now; returns the ids of the tasks it gained. A ticket seen for the first time
+    gets a body task and a task per issue; one seen before gains a task per issue not yet a task anywhere.
+    Issues are read from the whole body, so a person's line below aerosmith's own section still counts; the
+    fingerprint, which leaves those sections out, records the body as a person last left it. At the baseline,
+    every task is recorded as baseline. Pure: changes only `ledger`."""
+    record = ledger["tickets"].get(ticket.id)
+    headings = [w["heading"] for w in (record or {}).get("own_writes", [])]
+    fp = aerosmith.fingerprint(body, headings, ticket.urls)
+    view = {"url": ticket.url, "title": ticket.title, "status": ticket.status, "assignees": list(ticket.assignees),
+            "edited_at": ticket.edited_at}
+    if record is not None:
+        record.update(edited_at=ticket.edited_at)
+    refs = aerosmith.issue_keys([body] + list(ticket.urls), cfg.repository)
+    added = []
+    state = aerosmith.BASELINE if origin == aerosmith.BASELINE else aerosmith.UNLABELED
+    if record is None:
+        record = ledger["tickets"][ticket.id] = dict(view, origin=origin, own_writes=[], item=None)
+        aerosmith.add_task(ledger, aerosmith.body_task_id(ticket.id), ticket.id, aerosmith.BODY, ticket.url,
+                           ticket.title, state, now)
+        added.append(aerosmith.body_task_id(ticket.id))
+    for key, url in sorted(refs.items()):
+        if key not in ledger["tasks"]:
+            aerosmith.add_task(ledger, key, ticket.id, aerosmith.ISSUE, url, key, state, now)
+            added.append(key)
+    record.update(fingerprint=fp, refs=sorted(refs))
+    return added
+
+
+def read_changed(home, cfg, ledger, tickets, origin, now):
+    """Reads the bodies of the tickets that need it and absorbs them; returns ({ticket id: body}, new task ids)."""
+    ids = [t.id for t in tickets if needs_body(ledger, t)]
+    bodies = adapter(home, cfg, "bodies", {"ids": ids}).get("bodies", {}) if ids else {}
+    added = []
+    for t in tickets:
+        if t.id in ids:
+            added += absorb(cfg, ledger, t, bodies.get(t.id, ""), origin, now)
+        elif t.id in ledger["tickets"]:
+            ledger["tickets"][t.id]["edited_at"] = t.edited_at
+    return bodies, added
+
+
+def changed_tickets(cfg, ledger, now_seen, fetched):
+    """Status, assignee, or membership changes of tickets with an open bundle, as `changed` entries; updates the
+    ticket records so each change is told once. Pure but for `ledger`."""
+    current = {t.id: (t, True) for t in now_seen}
     for entry in fetched:
         tid = aerosmith.normalize_id(entry["id"]) or entry["id"]
-        now[tid] = None if entry.get("missing") else (aerosmith.Ticket.from_dict(entry), entry.get("in_data_source", True))
-    changed = []
-    for tid, record in sorted(processed.items()):
-        if record.get("outcome") != aerosmith.IN_PROGRESS or tid in picked:
-            continue
+        current[tid] = None if entry.get("missing") else (aerosmith.Ticket.from_dict(entry),
+                                                          entry.get("in_data_source", True))
+    out = []
+    for tid in sorted({b["ticket"] for _, b in aerosmith.bundles(ledger, aerosmith.OPEN_BUNDLE_STATES)}):
+        record = ledger["tickets"][tid]
         before = {"status": record.get("status", ""), "assignees": sorted(record.get("assignees", []))}
-        current = now.get(tid)
-        reasons = []
-        ticket = None
-        if current is None:
-            reasons.append("missing")
+        now = current.get(tid)
+        reasons, ticket = [], None
+        if now is None or not now[1]:
+            if not record.get("gone"):
+                reasons.append("missing" if now is None else "left the data source")
+            record["gone"] = True
+            ticket = now[0] if now else None
         else:
-            ticket, inside = current
-            if not inside:
-                reasons.append("left the data source")
-            if not is_assigned(cfg, ticket):
+            ticket = now[0]
+            record["gone"] = False
+            was_assigned = cfg.assignee_user_id.replace("-", "") in {a.replace("-", "") for a in before["assignees"]}
+            if was_assigned and not is_assigned(cfg, ticket):
                 reasons.append("assignee removed")
             elif list(ticket.assignees) != before["assignees"]:
                 reasons.append("assignees changed")
-            if ticket.status in cfg.exclude_statuses:
-                reasons.append(f"status is now {ticket.status}")
-            elif ticket.status != before["status"]:
-                reasons.append("status changed")
+            if ticket.status != before["status"]:
+                reasons.append(f"status is now {ticket.status}" if ticket.status in cfg.exclude_statuses
+                               else "status changed")
+            record.update(status=ticket.status, assignees=list(ticket.assignees), title=ticket.title)
         if reasons:
-            changed.append({"ticket": ticket.to_dict() if ticket else None, "id": tid, "before": before,
-                            "reason": ", ".join(reasons)})
-    return new, changed
+            out.append({"id": tid, "ticket": ticket.to_dict() if ticket else None, "before": before,
+                        "bundles": [bid for bid, _ in aerosmith.bundles(ledger, aerosmith.OPEN_BUNDLE_STATES, tid)],
+                        "reason": ", ".join(reasons)})
+    return out
+
+
+def check_issues(ledger):
+    """Closes the unworked issue tasks whose issue is closed."""
+    for tid, task in sorted(ledger["tasks"].items()):
+        if task["kind"] == aerosmith.ISSUE and task["state"] in (aerosmith.UNLABELED, aerosmith.OPEN):
+            if gh(["issue", "view", task["ref"], "--json", "state"]).get("state") != "OPEN":
+                task.update(state=aerosmith.CLOSED, reason="the issue is closed")
+
+
+def pr_state(view):
+    """merged, closed, draft, approved, or review, from `gh pr view --json state,isDraft,reviewDecision`."""
+    if view.get("state") == "MERGED":
+        return "merged"
+    if view.get("state") == "CLOSED":
+        return "closed"
+    if view.get("isDraft"):
+        return "draft"
+    return "approved" if view.get("reviewDecision") == "APPROVED" else "review"
+
+
+def check_prs(ledger):
+    """Moves each bundle whose PR is open forward by the PR's state; returns the events the owner is told of."""
+    events = []
+    for bid, b in aerosmith.bundles(ledger, (aerosmith.PR_OPEN,)):
+        state = pr_state(gh(["pr", "view", b["pr"]["url"], "--json", "state,isDraft,reviewDecision"]))
+        b["pr"]["state"] = state
+        if state not in ("merged", "closed"):
+            continue
+        b["state"] = aerosmith.PR_MERGED if state == "merged" else aerosmith.PR_CLOSED
+        for tid in b["tasks"]:
+            task = ledger["tasks"][tid]
+            if task["state"] == aerosmith.IN_PR:
+                task.update(state=aerosmith.MERGED) if state == "merged" else task.update(
+                    state=aerosmith.STOPPED, reason=PR_CLOSED_REASON)
+        if state == "closed":
+            events.append({"kind": "pr_closed", "bundle": bid, "ticket": b["ticket"], "pr": b["pr"]["url"],
+                           "item": ledger["tickets"][b["ticket"]].get("item"), "tasks": list(b["tasks"])})
+    return events
+
+
+def requeue_unstarted(ledger):
+    """A bundle `next` marked running whose run died before `started` recorded a worker goes back to the queue."""
+    for _, b in aerosmith.bundles(ledger, (aerosmith.RUNNING,)):
+        if not b.get("dispatch"):
+            b["state"] = aerosmith.QUEUED
 
 
 def age(path):
@@ -139,46 +257,48 @@ def busy(state):
     return pending is not None and pending < BUSY_PENDING_SECONDS
 
 
-def baseline(cfg, state, processed, queried):
-    """Records every wanted ticket not yet in processed.json as baseline. Safe to run again."""
-    added = 0
-    for t in queried:
-        if aerosmith.is_wanted(cfg, t) and t.id not in processed:
-            processed[t.id] = dict(t.to_dict(), outcome=aerosmith.BASELINE, item=None, updated=aerosmith.now_iso())
-            added += 1
-    aerosmith.write_json(state.processed, processed)
-    aerosmith.write_json(state.baseline, {"at": aerosmith.now_iso(), "added": added})
-    print(f"baseline: recorded {added} tickets; only tickets that appear from now on are picked")
+def label_body_tasks(home, cfg, key, ledger, added, bodies):
+    """Asks Jev for the label of each new body task; from Jev's first error or timeout on, leaves the rest
+    unlabeled, so one outage costs one timeout per run."""
+    if not cfg.jev.enabled:
+        return
+    for tid in [t for t in added if ledger["tasks"][t]["kind"] == aerosmith.BODY]:
+        task = ledger["tasks"][tid]
+        try:
+            name = jev.classify(cfg, key, task["title"], bodies.get(task["ticket"], ""))
+        except jev.JevError as e:
+            print(f"jev: {e}; the agent labels the body tasks left")
+            return
+        lab = cfg.label(name)
+        task.update(label=lab.name, action=lab.action,
+                    state=aerosmith.SKIPPED if lab.action == aerosmith.SKIP else aerosmith.OPEN)
+        print(f"labeled: {tid} {lab.name}")
+
+
+def triage_view(ledger):
+    """[{ticket, tasks}] of the tickets that have unlabeled tasks."""
+    out = {}
+    for tid, task in sorted(ledger["tasks"].items()):
+        if task["state"] == aerosmith.UNLABELED and ledger["tickets"][task["ticket"]].get("active"):
+            out.setdefault(task["ticket"], []).append({"id": tid, "kind": task["kind"], "ref": task["ref"],
+                                                       "title": task["title"]})
+    return [{"ticket": dict(ledger["tickets"][t], id=t), "tasks": tasks} for t, tasks in sorted(out.items())]
+
+
+def carried(state, key, fresh, id_key):
+    """Entries of the pending.json this run replaces that no run claimed, before this run's new ones."""
+    old = (aerosmith.read_json(state.pending) or {}).get(key, [])
+    ids = {e[id_key] for e in fresh}
+    return [e for e in old if e.get(id_key) not in ids] + fresh
+
+
+def baseline(home, cfg, state, ledger, wanted, now):
+    ledger = ledger or aerosmith.empty_ledger()
+    new = [t for t in wanted if t.id not in ledger["tickets"]]
+    read_changed(home, cfg, ledger, new, aerosmith.BASELINE, now)
+    aerosmith.write_json(state.ledger, ledger)
+    print(f"baseline: recorded {len(new)} tickets; only tickets and issues that appear from now on are worked")
     return 0
-
-
-def label_tickets(home, cfg, key, new):
-    """[(ticket, label name or None)]. None for every ticket when Jev is off, and from Jev's first error or
-    timeout on, so one outage costs one timeout per run."""
-    if not cfg.jev.enabled or not new:
-        return [(t, None) for t in new]
-    bodies = adapter(home, cfg, "bodies", {"ids": [t.id for t in new]}).get("bodies", {})
-    out, failed = [], False
-    for t in new:
-        label = None
-        if not failed:
-            try:
-                label = jev.classify(cfg, key, t.title, bodies.get(t.id, ""))
-            except jev.JevError as e:
-                failed = True
-                print(f"jev: {e}; the agent labels the {len(new) - len(out)} unlabeled tickets")
-        out.append((t, label))
-    return out
-
-
-def record_skipped(state, skipped):
-    """Records tickets whose label's action is skip, re-reading processed.json just before the write."""
-    processed = aerosmith.read_json(state.processed, {}) or {}
-    for t, label in skipped:
-        processed[t.id] = dict(t.to_dict(), outcome=aerosmith.SKIPPED, label=label, action=aerosmith.SKIP, item=None,
-                               updated=aerosmith.now_iso())
-        print(f"skipped: {t.id} ({label})")
-    aerosmith.write_json(state.processed, processed)
 
 
 def run(home, cfg, state, take_baseline=False):
@@ -190,38 +310,52 @@ def run(home, cfg, state, take_baseline=False):
         except jev.MissingKey as e:
             raise Stop("jev_key", str(e)) from None
     check_account(cfg, adapter(home, cfg, "accounts").get("accounts", []))
-    check_schema(cfg, adapter(home, cfg, "schema").get("properties", {}))
-    processed = aerosmith.read_json(state.processed, {}) or {}
-    if not take_baseline and not processed and not os.path.exists(state.baseline):
+    edited = check_schema(cfg, adapter(home, cfg, "schema").get("properties", {}))
+    ledger = aerosmith.read_ledger(state)
+    if ledger is None and not take_baseline:
         raise Stop("baseline", "no baseline yet; run `precheck.py --home <bot home> --baseline` first, so the "
                                "tickets already assigned are not all picked at once")
     if busy(state):
         print("busy: a run is in progress or about to start")
         return 1
-    queried = [aerosmith.Ticket.from_dict(t) for t in adapter(home, cfg, "query").get("tickets", [])]
+    now = aerosmith.now_iso()
+    queried = [aerosmith.Ticket.from_dict(t)
+               for t in adapter(home, cfg, "query", {"edited_property": edited}).get("tickets", [])]
+    wanted = [t for t in queried if aerosmith.is_wanted(cfg, t)]
     if take_baseline:
-        return baseline(cfg, state, processed, queried)
+        return baseline(home, cfg, state, ledger, wanted, now)
+    bodies, added = read_changed(home, cfg, ledger, wanted, "new", now)
+    wanted_ids = {t.id for t in wanted}
+    for tid, record in ledger["tickets"].items():
+        record["active"] = tid in wanted_ids
     seen = {t.id for t in queried}
-    gone = [tid for tid, r in processed.items() if r.get("outcome") == aerosmith.IN_PROGRESS and tid not in seen]
+    gone = sorted({b["ticket"] for _, b in aerosmith.bundles(ledger, aerosmith.OPEN_BUNDLE_STATES)} - seen)
     fetched = adapter(home, cfg, "get", {"ids": gone}).get("tickets", []) if gone else []
-    new, changed = plan(cfg, processed, queried, fetched)
-    labeled = label_tickets(home, cfg, key, new)
-    skipped = [(t, label) for t, label in labeled if label and cfg.label(label).action == aerosmith.SKIP]
-    if skipped:
-        record_skipped(state, skipped)
-    new = [dict(t.to_dict(), label=label, action=cfg.label(label).action if label else None)
-           for t, label in labeled if (t, label) not in skipped]
-    running, queued = len(aerosmith.workers(processed, aerosmith.RUNNING)), len(aerosmith.workers(processed, aerosmith.QUEUED))
+    changed = changed_tickets(cfg, ledger, queried, fetched)
+    check_issues(ledger)
+    events = check_prs(ledger)
+    requeue_unstarted(ledger)
+    label_body_tasks(home, cfg, key, ledger, added, bodies)
+    aerosmith.write_json(state.ledger, ledger)
+
+    triage = triage_view(ledger)
+    route = [t for t in sorted(ledger["tickets"]) if aerosmith.route_plan(cfg, ledger, t)["to"] != aerosmith.WAIT]
+    changed = carried(state, "changed", changed, "id")
+    events = carried(state, "events", events, "bundle")
+    running = len(aerosmith.bundles(ledger, (aerosmith.RUNNING,)))
+    queued = len(aerosmith.bundles(ledger, (aerosmith.QUEUED,)))
     startable = min(queued, max(0, cfg.max_parallel_workers - running))
-    if not new and not changed and not startable:
+    if not (triage or route or changed or events or startable):
         aerosmith.remove(state.pending)
         print("nothing to do")
         return 1
-    workers = {"running": running, "queued": queued, "max": cfg.max_parallel_workers, "startable": startable}
     labels = [{"name": lab.name, "description": lab.description, "action": lab.action} for lab in cfg.labels]
-    aerosmith.write_json(state.pending, {"generated_at": aerosmith.now_iso(), "new": new, "changed": changed,
-                                   "workers": workers, "labels": labels})
-    print(f"pending: {len(new)} new, {len(changed)} changed, {startable} queued to start -> {state.pending}")
+    aerosmith.write_json(state.pending, {
+        "generated_at": now, "triage": triage, "route": route, "changed": changed, "events": events,
+        "workers": {"running": running, "queued": queued, "max": cfg.max_parallel_workers, "startable": startable},
+        "labels": labels})
+    print(f"pending: {sum(len(t['tasks']) for t in triage)} tasks to label, {len(route)} tickets to route, "
+          f"{len(changed)} changed, {len(events)} events, {startable} bundles to start -> {state.pending}")
     return 0
 
 
@@ -229,8 +363,8 @@ def record_stop(state, stop):
     previous = aerosmith.read_json(state.stop) or {}
     same = previous.get("code") == stop.code and previous.get("message") == stop.message
     aerosmith.write_json(state.stop, {"code": stop.code, "kind": stop.kind, "message": stop.message,
-                                "since": previous["since"] if same else aerosmith.now_iso(),
-                                "reported": bool(previous.get("reported")) if same else False})
+                                      "since": previous["since"] if same else aerosmith.now_iso(),
+                                      "reported": bool(previous.get("reported")) if same else False})
 
 
 def main(argv):
