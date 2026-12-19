@@ -23,9 +23,15 @@ CONFIG_REL = os.path.join("config", "aerosmith.yaml")
 DEFAULT_STATE_DIR = os.path.join("state", "aerosmith")
 BUNDLED_ADAPTER = os.path.join(SCRIPTS_DIR, "notion_codex_adapter.py")
 
-# A ticket holds tasks; a bundle is the tasks one worker settles in one PR.
+# A ticket holds tasks; a bundle is the tasks of one goal that one worker settles in one PR.
 # Task kinds: an issue of the configured repository (id OWNER/REPO#N), or the ticket's body (id <ticket>#body).
 ISSUE, BODY = "issue", "body"
+# A task's goal is the PR that caused it (key pr#N), or, with no such PR, its ticket (key: the ticket id). A body
+# task's goal is its ticket; an issue task's goal stays None until the agent or the owner names one.
+# Where a goal came from: the ticket (a body task), the precheck's candidates, the agent's inference, the owner.
+GOAL_SOURCES = (TICKET_SOURCE, CANDIDATES, INFERRED, OWNER_SOURCE) = ("ticket", "candidates", "inferred", "owner")
+# How a bundle's worker settles it: add to the open goal PR itself, or open a new PR on `base`.
+JOIN_TARGET, NEW_PR = "join_target", "new_pr"
 # Task states. BASELINE, MERGED, SKIPPED, CLOSED, and STOPPED are final; reopen-task takes STOPPED back to OPEN.
 BASELINE, UNLABELED, OPEN, BUNDLED, IN_PR, MERGED, SKIPPED, CLOSED, STOPPED = (
     "baseline", "unlabeled", "open", "bundled", "in_pr", "merged", "skipped", "closed", "stopped")
@@ -395,7 +401,9 @@ class State:
 
 
 def empty_ledger():
-    return {"tickets": {}, "tasks": {}, "bundles": {}}
+    """tickets, tasks, and bundles; targets: the goal PRs as gh last read them, by number; questions: the owner's
+    merge question per goal; refs: whether a number of the repository is a PR, as gh answered."""
+    return {"tickets": {}, "tasks": {}, "bundles": {}, "targets": {}, "questions": {}, "refs": {}}
 
 
 def read_ledger(state):
@@ -404,11 +412,32 @@ def read_ledger(state):
     return None if data is None else dict(empty_ledger(), **data)
 
 
-def bundles(ledger, states, ticket=None):
-    """[(id, bundle)] in one of `states` (of `ticket` when given), oldest queued first."""
+def bundles(ledger, states, ticket=None, goal=None):
+    """[(id, bundle)] in one of `states` (holding a task of `ticket`, of `goal`, when given), oldest queued first."""
     found = [(bid, b) for bid, b in ledger["bundles"].items()
-             if b["state"] in states and (ticket is None or b["ticket"] == ticket)]
+             if b["state"] in states and (ticket is None or ticket in b["tickets"])
+             and (goal is None or b["goal"] == goal)]
     return sorted(found, key=lambda kv: kv[1]["seq"])
+
+
+def pr_goal(number):
+    return f"pr#{int(number)}"
+
+
+def goal_pr(goal):
+    """The PR number of a pr#N goal, or None for a ticket goal."""
+    m = re.fullmatch(r"pr#(\d+)", goal or "")
+    return int(m.group(1)) if m else None
+
+
+def pr_number(url):
+    m = re.search(r"/pull/(\d+)", url or "")
+    return int(m.group(1)) if m else None
+
+
+def lead_ticket(bundle):
+    """The ticket whose item a bundle's worker reports to: the first ticket a task of the bundle came from."""
+    return bundle["tickets"][0]
 
 
 def body_task_id(ticket_id):
@@ -416,17 +445,23 @@ def body_task_id(ticket_id):
 
 
 def add_task(ledger, task_id, ticket_id, kind, ref, title, state, now):
+    goal = ({"key": ticket_id, "source": TICKET_SOURCE, "evidence": "the ticket's body", "at": now}
+            if kind == BODY else None)
     ledger["tasks"][task_id] = {"ticket": ticket_id, "kind": kind, "ref": ref, "title": title, "label": None,
-                                "action": None, "state": state, "bundle": None, "added_at": now, "reason": None}
+                                "action": None, "state": state, "bundle": None, "added_at": now, "reason": None,
+                                "goal": goal, "before": [], "candidates": [], "goal_question": None,
+                                "retarget": None}
 
 
-def new_bundle(ledger, ticket_id, task_ids, now):
-    """Puts the tasks in a new queued bundle <ticket>-b<n>; returns its id."""
-    n = 1 + sum(1 for b in ledger["bundles"].values() if b["ticket"] == ticket_id)
+def new_bundle(ledger, goal, task_ids, now, mode=NEW_PR, base=None, pr=None):
+    """Puts the tasks in a new queued bundle <goal>-b<n>; returns its id. A join_target bundle starts with the
+    goal PR as its PR; a new_pr bundle's worker opens one on `base` (None: the repository's default branch)."""
+    n = 1 + sum(1 for b in ledger["bundles"].values() if b["goal"] == goal)
     seq = 1 + max((b["seq"] for b in ledger["bundles"].values()), default=0)
-    bid = f"{ticket_id}-b{n}"
-    ledger["bundles"][bid] = {"ticket": ticket_id, "tasks": [], "state": QUEUED, "seq": seq, "run": 1,
-                              "dispatch": None, "pr": None, "appended_runs": [], "queued_at": now}
+    bid = f"{goal}-b{n}"
+    ledger["bundles"][bid] = {"goal": goal, "tickets": [], "tasks": [], "mode": mode, "base": base, "before": [],
+                              "state": QUEUED, "seq": seq, "run": 1, "dispatch": None, "pr": pr,
+                              "appended_runs": [], "queued_at": now}
     join_bundle(ledger, bid, task_ids)
     return bid
 
@@ -438,50 +473,127 @@ def join_bundle(ledger, bid, task_ids):
         task.update(state=BUNDLED, bundle=bid, attempts=task.get("attempts", 0) + 1)
         if tid not in b["tasks"]:
             b["tasks"].append(tid)
+        if task["ticket"] not in b["tickets"]:
+            b["tickets"].append(task["ticket"])
+        b["before"] = sorted(set(b["before"]) | set(task.get("before") or []))
 
 
-# Where `state.py route` sends a ticket's open tasks.
-NEW, QUEUE, WORKER, REOPEN, ASK_OWNER, ASKED, WAIT = "new", "queue", "worker", "reopen", "ask", "asked", "wait"
-QUIET_ROUTES = (WAIT, ASKED)  # routes that need nothing done this run
+# Where `state.py route` sends a goal's open tasks. AWAITING_TARGET holds a ticket's open tasks with no goal yet;
+# TARGET_CLOSED holds a goal's tasks whose goal PR closed without merging, until the owner names another goal.
+NEW, QUEUE, WORKER, REOPEN, ASK_OWNER, ASKED, WAIT, AWAITING_TARGET, TARGET_CLOSED = (
+    "new", "queue", "worker", "reopen", "ask", "asked", "wait", "awaiting_target", "target_closed")
+QUIET_ROUTES = (WAIT, ASKED, AWAITING_TARGET, TARGET_CLOSED)  # routes that need nothing done this run
 MERGE, SEPARATE = "merge", "new"  # the owner's answers to an ask
+OPEN_PR_STATES = MERGE_STATES
 
 
-def merge_question(ledger, ticket_id):
-    """The ticket's question to the owner, while the bundle it is about is still open; else None."""
-    q = ledger["tickets"].get(ticket_id, {}).get("merge_question")
-    if q and ledger["bundles"].get(q["bundle"], {}).get("state") in (RUNNING, PR_OPEN):
-        return q
-    return None
+def merge_question(ledger, goal):
+    """The goal's question to the owner while the PR it is about can still take tasks; else None. A question
+    about a bundle's PR holds while that bundle runs or its PR is open; one about the goal PR before any bundle
+    holds while the goal PR is open."""
+    q = ledger["questions"].get(goal)
+    if not q:
+        return None
+    if q.get("bundle"):
+        return q if ledger["bundles"].get(q["bundle"], {}).get("state") in (RUNNING, PR_OPEN) else None
+    target = ledger["targets"].get(str(goal_pr(goal)), {})
+    return q if target.get("state") in OPEN_PR_STATES else None
 
 
-def route_plan(cfg, ledger, ticket_id):
-    """{"to", "bundle"?, "tasks", "pr_state"?} for the ticket's open tasks.
+def goal_base(ledger, goal):
+    """The base of a new PR for the goal: the branch a merged goal PR landed on, the head of an open one, or None
+    (the repository's default branch) for a ticket goal."""
+    target = ledger["targets"].get(str(goal_pr(goal)))
+    if target is None:
+        return None
+    return target.get("landing") if target["state"] == "merged" else target.get("head")
 
-    - No open bundle: a new one. A queued bundle: join it.
-    - A bundle whose worker runs or whose PR is open: by cfg.merge for its PR's state, join it (worker: hand
-      the tasks to the running worker; reopen: queue the bundle again for a worker on the same PR), or ask the
-      owner once and follow the answer (merge joins it, new makes a new bundle beside it).
-    - An inactive ticket (no longer assigned to the owner, or in an excluded status) waits."""
-    tasks = sorted(t for t, task in ledger["tasks"].items() if task["ticket"] == ticket_id and task["state"] == OPEN)
-    if not tasks or not ledger["tickets"].get(ticket_id, {}).get("active"):
-        return {"to": WAIT, "tasks": tasks}
-    open_bundles = bundles(ledger, OPEN_BUNDLE_STATES, ticket=ticket_id)
+
+def open_tasks(ledger, goal):
+    """The goal's open tasks whose ticket is still one to work on."""
+    return sorted(t for t, task in ledger["tasks"].items()
+                  if task["state"] == OPEN and (task.get("goal") or {}).get("key") == goal
+                  and ledger["tickets"].get(task["ticket"], {}).get("active"))
+
+
+def route_plan(cfg, ledger, goal):
+    """{"to", "goal", "tasks", "bundle"?, "pr"?, "pr_state"?, "own"?, "mode"?, "base"?} for the goal's open tasks.
+
+    - A queued bundle of the goal: join it.
+    - No open bundle: a new one. For a pr#N goal, a merged goal PR gives a new PR on the branch it landed on; an
+      open one is joined like an open PR (below), as a join_target bundle; a closed one holds the tasks.
+    - A bundle whose worker runs or whose PR is open: join it (worker: hand the tasks to the running worker;
+      reopen: queue the bundle again on the same PR) when cfg.merge says auto for its PR's state and the PR is
+      the owner's, or when the owner answered merge; ask the owner once otherwise. The answer new makes a new
+      bundle beside it."""
+    tasks = open_tasks(ledger, goal)
+    plan = {"goal": goal, "tasks": tasks}
+    if not tasks:
+        return dict(plan, to=WAIT)
+    open_bundles = bundles(ledger, OPEN_BUNDLE_STATES, goal=goal)
     queued = [bid for bid, b in open_bundles if b["state"] == QUEUED]
     if queued:
-        return {"to": QUEUE, "bundle": queued[0], "tasks": tasks}
-    if not open_bundles:
-        return {"to": NEW, "tasks": tasks}
-    bid, b = open_bundles[-1]
-    pr_state = (b.get("pr") or {}).get("state") or "draft"
-    join = WORKER if b["state"] == RUNNING else REOPEN
-    plan = {"bundle": bid, "tasks": tasks, "pr_state": pr_state}
-    q = merge_question(ledger, ticket_id)
-    answer = q.get("answer") if q and q["bundle"] == bid else None
+        return dict(plan, to=QUEUE, bundle=queued[0])
+    number = goal_pr(goal)
+    target = ledger["targets"].get(str(number)) if number else None
+    q = merge_question(ledger, goal)
+    if open_bundles:
+        bid, b = open_bundles[-1]
+        pr_state = (b.get("pr") or {}).get("state") or "draft"
+        own = b["mode"] == NEW_PR or bool((target or {}).get("own"))
+        plan.update(bundle=bid, pr=(b.get("pr") or {}).get("url"), pr_state=pr_state, own=own)
+        join = WORKER if b["state"] == RUNNING else REOPEN
+        answer = q.get("answer") if q and q.get("bundle") == bid else None
+        asked = bool(q and q.get("bundle") == bid)
+    elif number is None:
+        return dict(plan, to=NEW, mode=NEW_PR, base=None)
+    elif target is None:
+        return dict(plan, to=WAIT)
+    elif target["state"] == "closed":
+        return dict(plan, to=TARGET_CLOSED, pr=target["url"])
+    elif target["state"] == "merged":
+        return dict(plan, to=NEW, mode=NEW_PR, base=target.get("landing"))
+    else:
+        plan.update(pr=target["url"], pr_state=target["state"], own=bool(target.get("own")))
+        join = NEW
+        answer = q.get("answer") if q and not q.get("bundle") else None
+        asked = bool(q and not q.get("bundle"))
     if answer == SEPARATE:
-        return dict(plan, to=NEW)
-    if answer == MERGE or cfg.merge.get(pr_state, ASK) == AUTO:
+        return dict(plan, to=NEW, mode=NEW_PR, base=goal_base(ledger, goal), bundle=None)
+    if answer == MERGE or (plan["own"] and cfg.merge.get(plan["pr_state"], ASK) == AUTO):
+        if join == NEW:
+            return dict(plan, to=NEW, mode=JOIN_TARGET, base=target.get("base"))
         return dict(plan, to=join)
-    return dict(plan, to=ASKED if q and q["bundle"] == bid else ASK_OWNER)
+    return dict(plan, to=ASKED if asked else ASK_OWNER)
+
+
+def awaiting_target(ledger):
+    """[{"to": awaiting_target, "ticket", "tasks"}] of the active tickets' open tasks with no goal yet."""
+    out = {}
+    for tid, task in sorted(ledger["tasks"].items()):
+        if (task["state"] == OPEN and not task.get("goal")
+                and ledger["tickets"].get(task["ticket"], {}).get("active")):
+            out.setdefault(task["ticket"], []).append(tid)
+    return [{"to": AWAITING_TARGET, "ticket": t, "tasks": tasks} for t, tasks in sorted(out.items())]
+
+
+def route_plans(cfg, ledger):
+    """The plan of every goal with open tasks, then the tickets whose open tasks wait for a goal."""
+    goals = sorted({task["goal"]["key"] for task in ledger["tasks"].values()
+                    if task["state"] == OPEN and task.get("goal")})
+    plans = [route_plan(cfg, ledger, g) for g in goals]
+    return [p for p in plans if p["tasks"]] + awaiting_target(ledger)
+
+
+def pr_state(view):
+    """merged, closed, draft, approved, or review, from `gh pr view --json state,isDraft,reviewDecision`."""
+    if view.get("state") == "MERGED":
+        return "merged"
+    if view.get("state") == "CLOSED":
+        return "closed"
+    if view.get("isDraft"):
+        return "draft"
+    return "approved" if view.get("reviewDecision") == "APPROVED" else "review"
 
 
 class GhError(Exception):
@@ -501,6 +613,96 @@ def gh_json(args):
         return json.loads(p.stdout)
     except ValueError:
         raise GhError(f"gh {' '.join(args[:2])} printed no JSON") from None
+
+
+def gh_lines(args):
+    """Runs `gh <args>` (which prints one value per line, as with --jq) and returns the lines, or raises GhError."""
+    try:
+        p = subprocess.run(["gh"] + list(args), capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise GhError(f"cannot run gh: {e}") from None
+    if p.returncode != 0:
+        detail = (p.stderr or p.stdout or "").strip().splitlines()
+        raise GhError(f"gh {' '.join(args[:2])} exited {p.returncode}: {detail[-1] if detail else 'no output'}")
+    return [line.strip() for line in p.stdout.splitlines() if line.strip()]
+
+
+def pr_url(repository, number):
+    return f"https://github.com/{repository}/pull/{int(number)}"
+
+
+def landing_branch(repository, base):
+    """The branch a PR merged into `base` lives on now: `base` while it exists; once it is gone, the base of the
+    merged PR whose head it was, followed down the stack; the repository's default branch when that ends."""
+    branch = base
+    for _ in range(20):
+        refs = gh_json(["api", f"repos/{repository}/git/matching-refs/heads/{branch}"])
+        if any(r.get("ref") == f"refs/heads/{branch}" for r in refs or []):
+            return branch
+        merged = gh_json(["pr", "list", "--repo", repository, "--state", "merged", "--head", branch,
+                          "--json", "baseRefName", "--limit", "1"])
+        if not merged:
+            break
+        branch = merged[0]["baseRefName"]
+    return gh_json(["repo", "view", repository, "--json", "defaultBranchRef"])["defaultBranchRef"]["name"]
+
+
+def read_target(repository, number, me):
+    """The goal PR as gh reads it now: {url, state, author, own, base, head, landing}. `own` is whether `me` (the
+    gh user, the owner) wrote it; `landing` is set once it merged."""
+    url = pr_url(repository, number)
+    view = gh_json(["pr", "view", url, "--json",
+                    "state,isDraft,reviewDecision,author,baseRefName,headRefName"])
+    author = (view.get("author") or {}).get("login", "")
+    state = pr_state(view)
+    return {"url": url, "state": state, "author": author, "own": author.lower() == (me or "").lower(),
+            "base": view.get("baseRefName"), "head": view.get("headRefName"),
+            "landing": landing_branch(repository, view.get("baseRefName")) if state == "merged" else None,
+            "checked_at": now_iso()}
+
+
+def gh_user():
+    return gh_json(["api", "user"]).get("login", "")
+
+
+def text_refs(texts, repository):
+    """The numbers of the repository's issues and PRs the texts name: #N, OWNER/REPO#N, and their URLs."""
+    owner_repo = re.escape(repository)
+    patterns = (rf"https?://github\.com/{owner_repo}/(?:pull|issues)/(\d+)",
+                rf"(?<![\w/]){owner_repo}#(\d+)", r"(?<![\w/#&])#(\d+)\b")
+    out = set()
+    for text in texts:
+        for pat in patterns:
+            out.update(int(n) for n in re.findall(pat, text or "", flags=re.IGNORECASE))
+    return out
+
+
+def is_pr(ledger, repository, number):
+    """Whether the repository's number N is a PR (else an issue); gh's answer is kept in the ledger's refs."""
+    key = str(number)
+    if key not in ledger["refs"]:
+        ledger["refs"][key] = "pull_request" in gh_json(["api", f"repos/{repository}/issues/{number}"])
+    return ledger["refs"][key]
+
+
+def issue_candidates(ledger, repository, number, view):
+    """The PRs that may have caused issue N: those its body and comments name, and those that mention it (the
+    timeline's cross-references); not those that close it (closing references and the Development links) and
+    not aerosmith's own bundles' PRs. `view` is `gh issue view --json body,comments,closedByPullRequestsReferences`."""
+    texts = [view.get("body") or ""] + [c.get("body") or "" for c in view.get("comments") or []]
+    named = text_refs(texts, repository)
+    mentioned = set()
+    for line in gh_lines(["api", f"repos/{repository}/issues/{number}/timeline", "--paginate", "--jq",
+                          '.[] | select(.event == "cross-referenced") | .source.issue '
+                          '| select(.pull_request != null) | "\\(.repository.full_name)#\\(.number)"']):
+        repo, _, n = line.rpartition("#")
+        if repo.lower() == repository.lower() and n.isdigit():
+            mentioned.add(int(n))
+            ledger["refs"][n] = True
+    closing = {int(r["number"]) for r in view.get("closedByPullRequestsReferences") or [] if r.get("number")}
+    own = {pr_number((b.get("pr") or {}).get("url")) for b in ledger["bundles"].values()}
+    found = (named | mentioned) - closing - own - {number}
+    return sorted(n for n in found if is_pr(ledger, repository, n))
 
 
 def read_json(path, default=None):

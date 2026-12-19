@@ -172,15 +172,23 @@ class BotHome(unittest.TestCase):
         self.assertEqual(r.returncode, 0, f"state.py {' '.join(args)}: {r.stdout}{r.stderr}")
         return json.loads(r.stdout) if r.stdout.strip().startswith("{") else r.stdout
 
-    def agent_run(self, labels=None, default="bug"):
-        """What the agent does with a batch: claim, label every unlabeled task, route, release. Returns the batch
-        and the routes."""
+    def agent_run(self, labels=None, default="bug", targets=None):
+        """What the agent does with a batch: claim, label every unlabeled task, name the goal of every issue task
+        that needs one (`targets`: {task: PR number, "none", or "ask"}; default none, the ticket), route, release.
+        Returns the batch and the routes."""
         claimed = self.run_script("state.py", "claim")
         self.assertEqual(claimed.returncode, 0, claimed.stderr)
         batch = json.loads(claimed.stdout)
         for entry in batch["triage"]:
             for t in entry["tasks"]:
-                self.ok("label", t["id"], (labels or {}).get(t["id"], default))
+                if "label" in t["needs"]:
+                    self.ok("label", t["id"], (labels or {}).get(t["id"], default))
+                if "target" in t["needs"]:
+                    goal = str((targets or {}).get(t["id"], "none"))
+                    if goal == "ask":
+                        self.ok("ask-target", t["id"], *[str(n) for n in t["candidates"]])
+                    else:
+                        self.ok("target", t["id"], goal, "--source", "inferred", "--evidence", "a test")
         routes = self.ok("route")["routes"]
         self.ok("release")
         return batch, routes
@@ -247,8 +255,8 @@ class Detection(BotHome):
         [entry] = self.state_file("pending.json")["triage"]
         self.assertEqual([t["id"] for t in entry["tasks"]], [key(2), key(3)])
         _, routes = self.agent_run()
-        self.assertEqual(routes, [{"to": "new", "bundle": f"{A}-b1", "tasks": [key(2), key(3)], "ticket": A,
-                                   "item": None}])
+        self.assertEqual(routes, [{"to": "new", "goal": A, "bundle": f"{A}-b1", "tasks": [key(2), key(3)],
+                                   "ticket": A, "tickets": [A], "item": None, "mode": "new_pr", "base": None}])
         self.assertEqual(self.tasks(A), {body(A): "baseline", key(1): "baseline", key(2): "bundled",
                                          key(3): "bundled"})
         self.assertEqual(self.start()["tasks"][0]["ref"], issue(2))
@@ -463,7 +471,7 @@ class Merging(BotHome):
         self.add_issue(2)
         [r] = self.routes_for_a()
         self.assertEqual((r["to"], r["pr_state"], r["item"]), ("ask", "review", 1))
-        q = self.ledger()["tickets"][A]["merge_question"]
+        q = self.ledger()["questions"][A]
         self.assertEqual((q["bundle"], q["pr"], q["answer"]), (f"{A}-b1", self.PR, None))
         self.precheck()
         self.assertNotIn(A, self.state_file("pending.json")["route"], "asked: nothing to wake for")
@@ -472,7 +480,7 @@ class Merging(BotHome):
         self.assertEqual(self.ok("answer", A, "merge")["answer"], "merge")
         [r] = self.routes_for_a()
         self.assertEqual((r["to"], r["bundle"]), ("reopen", f"{A}-b1"))
-        self.assertNotIn("merge_question", self.ledger()["tickets"][A])
+        self.assertNotIn(A, self.ledger()["questions"])
 
     def test_the_answer_new_makes_a_new_bundle_beside_the_open_pr(self):
         self.open_pr(draft=False)
@@ -524,6 +532,202 @@ class Merging(BotHome):
         self.assertEqual(r.returncode, 10, r.stdout)
         self.assertIn("merge.draft: must be auto or ask, not sometimes", r.stdout)
         self.assertIn("merge.closed: unknown key", r.stdout)
+
+
+def pr(n):
+    return f"https://github.com/{REPO}/pull/{n}"
+
+
+class Goals(BotHome):
+    """Tickets A and E. Issues are added to them later; each names, or is given, the PR that caused it."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(dict(base_config(), max_parallel_workers=9))
+        self.write_fixture(dict(base_fixture(), rows=[row(A), row(E)]))
+        self.precheck()
+        self.agent_run()
+
+    def target_pr(self, n, state="OPEN", draft=True, review="", author="owner", base="main", head=None):
+        prs = dict(self.gh.get("prs", {}), **{pr(n): {"state": state, "isDraft": draft, "reviewDecision": review,
+                                                       "author": author, "baseRefName": base,
+                                                       "headRefName": head or f"feature/{n}"}})
+        self.write_gh(dict(self.gh, prs=prs))
+
+    def add_issues(self, ticket, *ns, edited="2026-12-02T00:00:00.000Z"):
+        self.edit_rows(**{ticket: {"body": " ".join(issue(n) for n in ns), "edited": edited}})
+
+    def triage(self):
+        self.assertEqual(self.precheck().returncode, 0)
+        return {t["id"]: t for entry in self.state_file("pending.json")["triage"] for t in entry["tasks"]}
+
+    def goal_routes(self, **targets):
+        self.assertEqual(self.precheck().returncode, 0)
+        _, routes = self.agent_run(targets=targets)
+        return [r for r in routes if r.get("goal", "").startswith("pr#") or r["to"] == "awaiting_target"]
+
+    def test_candidates_are_the_prs_the_issue_names_or_that_mention_it_but_not_those_that_close_it(self):
+        self.target_pr(100)
+        self.target_pr(101)
+        self.target_pr(102)
+        self.target_pr(103)
+        self.target_pr(105)
+        self.ok("stop", f"{E}-b1", "make room")
+        b = self.start()
+        self.report(b["bundle"], pr=pr(105), handled=[body(A)])
+        self.write_gh(dict(self.gh, issues={issue(1): {
+            "body": f"Follows #100. See {pr(101)} and issue #7.",
+            "comments": ["Also related: example-org/example-app#102"],
+            "closing": [101]}}, timeline={"1": [f"{REPO}#103", f"{REPO}#105", "other-org/other-app#104"]}))
+        self.add_issues(A, 1)
+        t = self.triage()[key(1)]
+        self.assertEqual((t["needs"], t["candidates"]), (["label", "target"], [100, 102, 103]))
+
+    def test_issues_of_one_goal_on_two_tickets_join_the_open_goal_pr(self):
+        self.target_pr(100)
+        self.add_issues(A, 1)
+        self.add_issues(E, 2)
+        [r] = self.goal_routes(**{key(1): 100, key(2): 100})
+        self.assertEqual((r["to"], r["goal"], r["bundle"], r["mode"], r["tasks"], r["tickets"]),
+                         ("new", "pr#100", "pr#100-b1", "join_target", [key(1), key(2)], [A, E]))
+        while True:
+            b = self.start()
+            if b["bundle"] == "pr#100-b1":
+                break
+        self.assertEqual((b["pr"]["url"], b["target"]["head"], sorted(b["tickets"])),
+                         (pr(100), "feature/100", [A, E]))
+        self.assertEqual(self.append(A).returncode, 0)
+        self.assertEqual(self.append(E).returncode, 0, "each ticket of the bundle gets its section once")
+        self.assertEqual(self.append(E).returncode, 3)
+
+    def test_an_open_goal_pr_of_someone_else_always_asks(self):
+        self.target_pr(100, author="someone-else")
+        self.add_issues(A, 1)
+        [r] = self.goal_routes(**{key(1): 100})
+        self.assertEqual((r["to"], r["pr"], r["pr_state"], r["own"]), ("ask", pr(100), "draft", False))
+        self.assertEqual(self.ok("answer", "pr#100", "merge")["answer"], "merge")
+        self.precheck()
+        _, routes = self.agent_run()
+        [r] = [r for r in routes if r.get("goal") == "pr#100"]
+        self.assertEqual((r["to"], r["mode"]), ("new", "join_target"))
+
+    def test_an_open_goal_pr_in_review_asks_and_new_opens_a_pr_on_its_head(self):
+        self.target_pr(100, draft=False, head="feature/x")
+        self.add_issues(A, 1)
+        self.assertEqual(self.goal_routes(**{key(1): 100})[0]["to"], "ask")
+        self.ok("answer", "pr#100", "new")
+        self.precheck()
+        _, routes = self.agent_run()
+        [r] = [r for r in routes if r.get("goal") == "pr#100"]
+        self.assertEqual((r["to"], r["mode"], r["base"]), ("new", "new_pr", "feature/x"))
+
+    def test_a_merged_goal_pr_gets_a_new_pr_on_the_branch_it_landed_on_not_a_pr_stacked_on_it(self):
+        self.target_pr(100, state="MERGED", draft=False, base="stack/1", head="stack/2")
+        self.target_pr(101, base="stack/2", head="stack/3")
+        self.write_gh(dict(self.gh, branches=["main", "release/x"], merged_heads={"stack/1": "release/x"}))
+        self.add_issues(A, 1, 2)
+        [r] = self.goal_routes(**{key(1): 100, key(2): 100})
+        self.assertEqual((r["to"], r["bundle"], r["mode"], r["base"], r["tasks"]),
+                         ("new", "pr#100-b1", "new_pr", "release/x", [key(1), key(2)]))
+        self.assertIsNone(self.ledger()["bundles"]["pr#100-b1"]["pr"])
+
+    def test_a_merged_goal_pr_whose_branches_are_gone_lands_on_the_default_branch(self):
+        self.target_pr(100, state="MERGED", draft=False, base="stack/1")
+        self.write_gh(dict(self.gh, branches=["trunk"], default_branch="trunk"))
+        self.add_issues(A, 1)
+        self.assertEqual(self.goal_routes(**{key(1): 100})[0]["base"], "trunk")
+
+    def test_a_task_with_no_goal_waits_and_the_others_go_on(self):
+        self.target_pr(100, state="MERGED", draft=False)
+        self.add_issues(A, 1, 2)
+        routes = self.goal_routes(**{key(1): "ask"})
+        self.assertEqual([(r["to"], r["tasks"]) for r in routes], [("awaiting_target", [key(1)])])
+        self.assertEqual(self.tasks(A)[key(2)], "bundled", "issue 2's goal is the ticket; it goes on")
+        self.assertEqual(self.ledger()["tasks"][key(2)]["bundle"], f"{A}-b1", "it joins A's queued bundle")
+        self.precheck()
+        pending = self.state_file("pending.json")
+        self.assertEqual((pending["triage"], pending["route"]), ([], []),
+                         "a task the owner is asked about wakes nothing")
+        self.ok("claim")
+        self.ok("release")
+        self.ok("target", key(1), "100", "--source", "owner", "--evidence", "the owner said so")
+        self.assertEqual(self.precheck().returncode, 0)
+        _, routes = self.agent_run()
+        self.assertEqual([(r["to"], r["goal"], r["tasks"]) for r in routes], [("new", "pr#100", [key(1)])])
+
+    def test_retarget_clears_the_goal_and_the_owner_names_the_next(self):
+        self.target_pr(100, state="MERGED", draft=False)
+        self.add_issues(A, 1)
+        self.goal_routes(**{key(1): 100})
+        while (b := self.start())["bundle"] != "pr#100-b1":
+            pass
+        out = self.report("pr#100-b1", pr=None, retarget={key(1): "blame shows #99 added the line"})
+        self.assertEqual(out["tasks"], {key(1): "open"})
+        task = self.ledger()["tasks"][key(1)]
+        self.assertEqual((task["goal"], task["retarget"]), (None, "blame shows #99 added the line"))
+        t = self.triage()[key(1)]
+        self.assertEqual((t["needs"], t["retarget"]), (["target"], "blame shows #99 added the line"))
+        r = self.run_script("state.py", "target", key(1), "99", "--source", "inferred", "--evidence", "x")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ask the owner", r.stderr)
+        self.target_pr(99, state="MERGED", draft=False)
+        self.assertEqual(self.ok("target", key(1), "99", "--source", "owner", "--evidence", "x")["goal"]["key"],
+                         "pr#99")
+
+    def test_a_before_pr_that_merges_first_is_told_once(self):
+        self.target_pr(100, state="MERGED", draft=False)
+        self.target_pr(107, base="main")
+        self.add_issues(A, 1)
+        self.precheck()
+        claimed = self.ok("claim")
+        self.ok("label", key(1), "bug")
+        self.ok("target", key(1), "100", "--source", "candidates", "--evidence", "the issue names it",
+                "--before", "107")
+        self.ok("route")
+        self.ok("release")
+        self.assertTrue(claimed)
+        self.assertEqual(self.ledger()["bundles"]["pr#100-b1"]["before"], [107])
+        while (b := self.start())["bundle"] != "pr#100-b1":
+            pass
+        self.assertEqual(b["before"], [107])
+        self.report("pr#100-b1", pr=pr(120), handled=[key(1)])
+        self.target_pr(120)
+        self.precheck()
+        self.assertEqual([e["kind"] for e in (self.state_file("pending.json") or {}).get("events", [])], [])
+        self.target_pr(107, state="MERGED", draft=False)
+        self.assertEqual(self.precheck().returncode, 0)
+        [e] = self.state_file("pending.json")["events"]
+        self.assertEqual((e["kind"], e["bundle"], e["pr"], e["before"]),
+                         ("order_broken", "pr#100-b1", pr(120), pr(107)))
+        self.ok("claim")
+        self.ok("release")
+        self.precheck()
+        self.assertEqual((self.state_file("pending.json") or {}).get("events", []), [])
+
+    def test_a_goal_pr_closed_without_merging_holds_its_tasks_and_is_told_once(self):
+        self.target_pr(100, state="CLOSED", draft=False)
+        self.add_issues(A, 1)
+        [r] = self.goal_routes(**{key(1): 100})
+        self.assertEqual((r["to"], r["pr"]), ("target_closed", pr(100)))
+        self.assertEqual(self.precheck().returncode, 0)
+        [e] = self.state_file("pending.json")["events"]
+        self.assertEqual((e["kind"], e["goal"], e["tasks"]), ("target_closed", "pr#100", [key(1)]))
+        self.ok("claim")
+        self.ok("release")
+        self.precheck()
+        self.assertEqual(self.state_file("pending.json")["events"], [])
+
+    def test_a_goal_pr_that_is_one_of_its_own_bundles_prs_is_that_bundles_goal(self):
+        self.ok("stop", f"{E}-b1", "make room")
+        b = self.start()
+        self.report(b["bundle"], pr=pr(105), handled=[body(A)])
+        self.target_pr(105)
+        self.add_issues(E, 1)
+        self.precheck()
+        _, routes = self.agent_run(targets={key(1): 105})
+        self.assertEqual(self.ledger()["tasks"][key(1)]["goal"]["key"], A)
+        [r] = [r for r in routes if key(1) in r["tasks"]]
+        self.assertEqual((r["to"], r["bundle"], r["tickets"]), ("reopen", f"{A}-b1", [A, E]))
 
 
 class Workers(BotHome):
@@ -1171,7 +1375,7 @@ class AppendGuard(BotHome):
         self.assertEqual(second.returncode, 3)
         self.assertIn(f"already has the section of this run of {A}-b1", second.stdout)
         self.assertEqual(len(self.appends()), 1)
-        self.assertEqual(self.ledger()["bundles"][f"{A}-b1"]["appended_runs"], [1])
+        self.assertEqual(self.ledger()["bundles"][f"{A}-b1"]["appended_runs"], [[1, A]])
 
     def test_refuses_every_ticket_but_one_whose_bundle_runs(self):
         for page, needle in ((D, "no running worker"), (C, "not a ticket aerosmith holds")):

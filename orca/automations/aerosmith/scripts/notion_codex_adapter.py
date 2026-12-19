@@ -6,10 +6,10 @@
 
 Exit 0 with the result; exit 1 with {"error": {"kind", "message"}}; exit 3 when a guard refuses.
 Only the tools in ALLOWED_TOOLS are ever called. The one write is `append`: one heading and what follows
-it, added at the end of the body of a ticket while one of its bundles has a running worker, once per run of
-that bundle (append_refusal). The ticket's existing content is never edited. After an append, the ticket's
-new last edit time and the heading go to the ticket's own_writes, so the precheck tells the bot's own edit
-from a person's.
+it, added at the end of the body of a ticket while a bundle holding a task of it has a running worker, once
+per run of that bundle for each ticket (append_refusal). The ticket's existing content is never edited. After
+an append, the ticket's new last edit time and the heading go to the ticket's own_writes, so the precheck tells
+the bot's own edit from a person's.
 """
 import json
 import re
@@ -162,7 +162,7 @@ def append_refusal(notion, raw_page):
     if not found:
         return f"{page_id} has no running worker; only a worker's work is written to the ticket"
     _, bid, bundle = found
-    if bundle["run"] in bundle["appended_runs"]:
+    if [bundle["run"], page_id] in bundle["appended_runs"]:
         return f"{page_id} already has the section of this run of {bid}"
     try:
         notion.require_in_data_source(page_id)
@@ -179,7 +179,7 @@ def mark_appended(notion, page_id, heading):
     except (ToolError, ConnectorError):
         edited = ""
     ledger, bid, bundle = running_bundle(notion.cfg, page_id)
-    bundle["appended_runs"].append(bundle["run"])
+    bundle["appended_runs"].append([bundle["run"], page_id])
     ticket = ledger["tickets"][page_id]
     ticket["own_writes"] = ticket.get("own_writes", []) + [{"at": edited, "heading": " ".join(heading.split()),
                                                             "bundle": bid, "written": aerosmith.now_iso()}]
