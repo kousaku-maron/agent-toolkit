@@ -200,7 +200,7 @@ orca automations edit <id> --enabled
 | `fetch` | `{"id"}` | `{"text"}`（ページ全体） |
 | `bodies` | `{"ids": [...]}` | `{"bodies": {id: 本文}}` |
 | `history` | `{"id", "since"?}` | `{"text"}`（変更履歴） |
-| `append` | `{"id", "heading", "text", "files"?}` | `{"ok": true, "files": 上げた数}`（本文の最後に見出しと文と画像・動画を足し、そのあとのチケットの最終更新日時をチケットの `own_writes` に記録する） |
+| `append` | `{"id", "heading", "text", "files"?, "bundle"?}` | `{"ok": true, "files": 上げた数}`（本文の最後に見出しと文と画像・動画を足し、そのあとのチケットの最終更新日時をチケットの `own_writes` に記録する） |
 
 チケットは `{"id", "url", "title", "status", "assignees", "properties", "edited_at", "urls"}`。`id` は32桁の16進数、`assignees` はユーザーの UUID の配列。`properties` は `include` と `exclude` に書いたプロパティの値で、`{名前: [値]}`（空なら `[]`）。`edited_at` は最終更新日時（ISO 8601、ミリ秒）、`urls` は `notion.url_properties` の値。失敗は終了コード 1 と `{"error": {"kind", "message"}}`、断ったときは終了コード 3 と `kind: "refused"`。`kind: "account"` は precheck の 11、それ以外は 13 になる。
 

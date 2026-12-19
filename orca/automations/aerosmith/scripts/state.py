@@ -150,11 +150,19 @@ def target(home, state, ledger, args):
         key = own["goal"] if own else aerosmith.pr_goal(number)
         if own is None:
             try:
-                ledger["targets"][str(number)] = aerosmith.read_target(cfg.repository, number, aerosmith.gh_user())
+                told = ledger["targets"].get(str(number), {}).get("told_closed")
+                ledger["targets"][str(number)] = dict(
+                    aerosmith.read_target(cfg.repository, number, aerosmith.gh_user()), told_closed=told)
             except aerosmith.GhError as e:
                 return fail(f"cannot read #{number}: {e}")
     else:
         return aerosmith.usage_exit(USAGE)
+    try:
+        not_prs = [n for n in before if not aerosmith.is_pr(ledger, cfg.repository, n)]
+    except aerosmith.GhError as e:
+        return fail(f"cannot read --before: {e}")
+    if not_prs:
+        return fail(f"--before must name PRs; not a PR: {', '.join(f'#{n}' for n in not_prs)}")
     task.update(goal={"key": key, "source": source, "evidence": evidence, "at": aerosmith.now_iso()},
                 before=before, goal_question=None, retarget=None)
     aerosmith.write_json(state.ledger, ledger)
@@ -297,7 +305,7 @@ def done(state, ledger, args):
         task = ledger["tasks"][tid]
         if task["state"] not in (aerosmith.BUNDLED, aerosmith.IN_PR):
             continue
-        if tid in retarget and task["state"] == aerosmith.BUNDLED:
+        if tid in retarget and task["state"] == aerosmith.BUNDLED and task["kind"] == aerosmith.ISSUE:
             task.update(state=aerosmith.OPEN, bundle=None, goal=None, retarget=str(retarget[tid]) or "goal is wrong")
         elif pr and (tid in handled or task["state"] == aerosmith.IN_PR):
             task["state"] = aerosmith.IN_PR

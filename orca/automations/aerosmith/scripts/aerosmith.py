@@ -678,10 +678,16 @@ def text_refs(texts, repository):
 
 
 def is_pr(ledger, repository, number):
-    """Whether the repository's number N is a PR (else an issue); gh's answer is kept in the ledger's refs."""
+    """Whether the repository's number N is a PR (else an issue, or nothing: a deleted issue, or `#333333` that
+    was a color); gh's answer is kept in the ledger's refs."""
     key = str(number)
     if key not in ledger["refs"]:
-        ledger["refs"][key] = "pull_request" in gh_json(["api", f"repos/{repository}/issues/{number}"])
+        try:
+            ledger["refs"][key] = "pull_request" in gh_json(["api", f"repos/{repository}/issues/{number}"])
+        except GhError as e:
+            if "HTTP 404" not in str(e) and "HTTP 410" not in str(e):
+                raise
+            ledger["refs"][key] = False
     return ledger["refs"][key]
 
 
@@ -700,7 +706,7 @@ def issue_candidates(ledger, repository, number, view):
             mentioned.add(int(n))
             ledger["refs"][n] = True
     closing = {int(r["number"]) for r in view.get("closedByPullRequestsReferences") or [] if r.get("number")}
-    own = {pr_number((b.get("pr") or {}).get("url")) for b in ledger["bundles"].values()}
+    own = {pr_number((b.get("pr") or {}).get("url")) for b in ledger["bundles"].values() if b["mode"] == NEW_PR}
     found = (named | mentioned) - closing - own - {number}
     return sorted(n for n in found if is_pr(ledger, repository, n))
 

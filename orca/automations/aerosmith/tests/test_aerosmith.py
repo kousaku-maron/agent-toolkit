@@ -596,9 +596,10 @@ class Goals(BotHome):
                 break
         self.assertEqual((b["pr"]["url"], b["target"]["head"], sorted(b["tickets"])),
                          (pr(100), "feature/100", [A, E]))
-        self.assertEqual(self.append(A).returncode, 0)
-        self.assertEqual(self.append(E).returncode, 0, "each ticket of the bundle gets its section once")
-        self.assertEqual(self.append(E).returncode, 3)
+        for ticket, code in ((A, 0), (E, 0), (E, 3)):
+            payload = {"id": ticket, "bundle": "pr#100-b1", "heading": "Bot: fixed", "text": "PR: " + pr(100)}
+            r = self.run_script("notion_codex_adapter.py", "append", stdin=json.dumps(payload))
+            self.assertEqual(r.returncode, code, "each ticket of the bundle gets its section once")
 
     def test_an_open_goal_pr_of_someone_else_always_asks(self):
         self.target_pr(100, author="someone-else")
@@ -716,6 +717,74 @@ class Goals(BotHome):
         self.ok("release")
         self.precheck()
         self.assertEqual(self.state_file("pending.json")["events"], [])
+
+    def test_a_number_that_is_neither_an_issue_nor_a_pr_is_no_candidate_and_stops_nothing(self):
+        self.target_pr(100)
+        self.write_gh(dict(self.gh, missing=[333333], issues={issue(1): {"body": "color #333333 since #100"}}))
+        self.add_issues(A, 1)
+        self.assertEqual(self.triage()[key(1)]["candidates"], [100])
+
+    def test_the_goal_pr_of_a_join_target_bundle_stays_a_candidate(self):
+        self.target_pr(100)
+        self.add_issues(A, 1)
+        self.goal_routes(**{key(1): 100})
+        self.write_gh(dict(self.gh, issues={issue(2): {"body": "another regression from #100"}}))
+        self.add_issues(E, 2)
+        self.assertEqual(self.triage()[key(2)]["candidates"], [100])
+
+    def test_two_running_bundles_of_one_ticket_each_append_once(self):
+        self.target_pr(100, state="MERGED", draft=False)
+        self.target_pr(101, state="MERGED", draft=False)
+        self.add_issues(A, 1, 2)
+        self.goal_routes(**{key(1): 100, key(2): 101})
+        started = []
+        while (b := self.start()) is not None:
+            started.append(b["bundle"])
+        self.assertIn("pr#100-b1", started)
+        self.assertIn("pr#101-b1", started)
+        for bid in ("pr#101-b1", "pr#100-b1"):
+            payload = {"id": A, "bundle": bid, "heading": f"Bot: {bid}", "text": "PR: https://example.com/pr/1"}
+            r = self.run_script("notion_codex_adapter.py", "append", stdin=json.dumps(payload))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        bundles = self.ledger()["bundles"]
+        self.assertEqual((bundles["pr#100-b1"]["appended_runs"], bundles["pr#101-b1"]["appended_runs"]),
+                         ([[1, A]], [[1, A]]))
+
+    def test_naming_a_closed_goal_pr_again_does_not_tell_it_twice(self):
+        self.target_pr(100, state="CLOSED", draft=False)
+        self.add_issues(A, 1)
+        self.goal_routes(**{key(1): 100})
+        self.precheck()
+        self.ok("claim")
+        self.ok("release")
+        self.add_issues(A, 1, 2, edited="2026-12-03T00:00:00.000Z")
+        self.goal_routes(**{key(2): 100})
+        self.precheck()
+        self.assertEqual(self.state_file("pending.json")["events"], [])
+
+    def test_before_must_name_a_pr(self):
+        self.target_pr(100, state="MERGED", draft=False)
+        self.add_issues(A, 1)
+        self.precheck()
+        r = self.run_script("state.py", "target", key(1), "100", "--source", "candidates", "--evidence", "x",
+                            "--before", "7")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not a PR: #7", r.stderr)
+
+    def test_retarget_ignores_a_body_task(self):
+        b = self.start()
+        self.report(b["bundle"], pr=pr(130), handled=[body(A)], retarget={body(A): "no"})
+        self.assertEqual(self.ledger()["tasks"][body(A)]["goal"]["key"], A)
+
+    def test_a_queued_join_target_bundle_whose_goal_pr_merged_opens_a_new_pr_where_it_landed(self):
+        self.target_pr(100, base="release/x")
+        self.add_issues(A, 1)
+        self.goal_routes(**{key(1): 100})
+        self.assertEqual(self.ledger()["bundles"]["pr#100-b1"]["mode"], "join_target")
+        self.target_pr(100, state="MERGED", draft=False, base="release/x")
+        self.precheck()
+        b = self.ledger()["bundles"]["pr#100-b1"]
+        self.assertEqual((b["mode"], b["pr"], b["base"], b["state"]), ("new_pr", None, "release/x", "queued"))
 
     def test_a_goal_pr_that_is_one_of_its_own_bundles_prs_is_that_bundles_goal(self):
         self.ok("stop", f"{E}-b1", "make room")

@@ -12,13 +12,17 @@ The fixture holds:
   with author as {"login"} (default "owner"). `api repos/R/issues/N` is a PR when a PR url ends in /pull/N.
 - "me": the gh user's login (default "owner").
 - "branches": the branches that exist (default: every branch); "merged_heads" {branch: base}: the base of the
-  merged PR whose head was that branch; "default_branch" (default "main").
+  merged PR whose head was that branch; "default_branch" (default "main"); "missing" [N]: numbers that are neither
+  an issue nor a PR, for which `api repos/R/issues/N` fails with HTTP 404.
 Each call is appended to FAKE_GH_LOG as one JSON line.
 """
 import json
 import os
 import re
 import sys
+
+
+NOT_FOUND = object()
 
 
 def pr_numbers(fx):
@@ -57,6 +61,8 @@ def answer(fx, argv):
         m = re.fullmatch(r"repos/[^/]+/[^/]+/issues/(\d+)", path)
         if m:
             n = int(m.group(1))
+            if n in fx.get("missing", []):
+                return NOT_FOUND
             return dict({"number": n}, **({"pull_request": {}} if n in pr_numbers(fx) else {}))
     return None
 
@@ -72,6 +78,9 @@ def main(argv):
         with open(log, "a", encoding="utf-8") as f:
             f.write(json.dumps(argv) + "\n")
     out = answer(fx, argv)
+    if out is NOT_FOUND:
+        print("gh: Not Found (HTTP 404)", file=sys.stderr)
+        return 1
     if out is None:
         print(f"fake gh: no answer for {' '.join(argv)}", file=sys.stderr)
         return 1

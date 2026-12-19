@@ -213,9 +213,14 @@ def check_issues(cfg, ledger):
 
 
 def refresh_targets(cfg, ledger):
-    """Reads again the goal PR of every goal with open tasks, so route sees it as it is now."""
-    numbers = sorted({aerosmith.goal_pr(t["goal"]["key"]) for t in ledger["tasks"].values()
-                      if t["state"] == aerosmith.OPEN and t.get("goal")} - {None})
+    """Reads again the goal PR of every goal with open tasks or a queued join_target bundle, so route sees it as it
+    is now. A queued join_target bundle whose goal PR merged meanwhile opens a new PR on the branch it landed on
+    instead; one whose goal PR closed stops, and its tasks open again for the owner to name another goal."""
+    queued = aerosmith.bundles(ledger, (aerosmith.QUEUED,))
+    numbers = sorted(({aerosmith.goal_pr(t["goal"]["key"]) for t in ledger["tasks"].values()
+                       if t["state"] == aerosmith.OPEN and t.get("goal")}
+                      | {aerosmith.goal_pr(b["goal"]) for _, b in queued if b["mode"] == aerosmith.JOIN_TARGET})
+                     - {None})
     if not numbers:
         return
     try:
@@ -225,6 +230,17 @@ def refresh_targets(cfg, ledger):
             ledger["targets"][str(n)] = dict(aerosmith.read_target(cfg.repository, n, me), told_closed=told)
     except aerosmith.GhError as e:
         raise Stop("github", str(e)) from None
+    for _, b in queued:
+        target = ledger["targets"].get(str(aerosmith.goal_pr(b["goal"])), {})
+        if b["mode"] != aerosmith.JOIN_TARGET or target.get("state") not in ("merged", "closed"):
+            continue
+        if target["state"] == "merged":
+            b.update(mode=aerosmith.NEW_PR, pr=None, base=target.get("landing"))
+            continue
+        for tid in b["tasks"]:
+            if ledger["tasks"][tid]["state"] == aerosmith.BUNDLED:
+                ledger["tasks"][tid].update(state=aerosmith.OPEN, bundle=None)
+        b.update(state=aerosmith.BUNDLE_STOPPED, reason="the goal PR closed without merging before work started")
 
 
 def bundle_event(ledger, kind, bid, b, **extra):

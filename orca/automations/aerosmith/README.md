@@ -200,7 +200,7 @@ Set `adapter` to an executable's path (relative to the bot's home is fine) to us
 | `fetch` | `{"id"}` | `{"text"}` (the whole page) |
 | `bodies` | `{"ids": [...]}` | `{"bodies": {id: body}}` |
 | `history` | `{"id", "since"?}` | `{"text"}` (change history) |
-| `append` | `{"id", "heading", "text", "files"?}` | `{"ok": true, "files": number uploaded}` (adds a heading, text, and images or videos at the end of the body, and records the ticket's edit time after it in the ticket's `own_writes`) |
+| `append` | `{"id", "heading", "text", "files"?, "bundle"?}` | `{"ok": true, "files": number uploaded}` (adds a heading, text, and images or videos at the end of the body, and records the ticket's edit time after it in the ticket's `own_writes`) |
 
 A ticket is `{"id", "url", "title", "status", "assignees", "properties", "edited_at", "urls"}`. `id` is 32 hex digits, and `assignees` is an array of user UUIDs. `properties` holds the values of the properties named in `include` and `exclude`, as `{name: [values]}` (`[]` when empty). `edited_at` is the last edit time (ISO 8601, milliseconds), and `urls` the values of `notion.url_properties`. A failure is exit code 1 with `{"error": {"kind", "message"}}`, and a refusal is exit code 3 with `kind: "refused"`. `kind: "account"` becomes precheck exit code 11, and any other kind becomes 13.
 
