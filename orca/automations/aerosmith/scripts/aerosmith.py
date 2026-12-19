@@ -36,6 +36,13 @@ QUEUED, RUNNING, PR_OPEN, PR_MERGED, PR_CLOSED, BUNDLE_STOPPED = (
 OPEN_BUNDLE_STATES = (QUEUED, RUNNING, PR_OPEN)
 
 DEFAULT_MAX_PARALLEL_WORKERS = 2
+# How a task added to a ticket joins the ticket's bundle whose PR is open or whose worker runs, by the PR's state
+# (a running bundle with no PR yet counts as draft): auto joins it, ask asks the owner on the ticket's item.
+AUTO, ASK = "auto", "ask"
+MERGE_STATES = ("draft", "review", "approved")
+DEFAULT_MERGE = {"draft": AUTO, "review": ASK, "approved": ASK}
+# A task a worker leaves out of its report this many times stops instead of opening again.
+MAX_ATTEMPTS = 2
 
 # What a label makes the bot do: fix reproduces twice and fixes, improve records before and after and
 # changes, skip only records the ticket (no item, nothing written to Notion).
@@ -97,17 +104,19 @@ class Config:
     labels: tuple  # Label, in the configured order
     jev: Jev
     adapter: str
+    merge: dict  # PR state (MERGE_STATES) -> AUTO or ASK
 
     def label(self, name):
         return next((lab for lab in self.labels if lab.name == name), None)
 
 
 _KNOWN = {
-    "": {"codex", "notion", "repository", "state_dir", "max_parallel_workers", "labels", "jev", "adapter"},
+    "": {"codex", "notion", "repository", "state_dir", "max_parallel_workers", "labels", "jev", "adapter", "merge"},
     "codex": {"home", "link_name", "workspace_name"},
     "notion": {"data_source_id", "title_property", "status_property", "assignee_property",
                "assignee_user_id", "exclude_statuses", "include", "exclude", "url_properties"},
     "jev": {"enabled", "api_key_file", "url", "model", "timeout_seconds"},
+    "merge": set(MERGE_STATES),
 }
 
 
@@ -128,7 +137,8 @@ def parse_config(data, home):
             return {}
         return value
 
-    sections = {"": data, "codex": section("codex"), "notion": section("notion"), "jev": section("jev")}
+    sections = {"": data, "codex": section("codex"), "notion": section("notion"), "jev": section("jev"),
+                "merge": section("merge")}
     for name, keys in _KNOWN.items():
         for key in sections[name]:
             if key not in keys:
@@ -217,6 +227,13 @@ def parse_config(data, home):
               model=text("jev", "model", required=False, default=JEV_MODEL),
               timeout=float(timeout))
 
+    merge = {}
+    for state in MERGE_STATES:
+        value = text("merge", state, required=False, default=DEFAULT_MERGE[state])
+        if value not in (AUTO, ASK):
+            problems.append(f"merge.{state}: must be {AUTO} or {ASK}, not {value}")
+        merge[state] = value
+
     cfg = Config(
         codex_home=text("codex", "home", required=False),
         link_name=text("codex", "link_name"),
@@ -236,6 +253,7 @@ def parse_config(data, home):
         labels=tuple(labels),
         jev=jev,
         adapter=text("", "adapter", required=False),
+        merge=merge,
     )
     if problems:
         raise ConfigError("; ".join(problems))
@@ -416,19 +434,34 @@ def new_bundle(ledger, ticket_id, task_ids, now):
 def join_bundle(ledger, bid, task_ids):
     b = ledger["bundles"][bid]
     for tid in task_ids:
-        ledger["tasks"][tid].update(state=BUNDLED, bundle=bid)
+        task = ledger["tasks"][tid]
+        task.update(state=BUNDLED, bundle=bid, attempts=task.get("attempts", 0) + 1)
         if tid not in b["tasks"]:
             b["tasks"].append(tid)
 
 
 # Where `state.py route` sends a ticket's open tasks.
-NEW, QUEUE, WAIT = "new", "queue", "wait"
+NEW, QUEUE, WORKER, REOPEN, ASK_OWNER, ASKED, WAIT = "new", "queue", "worker", "reopen", "ask", "asked", "wait"
+QUIET_ROUTES = (WAIT, ASKED)  # routes that need nothing done this run
+MERGE, SEPARATE = "merge", "new"  # the owner's answers to an ask
+
+
+def merge_question(ledger, ticket_id):
+    """The ticket's question to the owner, while the bundle it is about is still open; else None."""
+    q = ledger["tickets"].get(ticket_id, {}).get("merge_question")
+    if q and ledger["bundles"].get(q["bundle"], {}).get("state") in (RUNNING, PR_OPEN):
+        return q
+    return None
 
 
 def route_plan(cfg, ledger, ticket_id):
-    """{"to", "bundle"?, "tasks"} for the ticket's open tasks: a new bundle when the ticket has no open bundle,
-    the queued bundle when it has one that has not started, else wait until its open bundle ends. An inactive
-    ticket (no longer assigned to the owner, or in an excluded status) waits."""
+    """{"to", "bundle"?, "tasks", "pr_state"?} for the ticket's open tasks.
+
+    - No open bundle: a new one. A queued bundle: join it.
+    - A bundle whose worker runs or whose PR is open: by cfg.merge for its PR's state, join it (worker: hand
+      the tasks to the running worker; reopen: queue the bundle again for a worker on the same PR), or ask the
+      owner once and follow the answer (merge joins it, new makes a new bundle beside it).
+    - An inactive ticket (no longer assigned to the owner, or in an excluded status) waits."""
     tasks = sorted(t for t, task in ledger["tasks"].items() if task["ticket"] == ticket_id and task["state"] == OPEN)
     if not tasks or not ledger["tickets"].get(ticket_id, {}).get("active"):
         return {"to": WAIT, "tasks": tasks}
@@ -436,9 +469,19 @@ def route_plan(cfg, ledger, ticket_id):
     queued = [bid for bid, b in open_bundles if b["state"] == QUEUED]
     if queued:
         return {"to": QUEUE, "bundle": queued[0], "tasks": tasks}
-    if open_bundles:
-        return {"to": WAIT, "bundle": open_bundles[0][0], "tasks": tasks}
-    return {"to": NEW, "tasks": tasks}
+    if not open_bundles:
+        return {"to": NEW, "tasks": tasks}
+    bid, b = open_bundles[-1]
+    pr_state = (b.get("pr") or {}).get("state") or "draft"
+    join = WORKER if b["state"] == RUNNING else REOPEN
+    plan = {"bundle": bid, "tasks": tasks, "pr_state": pr_state}
+    q = merge_question(ledger, ticket_id)
+    answer = q.get("answer") if q and q["bundle"] == bid else None
+    if answer == SEPARATE:
+        return dict(plan, to=NEW)
+    if answer == MERGE or cfg.merge.get(pr_state, ASK) == AUTO:
+        return dict(plan, to=join)
+    return dict(plan, to=ASKED if q and q["bundle"] == bid else ASK_OWNER)
 
 
 class GhError(Exception):

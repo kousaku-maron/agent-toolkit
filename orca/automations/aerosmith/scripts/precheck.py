@@ -213,12 +213,15 @@ def pr_state(view):
 
 
 def check_prs(ledger):
-    """Moves each bundle whose PR is open forward by the PR's state; returns the events the owner is told of."""
+    """Records the state of each open bundle's PR, and moves a bundle whose PR is open and whose worker is done
+    forward when the PR merged or closed; returns the events the owner is told of."""
     events = []
-    for bid, b in aerosmith.bundles(ledger, (aerosmith.PR_OPEN,)):
+    for bid, b in aerosmith.bundles(ledger, (aerosmith.PR_OPEN, aerosmith.RUNNING)):
+        if not (b.get("pr") or {}).get("url"):
+            continue
         state = pr_state(gh(["pr", "view", b["pr"]["url"], "--json", "state,isDraft,reviewDecision"]))
         b["pr"]["state"] = state
-        if state not in ("merged", "closed"):
+        if b["state"] != aerosmith.PR_OPEN or state not in ("merged", "closed"):
             continue
         b["state"] = aerosmith.PR_MERGED if state == "merged" else aerosmith.PR_CLOSED
         for tid in b["tasks"]:
@@ -339,7 +342,8 @@ def run(home, cfg, state, take_baseline=False):
     aerosmith.write_json(state.ledger, ledger)
 
     triage = triage_view(ledger)
-    route = [t for t in sorted(ledger["tickets"]) if aerosmith.route_plan(cfg, ledger, t)["to"] != aerosmith.WAIT]
+    route = [t for t in sorted(ledger["tickets"])
+             if aerosmith.route_plan(cfg, ledger, t)["to"] not in aerosmith.QUIET_ROUTES]
     changed = carried(state, "changed", changed, "id")
     events = carried(state, "events", events, "bundle")
     running = len(aerosmith.bundles(ledger, (aerosmith.RUNNING,)))

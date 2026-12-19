@@ -26,12 +26,22 @@ The bot connects to Notion through Codex's Notion connector, without running a m
 
 - An issue is one task even when several tickets name it; the first ticket that names it holds it. An issue of another repository and a PR URL never become tasks.
 - An issue that is closed before work starts becomes `closed` and is never worked on.
-- `state.py route` puts a ticket's open tasks in a new bundle when the ticket has no open bundle, or in its queued bundle that has not started. While a bundle of the ticket runs or its PR is open, new tasks wait for it to end and then go to a new bundle.
+- `state.py route` puts a ticket's open tasks in a new bundle when the ticket has no open bundle, or in its queued bundle that has not started. When a bundle of the ticket runs or its PR is open, `merge` in the config says, by the PR's state, whether new tasks join it or the agent asks you first ([Adding to an open PR](#adding-to-an-open-pr)). Once that PR merges or closes, new tasks go to a new bundle and a new PR.
 - The precheck follows each bundle's PR. When it merges, its tasks are merged. When it closes without merging, its tasks stop and the agent says so on the ticket's item; `state.py reopen-task <task>` opens one again.
-- A worker reports which tasks its PR holds. With a PR, the tasks it left out open again for a later bundle. Without a PR, the bundle and its tasks stop, but those the report lists as left.
+- A worker reports which tasks its PR holds. With a PR, the tasks it left out open again for a later bundle, and one left out twice stops. Without a PR, the bundle and its tasks stop, but those the report lists as left.
 - A ticket that is no longer assigned to you, or is in a status in `notion.exclude_statuses`, is left alone. Its tasks are neither labeled nor routed.
 
 The precheck stores this in `state/aerosmith/state.json`, which the baseline creates.
+
+### Adding to an open PR
+
+| PR state of the ticket's open bundle | Default | `auto` | `ask` |
+|---|---|---|---|
+| `draft` (also a running bundle with no PR yet) | `auto` | Running worker: the agent hands it the tasks. Worker done: the bundle is queued again, and a new worker adds the tasks to the same PR | The agent asks on the ticket's item whether to put the tasks in that PR or a new one |
+| `review` (open, not a draft, not approved) | `ask` | Same as above | Same as above |
+| `approved` | `ask` | Same as above | Same as above |
+
+The agent asks once per open bundle and records your answer with `state.py answer <ticket> merge|new`; the next run follows it. While it waits for the answer, it does not wake for that ticket. If the PR merges or closes first, the tasks go to a new bundle.
 
 ### How a change is found
 
@@ -129,6 +139,7 @@ When it stops with 10 or above, the reason stays in `state/aerosmith/stop.json`.
 
 | Setting | Default | Meaning |
 |---|---|---|
+| `merge.draft`, `merge.review`, `merge.approved` | `auto`, `ask`, `ask` | Whether a new task joins the ticket's open bundle by itself (`auto`) or after you answer (`ask`), by its PR's state ([Adding to an open PR](#adding-to-an-open-pr)) |
 | `max_parallel_workers` | 2 | How many bundle workers run at once. While the limit is reached, bundles wait as queued and start oldest first on the next run after a worker finishes. `workers` in `pending.json` shows how many are running, how many are waiting, and how many can start now |
 | `notion.url_properties` | none | Properties whose values are read for issue URLs, besides the body |
 | `notion.include` | none | A list of values per property name. Picks up only tickets that have one of the listed values in every property given |
