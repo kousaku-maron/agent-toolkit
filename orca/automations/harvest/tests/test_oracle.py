@@ -85,7 +85,8 @@ class Home:
         self.write_config()
         self.gh = {"repos": [REPO], "items": [pr(2)], "cost": 2}
         self.tracker = {"accounts": [{"name": "Example", "workspace": "Example Inc."}],
-                        "schema": {"properties": {"Name": "title", "Status": "status", "PR URL": "url"},
+                        "schema": {"properties": {"Name": "title", "Status": "status", "PR URL": "url",
+                                                  "Edited": "last_edited_time"},
                                    "status_options": STATUSES + ["Blocked"]},
                         "tickets": [ticket(T1, "In review", urls=[gh_url(2)])], "find": {}, "self": OWNER_SELF,
                         "edits": []}

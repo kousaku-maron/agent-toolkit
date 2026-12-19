@@ -17,6 +17,7 @@ a `since` before it gets that as "since"), "history_unreadable" (a reason: `hist
 `history` call sees it, once for each value of "late"; the listed status stays, so pair it with "moved"), and "edit_at_write" ({"by", "status", "when"}: a person
 sets the status of the ticket a set_status writes, "before" its write and after its read again, or "after" its write
 and before it returns).
+`append` answers {"ok": true} and changes no fixture: a test that wants the URLs in the body sets body_urls.
 Each op is appended to the log as {"op", "payload", "at"}, a set_status that writes as {"op": "wrote"} too:
 the owner's edit in the version history, and the edit of a late_edit or an edit_at_write as {"op": "edited"}.
 A write never changes a listed status; a test does that.
@@ -167,6 +168,8 @@ def main(argv):
                     f.write(json.dumps(dict(step, at=stamp())) + "\n")
         if out["ok"] and fx.get("kill_after_write"):
             os.kill(os.getppid(), signal.SIGKILL)
+    elif op == "append":
+        out = {"ok": True}
     else:
         print(json.dumps({"error": {"kind": "usage", "message": f"no op {op}"}}))
         return 1
