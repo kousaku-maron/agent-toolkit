@@ -32,6 +32,11 @@ repository: "example-org/example-app"   # Repository to fix (gh's OWNER/REPO); o
 state_dir: "state/aerosmith"  # Relative to the bot's home
 max_parallel_workers: 2         # Bundle workers that run at once. Extra bundles wait as queued and start oldest first
 
+merge:                          # A task added to a ticket whose bundle runs or whose PR is open, by the PR's state:
+  draft: "auto"                 # auto: put it in that PR (a running bundle with no PR yet counts as draft)
+  review: "ask"                 # ask: ask the owner on the ticket's item whether to put it in that PR or a new one
+  approved: "ask"
+
 # Labels for tasks and what each does. Omit this to get the four below as defaults. Write it to use only the labels you write.
 # description is what Jev and the agent read to pick a label. action is one of:
 #   fix:     open the task for a bundle; a worker reproduces twice with /capture, fixes, confirms, and puts it in the PR

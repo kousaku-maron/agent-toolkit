@@ -76,13 +76,19 @@ Run `python3 S/state.py route`. It puts each ticket's open tasks where the state
 
 - `new`: a new bundle (`bundle`) holds the tasks. Its worker starts in step 5.
 - `queue`: the tasks joined the ticket's bundle that has not started yet.
-- `wait`: the ticket has a bundle running or a PR open; the tasks wait until that bundle ends (its PR merges, closes, or it stops), then go to a new bundle. Do nothing.
+- `worker`: the tasks joined the ticket's bundle whose worker runs (`bundle`, `dispatch`). Write the tasks (id, kind, ref, title, label, action) to a file and send them with `orca orchestration send --to dispatch:<dispatch> --type handoff --subject "More tasks for <bundle>" --body-file <file>`, saying to put them in the same PR and to list them in the report.
+- `reopen`: the tasks joined the ticket's bundle whose PR is open, and the bundle is queued again for a worker on the same PR. It starts in step 5.
+- `ask`: the config (`merge`) says to ask the owner before adding tasks to a PR in this state (`pr_state`). On the ticket's item (`item`, or find it by its link), set Needs you with the PR's URL, its state, and the new tasks, asking whether to put them in that PR or in a new PR (`--option` for this PR, `--option` for a new PR). The question is recorded; route does not ask again.
+- `asked`: the owner has not answered yet. Do nothing.
+- `wait`: the ticket is no longer one to work on. Do nothing.
+
+When the owner answers on the item, run `python3 S/state.py answer <ticket> merge` (this PR) or `python3 S/state.py answer <ticket> new` (a new PR). The next run's route follows it. If the bundle ended before the answer, `answer` says so and route goes on without it.
 
 ## 5. Start the next workers
 
 Run at most the config's `max_parallel_workers` workers at once. Bundles over the limit stay queued and start oldest first on a later run once a worker frees up. Do not create items for queued bundles.
 
-Repeat `python3 S/state.py next` until its exit code is 1. Each time it exits 0, start the bundle in its JSON output (`bundle`, `ticket`, `url`, `title`, `item`, `run`, `tasks`). `next` marks it running, so no bundle starts twice.
+Repeat `python3 S/state.py next` until its exit code is 1. Each time it exits 0, start the bundle in its JSON output (`bundle`, `ticket`, `url`, `title`, `item`, `run`, `pr`, `tasks`). `next` marks it running, so no bundle starts twice. A bundle with a `pr` already has an open PR: its worker adds `tasks` to that PR.
 
 1. Find the ticket's item, or add it, by its link as in "Telling the owner".
 2. Hand the bundle to a worker with `orca orchestration worker-start --item <number> --spec-file <file> --json`, with the instructions in step 6 and the bundle's `tasks`.
@@ -104,7 +110,7 @@ The worker settles every task of the bundle in one draft PR. For each task, foll
 2. Change it to what the task asks for. Do not stop because of size.
 3. Record the result with the same script.
 
-Open one draft PR with the before-and-after evidence of every task in it. The report ends with this JSON, written to a file:
+Open one draft PR with the before-and-after evidence of every task in it. When the bundle has a `pr`, do not open another: check out its branch (`gh pr checkout <pr>`), check that the PR is still open, add the commits there, and add the evidence of the new tasks to its description. Tasks handed over while you work go in the same PR. The report ends with this JSON, written to a file:
 
 ```json
 {"pr": "<PR URL, or null when no PR was opened>", "handled": ["<task id in the PR>"], "left": ["<task id not worked on, such as one that arrived too late>"], "reason": "<why there is no PR, when there is none>"}
@@ -114,7 +120,7 @@ Open one draft PR with the before-and-after evidence of every task in it. The re
 
 1. Append the work once to the end of the ticket body (`append`). Give it one heading (`heading`), and under it (`text`) list the bundle's tasks in the PR (each issue's URL, or "the ticket body"), what was happening, how it was fixed, and the PR URL. If a task did not reproduce, say so and say what was tried. Name no other GitHub issue. Pass the before-and-after images and videos the worker saved as paths in `files`. The adapter uploads them to Notion and places them under the heading. Pass nothing but images and videos (the adapter refuses anything else). Refer to other pages with links, not tags such as `<page>` (the adapter refuses tags). Do not pass a file over 20 MiB; put a link to the image attached to the PR in `text` instead.
 2. Write in Japanese, as the owner, with no bot-style preamble. Do not change the original body. The adapter writes only to a ticket whose bundle has a running worker, and once per run of that bundle.
-3. Run `python3 S/state.py done <bundle> --report <file>`. With a PR, the `handled` tasks are in it and every other task of the bundle opens again for a later bundle. Without one, the bundle and its tasks stop, but those in `left`.
+3. Run `python3 S/state.py done <bundle> --report <file>`. With a PR (the report's, or the one an earlier run of the bundle opened), the `handled` tasks are in it and every other task of the run opens again; a task left out twice stops. Without one, the bundle and its tasks stop, but those in `left`.
 4. Put the worker's report on the ticket's item. If the report leaves a question only the owner can answer, set the item to Needs you with that question and leave it open. Otherwise run `orca bot item comment <number> --text '<what was done, and the PR URL>'` and close the item as in "Telling the owner". A finished worker frees a slot, so do step 5 again.
 
 The precheck follows each PR: when it merges, its tasks are merged; when it closes without merging, its tasks stop and you are told in `events`.

@@ -247,7 +247,8 @@ class Detection(BotHome):
         [entry] = self.state_file("pending.json")["triage"]
         self.assertEqual([t["id"] for t in entry["tasks"]], [key(2), key(3)])
         _, routes = self.agent_run()
-        self.assertEqual(routes, [{"to": "new", "bundle": f"{A}-b1", "tasks": [key(2), key(3)], "ticket": A}])
+        self.assertEqual(routes, [{"to": "new", "bundle": f"{A}-b1", "tasks": [key(2), key(3)], "ticket": A,
+                                   "item": None}])
         self.assertEqual(self.tasks(A), {body(A): "baseline", key(1): "baseline", key(2): "bundled",
                                          key(3): "bundled"})
         self.assertEqual(self.start()["tasks"][0]["ref"], issue(2))
@@ -353,13 +354,13 @@ class Bundles(BotHome):
         self.assertEqual(self.bundle(f"{A}-b1")["tasks"], [body(A), key(1), key(2)])
         self.assertEqual(set(self.tasks(A).values()), {"bundled"})
 
-    def test_tasks_the_report_leaves_out_open_again_and_wait_while_the_pr_is_open(self):
+    def test_tasks_the_report_leaves_out_open_again_for_the_draft_pr(self):
         self.report(f"{A}-b1", pr=self.PR, handled=[body(A), key(1)])
         self.assertEqual(self.tasks(A), {body(A): "in_pr", key(1): "in_pr", key(2): "open"})
         self.assertEqual(self.bundle(f"{A}-b1")["state"], "pr_open")
         self.set_pr(self.PR)
         self.precheck()
-        self.assertNotIn(A, self.state_file("pending.json")["route"])
+        self.assertIn(A, self.state_file("pending.json")["route"])
         self.assertEqual(self.bundle(f"{A}-b1")["pr"]["state"], "draft")
 
     def test_a_merged_pr_merges_its_tasks_and_a_later_task_gets_a_new_bundle(self):
@@ -404,6 +405,125 @@ class Bundles(BotHome):
         self.ok("stop", f"{D}-b1", "the owner took it")
         self.assertEqual(self.tasks(D), {body(D): "stopped"})
         self.assertEqual(self.start()["bundle"], f"{E}-b1")
+
+
+class Merging(BotHome):
+    """A-b1 (A's body and issue 1) runs; D's and E's bundles are queued. Issue 2 is added to A later."""
+
+    PR = f"https://github.com/{REPO}/pull/21"
+
+    def setUp(self):
+        super().setUp()
+        self.edit_rows(**{A: {"body": issue(1)}})
+        self.precheck()
+        self.agent_run()
+        self.assertEqual(self.start()["bundle"], f"{A}-b1")
+
+    def merge_config(self, **merge):
+        cfg = base_config()
+        cfg["merge"] = merge
+        self.write_config(cfg)
+
+    def add_issue(self, n, edited="2026-12-02T00:00:00.000Z"):
+        self.edit_rows(**{A: {"body": self.fixture_row(A)["body"] + f" {issue(n)}", "edited": edited}})
+
+    def open_pr(self, **state):
+        self.report(f"{A}-b1", pr=self.PR, handled=[body(A), key(1)])
+        self.set_pr(self.PR, **state)
+
+    def routes_for_a(self):
+        self.assertEqual(self.precheck().returncode, 0)
+        _, routes = self.agent_run()
+        return [r for r in routes if r["ticket"] == A]
+
+    def test_a_task_for_a_running_bundle_goes_to_its_worker(self):
+        self.add_issue(2)
+        [r] = self.routes_for_a()
+        self.assertEqual((r["to"], r["bundle"], r["dispatch"], r["tasks"]),
+                         ("worker", f"{A}-b1", f"dispatch-{A}-b1", [key(2)]))
+        self.assertEqual(self.tasks(A), {body(A): "bundled", key(1): "bundled", key(2): "bundled"})
+        self.report(f"{A}-b1", pr=self.PR, handled=[body(A), key(1), key(2)])
+        self.assertEqual(set(self.tasks(A).values()), {"in_pr"})
+
+    def test_a_task_for_a_draft_pr_reopens_the_bundle_on_the_same_pr(self):
+        self.open_pr()
+        self.add_issue(2)
+        [r] = self.routes_for_a()
+        self.assertEqual((r["to"], r["bundle"], r["pr_state"]), ("reopen", f"{A}-b1", "draft"))
+        b = self.start(item=1)
+        self.assertEqual((b["bundle"], b["run"], b["pr"]["url"], [t["id"] for t in b["tasks"]]),
+                         (f"{A}-b1", 2, self.PR, [key(2)]))
+        self.assertEqual(self.append(A).returncode, 0, "a new run of the bundle appends once again")
+        self.assertEqual(self.append(A).returncode, 3)
+        self.report(f"{A}-b1", pr=self.PR, handled=[key(2)])
+        self.assertEqual(set(self.tasks(A).values()), {"in_pr"})
+
+    def test_a_task_for_a_pr_in_review_asks_once_and_the_answer_routes_the_next_run(self):
+        self.open_pr(draft=False)
+        self.add_issue(2)
+        [r] = self.routes_for_a()
+        self.assertEqual((r["to"], r["pr_state"], r["item"]), ("ask", "review", 1))
+        q = self.ledger()["tickets"][A]["merge_question"]
+        self.assertEqual((q["bundle"], q["pr"], q["answer"]), (f"{A}-b1", self.PR, None))
+        self.precheck()
+        self.assertNotIn(A, self.state_file("pending.json")["route"], "asked: nothing to wake for")
+        self.ok("claim")
+        self.ok("release")
+        self.assertEqual(self.ok("answer", A, "merge")["answer"], "merge")
+        [r] = self.routes_for_a()
+        self.assertEqual((r["to"], r["bundle"]), ("reopen", f"{A}-b1"))
+        self.assertNotIn("merge_question", self.ledger()["tickets"][A])
+
+    def test_the_answer_new_makes_a_new_bundle_beside_the_open_pr(self):
+        self.open_pr(draft=False)
+        self.add_issue(2)
+        self.routes_for_a()
+        self.ok("answer", A, "new")
+        [r] = self.routes_for_a()
+        self.assertEqual((r["to"], r["bundle"], r["tasks"]), ("new", f"{A}-b2", [key(2)]))
+        self.assertEqual(self.ledger()["bundles"][f"{A}-b1"]["state"], "pr_open")
+
+    def test_an_approved_pr_asks_and_the_config_can_make_it_auto(self):
+        self.open_pr(draft=False, review="APPROVED")
+        self.add_issue(2)
+        self.assertEqual(self.routes_for_a()[0]["to"], "ask")
+        self.merge_config(approved="auto")
+        self.add_issue(3, edited="2026-12-03T00:00:00.000Z")
+        [r] = self.routes_for_a()
+        self.assertEqual((r["to"], r["tasks"]), ("reopen", [key(2), key(3)]))
+
+    def test_draft_can_be_set_to_ask(self):
+        self.merge_config(draft="ask")
+        self.add_issue(2)
+        self.assertEqual(self.routes_for_a()[0]["to"], "ask")
+
+    def test_a_question_whose_pr_merged_first_goes_to_a_new_bundle(self):
+        self.open_pr(draft=False)
+        self.add_issue(2)
+        self.routes_for_a()
+        self.set_pr(self.PR, state="MERGED", draft=False)
+        [r] = self.routes_for_a()
+        self.assertEqual((r["to"], r["bundle"]), ("new", f"{A}-b2"))
+        self.assertEqual(self.run_script("state.py", "answer", A, "merge").returncode, 1, "nothing left to answer")
+
+    def test_a_task_the_worker_leaves_out_twice_stops(self):
+        self.add_issue(2)
+        self.routes_for_a()
+        self.report(f"{A}-b1", pr=self.PR, handled=[body(A), key(1)])
+        self.set_pr(self.PR)
+        self.assertEqual(self.tasks(A)[key(2)], "open")
+        self.routes_for_a()
+        self.start()
+        self.report(f"{A}-b1", pr=None, reason="ran out of time")
+        self.assertEqual(self.tasks(A), {body(A): "in_pr", key(1): "in_pr", key(2): "stopped"})
+        self.assertEqual(self.ledger()["bundles"][f"{A}-b1"]["state"], "pr_open", "the PR of the first run stays")
+
+    def test_a_bad_merge_config_stops(self):
+        self.merge_config(draft="sometimes", closed="auto")
+        r = self.precheck()
+        self.assertEqual(r.returncode, 10, r.stdout)
+        self.assertIn("merge.draft: must be auto or ask, not sometimes", r.stdout)
+        self.assertIn("merge.closed: unknown key", r.stdout)
 
 
 class Workers(BotHome):

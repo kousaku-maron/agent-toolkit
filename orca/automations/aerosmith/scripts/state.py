@@ -8,6 +8,8 @@
     state.py [--home DIR] stop-task <task> <reason>      a task not to work on (a stop condition holds)
     state.py [--home DIR] reopen-task <task>             a stopped task, open again (the owner asked)
     state.py [--home DIR] route                          puts every ticket's open tasks in a bundle; prints where
+    state.py [--home DIR] answer <ticket> merge|new      the owner's answer to a route's ask: join the bundle's PR,
+                                                         or make a new bundle and PR
     state.py [--home DIR] next                           starts the oldest queued bundle if a slot is free
     state.py [--home DIR] started <bundle> --item N --dispatch D   records the worker of a bundle `next` started
     state.py [--home DIR] done <bundle> --report FILE    the worker's report: {"pr", "handled", "left", "reason"}
@@ -106,7 +108,8 @@ def reopen_task(state, ledger, args):
 
 
 def route(home, state, ledger):
-    """Puts each ticket's open tasks where route_plan says; prints one line per ticket with open tasks."""
+    """Puts each ticket's open tasks where route_plan says; prints one entry per ticket with open tasks. A worker
+    entry carries the running worker's dispatch, to hand it the tasks; an ask entry records the question."""
     cfg = aerosmith.load_config(home)
     now = aerosmith.now_iso()
     out = []
@@ -114,13 +117,41 @@ def route(home, state, ledger):
         plan = aerosmith.route_plan(cfg, ledger, ticket_id)
         if not plan["tasks"]:
             continue
-        if plan["to"] == aerosmith.NEW:
+        ticket = ledger["tickets"][ticket_id]
+        to = plan["to"]
+        if to == aerosmith.NEW:
             plan["bundle"] = aerosmith.new_bundle(ledger, ticket_id, plan["tasks"], now)
-        elif plan["to"] == aerosmith.QUEUE:
+        elif to in (aerosmith.QUEUE, aerosmith.WORKER):
             aerosmith.join_bundle(ledger, plan["bundle"], plan["tasks"])
+        elif to == aerosmith.REOPEN:
+            b = ledger["bundles"][plan["bundle"]]
+            b.update(state=aerosmith.QUEUED, run=b["run"] + 1, dispatch=None, queued_at=now)
+            aerosmith.join_bundle(ledger, plan["bundle"], plan["tasks"])
+        elif to == aerosmith.ASK_OWNER:
+            b = ledger["bundles"][plan["bundle"]]
+            ticket["merge_question"] = {"bundle": plan["bundle"], "pr": (b.get("pr") or {}).get("url"),
+                                        "pr_state": plan["pr_state"], "tasks": plan["tasks"], "asked_at": now,
+                                        "answer": None}
+        if to not in aerosmith.QUIET_ROUTES and to != aerosmith.ASK_OWNER:
+            ticket.pop("merge_question", None)
+        if to == aerosmith.WORKER:
+            plan["dispatch"] = ledger["bundles"][plan["bundle"]]["dispatch"]
+        plan["item"] = ticket.get("item")
         out.append(dict(plan, ticket=ticket_id))
     aerosmith.write_json(state.ledger, ledger)
     return emit({"routes": out})
+
+
+def answer(state, ledger, args):
+    if len(args) != 2 or args[1] not in (aerosmith.MERGE, aerosmith.SEPARATE):
+        return aerosmith.usage_exit(USAGE)
+    ticket_id = aerosmith.normalize_id(args[0]) or args[0]
+    q = aerosmith.merge_question(ledger, ticket_id)
+    if q is None:
+        return fail(f"{args[0]} has no open question; its bundle may have ended, and route goes on without one")
+    q.update(answer=args[1], answered_at=aerosmith.now_iso())
+    aerosmith.write_json(state.ledger, ledger)
+    return emit({"ticket": ticket_id, "bundle": q["bundle"], "answer": args[1]})
 
 
 def bundle_view(ledger, bid):
@@ -169,15 +200,16 @@ def read_report(path):
 
 
 def done(state, ledger, args):
-    """With a PR: the handled tasks are in it, and every other task of the bundle is open again for the next
-    bundle. Without one: the bundle stopped, and its tasks with it, but those the report lists as left."""
+    """With a PR (the report's, or the one an earlier run of the bundle opened): the handled tasks are in it, and
+    every other task of the run is open again for a later bundle, but one left out MAX_ATTEMPTS times, which
+    stops. Without one: the bundle stopped, and its tasks with it, but those the report lists as left."""
     if len(args) != 3 or args[1] != "--report":
         return aerosmith.usage_exit(USAGE)
     bid = args[0]
     b = bundle_of(ledger, bid, aerosmith.RUNNING)
     report = read_report(args[2])
     handled, left = set(report.get("handled") or []), set(report.get("left") or [])
-    pr = report.get("pr")
+    pr = report.get("pr") or (b.get("pr") or {}).get("url")
     reason = report.get("reason") or "the worker opened no PR"
     kept = []
     for tid in b["tasks"]:
@@ -187,10 +219,11 @@ def done(state, ledger, args):
         if pr and (tid in handled or task["state"] == aerosmith.IN_PR):
             task["state"] = aerosmith.IN_PR
             kept.append(tid)
-        elif pr or tid in left:
+        elif tid in left or (pr and task.get("attempts", 0) < aerosmith.MAX_ATTEMPTS):
             task.update(state=aerosmith.OPEN, bundle=None)
         else:
-            task.update(state=aerosmith.STOPPED, reason=reason)
+            task.update(state=aerosmith.STOPPED, reason=reason if not pr else
+                        f"the worker left it out of the PR {task.get('attempts', 0)} times")
             kept.append(tid)
     b["tasks"] = kept
     if pr:
@@ -249,6 +282,7 @@ def main(argv):
     commands = {"label": lambda: label(home, state, ledger, args),
                 "route": lambda: route(home, state, ledger) if not args else aerosmith.usage_exit(USAGE),
                 "next": lambda: next_bundle(home, state, ledger) if not args else aerosmith.usage_exit(USAGE),
+                "answer": lambda: answer(state, ledger, args),
                 "stop-task": lambda: stop_task(state, ledger, args),
                 "reopen-task": lambda: reopen_task(state, ledger, args),
                 "started": lambda: started(state, ledger, args),
