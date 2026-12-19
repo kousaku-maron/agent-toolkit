@@ -1080,13 +1080,18 @@ def run(home, cfg, state, mode):
     records = apply_fixes(reader, fixes, read_at, journal_to(state.observed)) if mode == LIVE else {}
     appends = found["appends"] if seen is not None and mode != SHADOW else {}
     appended = apply_appends(reader, appends, new_observed) if mode == LIVE else set()
+    if appended:
+        # a drift this run's append settled tells no one and runs no detect hook, and stays out of seen.json, so a
+        # later run that still finds the URL missing tells it as new
+        drifts = found["drifts"] = [d for d in drifts if not (d.kind == "pr_link_missing"
+                                                              and (d.ticket, d.items[0].lower()) in appended)]
+        new = [d for d in new if d in drifts]
+        new_keys = {d.key for d in new}
     events = []
     for d in drifts:
         fix = fixes.get(d.key)
         if fix and (fix.done or fix.deferred or fix.mode == harvest.IGNORE or (fix.write and not fix.not_fixed)):
             continue  # written, an ignored setter's, or to decide again next run: nothing for the owner now
-        if d.kind == "pr_link_missing" and (d.ticket, d.items[0].lower()) in appended:
-            continue  # this run wrote the URL into the ticket's body
         if detect_hooks(cfg, found, d):
             continue  # its detect hooks run in place of telling the owner (detect_events)
         if seen is not None and ((d.key in new_keys and cfg.actions[d.kind] != harvest.IGNORE)

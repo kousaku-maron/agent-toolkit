@@ -837,6 +837,20 @@ class AppendLinksTest(BotHome):
         self.events()
         self.assertEqual(len(self.appends()), 1)  # never written twice
 
+    def test_a_detect_hook_does_not_run_for_the_drift_an_append_settled(self):
+        write_skills(self.home, "example-add-pr-link")
+        self.config["hooks"] = {"add-pr-link": {"when": "detect", "kinds": ["pr_link_missing"],
+                                                "skill": "example-add-pr-link"}}
+        self.write_config()
+        self.assertEqual(self.events(), {})
+        self.assertEqual(len(self.appends()), 1)
+
+    def test_a_url_still_missing_after_the_append_is_told_once(self):
+        self.assertEqual(self.events(), {})  # appended; the body never shows it
+        self.assertEqual(list(self.events()), [f"pr_link_missing:{T1}:{REPO}#2"])
+        self.assertEqual(self.events(), {})
+        self.assertEqual(len(self.appends()), 1)
+
     def test_it_is_off_unless_the_config_turns_it_on(self):
         del self.config["tracker"]["append_links"]
         self.write_config()

@@ -29,7 +29,7 @@ precheck は、範囲内の issue・PR、チケットに結びついたもの、
 
 - 結びつきごとに、チケット 1 つにつき 1 回で済ませる（書いたか、もう書いてあった）。`observed.json` の `appended` に残す。誰かがその節を消しても、harvest はもう書かない。オーナーが結びつきを別のチケットへ移すと、新しいチケットにだけ書き、古いチケットの URL はそのまま残る。
 - 追記した次の実行は、そのチケットの本文を読み直す（`observed.json` の `reread_tickets`）。
-- URL で解消する `pr_link_missing` のずれは、誰にも知らせない。
+- URL で解消する `pr_link_missing` のずれは、誰にも知らせず、`detect` のフックも動かさない。誰かが節を消したなどで、後の実行でも URL がなければ、そのずれを 1 回知らせる。
 - 追記に失敗したら `last-run.json` の `note:` に残す。次の実行は本文を読み、まだないものを足す。
 - dry run は `append <チケット> <URL>` を出力し、何も書かない。shadow run と baseline は追記しない。
 

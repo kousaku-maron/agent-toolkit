@@ -29,7 +29,7 @@ With `tracker.append_links: "true"` (default `"false"`), a run writes each of yo
 
 - Each link is settled once per ticket, written or found there already, and `observed.json` keeps it in `appended`. If someone deletes the section, harvest does not write it again. If you move a link to another ticket, harvest writes it to the new ticket only, and the old ticket keeps the URL.
 - The run after an append reads that ticket's body again (`reread_tickets` in `observed.json`).
-- The `pr_link_missing` drift that the URL settles tells no one.
+- The `pr_link_missing` drift that the URL settles tells no one and runs no `detect` hook. If a later run still finds the URL missing, such as after someone deletes the section, it tells that drift once.
 - A failed append is a `note:` in `last-run.json`. The next run reads the body and appends what is still missing.
 - A dry run prints `append <ticket> <URLs>` and writes nothing. A shadow run and the baseline never append.
 
