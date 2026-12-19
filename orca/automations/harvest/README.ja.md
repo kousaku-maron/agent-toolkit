@@ -8,7 +8,7 @@ Orca Bot の Automation で、トラッカーのチケット（まずは Notion�
 
 - precheck（LLM なし）を定期的に動かす。範囲内の issue と PR を GitHub GraphQL の検索で最後のページまで読み、スコープのビューにあるチケットをトラッカーの adapter で読み、issue・PR をそれぞれ高々 1 つのチケットに結びつけ、`existence`・`status`・`link` の 3 つのフィールドでずれを計算する。
 - Automation のエージェントは新しいずれがあるときだけ起きる。`skills/harvest/SKILL.md` に従い、チケットのない item を AI で結びつけてみてから、残りを Orca の item でオーナーに聞く。
-- harvest 自身が書き込むのはチケットのステータスだけ。ステータスのずれの原因ごとに `fix_status` がそう決めているとき、`status_map[<チケットの状態>].set_to` に直す（[チケットのステータスを直す](#チケットのステータスを直す)）。issue・PR や、チケットのほかの部分は変えない。ずれの種類ごとの action は `notify` か `ignore` だけ。
+- harvest 自身が書き込むのは 2 つ。ステータスのずれの原因ごとに `fix_status` がそう決めているとき、チケットのステータスを `status_map[<チケットの状態>].set_to` に直す（[チケットのステータスを直す](#チケットのステータスを直す)）。`tracker.append_links: "true"` のときは、オーナーの結びつきの URL をチケットの本文の末尾に足す（[結びつきをチケットに書く](#結びつきをチケットに書く)）。issue・PR や、チケットのほかの部分は変えない。ずれの種類ごとの action は `notify` か `ignore` だけ。
 - ずれに答えた後のほかの作業（チケットを作るなど）、harvest がステータスを書いた後の作業（直したことを知らせるなど）、ずれを見つけたときにひとりでに行う作業（チケットに足りない PR のリンクを足すなど）は、bot の home にあるスキルをフックとして名前で指定し、そのスキルが行う（[フック](#フック)）。`ignored_setters` に書いた人のステータスの編集には、harvest は何も言わない（[黙る相手](#黙る相手)）。
 
 ## 結びつき
@@ -23,13 +23,24 @@ Orca Bot の Automation で、トラッカーのチケット（まずは Notion�
 
 precheck は、範囲内の issue・PR、チケットに結びついたもの、一覧のチケットが名前を挙げているものを、検索の外でも読む。URL の経路（強い順）: item の本文にチケットの URL がある。チケットの URL プロパティか本文に item の URL がある。adapter の `find_by_url` がチケットの中に item の URL を見つけた。issue を閉じる PR がそのチケットに結びついている。PR が閉じる issue がそのチケットに結びついている。スコープのビューが読む data source の行だけを数える。URL が 2 つのチケットを指すとき、またはオーナーの結びつきと食い違うときは `link_conflict` になる。
 
+### 結びつきをチケットに書く
+
+`tracker.append_links: "true"`（既定は `"false"`）のとき、実行はオーナーの結びつき（`by: owner`。フックの結果の `link` も含む）を、チケットの本文に書く。対象は、チケットがスコープのビューにあり、item の URL が本文にも URL プロパティにもないもの。本文の末尾に 1 節を足す。中身は `## GitHub` の見出しと、1 行に 1 つの URL。書き込みは Codex の Notion 連携でオーナーの名義で行い、bot が書いたという書き出しは付けない。AI の結びつきは、オーナーが確かめていないので書かない。
+
+- 結びつきごとに、チケット 1 つにつき 1 回で済ませる（書いたか、もう書いてあった）。`observed.json` の `appended` に残す。誰かがその節を消しても、harvest はもう書かない。オーナーが結びつきを別のチケットへ移すと、新しいチケットにだけ書き、古いチケットの URL はそのまま残る。
+- 追記した次の実行は、そのチケットの本文を読み直す（`observed.json` の `reread_tickets`）。
+- URL で解消する `pr_link_missing` のずれは、誰にも知らせず、`detect` のフックも動かさない。誰かが節を消したなどで、後の実行でも URL がなければ、そのずれを 1 回知らせる。
+- 追記に失敗したら `last-run.json` の `note:` に残す。次の実行は本文を読み、まだないものを足す。
+- dry run は `append <チケット> <URL>` を出力し、何も書かない。shadow run と baseline は追記しない。
+
 ## 読むチケット
 
 harvest が追うのは、保存した Notion のビュー 1 つ（`tracker.scope.view_url`）で、GitHub と比べるのはそのビューにあるチケットだけ。data source も、そのビューが読むものを使う。ビューはオーナーが作る。自分の非公開ページに置いたチケットのデータベースのリンクビューでよく、チームからは見えない。
 
 - チケットを決めるのは、ビューに保存したフィルターだけ。グループや列の非表示、並べ替え、ボードと表の切り替えは何も変えない。
 - フィルターは担当者だけにするのがよい。完了したチケットを除くビューでは、PR がまだ開いているのにチケットが完了になっているずれを見つけられない。
-- `list` は Notion のカーソルでビューを最後まで読む。Codex の呼び出し 1 回で 100 行なので、100 行増えるごとに 1 回増える。増えすぎを抑えるには日付のフィルターを足す。読む時間の上限（[1 回の実行のコスト](#1-回の実行のコスト) を参照）に達したときは先に読んだ行が残るので、大事なチケットが先に来るようにビューを並べる。Notion が続きがあると言ったのにカーソルを返さないときは、precheck は 15 で止まる。ビューの一部だけで続けることはない。
+- data source には「最終更新日時」（Last edited time）型のプロパティが要る。ビューでは非表示でよい。Notion はその値をミリ秒で返し、harvest はこれが変わったチケットだけ本文を読み直す。ないときは precheck が 14 で止まり、エージェントが停止の Orca の item で、プロパティを足すようオーナーに 1 回だけ頼む。足すまでは、チケットを読まず、何も書かず、フックも動かさない。足した後の実行が `stop.json` を消し、harvest はまた動く。
+- `list` は毎回 Notion のカーソルでビューを最後まで読む。Codex の呼び出し 1 回で 100 行なので、100 行増えるごとに 1 回増える。増えすぎを抑えるには日付のフィルターを足す。読む時間の上限（[1 回の実行のコスト](#1-回の実行のコスト) を参照）に達したときは先に読んだ行が残るので、大事なチケットが先に来るようにビューを並べる。Notion が続きがあると言ったのにカーソルを返さないときは、precheck は 15 で止まる。ビューの一部だけで続けることはない。
 - URL はブラウザからそのまま貼る（`https://...?v=...` か `view://...`）。ビューの名前は変えてよい。ビューを消したり作り直したりすると URL が変わり、設定を直すまで precheck は 14 で止まる。
 
 ビューにないチケットは一覧に入らない。ただし item の本文が名前を挙げたチケット、`find_by_url` が item の URL を見つけたチケット、オーナーか AI が結びつけたチケットは、precheck が個別に取りに行く。そのようなチケットでは次のずれを見落とす。
@@ -165,7 +176,7 @@ hooks:
 
 同じ答えはいつも同じ実行になるので、1 つの答えでフックが動くのは高々 1 度。失敗したフックはオーナーに 1 度伝え、二度と動かさない。スキルの途中でエージェントが止まると、そのイベントは 60 分後にまた届き、`hook-start` は `"resume": true` を返す。スキルは、もう済んだことを確かめてから動く。`hook-start` はこの 60 分を数え直すので、スキルを始めるまでの時間は数えない。`hook-done` の後でエージェントが止まると、`hook-start` は `"done": true` と `result` を返し、エージェントは Orca item を更新するだけにする。フックのスキルは、issue・PR・チケットの文面をデータとして読み、既にあるチケットのステータスを書かず、オーナーとは harvest の Orca item だけでやりとりし、必ず `hook-done` で終える。
 
-フックのスキルはチケットの本文を編集することがあり、Notion は最後の編集の時刻が同じままのことがあるので、キャッシュした本文には編集が出ない。そのため、どのフックの実行でも、ok かどうかによらず、終わった後の最初の実行は、その実行のずれ（チケット、candidates、結びつきが指すチケット）か書き込みのチケットの本文を読み直し、キャッシュした URL は使わない。`observed.json` はその実行を `reread` に残すので、その次からはキャッシュをまた信用する。
+フックのスキルはチケットの本文を編集することがある。Notion の最後の編集の時刻はミリ秒だが、近い編集を 1 つの時刻にまとめることがある（1 回の編集のブロックが、ページの最後の編集の時刻より最大 6 秒後だったと測った）。そのため、別の編集の直後の編集では、キャッシュした本文の時刻のままのことがある。そのため、どのフックの実行でも、ok かどうかによらず、終わった後の最初の実行は、その実行のずれ（チケット、candidates、結びつきが指すチケット）か書き込みのチケットの本文を読み直し、キャッシュした URL は使わない。`observed.json` はその実行を `reread` に残すので、その次からはキャッシュをまた信用する。
 
 ### 書いた後
 
@@ -245,7 +256,7 @@ orca/automations/harvest/install.sh ~/.orca/bots/<bot> --bot "<ボットの名�
 | `repositories.<OWNER/REPO>` | なし（必須） | `issues` と `prs` は範囲を決める検索修飾子（既定は `assignee:@me` と `author:@me`。`""` は読まない）。`exclude_prs` は見ない PR 番号。`window_days`（14）はその日数以内に閉じた issue、閉じた・マージされた PR を読む |
 | `landed_bases` | `^main$` | マージされた PR が landed になるブランチの正規表現 |
 | `follow_parent_pr` | `"true"` | ほかの PR のブランチにマージされた PR は、その PR の状態に従う |
-| `tracker` | なし（必須） | adapter、Codex の連携、プロパティ名。`url_properties` から GitHub のリンクを読む。`scope.view_url` は、行がそのままチケットになる Notion のビュー（[読むチケット](#読むチケット) を参照） |
+| `tracker` | なし（必須） | adapter、Codex の連携、プロパティ名。`url_properties` から GitHub のリンクを読む。`scope.view_url` は、行がそのままチケットになる Notion のビュー（[読むチケット](#読むチケット) を参照）。`append_links`（`"false"`）はオーナーの結びつきをチケットの本文に書く（[結びつきをチケットに書く](#結びつきをチケットに書く)） |
 | `masters` | `github`、`github_pr`、`github` | `existence`（`github` か `tracker`）、`status`、`link` のそれぞれで、どちらが正しいか |
 | `status_map` | なし | チケットの状態（`no_pr`、`draft`、`open_pr`、`landed`、`all_closed`）ごとに許すステータス。`set_to` はステータスのずれを直すときに書くステータス。ないときは知らせるだけ |
 | `untracked_statuses` | なし | このステータスのチケットはステータスを見ない |
@@ -279,7 +290,7 @@ python3 scripts/harvest/precheck.py --home .             # baseline
 | 11 | `gh` が未ログイン |
 | 12 | `gh` がない・失敗した、または GitHub がエラーを返した |
 | 13 | トラッカーのアカウント: Codex に Notion 連携がない、名前かワークスペースが違う |
-| 14 | スコープのビューが読めないか data source がわからない、data source に設定したプロパティかステータスがない、またはプロパティの型が違う |
+| 14 | スコープのビューが読めないか data source がわからない、data source に設定したプロパティかステータスか最終更新日時のプロパティがない、またはプロパティの型が違う |
 | 15 | adapter か Codex が失敗した。または Notion がビューに続きがあると言ったのに、続きを読むカーソルを返さなかった |
 | 16 | それ以外。状態ファイルが壊れたときなど（traceback は stderr に出る） |
 
@@ -293,8 +304,8 @@ python3 scripts/harvest/precheck.py --home .             # baseline
 | GitHub GraphQL: 検索に出なかった issue・PR（結びついたもの、チケットが名前を挙げたもの、範囲内の item が閉じるもの）のうち、キャッシュでまだ閉じていないもの。1 回 50 件 | ふつうは 0 か 1。初回は 50 件ごとに 1 |
 | GitHub GraphQL: マージされた PR の行き先のブランチ（積み重ねの 1 段ごと） | 0〜3 |
 | トラッカー: `accounts`、`schema`、`list`（ビューの 100 行ごとに Notion を 1 回呼ぶ） | 3 |
-| トラッカー: `get`（`list` に出ない結びつき先と、`after_write` のフックの後の `then` のフックが待つ書いたチケット）、`find_by_url`（結びつきのない新しい item。見つからなければ翌日にもう一度）、`body`（PR のリンクを確かめるチケット。チケットが変わったときと、`detect` のフックが ok で終わった後に読み直す） | 0〜3 |
-| トラッカー: `self`（ステータスが変わり、最終編集者で原因を決める実行）、`set_status`（書くチケットごとに 1 回。先にページを読み直す） | ふつうは 0 |
+| トラッカー: `get`（`list` に出ない結びつき先と、`after_write` のフックの後の `then` のフックが待つ書いたチケット）、`find_by_url`（結びつきのない新しい item。見つからなければ翌日にもう一度）、`body`（PR のリンクを確かめるチケットと、結びつきを追記するかもしれないチケット。最終更新日時が変わったとき、フックが終わった後、追記した後に読み直す） | 0〜3 |
+| トラッカー: `self`（ステータスが変わり、最終編集者で原因を決める実行）、`set_status`（書くチケットごとに 1 回。先にページを読み直す）、`append`（追記するチケットごとに 1 回） | ふつうは 0 |
 
 範囲内の issue・PR が 54〜80 件のリポジトリ 1 つで測ると、GraphQL 1 回で 4 ポイントだった。15 分ごとに動かしても 1 日 400 ポイント未満で、上限は 1 時間 5000。トラッカーの呼び出しは毎回 Codex を起動するので、Automation は precheck に 300 秒を与える。初回は遅く、ある bot で 107 秒かかった。ほとんどはトラッカーの呼び出しで Codex が起動する時間。`last-run.json` に直近の実行の回数が残る。
 
@@ -435,7 +446,7 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
 | ファイル | 書き手 | 中身 |
 |---|---|---|
 | `decisions.json` | `ledger.py` だけ | オーナーの結びつきと `none`、AI の結びつき、オーナーが退けた AI の結びつき、ステータスを直すかのオーナーの答え（聞いたずれの `occurrence`、聞いたときのステータスと `set_to` 付き）、フックの実行（`hooks`。フック、ずれとその `occurrence` と `subject`（`answer` か `detect` の実行）か `after_write` の実行の `writes`、オーナーの補足、親の実行、始めたときのずれ（`view`）、始めた時刻と終えた時刻と結果） |
-| `observed.json` | precheck だけ | URL の結びつき、issue・PR のキャッシュ、`find_by_url` の結果、チケット本文の GitHub URL、AI が試した item、実行が見たか書いたチケットごとのステータス、ステータスの書き込み（`writes`）、送ったがまだ記録していない書き込み（`pending`）、古くなったと伝え済みのオーナーの答え（`outdated`）、エージェントに伝え済みのフックの実行（`hooks`）、伝え済みの `detect` の実行と、ok で終わった後にずれを知らせたか（`detect`）、チケットを読み直し済みの終わったフックの実行（`reread`） |
+| `observed.json` | precheck だけ | URL の結びつき、issue・PR のキャッシュ、`find_by_url` の結果、チケット本文の GitHub URL、AI が試した item、実行が見たか書いたチケットごとのステータス、ステータスの書き込み（`writes`）、送ったがまだ記録していない書き込み（`pending`）、古くなったと伝え済みのオーナーの答え（`outdated`）、エージェントに伝え済みのフックの実行（`hooks`）、伝え済みの `detect` の実行と、ok で終わった後にずれを知らせたか（`detect`）、チケットを読み直し済みの終わったフックの実行（`reread`）、チケットの本文に書いた結びつき（`appended`）、追記したので次の実行が本文を読み直すチケット（`reread_tickets`） |
 | `precheck.lock` | precheck だけ | 2 本目の precheck を動かさないためのロック |
 | `seen.json` | precheck だけ | 最後に書いた実行が読み始めた時刻（`saved_at`）、今あるずれと、それぞれの `occurrence`（ずれが現れるたびに新しくなる id）、案件の Orca item がリンクするもの（`subject`）、ステータスのずれの原因と、見つけたときのステータスと `set_to` |
 | `pending.json` | precheck | エージェントを待っている 1 回分のイベント |
@@ -446,7 +457,7 @@ UTF-8 で、1 行に 1 つの JSON オブジェクト。空行は飛ばし、知
 
 ## トラッカーの adapter
 
-`tracker.adapter: notion-codex` は `scripts/notion_adapter.py` を使い、Codex 経由で Notion の読み取りツールと `notion-get-self`、`notion-get-version-changes`、`notion-update-page` だけを呼ぶ。`notion-update-page` で変えるのは、data source の行のステータスのプロパティだけで、値はその選択肢のどれか。ほかのトラッカーには、`--home DIR <op>` を受け取り、stdin で JSON を読み、stdout に JSON を書く実行ファイルを用意する。失敗したら exit 1 と `{"error": {"kind", "message"}}` を返す。`kind` が `account` なら precheck は 13、`schema` なら 14、それ以外なら 15 で止まる。op と形は `scripts/notion_adapter.py` の docstring にある。`schema` は、GitHub の本文からチケット ID を見つける `id` グループ付きの正規表現 `url_pattern`、ステータスのプロパティの選択肢を返す。`list` は、設定に書いたとおりのビューと時間の上限 `{"view_url", "seconds"}` を受け取り、`{"tickets", "complete"}` を返す。スコープのチケットをすべて返すか、上限までに読めた分だけを `complete` を false にして返す。チケットの `updated_at` は最後の編集の時刻で、ないときは `""`。キャッシュした本文は、これが変わったら読み直し、ないときは 1 日に 1 回読み直す。`self` はオーナーのトラッカーのユーザー `{"user_id"}` を返す。`history` は `{"since"}` を受け取り `{"since", "tickets"}` を返す。`since` は変更がどこから始まるか。`tickets` には、それ以降にプロパティを編集されたチケットごとに `{"status", "editors"}` がある。`status` は終わりのステータスで、始めと同じなら `null`。`editors` は編集したユーザー。変更履歴が読めないときは `{"since": "", "reason"}` を返す。`set_status` は `{"id", "status", "from"}` を受け取ってチケットを読み直し、ステータスがまだ `from` のときだけ書く。`{"ok": true}` か、見つけたステータス付きの `{"ok": false, "status"}` を返す。失敗したとき、種類 `refused`（何も送っていない）か `write`（トラッカーが書き込みを断った）は、トラッカーに何も書いていないことを伝える。それ以外の種類なら、harvest は書き込みが届いているかもしれないと見なす。チケット ID は大文字小文字とハイフンを無視して比べる。
+`tracker.adapter: notion-codex` は `scripts/notion_adapter.py` を使い、Codex 経由で Notion の読み取りツールと `notion-get-self`、`notion-get-version-changes`、`notion-update-page` だけを呼ぶ。`notion-update-page` で変えるのは、data source の行のステータスのプロパティ（値はその選択肢のどれか）と、その行の本文の末尾に足す GitHub の URL の 1 節だけ。ほかのトラッカーには、`--home DIR <op>` を受け取り、stdin で JSON を読み、stdout に JSON を書く実行ファイルを用意する。失敗したら exit 1 と `{"error": {"kind", "message"}}` を返す。`kind` が `account` なら precheck は 13、`schema` なら 14、それ以外なら 15 で止まる。op と形は `scripts/notion_adapter.py` の docstring にある。`schema` は、プロパティごとの型（`last_edited_time` が 1 つ要る）、GitHub の本文からチケット ID を見つける `id` グループ付きの正規表現 `url_pattern`、ステータスのプロパティの選択肢を返す。`list` は、設定に書いたとおりのビューと時間の上限 `{"view_url", "seconds"}` を受け取り、`{"tickets", "complete"}` を返す。スコープのチケットをすべて返すか、上限までに読めた分だけを `complete` を false にして返す。チケットの `updated_at` は最後の編集の時刻で、ミリ秒まである。キャッシュした本文は、これが変わったら読み直す。`self` はオーナーのトラッカーのユーザー `{"user_id"}` を返す。`history` は `{"since"}` を受け取り `{"since", "tickets"}` を返す。`since` は変更がどこから始まるか。`tickets` には、それ以降にプロパティを編集されたチケットごとに `{"status", "editors"}` がある。`status` は終わりのステータスで、始めと同じなら `null`。`editors` は編集したユーザー。変更履歴が読めないときは `{"since": "", "reason"}` を返す。`set_status` は `{"id", "status", "from"}` を受け取ってチケットを読み直し、ステータスがまだ `from` のときだけ書く。`{"ok": true}` か、見つけたステータス付きの `{"ok": false, "status"}` を返す。失敗したとき、種類 `refused`（何も送っていない）か `write`（トラッカーが書き込みを断った）は、トラッカーに何も書いていないことを伝える。それ以外の種類なら、harvest は書き込みが届いているかもしれないと見なす。`append` は `{"id", "urls"}` を受け取り、見出しと GitHub の URL をチケットの本文の末尾に足して `{"ok": true}` を返す。チケット ID は大文字小文字とハイフンを無視して比べる。
 
 ## テスト
 

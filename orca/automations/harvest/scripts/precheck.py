@@ -9,7 +9,10 @@ It tells the agent once about each hook run the owner answered (ledger.py answer
 hook_outdated when the drift went away first. A run that writes also tells hook_due once for each after_write hook,
 with the writes of that run whose kinds it names. A new drift of a detect hook's kinds is told as hook_due for that
 hook in place of the drift; the drift is told once more only if the hook ended ok and the drift is still there.
-The first run after a hook run is done reads again the bodies of the tickets in its drift or writes (hook_rechecks).
+With tracker.append_links, a live run writes each owner link whose URL a listed ticket lacks into that ticket's
+body, once (append_plan).
+The first run after a hook run is done reads again the bodies of the tickets in its drift or writes (hook_rechecks),
+and the first run after an append the bodies of the tickets it appended to.
 --dry-run computes everything, prints one line per drift, per event, per answered hook run, and per write it would
 make, and writes nothing. --config FILE dry-runs another config (such as the production one) in this home.
 --shadow runs beside another bot: it keeps its own state, writes <state>/snapshot.jsonl (normalized.py),
@@ -127,9 +130,17 @@ def check_account(cfg, accounts):
         raise Stop("account", f"account {cfg.link_name!r} is in workspace {workspace!r}, not {cfg.workspace_name!r}")
 
 
+NO_EDITED_PROPERTY = ("the data source has no last edited time property; add one (type: Last edited time, it can "
+                      "stay hidden in the view). harvest reads a ticket's body only when that time changes, and does "
+                      "nothing until the property is there")
+
+
 def check_schema(cfg, schema):
-    """Raises Stop("schema") unless every configured property and status exists; returns the URL regex."""
+    """Raises Stop("schema") unless every configured property and status exists and the data source has a
+    last_edited_time property; returns the URL regex."""
     props = schema.get("properties") or {}
+    if "last_edited_time" not in props.values():
+        raise Stop("schema", NO_EDITED_PROPERTY)
     problems = []
     wanted = [("title_property", cfg.title_property, "title"), ("status_property", cfg.status_property, "status")]
     wanted += [("url_properties", name, "url") for name in cfg.url_properties]
@@ -329,16 +340,12 @@ def read_universe(reader, cfg, decisions, observed, tickets, today):
     return items, bodies
 
 
-def body_fresh(cached, ticket, today):
-    """A cached body is current while the ticket's updated_at is unchanged; without one, for the day."""
-    if not cached:
-        return False
-    if ticket.updated_at:
-        return cached.get("updated_at") == ticket.updated_at
-    return cached.get("date") == today
+def body_fresh(cached, ticket):
+    """A cached body is current while the ticket's updated_at, its last edit to the millisecond, is unchanged."""
+    return bool(cached) and cached.get("updated_at") == ticket.updated_at
 
 
-def list_tickets(reader, cfg, observed, today, reread):
+def list_tickets(reader, cfg, observed, reread):
     """({id: Ticket} of the tickets read from the scope view, with the GitHub URLs of their bodies when they are
     cached and current (not for the ids in `reread`, whose cached body is not trusted), whether the whole view was
     read within NOTION_LIST_SECONDS)."""
@@ -352,7 +359,7 @@ def list_tickets(reader, cfg, observed, today, reread):
     for entry in listed.get("tickets") or []:
         t = ticket_from(entry, listed=True)
         cached = bodies.get(t.id)
-        if t.id not in reread and body_fresh(cached, t, today):
+        if t.id not in reread and body_fresh(cached, t):
             t = dataclasses.replace(t, urls=tuple(dict.fromkeys(t.urls + tuple(cached["urls"]))))
         tickets[t.id] = t
     return tickets, complete
@@ -376,7 +383,8 @@ def could_drift(cfg, item, pr_states):
 def plan(reader, cfg, decisions, observed, today):
     """Reads GitHub and the tracker and returns what the run found. Only reads; writes nothing."""
     reread, reread_runs = hook_rechecks(decisions, observed)
-    tickets, complete = list_tickets(reader, cfg, observed, today, reread)
+    reread |= set(observed.get("reread_tickets") or ())
+    tickets, complete = list_tickets(reader, cfg, observed, reread)
     items, bodies = read_universe(reader, cfg, decisions, observed, tickets, today)
     parents = read_parents(reader, cfg, items)
     pr_states = {k: model.pr_state(cfg, it, parents) for k, it in items.items() if it.is_pr}
@@ -407,18 +415,21 @@ def plan(reader, cfg, decisions, observed, today):
         get_tickets(reader, tickets, {i for ids in found.values() for i in ids})
         links, conflicts = model.resolve_links(items, tickets, decided, found)
 
+    unwritten = owner_links(cfg, decisions, observed)
     body_cache = dict(observed.get("bodies") or {})
     stale = sorted(tid for tid, t in tickets.items() if t.listed and (tid in reread or (
-        model.needs_body(cfg, items, pr_states, links, tid) and not body_fresh(body_cache.get(tid), t, today))))
+        (model.needs_body(cfg, items, pr_states, links, tid) or tid in unwritten.values())
+        and not body_fresh(body_cache.get(tid), t))))
     if stale:
         read = reader.adapter("body", {"ids": stale}).get("bodies") or {}
         for tid in stale:
             urls = tuple((read.get(tid) or {}).get("urls") or ())
-            body_cache[tid] = {"updated_at": tickets[tid].updated_at, "date": today, "urls": list(urls)}
+            body_cache[tid] = {"updated_at": tickets[tid].updated_at, "urls": list(urls)}
             t = tickets[tid]
             tickets[tid] = dataclasses.replace(t, urls=tuple(dict.fromkeys(t.urls + urls)))
         links, conflicts = model.resolve_links(items, tickets, decided, found)
 
+    appends, appended = append_plan(decisions, observed, items, tickets, unwritten)
     drifts = model.detect(cfg, items, pr_states, tickets, links, conflicts)
     if not complete:  # an unread ticket may link these items
         drifts = [d for d in drifts if d.kind not in UNREAD_SCOPE_KINDS]
@@ -431,9 +442,67 @@ def plan(reader, cfg, decisions, observed, today):
         "bodies": {tid: v for tid, v in sorted(body_cache.items()) if tid in tickets and tickets[tid].listed},
         "ai_tried": {k: v for k, v in (observed.get("ai_tried") or {}).items() if k in kept},
         "reread": sorted((set(observed.get("reread") or ()) | reread_runs) & set(decisions.get("hooks") or {})),
+        "appended": appended,
     }
     return {"items": items, "bodies": bodies, "pr_states": pr_states, "tickets": tickets, "links": links,
-            "drifts": drifts, "observed": new_observed, "complete": complete}
+            "drifts": drifts, "observed": new_observed, "complete": complete, "appends": appends}
+
+
+def owner_links(cfg, decisions, observed):
+    """{item key: ticket id} of the owner's links (ledger.py link, or a hook's result) not yet settled in that ticket's
+    body, when tracker.append_links is on. An AI link is left out: the owner has not confirmed it."""
+    if not cfg.append_links:
+        return {}
+    done = observed.get("appended") or {}
+    out = {}
+    for key, d in (decisions.get("links") or {}).items():
+        tid = harvest.normalize_ticket_id(d.get("ticket") or "") if d.get("by") == "owner" else ""
+        if tid and (done.get(key) or {}).get("ticket") != tid:
+            out[key] = tid
+    return out
+
+
+def append_plan(decisions, observed, items, tickets, unwritten):
+    """({ticket id: [(item key, URL)]} to append, observed.json's `appended`): the owner links in `unwritten` whose
+    ticket is listed and lacks the item's URL, and {item key: {"ticket", "at"}} of the owner links settled: written
+    into the ticket's body by a run (run adds those), or found there already. Each link is settled once per ticket, so
+    a person who removes the URL later is not overruled; a link the owner moves to another ticket is written there.
+    A record is kept while the owner's link to that ticket is."""
+    owner = {k: harvest.normalize_ticket_id(d.get("ticket") or "") for k, d in (decisions.get("links") or {}).items()
+             if d.get("by") == "owner"}
+    appended = {k: v for k, v in (observed.get("appended") or {}).items() if owner.get(k) == v.get("ticket")}
+    by_key = {k.lower(): it for k, it in items.items()}
+    appends = {}
+    for key, tid in sorted(unwritten.items()):
+        t, it = tickets.get(tid), by_key.get(key.lower())
+        if not (t and t.listed and it):
+            continue
+        if key.lower() in harvest.github_keys(t.urls):
+            appended[key] = {"ticket": tid, "at": harvest.now_iso()}
+        else:
+            appends.setdefault(tid, []).append((key, it.url))
+    return appends, dict(sorted(appended.items()))
+
+
+def apply_appends(reader, appends, observed):
+    """Appends each ticket's URLs to its body (the adapter's append) and records the links in observed.json's
+    `appended`, and the tickets in `reread_tickets`, whose bodies the next run reads again. Returns the
+    {(ticket id, lowercased item key)} written. A failed append is a note, recorded nowhere: the next run reads the body and
+    appends what is still missing."""
+    written = set()
+    for tid, pairs in sorted(appends.items()):
+        try:
+            reader.adapter("append", {"id": tid, "urls": [url for _, url in pairs]})
+        except Stop as e:
+            reader.note(f"appending {', '.join(k for k, _ in pairs)} to ticket {tid} failed: {e.message}")
+            continue
+        at = harvest.now_iso()
+        for key, _ in pairs:
+            observed["appended"][key] = {"ticket": tid, "at": at}
+            written.add((tid, key.lower()))
+    observed["appended"] = dict(sorted(observed["appended"].items()))
+    observed["reread_tickets"] = sorted({tid for tid, _ in written})
+    return written
 
 
 def drift_view(found, drift):
@@ -618,9 +687,10 @@ def detect_hooks(cfg, found, drift):
 
 def hook_rechecks(decisions, observed):
     """(ticket ids, run ids): the tickets a hook run that is done may have edited, and the runs not yet read for.
-    A skill's edit can keep Notion's minute-wide last_edited_time, so the cached body of a ticket is not trusted
-    after it. The first run after a hook is done reads the bodies again, whether the hook ended ok or not (a failed
-    skill may have edited part way), and takes no cached URLs for them; observed.json's `reread` lists the runs
+    last_edited_time is to the millisecond, but Notion can fold edits close together into one time (an edit's blocks
+    were seen up to 6 s after the page's last_edited_time), so a skill's edit just after a person's may keep the time
+    the cache holds. The first run after a hook is done reads the bodies again, whether the hook ended ok or not (a
+    failed skill may have edited part way), and takes no cached URLs for them; observed.json's `reread` lists the runs
     read for, so later runs trust the cache again. The tickets of a run are those of its drift view (its ticket,
     its candidates, the tickets its links name) and of its writes."""
     done = set(observed.get("reread") or ())
@@ -1008,6 +1078,15 @@ def run(home, cfg, state, mode):
     fixes = plan_fixes(reader, cfg, found, new_keys, observed, decisions, previous, history) \
         if seen is not None and mode != SHADOW else {}
     records = apply_fixes(reader, fixes, read_at, journal_to(state.observed)) if mode == LIVE else {}
+    appends = found["appends"] if seen is not None and mode != SHADOW else {}
+    appended = apply_appends(reader, appends, new_observed) if mode == LIVE else set()
+    if appended:
+        # a drift this run's append settled tells no one and runs no detect hook, and stays out of seen.json, so a
+        # later run that still finds the URL missing tells it as new
+        drifts = found["drifts"] = [d for d in drifts if not (d.kind == "pr_link_missing"
+                                                              and (d.ticket, d.items[0].lower()) in appended)]
+        new = [d for d in new if d in drifts]
+        new_keys = {d.key for d in new}
     events = []
     for d in drifts:
         fix = fixes.get(d.key)
@@ -1065,6 +1144,8 @@ def run(home, cfg, state, mode):
         for key, fix in sorted(fixes.items()):
             if fix.write:
                 print(f"write {key} -> {fix.set_to!r} ({fix.cause})")
+        for tid, pairs in sorted(appends.items()):
+            print(f"append {tid} {' '.join(url for _, url in pairs)}")
         print("stats " + json.dumps(last_run))
         return 0 if events or hooks else 1
 

@@ -130,6 +130,7 @@ class Config:
     status_property: str
     url_properties: tuple
     view_url: str             # the saved view whose rows are the tickets in scope
+    append_links: bool        # write the owner's links into the ticket bodies that lack their URLs
     masters: dict             # field -> master
     status_map: dict          # ticket_state -> StatusRule
     untracked_statuses: tuple
@@ -147,7 +148,7 @@ class Config:
 _KNOWN = {
     "": {"repositories", "landed_bases", "follow_parent_pr", "tracker", "masters", "status_map",
          "untracked_statuses", "actions", "fix_status", "ask_from", "state_dir", "hooks", "ignored_setters"},
-    "tracker": {"adapter", "codex", "title_property", "status_property", "url_properties", "scope"},
+    "tracker": {"adapter", "codex", "title_property", "status_property", "url_properties", "scope", "append_links"},
     "tracker.codex": {"home", "link_name", "workspace_name"},
     "tracker.scope": {"view_url"},
 }
@@ -196,10 +197,10 @@ def parse_config(data, home):
             return ()
         return tuple(value)
 
-    def boolean(key, default):
-        value = text("", key, default=default)
+    def boolean(key, default, path=""):
+        value = text(path, key, default=default)
         if value not in ("true", "false"):
-            problems.append(f"{key}: must be true or false, not {value}")
+            problems.append(f"{path + '.' if path else ''}{key}: must be true or false, not {value}")
         return value == "true"
 
     repos = []
@@ -312,6 +313,7 @@ def parse_config(data, home):
         status_property=text("tracker", "status_property", required=True),
         url_properties=strings(section("tracker").get("url_properties"), "tracker.url_properties"),
         view_url=view_url,
+        append_links=boolean("append_links", "false", "tracker"),
         masters=masters,
         status_map=status_map,
         untracked_statuses=strings(data.get("untracked_statuses"), "untracked_statuses"),

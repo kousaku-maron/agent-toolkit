@@ -107,7 +107,8 @@ class BotHome(unittest.TestCase):
         self.write_config()
         self.gh = {"repos": [REPO], "items": [], "cost": 2}
         self.tracker = {"accounts": [{"name": "Example", "workspace": "Example Inc."}],
-                        "schema": {"properties": {"Name": "title", "Status": "status", "PR URL": "url"},
+                        "schema": {"properties": {"Name": "title", "Status": "status", "PR URL": "url",
+                                                  "Edited": "last_edited_time"},
                                    "status_options": STATUSES},
                         "tickets": [], "find": {}}
 
@@ -308,15 +309,20 @@ class LinkTest(BotHome):
         self.assertIn(f"pr_link_missing:{T1}:{REPO}#2", events)
         self.assertEqual([c["op"] for c in self.calls(self.tr_log)].count("body"), 1)
 
-    def test_a_ticket_body_is_read_again_only_when_the_ticket_changes(self):
-        self.gh["items"] = [pr(2, body=tracker_url(T1))]
-        self.tracker["tickets"] = [ticket(T1, "In review", body_urls=[gh_url(2)], updated_at="a")]
+    def test_only_the_bodies_of_tickets_whose_last_edit_changed_are_read(self):
+        self.gh["items"] = [pr(2, body=tracker_url(T1)), pr(3, body=tracker_url(T2))]
+        self.tracker["tickets"] = [ticket(T1, "In review", body_urls=[gh_url(2)], updated_at="2026-12-19T00:00:00.001Z"),
+                                   ticket(T2, "In review", body_urls=[gh_url(3)], updated_at="2026-12-19T00:00:00.001Z")]
         self.assertEqual(self.events(), {})
+        self.assertEqual(self.body_reads(), [[T1, T2]])
         self.assertEqual(self.events(), {})
-        self.assertEqual([c["op"] for c in self.calls(self.tr_log)].count("body"), 1)
-        self.tracker["tickets"][0]["updated_at"] = "b"
-        self.events()
-        self.assertEqual([c["op"] for c in self.calls(self.tr_log)].count("body"), 2)
+        self.assertEqual(self.body_reads(), [[T1, T2]])  # nothing changed: nothing read
+        self.tracker["tickets"][1].update(body_urls=[], updated_at="2026-12-19T00:00:00.002Z")  # a millisecond later
+        self.assertIn(f"pr_link_missing:{T2}:{REPO}#3", self.events())
+        self.assertEqual(self.body_reads(), [[T1, T2], [T2]])
+
+    def body_reads(self):
+        return [c["payload"]["ids"] for c in self.calls(self.tr_log) if c["op"] == "body"]
 
     def test_find_by_url_links_an_item_and_misses_are_asked_once_a_day(self):
         self.gh["items"] = [issue(3), issue(4)]
@@ -759,6 +765,129 @@ class RunTest(BotHome):
         self.script("state.py", "show")
         self.assertEqual(run().returncode, 1)  # baseline
         self.assertIsNone(self.read("stop"))
+
+
+class EditedPropertyTest(BotHome):
+    """The data source has no last_edited_time property."""
+
+    def setUp(self):
+        super().setUp()
+        self.gh["items"] = [pr(2, draft=True, body=tracker_url(T1))]
+        self.tracker["tickets"] = [ticket(T1, "Not started")]
+        self.baseline()
+        self.gh["items"] = [pr(2, body=tracker_url(T1)), pr(3)]  # a status drift on T1 and a new ticket_missing
+        self.config["fix_status"] = {"github_moved": "auto"}
+        self.write_config()
+        del self.tracker["schema"]["properties"]["Edited"]
+        self.wrapper = os.path.join(SCRIPTS, "automation-precheck.sh")
+
+    def automation(self):
+        """One run of the Automation's precheck: 0 wakes the agent."""
+        self.script("state.py", "show")  # writes the fixtures
+        return subprocess.run([self.wrapper, self.home], capture_output=True, text=True, env=self.env()).returncode
+
+    def test_it_stops_and_asks_the_owner_once_then_runs_when_the_property_is_added(self):
+        self.assertEqual(self.automation(), 0)  # wakes the agent to ask the owner
+        stop = self.read("stop")
+        self.assertEqual((stop["code"], stop["kind"], stop["reported"]), (14, "schema", False))
+        self.assertIn("no last edited time property", stop["message"])
+        self.assertIn("hidden in the view", stop["message"])
+        self.assertEqual(self.script("state.py", "ack-stop").returncode, 0)  # the agent asked
+        for _ in range(3):
+            self.assertEqual(self.automation(), 1)  # asked once: later runs wake nobody
+        self.assertEqual({c["op"] for c in self.calls(self.tr_log)}, {"accounts", "schema"})  # no reads, no writes
+        self.assertIsNone(self.read("pending"))
+
+        self.tracker["schema"]["properties"]["Last edited"] = "last_edited_time"
+        self.assertEqual(self.automation(), 0)
+        self.assertIsNone(self.read("stop"))  # the record of the ask is gone
+        self.assertIn(f"ticket_missing:{REPO}#3", {e["key"] for e in self.read("pending")["events"]})
+        self.assertEqual([c["payload"]["status"] for c in self.calls(self.tr_log) if c["op"] == "set_status"],
+                         ["In review"])
+
+
+class AppendLinksTest(BotHome):
+    """PR 2 is the owner's link to T1, and T1's body lacks its URL."""
+
+    def setUp(self):
+        super().setUp()
+        self.tracker["tickets"] = [ticket(T1, "In review", updated_at="1"), ticket(T2, "In review", updated_at="1")]
+        self.baseline()
+        self.config["tracker"]["append_links"] = "true"
+        self.write_config()
+        self.gh["items"] = [pr(2)]
+        self.assertEqual(self.ledger("link", f"{REPO}#2", T1).returncode, 0)
+
+    def appends(self):
+        return [c["payload"] for c in self.calls(self.tr_log) if c["op"] == "append"]
+
+    def body_reads(self):
+        return [c["payload"]["ids"] for c in self.calls(self.tr_log) if c["op"] == "body"]
+
+    def test_it_writes_the_owner_link_into_the_body_once_and_reads_the_body_again_next_run(self):
+        self.assertEqual(self.events(), {})  # the URL is written, so pr_link_missing tells no one
+        self.assertEqual(self.appends(), [{"id": T1, "urls": [gh_url(2)]}])
+        self.assertEqual(self.read("observed")["appended"][f"{REPO}#2"]["ticket"], T1)
+        self.tracker["tickets"][0]["body_urls"] = [gh_url(2)]  # Notion has the section; updated_at kept
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.body_reads(), [[T1], [T1]])  # read again though updated_at did not change
+        self.assertNotIn(f"pr_link_missing:{T1}:{REPO}#2", self.read("seen")["drifts"])
+        self.tracker["tickets"][0].update(body_urls=[], updated_at="2")  # someone removes the section
+        self.events()
+        self.events()
+        self.assertEqual(len(self.appends()), 1)  # never written twice
+
+    def test_a_detect_hook_does_not_run_for_the_drift_an_append_settled(self):
+        write_skills(self.home, "example-add-pr-link")
+        self.config["hooks"] = {"add-pr-link": {"when": "detect", "kinds": ["pr_link_missing"],
+                                                "skill": "example-add-pr-link"}}
+        self.write_config()
+        self.assertEqual(self.events(), {})
+        self.assertEqual(len(self.appends()), 1)
+
+    def test_a_url_still_missing_after_the_append_is_told_once(self):
+        self.assertEqual(self.events(), {})  # appended; the body never shows it
+        self.assertEqual(list(self.events()), [f"pr_link_missing:{T1}:{REPO}#2"])
+        self.assertEqual(self.events(), {})
+        self.assertEqual(len(self.appends()), 1)
+
+    def test_it_is_off_unless_the_config_turns_it_on(self):
+        del self.config["tracker"]["append_links"]
+        self.write_config()
+        self.assertIn(f"pr_link_missing:{T1}:{REPO}#2", self.events())
+        self.assertEqual(self.appends(), [])
+
+    def test_a_url_already_on_the_ticket_is_not_written(self):
+        self.tracker["tickets"][0]["body_urls"] = [gh_url(2)]
+        self.assertEqual(self.events(), {})
+        self.assertEqual(self.appends(), [])
+        self.assertEqual(self.read("observed")["appended"][f"{REPO}#2"]["ticket"], T1)
+
+    def test_an_ai_link_is_not_written(self):
+        self.assertEqual(self.ledger("unlink", f"{REPO}#2").returncode, 0)
+        self.assertEqual(self.ledger("ai-link", f"{REPO}#2", T1, "same work").returncode, 0)
+        self.events()
+        self.assertEqual(self.appends(), [])
+
+    def test_a_link_the_owner_moves_is_written_to_the_new_ticket_only(self):
+        self.events()
+        self.tracker["tickets"][0]["body_urls"] = [gh_url(2)]
+        self.assertEqual(self.ledger("link", f"{REPO}#2", T2).returncode, 0)
+        self.events()
+        self.assertEqual(self.appends(), [{"id": T1, "urls": [gh_url(2)]}, {"id": T2, "urls": [gh_url(2)]}])
+
+    def test_a_dry_run_prints_the_append_and_writes_nothing(self):
+        r = self.precheck("--dry-run")
+        self.assertIn(f"append {T1} {gh_url(2)}", r.stdout)
+        self.assertEqual(self.appends(), [])
+
+    def test_a_failed_append_is_a_note_and_the_next_run_tries_again(self):
+        self.tracker["fail"] = {"append": {"kind": "write", "message": "Notion said no"}}
+        self.assertIn(f"pr_link_missing:{T1}:{REPO}#2", self.events())
+        self.assertIn("Notion said no", " ".join(self.read("last-run")["notes"]))
+        self.tracker.pop("fail")
+        self.events()
+        self.assertEqual(len(self.appends()), 2)
 
 
 OWNER, OTHER = "a" * 32, "b" * 32
@@ -1401,6 +1530,18 @@ class ExampleConfigTest(unittest.TestCase):
         self.assertEqual([(i.label, i.user, i.kinds) for i in cfg.ignored_setters],
                          [("teammate", "0" * 32, ("status_mismatch",))])
 
+    def test_append_links_is_off_by_default_and_takes_only_true_or_false(self):
+        sys.path.insert(0, SCRIPTS)
+        import harvest
+        config = base_config("./tracker")
+        self.assertFalse(harvest.parse_config(config, "/bot").append_links)
+        config["tracker"]["append_links"] = "true"
+        self.assertTrue(harvest.parse_config(config, "/bot").append_links)
+        config["tracker"]["append_links"] = "yes"
+        with self.assertRaises(harvest.ConfigError) as e:
+            harvest.parse_config(config, "/bot")
+        self.assertIn("tracker.append_links: must be true or false", str(e.exception))
+
     def test_the_notion_adapter_needs_a_view_url_and_another_adapter_takes_any(self):
         sys.path.insert(0, SCRIPTS)
         import harvest
@@ -1836,7 +1977,8 @@ class DetectTest(HookSteps, BotHome):
         return ev["run"], ev
 
     def add_link(self):
-        """The skill adds PR 2 to T1's body. Notion's last_edited_time keeps its minute, so updated_at stays."""
+        """The skill adds PR 2 to T1's body. Notion folds the edit into the last_edited_time the cache holds, as it
+        can for edits close together, so updated_at stays."""
         self.tracker["tickets"][0]["body_urls"] = [gh_url(2)]
 
     def bodies(self):
@@ -2035,8 +2177,8 @@ class DetectTest(HookSteps, BotHome):
 
 class HookRereadTest(HookSteps, BotHome):
     """PR 2 is in the body of both T1 and T2. The PR names T1, and T2's body, which an earlier run cached, lists it,
-    so it is a link_conflict. An answer hook removes the URL from T2's body. Notion's last_edited_time keeps its
-    minute, so updated_at does not change."""
+    so it is a link_conflict. An answer hook removes the URL from T2's body. Notion folds the edit into the
+    last_edited_time the cache holds, as it can for edits close together, so updated_at does not change."""
 
     def setUp(self):
         super().setUp()

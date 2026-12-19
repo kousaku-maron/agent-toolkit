@@ -27,7 +27,9 @@ tracker:
   scope:
     view_url: "https://www.notion.so/00000000000000000000000000000000?v=00000000000000000000000000000000"
                                     # Required. A saved Notion view, copied from the browser. Its filter is
-                                    # the scope: every row is a ticket harvest checks. Its data source is read too
+                                    # the scope: every row is a ticket harvest checks. Its data source is read too,
+                                    # and needs a Last edited time property (it can stay hidden in the view)
+  append_links: "false"             # "true": add your links' URLs to the end of ticket bodies that lack them
 
 masters:                            # Who is right, per field
   existence: "github"               # github: every in-scope issue and PR needs a ticket

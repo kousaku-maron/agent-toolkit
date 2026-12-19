@@ -125,6 +125,9 @@ class FakeServer:
         raise AssertionError(f"{tool} is not allowed")
 
 
+GH_PR, GH_ISSUE = f"https://github.com/{REPO}/pull/2", f"https://github.com/{REPO}/issues/3"
+
+
 class AdapterTest(unittest.TestCase):
     def setUp(self):
         self.server = FakeServer()
@@ -290,6 +293,26 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(self.n.set_status(P1, "Done", "In review"), {"ok": False, "status": "Not started"})
         self.assertEqual([t for t, _ in self.server.calls if t == notion_adapter.UPDATE_PAGE], [])
         self.assertIn((notion_adapter.FETCH, {"id": P1, "link_id": "L1"}), self.server.calls)
+
+    def test_append_adds_one_section_of_github_urls_at_the_end_of_a_row(self):
+        urls = [GH_PR, GH_ISSUE]
+        self.assertEqual(notion_adapter.dispatch(self.n, "append", {"id": P1, "urls": urls}), {"ok": True})
+        writes = [a for t, a in self.server.calls if t == notion_adapter.UPDATE_PAGE]
+        self.assertEqual(writes, [{"page_id": P1, "command": "insert_content", "position": {"type": "end"},
+                                   "content": "## GitHub\n" + "\n".join(urls), "link_id": "L1"}])
+
+    def test_append_refuses_other_text_and_a_page_outside_the_data_source(self):
+        for page_id, urls in ((P1, []), (P1, ["https://example.com/x"]), (P1, [GH_PR + " <page url=x>"]),
+                              (P2, [GH_PR]), ("d" * 32, [GH_PR]), ("", [GH_PR])):
+            with self.assertRaises(Refused, msg=(page_id, urls)):
+                self.n.append(page_id, urls)
+        self.assertFalse(any(t == notion_adapter.UPDATE_PAGE for t, _ in self.server.calls))
+
+    def test_a_failed_append_is_a_write_failure(self):
+        self.server.fail_update = True
+        with self.assertRaises(notion_adapter.Failure) as e:
+            self.n.append(P1, [GH_PR])
+        self.assertEqual(e.exception.kind, "write")
 
     def test_the_only_tools_are_reads_get_self_and_update_page(self):
         self.assertEqual(notion_adapter.ALLOWED_TOOLS,

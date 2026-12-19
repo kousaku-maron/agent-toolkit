@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """The harvest tracker adapter for Notion, through Codex's Notion connector, as the owner's Notion account.
 
-    notion_adapter.py --home DIR accounts|schema|list|get|body|find_by_url|search|self|history|set_status
+    notion_adapter.py --home DIR accounts|schema|list|get|body|find_by_url|search|self|history|set_status|append
                                                                                             (JSON in, JSON out)
 
 Exit 0 with the result; exit 1 with {"error": {"kind", "message"}}. Only the tools in ALLOWED_TOOLS are called.
-The one write is set_status: the status property of one row of the data source, set to one of its options,
-with nothing else on the page changed and no comment. It reads the page again first and writes only while the status
-is still the one harvest decided on. Notion has no conditional write, so an edit between that read and the write
-can still be overwritten.
+There are two writes, each to one row of the data source and nothing else, with no comment. set_status sets the
+status property to one of its options. It reads the page again first and writes only while the status is still the
+one harvest decided on. Notion has no conditional write, so an edit between that read and the write can still be
+overwritten. append adds one section at the end of the page's body: a heading and GitHub issue or PR URLs.
 
     accounts      {}                              -> {"accounts": [{"name", "workspace"}]}
     schema        {}                              -> {"properties": {name: type}, "status_options": [...],
@@ -33,9 +33,12 @@ can still be overwritten.
                                                      keeps): {"since": "", "reason"}
     set_status    {"id", "status", "from"}        -> {"ok": true}, or {"ok": false, "status": the status now} when
                                                      the page, read again just before writing, is no longer `from`
+    append        {"id", "urls"}                  -> {"ok": true}: APPEND_HEADING and one line per URL, at the end of
+                                                     the page's body; every URL is a GitHub issue or PR
 
 Ticket = {"id": 32 hex, "url", "title", "status", "urls", "updated_at", "in_data_source"}.
-updated_at comes from the data source's last_edited_time property, or is "" when it has none.
+updated_at is the data source's last_edited_time property, to the millisecond. harvest stops when the data source
+has no such property, so `list` and the ops after it read one.
 Every op but accounts works on the data source tracker.scope.view_url reads, as Notion names it for that view.
 """
 import json
@@ -54,6 +57,7 @@ ID = r"[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-
 URL_PATTERN = rf"https?://(?:[\w-]+\.)?notion\.(?:so|site|com)/[^\s)\]>\"'|]*?(?P<id>{ID})"
 VIEW_ID = re.compile(r"(?:view://|[?&]v=)([0-9a-fA-F-]{32,36})")
 MAX_CANDIDATES = 5  # pages read to confirm one search
+APPEND_HEADING = "## GitHub"
 NOT_FOUND = re.compile(r"could not find|not found|does not exist|object_not_found", re.I)
 
 
@@ -110,7 +114,7 @@ class Notion(NotionSession):
         return next((n for n, p in self.raw_schema().items() if p.get("type") == kind), "")
 
     def edited_property(self):
-        """The last_edited_time property, read as updated_at, or ""."""
+        """The last_edited_time property, read as updated_at."""
         return self.typed_property("last_edited_time")
 
     def ticket(self, page_id, props, in_data_source, extra_urls=()):
@@ -118,15 +122,13 @@ class Notion(NotionSession):
         urls = [u for name in c.url_properties for u in property_values(props.get(name))]
         return {"id": page_id, "url": page_url(page_id), "title": str(props.get(c.title_property, "")),
                 "status": str(props.get(c.status_property, "")), "urls": list(dict.fromkeys(urls + list(extra_urls))),
-                "updated_at": str(props.get(self.edited_property(), "") if self.edited_property() else ""),
-                "in_data_source": in_data_source}
+                "updated_at": str(props.get(self.edited_property(), "")), "in_data_source": in_data_source}
 
     def list(self, view_url, seconds=None):
         """The rows of the saved view, read page by page with next_cursor; the view's own filter is the scope.
         With `seconds`, paging stops before a page that would end past that budget, and "complete" is false."""
         c = self.cfg
-        wanted = [c.title_property, c.status_property] + list(c.url_properties)
-        wanted += [p for p in (self.edited_property(),) if p]
+        wanted = [c.title_property, c.status_property] + list(c.url_properties) + [self.edited_property()]
         rows, complete, started, longest = [], True, time.monotonic(), 0.0
         pages = self.query_pages({"mode": "view", "view_url": view_url, "page_size": 100, "filter_properties": wanted})
         while True:
@@ -267,12 +269,30 @@ class Notion(NotionSession):
             raise Failure("write", f"setting the status of {page_id} failed: {e}") from None
         return {"ok": True}
 
+    def append(self, raw_id, urls):
+        """Adds APPEND_HEADING and the URLs, one a line, at the end of the body of one row of the data source.
+        Nothing else on the page changes."""
+        page_id = normalize_id(raw_id or "")
+        if not page_id:
+            raise Refused(f"{raw_id!r} is not a page id")
+        if not urls or not all(isinstance(u, str) and harvest.GITHUB_URL.fullmatch(u) for u in urls):
+            raise Refused(f"append takes one or more GitHub issue or PR URLs, not {urls!r}")
+        text = self.page(page_id)
+        if text is None or not self.in_data_source(text):
+            raise Refused(f"{page_id} is not a row of the data source")
+        try:
+            self.call(UPDATE_PAGE, {"page_id": page_id, "command": "insert_content",
+                                    "content": "\n".join([APPEND_HEADING] + urls), "position": {"type": "end"}})
+        except ToolError as e:
+            raise Failure("write", f"appending to {page_id} failed: {e}") from None
+        return {"ok": True}
+
 
 def harvest_urls(text):
     return [m.group(0) for m in harvest.GITHUB_URL.finditer(text or "")]
 
 
-OPS = ("accounts", "schema", "list", "get", "body", "find_by_url", "search", "self", "history", "set_status")
+OPS = ("accounts", "schema", "list", "get", "body", "find_by_url", "search", "self", "history", "set_status", "append")
 
 
 def dispatch(n, op, payload):
@@ -299,6 +319,8 @@ def dispatch(n, op, payload):
     if op == "set_status":
         return n.set_status(str(payload.get("id") or ""), str(payload.get("status") or ""),
                             str(payload.get("from") or ""))
+    if op == "append":
+        return n.append(str(payload.get("id") or ""), payload.get("urls"))
     return n.search(str(payload.get("query", "")), int(payload.get("limit") or 5))
 
 
