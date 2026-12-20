@@ -1,7 +1,7 @@
 """Shared parts of hierophant-green: config, the thread registry, the post check, state files, and the adapter runner.
 
 Python standard library only. Every script takes --home DIR (the bot home, default: the current directory),
-reads <home>/config/hierophant-green.yaml, and keeps its files in <home>/state/hierophant-green/:
+reads <home>/config/automations/hierophant-green.yaml, and keeps its files in <home>/state/hierophant-green/:
 
     threads.json    the registrations. Only register.py writes it
     progress.json   per registration: when it was read, when it last changed, what was answered, the ts of
@@ -26,7 +26,7 @@ SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib")))
 from yaml_subset import YamlError, parse_yaml  # noqa: E402
 
-CONFIG_REL = os.path.join("config", "hierophant-green.yaml")
+CONFIG_REL = os.path.join("config", "automations", "hierophant-green.yaml")
 STATE_REL = os.path.join("state", "hierophant-green")
 BUNDLED_ADAPTERS = {"codex": "slack_codex.py"}
 
@@ -184,7 +184,7 @@ def slack_link(cfg, reg):
     base = cfg.workspaces.get(host)
     adapter = own.get("adapter") or (base.adapter if base else "")
     if not adapter:
-        raise Problem(f"{host}: no Slack link for this workspace. Add it to config/hierophant-green.yaml, such as "
+        raise Problem(f"{host}: no Slack link for this workspace. Add it to config/automations/hierophant-green.yaml, such as "
                       f"slack: workspaces: {host}: adapter: codex, link_name: <the name of Codex's Slack account "
                       "for it>; or register with --adapter")
     if "link_name" in own:

@@ -81,7 +81,7 @@ class Home:
         if ignored:
             config["ignored_setters"] = {"teammate": {"user": IGNORED_USER}}
         self.config = config
-        os.makedirs(os.path.join(root, "config"))
+        os.makedirs(os.path.join(root, "config", "automations"))
         self.write_config()
         self.gh = {"repos": [REPO], "items": [pr(2)], "cost": 2}
         self.tracker = {"accounts": [{"name": "Example", "workspace": "Example Inc."}],
@@ -94,7 +94,7 @@ class Home:
         assert "baseline" in r.stdout, r.stdout + r.stderr
 
     def write_config(self):
-        with open(os.path.join(self.root, "config", "harvest.yaml"), "w", encoding="utf-8") as f:
+        with open(os.path.join(self.root, "config", "automations", "harvest.yaml"), "w", encoding="utf-8") as f:
             f.write(to_yaml(self.config) + "\n")
 
     def script(self, name, *args, env=None):

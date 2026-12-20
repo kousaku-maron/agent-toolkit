@@ -22,7 +22,7 @@ Run `python3 S/state.py show`. If `pending` is null (a manual Run now does not r
 
 For each registration in `expired`, find its Orca item with `orca bot item list --link <url>` and reuse the open one it prints. Only when it prints none, run `orca bot item add --title 'hierophant-green: <url>' --done-means 'The owner knows it stopped' --link <url>`. Comment `orca bot item comment <n> --text 'hierophant-green stopped answering this thread at its deadline <expires_at>. /emerald-splash <url> registers it again.'`, then run `python3 S/state.py ack-expired <id>`.
 
-For each entry in `stopped`, find or add its Orca item the same way. Run `orca bot item set <n> --status needs-you --comment 'hierophant-green stopped answering this thread at <at>, because reading it failed: <reason>. Fix the cause, such as the Slack link for its workspace in config/hierophant-green.yaml (slack.workspaces) or a Slack account whose own user id cannot be read, then /emerald-splash <url> registers it again.'`, then run `python3 S/state.py ack-stopped <id>`.
+For each entry in `stopped`, find or add its Orca item the same way. Run `orca bot item set <n> --status needs-you --comment 'hierophant-green stopped answering this thread at <at>, because reading it failed: <reason>. Fix the cause, such as the Slack link for its workspace in config/automations/hierophant-green.yaml (slack.workspaces) or a Slack account whose own user id cannot be read, then /emerald-splash <url> registers it again.'`, then run `python3 S/state.py ack-stopped <id>`.
 
 ## 2. Read the whole thread
 

@@ -1,7 +1,7 @@
 """Shared parts of crazy-diamond: config, state files, the gh runner, and the PR model.
 
 Python standard library only. Every script takes --home DIR (the bot home, default: the current
-directory) and reads <home>/config/crazy-diamond.yaml.
+directory) and reads <home>/config/automations/crazy-diamond.yaml.
 """
 import contextlib
 import dataclasses
@@ -19,7 +19,7 @@ SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib")))
 from yaml_subset import YamlError, parse_yaml  # noqa: E402
 
-CONFIG_REL = os.path.join("config", "crazy-diamond.yaml")
+CONFIG_REL = os.path.join("config", "automations", "crazy-diamond.yaml")
 DEFAULT_STATE_DIR = os.path.join("state", "crazy-diamond")
 DEFAULT_MAX_PARALLEL_WORKERS = 2
 DEFAULT_QUIET_MINUTES = 15

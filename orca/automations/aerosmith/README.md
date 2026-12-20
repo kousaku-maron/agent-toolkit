@@ -111,13 +111,13 @@ orca/automations/aerosmith/install.sh ~/.orca/bots/<bot> --bot "<bot name>" --se
 ```
 
 - Writes `<bot home>/skills/aerosmith/SKILL.md`, which sends the agent to this folder's `skills/aerosmith/SKILL.md`, and links `<bot home>/scripts/aerosmith` to this folder's `scripts/`.
-- Copies `config.example.yaml` to `<bot home>/config/aerosmith.yaml` if that file does not exist.
+- Copies `config.example.yaml` to `<bot home>/config/automations/aerosmith.yaml` if that file does not exist.
 - Registers the Automation "Work Notion tickets" on the bot, disabled, from `automation.json` and `prompt.md`: every 30 minutes in the timezone you give, a 120-second precheck (the precheck starts Codex several times), and `--results-to none`. `--set schedule=<cron>` changes the schedule.
 - Gives the same result however many times it runs. It never writes where a file other than its link already exists, and it reuses the bot's Automation of the same name instead of adding one. [The installer](../../README.md#install-an-automation) lists its options.
 
 ## Configuration
 
-Edit `<bot home>/config/aerosmith.yaml`. The comments in `config.example.yaml` explain each key.
+Edit `<bot home>/config/automations/aerosmith.yaml`. The comments in `config.example.yaml` explain each key.
 
 Check the Codex connector's name and workspace with this command.
 

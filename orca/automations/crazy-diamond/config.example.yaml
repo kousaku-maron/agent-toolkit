@@ -1,4 +1,4 @@
-# crazy-diamond config. install.sh copies it to <bot home>/config/crazy-diamond.yaml.
+# crazy-diamond config. install.sh copies it to <bot home>/config/automations/crazy-diamond.yaml.
 # Every value is an example. Replace each with your own.
 
 repositories:                   # Required. Watch your open PRs in these repositories (gh's OWNER/REPO)

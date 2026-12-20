@@ -1216,7 +1216,7 @@ def main(argv):
     home, rest = harvest.home_arg(argv)
     config = None
     if rest[:1] == ["--dry-run"] and rest[1:2] == ["--config"] and len(rest) == 3:
-        rest, config = rest[:1], os.path.abspath(rest[2])  # only a dry run: ledger.py reads config/harvest.yaml
+        rest, config = rest[:1], os.path.abspath(rest[2])  # only a dry run: ledger.py reads config/automations/harvest.yaml
     modes = {(): LIVE, ("--dry-run",): DRY_RUN, ("--shadow",): SHADOW}
     mode = modes.get(tuple(rest))
     if mode is None:

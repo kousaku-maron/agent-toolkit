@@ -94,7 +94,8 @@ class FirstInstall(Sandbox):
                 self.assert_skill_stub(os.path.join(AUTOMATIONS, part, "skills", skill))
             self.assertEqual(os.path.realpath(os.path.join(self.home, "scripts", part)),
                              os.path.realpath(os.path.join(AUTOMATIONS, part, "scripts")))
-            self.assertTrue(os.path.isfile(os.path.join(self.home, "config", f"{part}.yaml")))
+            self.assertTrue(os.path.isfile(os.path.join(self.home, "config", "automations", f"{part}.yaml")))
+            self.assertFalse(os.path.exists(os.path.join(self.home, "config", f"{part}.yaml")))
             [call] = self.calls()
             self.assertEqual(call[:2], ["automations", "create"])
             self.assertIn("--disabled", call)
@@ -109,6 +110,18 @@ class FirstInstall(Sandbox):
                 "command": f"{shlex.quote(self.home)}/scripts/{part}/automation-precheck.sh {shlex.quote(self.home)}",
                 "timeoutSeconds": a.precheck_timeout})
             self.assertIn(f"orca automations edit {saved['id']} --enabled", r.stdout)
+
+    def test_keeps_bot_worker_models_config_when_creating_automations_dir(self):
+        os.makedirs(os.path.join(self.home, "config"))
+        worker_models = os.path.join(self.home, "config", "worker-models.yaml")
+        with open(worker_models, "w") as f:
+            f.write("claude:\n  model: claude-opus-5-5\n")
+        r = self.install("harvest", "--set", "timezone=UTC")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.home, "config", "automations", "harvest.yaml")))
+        self.assertFalse(os.path.exists(os.path.join(self.home, "config", "harvest.yaml")))
+        with open(worker_models) as f:
+            self.assertEqual(f.read(), "claude:\n  model: claude-opus-5-5\n")
 
     def test_a_missing_input_fails_before_anything_changes(self):
         r = self.install("harvest")
@@ -171,7 +184,7 @@ class Reinstall(Sandbox):
     def test_a_second_install_changes_nothing(self):
         for part in PARTS:
             self.assertEqual(self.install(part, "--set", "timezone=UTC").returncode, 0)
-        config = os.path.join(self.home, "config", "harvest.yaml")
+        config = os.path.join(self.home, "config", "automations", "harvest.yaml")
         with open(config, "a") as f:
             f.write("# edited\n")
         before, state = self.snapshot(), self.read_state()

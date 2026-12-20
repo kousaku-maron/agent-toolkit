@@ -1,4 +1,4 @@
-# harvest config. install.sh copies it to <bot home>/config/harvest.yaml.
+# harvest config. install.sh copies it to <bot home>/config/automations/harvest.yaml.
 # Every value is an example. Replace each with your own.
 
 repositories:                       # Required. One key per repository (gh's OWNER/REPO)

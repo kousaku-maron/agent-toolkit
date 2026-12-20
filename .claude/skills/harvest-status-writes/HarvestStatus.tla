@@ -212,7 +212,7 @@ OwnerAnswers(k, a) ==
                    lastWriteKey, toldKey, byPerson,
                    overwroteFresh, staleAnswer, doubleWrite, selfAsPerson, wrongPerson, silencedOther, setBy, notices>>
 
-\* the owner edits config/harvest.yaml; a run reads it when it starts
+\* the owner edits config/automations/harvest.yaml; a run reads it when it starts
 OwnerSetsAction ==
     /\ flips < ActionFlips
     /\ act' = IF act = "report" THEN "ignore" ELSE "report"

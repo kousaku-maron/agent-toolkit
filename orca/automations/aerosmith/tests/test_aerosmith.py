@@ -113,8 +113,8 @@ class BotHome(unittest.TestCase):
         return r
 
     def write_config(self, cfg):
-        os.makedirs(os.path.join(self.home, "config"), exist_ok=True)
-        with open(os.path.join(self.home, "config", "aerosmith.yaml"), "w") as f:
+        os.makedirs(os.path.join(self.home, "config", "automations"), exist_ok=True)
+        with open(os.path.join(self.home, "config", "automations", "aerosmith.yaml"), "w") as f:
             f.write(to_yaml(cfg) + "\n")
 
     def write_fixture(self, fx):
@@ -1088,7 +1088,7 @@ class Stops(BotHome):
         self.assert_stop(10, "config", "ask: unknown key")
 
     def test_broken_yaml_names_the_line(self):
-        with open(os.path.join(self.home, "config", "aerosmith.yaml"), "a") as f:
+        with open(os.path.join(self.home, "config", "automations", "aerosmith.yaml"), "a") as f:
             f.write("not a mapping line\n")
         self.assert_stop(10, "config", "line ")
 
@@ -1533,8 +1533,8 @@ class ExampleConfig(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.bot)
 
     def test_the_example_config_parses_and_the_scripts_run(self):
-        os.makedirs(os.path.join(self.bot, "config"))
-        shutil.copyfile(os.path.join(AUTOMATION, "config.example.yaml"), os.path.join(self.bot, "config", "aerosmith.yaml"))
+        os.makedirs(os.path.join(self.bot, "config", "automations"))
+        shutil.copyfile(os.path.join(AUTOMATION, "config.example.yaml"), os.path.join(self.bot, "config", "automations", "aerosmith.yaml"))
         env = dict(os.environ, CODEX_BIN="/nonexistent/codex")
         r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "precheck.py"),
                             "--home", self.bot], capture_output=True, text=True, env=env)

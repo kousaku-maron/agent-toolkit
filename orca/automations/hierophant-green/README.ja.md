@@ -78,14 +78,14 @@ orca/automations/hierophant-green/install.sh ~/.orca/bots/<bot> --bot "<bot name
 ```
 
 - このフォルダのスキルを読ませる `<bot home>/skills/emerald-splash/SKILL.md` と `<bot home>/skills/hierophant-green/SKILL.md` を書き、`<bot home>/scripts/hierophant-green` にこのフォルダの `scripts/` へのリンクを作る。
-- `<bot home>/config/hierophant-green.yaml` がなければ、`config.example.yaml` をコピーする。
+- `<bot home>/config/automations/hierophant-green.yaml` がなければ、`config.example.yaml` をコピーする。
 - `automation.json` と `prompt.md` から、Bot に Automation「Hierophant Green」を無効の状態で登録する。時間帯を問わず1分おき、precheck は 300 秒まで、`--results-to none`。`--set schedule=<cron>` で間隔を変える。`--name "<名前>"` で Automation に好きな名前を付けられ、以後のインストールでも毎回渡す。オプションは[インストーラー](../../README.ja.md#automation-を入れる)の説明にある。
 
 Bot のホームで `python3 scripts/hierophant-green/precheck.py` を手で動かして確かめてから、`orca automations edit <id> --enabled` で有効にする。
 
 ## 設定
 
-`<bot home>/config/hierophant-green.yaml` を編集する。各キーの説明は `config.example.yaml` のコメントにある。
+`<bot home>/config/automations/hierophant-green.yaml` を編集する。各キーの説明は `config.example.yaml` のコメントにある。
 
 | 設定 | 既定 | 意味 |
 |---|---|---|

@@ -78,14 +78,14 @@ orca/automations/hierophant-green/install.sh ~/.orca/bots/<bot> --bot "<bot name
 ```
 
 - Writes `<bot home>/skills/emerald-splash/SKILL.md` and `<bot home>/skills/hierophant-green/SKILL.md`, which send the agent to this folder's skills, and links `<bot home>/scripts/hierophant-green` to this folder's `scripts/`.
-- Copies `config.example.yaml` to `<bot home>/config/hierophant-green.yaml` if that file does not exist.
+- Copies `config.example.yaml` to `<bot home>/config/automations/hierophant-green.yaml` if that file does not exist.
 - Registers the Automation on the bot, disabled, from `automation.json` and `prompt.md`: "Hierophant Green", every minute, at any hour, with a 300-second precheck and `--results-to none`. `--set schedule=<cron>` changes the schedule, and `--name "<name>"` gives the Automation a name of your own; pass it on every later install too. [The installer](../../README.md#install-an-automation) lists its options.
 
 Check the precheck by hand from the bot's home with `python3 scripts/hierophant-green/precheck.py`, then enable the Automation with `orca automations edit <id> --enabled`.
 
 ## Configuration
 
-Edit `<bot home>/config/hierophant-green.yaml`. The comments in `config.example.yaml` explain each key.
+Edit `<bot home>/config/automations/hierophant-green.yaml`. The comments in `config.example.yaml` explain each key.
 
 | Setting | Default | Meaning |
 |---|---|---|

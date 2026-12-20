@@ -94,8 +94,8 @@ class BotHome(unittest.TestCase):
         self.assertIn("baseline: recorded 2 PRs", r.stdout)
 
     def write_config(self, cfg):
-        os.makedirs(os.path.join(self.home, "config"), exist_ok=True)
-        with open(os.path.join(self.home, "config", "crazy-diamond.yaml"), "w") as f:
+        os.makedirs(os.path.join(self.home, "config", "automations"), exist_ok=True)
+        with open(os.path.join(self.home, "config", "automations", "crazy-diamond.yaml"), "w") as f:
             f.write(to_yaml(cfg) + "\n")
 
     def write_fixture(self, fx):
@@ -500,7 +500,7 @@ class Stops(BotHome):
             r = self.precheck()
             self.assertEqual(r.returncode, 10, (cfg, r.stdout))
             self.assertIn("stopped (10 config)", r.stdout)
-        os.remove(os.path.join(self.home, "config", "crazy-diamond.yaml"))
+        os.remove(os.path.join(self.home, "config", "automations", "crazy-diamond.yaml"))
         self.assertEqual(self.precheck().returncode, 10)
         self.assertEqual(self.run_script("state.py", "next").returncode, 10)
         self.assertEqual(self.run_script("state.py", "hold", REPO, "1", "--for", "1h").returncode, 10)
@@ -800,8 +800,8 @@ class ExampleConfig(unittest.TestCase):
     def test_the_example_config_parses_through_the_scripts(self):
         bot = tempfile.mkdtemp(prefix="crazy-diamond-bot.")
         self.addCleanup(shutil.rmtree, bot)
-        os.makedirs(os.path.join(bot, "config"))
-        shutil.copyfile(os.path.join(AUTOMATION, "config.example.yaml"), os.path.join(bot, "config", "crazy-diamond.yaml"))
+        os.makedirs(os.path.join(bot, "config", "automations"))
+        shutil.copyfile(os.path.join(AUTOMATION, "config.example.yaml"), os.path.join(bot, "config", "automations", "crazy-diamond.yaml"))
         r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "state.py"), "--home", bot, "next"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 1, r.stderr)
@@ -820,8 +820,8 @@ class ExampleConfig(unittest.TestCase):
         for block in blocks:
             bot = tempfile.mkdtemp(prefix="crazy-diamond-bot.")
             self.addCleanup(shutil.rmtree, bot)
-            os.makedirs(os.path.join(bot, "config"))
-            with open(os.path.join(bot, "config", "crazy-diamond.yaml"), "w") as f:
+            os.makedirs(os.path.join(bot, "config", "automations"))
+            with open(os.path.join(bot, "config", "automations", "crazy-diamond.yaml"), "w") as f:
                 f.write(f"repositories:\n  - {REPO}\n{block}\n")
             self.assertIn("overrides:", block)
             r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "state.py"), "--home", bot, "next"],
