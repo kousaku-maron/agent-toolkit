@@ -5,7 +5,9 @@ const sampleHosts: ListHostsOutput = {
   hosts: [
     {
       hostId: 'local',
+      label: 'local',
       isLocal: true,
+      transport: 'host-api',
       runnerWorkspaceId: 'ws-1',
       apiScriptPath: '/workspace/agent-toolkit/orca/lib/bot_config_api.py',
       hasBotFolder: true,

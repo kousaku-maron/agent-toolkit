@@ -6,7 +6,9 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import {
   AGENT_TOOLKIT_NAME,
+  DEFAULT_ORCA_CLI_PATHS,
   EFFORT_UNSET_VALUE,
+  ENV_HOST_PREFIX,
   FRAME_BEGIN,
   FRAME_END,
   LOCAL_HOST_ID,
@@ -17,14 +19,25 @@ import {
   buildCatalogModelOptions,
   buildEffortOptions,
   buildGlobalPayload,
+  createCliEnvTerminalDeps,
   createSerialQueue,
   defaultSpecForAgent,
+  discoverPairedEnvironmentHosts,
   encodeUtf8Base64,
   extractFramedPayload,
+  formatEnvHostId,
+  getOrcaCliCandidates,
   isBotFolderPath,
   normalizeHostId,
   parseApiResult,
+  parseCliRepos,
+  parseCliTerminalHandle,
+  parseCliTerminalRead,
+  parseCliWorktrees,
+  parseOrcaCliEnvelope,
+  parsePairedEnvironments,
   resolveHostTargets,
+  resolvePairedEnvironmentHost,
   runFramedCommand,
   shellQuote,
   shellQuotePath,
@@ -385,7 +398,9 @@ describe('resolveHostTargets', () => {
     assert.equal(out.selectedHostId, 'ssh:box')
     assert.deepEqual(out.hosts[0], {
       hostId: 'ssh:box',
+      label: 'ssh:box',
       isLocal: false,
+      transport: 'host-api',
       runnerWorkspaceId: 'ws-bot',
       apiScriptPath: '/srv/agent-toolkit/orca/lib/bot_config_api.py',
       hasBotFolder: true,
@@ -503,6 +518,389 @@ describe('resolveHostTargets', () => {
       projects: [],
     })
     assert.equal(rank5TieBreak.selectedHostId, 'ssh:one')
+  })
+
+  test('selects paired cli-env host over local host without bot folder', () => {
+    const paired = resolvePairedEnvironmentHost({
+      env: { id: 'env-1', name: 'Paired Host' },
+      repos: [{ id: 'r-tk', path: '/srv/agent-toolkit', displayName: AGENT_TOOLKIT_NAME, hiddenAt: null }],
+      worktrees: [
+        {
+          worktreeId: 'r-tk::/srv/agent-toolkit',
+          repoId: 'r-tk',
+          path: '/srv/agent-toolkit',
+          repo: AGENT_TOOLKIT_NAME,
+          displayName: AGENT_TOOLKIT_NAME,
+        },
+        {
+          worktreeId: 'folder:bots-1',
+          repoId: null,
+          path: '/srv/bots',
+          repo: null,
+          displayName: 'bots',
+          botHome: true,
+        },
+      ],
+    })
+    assert.ok(paired)
+
+    const out = resolveHostTargets({
+      workspaces: [
+        { id: 'ws-local', name: 'app', project: 'app', path: '/local/app', branch: 'main', hostId: null },
+      ],
+      projects: [],
+      pairedHosts: [paired],
+    })
+    assert.equal(out.hosts.length, 2)
+    assert.equal(out.selectedHostId, `${ENV_HOST_PREFIX}env-1`)
+    assert.equal(out.hosts[0]?.transport, 'host-api')
+    assert.equal(out.hosts[0]?.label, 'local')
+    assert.equal(out.hosts[1]?.transport, 'cli-env')
+    assert.equal(out.hosts[1]?.label, 'Paired Host')
+  })
+})
+
+describe('paired Orca CLI helpers and parsers', () => {
+  test('getOrcaCliCandidates preserves order, strips trailing HOME slash, and deduplicates', () => {
+    assert.equal(formatEnvHostId('abc'), 'env:abc')
+    assert.deepEqual(
+      getOrcaCliCandidates({ ORCA_CLI_COMMAND: '  /custom/bin/orca  ', HOME: '/u/dev///' }),
+      [
+        '/custom/bin/orca',
+        'orca',
+        DEFAULT_ORCA_CLI_PATHS[0],
+        DEFAULT_ORCA_CLI_PATHS[1],
+        '/u/dev/.local/bin/orca',
+        DEFAULT_ORCA_CLI_PATHS[2],
+      ],
+    )
+    assert.deepEqual(getOrcaCliCandidates({ ORCA_CLI_COMMAND: 'orca', HOME: '   ' }), [
+      'orca',
+      DEFAULT_ORCA_CLI_PATHS[0],
+      DEFAULT_ORCA_CLI_PATHS[1],
+      DEFAULT_ORCA_CLI_PATHS[2],
+    ])
+    assert.deepEqual(getOrcaCliCandidates({ ORCA_CLI_COMMAND: '/usr/local/bin/orca' }), [
+      '/usr/local/bin/orca',
+      'orca',
+      DEFAULT_ORCA_CLI_PATHS[0],
+      DEFAULT_ORCA_CLI_PATHS[2],
+    ])
+  })
+
+  test('parseOrcaCliEnvelope unwraps ok results and throws coded errors', () => {
+    assert.deepEqual(parseOrcaCliEnvelope({ ok: true, result: { value: 1 } }), { value: 1 })
+    assert.throws(
+      () => parseOrcaCliEnvelope({ ok: false, error: { code: 'not_found', message: 'missing env' } }),
+      (err: unknown) => {
+        assert.ok(err instanceof Error)
+        assert.equal(err.message, 'missing env')
+        assert.equal('code' in err ? err.code : undefined, 'not_found')
+        return true
+      },
+    )
+    assert.throws(() => parseOrcaCliEnvelope('not-json'), /JSON object/)
+    assert.throws(() => parseOrcaCliEnvelope({ result: {} }), /boolean ok/)
+  })
+
+  test('parses measured environment, repo, worktree, and terminal schemas strictly', () => {
+    assert.deepEqual(
+      parsePairedEnvironments({
+        environments: [
+          { id: 'env-1', name: '  Paired Host  ' },
+          { id: 'env-2', name: '   ' },
+          { id: '  ' },
+          null,
+        ],
+      }),
+      [
+        { id: 'env-1', name: 'Paired Host' },
+        { id: 'env-2', name: 'env-2' },
+      ],
+    )
+    assert.throws(() => parsePairedEnvironments({}), /environments array/)
+
+    assert.deepEqual(
+      parseCliRepos({
+        repos: [
+          { id: 'r1', path: '/srv/tk', displayName: 'agent-toolkit', hiddenAt: null },
+          { id: 'r2', path: '/srv/tk-old', displayName: 'agent-toolkit', hiddenAt: 123 },
+          { id: '', path: '/bad', displayName: 'bad' },
+        ],
+      }),
+      [
+        { id: 'r1', path: '/srv/tk', displayName: 'agent-toolkit', hiddenAt: null },
+        { id: 'r2', path: '/srv/tk-old', displayName: 'agent-toolkit', hiddenAt: 123 },
+      ],
+    )
+    assert.throws(() => parseCliRepos({ repos: 'bad' }), /repos array/)
+
+    assert.deepEqual(
+      parseCliWorktrees({
+        worktrees: [
+          {
+            worktreeId: 'r1::/srv/tk',
+            repoId: 'r1',
+            path: '/srv/tk',
+            repo: 'agent-toolkit',
+            displayName: 'agent-toolkit',
+          },
+          {
+            worktreeId: 'folder:bot',
+            path: '/srv/bots',
+            repo: null,
+            displayName: 'bots',
+            botHome: true,
+          },
+          { path: '/missing-id', repo: null, displayName: 'skip' },
+        ],
+      }),
+      [
+        {
+          worktreeId: 'r1::/srv/tk',
+          repoId: 'r1',
+          path: '/srv/tk',
+          repo: 'agent-toolkit',
+          displayName: 'agent-toolkit',
+        },
+        {
+          worktreeId: 'folder:bot',
+          path: '/srv/bots',
+          repo: null,
+          displayName: 'bots',
+          botHome: true,
+        },
+      ],
+    )
+    assert.throws(() => parseCliWorktrees({}), /worktrees array/)
+
+    assert.equal(parseCliTerminalHandle({ terminal: { handle: 'term:42' } }), 'term:42')
+    assert.throws(() => parseCliTerminalHandle({ handle: 'legacy' }), /missing terminal object/)
+    assert.throws(() => parseCliTerminalHandle({ terminal: { handle: '' } }), /missing terminal handle/)
+
+    assert.deepEqual(
+      parseCliTerminalRead({ terminal: { handle: 't1', status: 'running', tail: ['a', 'b'], truncated: true } }),
+      { lines: ['a', 'b'], truncated: true },
+    )
+    assert.deepEqual(
+      parseCliTerminalRead({ terminal: { tail: ['only'] } }),
+      { lines: ['only'], truncated: false },
+    )
+    assert.throws(() => parseCliTerminalRead({ lines: ['legacy'] }), /missing terminal object/)
+    assert.throws(() => parseCliTerminalRead({ terminal: { tail: ['ok', 42] } }), /non-string line/)
+    assert.throws(() => parseCliTerminalRead({ terminal: { tail: [], truncated: 'no' } }), /non-boolean/)
+  })
+
+  test('resolvePairedEnvironmentHost handles hidden repos, botHome, fallback paths, and empty worktrees', () => {
+    assert.equal(
+      resolvePairedEnvironmentHost({
+        env: { id: 'e1', name: 'Empty' },
+        repos: [{ id: 'r1', path: '/srv/tk', displayName: AGENT_TOOLKIT_NAME }],
+        worktrees: [],
+      }),
+      null,
+    )
+
+    const preferVisible = resolvePairedEnvironmentHost({
+      env: { id: 'e2', name: 'Remote' },
+      repos: [
+        { id: 'r-hidden', path: '/old/agent-toolkit', displayName: AGENT_TOOLKIT_NAME, hiddenAt: 100 },
+        { id: 'r-visible', path: '/new/agent-toolkit/', displayName: AGENT_TOOLKIT_NAME, hiddenAt: null },
+      ],
+      worktrees: [
+        {
+          worktreeId: 'folder:other',
+          path: '/srv/.orca/bots/alpha',
+          repo: null,
+          displayName: 'alpha',
+        },
+        {
+          worktreeId: 'r-visible::/new/agent-toolkit',
+          repoId: 'r-visible',
+          path: '/new/agent-toolkit',
+          repo: null,
+          displayName: 'main',
+        },
+      ],
+    })
+    assert.deepEqual(preferVisible, {
+      hostId: 'env:e2',
+      label: 'Remote',
+      isLocal: false,
+      transport: 'cli-env',
+      environmentId: 'e2',
+      runnerWorkspaceId: 'r-visible::/new/agent-toolkit',
+      apiScriptPath: '/new/agent-toolkit/orca/lib/bot_config_api.py',
+      hasBotFolder: true,
+      hasAgentToolkit: true,
+    })
+
+    const withOverride = resolvePairedEnvironmentHost({
+      env: { id: 'e3', name: '  ' },
+      repos: [],
+      worktrees: [
+        {
+          worktreeId: 'wt-1',
+          path: '/srv/other',
+          repo: null,
+          displayName: 'other',
+        },
+        {
+          worktreeId: 'wt-bot',
+          path: '/srv/custom-bots',
+          repo: null,
+          displayName: 'bots',
+          botHome: true,
+        },
+      ],
+      configuredApiScriptPath: '  /custom/bot_config_api.py  ',
+    })
+    assert.equal(withOverride?.label, 'e3')
+    assert.equal(withOverride?.runnerWorkspaceId, 'wt-bot')
+    assert.equal(withOverride?.apiScriptPath, '/custom/bot_config_api.py')
+    assert.equal(withOverride?.hasBotFolder, true)
+    assert.equal(withOverride?.hasAgentToolkit, false)
+
+    const fromWorktreePath = resolvePairedEnvironmentHost({
+      env: { id: 'e4', name: 'Fallback' },
+      repos: [],
+      worktrees: [
+        {
+          worktreeId: 'wt-tk',
+          path: '/ws/agent-toolkit/',
+          repo: AGENT_TOOLKIT_NAME,
+          displayName: 'main',
+        },
+      ],
+    })
+    assert.equal(fromWorktreePath?.apiScriptPath, '/ws/agent-toolkit/orca/lib/bot_config_api.py')
+    assert.equal(fromWorktreePath?.hasAgentToolkit, true)
+    assert.equal(fromWorktreePath?.hasBotFolder, false)
+  })
+
+  test('discoverPairedEnvironmentHosts calls exact CLI args and isolates failures', async () => {
+    const calls: string[][] = []
+    const warnings: string[] = []
+    const failedList = await discoverPairedEnvironmentHosts({
+      runOrcaJson: async (args) => {
+        calls.push(args)
+        throw new Error('daemon offline')
+      },
+      onWarn: (msg) => warnings.push(msg),
+    })
+    assert.deepEqual(failedList, [])
+    assert.deepEqual(calls, [['environment', 'list', '--json']])
+    assert.equal(warnings.length, 1)
+
+    const envCalls: string[][] = []
+    const envWarnings: string[] = []
+    const partial = await discoverPairedEnvironmentHosts({
+      runOrcaJson: async (args) => {
+        envCalls.push(args)
+        if (args[0] === 'environment') {
+          return {
+            environments: [
+              { id: 'bad', name: 'Broken' },
+              { id: 'ok', name: 'Healthy' },
+            ],
+          }
+        }
+        if (args.includes('bad')) {
+          throw new Error('unreachable')
+        }
+        if (args[0] === 'repo') {
+          return { repos: [{ id: 'r1', path: '/srv/tk', displayName: AGENT_TOOLKIT_NAME }] }
+        }
+        return {
+          worktrees: [
+            {
+              worktreeId: 'folder:bot',
+              path: '/srv/bots',
+              repo: null,
+              displayName: 'bots',
+              botHome: true,
+            },
+          ],
+        }
+      },
+      onWarn: (msg) => envWarnings.push(msg),
+    })
+    assert.equal(partial.length, 1)
+    assert.equal(partial[0]?.hostId, 'env:ok')
+    assert.equal(partial[0]?.label, 'Healthy')
+    assert.equal(envWarnings.length, 1)
+    assert.deepEqual(envCalls[0], ['environment', 'list', '--json'])
+    assert.ok(envCalls.some((c) => c.join(' ') === 'repo list --environment ok --json'))
+    assert.ok(envCalls.some((c) => c.join(' ') === 'worktree ps --environment ok --limit 50 --json'))
+  })
+
+  test('createCliEnvTerminalDeps drives runFramedCommand and always closes tab', async () => {
+    const okCalls: string[][] = []
+    const okDeps = createCliEnvTerminalDeps({
+      environmentId: 'env-1',
+      sleep: async () => undefined,
+      now: () => 0,
+      runOrcaJson: async (args) => {
+        okCalls.push(args)
+        if (args[1] === 'create') {
+          return { terminal: { handle: 'term-cli-1' } }
+        }
+        if (args[1] === 'read') {
+          return { terminal: { handle: 'term-cli-1', status: 'running', tail: [frame({ ok: true, n: 3 })], truncated: false } }
+        }
+        return { close: { handle: 'term-cli-1', tabId: 'tab-1', closeMode: 'tab', ptyKilled: true } }
+      },
+    })
+    const res = await runFramedCommand(okDeps, 'python3 x --framed', 'repo::/srv/tk', { title: 'Bot Config' })
+    assert.deepEqual(res, { ok: true, n: 3 })
+    assert.deepEqual(okCalls, [
+      [
+        'terminal',
+        'create',
+        '--environment',
+        'env-1',
+        '--worktree',
+        'repo::/srv/tk',
+        '--title',
+        'Bot Config',
+        '--command',
+        'python3 x --framed',
+        '--json',
+      ],
+      ['terminal', 'read', '--environment', 'env-1', '--terminal', 'term-cli-1', '--limit', '2000', '--json'],
+      ['terminal', 'close', '--environment', 'env-1', '--terminal', 'term-cli-1', '--tab', '--json'],
+    ])
+
+    const errCalls: string[][] = []
+    const errDeps = createCliEnvTerminalDeps({
+      environmentId: 'env-1',
+      sleep: async () => undefined,
+      now: () => 0,
+      runOrcaJson: async (args) => {
+        errCalls.push(args)
+        if (args[1] === 'create') {
+          return { terminal: { handle: 'term-cli-err' } }
+        }
+        if (args[1] === 'read') {
+          throw new Error('cli read failed')
+        }
+        return { close: { handle: 'term-cli-err', tabId: 'tab-2', closeMode: 'tab', ptyKilled: true } }
+      },
+    })
+    await assert.rejects(
+      runFramedCommand(errDeps, 'python3 x --framed', 'repo::/srv/tk'),
+      /cli read failed/,
+    )
+    assert.deepEqual(errCalls[2], [
+      'terminal',
+      'close',
+      '--environment',
+      'env-1',
+      '--terminal',
+      'term-cli-err',
+      '--tab',
+      '--json',
+    ])
   })
 })
 

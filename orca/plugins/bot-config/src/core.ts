@@ -3,10 +3,14 @@ import type {
   ApiErrorResult,
   AutomationWorkerModels,
   CatalogEntry,
+  CliRepoEntry,
+  CliWorktreeEntry,
   EditPayload,
   HostOption,
   ListHostsOutput,
   ModelSpec,
+  PairedEnvironment,
+  PairedHostOption,
   ProjectEntry,
   WorkspaceOption,
 } from './protocol.ts'
@@ -15,10 +19,20 @@ export const FRAME_BEGIN = '<<<ORCA_BOT_CONFIG_BEGIN>>>'
 export const FRAME_END = '<<<ORCA_BOT_CONFIG_END>>>'
 export const POLL_INTERVAL_MS = 150
 export const COMMAND_TIMEOUT_MS = 75_000
+export const CLI_QUERY_TIMEOUT_MS = 15_000
+export const CLI_TERMINAL_TIMEOUT_MS = 20_000
 export const API_SCRIPT_REL = 'orca/lib/bot_config_api.py'
 export const EFFORT_UNSET_VALUE = '__orca_effort_none__'
 export const LOCAL_HOST_ID = 'local'
+export const ENV_HOST_PREFIX = 'env:'
 export const AGENT_TOOLKIT_NAME = 'agent-toolkit'
+export const DEFAULT_ORCA_CLI_PATHS = [
+  '/opt/homebrew/bin/orca',
+  '/usr/local/bin/orca',
+  '/Applications/Orca.app/Contents/Resources/bin/orca',
+] as const
+
+export type OrcaJsonRunner = (args: string[], options?: { timeoutMs?: number }) => Promise<unknown>
 
 const FALLBACK_RESOLVER_PY =
   'import base64,json,os,runpy,sys; ' +
@@ -124,6 +138,177 @@ export function normalizeHostId(hostId: string | null | undefined): string {
   return trimmed || LOCAL_HOST_ID
 }
 
+export function formatEnvHostId(envId: string): string {
+  return `${ENV_HOST_PREFIX}${envId}`
+}
+
+export function getOrcaCliCandidates(env: { ORCA_CLI_COMMAND?: string; HOME?: string }): string[] {
+  const raw: string[] = []
+  const override = env.ORCA_CLI_COMMAND?.trim() ?? ''
+  if (override) {
+    raw.push(override)
+  }
+  raw.push('orca', DEFAULT_ORCA_CLI_PATHS[0], DEFAULT_ORCA_CLI_PATHS[1])
+  const trimmedHome = env.HOME?.trim() ?? ''
+  if (trimmedHome) {
+    const base = trimmedHome.replace(/\/+$/, '')
+    raw.push(`${base}/.local/bin/orca`)
+  }
+  raw.push(DEFAULT_ORCA_CLI_PATHS[2])
+
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const candidate of raw) {
+    if (!seen.has(candidate)) {
+      seen.add(candidate)
+      out.push(candidate)
+    }
+  }
+  return out
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function createCodedError(message: string, code: string): Error & { code: string } {
+  return Object.assign(new Error(message), { code })
+}
+
+export function parseOrcaCliEnvelope(raw: unknown): unknown {
+  if (!isPlainObject(raw)) {
+    throw new Error('Orca CLI output is not a JSON object.')
+  }
+  if (raw.ok === true) {
+    return raw.result
+  }
+  if (raw.ok === false) {
+    const errObj = isPlainObject(raw.error) ? raw.error : null
+    const code =
+      errObj && typeof errObj.code === 'string' && errObj.code.trim() !== ''
+        ? errObj.code
+        : 'cli_error'
+    const message =
+      errObj && typeof errObj.message === 'string' && errObj.message.trim() !== ''
+        ? errObj.message
+        : 'Orca CLI command failed.'
+    throw createCodedError(message, code)
+  }
+  throw new Error('Orca CLI output is missing boolean ok field.')
+}
+
+export function parsePairedEnvironments(result: unknown): PairedEnvironment[] {
+  if (!isPlainObject(result) || !Array.isArray(result.environments)) {
+    throw new Error('Orca CLI environment list result is missing environments array.')
+  }
+  const environments: PairedEnvironment[] = []
+  for (const entry of result.environments) {
+    if (!isPlainObject(entry) || typeof entry.id !== 'string') {
+      continue
+    }
+    const id = entry.id.trim()
+    if (!id) {
+      continue
+    }
+    const name =
+      typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name.trim() : id
+    environments.push({ id, name })
+  }
+  return environments
+}
+
+export function parseCliRepos(result: unknown): CliRepoEntry[] {
+  if (!isPlainObject(result) || !Array.isArray(result.repos)) {
+    throw new Error('Orca CLI repo list result is missing repos array.')
+  }
+  const repos: CliRepoEntry[] = []
+  for (const entry of result.repos) {
+    if (
+      !isPlainObject(entry) ||
+      typeof entry.id !== 'string' ||
+      entry.id.trim() === '' ||
+      typeof entry.path !== 'string' ||
+      typeof entry.displayName !== 'string'
+    ) {
+      continue
+    }
+    const repo: CliRepoEntry = {
+      id: entry.id,
+      path: entry.path,
+      displayName: entry.displayName,
+    }
+    if (typeof entry.hiddenAt === 'number' || entry.hiddenAt === null) {
+      repo.hiddenAt = entry.hiddenAt
+    }
+    repos.push(repo)
+  }
+  return repos
+}
+
+export function parseCliWorktrees(result: unknown): CliWorktreeEntry[] {
+  if (!isPlainObject(result) || !Array.isArray(result.worktrees)) {
+    throw new Error('Orca CLI worktree ps result is missing worktrees array.')
+  }
+  const worktrees: CliWorktreeEntry[] = []
+  for (const entry of result.worktrees) {
+    if (
+      !isPlainObject(entry) ||
+      typeof entry.worktreeId !== 'string' ||
+      entry.worktreeId.trim() === '' ||
+      typeof entry.path !== 'string' ||
+      typeof entry.displayName !== 'string'
+    ) {
+      continue
+    }
+    const worktree: CliWorktreeEntry = {
+      worktreeId: entry.worktreeId,
+      path: entry.path,
+      repo: typeof entry.repo === 'string' ? entry.repo : null,
+      displayName: entry.displayName,
+    }
+    if (typeof entry.repoId === 'string' || entry.repoId === null) {
+      worktree.repoId = entry.repoId
+    }
+    if (typeof entry.botHome === 'boolean') {
+      worktree.botHome = entry.botHome
+    }
+    worktrees.push(worktree)
+  }
+  return worktrees
+}
+
+export function parseCliTerminalHandle(result: unknown): string {
+  if (!isPlainObject(result) || !isPlainObject(result.terminal)) {
+    throw new Error('Orca CLI terminal create result is missing terminal object.')
+  }
+  const handle = result.terminal.handle
+  if (typeof handle !== 'string' || handle.trim() === '') {
+    throw new Error('Orca CLI terminal create result is missing terminal handle.')
+  }
+  return handle
+}
+
+export function parseCliTerminalRead(result: unknown): { lines: string[]; truncated: boolean } {
+  if (!isPlainObject(result) || !isPlainObject(result.terminal)) {
+    throw new Error('Orca CLI terminal read result is missing terminal object.')
+  }
+  const { tail, truncated } = result.terminal
+  if (!Array.isArray(tail)) {
+    throw new Error('Orca CLI terminal read result is missing terminal.tail array.')
+  }
+  const lines: string[] = []
+  for (const line of tail) {
+    if (typeof line !== 'string') {
+      throw new Error('Orca CLI terminal read result contains a non-string line in terminal.tail.')
+    }
+    lines.push(line)
+  }
+  if (truncated !== undefined && typeof truncated !== 'boolean') {
+    throw new Error('Orca CLI terminal read result has non-boolean terminal.truncated.')
+  }
+  return { lines, truncated: truncated ?? false }
+}
+
 export function isBotFolderPath(path: string): boolean {
   return path.includes('/.orca/bots/') || path.includes('\\.orca\\bots\\')
 }
@@ -176,9 +361,117 @@ export function createSerialQueue(): SerialQueue {
   }
 }
 
+export interface ResolvePairedEnvironmentHostInput {
+  env: PairedEnvironment
+  repos: readonly CliRepoEntry[]
+  worktrees: readonly CliWorktreeEntry[]
+  configuredApiScriptPath?: string
+}
+
+export function resolvePairedEnvironmentHost(
+  input: ResolvePairedEnvironmentHostInput,
+): PairedHostOption | null {
+  const { env, repos, worktrees } = input
+  if (worktrees.length === 0) {
+    return null
+  }
+  const agentToolkitRepos = repos.filter(
+    (repo) => repo.displayName === AGENT_TOOLKIT_NAME && repo.path.trim() !== '',
+  )
+  const preferredRepo =
+    agentToolkitRepos.find((repo) => repo.hiddenAt == null) ?? agentToolkitRepos[0]
+  const agentToolkitRepoIds = new Set(agentToolkitRepos.map((repo) => repo.id))
+
+  const isAgentToolkitWs = (ws: CliWorktreeEntry): boolean =>
+    ws.repo === AGENT_TOOLKIT_NAME ||
+    ws.displayName === AGENT_TOOLKIT_NAME ||
+    (ws.repoId != null && agentToolkitRepoIds.has(ws.repoId))
+  const isBotWs = (ws: CliWorktreeEntry): boolean =>
+    ws.botHome === true || isBotFolderPath(ws.path)
+
+  const agentToolkitWs = worktrees.find(isAgentToolkitWs)
+  const botFolderWs = worktrees.find(isBotWs)
+  const runnerWorkspace = agentToolkitWs ?? botFolderWs ?? worktrees[0]
+
+  const configuredPath = input.configuredApiScriptPath?.trim() ?? ''
+  const wsWithPath = worktrees.find((ws) => isAgentToolkitWs(ws) && ws.path.trim() !== '')
+
+  let apiScriptPath: string | null = null
+  if (configuredPath) {
+    apiScriptPath = configuredPath
+  } else if (preferredRepo) {
+    apiScriptPath = buildApiScriptPath(preferredRepo.path)
+  } else if (wsWithPath) {
+    apiScriptPath = buildApiScriptPath(wsWithPath.path)
+  }
+
+  return {
+    hostId: formatEnvHostId(env.id),
+    label: env.name.trim() || env.id,
+    isLocal: false,
+    transport: 'cli-env',
+    environmentId: env.id,
+    runnerWorkspaceId: runnerWorkspace.worktreeId,
+    apiScriptPath,
+    hasBotFolder: botFolderWs !== undefined,
+    hasAgentToolkit: agentToolkitRepos.length > 0 || agentToolkitWs !== undefined,
+  }
+}
+
+export interface DiscoverPairedEnvironmentHostsInput {
+  runOrcaJson: OrcaJsonRunner
+  configuredApiScriptPath?: string
+  queryTimeoutMs?: number
+  onWarn?: (message: string) => void
+}
+
+export async function discoverPairedEnvironmentHosts(
+  input: DiscoverPairedEnvironmentHostsInput,
+): Promise<PairedHostOption[]> {
+  const timeoutOptions = { timeoutMs: input.queryTimeoutMs ?? CLI_QUERY_TIMEOUT_MS }
+  let environments: PairedEnvironment[]
+  try {
+    const envResult = await input.runOrcaJson(['environment', 'list', '--json'], timeoutOptions)
+    environments = parsePairedEnvironments(envResult)
+  } catch (err) {
+    input.onWarn?.(`Failed to list paired Orca environments: ${formatUnknownError(err)}`)
+    return []
+  }
+
+  const results = await Promise.all(
+    environments.map(async (env): Promise<PairedHostOption | null> => {
+      try {
+        const [repoResult, worktreeResult] = await Promise.all([
+          input.runOrcaJson(['repo', 'list', '--environment', env.id, '--json'], timeoutOptions),
+          input.runOrcaJson(
+            ['worktree', 'ps', '--environment', env.id, '--limit', '50', '--json'],
+            timeoutOptions,
+          ),
+        ])
+        const repos = parseCliRepos(repoResult)
+        const worktrees = parseCliWorktrees(worktreeResult)
+        return resolvePairedEnvironmentHost({
+          env,
+          repos,
+          worktrees,
+          configuredApiScriptPath: input.configuredApiScriptPath,
+        })
+      } catch (err) {
+        input.onWarn?.(
+          `Failed to inspect paired Orca environment "${env.name}" (${env.id}): ${formatUnknownError(err)}`,
+        )
+        return null
+      }
+    }),
+  )
+
+  return results.filter((host): host is PairedHostOption => host !== null)
+}
+
 export interface ResolveHostTargetsInput {
   workspaces: readonly WorkspaceOption[]
   projects: readonly ProjectEntry[]
+  pairedHosts?: readonly PairedHostOption[]
   configuredApiScriptPath?: string
 }
 
@@ -216,6 +509,7 @@ export function resolveHostTargets(input: ResolveHostTargetsInput): ListHostsOut
 
   const configuredPath = input.configuredApiScriptPath?.trim() ?? ''
   const hosts: HostOption[] = []
+  const seenHostIds = new Set<string>()
 
   for (const [hostId, hostWorkspaces] of workspacesByHost) {
     const hostProjects = projectsByHost.get(hostId) ?? []
@@ -242,14 +536,25 @@ export function resolveHostTargets(input: ResolveHostTargetsInput): ListHostsOut
       apiScriptPath = buildApiScriptPath(wsWithPath.path)
     }
 
+    seenHostIds.add(hostId)
     hosts.push({
       hostId,
+      label: hostId,
       isLocal: hostId === LOCAL_HOST_ID,
+      transport: 'host-api',
       runnerWorkspaceId: runnerWorkspace.id,
       apiScriptPath,
       hasBotFolder: botFolderWs !== undefined,
       hasAgentToolkit: agentToolkitProjects.length > 0 || agentToolkitWs !== undefined,
     })
+  }
+
+  for (const paired of input.pairedHosts ?? []) {
+    if (seenHostIds.has(paired.hostId)) {
+      continue
+    }
+    seenHostIds.add(paired.hostId)
+    hosts.push(paired)
   }
 
   let selectedHostId: string | null = null
@@ -523,6 +828,73 @@ export interface FramedCommandDeps {
   closeTerminal: (params: { terminalId: string }) => Promise<unknown>
   sleep: (ms: number) => Promise<void>
   now: () => number
+}
+
+export interface CreateCliEnvTerminalDepsParams {
+  runOrcaJson: OrcaJsonRunner
+  environmentId: string
+  sleep: (ms: number) => Promise<void>
+  now: () => number
+  terminalTimeoutMs?: number
+}
+
+export function createCliEnvTerminalDeps(params: CreateCliEnvTerminalDepsParams): FramedCommandDeps {
+  const timeoutOptions = { timeoutMs: params.terminalTimeoutMs ?? CLI_TERMINAL_TIMEOUT_MS }
+  return {
+    createTerminal: async ({ workspaceId, title, command }) => {
+      const result = await params.runOrcaJson(
+        [
+          'terminal',
+          'create',
+          '--environment',
+          params.environmentId,
+          '--worktree',
+          workspaceId,
+          '--title',
+          title,
+          '--command',
+          command,
+          '--json',
+        ],
+        timeoutOptions,
+      )
+      return { terminalId: parseCliTerminalHandle(result) }
+    },
+    readTerminal: async ({ terminalId, maxLines }) => {
+      const result = await params.runOrcaJson(
+        [
+          'terminal',
+          'read',
+          '--environment',
+          params.environmentId,
+          '--terminal',
+          terminalId,
+          '--limit',
+          String(maxLines),
+          '--json',
+        ],
+        timeoutOptions,
+      )
+      return parseCliTerminalRead(result)
+    },
+    closeTerminal: async ({ terminalId }) => {
+      return params.runOrcaJson(
+        [
+          'terminal',
+          'close',
+          '--environment',
+          params.environmentId,
+          '--terminal',
+          terminalId,
+          '--tab',
+          '--json',
+        ],
+        timeoutOptions,
+      )
+    },
+    sleep: params.sleep,
+    now: params.now,
+  }
 }
 
 export interface FramedCommandOptions {

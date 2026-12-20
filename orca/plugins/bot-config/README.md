@@ -43,18 +43,23 @@ Configure these options under Settings -> Plugins -> Bot Config:
 
 ## Automatic host and script resolution
 
-The plugin groups open workspaces from `workspace.list()` by host (treating empty or `null` `hostId` as `local`) and combines them with `project.list()`. Hosts that only appear in `project.list()` with no open workspace are skipped because `terminal.create` needs a `workspaceId`.
+The plugin discovers hosts from two sources without adding any new capability to `orca-plugin.json`:
+
+1. **Host API (`host-api`)**: Groups open workspaces from `workspace.list()` by host (treating empty or `null` `hostId` as `local`) and combines them with `project.list()`. Hosts that only appear in `project.list()` with no open workspace are skipped because `terminal.create` needs a `workspaceId`.
+2. **Paired remote Orca servers (`cli-env`)**: Runs `orca environment list --json` and, for each environment, queries `orca repo list --environment <id> --json` and `orca worktree ps --environment <id> --limit 50 --json` in parallel. Each environment is exposed as `env:<id>` with its display name as the selector label. If `environment list` fails, discovery logs a warning and falls back to `host-api` hosts. If one environment query fails, healthy environments are still returned.
+
+The worker resolves the `orca` CLI binary on `ENOENT` in this order: `ORCA_CLI_COMMAND` (if set), `orca` on `PATH`, `/opt/homebrew/bin/orca`, `/usr/local/bin/orca`, `$HOME/.local/bin/orca` (if `HOME` is set), and `/Applications/Orca.app/Contents/Resources/bin/orca`.
 
 On each host:
-- **Runner workspace priority**: (1) an open `agent-toolkit` workspace (matched by `project`, `name`, or `projectId`), (2) an open bot-folder workspace (`/.orca/bots/` or `\.orca\bots\`), (3) the first open workspace on that host.
-- **`bot_config_api.py` path priority**: (1) `apiScriptPath` from plugin settings, (2) an `agent-toolkit` project path on the same host, (3) an `agent-toolkit` workspace path on the same host, (4) a runtime symlink fallback walking parent directories from `$HOME/.config/pstack-out-of-tree`.
-- **Default target host priority**: (1) remote host with a bot folder and resolved script path, (2) local host with a bot folder and resolved script path, (3) any host with a bot folder, (4) remote host with `agent-toolkit`, (5) local host with `agent-toolkit`, (6) any remaining host.
+- **Runner workspace priority**: (1) an open `agent-toolkit` workspace (matched by `project`/`repo`, `name`/`displayName`, or `projectId`/`repoId`), (2) an open bot-folder workspace (`botHome: true`, `/.orca/bots/`, or `\.orca\bots\`), (3) the first open workspace on that host.
+- **`bot_config_api.py` path priority**: (1) `apiScriptPath` from plugin settings, (2) an `agent-toolkit` project/repo path on the same host (preferring repos where `hiddenAt` is unset or `null`), (3) an `agent-toolkit` workspace/worktree path on the same host, (4) a runtime symlink fallback walking parent directories from `$HOME/.config/pstack-out-of-tree`.
+- **Default target host priority**: (1) remote host (`ssh:` or `env:`) with a bot folder and resolved script path, (2) local host with a bot folder and resolved script path, (3) any host with a bot folder, (4) remote host with `agent-toolkit`, (5) local host with `agent-toolkit`, (6) any remaining host.
 
-When only one host has open workspaces, the server selector stays hidden. When two or more hosts are available, the panel shows a target server selector to switch between them.
+When only one host is available, the server selector stays hidden. When two or more hosts are available, the panel shows a target server selector displaying the environment name for `env:` hosts.
 
 ## Usage
 
-All backend calls run one at a time through a temporary background terminal (`terminal.create` -> `terminal.read` -> `terminal.close` in `finally`). Payloads are passed as UTF-8 Base64 via `--payload-b64`, and responses are decoded from `--framed` Base64 output after stripping ANSI escapes and PTY line wraps.
+All backend calls run one at a time through a temporary background terminal (`terminal.create` -> `terminal.read` -> `terminal.close` in `finally`). For `cli-env` hosts, the worker runs `orca terminal create --environment <id>`, `orca terminal read --environment <id> --limit 2000`, and `orca terminal close --environment <id> --tab` in `finally`. Payloads are passed as UTF-8 Base64 via `--payload-b64`, and responses are decoded from `--framed` Base64 output after stripping ANSI escapes and PTY line wraps.
 
 - **Worker models tab**:
   - Edit global defaults (`_orca/worker-models.yaml`) with Select controls. Agents with `supportsEffort: true` show Model and Effort selects (hiding Effort when the chosen model has no efforts); agents with `supportsEffort: false` (`antigravity`) show only the flattened Model select. Existing values outside the catalog stay selectable with a warning badge.

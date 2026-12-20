@@ -11,7 +11,9 @@ const singleHostOutput: ListHostsOutput = {
   hosts: [
     {
       hostId: 'local',
+      label: 'local',
       isLocal: true,
+      transport: 'host-api',
       runnerWorkspaceId: 'ws-1',
       apiScriptPath: '/work/agent-toolkit/orca/lib/bot_config_api.py',
       hasBotFolder: true,
@@ -25,7 +27,9 @@ const multiHostOutput: ListHostsOutput = {
   hosts: [
     {
       hostId: 'local',
+      label: 'local',
       isLocal: true,
+      transport: 'host-api',
       runnerWorkspaceId: 'ws-local',
       apiScriptPath: '/local/agent-toolkit/orca/lib/bot_config_api.py',
       hasBotFolder: false,
@@ -33,7 +37,9 @@ const multiHostOutput: ListHostsOutput = {
     },
     {
       hostId: 'ssh:box',
+      label: 'ssh:box',
       isLocal: false,
+      transport: 'host-api',
       runnerWorkspaceId: 'ws-bot',
       apiScriptPath: '/remote/agent-toolkit/orca/lib/bot_config_api.py',
       hasBotFolder: true,
@@ -41,6 +47,33 @@ const multiHostOutput: ListHostsOutput = {
     },
   ],
   selectedHostId: 'ssh:box',
+}
+
+const pairedHostOutput: ListHostsOutput = {
+  hosts: [
+    {
+      hostId: 'local',
+      label: 'local',
+      isLocal: true,
+      transport: 'host-api',
+      runnerWorkspaceId: 'ws-local',
+      apiScriptPath: '/local/agent-toolkit/orca/lib/bot_config_api.py',
+      hasBotFolder: false,
+      hasAgentToolkit: true,
+    },
+    {
+      hostId: 'env:env-1',
+      label: 'Paired Host',
+      isLocal: false,
+      transport: 'cli-env',
+      environmentId: 'env-1',
+      runnerWorkspaceId: 'r-tk::/srv/agent-toolkit',
+      apiScriptPath: '/srv/agent-toolkit/orca/lib/bot_config_api.py',
+      hasBotFolder: true,
+      hasAgentToolkit: true,
+    },
+  ],
+  selectedHostId: 'env:env-1',
 }
 
 function makeSnapshot(): Snapshot {
@@ -162,6 +195,30 @@ describe('bot-config panel', () => {
     assert.ok(panel.find({ type: 'Select', label: UI.hostLabel }))
     assert.equal(requestedHostId, 'ssh:box')
     assert.equal(panel.find({ type: 'Select', label: REMOVED_WORKSPACE_LABEL }), null)
+  })
+
+  test('displays paired environment label and auto-selects env host when local has no bot folder', async () => {
+    let requestedHostId: string | undefined
+    const host = mockHost({
+      requests: {
+        'botConfig.listHosts': () => pairedHostOutput,
+        'botConfig.snapshot': (input) => {
+          requestedHostId = input?.hostId
+          return makeSnapshot()
+        },
+      },
+    })
+    panel = await mount(panelModule, { host })
+
+    const select = panel.find({ type: 'Select', label: UI.hostLabel })
+    assert.ok(select)
+    assert.equal(requestedHostId, 'env:env-1')
+    assert.equal(select.props?.value, 'env:env-1')
+    const options = Array.isArray(select.props?.options) ? select.props.options : []
+    assert.deepEqual(options, [
+      { value: 'local', label: UI.localHostLabel },
+      { value: 'env:env-1', label: 'Paired Host' },
+    ])
   })
 
   test('renders model and effort selects for claude and model-only for antigravity', async () => {

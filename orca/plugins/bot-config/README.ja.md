@@ -43,18 +43,23 @@ Settings → Plugins → Bot Config から設定できる。
 
 ## ホストとスクリプトの自動解決
 
-プラグインは `workspace.list()` の開いているワークスペースをホストごとにまとめ（空や `null` の `hostId` は `local` として扱う）、`project.list()` と突き合わせる。`terminal.create` には `workspaceId` が必要なため、開いているワークスペースがないホストは候補から外す。
+プラグインは `orca-plugin.json` に新しい capability を追加せずに、次の 2 系統からホストを検出する。
+
+1. **Host API（`host-api`）**: `workspace.list()` の開いているワークスペースをホストごとにまとめ（空や `null` の `hostId` は `local` として扱う）、`project.list()` と突き合わせる。`terminal.create` には `workspaceId` が必要なため、開いているワークスペースがないホストは候補から外す。
+2. **ペア済みリモート Orca サーバー（`cli-env`）**: `orca environment list --json` を実行し、各環境に対して `orca repo list --environment <id> --json` と `orca worktree ps --environment <id> --limit 50 --json` を並列実行する。各環境は `env:<id>` として登録され、表示名（`name`）が選択欄のラベルに使われる。`environment list` が失敗したときは警告を記録して `host-api` のホストだけを使う。一部の環境の取得に失敗しても、正常な環境はそのまま返す。
+
+`orca` CLI バイナリは `ENOENT` の場合に次の順で探索する: `ORCA_CLI_COMMAND`（設定時）、`PATH` 上の `orca`、`/opt/homebrew/bin/orca`、`/usr/local/bin/orca`、`$HOME/.local/bin/orca`（`HOME` 設定時）、`/Applications/Orca.app/Contents/Resources/bin/orca`。
 
 各ホストでの優先順位:
-- **実行ワークスペース**: (1) 開いている `agent-toolkit` ワークスペース（`project` / `name` / `projectId` で判定）、(2) 開いている Bot フォルダのワークスペース（`/.orca/bots/` または `\.orca\bots\`）、(3) そのホストで最初のワークスペース。
-- **`bot_config_api.py` のパス**: (1) 設定の `apiScriptPath`、(2) 同じホストの `agent-toolkit` プロジェクトのパス、(3) 同じホストの `agent-toolkit` ワークスペースのパス、(4) 実行時に `$HOME/.config/pstack-out-of-tree` の実体から親ディレクトリを遡って探すフォールバック。
-- **初期選択ホスト**: (1) Bot フォルダとスクリプトパスを持つリモートホスト、(2) Bot フォルダとスクリプトパスを持つローカルホスト、(3) Bot フォルダを持つホスト、(4) `agent-toolkit` を持つリモートホスト、(5) `agent-toolkit` を持つローカルホスト、(6) その他のホスト。
+- **実行ワークスペース**: (1) 開いている `agent-toolkit` ワークスペース（`project`/`repo`、`name`/`displayName`、`projectId`/`repoId` で判定）、(2) 開いている Bot フォルダのワークスペース（`botHome: true`、`/.orca/bots/`、`\.orca\bots\`）、(3) そのホストで最初のワークスペース。
+- **`bot_config_api.py` のパス**: (1) 設定の `apiScriptPath`、(2) 同じホストの `agent-toolkit` プロジェクト/repo のパス（`hiddenAt` が未設定または `null` の repo を優先）、(3) 同じホストの `agent-toolkit` ワークスペース/worktree のパス、(4) 実行時に `$HOME/.config/pstack-out-of-tree` の実体から親ディレクトリを遡って探すフォールバック。
+- **初期選択ホスト**: (1) Bot フォルダとスクリプトパスを持つリモートホスト（`ssh:` / `env:`）、(2) Bot フォルダとスクリプトパスを持つローカルホスト、(3) Bot フォルダを持つホスト、(4) `agent-toolkit` を持つリモートホスト、(5) `agent-toolkit` を持つローカルホスト、(6) その他のホスト。
 
-開いているワークスペースを持つホストが 1 つだけのときはサーバー選択欄を表示しない。2 つ以上あるときだけ **対象サーバー** の Select を表示して切り替えられる。
+ホストが 1 つだけのときはサーバー選択欄を表示しない。2 つ以上あるときだけ **対象サーバー** の Select を表示して切り替えられる（`env:` ホストは環境名を表示）。
 
 ## 使い方
 
-すべてのバックエンド呼び出しはキューで 1 本に直列化され、一時的なバックグラウンドターミナル経由で実行される（`terminal.create` → `terminal.read` → `finally` で必ず `terminal.close`）。ペイロードは UTF-8 Base64（`--payload-b64`）で渡し、応答は `--framed` 出力から ANSI エスケープと PTY の折り返しを除去してデコードする。
+すべてのバックエンド呼び出しはキューで 1 本に直列化され、一時的なバックグラウンドターミナル経由で実行される（`terminal.create` → `terminal.read` → `finally` で必ず `terminal.close`）。`cli-env` ホストでは `orca terminal create --environment <id>` → `orca terminal read --environment <id> --limit 2000` → `finally` で `orca terminal close --environment <id> --tab` を実行する。ペイロードは UTF-8 Base64（`--payload-b64`）で渡し、応答は `--framed` 出力から ANSI エスケープと PTY の折り返しを除去してデコードする。
 
 - **Worker モデルタブ**:
   - 全体既定（`_orca/worker-models.yaml`）を Select で編集する。`supportsEffort: true` の Agent はモデルと Effort の Select を表示し（選択中モデルの `efforts` が空なら Effort は非表示）、`supportsEffort: false`（`antigravity`）は展開済みのモデル Select のみ表示する。カタログ外の既存値は `(現在の値: <id>)` と警告バッジ付きで維持する。
