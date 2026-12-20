@@ -12,6 +12,7 @@ import {
   FRAME_BEGIN,
   FRAME_END,
   LOCAL_HOST_ID,
+  areAgentMapsEqual,
   buildApiCommand,
   buildApiScriptPath,
   buildAutomationPayload,
@@ -25,9 +26,15 @@ import {
   discoverPairedEnvironmentHosts,
   encodeUtf8Base64,
   extractFramedPayload,
+  findBotInSnapshot,
   formatEnvHostId,
+  formatGlobalSummary,
+  formatModelSpec,
   getOrcaCliCandidates,
+  isAutomationDraftDirty,
   isBotFolderPath,
+  isBotOverrideDirty,
+  matchHostAndBotForContext,
   normalizeHostId,
   parseApiResult,
   parseCliRepos,
@@ -36,13 +43,15 @@ import {
   parseCliWorktrees,
   parseOrcaCliEnvelope,
   parsePairedEnvironments,
+  pathBasename,
+  pickDefaultHostForNonBot,
   resolveHostTargets,
   resolvePairedEnvironmentHost,
   runFramedCommand,
   shellQuote,
   shellQuotePath,
 } from './core.ts'
-import type { CatalogEntry, ProjectEntry, WorkspaceOption } from './protocol.ts'
+import type { BotRecord, CatalogEntry, HostOption, ProjectEntry, Snapshot, WorkspaceOption } from './protocol.ts'
 
 function frame(value: unknown, wrapAt?: number): string {
   const b64 = encodeUtf8Base64(JSON.stringify(value))
@@ -405,6 +414,13 @@ describe('resolveHostTargets', () => {
       apiScriptPath: '/srv/agent-toolkit/orca/lib/bot_config_api.py',
       hasBotFolder: true,
       hasAgentToolkit: true,
+      botWorkspaces: [
+        {
+          workspaceId: 'ws-bot',
+          displayName: 'alpha',
+          dirName: 'alpha',
+        },
+      ],
     })
 
     const winOut = resolveHostTargets({
@@ -733,6 +749,13 @@ describe('paired Orca CLI helpers and parsers', () => {
       apiScriptPath: '/new/agent-toolkit/orca/lib/bot_config_api.py',
       hasBotFolder: true,
       hasAgentToolkit: true,
+      botWorkspaces: [
+        {
+          workspaceId: 'folder:other',
+          displayName: 'alpha',
+          dirName: 'alpha',
+        },
+      ],
     })
 
     const withOverride = resolvePairedEnvironmentHost({
@@ -1074,5 +1097,236 @@ describe('payload builders and parseApiResult', () => {
     )
     assert.equal(parseApiResult('oops').ok, false)
     assert.equal(parseApiResult({ nope: 1 }).ok, false)
+  })
+})
+
+describe('workspace context matching and inspector helpers', () => {
+  const makeBot = (dirName: string, name: string, agents: Record<string, { model: string; effort: string | null }> = {}): BotRecord => ({
+    dirName,
+    name,
+    agent: 'claude',
+    workerModels: {
+      exists: Object.keys(agents).length > 0,
+      path: `/bots/${dirName}/config/worker-models.yaml`,
+      sha256: null,
+      raw: '',
+      agents,
+      error: null,
+    },
+    automations: [],
+    effective: {
+      default: {
+        agent: 'claude',
+        model: 'claude-opus-4',
+        effort: 'high',
+        source: 'global',
+        worker_start_args: [],
+      },
+      automations: {},
+    },
+  })
+
+  const makeSnap = (bots: BotRecord[]): Snapshot => ({
+    ok: true,
+    botsRoot: '/bots',
+    globalWorkerModels: {
+      exists: false,
+      path: '/bots/_orca/worker-models.yaml',
+      sha256: null,
+      raw: '',
+      agents: {},
+      error: null,
+    },
+    bots,
+    catalog: {},
+  })
+
+  test('pathBasename extracts final segment across POSIX and Windows paths', () => {
+    assert.equal(pathBasename('/srv/.orca/bots/bot-alpha/'), 'bot-alpha')
+    assert.equal(pathBasename('C:\\u\\.orca\\bots\\bot-beta\\'), 'bot-beta')
+    assert.equal(pathBasename('bot-gamma'), 'bot-gamma')
+    assert.equal(pathBasename('   '), '')
+  })
+
+  test('matchHostAndBotForContext matches workspaceId, displayName, and cached snapshots', () => {
+    const hosts: HostOption[] = [
+      {
+        hostId: 'local',
+        label: 'local',
+        isLocal: true,
+        transport: 'host-api',
+        runnerWorkspaceId: 'ws-local',
+        apiScriptPath: null,
+        hasBotFolder: true,
+        hasAgentToolkit: false,
+        botWorkspaces: [
+          { workspaceId: 'ws-a', displayName: 'bot-alpha', dirName: 'alpha-dir' },
+        ],
+      },
+      {
+        hostId: 'env:env-1',
+        label: 'Paired Host',
+        isLocal: false,
+        transport: 'cli-env',
+        environmentId: 'env-1',
+        runnerWorkspaceId: 'ws-remote',
+        apiScriptPath: '/srv/tk/orca/lib/bot_config_api.py',
+        hasBotFolder: true,
+        hasAgentToolkit: true,
+        botWorkspaces: [
+          { workspaceId: 'ws-b', displayName: 'Bot Beta', dirName: 'bot-beta' },
+        ],
+      },
+    ]
+
+    assert.deepEqual(
+      matchHostAndBotForContext(hosts, { workspaceId: 'ws-b', displayName: 'other', branch: 'main' }),
+      {
+        kind: 'bot',
+        hostId: 'env:env-1',
+        dirName: 'bot-beta',
+        displayName: 'Bot Beta',
+        matchedBy: 'workspaceId',
+      },
+    )
+
+    assert.deepEqual(
+      matchHostAndBotForContext(hosts, { displayName: 'bot beta', branch: 'main' }),
+      {
+        kind: 'bot',
+        hostId: 'env:env-1',
+        dirName: 'bot-beta',
+        displayName: 'Bot Beta',
+        matchedBy: 'displayName',
+      },
+    )
+
+    const cached = { 'env:env-1': makeSnap([makeBot('bot-gamma', 'Bot Gamma')]) }
+    assert.deepEqual(
+      matchHostAndBotForContext(hosts, { displayName: 'bot-gamma', branch: 'main' }, cached),
+      {
+        kind: 'bot',
+        hostId: 'env:env-1',
+        dirName: 'bot-gamma',
+        displayName: 'Bot Gamma',
+        matchedBy: 'snapshot',
+      },
+    )
+
+    assert.deepEqual(
+      matchHostAndBotForContext(hosts, { displayName: 'my-app', branch: 'main' }, cached),
+      { kind: 'non-bot' },
+    )
+    assert.deepEqual(matchHostAndBotForContext(hosts, null, cached), { kind: 'non-bot' })
+
+    const snap = makeSnap([makeBot('alpha-dir', 'bot-alpha'), makeBot('bot-beta', 'Bot Beta')])
+    assert.equal(findBotInSnapshot(snap, { dirName: 'alpha-dir', displayName: 'x' })?.dirName, 'alpha-dir')
+    assert.equal(findBotInSnapshot(snap, { dirName: '', displayName: 'bot beta' })?.dirName, 'bot-beta')
+    assert.equal(findBotInSnapshot(snap, { dirName: 'missing', displayName: 'missing' }), undefined)
+  })
+
+  test('pickDefaultHostForNonBot excludes hosts proven to have zero bots', () => {
+    const hosts: HostOption[] = [
+      {
+        hostId: 'env:empty',
+        label: 'Empty Host',
+        isLocal: false,
+        transport: 'cli-env',
+        environmentId: 'empty',
+        runnerWorkspaceId: 'ws-empty',
+        apiScriptPath: '/srv/tk/orca/lib/bot_config_api.py',
+        hasBotFolder: true,
+        hasAgentToolkit: true,
+        botWorkspaces: [{ workspaceId: 'ws-empty', displayName: 'bots', dirName: 'bots' }],
+      },
+      {
+        hostId: 'local',
+        label: 'local',
+        isLocal: true,
+        transport: 'host-api',
+        runnerWorkspaceId: 'ws-local',
+        apiScriptPath: '/local/tk/orca/lib/bot_config_api.py',
+        hasBotFolder: true,
+        hasAgentToolkit: true,
+        botWorkspaces: [{ workspaceId: 'ws-a', displayName: 'bot-alpha', dirName: 'bot-alpha' }],
+      },
+    ]
+
+    assert.equal(pickDefaultHostForNonBot(hosts, {}), 'env:empty')
+    assert.equal(
+      pickDefaultHostForNonBot(hosts, { 'env:empty': makeSnap([]) }),
+      'local',
+    )
+    assert.equal(
+      pickDefaultHostForNonBot(hosts, {
+        'env:empty': makeSnap([]),
+        local: makeSnap([]),
+      }),
+      null,
+    )
+  })
+
+  test('dirty checks and summary formatters handle normalized values', () => {
+    assert.equal(
+      areAgentMapsEqual(
+        { claude: { model: 'm1', effort: 'high' } },
+        { claude: { model: 'm1', effort: 'high' } },
+      ),
+      true,
+    )
+    assert.equal(
+      areAgentMapsEqual(
+        { claude: { model: 'm1', effort: 'high' } },
+        { claude: { model: 'm1', effort: 'medium' } },
+      ),
+      false,
+    )
+
+    const bot = makeBot('bot-alpha', 'bot-alpha')
+    assert.equal(isBotOverrideDirty(bot, false, {}), false)
+    assert.equal(isBotOverrideDirty(bot, true, {}), true)
+
+    const botWithOverride = makeBot('bot-beta', 'bot-beta', {
+      claude: { model: 'claude-opus-4', effort: 'high' },
+    })
+    assert.equal(
+      isBotOverrideDirty(botWithOverride, true, {
+        claude: { model: 'claude-opus-4', effort: 'high' },
+      }),
+      false,
+    )
+    assert.equal(isBotOverrideDirty(botWithOverride, false, {}), true)
+
+    assert.equal(
+      isAutomationDraftDirty(
+        { default: {}, by_event: {} },
+        { default: {}, by_event: { conflict: {} } },
+        true,
+      ),
+      false,
+    )
+    assert.equal(
+      isAutomationDraftDirty(
+        { default: {}, by_event: {} },
+        { default: {}, by_event: { conflict: { claude: { model: 'm1', effort: null } } } },
+        true,
+      ),
+      true,
+    )
+
+    assert.equal(formatModelSpec('claude-opus-4', 'high', 'unset'), 'claude-opus-4 / high')
+    assert.equal(formatModelSpec('gemini-helium-high', null, 'unset'), 'gemini-helium-high')
+    assert.equal(formatModelSpec(null, null, 'unset'), 'unset')
+    assert.equal(
+      formatGlobalSummary(
+        {
+          claude: { model: 'claude-opus-4', effort: 'high' },
+          antigravity: { model: 'gemini-helium-high', effort: null },
+        },
+        'unset',
+      ),
+      'antigravity: gemini-helium-high · claude: claude-opus-4 / high',
+    )
+    assert.equal(formatGlobalSummary({}, 'unset'), 'unset')
   })
 })

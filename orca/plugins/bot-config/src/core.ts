@@ -2,6 +2,8 @@ import type {
   AgentModelsMap,
   ApiErrorResult,
   AutomationWorkerModels,
+  BotRecord,
+  BotWorkspaceRef,
   CatalogEntry,
   CliRepoEntry,
   CliWorktreeEntry,
@@ -12,6 +14,8 @@ import type {
   PairedEnvironment,
   PairedHostOption,
   ProjectEntry,
+  Snapshot,
+  WorkspaceContextSummary,
   WorkspaceOption,
 } from './protocol.ts'
 
@@ -23,6 +27,7 @@ export const CLI_QUERY_TIMEOUT_MS = 15_000
 export const CLI_TERMINAL_TIMEOUT_MS = 20_000
 export const API_SCRIPT_REL = 'orca/lib/bot_config_api.py'
 export const EFFORT_UNSET_VALUE = '__orca_effort_none__'
+export const INHERIT_MODEL_VALUE = '__orca_model_inherit__'
 export const LOCAL_HOST_ID = 'local'
 export const ENV_HOST_PREFIX = 'env:'
 export const AGENT_TOOLKIT_NAME = 'agent-toolkit'
@@ -313,6 +318,15 @@ export function isBotFolderPath(path: string): boolean {
   return path.includes('/.orca/bots/') || path.includes('\\.orca\\bots\\')
 }
 
+export function pathBasename(rawPath: string): string {
+  const trimmed = rawPath.trim().replace(/[\\/]+$/, '')
+  if (!trimmed) {
+    return ''
+  }
+  const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  return idx >= 0 ? trimmed.slice(idx + 1) : trimmed
+}
+
 export function buildApiScriptPath(basePath: string): string {
   const trimmed = basePath.trim().replace(/\/+$/, '')
   if (!trimmed) {
@@ -390,8 +404,14 @@ export function resolvePairedEnvironmentHost(
     ws.botHome === true || isBotFolderPath(ws.path)
 
   const agentToolkitWs = worktrees.find(isAgentToolkitWs)
-  const botFolderWs = worktrees.find(isBotWs)
+  const botWorktrees = worktrees.filter(isBotWs)
+  const botFolderWs = botWorktrees[0]
   const runnerWorkspace = agentToolkitWs ?? botFolderWs ?? worktrees[0]
+  const botWorkspaces: BotWorkspaceRef[] = botWorktrees.map((ws) => ({
+    workspaceId: ws.worktreeId,
+    displayName: ws.displayName,
+    dirName: pathBasename(ws.path),
+  }))
 
   const configuredPath = input.configuredApiScriptPath?.trim() ?? ''
   const wsWithPath = worktrees.find((ws) => isAgentToolkitWs(ws) && ws.path.trim() !== '')
@@ -413,8 +433,9 @@ export function resolvePairedEnvironmentHost(
     environmentId: env.id,
     runnerWorkspaceId: runnerWorkspace.worktreeId,
     apiScriptPath,
-    hasBotFolder: botFolderWs !== undefined,
+    hasBotFolder: botWorkspaces.length > 0,
     hasAgentToolkit: agentToolkitRepos.length > 0 || agentToolkitWs !== undefined,
+    botWorkspaces,
   }
 }
 
@@ -521,8 +542,14 @@ export function resolveHostTargets(input: ResolveHostTargetsInput): ListHostsOut
       (ws.projectId != null && agentToolkitProjectIds.has(ws.projectId))
 
     const agentToolkitWs = hostWorkspaces.find(isAgentToolkitWs)
-    const botFolderWs = hostWorkspaces.find((ws) => isBotFolderPath(ws.path))
+    const botFolderWorkspaces = hostWorkspaces.filter((ws) => isBotFolderPath(ws.path))
+    const botFolderWs = botFolderWorkspaces[0]
     const runnerWorkspace = agentToolkitWs ?? botFolderWs ?? hostWorkspaces[0]
+    const botWorkspaces: BotWorkspaceRef[] = botFolderWorkspaces.map((ws) => ({
+      workspaceId: ws.id,
+      displayName: ws.name,
+      dirName: pathBasename(ws.path),
+    }))
 
     const projectWithPath = agentToolkitProjects.find((p) => p.path.trim() !== '')
     const wsWithPath = hostWorkspaces.find((ws) => isAgentToolkitWs(ws) && ws.path.trim() !== '')
@@ -544,8 +571,9 @@ export function resolveHostTargets(input: ResolveHostTargetsInput): ListHostsOut
       transport: 'host-api',
       runnerWorkspaceId: runnerWorkspace.id,
       apiScriptPath,
-      hasBotFolder: botFolderWs !== undefined,
+      hasBotFolder: botWorkspaces.length > 0,
       hasAgentToolkit: agentToolkitProjects.length > 0 || agentToolkitWs !== undefined,
+      botWorkspaces,
     })
   }
 
@@ -568,6 +596,268 @@ export function resolveHostTargets(input: ResolveHostTargetsInput): ListHostsOut
   }
 
   return { hosts, selectedHostId }
+}
+
+export type ContextMatchResult =
+  | {
+      kind: 'bot'
+      hostId: string
+      dirName: string
+      displayName: string
+      matchedBy: 'workspaceId' | 'displayName' | 'snapshot'
+    }
+  | {
+      kind: 'non-bot'
+    }
+
+export function matchHostAndBotForContext(
+  hosts: readonly HostOption[],
+  context: WorkspaceContextSummary | null,
+  cachedSnapshots: Readonly<Record<string, Snapshot>> = {},
+): ContextMatchResult {
+  if (!context) {
+    return { kind: 'non-bot' }
+  }
+  const workspaceId = context.workspaceId?.trim() ?? ''
+  const displayName = context.displayName.trim()
+  const displayNameLower = displayName.toLowerCase()
+
+  if (workspaceId) {
+    for (const host of hosts) {
+      const ref = host.botWorkspaces.find((bw) => bw.workspaceId === workspaceId)
+      if (ref) {
+        return {
+          kind: 'bot',
+          hostId: host.hostId,
+          dirName: ref.dirName,
+          displayName: ref.displayName,
+          matchedBy: 'workspaceId',
+        }
+      }
+    }
+  }
+
+  if (displayName) {
+    for (const host of hosts) {
+      const ref = host.botWorkspaces.find(
+        (bw) => bw.displayName === displayName || bw.dirName === displayName,
+      )
+      if (ref) {
+        return {
+          kind: 'bot',
+          hostId: host.hostId,
+          dirName: ref.dirName,
+          displayName: ref.displayName,
+          matchedBy: 'displayName',
+        }
+      }
+    }
+    for (const host of hosts) {
+      const ref = host.botWorkspaces.find(
+        (bw) =>
+          bw.displayName.toLowerCase() === displayNameLower ||
+          bw.dirName.toLowerCase() === displayNameLower,
+      )
+      if (ref) {
+        return {
+          kind: 'bot',
+          hostId: host.hostId,
+          dirName: ref.dirName,
+          displayName: ref.displayName,
+          matchedBy: 'displayName',
+        }
+      }
+    }
+    for (const host of hosts) {
+      const snap = cachedSnapshots[host.hostId]
+      if (!snap) continue
+      const bot = snap.bots.find((b) => b.dirName === displayName || b.name === displayName)
+      if (bot) {
+        return {
+          kind: 'bot',
+          hostId: host.hostId,
+          dirName: bot.dirName,
+          displayName: bot.name,
+          matchedBy: 'snapshot',
+        }
+      }
+    }
+    for (const host of hosts) {
+      const snap = cachedSnapshots[host.hostId]
+      if (!snap) continue
+      const bot = snap.bots.find(
+        (b) => b.dirName.toLowerCase() === displayNameLower || b.name.toLowerCase() === displayNameLower,
+      )
+      if (bot) {
+        return {
+          kind: 'bot',
+          hostId: host.hostId,
+          dirName: bot.dirName,
+          displayName: bot.name,
+          matchedBy: 'snapshot',
+        }
+      }
+    }
+  }
+
+  return { kind: 'non-bot' }
+}
+
+export function findBotInSnapshot(
+  snapshot: Snapshot,
+  hint: { dirName: string; displayName: string },
+): BotRecord | undefined {
+  const dir = hint.dirName.trim()
+  const name = hint.displayName.trim()
+  const dirLower = dir.toLowerCase()
+  const nameLower = name.toLowerCase()
+
+  if (dir) {
+    const exactDir = snapshot.bots.find((b) => b.dirName === dir)
+    if (exactDir) return exactDir
+  }
+  if (name) {
+    const exactName = snapshot.bots.find((b) => b.name === name)
+    if (exactName) return exactName
+  }
+  if (dirLower) {
+    const ciDir = snapshot.bots.find(
+      (b) => b.dirName.toLowerCase() === dirLower || b.name.toLowerCase() === dirLower,
+    )
+    if (ciDir) return ciDir
+  }
+  if (nameLower) {
+    const ciName = snapshot.bots.find(
+      (b) => b.name.toLowerCase() === nameLower || b.dirName.toLowerCase() === nameLower,
+    )
+    if (ciName) return ciName
+  }
+  return undefined
+}
+
+export function pickDefaultHostForNonBot(
+  hosts: readonly HostOption[],
+  cachedSnapshots: Readonly<Record<string, Snapshot>> = {},
+): string | null {
+  const candidates = hosts.filter((host) => {
+    const cached = cachedSnapshots[host.hostId]
+    return !(cached && cached.bots.length === 0)
+  })
+  if (candidates.length === 0) {
+    return null
+  }
+  const withKnownBots = candidates.filter((host) => {
+    const cached = cachedSnapshots[host.hostId]
+    return cached !== undefined && cached.bots.length > 0
+  })
+  const withBotFolder = candidates.filter((host) => host.hasBotFolder)
+  const pool =
+    withKnownBots.length > 0
+      ? withKnownBots
+      : withBotFolder.length > 0
+        ? withBotFolder
+        : candidates
+
+  let selectedHostId: string | null = null
+  let bestRank = Number.POSITIVE_INFINITY
+  for (const host of pool) {
+    const rank = hostSelectionRank(host)
+    if (rank < bestRank) {
+      bestRank = rank
+      selectedHostId = host.hostId
+    }
+  }
+  return selectedHostId
+}
+
+export function areAgentMapsEqual(a: AgentModelsMap, b: AgentModelsMap): boolean {
+  const na = normalizeAgentMap(a)
+  const nb = normalizeAgentMap(b)
+  const keysA = Object.keys(na)
+  const keysB = Object.keys(nb)
+  if (keysA.length !== keysB.length) {
+    return false
+  }
+  for (const key of keysA) {
+    const sa = na[key]
+    const sb = nb[key]
+    if (!sb || sa.model !== sb.model || sa.effort !== sb.effort) {
+      return false
+    }
+  }
+  return true
+}
+
+export function isBotOverrideDirty(
+  bot: BotRecord,
+  draftEnabled: boolean,
+  draftAgents: AgentModelsMap,
+): boolean {
+  const savedAgents = bot.workerModels.agents
+  const savedEnabled = bot.workerModels.exists && Object.keys(savedAgents).length > 0
+  if (draftEnabled !== savedEnabled) {
+    return true
+  }
+  if (!draftEnabled) {
+    return false
+  }
+  return !areAgentMapsEqual(savedAgents, draftAgents)
+}
+
+export function isAutomationDraftDirty(
+  saved: AutomationWorkerModels | null,
+  draft: AutomationWorkerModels,
+  supportsByEvent: boolean,
+): boolean {
+  const savedDefault = saved?.default ?? {}
+  if (!areAgentMapsEqual(savedDefault, draft.default)) {
+    return true
+  }
+  if (!supportsByEvent) {
+    return false
+  }
+  const savedEvents = saved?.by_event ?? {}
+  const draftEvents = draft.by_event ?? {}
+  const activeSavedKeys = Object.keys(savedEvents).filter(
+    (ev) => Object.keys(normalizeAgentMap(savedEvents[ev])).length > 0,
+  )
+  const activeDraftKeys = Object.keys(draftEvents).filter(
+    (ev) => Object.keys(normalizeAgentMap(draftEvents[ev])).length > 0,
+  )
+  if (activeSavedKeys.length !== activeDraftKeys.length) {
+    return true
+  }
+  for (const ev of activeSavedKeys) {
+    if (!(ev in draftEvents) || !areAgentMapsEqual(savedEvents[ev], draftEvents[ev])) {
+      return true
+    }
+  }
+  return false
+}
+
+export function formatModelSpec(
+  model: string | null,
+  effort: string | null,
+  emptyText: string,
+): string {
+  if (!model) {
+    return emptyText
+  }
+  return effort ? `${model} / ${effort}` : model
+}
+
+export function formatGlobalSummary(agents: AgentModelsMap, emptyText: string): string {
+  const normalized = normalizeAgentMap(agents)
+  const keys = Object.keys(normalized)
+  if (keys.length === 0) {
+    return emptyText
+  }
+  return keys
+    .map((agent) => {
+      const spec = normalized[agent]
+      return `${agent}: ${formatModelSpec(spec.model, spec.effort, emptyText)}`
+    })
+    .join(' · ')
 }
 
 export interface ModelSelectState {

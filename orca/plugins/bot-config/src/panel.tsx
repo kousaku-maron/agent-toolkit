@@ -3,25 +3,24 @@ import {
   Box,
   Button,
   Callout,
-  Card,
   Code,
   CodeView,
   Collapsible,
   EmptyState,
-  Field,
   Heading,
   IconButton,
   Row,
   Select,
   Separator,
+  Skeleton,
   Spinner,
   Stack,
   Switch,
-  Tab,
-  Tabs,
   Text,
   atom,
   derived,
+  host,
+  on,
   plugin,
   read,
   set,
@@ -41,16 +40,26 @@ import type {
   ModelSpec,
   PreviewResult,
   Snapshot,
+  WorkspaceContextSummary,
 } from './protocol.ts'
 import {
   EFFORT_UNSET_VALUE,
+  INHERIT_MODEL_VALUE,
   buildAutomationPayload,
   buildBotOverridePayload,
   buildCatalogModelOptions,
   buildEffortOptions,
   buildGlobalPayload,
   defaultSpecForAgent,
+  findBotInSnapshot,
+  formatGlobalSummary,
+  formatModelSpec,
   formatUnknownError,
+  isAutomationDraftDirty,
+  isBotOverrideDirty,
+  matchHostAndBotForContext,
+  pickDefaultHostForNonBot,
+  areAgentMapsEqual,
 } from './core.ts'
 import { UI } from './ui-text.ts'
 
@@ -66,36 +75,65 @@ interface BotOverrideDraft {
   agents: AgentModelsMap
 }
 
+interface BotSelectionHint {
+  dirName: string
+  displayName: string
+}
+
 interface PreviewState {
   payload: EditPayload
   result: PreviewResult
 }
 
 const phaseAtom = atom<PanelPhase>('idle')
+const initializedAtom = atom<boolean>(false)
 const errorAtom = atom<PanelError | null>(null)
 const noticeAtom = atom<string | null>(null)
 
 const hostsAtom = atom<HostOption[]>([])
 const selectedHostIdAtom = atom<string>('')
-const snapshotAtom = atom<Snapshot | null>(null)
-
-const activeTabAtom = atom('activeTab', 'workers')
-const selectedBotDirAtom = atom('selectedBotDir', '')
-const selectedAutomationAtom = atom('selectedAutomation', '')
+const snapshotsByHostAtom = atom<Record<string, Snapshot>>({})
+const selectedBotDirAtom = atom<string>('')
+const isBotContextAtom = atom<boolean>(false)
 
 const globalDraftAtom = atom<AgentModelsMap>({})
 const botDraftsAtom = atom<Record<string, BotOverrideDraft>>({})
 const automationDraftsAtom = atom<Record<string, AutomationWorkerModels>>({})
 
 const addGlobalAgentAtom = atom<string>('')
-const addBotAgentAtom = atom<string>('')
-const addAutoDefaultAgentAtom = atom<string>('')
-const addAutoEventAtom = atom<string>('')
-const addAutoEventAgentAtom = atom<Record<string, string>>({})
+const addEventSelectionsAtom = atom<Record<string, string>>({})
+const globalOpenAtom = atom<boolean>(false)
 
 const previewAtom = atom<PreviewState | null>(null)
 
 const busyAtom = derived(() => read(phaseAtom) !== 'idle')
+const activeSnapshotAtom = derived<Snapshot | null>(() => {
+  const hostId = read(selectedHostIdAtom)
+  return hostId ? (read(snapshotsByHostAtom)[hostId] ?? null) : null
+})
+
+let latestContext: WorkspaceContextSummary | null = null
+let hasContextEvent = false
+let lastHandledContextKey = ''
+let hostsLoaded = false
+let loadSeq = 0
+let pendingHostLoad: { hostId: string; botHint?: BotSelectionHint; nonBotSearch?: boolean } | null = null
+
+function contextKey(context: WorkspaceContextSummary | null): string {
+  if (!context) {
+    return '__null__'
+  }
+  return `${context.workspaceId ?? ''}\0${context.displayName}\0${context.branch}`
+}
+
+function resetRuntimeTracking(): void {
+  latestContext = null
+  hasContextEvent = false
+  lastHandledContextKey = ''
+  hostsLoaded = false
+  loadSeq = 0
+  pendingHostLoad = null
+}
 
 function cloneAgentMap(source: AgentModelsMap): AgentModelsMap {
   const out: AgentModelsMap = {}
@@ -123,42 +161,69 @@ function automationDraftKey(botDir: string, automationName: string): string {
   return `${botDir}:${automationName}`
 }
 
-function hydrateDraftsFromSnapshot(snapshot: Snapshot): void {
+function makeBotDraft(bot: BotRecord): BotOverrideDraft {
+  return {
+    enabled: bot.workerModels.exists && Object.keys(bot.workerModels.agents).length > 0,
+    agents: cloneAgentMap(bot.workerModels.agents),
+  }
+}
+
+function hydrateDraftsFromSnapshot(snapshot: Snapshot, botHint?: BotSelectionHint): void {
   set(globalDraftAtom, cloneAgentMap(snapshot.globalWorkerModels.agents))
 
   const nextBotDrafts: Record<string, BotOverrideDraft> = {}
   const nextAutoDrafts: Record<string, AutomationWorkerModels> = {}
   for (const bot of snapshot.bots) {
-    nextBotDrafts[bot.dirName] = {
-      enabled: bot.workerModels.exists && Object.keys(bot.workerModels.agents).length > 0,
-      agents: cloneAgentMap(bot.workerModels.agents),
-    }
+    nextBotDrafts[bot.dirName] = makeBotDraft(bot)
     for (const auto of bot.automations) {
       if (auto.supportsWorkerModels) {
-        nextAutoDrafts[automationDraftKey(bot.dirName, auto.name)] = cloneAutomationModels(auto.workerModels)
+        nextAutoDrafts[automationDraftKey(bot.dirName, auto.name)] = cloneAutomationModels(
+          auto.workerModels,
+        )
       }
     }
   }
   set(botDraftsAtom, nextBotDrafts)
   set(automationDraftsAtom, nextAutoDrafts)
 
-  const currentBot = read(selectedBotDirAtom)
   if (snapshot.bots.length === 0) {
     set(selectedBotDirAtom, '')
-    set(selectedAutomationAtom, '')
-  } else if (!snapshot.bots.some((b) => b.dirName === currentBot)) {
-    const firstBot = snapshot.bots[0]
-    set(selectedBotDirAtom, firstBot.dirName)
-    const firstEditable = firstBot.automations.find((a) => a.supportsWorkerModels)
-    set(selectedAutomationAtom, firstEditable?.name ?? '')
-  } else {
-    const bot = snapshot.bots.find((b) => b.dirName === currentBot)
-    const currentAuto = read(selectedAutomationAtom)
-    if (bot && !bot.automations.some((a) => a.supportsWorkerModels && a.name === currentAuto)) {
-      const firstEditable = bot.automations.find((a) => a.supportsWorkerModels)
-      set(selectedAutomationAtom, firstEditable?.name ?? '')
-    }
+    set(isBotContextAtom, false)
+    return
   }
+
+  if (botHint) {
+    const matched = findBotInSnapshot(snapshot, botHint)
+    if (matched) {
+      set(selectedBotDirAtom, matched.dirName)
+      set(isBotContextAtom, true)
+      return
+    }
+    set(selectedBotDirAtom, snapshot.bots[0].dirName)
+    set(isBotContextAtom, false)
+    return
+  }
+
+  const currentBot = read(selectedBotDirAtom)
+  if (!snapshot.bots.some((b) => b.dirName === currentBot)) {
+    set(selectedBotDirAtom, snapshot.bots[0].dirName)
+  }
+}
+
+function applySnapshotForCurrentContext(hostId: string, snapshot: Snapshot, botHint?: BotSelectionHint): void {
+  update(snapshotsByHostAtom, (prev) => ({ ...prev, [hostId]: snapshot }))
+  if (botHint) {
+    hydrateDraftsFromSnapshot(snapshot, botHint)
+    return
+  }
+  const hosts = read(hostsAtom)
+  const match = matchHostAndBotForContext(hosts, latestContext, read(snapshotsByHostAtom))
+  if (match.kind === 'bot' && match.hostId === hostId) {
+    hydrateDraftsFromSnapshot(snapshot, { dirName: match.dirName, displayName: match.displayName })
+    return
+  }
+  set(isBotContextAtom, false)
+  hydrateDraftsFromSnapshot(snapshot)
 }
 
 function apiErrorToPanelError(res: ApiErrorResult): PanelError {
@@ -187,18 +252,6 @@ function availableAgentsFor(snapshot: Snapshot): string[] {
   return Array.from(seen).sort()
 }
 
-function getEffectiveText(res: EffectiveResolution | undefined): { label: string; isError: boolean } {
-  if (!res) {
-    return { label: UI.noModelSet, isError: false }
-  }
-  if ('error' in res) {
-    return { label: res.error, isError: true }
-  }
-  const modelText = res.model ?? UI.noModelSet
-  const effortText = res.effort ? ` / ${res.effort}` : ''
-  return { label: `${res.agent}: ${modelText}${effortText}`, isError: false }
-}
-
 function nextSpecForModelChange(
   snapshot: Snapshot,
   agent: string,
@@ -219,7 +272,7 @@ function nextSpecForModelChange(
   return { model: newModel, effort: model.defaultEffort }
 }
 
-function updateSelectedBotDraft(botDir: string, updater: (prev: BotOverrideDraft) => BotOverrideDraft): void {
+function updateBotDraft(botDir: string, updater: (prev: BotOverrideDraft) => BotOverrideDraft): void {
   update(botDraftsAtom, (prev) => {
     const existing = prev[botDir] ?? { enabled: false, agents: {} }
     return { ...prev, [botDir]: updater(existing) }
@@ -238,38 +291,262 @@ function updateAutomationDraft(
   })
 }
 
-async function loadSnapshot(hostIdOverride?: string): Promise<void> {
+function clearPreviewIfTarget(matches: (payload: EditPayload) => boolean): void {
+  const current = read(previewAtom)
+  if (current && matches(current.payload)) {
+    set(previewAtom, null)
+  }
+}
+
+function addDefaultEntry(
+  snapshot: Snapshot,
+  prev: AgentModelsMap,
+  agent: string,
+): AgentModelsMap {
+  if (!agent || agent in prev) {
+    return prev
+  }
+  const spec = defaultSpecForAgent(snapshot.catalog[agent])
+  if (!spec) {
+    return prev
+  }
+  return { ...prev, [agent]: spec }
+}
+
+function effectiveSummaryParts(res: EffectiveResolution | undefined): {
+  text: string
+  source: 'override' | 'bot' | 'global' | 'default' | null
+  isError: boolean
+} {
+  if (!res) {
+    return { text: UI.noModelSet, source: null, isError: false }
+  }
+  if ('error' in res) {
+    return { text: res.error, source: null, isError: true }
+  }
+  return {
+    text: formatModelSpec(res.model, res.effort, UI.noModelSet),
+    source: res.source,
+    isError: false,
+  }
+}
+
+function hostDisplayLabel(hostId: string, hosts: readonly HostOption[]): string {
+  const found = hosts.find((h) => h.hostId === hostId)
+  if (!found) {
+    return hostId
+  }
+  return found.isLocal ? UI.localHostLabel : found.label
+}
+
+async function fetchSnapshotForHost(
+  hostId: string,
+  options: { botHint?: BotSelectionHint; nonBotSearch?: boolean } = {},
+): Promise<void> {
   if (read(busyAtom)) {
+    pendingHostLoad = {
+      hostId,
+      botHint: options.botHint,
+      nonBotSearch: options.nonBotSearch,
+    }
     return
   }
+
+  const seq = ++loadSeq
   set(phaseAtom, 'loading')
   set(errorAtom, null)
   set(noticeAtom, null)
   set(previewAtom, null)
+  set(selectedHostIdAtom, hostId)
+
   try {
-    const previousHostId = read(selectedHostIdAtom)
-    let targetHostId = hostIdOverride ?? ''
-    if (!targetHostId) {
-      const hostInfo = await plugin.request('botConfig.listHosts', undefined, {
-        timeoutMs: REQUEST_TIMEOUT_MS,
-      })
-      set(hostsAtom, hostInfo.hosts)
-      const keepPrevious =
-        previousHostId !== '' &&
-        hostInfo.hosts.some((host) => host.hostId === previousHostId)
-      targetHostId = keepPrevious ? previousHostId : (hostInfo.selectedHostId ?? '')
-      if (!targetHostId) {
-        set(selectedHostIdAtom, '')
-        set(snapshotAtom, null)
-        set(errorAtom, {
-          kind: 'connection',
-          message: UI.noHostAvailable,
-        })
+    const res = await plugin.request(
+      'botConfig.snapshot',
+      { hostId },
+      { timeoutMs: REQUEST_TIMEOUT_MS },
+    )
+    if (seq !== loadSeq) {
+      return
+    }
+    if (!res.ok) {
+      set(errorAtom, apiErrorToPanelError(res))
+      return
+    }
+    if (options.nonBotSearch && res.bots.length === 0) {
+      update(snapshotsByHostAtom, (prev) => ({ ...prev, [hostId]: res }))
+      const nextHostId = pickDefaultHostForNonBot(read(hostsAtom), read(snapshotsByHostAtom))
+      if (nextHostId && nextHostId !== hostId) {
+        pendingHostLoad = { hostId: nextHostId, nonBotSearch: true }
         return
       }
     }
-    if (previousHostId !== '' && targetHostId !== previousHostId) {
-      set(snapshotAtom, null)
+    applySnapshotForCurrentContext(hostId, res, options.botHint)
+  } catch (err) {
+    if (seq === loadSeq) {
+      set(errorAtom, { kind: 'connection', message: formatUnknownError(err) })
+    }
+  } finally {
+    if (seq === loadSeq) {
+      set(phaseAtom, 'idle')
+      set(initializedAtom, true)
+      const next = pendingHostLoad
+      pendingHostLoad = null
+      if (next) {
+        void fetchSnapshotForHost(next.hostId, next)
+      }
+    }
+  }
+}
+
+async function handleWorkspaceContext(context: WorkspaceContextSummary | null): Promise<void> {
+  const key = contextKey(context)
+  const hadEvent = hasContextEvent
+  latestContext = context
+  hasContextEvent = true
+  if (!hostsLoaded) {
+    return
+  }
+  if (hadEvent && key === lastHandledContextKey) {
+    return
+  }
+  lastHandledContextKey = key
+
+  const hosts = read(hostsAtom)
+  const cache = read(snapshotsByHostAtom)
+  const match = matchHostAndBotForContext(hosts, context, cache)
+
+  if (match.kind === 'bot') {
+    const currentHostId = read(selectedHostIdAtom)
+    const cached = cache[match.hostId]
+    const botHint: BotSelectionHint = {
+      dirName: match.dirName,
+      displayName: match.displayName,
+    }
+
+    if (match.hostId === currentHostId && cached) {
+      const matchedBot = findBotInSnapshot(cached, botHint)
+      if (matchedBot) {
+        set(isBotContextAtom, true)
+        if (read(selectedBotDirAtom) !== matchedBot.dirName) {
+          set(selectedBotDirAtom, matchedBot.dirName)
+          set(previewAtom, null)
+          set(noticeAtom, null)
+        }
+      } else {
+        set(isBotContextAtom, false)
+      }
+      set(errorAtom, null)
+      return
+    }
+
+    set(isBotContextAtom, true)
+    await fetchSnapshotForHost(match.hostId, { botHint })
+    return
+  }
+
+  set(isBotContextAtom, false)
+  const currentHostId = read(selectedHostIdAtom)
+  const currentSnapshot = currentHostId ? cache[currentHostId] : undefined
+  if (currentSnapshot && currentSnapshot.bots.length > 0) {
+    return
+  }
+  const fallbackHostId = pickDefaultHostForNonBot(hosts, cache)
+  if (!fallbackHostId) {
+    return
+  }
+  await fetchSnapshotForHost(fallbackHostId, { nonBotSearch: true })
+}
+
+async function initializePanel(): Promise<void> {
+  set(phaseAtom, 'loading')
+  set(errorAtom, null)
+  set(noticeAtom, null)
+  set(previewAtom, null)
+
+  let initialContext: WorkspaceContextSummary | null = null
+  try {
+    const [ctxRes, hostInfo] = await Promise.all([
+      host.call('workspace.readContext').catch(() => null),
+      plugin.request('botConfig.listHosts', undefined, { timeoutMs: REQUEST_TIMEOUT_MS }),
+    ])
+    initialContext = ctxRes
+    set(hostsAtom, hostInfo.hosts)
+    hostsLoaded = true
+
+    if (!hasContextEvent) {
+      latestContext = initialContext
+      hasContextEvent = true
+    }
+    lastHandledContextKey = contextKey(latestContext)
+
+    if (hostInfo.hosts.length === 0) {
+      set(selectedHostIdAtom, '')
+      set(errorAtom, { kind: 'connection', message: UI.noHostAvailable })
+      set(phaseAtom, 'idle')
+      set(initializedAtom, true)
+      return
+    }
+
+    const match = matchHostAndBotForContext(hostInfo.hosts, latestContext)
+    set(phaseAtom, 'idle')
+    if (match.kind === 'bot') {
+      set(isBotContextAtom, true)
+      await fetchSnapshotForHost(match.hostId, {
+        botHint: { dirName: match.dirName, displayName: match.displayName },
+      })
+      return
+    }
+
+    set(isBotContextAtom, false)
+    const targetHostId =
+      pickDefaultHostForNonBot(hostInfo.hosts) ?? hostInfo.selectedHostId ?? ''
+    if (!targetHostId) {
+      set(selectedHostIdAtom, '')
+      set(errorAtom, { kind: 'connection', message: UI.noHostAvailable })
+      set(initializedAtom, true)
+      return
+    }
+    await fetchSnapshotForHost(targetHostId, { nonBotSearch: true })
+  } catch (err) {
+    set(errorAtom, { kind: 'connection', message: formatUnknownError(err) })
+    set(phaseAtom, 'idle')
+    set(initializedAtom, true)
+  }
+}
+
+async function reloadPanel(): Promise<void> {
+  if (read(busyAtom)) {
+    return
+  }
+  const currentHostId = read(selectedHostIdAtom)
+  if (!currentHostId) {
+    await initializePanel()
+    return
+  }
+
+  set(phaseAtom, 'loading')
+  set(errorAtom, null)
+  set(noticeAtom, null)
+  set(previewAtom, null)
+  const seq = ++loadSeq
+
+  try {
+    const hostInfo = await plugin.request('botConfig.listHosts', undefined, {
+      timeoutMs: REQUEST_TIMEOUT_MS,
+    })
+    if (seq !== loadSeq) {
+      return
+    }
+    set(hostsAtom, hostInfo.hosts)
+    hostsLoaded = true
+
+    const targetHostId = hostInfo.hosts.some((h) => h.hostId === currentHostId)
+      ? currentHostId
+      : (pickDefaultHostForNonBot(hostInfo.hosts) ?? hostInfo.selectedHostId ?? '')
+    if (!targetHostId) {
+      set(selectedHostIdAtom, '')
+      set(errorAtom, { kind: 'connection', message: UI.noHostAvailable })
+      return
     }
     set(selectedHostIdAtom, targetHostId)
     const res = await plugin.request(
@@ -277,16 +554,28 @@ async function loadSnapshot(hostIdOverride?: string): Promise<void> {
       { hostId: targetHostId },
       { timeoutMs: REQUEST_TIMEOUT_MS },
     )
+    if (seq !== loadSeq) {
+      return
+    }
     if (!res.ok) {
       set(errorAtom, apiErrorToPanelError(res))
       return
     }
-    set(snapshotAtom, res)
-    hydrateDraftsFromSnapshot(res)
+    applySnapshotForCurrentContext(targetHostId, res)
   } catch (err) {
-    set(errorAtom, { kind: 'connection', message: formatUnknownError(err) })
+    if (seq === loadSeq) {
+      set(errorAtom, { kind: 'connection', message: formatUnknownError(err) })
+    }
   } finally {
-    set(phaseAtom, 'idle')
+    if (seq === loadSeq) {
+      set(phaseAtom, 'idle')
+      set(initializedAtom, true)
+      const next = pendingHostLoad
+      pendingHostLoad = null
+      if (next) {
+        void fetchSnapshotForHost(next.hostId, next)
+      }
+    }
   }
 }
 
@@ -349,8 +638,7 @@ async function confirmSave(): Promise<void> {
       set(errorAtom, apiErrorToPanelError(res))
       return
     }
-    set(snapshotAtom, res.snapshot)
-    hydrateDraftsFromSnapshot(res.snapshot)
+    applySnapshotForCurrentContext(hostId, res.snapshot)
     set(previewAtom, null)
     set(noticeAtom, UI.saveSuccess(res.path, res.action))
   } catch (err) {
@@ -360,67 +648,88 @@ async function confirmSave(): Promise<void> {
   }
 }
 
-function AgentSpecRow(props: {
+function ActionBar(props: {
+  busy: boolean
+  onReset: () => void
+  onPreview: () => void
+}) {
+  const { busy, onReset, onPreview } = props
+  return (
+    <Row justify="end" gap="xs">
+      <Button variant="ghost" size="sm" disabled={busy} onPress={onReset}>
+        {UI.resetButton}
+      </Button>
+      <Button variant="solid" tone="accent" size="sm" disabled={busy} onPress={onPreview}>
+        {UI.previewButton}
+      </Button>
+    </Row>
+  )
+}
+
+function ModelEffortControls(props: {
   snapshot: Snapshot
   agent: string
   spec: ModelSpec
+  modelLabel: string
+  effortLabel: string
   disabled: boolean
-  onChangeSpec: (next: ModelSpec) => void
-  onRemove: () => void
+  includeInherit?: boolean
+  onChangeSpec: (next: ModelSpec | null) => void
 }) {
-  const { snapshot, agent, spec, disabled, onChangeSpec, onRemove } = props
+  const {
+    snapshot,
+    agent,
+    spec,
+    modelLabel,
+    effortLabel,
+    disabled,
+    includeInherit = false,
+    onChangeSpec,
+  } = props
   const entry = snapshot.catalog[agent]
-  const modelState = buildCatalogModelOptions(entry, spec.model, {
+  const modelState = buildCatalogModelOptions(entry, spec.model || null, {
     formatCurrentValue: UI.currentValueOption,
     defaultModelSuffix: UI.defaultModelSuffix,
   })
-  const effortState = buildEffortOptions(entry, spec.model, spec.effort, {
-    formatCurrentValue: UI.currentValueOption,
-    effortUnsetLabel: UI.effortUnset,
-  })
+  const options = includeInherit
+    ? [{ value: INHERIT_MODEL_VALUE, label: UI.inheritOption }, ...modelState.options]
+    : modelState.options
+  const isInherited = includeInherit && !spec.model
+  const effortState = isInherited
+    ? { visible: false, options: [], hasUnknownCurrent: false, defaultEffort: null }
+    : buildEffortOptions(entry, spec.model, spec.effort, {
+        formatCurrentValue: UI.currentValueOption,
+        effortUnsetLabel: UI.effortUnset,
+      })
 
   return (
-    <Box border radius="md" padding="sm" gap="xs">
-      <Row justify="between" align="center" gap="xs">
-        <Row gap="xs" align="center">
-          <Text weight="semibold">{agent}</Text>
-          {modelState.hasUnknownCurrent || effortState.hasUnknownCurrent ? (
-            <Badge tone="warning">{UI.unknownValueBadge}</Badge>
-          ) : null}
-        </Row>
-        <IconButton
-          icon="delete"
-          label={`${agent} ${UI.removeAgent}`}
-          tooltip={UI.removeAgent}
-          size="xs"
-          variant="ghost"
-          tone="danger"
-          disabled={disabled}
-          onPress={onRemove}
-        />
-      </Row>
+    <Stack gap="xs">
       {entry && !entry.ok ? (
         <Callout tone="warning" icon="warning">
           {UI.catalogUnavailable(agent, entry.error)}
         </Callout>
       ) : null}
-      <Field label={UI.modelSelectLabel(agent)}>
-        <Select
-          label={UI.modelSelectLabel(agent)}
-          labelHidden
-          value={spec.model}
-          placeholder={UI.noModelSelected}
-          options={modelState.options}
-          disabled={disabled || modelState.options.length === 0}
-          onChange={(nextModel) => {
-            onChangeSpec(nextSpecForModelChange(snapshot, agent, spec.effort, nextModel))
-          }}
-        />
-      </Field>
-      {effortState.visible ? (
-        <Field label={UI.effortSelectLabel(agent)}>
+      <Row gap="xs" align="center" wrap>
+        <Box grow>
           <Select
-            label={UI.effortSelectLabel(agent)}
+            label={modelLabel}
+            labelHidden
+            value={isInherited ? INHERIT_MODEL_VALUE : spec.model}
+            placeholder={UI.noModelSelected}
+            options={options}
+            disabled={disabled || options.length === 0}
+            onChange={(nextModel) => {
+              if (includeInherit && nextModel === INHERIT_MODEL_VALUE) {
+                onChangeSpec(null)
+                return
+              }
+              onChangeSpec(nextSpecForModelChange(snapshot, agent, spec.effort, nextModel))
+            }}
+          />
+        </Box>
+        {effortState.visible ? (
+          <Select
+            label={effortLabel}
             labelHidden
             value={spec.effort ?? EFFORT_UNSET_VALUE}
             options={effortState.options}
@@ -432,579 +741,576 @@ function AgentSpecRow(props: {
               })
             }}
           />
-        </Field>
-      ) : null}
-    </Box>
+        ) : null}
+        {modelState.hasUnknownCurrent || effortState.hasUnknownCurrent ? (
+          <Badge tone="warning">{UI.unknownValueBadge}</Badge>
+        ) : null}
+      </Row>
+    </Stack>
   )
 }
 
-function AgentMapEditor(props: {
-  snapshot: Snapshot
-  agents: AgentModelsMap
-  addSelection: string
-  emptyText: string
-  disabled: boolean
-  onSelectAddAgent: (agent: string) => void
-  onChangeAgent: (agent: string, spec: ModelSpec) => void
-  onRemoveAgent: (agent: string) => void
-  onAddAgent: (agent: string) => void
-}) {
-  const {
-    snapshot,
-    agents,
-    addSelection,
-    emptyText,
-    disabled,
-    onSelectAddAgent,
-    onChangeAgent,
-    onRemoveAgent,
-    onAddAgent,
-  } = props
-  const currentAgents = Object.keys(agents).sort()
-  const addable = availableAgentsFor(snapshot).filter((a) => !(a in agents))
-  const effectiveAddAgent = addable.includes(addSelection) ? addSelection : (addable[0] ?? '')
-  const canAddSelected = effectiveAddAgent !== '' && defaultSpecForAgent(snapshot.catalog[effectiveAddAgent]) !== null
+function DefaultWorkerSection(props: { snapshot: Snapshot; bot: BotRecord; busy: boolean }) {
+  const { snapshot, bot, busy } = props
+  const botDrafts = read(botDraftsAtom)
+  const draft: BotOverrideDraft = botDrafts[bot.dirName] ?? makeBotDraft(bot)
+  const dirty = isBotOverrideDirty(bot, draft.enabled, draft.agents)
+  const eff = effectiveSummaryParts(bot.effective.default)
+  const agentKey = bot.agent
+  const activeSpec = agentKey ? draft.agents[agentKey] : undefined
+  const fallbackKeys = !agentKey ? Object.keys(draft.agents).sort() : []
 
   return (
     <Stack gap="sm">
-      {currentAgents.length === 0 ? (
-        <Text muted size="sm">
-          {emptyText}
-        </Text>
-      ) : (
-        currentAgents.map((agent) => (
-          <AgentSpecRow
-            snapshot={snapshot}
-            agent={agent}
-            spec={agents[agent]}
-            disabled={disabled}
-            onChangeSpec={(next) => onChangeAgent(agent, next)}
-            onRemove={() => onRemoveAgent(agent)}
-          />
-        ))
-      )}
-      {addable.length > 0 ? (
-        <Row gap="xs" align="end" wrap>
-          <Box grow>
-            <Select
-              label={UI.addAgentSelectLabel}
-              labelHidden
-              value={effectiveAddAgent}
-              options={addable.map((a) => ({ value: a, label: a }))}
-              disabled={disabled}
-              onChange={onSelectAddAgent}
-            />
-          </Box>
-          <Button
-            icon="add"
+      <Text size="xs" weight="semibold" muted>
+        {UI.defaultWorkerHeading}
+      </Text>
+
+      <Box background="muted" radius="md" padding="sm">
+        <Row justify="between" align="center" gap="xs">
+          <Text
             size="sm"
-            variant="outline"
-            disabled={disabled || !canAddSelected}
-            onPress={() => onAddAgent(effectiveAddAgent)}
+            weight="medium"
+            tone={eff.isError ? 'danger' : 'neutral'}
+            truncate
           >
-            {UI.addAgentButton}
-          </Button>
+            {eff.text}
+          </Text>
+          {eff.source ? (
+            <Badge
+              tone={eff.source === 'bot' || eff.source === 'override' ? 'accent' : 'neutral'}
+            >
+              {UI.sourceLabels[eff.source]}
+            </Badge>
+          ) : (
+            <Badge tone="danger">{UI.fileErrorTitle}</Badge>
+          )}
         </Row>
+      </Box>
+
+      {bot.workerModels.error ? (
+        <Callout tone="danger" title={UI.fileErrorTitle} icon="error">
+          {bot.workerModels.error}
+        </Callout>
+      ) : null}
+
+      {bot.agentError ? (
+        <Callout tone="warning" icon="warning">
+          {bot.agentError}
+        </Callout>
+      ) : null}
+
+      <Switch
+        label={UI.overrideSwitchLabel}
+        checked={draft.enabled}
+        disabled={busy}
+        onChange={(checked) => {
+          updateBotDraft(bot.dirName, (prev) => {
+            if (!checked) {
+              return { ...prev, enabled: false }
+            }
+            if (agentKey && !prev.agents[agentKey]) {
+              const initial = defaultSpecForAgent(snapshot.catalog[agentKey])
+              if (initial) {
+                return { enabled: true, agents: { ...prev.agents, [agentKey]: initial } }
+              }
+            }
+            return { ...prev, enabled: true }
+          })
+        }}
+      />
+
+      {draft.enabled ? (
+        agentKey ? (
+          activeSpec ? (
+            <ModelEffortControls
+              snapshot={snapshot}
+              agent={agentKey}
+              spec={activeSpec}
+              modelLabel={UI.modelSelectLabel(agentKey)}
+              effortLabel={UI.effortSelectLabel(agentKey)}
+              disabled={busy}
+              onChangeSpec={(next) => {
+                if (!next) return
+                updateBotDraft(bot.dirName, (prev) => ({
+                  ...prev,
+                  agents: { ...prev.agents, [agentKey]: next },
+                }))
+              }}
+            />
+          ) : (
+            <Callout tone="warning" icon="warning">
+              {UI.catalogUnavailable(agentKey, UI.noModelSet)}
+            </Callout>
+          )
+        ) : fallbackKeys.length === 0 ? (
+          <Callout tone="warning" icon="warning">
+            {UI.botAgentMissing}
+          </Callout>
+        ) : (
+          <Stack gap="xs">
+            {fallbackKeys.map((agent) => (
+              <Stack gap="xs">
+                <Text size="xs" weight="semibold" muted>
+                  {agent}
+                </Text>
+                <ModelEffortControls
+                  snapshot={snapshot}
+                  agent={agent}
+                  spec={draft.agents[agent]}
+                  modelLabel={UI.modelSelectLabel(agent)}
+                  effortLabel={UI.effortSelectLabel(agent)}
+                  disabled={busy}
+                  onChangeSpec={(next) => {
+                    if (!next) return
+                    updateBotDraft(bot.dirName, (prev) => ({
+                      ...prev,
+                      agents: { ...prev.agents, [agent]: next },
+                    }))
+                  }}
+                />
+              </Stack>
+            ))}
+          </Stack>
+        )
+      ) : null}
+
+      {dirty ? (
+        <ActionBar
+          busy={busy}
+          onReset={() => {
+            update(botDraftsAtom, (prev) => ({ ...prev, [bot.dirName]: makeBotDraft(bot) }))
+            clearPreviewIfTarget(
+              (payload) =>
+                payload.target.kind === 'bot_worker_models' &&
+                payload.target.botDir === bot.dirName,
+            )
+          }}
+          onPreview={() => {
+            const latest = read(botDraftsAtom)[bot.dirName] ?? makeBotDraft(bot)
+            void requestPreview(
+              buildBotOverridePayload(
+                bot.dirName,
+                bot.workerModels.sha256,
+                latest.enabled,
+                latest.agents,
+              ),
+            )
+          }}
+        />
       ) : null}
     </Stack>
   )
 }
 
-function addDefaultEntry(
-  snapshot: Snapshot,
-  prev: AgentModelsMap,
-  agent: string,
-): AgentModelsMap {
-  if (!agent || agent in prev) {
-    return prev
-  }
-  const spec = defaultSpecForAgent(snapshot.catalog[agent])
-  if (!spec) {
-    return prev
-  }
-  return { ...prev, [agent]: spec }
-}
+function EditableAutomationBlock(props: {
+  snapshot: Snapshot
+  bot: BotRecord
+  automation: AutomationEntry
+  busy: boolean
+}) {
+  const { snapshot, bot, automation, busy } = props
+  const autoDrafts = read(automationDraftsAtom)
+  const addEventSelections = read(addEventSelectionsAtom)
+  const key = automationDraftKey(bot.dirName, automation.name)
+  const draft: AutomationWorkerModels = autoDrafts[key] ?? cloneAutomationModels(automation.workerModels)
+  const dirty = isAutomationDraftDirty(automation.workerModels, draft, automation.supportsByEvent)
+  const agentKey = bot.agent ?? Object.keys(draft.default)[0] ?? null
+  const effDefault = effectiveSummaryParts(bot.effective.automations[automation.name]?.default)
 
-function WorkersTab(props: { snapshot: Snapshot; busy: boolean }) {
-  const { snapshot, busy } = props
-  const globalDraft = read(globalDraftAtom)
-  const addGlobalAgent = read(addGlobalAgentAtom)
-  const selectedBotDir = read(selectedBotDirAtom)
-  const botDrafts = read(botDraftsAtom)
-  const addBotAgent = read(addBotAgentAtom)
+  const currentDefaultSpec: ModelSpec =
+    (agentKey ? draft.default[agentKey] : undefined) ?? { model: '', effort: null }
 
-  const selectedBot: BotRecord | undefined =
-    snapshot.bots.find((b) => b.dirName === selectedBotDir) ?? snapshot.bots[0]
-  const activeBotDraft: BotOverrideDraft = selectedBot
-    ? (botDrafts[selectedBot.dirName] ?? { enabled: false, agents: {} })
-    : { enabled: false, agents: {} }
+  const draftEvents = Object.keys(draft.by_event ?? {}).sort()
+  const addableEvents = automation.supportsByEvent
+    ? automation.supportedEvents.filter((ev) => !draftEvents.includes(ev))
+    : []
+  const selectedAddEvent = addEventSelections[key] ?? ''
+  const effectiveAddEvent = addableEvents.includes(selectedAddEvent)
+    ? selectedAddEvent
+    : (addableEvents[0] ?? '')
+  const canAddEvent =
+    effectiveAddEvent !== '' &&
+    agentKey !== null &&
+    defaultSpecForAgent(snapshot.catalog[agentKey]) !== null
 
   return (
-    <Stack gap="md">
-      <Card title={UI.globalSectionTitle} description={UI.globalSectionDesc}>
+    <Box border radius="md" padding="sm" gap="sm">
+      <Row justify="between" align="center" gap="xs">
+        <Text size="sm" weight="semibold">
+          {automation.name}
+        </Text>
+        <Badge tone={effDefault.isError ? 'danger' : 'neutral'}>{effDefault.text}</Badge>
+      </Row>
+
+      {automation.error ? (
+        <Callout tone="danger" title={UI.fileErrorTitle} icon="error">
+          {automation.error}
+        </Callout>
+      ) : null}
+
+      {agentKey ? (
+        <ModelEffortControls
+          snapshot={snapshot}
+          agent={agentKey}
+          spec={currentDefaultSpec}
+          modelLabel={UI.automationDefaultModelSelectLabel(automation.name)}
+          effortLabel={UI.automationDefaultEffortSelectLabel(automation.name)}
+          disabled={busy}
+          includeInherit
+          onChangeSpec={(next) => {
+            updateAutomationDraft(bot.dirName, automation.name, (prev) => {
+              const nextDefault = cloneAgentMap(prev.default)
+              if (next === null) {
+                delete nextDefault[agentKey]
+              } else {
+                nextDefault[agentKey] = next
+              }
+              return { ...prev, default: nextDefault }
+            })
+          }}
+        />
+      ) : (
+        <Text size="xs" muted>
+          {UI.botAgentMissing}
+        </Text>
+      )}
+
+      {automation.supportsByEvent ? (
+        <Stack gap="xs">
+          {draftEvents.map((ev) => {
+            const evAgents = draft.by_event?.[ev] ?? {}
+            const evAgentKey = agentKey ?? Object.keys(evAgents)[0] ?? null
+            const evSpec = evAgentKey ? evAgents[evAgentKey] : undefined
+            const evEntry = evAgentKey ? snapshot.catalog[evAgentKey] : undefined
+            const evModelState = evAgentKey
+              ? buildCatalogModelOptions(evEntry, evSpec?.model || null, {
+                  formatCurrentValue: UI.currentValueOption,
+                  defaultModelSuffix: UI.defaultModelSuffix,
+                })
+              : null
+            const evEffortState =
+              evAgentKey && evSpec?.model
+                ? buildEffortOptions(evEntry, evSpec.model, evSpec.effort, {
+                    formatCurrentValue: UI.currentValueOption,
+                    effortUnsetLabel: UI.effortUnset,
+                  })
+                : null
+
+            return (
+              <Row gap="xs" align="center" wrap>
+                <Badge tone="neutral">{ev}</Badge>
+                {evAgentKey && evModelState ? (
+                  <Box grow>
+                    <Select
+                      label={UI.eventModelSelectLabel(ev)}
+                      labelHidden
+                      value={evSpec?.model ?? ''}
+                      placeholder={UI.noModelSelected}
+                      options={evModelState.options}
+                      disabled={busy || evModelState.options.length === 0}
+                      onChange={(nextModel) => {
+                        const nextSpec = nextSpecForModelChange(
+                          snapshot,
+                          evAgentKey,
+                          evSpec?.effort ?? null,
+                          nextModel,
+                        )
+                        updateAutomationDraft(bot.dirName, automation.name, (prev) => ({
+                          ...prev,
+                          by_event: {
+                            ...(prev.by_event ?? {}),
+                            [ev]: { ...(prev.by_event?.[ev] ?? {}), [evAgentKey]: nextSpec },
+                          },
+                        }))
+                      }}
+                    />
+                  </Box>
+                ) : null}
+                {evAgentKey && evSpec?.model && evEffortState?.visible ? (
+                  <Select
+                    label={UI.eventEffortSelectLabel(ev)}
+                    labelHidden
+                    value={evSpec.effort ?? EFFORT_UNSET_VALUE}
+                    options={evEffortState.options}
+                    disabled={busy}
+                    onChange={(nextEffort) => {
+                      updateAutomationDraft(bot.dirName, automation.name, (prev) => ({
+                        ...prev,
+                        by_event: {
+                          ...(prev.by_event ?? {}),
+                          [ev]: {
+                            ...(prev.by_event?.[ev] ?? {}),
+                            [evAgentKey]: {
+                              model: evSpec.model,
+                              effort: nextEffort === EFFORT_UNSET_VALUE ? null : nextEffort,
+                            },
+                          },
+                        },
+                      }))
+                    }}
+                  />
+                ) : null}
+                <IconButton
+                  icon="delete"
+                  label={UI.removeEventLabel(ev)}
+                  tooltip={UI.removeEventLabel(ev)}
+                  variant="ghost"
+                  size="xs"
+                  tone="danger"
+                  disabled={busy}
+                  onPress={() => {
+                    updateAutomationDraft(bot.dirName, automation.name, (prev) => {
+                      const nextByEvent = { ...(prev.by_event ?? {}) }
+                      delete nextByEvent[ev]
+                      return { ...prev, by_event: nextByEvent }
+                    })
+                  }}
+                />
+              </Row>
+            )
+          })}
+
+          {addableEvents.length > 0 ? (
+            <Row gap="xs" align="center">
+              <Box grow>
+                <Select
+                  label={UI.addEventSelectLabel}
+                  labelHidden
+                  value={effectiveAddEvent}
+                  options={addableEvents.map((ev) => ({ value: ev, label: ev }))}
+                  disabled={busy}
+                  onChange={(val) => {
+                    update(addEventSelectionsAtom, (prev) => ({ ...prev, [key]: val }))
+                  }}
+                />
+              </Box>
+              <Button
+                icon="add"
+                size="xs"
+                variant="outline"
+                disabled={busy || !canAddEvent}
+                onPress={() => {
+                  if (!agentKey) return
+                  const spec = defaultSpecForAgent(snapshot.catalog[agentKey])
+                  if (!spec) return
+                  updateAutomationDraft(bot.dirName, automation.name, (prev) => ({
+                    ...prev,
+                    by_event: {
+                      ...(prev.by_event ?? {}),
+                      [effectiveAddEvent]: {
+                        ...(prev.by_event?.[effectiveAddEvent] ?? {}),
+                        [agentKey]: spec,
+                      },
+                    },
+                  }))
+                }}
+              >
+                {UI.addEventButton}
+              </Button>
+            </Row>
+          ) : null}
+        </Stack>
+      ) : null}
+
+      {dirty ? (
+        <ActionBar
+          busy={busy}
+          onReset={() => {
+            update(automationDraftsAtom, (prev) => ({
+              ...prev,
+              [key]: cloneAutomationModels(automation.workerModels),
+            }))
+            clearPreviewIfTarget(
+              (payload) =>
+                payload.target.kind === 'automation_worker_models' &&
+                payload.target.botDir === bot.dirName &&
+                payload.target.automation === automation.name,
+            )
+          }}
+          onPreview={() => {
+            const latest =
+              read(automationDraftsAtom)[key] ?? cloneAutomationModels(automation.workerModels)
+            void requestPreview(
+              buildAutomationPayload(
+                bot.dirName,
+                automation.name,
+                automation.sha256,
+                automation.supportsByEvent,
+                latest,
+              ),
+            )
+          }}
+        />
+      ) : null}
+    </Box>
+  )
+}
+
+function AutomationsSection(props: { snapshot: Snapshot; bot: BotRecord; busy: boolean }) {
+  const { snapshot, bot, busy } = props
+  if (bot.automations.length === 0) {
+    return null
+  }
+
+  return (
+    <Stack gap="sm">
+      <Separator />
+      <Text size="xs" weight="semibold" muted>
+        {UI.automationsHeading}
+      </Text>
+      {bot.automations.map((auto) =>
+        auto.supportsWorkerModels ? (
+          <EditableAutomationBlock
+            snapshot={snapshot}
+            bot={bot}
+            automation={auto}
+            busy={busy}
+          />
+        ) : (
+          <Stack gap="xs">
+            <Row justify="between" align="center" gap="xs">
+              <Text size="sm">{auto.name}</Text>
+              <Text size="xs" muted>
+                {UI.automationNoModelConfig}
+              </Text>
+            </Row>
+            {auto.error ? (
+              <Callout tone="danger" title={UI.fileErrorTitle} icon="error">
+                {auto.error}
+              </Callout>
+            ) : null}
+          </Stack>
+        ),
+      )}
+    </Stack>
+  )
+}
+
+function GlobalDefaultsSection(props: { snapshot: Snapshot; busy: boolean }) {
+  const { snapshot, busy } = props
+  const globalDraft = read(globalDraftAtom)
+  const addAgentSelection = read(addGlobalAgentAtom)
+  const isOpen = read(globalOpenAtom)
+  const dirty = !areAgentMapsEqual(snapshot.globalWorkerModels.agents, globalDraft)
+  const currentAgents = Object.keys(globalDraft).sort()
+  const addable = availableAgentsFor(snapshot).filter((a) => !(a in globalDraft))
+  const effectiveAddAgent = addable.includes(addAgentSelection)
+    ? addAgentSelection
+    : (addable[0] ?? '')
+  const canAddSelected =
+    effectiveAddAgent !== '' && defaultSpecForAgent(snapshot.catalog[effectiveAddAgent]) !== null
+  const summary = formatGlobalSummary(snapshot.globalWorkerModels.agents, UI.globalEmpty)
+
+  return (
+    <Stack gap="sm">
+      <Separator />
+      <Collapsible
+        title={UI.globalSectionTitle}
+        description={summary}
+        open={isOpen}
+        onChange={(nextOpen) => set(globalOpenAtom, nextOpen)}
+      >
         <Stack gap="sm">
           {snapshot.globalWorkerModels.error ? (
             <Callout tone="danger" title={UI.fileErrorTitle} icon="error">
               {snapshot.globalWorkerModels.error}
             </Callout>
           ) : null}
-          <AgentMapEditor
-            snapshot={snapshot}
-            agents={globalDraft}
-            addSelection={addGlobalAgent}
-            emptyText={UI.globalEmpty}
-            disabled={busy}
-            onSelectAddAgent={(val) => set(addGlobalAgentAtom, val)}
-            onChangeAgent={(agent, spec) => {
-              update(globalDraftAtom, (prev) => ({ ...prev, [agent]: spec }))
-            }}
-            onRemoveAgent={(agent) => {
-              update(globalDraftAtom, (prev) => {
-                const next = cloneAgentMap(prev)
-                delete next[agent]
-                return next
-              })
-            }}
-            onAddAgent={(agent) => {
-              update(globalDraftAtom, (prev) => addDefaultEntry(snapshot, prev, agent))
-            }}
-          />
-          <Row justify="end">
-            <Button
-              variant="solid"
-              tone="accent"
-              size="sm"
-              disabled={busy}
-              onPress={() => {
+
+          {currentAgents.length === 0 ? (
+            <Text size="sm" muted>
+              {UI.globalEmpty}
+            </Text>
+          ) : (
+            currentAgents.map((agent) => (
+              <Box background="muted" radius="sm" padding="xs" gap="xs">
+                <Row justify="between" align="center" gap="xs">
+                  <Text size="xs" weight="semibold">
+                    {agent}
+                  </Text>
+                  <IconButton
+                    icon="delete"
+                    label={`${agent} ${UI.removeAgent}`}
+                    tooltip={UI.removeAgent}
+                    size="xs"
+                    variant="ghost"
+                    tone="danger"
+                    disabled={busy}
+                    onPress={() => {
+                      update(globalDraftAtom, (prev) => {
+                        const next = cloneAgentMap(prev)
+                        delete next[agent]
+                        return next
+                      })
+                    }}
+                  />
+                </Row>
+                <ModelEffortControls
+                  snapshot={snapshot}
+                  agent={agent}
+                  spec={globalDraft[agent]}
+                  modelLabel={UI.modelSelectLabel(agent)}
+                  effortLabel={UI.effortSelectLabel(agent)}
+                  disabled={busy}
+                  onChangeSpec={(next) => {
+                    if (!next) return
+                    update(globalDraftAtom, (prev) => ({ ...prev, [agent]: next }))
+                  }}
+                />
+              </Box>
+            ))
+          )}
+
+          {addable.length > 0 ? (
+            <Row gap="xs" align="center">
+              <Box grow>
+                <Select
+                  label={UI.addAgentSelectLabel}
+                  labelHidden
+                  value={effectiveAddAgent}
+                  options={addable.map((a) => ({ value: a, label: a }))}
+                  disabled={busy}
+                  onChange={(val) => set(addGlobalAgentAtom, val)}
+                />
+              </Box>
+              <Button
+                icon="add"
+                size="xs"
+                variant="outline"
+                disabled={busy || !canAddSelected}
+                onPress={() => {
+                  update(globalDraftAtom, (prev) =>
+                    addDefaultEntry(snapshot, prev, effectiveAddAgent),
+                  )
+                }}
+              >
+                {UI.addAgentButton}
+              </Button>
+            </Row>
+          ) : null}
+
+          {dirty ? (
+            <ActionBar
+              busy={busy}
+              onReset={() => {
+                set(globalDraftAtom, cloneAgentMap(snapshot.globalWorkerModels.agents))
+                clearPreviewIfTarget((payload) => payload.target.kind === 'global_worker_models')
+              }}
+              onPreview={() => {
                 void requestPreview(
                   buildGlobalPayload(snapshot.globalWorkerModels.sha256, read(globalDraftAtom)),
                 )
               }}
-            >
-              {UI.previewButton}
-            </Button>
-          </Row>
-        </Stack>
-      </Card>
-
-      <Card title={UI.botOverrideTitle}>
-        {snapshot.bots.length === 0 ? (
-          <Text muted size="sm">
-            {UI.emptyBots}
-          </Text>
-        ) : selectedBot ? (
-          <Stack gap="sm">
-            <Field label={UI.botSelectLabel}>
-              <Select
-                label={UI.botSelectLabel}
-                labelHidden
-                value={selectedBot.dirName}
-                placeholder={UI.botSelectPlaceholder}
-                options={snapshot.bots.map((b) => ({
-                  value: b.dirName,
-                  label: b.agent ? `${b.name} (${b.agent})` : b.name,
-                }))}
-                disabled={busy}
-                onChange={(val) => {
-                  set(selectedBotDirAtom, val)
-                  const nextBot = snapshot.bots.find((b) => b.dirName === val)
-                  const firstEditable = nextBot?.automations.find((a) => a.supportsWorkerModels)
-                  set(selectedAutomationAtom, firstEditable?.name ?? '')
-                }}
-              />
-            </Field>
-            {selectedBot.workerModels.error ? (
-              <Callout tone="danger" title={UI.fileErrorTitle} icon="error">
-                {selectedBot.workerModels.error}
-              </Callout>
-            ) : null}
-            <Switch
-              label={UI.overrideSwitchLabel}
-              checked={activeBotDraft.enabled}
-              disabled={busy}
-              onChange={(checked) => {
-                updateSelectedBotDraft(selectedBot.dirName, (prev) => {
-                  if (!checked) {
-                    return { ...prev, enabled: false }
-                  }
-                  const hasAgents = Object.keys(prev.agents).length > 0
-                  if (!hasAgents && selectedBot.agent) {
-                    const initial = defaultSpecForAgent(snapshot.catalog[selectedBot.agent])
-                    if (initial) {
-                      return { enabled: true, agents: { [selectedBot.agent]: initial } }
-                    }
-                  }
-                  return { ...prev, enabled: true }
-                })
-              }}
             />
-            <Text muted size="xs">
-              {activeBotDraft.enabled ? UI.overrideOnDesc : UI.overrideOffDesc}
-            </Text>
-            {activeBotDraft.enabled ? (
-              <AgentMapEditor
-                snapshot={snapshot}
-                agents={activeBotDraft.agents}
-                addSelection={addBotAgent}
-                emptyText={UI.globalEmpty}
-                disabled={busy}
-                onSelectAddAgent={(val) => set(addBotAgentAtom, val)}
-                onChangeAgent={(agent, spec) => {
-                  updateSelectedBotDraft(selectedBot.dirName, (prev) => ({
-                    ...prev,
-                    agents: { ...prev.agents, [agent]: spec },
-                  }))
-                }}
-                onRemoveAgent={(agent) => {
-                  updateSelectedBotDraft(selectedBot.dirName, (prev) => {
-                    const next = cloneAgentMap(prev.agents)
-                    delete next[agent]
-                    return { ...prev, agents: next }
-                  })
-                }}
-                onAddAgent={(agent) => {
-                  updateSelectedBotDraft(selectedBot.dirName, (prev) => ({
-                    ...prev,
-                    agents: addDefaultEntry(snapshot, prev.agents, agent),
-                  }))
-                }}
-              />
-            ) : null}
-            <Row justify="end">
-              <Button
-                variant="solid"
-                tone="accent"
-                size="sm"
-                disabled={busy}
-                onPress={() => {
-                  const latest = read(botDraftsAtom)[selectedBot.dirName] ?? { enabled: false, agents: {} }
-                  void requestPreview(
-                    buildBotOverridePayload(
-                      selectedBot.dirName,
-                      selectedBot.workerModels.sha256,
-                      latest.enabled,
-                      latest.agents,
-                    ),
-                  )
-                }}
-              >
-                {UI.previewButton}
-              </Button>
-            </Row>
-          </Stack>
-        ) : null}
-      </Card>
-
-      <Card title={UI.effectiveTitle}>
-        {snapshot.bots.length === 0 ? (
-          <Text muted size="sm">
-            {UI.effectiveEmpty}
-          </Text>
-        ) : (
-          <Stack gap="xs">
-            {snapshot.bots.map((bot) => {
-              const eff = getEffectiveText(bot.effective.default)
-              const source = 'source' in bot.effective.default ? bot.effective.default.source : null
-              return (
-                <Box border radius="sm" padding="xs" gap="xs">
-                  <Row justify="between" align="center" gap="xs">
-                    <Text weight="medium" size="sm">
-                      {bot.name}
-                    </Text>
-                    {source ? (
-                      <Badge tone={source === 'bot' ? 'accent' : source === 'global' ? 'success' : 'neutral'}>
-                        {UI.sourceLabels[source]}
-                      </Badge>
-                    ) : (
-                      <Badge tone="danger">{UI.fileErrorTitle}</Badge>
-                    )}
-                  </Row>
-                  <Text size="xs" muted={!eff.isError} tone={eff.isError ? 'danger' : 'neutral'}>
-                    {eff.label}
-                  </Text>
-                </Box>
-              )
-            })}
-          </Stack>
-        )}
-      </Card>
+          ) : null}
+        </Stack>
+      </Collapsible>
     </Stack>
   )
 }
 
-function AutomationsTab(props: { snapshot: Snapshot; busy: boolean }) {
-  const { snapshot, busy } = props
-  const selectedBotDir = read(selectedBotDirAtom)
-  const selectedAutoName = read(selectedAutomationAtom)
-  const autoDrafts = read(automationDraftsAtom)
-  const addAutoDefaultAgent = read(addAutoDefaultAgentAtom)
-  const addAutoEvent = read(addAutoEventAtom)
-  const addAutoEventAgents = read(addAutoEventAgentAtom)
-
-  const selectedBot = snapshot.bots.find((b) => b.dirName === selectedBotDir) ?? snapshot.bots[0]
-  if (!selectedBot) {
-    return (
-      <EmptyState title={UI.emptyBots} icon="bot" />
-    )
-  }
-
-  const editableAutos = selectedBot.automations.filter((a) => a.supportsWorkerModels)
-  const activeAuto: AutomationEntry | undefined =
-    editableAutos.find((a) => a.name === selectedAutoName) ?? editableAutos[0]
-  const draft: AutomationWorkerModels = activeAuto
-    ? (autoDrafts[automationDraftKey(selectedBot.dirName, activeAuto.name)] ?? { default: {}, by_event: {} })
-    : { default: {}, by_event: {} }
-
-  const draftEvents = Object.keys(draft.by_event ?? {}).sort()
-  const addableEvents = activeAuto
-    ? activeAuto.supportedEvents.filter((ev) => !draftEvents.includes(ev))
-    : []
-  const effectiveAddEvent = addableEvents.includes(addAutoEvent) ? addAutoEvent : (addableEvents[0] ?? '')
-
-  return (
-    <Stack gap="md">
-      <Field label={UI.botSelectLabel}>
-        <Select
-          label={UI.botSelectLabel}
-          labelHidden
-          value={selectedBot.dirName}
-          options={snapshot.bots.map((b) => ({
-            value: b.dirName,
-            label: b.agent ? `${b.name} (${b.agent})` : b.name,
-          }))}
-          disabled={busy}
-          onChange={(val) => {
-            set(selectedBotDirAtom, val)
-            const nextBot = snapshot.bots.find((b) => b.dirName === val)
-            const firstEditable = nextBot?.automations.find((a) => a.supportsWorkerModels)
-            set(selectedAutomationAtom, firstEditable?.name ?? '')
-          }}
-        />
-      </Field>
-
-      <Card title={UI.automationListTitle}>
-        {selectedBot.automations.length === 0 ? (
-          <Text muted size="sm">
-            {UI.automationEmpty}
-          </Text>
-        ) : (
-          <Stack gap="xs">
-            {selectedBot.automations.map((auto) => (
-              <Box border radius="sm" padding="xs" gap="xs">
-                <Row justify="between" align="center" gap="xs">
-                  <Text weight="medium" size="sm">
-                    {auto.name}
-                  </Text>
-                  <Badge tone={auto.supportsWorkerModels ? 'accent' : 'neutral'}>
-                    {auto.supportsWorkerModels ? UI.automationEditableBadge : UI.automationReadOnlyBadge}
-                  </Badge>
-                </Row>
-                <Text muted size="xs">
-                  {auto.fileName}
-                  {!auto.supportsWorkerModels ? ` — ${UI.automationReadOnlyDesc}` : ''}
-                </Text>
-                {auto.error ? (
-                  <Text tone="danger" size="xs">
-                    {auto.error}
-                  </Text>
-                ) : null}
-              </Box>
-            ))}
-          </Stack>
-        )}
-      </Card>
-
-      {activeAuto ? (
-        <Card title={activeAuto.name} description={activeAuto.fileName}>
-          <Stack gap="md">
-            {editableAutos.length > 1 ? (
-              <Field label={UI.automationSelectLabel}>
-                <Select
-                  label={UI.automationSelectLabel}
-                  labelHidden
-                  value={activeAuto.name}
-                  options={editableAutos.map((a) => ({ value: a.name, label: a.name }))}
-                  disabled={busy}
-                  onChange={(val) => set(selectedAutomationAtom, val)}
-                />
-              </Field>
-            ) : null}
-            {activeAuto.error ? (
-              <Callout tone="danger" title={UI.fileErrorTitle} icon="error">
-                {activeAuto.error}
-              </Callout>
-            ) : null}
-
-            <Stack gap="sm">
-              <Heading level={3}>{UI.automationDefaultTitle}</Heading>
-              <AgentMapEditor
-                snapshot={snapshot}
-                agents={draft.default}
-                addSelection={addAutoDefaultAgent}
-                emptyText={UI.automationDefaultEmpty}
-                disabled={busy}
-                onSelectAddAgent={(val) => set(addAutoDefaultAgentAtom, val)}
-                onChangeAgent={(agent, spec) => {
-                  updateAutomationDraft(selectedBot.dirName, activeAuto.name, (prev) => ({
-                    ...prev,
-                    default: { ...prev.default, [agent]: spec },
-                  }))
-                }}
-                onRemoveAgent={(agent) => {
-                  updateAutomationDraft(selectedBot.dirName, activeAuto.name, (prev) => {
-                    const next = cloneAgentMap(prev.default)
-                    delete next[agent]
-                    return { ...prev, default: next }
-                  })
-                }}
-                onAddAgent={(agent) => {
-                  updateAutomationDraft(selectedBot.dirName, activeAuto.name, (prev) => ({
-                    ...prev,
-                    default: addDefaultEntry(snapshot, prev.default, agent),
-                  }))
-                }}
-              />
-            </Stack>
-
-            {activeAuto.supportsByEvent ? (
-              <Stack gap="sm">
-                <Separator />
-                <Heading level={3}>{UI.automationByEventTitle}</Heading>
-                {draftEvents.length === 0 ? (
-                  <Text muted size="sm">
-                    {UI.automationByEventEmpty}
-                  </Text>
-                ) : (
-                  draftEvents.map((ev) => {
-                    const evAgents = draft.by_event?.[ev] ?? {}
-                    const evAgentSelection = addAutoEventAgents[ev] ?? ''
-                    return (
-                      <Collapsible title={ev} defaultOpen>
-                        <Stack gap="sm">
-                          <AgentMapEditor
-                            snapshot={snapshot}
-                            agents={evAgents}
-                            addSelection={evAgentSelection}
-                            emptyText={UI.eventEntryEmpty}
-                            disabled={busy}
-                            onSelectAddAgent={(val) => {
-                              update(addAutoEventAgentAtom, (prev) => ({ ...prev, [ev]: val }))
-                            }}
-                            onChangeAgent={(agent, spec) => {
-                              updateAutomationDraft(selectedBot.dirName, activeAuto.name, (prev) => ({
-                                ...prev,
-                                by_event: {
-                                  ...(prev.by_event ?? {}),
-                                  [ev]: { ...(prev.by_event?.[ev] ?? {}), [agent]: spec },
-                                },
-                              }))
-                            }}
-                            onRemoveAgent={(agent) => {
-                              updateAutomationDraft(selectedBot.dirName, activeAuto.name, (prev) => {
-                                const nextEv = cloneAgentMap(prev.by_event?.[ev] ?? {})
-                                delete nextEv[agent]
-                                return {
-                                  ...prev,
-                                  by_event: { ...(prev.by_event ?? {}), [ev]: nextEv },
-                                }
-                              })
-                            }}
-                            onAddAgent={(agent) => {
-                              updateAutomationDraft(selectedBot.dirName, activeAuto.name, (prev) => ({
-                                ...prev,
-                                by_event: {
-                                  ...(prev.by_event ?? {}),
-                                  [ev]: addDefaultEntry(snapshot, prev.by_event?.[ev] ?? {}, agent),
-                                },
-                              }))
-                            }}
-                          />
-                          <Row justify="end">
-                            <Button
-                              variant="ghost"
-                              tone="danger"
-                              size="xs"
-                              icon="delete"
-                              disabled={busy}
-                              onPress={() => {
-                                updateAutomationDraft(selectedBot.dirName, activeAuto.name, (prev) => {
-                                  const nextByEvent = { ...(prev.by_event ?? {}) }
-                                  delete nextByEvent[ev]
-                                  return { ...prev, by_event: nextByEvent }
-                                })
-                              }}
-                            >
-                              {UI.removeEventButton}
-                            </Button>
-                          </Row>
-                        </Stack>
-                      </Collapsible>
-                    )
-                  })
-                )}
-                {addableEvents.length > 0 ? (
-                  <Row gap="xs" align="end" wrap>
-                    <Box grow>
-                      <Select
-                        label={UI.addEventSelectLabel}
-                        labelHidden
-                        value={effectiveAddEvent}
-                        options={addableEvents.map((ev) => ({ value: ev, label: ev }))}
-                        disabled={busy}
-                        onChange={(val) => set(addAutoEventAtom, val)}
-                      />
-                    </Box>
-                    <Button
-                      icon="add"
-                      size="sm"
-                      variant="outline"
-                      disabled={busy || !effectiveAddEvent}
-                      onPress={() => {
-                        updateAutomationDraft(selectedBot.dirName, activeAuto.name, (prev) => ({
-                          ...prev,
-                          by_event: { ...(prev.by_event ?? {}), [effectiveAddEvent]: {} },
-                        }))
-                      }}
-                    >
-                      {UI.addEventButton}
-                    </Button>
-                  </Row>
-                ) : null}
-              </Stack>
-            ) : null}
-
-            <Row justify="end">
-              <Button
-                variant="solid"
-                tone="accent"
-                size="sm"
-                disabled={busy}
-                onPress={() => {
-                  const latestDraft = read(automationDraftsAtom)[
-                    automationDraftKey(selectedBot.dirName, activeAuto.name)
-                  ] ?? { default: {}, by_event: {} }
-                  void requestPreview(
-                    buildAutomationPayload(
-                      selectedBot.dirName,
-                      activeAuto.name,
-                      activeAuto.sha256,
-                      activeAuto.supportsByEvent,
-                      latestDraft,
-                    ),
-                  )
-                }}
-              >
-                {UI.previewButton}
-              </Button>
-            </Row>
-          </Stack>
-        </Card>
-      ) : null}
-    </Stack>
-  )
-}
-
-function PreviewCard(props: { preview: PreviewState; busy: boolean }) {
+function PreviewBlock(props: { preview: PreviewState; busy: boolean }) {
   const { preview, busy } = props
   const { result } = preview
   const actionLabel =
@@ -1019,123 +1325,144 @@ function PreviewCard(props: { preview: PreviewState; busy: boolean }) {
   const displayDiff = truncated ? result.diff.slice(0, DIFF_MAX_CHARS) : result.diff
 
   return (
-    <Card title={UI.previewTitle}>
-      <Stack gap="sm">
-        <Row justify="between" align="center" gap="xs" wrap>
-          <Code>{result.path}</Code>
-          <Badge tone={actionTone}>{actionLabel}</Badge>
-        </Row>
-        {result.changed ? (
-          <Stack gap="xs">
-            <CodeView code={displayDiff} language="diff" label={UI.previewTitle} lineNumbers />
-            {truncated ? (
-              <Text muted size="xs">
-                {UI.previewTruncated}
-              </Text>
-            ) : null}
-          </Stack>
-        ) : (
-          <Text muted size="sm">
-            {UI.previewNoChange}
-          </Text>
-        )}
-        <Row justify="end" gap="xs">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onPress={() => set(previewAtom, null)}
-          >
-            {UI.closePreview}
-          </Button>
-          <Button
-            variant="solid"
-            tone={result.action === 'delete' ? 'danger' : 'success'}
-            size="sm"
-            icon="check"
-            disabled={busy || !result.changed}
-            onPress={() => {
-              void confirmSave()
-            }}
-          >
-            {UI.saveButton}
-          </Button>
-        </Row>
-      </Stack>
-    </Card>
+    <Box border="accent" radius="md" padding="sm" gap="sm">
+      <Row justify="between" align="center" gap="xs" wrap>
+        <Code>{result.path}</Code>
+        <Badge tone={actionTone}>{actionLabel}</Badge>
+      </Row>
+      {result.changed ? (
+        <Stack gap="xs">
+          <CodeView
+            code={displayDiff}
+            language="diff"
+            label={UI.previewTitle}
+            lineNumbers
+            maxHeight="sm"
+          />
+          {truncated ? (
+            <Text muted size="xs">
+              {UI.previewTruncated}
+            </Text>
+          ) : null}
+        </Stack>
+      ) : (
+        <Text muted size="sm">
+          {UI.previewNoChange}
+        </Text>
+      )}
+      <Row justify="end" gap="xs">
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={busy}
+          onPress={() => set(previewAtom, null)}
+        >
+          {UI.cancelButton}
+        </Button>
+        <Button
+          variant="solid"
+          tone={result.action === 'delete' ? 'danger' : 'accent'}
+          size="sm"
+          disabled={busy || !result.changed}
+          onPress={() => {
+            void confirmSave()
+          }}
+        >
+          {UI.saveButton}
+        </Button>
+      </Row>
+    </Box>
   )
 }
 
-export function setup(_ctx: PanelContext): void {
-  void loadSnapshot()
+export function setup(ctx: PanelContext): void {
+  resetRuntimeTracking()
+  const sub = on('workspace.changed', ({ context }) => {
+    void handleWorkspaceContext(context)
+  })
+  ctx.subscriptions.push(sub)
+  void initializePanel()
 }
 
 export default function BotConfigPanel() {
   const phase = read(phaseAtom)
+  const initialized = read(initializedAtom)
   const busy = read(busyAtom)
   const error = read(errorAtom)
   const notice = read(noticeAtom)
   const hosts = read(hostsAtom)
   const selectedHostId = read(selectedHostIdAtom)
-  const snapshot = read(snapshotAtom)
-  const activeTab = read(activeTabAtom)
+  const snapshot = read(activeSnapshotAtom)
+  const selectedBotDir = read(selectedBotDirAtom)
+  const isBotContext = read(isBotContextAtom)
   const preview = read(previewAtom)
 
-  const statusText =
-    phase === 'loading'
-      ? UI.loadingSnapshot
-      : phase === 'previewing'
-        ? UI.loadingPreview
-        : phase === 'saving'
-          ? UI.saving
-          : null
+  const selectedBot =
+    snapshot && snapshot.bots.length > 0
+      ? (snapshot.bots.find((b) => b.dirName === selectedBotDir) ?? snapshot.bots[0])
+      : undefined
+
+  const headerTitle = selectedBot ? selectedBot.name : UI.title
+  const headerHost = selectedHostId ? hostDisplayLabel(selectedHostId, hosts) : ''
 
   return (
     <Box padding="sm" gap="md">
       <Row justify="between" align="center" gap="xs">
-        <Stack gap="none">
-          <Heading level={2}>{UI.title}</Heading>
-          <Text muted size="xs">
-            {UI.subtitle}
-          </Text>
-        </Stack>
-        <IconButton
-          icon="refresh"
-          label={UI.reload}
-          tooltip={UI.reload}
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          onPress={() => {
-            void loadSnapshot()
-          }}
-        />
+        <Row gap="xs" align="center">
+          <Heading level={2}>{headerTitle}</Heading>
+          {selectedBot?.agent ? <Badge tone="neutral">{selectedBot.agent}</Badge> : null}
+        </Row>
+        <Row gap="xs" align="center">
+          {headerHost ? (
+            <Text size="xs" muted>
+              {headerHost}
+            </Text>
+          ) : null}
+          {phase === 'loading' && snapshot !== null ? (
+            <Spinner label={UI.loadingSnapshot} labelHidden />
+          ) : (
+            <IconButton
+              icon="refresh"
+              label={UI.reload}
+              tooltip={UI.reload}
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onPress={() => {
+                void reloadPanel()
+              }}
+            />
+          )}
+        </Row>
       </Row>
 
-      {hosts.length >= 2 ? (
-        <Field label={UI.hostLabel}>
-          <Select
-            label={UI.hostLabel}
-            labelHidden
-            value={selectedHostId}
-            placeholder={UI.hostPlaceholder}
-            options={hosts.map((host) => ({
-              value: host.hostId,
-              label: host.isLocal ? UI.localHostLabel : host.label,
-            }))}
-            disabled={busy}
-            onChange={(val) => {
-              void loadSnapshot(val)
-            }}
-          />
-        </Field>
+      {snapshot && !isBotContext && snapshot.bots.length > 0 && selectedBot ? (
+        <Select
+          label={UI.botSelectLabel}
+          labelHidden
+          value={selectedBot.dirName}
+          placeholder={UI.botSelectPlaceholder}
+          options={snapshot.bots.map((b) => ({
+            value: b.dirName,
+            label: b.agent ? `${b.name} (${b.agent})` : b.name,
+          }))}
+          disabled={busy}
+          onChange={(val) => {
+            set(selectedBotDirAtom, val)
+            set(previewAtom, null)
+            set(noticeAtom, null)
+          }}
+        />
       ) : null}
 
-      {statusText ? (
+      {phase === 'previewing' || phase === 'saving' ? (
         <Row gap="xs" align="center">
-          <Spinner label={statusText} labelHidden />
-          <Text muted size="sm">
-            {statusText}
+          <Spinner
+            label={phase === 'previewing' ? UI.loadingPreview : UI.saving}
+            labelHidden
+          />
+          <Text size="xs" muted>
+            {phase === 'previewing' ? UI.loadingPreview : UI.saving}
           </Text>
         </Row>
       ) : null}
@@ -1162,7 +1489,7 @@ export default function BotConfigPanel() {
                   icon="refresh"
                   disabled={busy}
                   onPress={() => {
-                    void loadSnapshot()
+                    void reloadPanel()
                   }}
                 >
                   {UI.reload}
@@ -1179,10 +1506,16 @@ export default function BotConfigPanel() {
         </Callout>
       ) : null}
 
-      {preview ? <PreviewCard preview={preview} busy={busy} /> : null}
+      {preview ? <PreviewBlock preview={preview} busy={busy} /> : null}
 
       {!snapshot ? (
-        busy ? null : (
+        !initialized || phase === 'loading' ? (
+          <Stack gap="sm">
+            <Skeleton shape="text" lines={1} label={UI.loadingSnapshot} />
+            <Skeleton shape="block" />
+            <Skeleton shape="block" />
+          </Stack>
+        ) : (
           <EmptyState title={UI.emptySnapshot} icon="bot">
             <Button
               size="sm"
@@ -1190,30 +1523,23 @@ export default function BotConfigPanel() {
               icon="refresh"
               disabled={busy}
               onPress={() => {
-                void loadSnapshot()
+                void reloadPanel()
               }}
             >
               {UI.reload}
             </Button>
           </EmptyState>
         )
+      ) : !selectedBot ? (
+        <Stack gap="md">
+          <EmptyState title={UI.emptyBots} icon="bot" />
+          <GlobalDefaultsSection snapshot={snapshot} busy={busy} />
+        </Stack>
       ) : (
-        <Stack gap="sm">
-          <Text muted size="xs">
-            {UI.botsRootLabel}: {snapshot.botsRoot}
-          </Text>
-          <Tabs
-            label={UI.tabsLabel}
-            value={activeTab}
-            onChange={(val) => set(activeTabAtom, val)}
-          >
-            <Tab value="workers" label={UI.tabWorkers} icon="bot">
-              <WorkersTab snapshot={snapshot} busy={busy} />
-            </Tab>
-            <Tab value="automations" label={UI.tabAutomations} icon="wrench">
-              <AutomationsTab snapshot={snapshot} busy={busy} />
-            </Tab>
-          </Tabs>
+        <Stack gap="md">
+          <DefaultWorkerSection snapshot={snapshot} bot={selectedBot} busy={busy} />
+          <AutomationsSection snapshot={snapshot} bot={selectedBot} busy={busy} />
+          <GlobalDefaultsSection snapshot={snapshot} busy={busy} />
         </Stack>
       )}
     </Box>

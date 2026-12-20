@@ -152,10 +152,12 @@ describe('bot-config worker', () => {
               {
                 id: 'proj-tk',
                 name: 'agent-toolkit',
+                kind: 'git',
                 path: '/remote/agent-toolkit',
                 hostId: 'ssh:box',
               },
             ],
+            truncated: false,
           },
           'terminal.create': { terminalId: 't-1' },
           'terminal.read': { lines: framed(sampleSnapshot), truncated: false },
@@ -169,12 +171,16 @@ describe('bot-config worker', () => {
       const remote = hostRes.hosts.find((h) => h.hostId === 'ssh:box')
       assert.equal(remote?.runnerWorkspaceId, 'ws-bot')
       assert.equal(remote?.apiScriptPath, '/remote/agent-toolkit/orca/lib/bot_config_api.py')
+      assert.deepEqual(remote?.botWorkspaces, [
+        { workspaceId: 'ws-bot', displayName: 'alpha', dirName: 'alpha' },
+      ])
 
       const snap = await w.request('botConfig.snapshot', { hostId: 'ssh:box' })
       assert.deepEqual(snap, sampleSnapshot)
-      assert.equal(host.callsOf('terminal.create')[0]?.params?.workspaceId, 'ws-bot')
+      const createCall = host.callsOf('terminal.create')[0] as { workspaceId?: string; command?: string } | undefined
+      assert.equal(createCall?.workspaceId, 'ws-bot')
       assert.ok(
-        String(host.callsOf('terminal.create')[0]?.params?.command ?? '').includes(
+        String(createCall?.command ?? '').includes(
           '/remote/agent-toolkit/orca/lib/bot_config_api.py',
         ),
       )
@@ -208,10 +214,12 @@ describe('bot-config worker', () => {
               {
                 id: 'proj-closed',
                 name: 'agent-toolkit',
+                kind: 'git',
                 path: '/remote/agent-toolkit',
                 hostId: 'ssh:closed',
               },
             ],
+            truncated: false,
           },
         },
       })
@@ -246,7 +254,7 @@ describe('bot-config worker', () => {
             ],
             truncated: false,
           },
-          'project.list': { projects: [] },
+          'project.list': { projects: [], truncated: false },
           'terminal.create': { terminalId: 't-conflict' },
           'terminal.read': {
             lines: framed({ ok: false, code: 'conflict', error: 'file changed on disk' }),
@@ -333,7 +341,7 @@ describe('bot-config worker', () => {
               ],
               truncated: false,
             },
-            'project.list': { projects: [] },
+            'project.list': { projects: [], truncated: false },
           },
         })
         const w = await mountWorker(worker, { host })
@@ -346,6 +354,9 @@ describe('bot-config worker', () => {
         assert.equal(paired.transport, 'cli-env')
         assert.equal(paired.runnerWorkspaceId, 'r-tk::/srv/agent-toolkit')
         assert.equal(paired.apiScriptPath, '/srv/agent-toolkit/orca/lib/bot_config_api.py')
+        assert.deepEqual(paired.botWorkspaces, [
+          { workspaceId: 'folder:bots-1', displayName: 'bots', dirName: 'bots' },
+        ])
 
         const snap = await w.request('botConfig.snapshot', { hostId: 'env:env-1' })
         assert.deepEqual(snap, sampleSnapshot)
@@ -380,7 +391,7 @@ describe('bot-config worker', () => {
         settings: { apiScriptPath: '', botsRoot: '' },
         results: {
           'workspace.list': { workspaces: [], truncated: false },
-          'project.list': { projects: [] },
+          'project.list': { projects: [], truncated: false },
         },
       })
       const w = await mountWorker(worker, { host })
@@ -439,7 +450,7 @@ describe('bot-config worker', () => {
             ],
             truncated: false,
           },
-          'project.list': { projects: [] },
+          'project.list': { projects: [], truncated: false },
           'terminal.create': { terminalId: 't-local' },
           'terminal.read': { lines: framed(sampleSnapshot), truncated: false },
           'terminal.close': { closed: true },
