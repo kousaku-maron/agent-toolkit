@@ -247,9 +247,9 @@ async function loadSnapshot(hostIdOverride?: string): Promise<void> {
   set(noticeAtom, null)
   set(previewAtom, null)
   try {
+    const previousHostId = read(selectedHostIdAtom)
     let targetHostId = hostIdOverride ?? ''
     if (!targetHostId) {
-      const previousHostId = read(selectedHostIdAtom)
       const hostInfo = await plugin.request('botConfig.listHosts', undefined, {
         timeoutMs: REQUEST_TIMEOUT_MS,
       })
@@ -258,8 +258,9 @@ async function loadSnapshot(hostIdOverride?: string): Promise<void> {
         previousHostId !== '' &&
         hostInfo.hosts.some((host) => host.hostId === previousHostId)
       targetHostId = keepPrevious ? previousHostId : (hostInfo.selectedHostId ?? '')
-      set(selectedHostIdAtom, targetHostId)
       if (!targetHostId) {
+        set(selectedHostIdAtom, '')
+        set(snapshotAtom, null)
         set(errorAtom, {
           kind: 'connection',
           message: UI.noHostAvailable,
@@ -267,6 +268,10 @@ async function loadSnapshot(hostIdOverride?: string): Promise<void> {
         return
       }
     }
+    if (previousHostId !== '' && targetHostId !== previousHostId) {
+      set(snapshotAtom, null)
+    }
+    set(selectedHostIdAtom, targetHostId)
     const res = await plugin.request(
       'botConfig.snapshot',
       { hostId: targetHostId },
@@ -1120,7 +1125,6 @@ export default function BotConfigPanel() {
             }))}
             disabled={busy}
             onChange={(val) => {
-              set(selectedHostIdAtom, val)
               void loadSnapshot(val)
             }}
           />
