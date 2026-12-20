@@ -8,6 +8,7 @@ Orca のボットの部品。Automation は、ボットが時刻やイベント�
 |---|---|
 | [`automations/<名前>/`](./automations/) | 1 つの Automation。`automation.json`、`prompt.md`、`skills/`、`scripts/`、`tests/`、`config.example.yaml`、README の対 |
 | [`lib/`](./lib/) | Automation が共有する Python と、ただ 1 つのインストーラー `install.py` |
+| [`plugins/bot-config/`](./plugins/bot-config/README.ja.md) | `bot_config_api.py` と連携し、Bot と Automation の worker モデル設定を編集する Orca デスクトップ用サイドバープラグイン |
 
 | Automation | すること |
 |---|---|

@@ -1,0 +1,203 @@
+export interface ModelSpec {
+  model: string
+  effort: string | null
+}
+
+export type AgentModelsMap = Record<string, ModelSpec>
+
+export interface WorkerModelsFileState {
+  exists: boolean
+  path: string
+  sha256: string | null
+  raw: string
+  agents: AgentModelsMap
+  error: string | null
+}
+
+export type EffectiveSource = 'override' | 'bot' | 'global' | 'default'
+
+export interface EffectiveSuccess {
+  agent: string
+  model: string | null
+  effort: string | null
+  source: EffectiveSource
+  worker_start_args: string[]
+}
+
+export interface EffectiveFailure {
+  agent?: string
+  error: string
+}
+
+export type EffectiveResolution = EffectiveSuccess | EffectiveFailure
+
+export interface AutomationWorkerModels {
+  default: AgentModelsMap
+  by_event?: Record<string, AgentModelsMap>
+}
+
+export interface AutomationEntry {
+  name: string
+  fileName: string
+  path: string
+  sha256: string | null
+  supportsWorkerModels: boolean
+  supportsByEvent: boolean
+  supportedEvents: string[]
+  workerModels: AutomationWorkerModels | null
+  error: string | null
+}
+
+export interface AutomationEffective {
+  default: EffectiveResolution
+  by_event?: Record<string, EffectiveResolution>
+}
+
+export interface BotRecord {
+  dirName: string
+  name: string
+  agent: string | null
+  agentError?: string
+  workerModels: WorkerModelsFileState
+  automations: AutomationEntry[]
+  effective: {
+    default: EffectiveResolution
+    automations: Record<string, AutomationEffective>
+  }
+}
+
+export interface CatalogEffort {
+  value: string
+  label: string
+}
+
+export interface CatalogModel {
+  id: string
+  label: string
+  isDefault: boolean
+  efforts: CatalogEffort[]
+  defaultEffort: string | null
+}
+
+export type CatalogEntry =
+  | {
+      ok: true
+      supportsEffort: boolean
+      models: CatalogModel[]
+    }
+  | {
+      ok: false
+      error: string
+    }
+
+export interface Snapshot {
+  ok: true
+  botsRoot: string
+  globalWorkerModels: WorkerModelsFileState
+  bots: BotRecord[]
+  catalog: Record<string, CatalogEntry>
+}
+
+export type EditTarget =
+  | { kind: 'global_worker_models' }
+  | { kind: 'bot_worker_models'; botDir: string }
+  | { kind: 'automation_worker_models'; botDir: string; automation: string }
+
+export type EditPayload =
+  | {
+      target: { kind: 'global_worker_models' }
+      expectedSha256: string | null
+      agents: AgentModelsMap
+    }
+  | {
+      target: { kind: 'bot_worker_models'; botDir: string }
+      expectedSha256: string | null
+      agents: AgentModelsMap
+      deleteWhenEmpty?: boolean
+    }
+  | {
+      target: { kind: 'automation_worker_models'; botDir: string; automation: string }
+      expectedSha256: string | null
+      workerModels: AutomationWorkerModels | null
+    }
+
+export type EditAction = 'write' | 'delete' | 'noop'
+
+export interface PreviewResult {
+  ok: true
+  action: EditAction
+  path: string
+  target: EditTarget
+  previousSha256: string | null
+  nextSha256: string | null
+  changed: boolean
+  diff: string
+  content: string | null
+}
+
+export interface SaveResult {
+  ok: true
+  action: EditAction
+  path: string
+  target: EditTarget
+  previousSha256: string | null
+  sha256: string | null
+  changed: boolean
+  deleted: boolean
+  diff: string
+  snapshot: Snapshot
+}
+
+export interface ApiErrorResult {
+  ok: false
+  code: string
+  error: string
+  expectedSha256?: string | null
+  currentSha256?: string | null
+  path?: string
+}
+
+export interface WorkspaceOption {
+  id: string
+  name: string
+  project: string | null
+  path: string
+  branch: string | null
+  hostId: string | null
+}
+
+export interface ListWorkspacesOutput {
+  workspaces: WorkspaceOption[]
+  selectedWorkspaceId: string | null
+  configuredWorkspaceName: string
+}
+
+export interface BotConfigRequest {
+  workspaceId?: string
+}
+
+export interface EditRequest {
+  workspaceId?: string
+  payload: EditPayload
+}
+
+declare module 'orca' {
+  interface PluginRequests {
+    'botConfig.listWorkspaces': {
+      input: undefined
+      output: ListWorkspacesOutput
+    }
+    'botConfig.snapshot': {
+      input: BotConfigRequest
+      output: Snapshot | ApiErrorResult
+    }
+    'botConfig.preview': {
+      input: EditRequest
+      output: PreviewResult | ApiErrorResult
+    }
+    'botConfig.save': {
+      input: EditRequest
+      output: SaveResult | ApiErrorResult
+    }
+  }
+}

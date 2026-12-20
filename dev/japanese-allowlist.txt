@@ -16,6 +16,7 @@ plugins/mstack/skills/pr-summary/scripts/pr-summary.mjs | Prints the pull reques
 orca/automations/hierophant-green/skills/hierophant-green/SKILL.md | The holding reply the agent posts in a Japanese thread is Japanese. | 確認して後ほど回答します
 orca/automations/aerosmith/config.example.yaml | Its commented label descriptions repeat the Japanese defaults in scripts/aerosmith.py, which a test compares.
 vscode-extensions/orca-build/src/ui-text.ts | The Pull Requests view, its notifications, and its errors show Japanese text, all kept in this one file.
+orca/plugins/bot-config/src/ui-text.ts | The Bot Config Orca plugin panel shows Japanese UI text, all kept in this one file.
 vscode-extensions/orca-build/package.json | The extension and settings descriptions VS Code shows are Japanese.
 plugins/mstack/skills/capture/scripts/render.mjs | The before and after labels burned into comparison videos are Japanese. | "修正前" : "修正後"
 plugins/mstack/skills/capture/scripts/timeline.mjs | The fast-forward badge burned into videos is Japanese. | 秒を早送り

@@ -8,6 +8,7 @@ Parts for Orca bots. An automation is a reusable part that a bot runs on a sched
 |---|---|
 | [`automations/<name>/`](./automations/) | One automation: `automation.json`, `prompt.md`, `skills/`, `scripts/`, `tests/`, `config.example.yaml`, and its README pair |
 | [`lib/`](./lib/) | The Python the automations share, and `install.py`, the one installer |
+| [`plugins/bot-config/`](./plugins/bot-config/README.md) | Orca desktop sidebar plugin that edits bot and automation worker model configs via `bot_config_api.py` |
 
 | Automation | What it does |
 |---|---|
