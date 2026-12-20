@@ -71,6 +71,54 @@ orca/automations/<名前>/install.sh ~/.orca/bots/<bot> --bot "<ボットの名�
 
 横にある `prompt.md` が Automation のプロンプトになる。`displayName`、`trigger`、`timezone`、`precheck.command` には `{home}`（ボットのホーム）、`{bot}`（ボットの名前）、`{<入力>}` を書ける。`precheck.command` に入れる値はインストーラーがクォートする。入力はすべてどこかで使い、プレースホルダーはすべて入力か `{home}` か `{bot}` にする。このフォルダの `automation.json` は `orca/lib/tests/test_install.py` がすべて検査する。
 
+## worker のモデル設定
+
+`orca/lib/worker_model.py` は 1 つの coding agent について worker のモデルと reasoning effort を解決する。
+
+`<bots_root>/_orca/worker-models.yaml` と `<bot_home>/config/worker-models.yaml` のトップレベルに coding agent の ID を並べる。`agents:` のような外側のキーは付けない。
+
+```yaml
+antigravity:
+  model: gemini-helium-xhigh
+
+claude:
+  model: claude-opus-5-5
+  effort: high
+```
+
+各エントリに書けるキーは `model` と `effort` だけ。`model` は必須で、空でない文字列にする。`effort` は省略できる。渡さないときは `effort` の行ごと省く。`effort:` や空文字は検証エラーになる。`yaml_subset.py` は裸の語を文字列として読むため、`effort: null` とは書かない。
+
+解決は次の順で見て、最初に見つかった層を返す。
+
+1. 呼び出し元の override（`override`）
+2. `<bot_home>/config/worker-models.yaml`（`bot`）
+3. `<bots_root>/_orca/worker-models.yaml`（`global`）
+4. agent ID だけ、`model` と `effort` は未設定（`default`）
+
+勝った層が `model` と `effort` をひとまとめで置き換える。下の層の `effort` は引き継がない。存在する YAML ファイルは毎回すべて読み込んで検証するため、上の層が一致していても下の層が壊れていればエラーになる。ファイルがない、空、またはコメントだけのときは読み飛ばす。
+
+```bash
+python3 orca/lib/worker_model.py --home <bot_home> --format shell
+```
+
+| オプション | 既定 | 意味 |
+|---|---|---|
+| `--home DIR` | `.` | ボットのホームディレクトリ |
+| `--bots-root DIR` | `ORCA_BOTS_ROOT`、なければ `--home` の親ディレクトリ | `_orca/worker-models.yaml` を持つディレクトリ |
+| `--agent ID` | `<home>/bot.json` の `agent` | coding agent の ID |
+| `--override-model ID` | なし | 上書きするモデル ID |
+| `--override-effort LEVEL` | なし | 上書きする reasoning effort。`--override-model` が必須 |
+| `--format shell\|args\|json` | `shell` | シェル用にクォートした引数、1 行 1 引数、JSON のどれかで出す |
+
+Python からは `resolve_worker_model` と `format_worker_start_args` を使う。
+
+```python
+from worker_model import format_worker_start_args, resolve_worker_model
+
+resolved = resolve_worker_model("claude", bot_home="<bot_home>")
+args = format_worker_start_args(resolved)
+```
+
 ## テスト
 
 ```bash
