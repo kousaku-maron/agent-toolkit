@@ -2,7 +2,7 @@
   "pstack-out-of-tree": {
     "PreToolUse": [
       {
-        "matcher": "run_command|call_mcp_tool|mcp_.*(pull_request|issue|pending_review).*",
+        "matcher": "run_command|call_mcp_tool|mcp_.*(pull_request|issue|pending_review).*|invoke_subagent",
         "hooks": [
           {
             "type": "command",
