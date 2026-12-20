@@ -1750,14 +1750,14 @@ describe('antigravity quota fallback helpers', () => {
         { fallbacks: ['gemini-helium-low', 'unknown-model'] },
         antigravityCatalog,
       ),
-      '→ Gemini Helium (Low) → unknown-model (5%)',
+      '→ Gemini Helium (Low) → unknown-model (<5%)',
     )
     assert.equal(
       formatFallbackSummary(
         { fallbacks: ['gemini-helium-low', 'claude-sonnet-4'], minRemainingPercent: 15 },
         antigravityCatalog,
       ),
-      '→ Gemini Helium (Low) → Claude Sonnet 4 (15%)',
+      '→ Gemini Helium (Low) → Claude Sonnet 4 (<15%)',
     )
 
     assert.equal(
@@ -1774,7 +1774,7 @@ describe('antigravity quota fallback helpers', () => {
         'unset',
         { antigravity: antigravityCatalog },
       ),
-      'antigravity: gemini-helium-high → Gemini Helium (Low) → Claude Sonnet 4 (10%) · claude: claude-opus-4 / high',
+      'antigravity: gemini-helium-high → Gemini Helium (Low) → Claude Sonnet 4 (<10%) · claude: claude-opus-4 / high',
     )
   })
 })

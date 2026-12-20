@@ -1068,7 +1068,7 @@ export function formatFallbackSummary(
   const percent = isValidMinRemainingPercent(spec.minRemainingPercent)
     ? spec.minRemainingPercent
     : DEFAULT_MIN_REMAINING_PERCENT
-  return `${chain} (${percent}%)`
+  return `${chain} (<${percent}%)`
 }
 
 export function formatGlobalSummary(

@@ -965,13 +965,13 @@ describe('bot-config panel', () => {
     })
     panel = await mount(panelModule, { host })
 
-    assert.ok(panel.find({ text: '→ Claude Sonnet 4 (20%)' }))
-    assert.ok(panel.find({ text: '→ Gemini Neon (High) (10%)' }))
+    assert.ok(panel.find({ text: '→ Claude Sonnet 4 (<20%)' }))
+    assert.ok(panel.find({ text: '→ Gemini Neon (High) (<10%)' }))
 
     const globalCollapsible = panel.find({ type: 'Collapsible', label: UI.globalSectionTitle })
     assert.equal(
       globalCollapsible?.props?.description,
-      'antigravity: gemini-helium-high → Gemini Helium (Low) (10%) · claude: claude-opus-4 / high',
+      'antigravity: gemini-helium-high → Gemini Helium (Low) (<10%) · claude: claude-opus-4 / high',
     )
 
     // Automation default and by_event fallback controls are rendered
