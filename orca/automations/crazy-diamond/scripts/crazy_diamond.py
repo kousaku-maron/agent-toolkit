@@ -3,6 +3,7 @@
 Python standard library only. Every script takes --home DIR (the bot home, default: the current
 directory) and reads <home>/config/automations/crazy-diamond.yaml.
 """
+from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime
@@ -17,6 +18,14 @@ import sys
 
 SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib")))
+from worker_model import (  # noqa: E402
+    BOT_JSON_REL,
+    ModelSpec,
+    WorkerModelError,
+    format_worker_start_args,
+    resolve_agent,
+    resolve_worker_model,
+)
 from yaml_subset import YamlError, parse_yaml  # noqa: E402
 
 CONFIG_REL = os.path.join("config", "automations", "crazy-diamond.yaml")
@@ -74,6 +83,20 @@ class Config:
     quiet_minutes: int       # a PR whose head or base moved this recently wakes nobody; 0 = off
     state_dir: str
     replies: "Replies"
+    worker_models: "WorkerModels"
+
+
+@dataclasses.dataclass(frozen=True)
+class WorkerModels:
+    default: dict[str, ModelSpec]
+    by_event: dict[str, dict[str, ModelSpec]]
+
+    def override_for(self, agent, event_kinds):
+        fallback = self.default.get(agent)
+        if not event_kinds:
+            return fallback
+        choices = {self.by_event.get(kind, {}).get(agent, fallback) for kind in event_kinds}
+        return next(iter(choices)) if len(choices) == 1 else fallback
 
 
 @dataclasses.dataclass(frozen=True)
@@ -113,7 +136,8 @@ class Replies:
 
 
 _KNOWN = {"repositories", "exclude", "comment_authors", "actions", "max_parallel_workers", "quiet_minutes",
-          "state_dir", "replies"}
+          "state_dir", "replies", "worker_models"}
+_WORKER_MODEL_KEYS = ("model", "effort")
 REPO_RE = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 
 
@@ -179,6 +203,7 @@ def parse_config(data, home):
         state_dir = DEFAULT_STATE_DIR
 
     replies = parse_replies(data.get("replies"), problems)
+    worker_models = parse_worker_models(data.get("worker_models"), problems)
 
     if problems:
         raise ConfigError("; ".join(problems))
@@ -193,7 +218,100 @@ def parse_config(data, home):
         quiet_minutes=int(quiet),
         state_dir=os.path.join(home, state_dir),
         replies=replies,
+        worker_models=worker_models,
     )
+
+
+def parse_worker_models(value, problems):
+    if value is None:
+        return WorkerModels(default={}, by_event={})
+    if not isinstance(value, dict):
+        problems.append("worker_models: must be a mapping")
+        return WorkerModels(default={}, by_event={})
+    problems.extend(
+        f"worker_models.{key}: unknown key; allowed keys are default, by_event"
+        for key in value
+        if key not in ("default", "by_event")
+    )
+
+    def parse_agents(raw, name):
+        if raw is None:
+            return {}
+        if not isinstance(raw, dict):
+            problems.append(f"{name}: must be a mapping")
+            return {}
+        specs = {}
+        for agent, entry in raw.items():
+            where = f"{name}.{agent}"
+            if not isinstance(agent, str) or not agent or any(ch.isspace() for ch in agent):
+                problems.append(f"{where}: agent must be a non-empty string with no whitespace")
+                continue
+            if not isinstance(entry, dict):
+                problems.append(f"{where}: must be a mapping")
+                continue
+            problems.extend(
+                f"{where}.{key}: unknown key; allowed keys are model, effort"
+                for key in entry
+                if key not in _WORKER_MODEL_KEYS
+            )
+            ok = True
+            model = entry.get("model")
+            if "model" not in entry:
+                problems.append(f"{where}: missing required key 'model'")
+                ok = False
+            elif not isinstance(model, str) or not model.strip():
+                problems.append(f"{where}.model: must be a non-empty string")
+                ok = False
+            effort = None
+            if "effort" in entry:
+                raw_effort = entry["effort"]
+                if not isinstance(raw_effort, str) or not raw_effort.strip():
+                    problems.append(f"{where}.effort: must be a non-empty string")
+                    ok = False
+                else:
+                    effort = raw_effort
+            if ok:
+                specs[agent] = ModelSpec(model=model, effort=effort)
+        return specs
+
+    default = parse_agents(value.get("default"), "worker_models.default")
+
+    raw_by_event = value.get("by_event")
+    by_event = {}
+    if raw_by_event is not None:
+        if not isinstance(raw_by_event, dict):
+            problems.append("worker_models.by_event: must be a mapping")
+        else:
+            for event, raw_agents in raw_by_event.items():
+                if event not in KINDS:
+                    problems.append(
+                        f"worker_models.by_event.{event}: unknown event; allowed events are {', '.join(KINDS)}"
+                    )
+                    continue
+                by_event[event] = parse_agents(raw_agents, f"worker_models.by_event.{event}")
+
+    return WorkerModels(default=default, by_event=by_event)
+
+
+def resolve_worker_launch(cfg, bot_home, event_kinds=(), agent=None):
+    """Returns worker_model and worker_start_args for a worker launch, or {} when no agent is known."""
+    if agent is None and not os.path.lexists(os.path.join(bot_home, BOT_JSON_REL)):
+        return {}
+    try:
+        resolved_agent = resolve_agent(agent, bot_home)
+        override = cfg.worker_models.override_for(resolved_agent, event_kinds)
+        resolved = resolve_worker_model(
+            resolved_agent,
+            bot_home=bot_home,
+            bots_root=os.environ.get("ORCA_BOTS_ROOT") or None,
+            override=override,
+        )
+    except WorkerModelError as e:
+        raise ConfigError(str(e)) from None
+    return {
+        "worker_model": resolved.to_dict(),
+        "worker_start_args": format_worker_start_args(resolved),
+    }
 
 
 def parse_replies(value, problems):
@@ -537,6 +655,20 @@ def home_arg(argv):
         else:
             rest.append(a)
     return os.path.abspath(home), rest
+
+
+def agent_arg(argv):
+    """Splits --agent ID out of argv; returns (agent, rest)."""
+    agent, rest, it = None, [], iter(argv)
+    for a in it:
+        if a == "--agent":
+            val = next(it, None)
+            if val is None:
+                raise SystemExit(usage_exit("--agent needs an ID"))
+            agent = val
+        else:
+            rest.append(a)
+    return agent, rest
 
 
 def usage_exit(message):

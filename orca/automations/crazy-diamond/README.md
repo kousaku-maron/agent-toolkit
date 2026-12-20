@@ -82,6 +82,46 @@ replies:
 
 A posted reply ends with a hidden `<!-- crazy-diamond reply:<comment id> -->` mark, and the worker skips a post whose mark is already on the PR, so a retried worker does not post twice. Your own comments never wake a worker, so its posts do not either. The PR's Orca item lists the links of posted replies, and turns Needs you only for drafts and `needs_owner` comments.
 
+## Worker models
+
+`worker_models` in the config overrides the model and reasoning effort passed to each worker. Omit the whole section to inherit the bot, global, or agent default.
+
+- `default` maps an agent ID (such as `claude` or `antigravity`) to `{ model, effort }`. `effort` is optional.
+- `by_event` maps an event kind (`conflict`, `ci_failed`, or `comment`) to the same `<agent>: { model, effort }` mapping.
+- When a PR combines multiple event kinds in one launch (including events already queued for that PR), a `by_event` override applies only when every event kind resolves to the same choice; otherwise it falls back to `default` (or the lower layers when `default` has no entry for that agent).
+
+Resolution order is set-level replacement (an override never inherits `effort` from a lower layer):
+
+1. `worker_models` in `config/automations/crazy-diamond.yaml`
+2. `<bot home>/config/worker-models.yaml`
+3. `<bots_root>/_orca/worker-models.yaml` (`ORCA_BOTS_ROOT` if set, otherwise the parent of `<bot home>`)
+4. Agent default (no `--model` or `--effort`)
+
+When `<bot home>/bot.json` is missing and `--agent` is not passed, `worker_model` and `worker_start_args` are omitted.
+
+```yaml
+worker_models:
+  default:
+    claude:
+      model: claude-sonnet-5-5
+      effort: high
+    antigravity:
+      model: gemini-helium-xhigh
+  by_event:
+    ci_failed:
+      claude:
+        model: claude-sonnet-5-5
+        effort: high
+      antigravity:
+        model: gemini-helium-xhigh
+    conflict:
+      claude:
+        model: claude-sonnet-5-5
+        effort: high
+      antigravity:
+        model: gemini-helium-xhigh
+```
+
 ## Requirements
 
 - Python 3 (standard library only)
@@ -114,6 +154,7 @@ Edit `<bot home>/config/automations/crazy-diamond.yaml`. The comments in `config
 | `comment_authors` | everyone but you | Only comments from these logins count. `name[bot]` matches `name`, case does not matter, and your own comments never count |
 | `replies` | drafts only | Which comments count, and how a worker answers them. See [Replies](#replies) |
 | `actions` | as in [Actions](#actions) | The action for each kind of change |
+| `worker_models` | inherit | Optional model and effort overrides for workers, automation-wide or per event kind. See [Worker models](#worker-models) |
 | `max_parallel_workers` | 2 | Workers running at once |
 | `quiet_minutes` | 15 | A PR's changes wake the agent only after its head and base have not moved for this many minutes. `0` wakes it at once |
 | `state_dir` | `state/crazy-diamond` | Where the state files go, relative to the bot's home |
@@ -213,6 +254,8 @@ The precheck writes one event per change. `workers` tells the agent how many wor
 ```
 
 A hold that ran out is an event with `"kind": "hold_expired"`, `"action": "notify"`, no `pr`, and `"hold": {"repo", "target", "until", "held_at"}`.
+
+When `<bot home>/bot.json` exists or `--agent` is passed, each event that starts a worker (one with `pr` and an `action` other than `notify`) also carries `worker_model` (`{"agent", "model", "effort", "source"}`) and `worker_start_args` (a list such as `["--agent", "claude", "--model", "...", "--effort", "..."]`). `hold_expired` and `notify` events omit them. `state.py next` emits the same two fields for the worker it starts without storing them in `workers.json`.
 
 `detail` is `{}` for `conflict`, and for `comment` it is `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`. `type` is `issue_comment`, `review`, or `review_comment`. `class` is `machine` or `human`, and `replies` is `{"needs_owner", "wont_fix", "fixed", "agree"}`, each `post`, `draft`, `react`, or `none`, with `overrides` applied. Comment bodies are not copied; the worker reads them with `gh`.
 

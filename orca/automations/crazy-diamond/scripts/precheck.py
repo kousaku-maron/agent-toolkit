@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Finds changes on your open PRs without running a model, and writes <state>/pending.json.
 
-    precheck.py [--home DIR]
+    precheck.py [--home DIR] [--agent ID]
 
 One `gh api graphql` call reads the newest open PRs you authored in the configured repositories. A conflict,
 a CI failure not reported yet for the head commit, and a new or edited comment each become an event with the
@@ -218,11 +218,15 @@ def busy(state):
     return pending is not None and pending < BUSY_PENDING_SECONDS
 
 
-def run(cfg, state):
+def run(cfg, state, home, agent=None):
     """Returns 0 or 1, or raises Stop."""
     if busy(state):
         print("busy: a run is in progress or about to start")
         return 1
+    try:
+        crazy_diamond.resolve_worker_launch(cfg, home, (), agent=agent)
+    except crazy_diamond.ConfigError as e:
+        raise Stop("config", str(e)) from None
     now = crazy_diamond.utcnow()
     query, q, aliases = search_query(cfg)
     try:
@@ -268,6 +272,25 @@ def run(cfg, state):
         crazy_diamond.remove(state.pending)
         print("nothing to do")
         return 1
+    queued_kinds = {k: [e["kind"] for e in r.get("events", [])] for k, r in queued.items()}
+    pending_kinds = {}
+    for ev in events:
+        if "pr" in ev and ev.get("action") != crazy_diamond.NOTIFY:
+            pending_kinds.setdefault(ev["pr"]["key"], []).append(ev["kind"])
+    try:
+        launches = {
+            pr_key: crazy_diamond.resolve_worker_launch(cfg, home, queued_kinds.get(pr_key, []) + kinds, agent=agent)
+            for pr_key, kinds in pending_kinds.items()
+        }
+    except crazy_diamond.ConfigError as e:
+        raise Stop("config", str(e)) from None
+    events = [
+        {
+            **{k: v for k, v in ev.items() if k not in ("worker_model", "worker_start_args")},
+            **(launches[ev["pr"]["key"]] if "pr" in ev and ev.get("action") != crazy_diamond.NOTIFY else {}),
+        }
+        for ev in events
+    ]
     crazy_diamond.write_json(state.pending, {"generated_at": crazy_diamond.now_iso(), "events": events,
                                    "workers": {"running": running, "queued": len(queued),
                                                "max": cfg.max_parallel_workers, "startable": startable}})
@@ -290,8 +313,9 @@ def record_stop(state, stop):
 
 def main(argv):
     home, rest = crazy_diamond.home_arg(argv)
+    agent, rest = crazy_diamond.agent_arg(rest)
     if rest:
-        return crazy_diamond.usage_exit("usage: precheck.py [--home DIR]")
+        return crazy_diamond.usage_exit("usage: precheck.py [--home DIR] [--agent ID]")
     state = crazy_diamond.State(os.path.join(home, crazy_diamond.DEFAULT_STATE_DIR))
     try:
         try:
@@ -299,7 +323,7 @@ def main(argv):
         except crazy_diamond.ConfigError as e:
             raise Stop("config", str(e)) from None
         state = crazy_diamond.State(cfg.state_dir)
-        code = run(cfg, state)
+        code = run(cfg, state, home, agent=agent)
     except Stop as e:
         record_stop(state, e)
         line = f"stopped ({e.code} {e.kind}): {e.message}"

@@ -82,6 +82,46 @@ replies:
 
 投稿する返信の末尾には見えない `<!-- crazy-diamond reply:<comment id> -->` の目印を付け、worker は同じ目印が PR にすでにある投稿を飛ばす。やり直した worker が二重に投稿することはない。自分のコメントは worker を起こさないので、worker の投稿も起こさない。PR の Orca item には投稿した返信のリンクを並べ、Needs you にするのは下書きと `needs_owner` のコメントがあるときだけ。
 
+## worker のモデル設定
+
+設定の `worker_models` で、各 worker に渡すモデルと推論の強さ（`effort`）を上書きできる。セクション全体を省くと、ボット、全体設定、またはエージェントの既定を引き継ぐ。
+
+- `default` はエージェント ID（`claude` や `antigravity` など）から `{ model, effort }` への対応。`effort` は省ける。
+- `by_event` はイベントの種類（`conflict`、`ci_failed`、`comment`）から同じ `<agent>: { model, effort }` への対応。
+- 1つの PR で複数の種類のイベントが重なるとき（すでに queued のイベントも含む）、すべての種類が同じ選択になるときだけ `by_event` を使う。違う選択が混ざるときは `default`（`default` にそのエージェントがなければ下の階層）に戻る。
+
+解決の順はセット単位の置き換え（下の階層から `effort` を引き継がない）。
+
+1. `config/automations/crazy-diamond.yaml` の `worker_models`
+2. `<bot home>/config/worker-models.yaml`
+3. `<bots_root>/_orca/worker-models.yaml`（`ORCA_BOTS_ROOT` があればそれ、なければ `<bot home>` の親ディレクトリ）
+4. エージェントの既定（`--model` も `--effort` も付けない）
+
+`<bot home>/bot.json` がなく `--agent` も渡さないときは、`worker_model` と `worker_start_args` は付けない。
+
+```yaml
+worker_models:
+  default:
+    claude:
+      model: claude-sonnet-5-5
+      effort: high
+    antigravity:
+      model: gemini-helium-xhigh
+  by_event:
+    ci_failed:
+      claude:
+        model: claude-sonnet-5-5
+        effort: high
+      antigravity:
+        model: gemini-helium-xhigh
+    conflict:
+      claude:
+        model: claude-sonnet-5-5
+        effort: high
+      antigravity:
+        model: gemini-helium-xhigh
+```
+
 ## 必要なもの
 
 - Python 3（標準ライブラリだけを使う）
@@ -114,6 +154,7 @@ orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot> --bot "<ボット�
 | `comment_authors` | 自分以外の全員 | このログインのコメントだけを数える。`name[bot]` は `name` と同じで、大文字小文字は区別しない。自分のコメントは数えない |
 | `replies` | 下書きだけ | どのコメントを数え、worker がどう答えるか。[返信](#返信) を見る |
 | `actions` | [アクション](#アクション)のとおり | 変化の種類ごとのアクション |
+| `worker_models` | 引き継ぎ | worker に渡すモデルと `effort` の上書き（全体またはイベント種類ごと）。[worker のモデル設定](#worker-のモデル設定) を見る |
 | `max_parallel_workers` | 2 | 同時に動かす worker の数 |
 | `quiet_minutes` | 15 | PR の head と base がこの分数だけ動かなかったあとで、はじめてその PR の変化でエージェントを起こす。`0` ならすぐに起こす |
 | `state_dir` | `state/crazy-diamond` | 状態ファイルの置き場所。ボットのホームからの相対パス |
@@ -213,6 +254,8 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 ```
 
 期限が切れた hold は、`"kind": "hold_expired"`、`"action": "notify"` で、`pr` がなく、`"hold": {"repo", "target", "until", "held_at"}` を持つイベントになる。
+
+`<bot home>/bot.json` があるか `--agent` を渡したとき、worker を起こす各イベント（`pr` があり `action` が `notify` 以外のもの）には、`worker_model`（`{"agent", "model", "effort", "source"}`）と `worker_start_args`（`["--agent", "claude", "--model", "...", "--effort", "..."]` のようなリスト）も入る。`hold_expired` と `notify` のイベントには入らない。`state.py next` も同じ2つの項目を出力するが、`workers.json` には保存しない。
 
 `detail` は `conflict` では `{}`、`comment` では `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`。`type` は `issue_comment`、`review`、`review_comment` のどれか。`class` は `machine` か `human`。`replies` は `{"needs_owner", "wont_fix", "fixed", "agree"}` で、それぞれ `post`、`draft`、`react`、`none` のどれか。`overrides` を当てた後の値。コメントの本文は写さない。worker が `gh` で読む。
 

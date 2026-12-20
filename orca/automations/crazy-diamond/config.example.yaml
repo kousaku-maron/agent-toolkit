@@ -45,3 +45,24 @@ actions:                        # What each kind of change makes the bot do. The
 max_parallel_workers: 2         # Workers running at once, one per PR
 quiet_minutes: 15               # Wake a PR's worker only after its head and base have not moved for this long. 0: at once
 state_dir: "state/crazy-diamond"  # Relative to the bot's home
+
+# worker_models:                  # Optional. Omit to inherit bot, _orca, or agent defaults.
+#   default:                      # Optional. Automation-wide override (<agent>: { model, effort }).
+#     claude:
+#       model: claude-sonnet-5-5
+#       effort: high
+#     antigravity:
+#       model: gemini-helium-xhigh
+#   by_event:                     # Optional. Override per event kind (conflict, ci_failed, comment).
+#     ci_failed:
+#       claude:
+#         model: claude-sonnet-5-5
+#         effort: high
+#       antigravity:
+#         model: gemini-helium-xhigh
+#     conflict:
+#       claude:
+#         model: claude-sonnet-5-5
+#         effort: high
+#       antigravity:
+#         model: gemini-helium-xhigh

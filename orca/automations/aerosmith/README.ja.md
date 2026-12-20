@@ -170,10 +170,34 @@ python3 scripts/aerosmith/precheck.py --home .
 | `notion.url_properties` | なし | 本文のほかに、issue の URL を読むプロパティ |
 | `notion.include` | なし | プロパティ名ごとの値の一覧。書いたプロパティすべてで、一覧のどれかの値を持つチケットだけを拾う |
 | `notion.exclude` | なし | プロパティ名ごとの値の一覧。どれかのプロパティで、一覧のどれかの値を持つチケットは拾わない |
+| `worker_models` | なし | 作業束 worker 用の任意設定。`default` の下でエージェント ID ごとに `model` と任意の `effort` を指定する（[worker のモデル設定](#worker-のモデル設定)） |
 
 `include` と `exclude` の値の `""` は空を表す。たとえば `exclude` に `Priority: [""]` を書くと、優先度が空のチケットを拾わない。プロパティ名がデータソースにないときは、precheck は終了コード 12 で止まる。
 
 worker が報告しないまま止まったときは、`state.py stop <bundle> '<理由>'` でその作業束を止めると枠が空く。
+
+## worker のモデル設定
+
+`worker_models` は、`pending.json` と `state.py next` の `worker_model` と `worker_start_args` を通じて `orca orchestration worker-start` に渡すモデルと任意の推論 effort を決める。`worker_models` の直下で使えるキーは `default` だけ。
+
+```yaml
+worker_models:
+  default:
+    claude:
+      model: claude-opus-5-5
+      effort: high
+    antigravity:
+      model: gemini-helium-xhigh
+```
+
+選んだエージェントの設定は、組単位の置き換え（`effort` を層をまたいで合成しない）で次の順に決める。
+
+1. `<bot home>/config/automations/aerosmith.yaml` の `worker_models.default.<agent>`
+2. `<bot home>/config/worker-models.yaml`
+3. `<bots_root>/_orca/worker-models.yaml`（`ORCA_BOTS_ROOT` があればその値、なければ `<bot home>` の親ディレクトリ）
+4. エージェントの既定値（`--model` も `--effort` も付けない）
+
+`worker_models` やエージェントの項目を省略すると、下の層を引き継ぐ。上の `antigravity` のように `effort` を使わないモデルでは `effort` を省略する。`precheck.py` と `state.py next` は `--agent <agent>` でエージェントを指定または上書きできる。指定しないときは `<bot home>/bot.json` を読む。`<bot home>/bot.json` がなく `--agent` も渡していないときは、`worker_model` と `worker_start_args` を JSON 出力に含めない。
 
 ## Automation を有効にする
 

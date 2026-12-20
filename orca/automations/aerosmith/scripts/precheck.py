@@ -2,8 +2,8 @@
 """Finds work without running a model: new tasks on the owner's tickets, labels to give, bundles to route or
 start, and PRs that landed or closed. Writes <state>/state.json and <state>/pending.json.
 
-    precheck.py [--home DIR]              detect changes and write pending.json when there is work
-    precheck.py [--home DIR] --baseline   record every ticket there now, with its issues, as never to be worked
+    precheck.py [--home DIR] [--agent ID]   detect changes and write pending.json when there is work
+    precheck.py [--home DIR] --baseline     record every ticket there now, with its issues, as never to be worked
 
 Detection reads the whole list of the owner's tickets every run, with each ticket's last_edited_time column.
 Only a ticket that is new, or whose edit time differs from the one recorded, has its body read; an edit time
@@ -379,8 +379,14 @@ def baseline(home, cfg, state, ledger, wanted, now):
     return 0
 
 
-def run(home, cfg, state, take_baseline=False):
+def run(home, cfg, state, take_baseline=False, agent=None):
     """Returns 0 or 1, or raises Stop."""
+    worker_launch = {}
+    if not take_baseline:
+        try:
+            worker_launch = aerosmith.resolve_worker_launch(cfg, home, agent=agent)
+        except aerosmith.ConfigError as e:
+            raise Stop("config", str(e)) from None
     key = None
     if cfg.jev.enabled and not take_baseline:
         try:
@@ -433,7 +439,7 @@ def run(home, cfg, state, take_baseline=False):
     aerosmith.write_json(state.pending, {
         "generated_at": now, "triage": triage, "route": route, "changed": changed, "events": events,
         "workers": {"running": running, "queued": queued, "max": cfg.max_parallel_workers, "startable": startable},
-        "labels": labels})
+        "labels": labels, **worker_launch})
     print(f"pending: {sum(len(t['tasks']) for t in triage)} tasks to triage, {len(route)} goals to route, "
           f"{len(changed)} changed, {len(events)} events, {startable} bundles to start -> {state.pending}")
     return 0
@@ -449,9 +455,10 @@ def record_stop(state, stop):
 
 def main(argv):
     home, rest = aerosmith.home_arg(argv)
+    agent, rest = aerosmith.agent_arg(rest)
     take_baseline = rest == ["--baseline"]
     if rest and not take_baseline:
-        return aerosmith.usage_exit("usage: precheck.py [--home DIR] [--baseline]")
+        return aerosmith.usage_exit("usage: precheck.py [--home DIR] [--baseline] [--agent ID]")
     state = aerosmith.State(os.path.join(home, aerosmith.DEFAULT_STATE_DIR))
     try:
         try:
@@ -459,7 +466,7 @@ def main(argv):
         except aerosmith.ConfigError as e:
             raise Stop("config", str(e)) from None
         state = aerosmith.State(cfg.state_dir)
-        code = run(home, cfg, state, take_baseline)
+        code = run(home, cfg, state, take_baseline, agent=agent)
     except Stop as e:
         record_stop(state, e)
         line = f"stopped ({e.code} {e.kind}): {e.message}"

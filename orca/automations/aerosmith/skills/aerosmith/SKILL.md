@@ -62,6 +62,8 @@ Run `python3 S/state.py claim`. Its JSON output has:
   - `target_closed`: a goal PR closed without merging while tasks of its goal wait (`goal`). They wait until the owner names another goal.
 - `workers`: bundle worker counts (`running`, `queued`, `max`, `startable`).
 - `labels`: the labels to choose from (`name`, `description`, `action`).
+- `worker_model` (optional): the resolved worker model (`agent`, `model`, `effort`, `source`). Present when `<bot home>/bot.json` exists or `--agent <agent>` was passed to `precheck.py`.
+- `worker_start_args` (optional): the CLI flags for `orca orchestration worker-start` (`["--agent", "<agent>", ...]`), present with `worker_model`.
 
 One run lasts from the claim to the `release` in step 8, and the precheck does not start another run in between.
 
@@ -108,10 +110,10 @@ When the owner answers on the item, run `python3 S/state.py answer <goal> merge`
 
 Run at most the config's `max_parallel_workers` workers at once. Bundles over the limit stay queued and start oldest first on a later run once a worker frees up. Do not create items for queued bundles.
 
-Repeat `python3 S/state.py next` until its exit code is 1. Each time it exits 0, start the bundle in its JSON output (`bundle`, `goal`, `mode`, `base`, `before`, `target` (the goal PR as gh last read it), `ticket`, `url`, `title`, `item` (the lead ticket's), `tickets` (each ticket's `url` and `item`), `run`, `pr`, `tasks` (each with its `ticket` and `goal`)). `next` marks it running, so no bundle starts twice. A bundle with a `pr` already has an open PR: its worker adds `tasks` to that PR.
+Repeat `python3 S/state.py next` until its exit code is 1 (both `precheck.py` and `state.py next` accept `--agent <agent>` to pick or override the agent). Each time it exits 0, start the bundle in its JSON output (`bundle`, `goal`, `mode`, `base`, `before`, `target` (the goal PR as gh last read it), `ticket`, `url`, `title`, `item` (the lead ticket's), `tickets` (each ticket's `url` and `item`), `run`, `pr`, `tasks` (each with its `ticket` and `goal`), and when resolved, `worker_model` and `worker_start_args`). `next` marks it running, so no bundle starts twice. A bundle with a `pr` already has an open PR: its worker adds `tasks` to that PR.
 
 1. Find the lead ticket's item, or add it, by its link as in "Telling the owner".
-2. Hand the bundle to a worker with `orca orchestration worker-start --item <number> --spec-file <file> --json`, with the instructions in step 6 and the bundle's `tasks`.
+2. Hand the bundle to a worker with `orca orchestration worker-start <worker_start_args> --item <number> --spec-file <file> --json`, passing `worker_start_args` from `state.py next` (`--agent ... [--model ...] [--effort ...]`) instead of hardcoding `--agent`, `--model`, or `--effort`. When `worker_start_args` is omitted (only when `<bot home>/bot.json` is missing and `--agent` was not passed), pass `--agent <agent>` explicitly. Put the instructions in step 6 and the bundle's `tasks` in the spec file.
 3. Run `python3 S/state.py started <bundle> --item <number> --dispatch <dispatch id from the JSON output>`.
 
 ## 6. Worker instructions
