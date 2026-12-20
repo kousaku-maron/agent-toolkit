@@ -212,6 +212,20 @@ function makeRemoteSnapshot(): Snapshot {
             efforts: [],
             defaultEffort: null,
           },
+          {
+            id: 'gemini-neon-high',
+            label: 'Gemini Neon (High)',
+            isDefault: false,
+            efforts: [],
+            defaultEffort: null,
+          },
+          {
+            id: 'claude-sonnet-4',
+            label: 'Claude Sonnet 4',
+            isDefault: false,
+            efforts: [],
+            defaultEffort: null,
+          },
         ],
       },
     },
@@ -665,5 +679,351 @@ describe('bot-config panel', () => {
     await switchPromise
     assert.equal(panel.findAll({ type: 'Skeleton' }).length, 0)
     assert.ok(panel.find({ type: 'Heading', text: 'bot-local' }))
+  })
+
+  test('manages antigravity bot fallbacks and hides threshold when empty', async () => {
+    let previewPayload: unknown
+    const host = mockHost({
+      results: {
+        'workspace.readContext': {
+          workspaceId: 'ws-bot-beta',
+          displayName: 'bot-beta',
+          branch: 'main',
+          terminals: [],
+        },
+      },
+      requests: {
+        'botConfig.listHosts': () => singleHostOutput,
+        'botConfig.snapshot': () => makeRemoteSnapshot(),
+        'botConfig.preview': (input) => {
+          previewPayload = input?.payload
+          return {
+            ok: true,
+            action: 'write',
+            path: '/srv/bots/bot-beta/config/worker-models.yaml',
+            target: { kind: 'bot_worker_models', botDir: 'bot-beta' },
+            previousSha256: 'd'.repeat(64),
+            nextSha256: 'f'.repeat(64),
+            changed: true,
+            diff: '--- a/worker-models.yaml\n+++ b/worker-models.yaml\n',
+            content: '',
+          }
+        },
+      },
+    })
+    panel = await mount(panelModule, { host })
+
+    // Threshold select is hidden when fallbacks is empty
+    assert.ok(panel.find({ type: 'Select', label: UI.addFallbackSelectLabel('antigravity') }))
+    assert.equal(
+      panel.find({ type: 'Select', label: UI.minRemainingPercentSelectLabel('antigravity') }),
+      null,
+    )
+
+    // Add two fallbacks
+    await panel.select(
+      { type: 'Select', label: UI.addFallbackSelectLabel('antigravity') },
+      'gemini-helium-high',
+    )
+    assert.ok(panel.find({ type: 'Select', label: UI.fallbackModelSelectLabel('antigravity', 1) }))
+    assert.ok(
+      panel.find({ type: 'Select', label: UI.minRemainingPercentSelectLabel('antigravity') }),
+    )
+    assert.equal(panel.findAll({ role: 'button', text: '↑' }).length, 0)
+
+    await panel.select(
+      { type: 'Select', label: UI.addFallbackSelectLabel('antigravity') },
+      'gemini-neon-high',
+    )
+    assert.ok(panel.find({ type: 'Select', label: UI.fallbackModelSelectLabel('antigravity', 2) }))
+    const upButtons = panel.findAll({ role: 'button', text: '↑' })
+    const downButtons = panel.findAll({ role: 'button', text: '↓' })
+    assert.equal(upButtons.length, 2)
+    assert.equal(downButtons.length, 2)
+    assert.equal(upButtons[0]?.props?.disabled, true)
+    assert.equal(downButtons[1]?.props?.disabled, true)
+
+    // Set minRemainingPercent and preview
+    await panel.select(
+      { type: 'Select', label: UI.minRemainingPercentSelectLabel('antigravity') },
+      '15',
+    )
+    await panel.press({ role: 'button', text: UI.previewButton })
+    assert.deepEqual(previewPayload, {
+      target: { kind: 'bot_worker_models', botDir: 'bot-beta' },
+      expectedSha256: 'd'.repeat(64),
+      agents: {
+        antigravity: {
+          model: 'gemini-helium-low',
+          effort: null,
+          fallbacks: ['gemini-helium-high', 'gemini-neon-high'],
+          minRemainingPercent: 15,
+        },
+      },
+      deleteWhenEmpty: false,
+    })
+
+    // Primary model change removes duplicate fallback automatically
+    await panel.press({ role: 'button', text: UI.cancelButton })
+    await panel.select(
+      { type: 'Select', label: UI.modelSelectLabel('antigravity') },
+      'gemini-helium-high',
+    )
+    assert.equal(
+      panel.find({ type: 'Select', label: UI.fallbackModelSelectLabel('antigravity', 2) }),
+      null,
+    )
+    await panel.press({ role: 'button', text: UI.previewButton })
+    assert.deepEqual(previewPayload, {
+      target: { kind: 'bot_worker_models', botDir: 'bot-beta' },
+      expectedSha256: 'd'.repeat(64),
+      agents: {
+        antigravity: {
+          model: 'gemini-helium-high',
+          effort: null,
+          fallbacks: ['gemini-neon-high'],
+          minRemainingPercent: 15,
+        },
+      },
+      deleteWhenEmpty: false,
+    })
+
+    // Removing the last fallback hides threshold and omits fallback keys from preview
+    await panel.press({ role: 'button', text: UI.cancelButton })
+    await panel.press({ label: UI.removeFallbackLabel('antigravity', 1) })
+    assert.equal(
+      panel.find({ type: 'Select', label: UI.minRemainingPercentSelectLabel('antigravity') }),
+      null,
+    )
+    await panel.press({ role: 'button', text: UI.previewButton })
+    assert.deepEqual(previewPayload, {
+      target: { kind: 'bot_worker_models', botDir: 'bot-beta' },
+      expectedSha256: 'd'.repeat(64),
+      agents: {
+        antigravity: {
+          model: 'gemini-helium-high',
+          effort: null,
+        },
+      },
+      deleteWhenEmpty: false,
+    })
+  })
+
+  test('never renders fallback controls or emits fallback keys for claude', async () => {
+    let previewPayload: unknown
+    const host = mockHost({
+      results: {
+        'workspace.readContext': {
+          workspaceId: 'ws-bot-alpha',
+          displayName: 'bot-alpha',
+          branch: 'main',
+          terminals: [],
+        },
+      },
+      requests: {
+        'botConfig.listHosts': () => singleHostOutput,
+        'botConfig.snapshot': () => makeRemoteSnapshot(),
+        'botConfig.preview': (input) => {
+          previewPayload = input?.payload
+          return {
+            ok: true,
+            action: 'write',
+            path: '/srv/bots/bot-alpha/config/worker-models.yaml',
+            target: { kind: 'bot_worker_models', botDir: 'bot-alpha' },
+            previousSha256: null,
+            nextSha256: 'f'.repeat(64),
+            changed: true,
+            diff: '--- /dev/null\n+++ b/worker-models.yaml\n',
+            content: '',
+          }
+        },
+      },
+    })
+    panel = await mount(panelModule, { host })
+
+    await panel.toggle({ type: 'Switch', label: UI.overrideSwitchLabel })
+    assert.equal(panel.find({ type: 'Select', label: UI.addFallbackSelectLabel('claude') }), null)
+    assert.equal(
+      panel.find({ type: 'Select', label: UI.addFallbackSelectLabel('crazy-diamond conflict') }),
+      null,
+    )
+    assert.equal(
+      panel.find({
+        type: 'Select',
+        label: UI.minRemainingPercentSelectLabel('crazy-diamond conflict'),
+      }),
+      null,
+    )
+
+    await panel.press({ role: 'button', text: UI.previewButton })
+    assert.deepEqual(previewPayload, {
+      target: { kind: 'bot_worker_models', botDir: 'bot-alpha' },
+      expectedSha256: null,
+      agents: {
+        claude: { model: 'claude-opus-4', effort: 'high' },
+      },
+      deleteWhenEmpty: false,
+    })
+  })
+
+  test('displays fallback summaries and supports editing global and automation antigravity fallbacks', async () => {
+    const snapshot = makeRemoteSnapshot()
+    snapshot.globalWorkerModels.agents.antigravity = {
+      model: 'gemini-helium-high',
+      effort: null,
+      fallbacks: ['gemini-helium-low'],
+      minRemainingPercent: 10,
+    }
+    const beta = snapshot.bots.find((b) => b.dirName === 'bot-beta')
+    assert.ok(beta)
+    beta.effective.default = {
+      agent: 'antigravity',
+      model: 'gemini-helium-low',
+      effort: null,
+      source: 'bot',
+      worker_start_args: ['--agent', 'antigravity', '--model', 'gemini-helium-low'],
+      fallbacks: ['claude-sonnet-4'],
+      minRemainingPercent: 20,
+    }
+    beta.automations = [
+      {
+        name: 'crazy-diamond',
+        fileName: 'crazy-diamond.yaml',
+        path: '/srv/bots/bot-beta/config/automations/crazy-diamond.yaml',
+        sha256: 'c'.repeat(64),
+        supportsWorkerModels: true,
+        supportsByEvent: true,
+        supportedEvents: ['conflict', 'ci_failed'],
+        workerModels: {
+          default: {
+            antigravity: {
+              model: 'gemini-helium-high',
+              effort: null,
+              fallbacks: ['gemini-neon-high'],
+              minRemainingPercent: 10,
+            },
+          },
+          by_event: {
+            conflict: {
+              antigravity: {
+                model: 'gemini-helium-low',
+                effort: null,
+                fallbacks: ['claude-sonnet-4'],
+              },
+            },
+          },
+        },
+        error: null,
+      },
+    ]
+    beta.effective.automations = {
+      'crazy-diamond': {
+        default: {
+          agent: 'antigravity',
+          model: 'gemini-helium-high',
+          effort: null,
+          source: 'override',
+          worker_start_args: [],
+          fallbacks: ['gemini-neon-high'],
+          minRemainingPercent: 10,
+        },
+      },
+    }
+
+    let previewPayload: unknown
+    const host = mockHost({
+      results: {
+        'workspace.readContext': {
+          workspaceId: 'ws-bot-beta',
+          displayName: 'bot-beta',
+          branch: 'main',
+          terminals: [],
+        },
+      },
+      requests: {
+        'botConfig.listHosts': () => singleHostOutput,
+        'botConfig.snapshot': () => snapshot,
+        'botConfig.preview': (input) => {
+          previewPayload = input?.payload
+          return {
+            ok: true,
+            action: 'write',
+            path: '/srv/bots/bot-beta/config/automations/crazy-diamond.yaml',
+            target: {
+              kind: 'automation_worker_models',
+              botDir: 'bot-beta',
+              automation: 'crazy-diamond',
+            },
+            previousSha256: 'c'.repeat(64),
+            nextSha256: 'e'.repeat(64),
+            changed: true,
+            diff: '--- a/crazy-diamond.yaml\n+++ b/crazy-diamond.yaml\n',
+            content: '',
+          }
+        },
+      },
+    })
+    panel = await mount(panelModule, { host })
+
+    assert.ok(panel.find({ text: '→ Claude Sonnet 4 (20%)' }))
+    assert.ok(panel.find({ text: '→ Gemini Neon (High) (10%)' }))
+
+    const globalCollapsible = panel.find({ type: 'Collapsible', label: UI.globalSectionTitle })
+    assert.equal(
+      globalCollapsible?.props?.description,
+      'antigravity: gemini-helium-high → Gemini Helium (Low) (10%) · claude: claude-opus-4 / high',
+    )
+
+    // Automation default and by_event fallback controls are rendered
+    assert.ok(
+      panel.find({ type: 'Select', label: UI.fallbackModelSelectLabel('crazy-diamond default', 1) }),
+    )
+    assert.ok(
+      panel.find({
+        type: 'Select',
+        label: UI.fallbackModelSelectLabel('crazy-diamond conflict', 1),
+      }),
+    )
+
+    await panel.select(
+      { type: 'Select', label: UI.minRemainingPercentSelectLabel('crazy-diamond conflict') },
+      '30',
+    )
+    await panel.press({ role: 'button', text: UI.previewButton })
+    assert.deepEqual(previewPayload, {
+      target: {
+        kind: 'automation_worker_models',
+        botDir: 'bot-beta',
+        automation: 'crazy-diamond',
+      },
+      expectedSha256: 'c'.repeat(64),
+      workerModels: {
+        default: {
+          antigravity: {
+            model: 'gemini-helium-high',
+            effort: null,
+            fallbacks: ['gemini-neon-high'],
+            minRemainingPercent: 10,
+          },
+        },
+        by_event: {
+          conflict: {
+            antigravity: {
+              model: 'gemini-helium-low',
+              effort: null,
+              fallbacks: ['claude-sonnet-4'],
+              minRemainingPercent: 30,
+            },
+          },
+        },
+      },
+    })
+
+    // Global defaults section exposes antigravity fallback controls when opened
+    await panel.press({ role: 'button', text: UI.cancelButton })
+    await panel.toggle({ type: 'Collapsible', label: UI.globalSectionTitle })
+    const globalScope = `${UI.globalSectionTitle} antigravity`
+    assert.ok(panel.find({ type: 'Select', label: UI.fallbackModelSelectLabel(globalScope, 1) }))
+    assert.ok(panel.find({ type: 'Select', label: UI.minRemainingPercentSelectLabel(globalScope) }))
   })
 })

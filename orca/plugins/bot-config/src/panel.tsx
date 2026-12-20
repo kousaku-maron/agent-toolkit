@@ -34,6 +34,7 @@ import type {
   AutomationEntry,
   AutomationWorkerModels,
   BotRecord,
+  CatalogEntry,
   EffectiveResolution,
   EditPayload,
   HostOption,
@@ -45,21 +46,34 @@ import type {
 import {
   EFFORT_UNSET_VALUE,
   INHERIT_MODEL_VALUE,
+  addFallbackModel,
+  applyPrimaryModelChange,
+  areAgentMapsEqual,
+  buildAddFallbackOptions,
   buildAutomationPayload,
   buildBotOverridePayload,
   buildCatalogModelOptions,
   buildEffortOptions,
+  buildFallbackRowOptions,
   buildGlobalPayload,
+  buildMinRemainingPercentOptions,
+  cloneModelSpec,
   defaultSpecForAgent,
   findBotInSnapshot,
+  formatFallbackSummary,
   formatGlobalSummary,
   formatModelSpec,
   formatUnknownError,
   isAutomationDraftDirty,
   isBotOverrideDirty,
   matchHostAndBotForContext,
+  moveFallbackModel,
+  normalizeModelSpec,
   pickDefaultHostForNonBot,
-  areAgentMapsEqual,
+  removeFallbackModel,
+  replaceFallbackModel,
+  setMinRemainingPercent,
+  supportsFallbacks,
 } from './core.ts'
 import { UI } from './ui-text.ts'
 
@@ -138,8 +152,7 @@ function resetRuntimeTracking(): void {
 function cloneAgentMap(source: AgentModelsMap): AgentModelsMap {
   const out: AgentModelsMap = {}
   for (const key of Object.keys(source)) {
-    const spec = source[key]
-    out[key] = { model: spec.model, effort: spec.effort }
+    out[key] = cloneModelSpec(source[key])
   }
   return out
 }
@@ -255,21 +268,21 @@ function availableAgentsFor(snapshot: Snapshot): string[] {
 function nextSpecForModelChange(
   snapshot: Snapshot,
   agent: string,
-  currentEffort: string | null,
+  currentSpec: ModelSpec,
   newModel: string,
 ): ModelSpec {
   const entry = snapshot.catalog[agent]
-  if (!entry || !entry.ok || !entry.supportsEffort) {
-    return { model: newModel, effort: null }
+  let nextEffort: string | null = null
+  if (entry && entry.ok && entry.supportsEffort) {
+    const model = entry.models.find((m) => m.id === newModel)
+    if (model && model.efforts.length > 0) {
+      nextEffort =
+        currentSpec.effort && model.efforts.some((e) => e.value === currentSpec.effort)
+          ? currentSpec.effort
+          : model.defaultEffort
+    }
   }
-  const model = entry.models.find((m) => m.id === newModel)
-  if (!model || model.efforts.length === 0) {
-    return { model: newModel, effort: null }
-  }
-  if (currentEffort && model.efforts.some((e) => e.value === currentEffort)) {
-    return { model: newModel, effort: currentEffort }
-  }
-  return { model: newModel, effort: model.defaultEffort }
+  return applyPrimaryModelChange(agent, currentSpec, { model: newModel, effort: nextEffort })
 }
 
 function updateBotDraft(botDir: string, updater: (prev: BotOverrideDraft) => BotOverrideDraft): void {
@@ -313,19 +326,24 @@ function addDefaultEntry(
   return { ...prev, [agent]: spec }
 }
 
-function effectiveSummaryParts(res: EffectiveResolution | undefined): {
+function effectiveSummaryParts(
+  res: EffectiveResolution | undefined,
+  catalog?: Readonly<Record<string, CatalogEntry>>,
+): {
   text: string
+  fallbackText: string | null
   source: 'override' | 'bot' | 'global' | 'default' | null
   isError: boolean
 } {
   if (!res) {
-    return { text: UI.noModelSet, source: null, isError: false }
+    return { text: UI.noModelSet, fallbackText: null, source: null, isError: false }
   }
   if ('error' in res) {
-    return { text: res.error, source: null, isError: true }
+    return { text: res.error, fallbackText: null, source: null, isError: true }
   }
   return {
     text: formatModelSpec(res.model, res.effort, UI.noModelSet),
+    fallbackText: formatFallbackSummary(res, catalog?.[res.agent]),
     source: res.source,
     isError: false,
   }
@@ -666,12 +684,151 @@ function ActionBar(props: {
   )
 }
 
+function FallbackControls(props: {
+  snapshot: Snapshot
+  agent: string
+  scopeLabel: string
+  spec: ModelSpec
+  disabled: boolean
+  onChangeSpec: (next: ModelSpec) => void
+}) {
+  const { snapshot, agent, scopeLabel, spec, disabled, onChangeSpec } = props
+  if (!supportsFallbacks(agent) || !spec.model) {
+    return null
+  }
+  const entry = snapshot.catalog[agent]
+  const fallbacks = spec.fallbacks ?? []
+  const labelFormatters = {
+    formatCurrentValue: UI.currentValueOption,
+    defaultModelSuffix: UI.defaultModelSuffix,
+  }
+  const addOptions = buildAddFallbackOptions(entry, spec, labelFormatters)
+  if (addOptions.length === 0 && fallbacks.length === 0) {
+    return null
+  }
+  const thresholdState = buildMinRemainingPercentOptions(spec.minRemainingPercent, {
+    formatCurrentValue: UI.currentValueOption,
+    defaultPercentLabel: UI.minRemainingPercentDefaultOption,
+    percentLabel: UI.minRemainingPercentOption,
+  })
+
+  return (
+    <Stack gap="xs">
+      {fallbacks.map((fb, index) => {
+        const rowState = buildFallbackRowOptions(entry, spec, index, labelFormatters)
+        const rank = index + 1
+        return (
+          <Row gap="xs" align="center">
+            <Badge tone="neutral">{String(rank)}</Badge>
+            <Box grow>
+              <Select
+                label={UI.fallbackModelSelectLabel(scopeLabel, rank)}
+                labelHidden
+                value={fb}
+                options={rowState.options}
+                disabled={disabled}
+                onChange={(nextModel) => {
+                  onChangeSpec(replaceFallbackModel(agent, spec, index, nextModel))
+                }}
+              />
+            </Box>
+            {rowState.hasUnknownCurrent ? (
+              <Badge tone="warning">{UI.unknownValueBadge}</Badge>
+            ) : null}
+            {fallbacks.length > 1 ? (
+              <Row gap="xs" align="center">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  tooltip={UI.moveFallbackUpTooltip(scopeLabel, rank)}
+                  disabled={disabled || index === 0}
+                  onPress={() => {
+                    onChangeSpec(moveFallbackModel(agent, spec, index, -1))
+                  }}
+                >
+                  ↑
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  tooltip={UI.moveFallbackDownTooltip(scopeLabel, rank)}
+                  disabled={disabled || index === fallbacks.length - 1}
+                  onPress={() => {
+                    onChangeSpec(moveFallbackModel(agent, spec, index, 1))
+                  }}
+                >
+                  ↓
+                </Button>
+              </Row>
+            ) : null}
+            <IconButton
+              icon="delete"
+              label={UI.removeFallbackLabel(scopeLabel, rank)}
+              tooltip={UI.removeFallbackLabel(scopeLabel, rank)}
+              variant="ghost"
+              size="xs"
+              tone="danger"
+              disabled={disabled}
+              onPress={() => {
+                onChangeSpec(removeFallbackModel(agent, spec, index))
+              }}
+            />
+          </Row>
+        )
+      })}
+
+      <Row gap="xs" align="center" wrap>
+        {addOptions.length > 0 ? (
+          <Box grow>
+            <Select
+              label={UI.addFallbackSelectLabel(scopeLabel)}
+              labelHidden
+              value=""
+              placeholder={UI.addFallbackPlaceholder}
+              options={addOptions}
+              disabled={disabled}
+              onChange={(nextModel) => {
+                if (!nextModel) return
+                onChangeSpec(addFallbackModel(agent, spec, nextModel))
+              }}
+            />
+          </Box>
+        ) : null}
+        {fallbacks.length > 0 ? (
+          <Row gap="xs" align="center">
+            <Text size="xs" muted>
+              {UI.minRemainingPercentLabel}
+            </Text>
+            <Select
+              label={UI.minRemainingPercentSelectLabel(scopeLabel)}
+              labelHidden
+              value={thresholdState.value}
+              options={thresholdState.options}
+              disabled={disabled}
+              onChange={(nextValue) => {
+                if (nextValue.trim() === '') return
+                const parsed = Number(nextValue)
+                if (!Number.isInteger(parsed)) return
+                onChangeSpec(setMinRemainingPercent(agent, spec, parsed))
+              }}
+            />
+            {thresholdState.hasUnknownCurrent ? (
+              <Badge tone="warning">{UI.unknownValueBadge}</Badge>
+            ) : null}
+          </Row>
+        ) : null}
+      </Row>
+    </Stack>
+  )
+}
+
 function ModelEffortControls(props: {
   snapshot: Snapshot
   agent: string
   spec: ModelSpec
   modelLabel: string
   effortLabel: string
+  fallbackScopeLabel?: string
   disabled: boolean
   includeInherit?: boolean
   onChangeSpec: (next: ModelSpec | null) => void
@@ -682,6 +839,7 @@ function ModelEffortControls(props: {
     spec,
     modelLabel,
     effortLabel,
+    fallbackScopeLabel,
     disabled,
     includeInherit = false,
     onChangeSpec,
@@ -723,7 +881,7 @@ function ModelEffortControls(props: {
                 onChangeSpec(null)
                 return
               }
-              onChangeSpec(nextSpecForModelChange(snapshot, agent, spec.effort, nextModel))
+              onChangeSpec(nextSpecForModelChange(snapshot, agent, spec, nextModel))
             }}
           />
         </Box>
@@ -735,10 +893,12 @@ function ModelEffortControls(props: {
             options={effortState.options}
             disabled={disabled}
             onChange={(nextEffort) => {
-              onChangeSpec({
-                model: spec.model,
-                effort: nextEffort === EFFORT_UNSET_VALUE ? null : nextEffort,
-              })
+              onChangeSpec(
+                normalizeModelSpec(agent, {
+                  ...spec,
+                  effort: nextEffort === EFFORT_UNSET_VALUE ? null : nextEffort,
+                }),
+              )
             }}
           />
         ) : null}
@@ -746,6 +906,16 @@ function ModelEffortControls(props: {
           <Badge tone="warning">{UI.unknownValueBadge}</Badge>
         ) : null}
       </Row>
+      {!isInherited && fallbackScopeLabel ? (
+        <FallbackControls
+          snapshot={snapshot}
+          agent={agent}
+          scopeLabel={fallbackScopeLabel}
+          spec={spec}
+          disabled={disabled}
+          onChangeSpec={(next) => onChangeSpec(next)}
+        />
+      ) : null}
     </Stack>
   )
 }
@@ -755,7 +925,7 @@ function DefaultWorkerSection(props: { snapshot: Snapshot; bot: BotRecord; busy:
   const botDrafts = read(botDraftsAtom)
   const draft: BotOverrideDraft = botDrafts[bot.dirName] ?? makeBotDraft(bot)
   const dirty = isBotOverrideDirty(bot, draft.enabled, draft.agents)
-  const eff = effectiveSummaryParts(bot.effective.default)
+  const eff = effectiveSummaryParts(bot.effective.default, snapshot.catalog)
   const agentKey = bot.agent
   const activeSpec = agentKey ? draft.agents[agentKey] : undefined
   const fallbackKeys = !agentKey ? Object.keys(draft.agents).sort() : []
@@ -767,25 +937,32 @@ function DefaultWorkerSection(props: { snapshot: Snapshot; bot: BotRecord; busy:
       </Text>
 
       <Box background="muted" radius="md" padding="sm">
-        <Row justify="between" align="center" gap="xs">
-          <Text
-            size="sm"
-            weight="medium"
-            tone={eff.isError ? 'danger' : 'neutral'}
-            truncate
-          >
-            {eff.text}
-          </Text>
-          {eff.source ? (
-            <Badge
-              tone={eff.source === 'bot' || eff.source === 'override' ? 'accent' : 'neutral'}
+        <Stack gap="xs">
+          <Row justify="between" align="center" gap="xs">
+            <Text
+              size="sm"
+              weight="medium"
+              tone={eff.isError ? 'danger' : 'neutral'}
+              truncate
             >
-              {UI.sourceLabels[eff.source]}
-            </Badge>
-          ) : (
-            <Badge tone="danger">{UI.fileErrorTitle}</Badge>
-          )}
-        </Row>
+              {eff.text}
+            </Text>
+            {eff.source ? (
+              <Badge
+                tone={eff.source === 'bot' || eff.source === 'override' ? 'accent' : 'neutral'}
+              >
+                {UI.sourceLabels[eff.source]}
+              </Badge>
+            ) : (
+              <Badge tone="danger">{UI.fileErrorTitle}</Badge>
+            )}
+          </Row>
+          {eff.fallbackText ? (
+            <Text size="xs" muted truncate>
+              {eff.fallbackText}
+            </Text>
+          ) : null}
+        </Stack>
       </Box>
 
       {bot.workerModels.error ? (
@@ -829,6 +1006,7 @@ function DefaultWorkerSection(props: { snapshot: Snapshot; bot: BotRecord; busy:
               spec={activeSpec}
               modelLabel={UI.modelSelectLabel(agentKey)}
               effortLabel={UI.effortSelectLabel(agentKey)}
+              fallbackScopeLabel={agentKey}
               disabled={busy}
               onChangeSpec={(next) => {
                 if (!next) return
@@ -860,6 +1038,7 @@ function DefaultWorkerSection(props: { snapshot: Snapshot; bot: BotRecord; busy:
                   spec={draft.agents[agent]}
                   modelLabel={UI.modelSelectLabel(agent)}
                   effortLabel={UI.effortSelectLabel(agent)}
+                  fallbackScopeLabel={agent}
                   disabled={busy}
                   onChangeSpec={(next) => {
                     if (!next) return
@@ -916,7 +1095,10 @@ function EditableAutomationBlock(props: {
   const draft: AutomationWorkerModels = autoDrafts[key] ?? cloneAutomationModels(automation.workerModels)
   const dirty = isAutomationDraftDirty(automation.workerModels, draft, automation.supportsByEvent)
   const agentKey = bot.agent ?? Object.keys(draft.default)[0] ?? null
-  const effDefault = effectiveSummaryParts(bot.effective.automations[automation.name]?.default)
+  const effDefault = effectiveSummaryParts(
+    bot.effective.automations[automation.name]?.default,
+    snapshot.catalog,
+  )
 
   const currentDefaultSpec: ModelSpec =
     (agentKey ? draft.default[agentKey] : undefined) ?? { model: '', effort: null }
@@ -936,12 +1118,19 @@ function EditableAutomationBlock(props: {
 
   return (
     <Box border radius="md" padding="sm" gap="sm">
-      <Row justify="between" align="center" gap="xs">
-        <Text size="sm" weight="semibold">
-          {automation.name}
-        </Text>
-        <Badge tone={effDefault.isError ? 'danger' : 'neutral'}>{effDefault.text}</Badge>
-      </Row>
+      <Stack gap="xs">
+        <Row justify="between" align="center" gap="xs">
+          <Text size="sm" weight="semibold">
+            {automation.name}
+          </Text>
+          <Badge tone={effDefault.isError ? 'danger' : 'neutral'}>{effDefault.text}</Badge>
+        </Row>
+        {effDefault.fallbackText ? (
+          <Text size="xs" muted truncate>
+            {effDefault.fallbackText}
+          </Text>
+        ) : null}
+      </Stack>
 
       {automation.error ? (
         <Callout tone="danger" title={UI.fileErrorTitle} icon="error">
@@ -956,6 +1145,7 @@ function EditableAutomationBlock(props: {
           spec={currentDefaultSpec}
           modelLabel={UI.automationDefaultModelSelectLabel(automation.name)}
           effortLabel={UI.automationDefaultEffortSelectLabel(automation.name)}
+          fallbackScopeLabel={`${automation.name} default`}
           disabled={busy}
           includeInherit
           onChangeSpec={(next) => {
@@ -998,76 +1188,97 @@ function EditableAutomationBlock(props: {
                 : null
 
             return (
-              <Row gap="xs" align="center" wrap>
-                <Badge tone="neutral">{ev}</Badge>
-                {evAgentKey && evModelState ? (
-                  <Box grow>
+              <Stack gap="xs">
+                <Row gap="xs" align="center" wrap>
+                  <Badge tone="neutral">{ev}</Badge>
+                  {evAgentKey && evModelState ? (
+                    <Box grow>
+                      <Select
+                        label={UI.eventModelSelectLabel(ev)}
+                        labelHidden
+                        value={evSpec?.model ?? ''}
+                        placeholder={UI.noModelSelected}
+                        options={evModelState.options}
+                        disabled={busy || evModelState.options.length === 0}
+                        onChange={(nextModel) => {
+                          const nextSpec = nextSpecForModelChange(
+                            snapshot,
+                            evAgentKey,
+                            evSpec ?? { model: '', effort: null },
+                            nextModel,
+                          )
+                          updateAutomationDraft(bot.dirName, automation.name, (prev) => ({
+                            ...prev,
+                            by_event: {
+                              ...(prev.by_event ?? {}),
+                              [ev]: { ...(prev.by_event?.[ev] ?? {}), [evAgentKey]: nextSpec },
+                            },
+                          }))
+                        }}
+                      />
+                    </Box>
+                  ) : null}
+                  {evAgentKey && evSpec?.model && evEffortState?.visible ? (
                     <Select
-                      label={UI.eventModelSelectLabel(ev)}
+                      label={UI.eventEffortSelectLabel(ev)}
                       labelHidden
-                      value={evSpec?.model ?? ''}
-                      placeholder={UI.noModelSelected}
-                      options={evModelState.options}
-                      disabled={busy || evModelState.options.length === 0}
-                      onChange={(nextModel) => {
-                        const nextSpec = nextSpecForModelChange(
-                          snapshot,
-                          evAgentKey,
-                          evSpec?.effort ?? null,
-                          nextModel,
-                        )
+                      value={evSpec.effort ?? EFFORT_UNSET_VALUE}
+                      options={evEffortState.options}
+                      disabled={busy}
+                      onChange={(nextEffort) => {
+                        const nextSpec = normalizeModelSpec(evAgentKey, {
+                          ...evSpec,
+                          effort: nextEffort === EFFORT_UNSET_VALUE ? null : nextEffort,
+                        })
                         updateAutomationDraft(bot.dirName, automation.name, (prev) => ({
                           ...prev,
                           by_event: {
                             ...(prev.by_event ?? {}),
-                            [ev]: { ...(prev.by_event?.[ev] ?? {}), [evAgentKey]: nextSpec },
+                            [ev]: {
+                              ...(prev.by_event?.[ev] ?? {}),
+                              [evAgentKey]: nextSpec,
+                            },
                           },
                         }))
                       }}
                     />
-                  </Box>
-                ) : null}
-                {evAgentKey && evSpec?.model && evEffortState?.visible ? (
-                  <Select
-                    label={UI.eventEffortSelectLabel(ev)}
-                    labelHidden
-                    value={evSpec.effort ?? EFFORT_UNSET_VALUE}
-                    options={evEffortState.options}
+                  ) : null}
+                  <IconButton
+                    icon="delete"
+                    label={UI.removeEventLabel(ev)}
+                    tooltip={UI.removeEventLabel(ev)}
+                    variant="ghost"
+                    size="xs"
+                    tone="danger"
                     disabled={busy}
-                    onChange={(nextEffort) => {
+                    onPress={() => {
+                      updateAutomationDraft(bot.dirName, automation.name, (prev) => {
+                        const nextByEvent = { ...(prev.by_event ?? {}) }
+                        delete nextByEvent[ev]
+                        return { ...prev, by_event: nextByEvent }
+                      })
+                    }}
+                  />
+                </Row>
+                {evAgentKey && evSpec?.model ? (
+                  <FallbackControls
+                    snapshot={snapshot}
+                    agent={evAgentKey}
+                    scopeLabel={`${automation.name} ${ev}`}
+                    spec={evSpec}
+                    disabled={busy}
+                    onChangeSpec={(nextSpec) => {
                       updateAutomationDraft(bot.dirName, automation.name, (prev) => ({
                         ...prev,
                         by_event: {
                           ...(prev.by_event ?? {}),
-                          [ev]: {
-                            ...(prev.by_event?.[ev] ?? {}),
-                            [evAgentKey]: {
-                              model: evSpec.model,
-                              effort: nextEffort === EFFORT_UNSET_VALUE ? null : nextEffort,
-                            },
-                          },
+                          [ev]: { ...(prev.by_event?.[ev] ?? {}), [evAgentKey]: nextSpec },
                         },
                       }))
                     }}
                   />
                 ) : null}
-                <IconButton
-                  icon="delete"
-                  label={UI.removeEventLabel(ev)}
-                  tooltip={UI.removeEventLabel(ev)}
-                  variant="ghost"
-                  size="xs"
-                  tone="danger"
-                  disabled={busy}
-                  onPress={() => {
-                    updateAutomationDraft(bot.dirName, automation.name, (prev) => {
-                      const nextByEvent = { ...(prev.by_event ?? {}) }
-                      delete nextByEvent[ev]
-                      return { ...prev, by_event: nextByEvent }
-                    })
-                  }}
-                />
-              </Row>
+              </Stack>
             )
           })}
 
@@ -1200,7 +1411,11 @@ function GlobalDefaultsSection(props: { snapshot: Snapshot; busy: boolean }) {
     : (addable[0] ?? '')
   const canAddSelected =
     effectiveAddAgent !== '' && defaultSpecForAgent(snapshot.catalog[effectiveAddAgent]) !== null
-  const summary = formatGlobalSummary(snapshot.globalWorkerModels.agents, UI.globalEmpty)
+  const summary = formatGlobalSummary(
+    snapshot.globalWorkerModels.agents,
+    UI.globalEmpty,
+    snapshot.catalog,
+  )
 
   return (
     <Stack gap="sm">
@@ -1252,6 +1467,7 @@ function GlobalDefaultsSection(props: { snapshot: Snapshot; busy: boolean }) {
                   spec={globalDraft[agent]}
                   modelLabel={UI.modelSelectLabel(agent)}
                   effortLabel={UI.effortSelectLabel(agent)}
+                  fallbackScopeLabel={`${UI.globalSectionTitle} ${agent}`}
                   disabled={busy}
                   onChangeSpec={(next) => {
                     if (!next) return
