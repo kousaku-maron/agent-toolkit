@@ -1,0 +1,1026 @@
+#!/usr/bin/env python3
+"""JSON CLI backend for inspecting and safely editing Orca bot worker model configs.
+
+    bot_config_api.py snapshot [--bots-root DIR] [--orca-cmd CMD] [--skip-catalog] [--framed]
+    bot_config_api.py preview  [--bots-root DIR] [--payload-file FILE | --payload-b64 B64] [--skip-catalog] [--framed]
+    bot_config_api.py save     [--bots-root DIR] [--orca-cmd CMD] [--payload-file FILE | --payload-b64 B64] [--skip-catalog] [--framed]
+
+Reuses worker_model.py, yaml_subset.py, and the crazy-diamond / aerosmith worker_models parsers.
+Python standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import dataclasses
+import difflib
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+from typing import Any, Callable, Optional
+
+_LIB_DIR = os.path.dirname(os.path.realpath(__file__))
+_ORCA_DIR = os.path.dirname(_LIB_DIR)
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+
+from worker_model import (  # noqa: E402
+    BOT_CONFIG_REL,
+    BOT_JSON_REL,
+    GLOBAL_CONFIG_REL,
+    ModelSpec,
+    WorkerModelError,
+    format_worker_start_args,
+    load_worker_models,
+    resolve_worker_model,
+)
+from yaml_subset import YamlError, parse_yaml  # noqa: E402
+
+FRAME_BEGIN = "<<<ORCA_BOT_CONFIG_BEGIN>>>"
+FRAME_END = "<<<ORCA_BOT_CONFIG_END>>>"
+
+DEFAULT_CATALOG_AGENTS = ("claude", "antigravity", "codex")
+NO_EFFORT_AGENTS = frozenset({"antigravity"})
+AUTOMATIONS_REL = os.path.join("config", "automations")
+CATALOG_TIMEOUT_SECONDS = 20
+_SAFE_SCALAR_RE = re.compile(r"^[A-Za-z0-9._/@+-]+$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_WORKER_MODELS_TOP_KEY_RE = re.compile(r"^worker_models:(?:[ \t]+.*)?$")
+
+
+class ApiError(Exception):
+    def __init__(self, code: str, message: str, extra: Optional[dict[str, Any]] = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.extra = extra or {}
+
+
+def _load_automation_module(module_name: str, automation_name: str) -> Any:
+    path = os.path.join(_ORCA_DIR, "automations", automation_name, "scripts", f"{module_name}.py")
+    spec = importlib.util.spec_from_file_location(f"_orca_bot_config_{module_name}", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load automation module from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_crazy_diamond = _load_automation_module("crazy_diamond", "crazy-diamond")
+_aerosmith = _load_automation_module("aerosmith", "aerosmith")
+
+
+@dataclasses.dataclass(frozen=True)
+class AutomationSpec:
+    name: str
+    supports_by_event: bool
+    supported_events: tuple[str, ...]
+    parse_raw: Callable[[Any], Any]
+    to_dict: Callable[[Any], dict[str, Any]]
+    override_for: Callable[[Any, str, Optional[str]], Optional[ModelSpec]]
+
+
+def _parse_crazy_diamond_wm(value: Any) -> Any:
+    problems: list[str] = []
+    parsed = _crazy_diamond.parse_worker_models(value, problems)
+    if problems:
+        raise ApiError("validation_error", "; ".join(problems))
+    return parsed
+
+
+def _parse_aerosmith_wm(value: Any) -> dict[str, ModelSpec]:
+    problems: list[str] = []
+    parsed = _aerosmith.parse_worker_models(value, problems)
+    if problems:
+        raise ApiError("validation_error", "; ".join(problems))
+    return parsed
+
+
+def _spec_to_dict(spec: ModelSpec) -> dict[str, Optional[str]]:
+    return {"model": spec.model, "effort": spec.effort}
+
+
+def _specs_map_to_dict(specs: dict[str, ModelSpec]) -> dict[str, dict[str, Optional[str]]]:
+    return {agent: _spec_to_dict(spec) for agent, spec in specs.items()}
+
+
+AUTOMATION_SPECS: dict[str, AutomationSpec] = {
+    "crazy-diamond": AutomationSpec(
+        name="crazy-diamond",
+        supports_by_event=True,
+        supported_events=tuple(_crazy_diamond.KINDS),
+        parse_raw=_parse_crazy_diamond_wm,
+        to_dict=lambda parsed: {
+            "default": _specs_map_to_dict(parsed.default),
+            "by_event": {event: _specs_map_to_dict(specs) for event, specs in parsed.by_event.items()},
+        },
+        override_for=lambda parsed, agent, event: parsed.override_for(agent, (event,) if event else ()),
+    ),
+    "aerosmith": AutomationSpec(
+        name="aerosmith",
+        supports_by_event=False,
+        supported_events=(),
+        parse_raw=_parse_aerosmith_wm,
+        to_dict=lambda parsed: {"default": _specs_map_to_dict(parsed)},
+        override_for=lambda parsed, agent, _event: parsed.get(agent),
+    ),
+}
+
+
+# ---------------------------------------------------------------- framing & IO helpers
+
+def _emit(payload: dict[str, Any], *, framed: bool) -> None:
+    if framed:
+        encoded = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
+        print(FRAME_BEGIN)
+        print(encoded)
+        print(FRAME_END)
+    else:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _resolve_bots_root(arg_value: Optional[str]) -> str:
+    raw = arg_value or os.environ.get("ORCA_BOTS_ROOT") or os.path.join(os.path.expanduser("~"), ".orca", "bots")
+    return os.path.realpath(os.path.abspath(raw))
+
+
+def _resolve_orca_cmd(arg_value: Optional[str]) -> str:
+    return arg_value or os.environ.get("ORCA_CLI_COMMAND") or "orca"
+
+
+def _is_within_root(real_root: str, target_path: str) -> bool:
+    real_target = os.path.realpath(target_path)
+    try:
+        return os.path.commonpath([real_root, real_target]) == real_root and real_target != real_root
+    except ValueError:
+        return False
+
+
+def _ensure_within_root(real_root: str, target_path: str, label: str) -> str:
+    if not _is_within_root(real_root, target_path):
+        raise ApiError("validation_error", f"{label}: path escapes bots root")
+    return os.path.realpath(target_path)
+
+
+def _validate_safe_name(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ApiError("validation_error", f"{label}: must be a non-empty string")
+    if value in (".", "..") or "/" in value or "\\" in value or "\x00" in value:
+        raise ApiError("validation_error", f"{label}: invalid path segment {value!r}")
+    return value
+
+
+def _validate_yaml_agent_id(agent: Any, where: str) -> str:
+    if not isinstance(agent, str) or not agent or any(ch.isspace() for ch in agent):
+        raise ApiError("validation_error", f"{where}: agent must be a non-empty string with no whitespace")
+    if agent[0] in "\"'#:" or ":" in agent:
+        raise ApiError("validation_error", f"{where}: agent {agent!r} contains characters unsupported by yaml_subset")
+    return agent
+
+
+def _read_file_bytes(path: str) -> tuple[bool, Optional[bytes], Optional[str]]:
+    """Returns (exists, raw_bytes_or_none, error_or_none)."""
+    try:
+        with open(path, "rb") as f:
+            return True, f.read(), None
+    except FileNotFoundError:
+        return False, None, None
+    except OSError as e:
+        return True, None, f"{path}: cannot read file: {e}"
+
+
+def _fsync_dir(dir_path: str) -> None:
+    try:
+        fd = os.open(dir_path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _atomic_write_text(target_path: str, text: str) -> None:
+    parent = os.path.dirname(target_path)
+    existing_mode: Optional[int] = None
+    try:
+        existing_mode = stat.S_IMODE(os.stat(target_path).st_mode)
+    except FileNotFoundError:
+        existing_mode = None
+    data = text.encode("utf-8")
+    tmp_path: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=parent,
+            prefix=f".{os.path.basename(target_path)}.",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            tmp_path = f.name
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if existing_mode is not None:
+            os.chmod(tmp_path, existing_mode)
+        os.replace(tmp_path, target_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    _fsync_dir(parent)
+
+
+# ---------------------------------------------------------------- YAML rendering & patching
+
+def _format_scalar(value: str) -> str:
+    if _SAFE_SCALAR_RE.fullmatch(value) and not value.startswith("-"):
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _render_agent_entries(agents: dict[str, ModelSpec], indent: str = "") -> list[str]:
+    lines: list[str] = []
+    for agent in sorted(agents):
+        spec = agents[agent]
+        lines.append(f"{indent}{agent}:")
+        lines.append(f"{indent}  model: {_format_scalar(spec.model)}")
+        if spec.effort is not None:
+            lines.append(f"{indent}  effort: {_format_scalar(spec.effort)}")
+    return lines
+
+
+def _render_worker_models_file(agents: dict[str, ModelSpec]) -> str:
+    if not agents:
+        return ""
+    blocks: list[str] = []
+    for agent in sorted(agents):
+        spec = agents[agent]
+        block = [f"{agent}:", f"  model: {_format_scalar(spec.model)}"]
+        if spec.effort is not None:
+            block.append(f"  effort: {_format_scalar(spec.effort)}")
+        blocks.append("\n".join(block))
+    return "\n\n".join(blocks) + "\n"
+
+
+def _render_automation_worker_models_block(
+    default_specs: dict[str, ModelSpec],
+    by_event_specs: dict[str, dict[str, ModelSpec]],
+    newline: str,
+) -> list[str]:
+    lines = ["worker_models:"]
+    if default_specs:
+        lines.append("  default:")
+        lines.extend(_render_agent_entries(default_specs, indent="    "))
+    non_empty_events = {ev: specs for ev, specs in by_event_specs.items() if specs}
+    if non_empty_events:
+        lines.append("  by_event:")
+        for ev in sorted(non_empty_events):
+            lines.append(f"    {ev}:")
+            lines.extend(_render_agent_entries(non_empty_events[ev], indent="      "))
+    return [line + newline for line in lines]
+
+
+def _find_worker_models_block(lines: list[str]) -> Optional[tuple[int, int]]:
+    """Finds (start, end) line slice of top-level `worker_models:` block, excluding trailing blanks/comments."""
+    for i, line in enumerate(lines):
+        stripped = line.rstrip("\r\n")
+        if _WORKER_MODELS_TOP_KEY_RE.match(stripped):
+            end = i + 1
+            j = i + 1
+            while j < len(lines):
+                body = lines[j].rstrip("\r\n")
+                if not body.strip():
+                    j += 1
+                    continue
+                if body[0] in (" ", "\t"):
+                    end = j + 1
+                    j += 1
+                    continue
+                break
+            return i, end
+    return None
+
+
+def _patch_automation_worker_models(
+    original_text: str,
+    default_specs: dict[str, ModelSpec],
+    by_event_specs: dict[str, dict[str, ModelSpec]],
+) -> str:
+    newline = "\r\n" if "\r\n" in original_text else "\n"
+    lines = original_text.splitlines(keepends=True)
+    has_content = bool(default_specs) or any(by_event_specs.values())
+    found = _find_worker_models_block(lines)
+
+    if not has_content:
+        if found is None:
+            return original_text
+        start, end = found
+        # Drop trailing blank lines immediately before a deleted EOF block, or collapse double blank lines.
+        if end == len(lines):
+            while start > 0 and not lines[start - 1].strip():
+                start -= 1
+            new_lines = lines[:start]
+        else:
+            if start > 0 and not lines[start - 1].strip() and not lines[end].strip():
+                end += 1
+            new_lines = lines[:start] + lines[end:]
+        return "".join(new_lines)
+
+    block_lines = _render_automation_worker_models_block(default_specs, by_event_specs, newline)
+    if found is not None:
+        start, end = found
+        return "".join(lines[:start] + block_lines + lines[end:])
+
+    if not lines:
+        return "".join(block_lines)
+    prefix = list(lines)
+    if not prefix[-1].endswith(("\n", "\r\n")):
+        prefix[-1] = prefix[-1] + newline
+    if prefix[-1].strip():
+        prefix.append(newline)
+    return "".join(prefix + block_lines)
+
+
+# ---------------------------------------------------------------- payload validation
+
+def _parse_agent_specs_payload(raw_agents: Any, where: str) -> dict[str, ModelSpec]:
+    if raw_agents is None:
+        return {}
+    if not isinstance(raw_agents, dict):
+        raise ApiError("validation_error", f"{where}: must be a mapping")
+    specs: dict[str, ModelSpec] = {}
+    for agent, entry in raw_agents.items():
+        agent_where = f"{where}.{agent}"
+        _validate_yaml_agent_id(agent, agent_where)
+        if not isinstance(entry, dict):
+            raise ApiError("validation_error", f"{agent_where}: must be a mapping with 'model' and optional 'effort'")
+        unknown = sorted(k for k in entry if k not in ("model", "effort"))
+        if unknown:
+            raise ApiError("validation_error", f"{agent_where}: unknown keys {unknown}; allowed keys are ['model', 'effort']")
+        if "model" not in entry:
+            raise ApiError("validation_error", f"{agent_where}: missing required key 'model'")
+        model = entry["model"]
+        if not isinstance(model, str) or not model.strip():
+            raise ApiError("validation_error", f"{agent_where}.model: must be a non-empty string")
+        effort: Optional[str] = None
+        if "effort" in entry and entry["effort"] is not None:
+            raw_effort = entry["effort"]
+            if not isinstance(raw_effort, str) or not raw_effort.strip():
+                raise ApiError("validation_error", f"{agent_where}.effort: must be a non-empty string")
+            if agent in NO_EFFORT_AGENTS:
+                raise ApiError(
+                    "validation_error",
+                    f"{agent_where}.effort: agent {agent!r} does not accept --effort; encode effort in model ID instead",
+                )
+            effort = raw_effort
+        specs[agent] = ModelSpec(model=model, effort=effort)
+    return specs
+
+
+def _validate_worker_models_file_text(text: str, label: str) -> None:
+    if not text.strip():
+        return
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = os.path.join(tmpdir, "worker-models.yaml")
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(text)
+        try:
+            load_worker_models(tmp_path)
+        except WorkerModelError as e:
+            msg = str(e).replace(tmp_path, label)
+            raise ApiError("validation_error", msg) from None
+
+
+def _validate_automation_file_text(text: str, spec: AutomationSpec, label: str) -> None:
+    try:
+        parsed = parse_yaml(text)
+    except YamlError as e:
+        raise ApiError("validation_error", f"{label}: {e}") from None
+    spec.parse_raw(parsed.get("worker_models"))
+
+
+# ---------------------------------------------------------------- snapshot builders
+
+def _read_worker_models_state(real_root: str, path: str) -> dict[str, Any]:
+    if not _is_within_root(real_root, path):
+        return {
+            "exists": os.path.lexists(path),
+            "path": path,
+            "sha256": None,
+            "raw": "",
+            "agents": {},
+            "error": f"{path}: path escapes bots root",
+        }
+    exists, raw_bytes, read_err = _read_file_bytes(path)
+    if not exists:
+        return {
+            "exists": False,
+            "path": path,
+            "sha256": None,
+            "raw": "",
+            "agents": {},
+            "error": None,
+        }
+    if read_err is not None or raw_bytes is None:
+        return {
+            "exists": True,
+            "path": path,
+            "sha256": None,
+            "raw": "",
+            "agents": {},
+            "error": read_err,
+        }
+    sha = _sha256_bytes(raw_bytes)
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as e:
+        return {
+            "exists": True,
+            "path": path,
+            "sha256": sha,
+            "raw": "",
+            "agents": {},
+            "error": f"{path}: cannot decode UTF-8: {e}",
+        }
+    try:
+        specs = load_worker_models(path)
+    except WorkerModelError as e:
+        return {
+            "exists": True,
+            "path": path,
+            "sha256": sha,
+            "raw": raw_text,
+            "agents": {},
+            "error": str(e),
+        }
+    return {
+        "exists": True,
+        "path": path,
+        "sha256": sha,
+        "raw": raw_text,
+        "agents": _specs_map_to_dict(specs),
+        "error": None,
+    }
+
+
+def _resolved_to_effective(resolved: Any) -> dict[str, Any]:
+    out = resolved.to_dict()
+    out["worker_start_args"] = format_worker_start_args(resolved)
+    return out
+
+
+def _read_bot_json(real_root: str, bot_dir_path: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Returns (name, agent, error)."""
+    bot_json_path = os.path.join(bot_dir_path, BOT_JSON_REL)
+    if not _is_within_root(real_root, bot_json_path):
+        return None, None, f"{bot_json_path}: path escapes bots root"
+    exists, raw_bytes, read_err = _read_file_bytes(bot_json_path)
+    if not exists or read_err is not None or raw_bytes is None:
+        return None, None, read_err or f"{bot_json_path}: missing bot.json"
+    try:
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as e:
+        return None, None, f"{bot_json_path}: invalid JSON: {e}"
+    if not isinstance(data, dict):
+        return None, None, f"{bot_json_path}: expected a JSON object"
+    name = data.get("name") if isinstance(data.get("name"), str) and data["name"].strip() else None
+    agent = data.get("agent")
+    if not isinstance(agent, str) or not agent or any(ch.isspace() for ch in agent):
+        return name, None, f"{bot_json_path}: 'agent' must be a non-empty string with no whitespace"
+    return name, agent, None
+
+
+def _read_automation_entry(real_root: str, file_path: str) -> tuple[dict[str, Any], Optional[Any]]:
+    file_name = os.path.basename(file_path)
+    name = file_name[:-5]
+    spec = AUTOMATION_SPECS.get(name)
+    entry: dict[str, Any] = {
+        "name": name,
+        "fileName": file_name,
+        "path": file_path,
+        "sha256": None,
+        "supportsWorkerModels": spec is not None,
+        "supportsByEvent": spec.supports_by_event if spec else False,
+        "supportedEvents": list(spec.supported_events) if spec else [],
+        "workerModels": None,
+        "error": None,
+    }
+    if not _is_within_root(real_root, file_path):
+        entry["error"] = f"{file_path}: path escapes bots root"
+        return entry, None
+    exists, raw_bytes, read_err = _read_file_bytes(file_path)
+    if not exists or read_err is not None or raw_bytes is None:
+        entry["error"] = read_err or f"{file_path}: file missing"
+        return entry, None
+    entry["sha256"] = _sha256_bytes(raw_bytes)
+    if spec is None:
+        return entry, None
+    try:
+        text = raw_bytes.decode("utf-8")
+        data = parse_yaml(text)
+        parsed = spec.parse_raw(data.get("worker_models"))
+    except (UnicodeDecodeError, YamlError, ApiError) as e:
+        entry["error"] = f"{file_path}: {e.message if isinstance(e, ApiError) else e}"
+        return entry, None
+    entry["workerModels"] = spec.to_dict(parsed)
+    return entry, parsed
+
+
+def _build_effective_for_bot(
+    agent: Optional[str],
+    agent_error: Optional[str],
+    bot_home: str,
+    real_root: str,
+    parsed_automations: dict[str, tuple[AutomationSpec, Any, Optional[str]]],
+) -> dict[str, Any]:
+    if agent is None:
+        err = {"error": agent_error or "missing agent"}
+        auto_eff = {name: {"default": err} for name in parsed_automations}
+        return {"default": err, "automations": auto_eff}
+
+    try:
+        default_resolved = resolve_worker_model(agent, bot_home=bot_home, bots_root=real_root)
+        default_eff = _resolved_to_effective(default_resolved)
+    except WorkerModelError as e:
+        default_eff = {"agent": agent, "error": str(e)}
+
+    auto_eff: dict[str, Any] = {}
+    for name, (spec, parsed, parse_error) in parsed_automations.items():
+        if parse_error is not None or parsed is None:
+            auto_eff[name] = {"default": {"agent": agent, "error": parse_error or "invalid automation config"}}
+            continue
+        try:
+            res = resolve_worker_model(
+                agent,
+                bot_home=bot_home,
+                bots_root=real_root,
+                override=spec.override_for(parsed, agent, None),
+            )
+            item: dict[str, Any] = {"default": _resolved_to_effective(res)}
+        except WorkerModelError as e:
+            item = {"default": {"agent": agent, "error": str(e)}}
+        if spec.supports_by_event:
+            by_event: dict[str, Any] = {}
+            for ev in spec.supported_events:
+                try:
+                    ev_res = resolve_worker_model(
+                        agent,
+                        bot_home=bot_home,
+                        bots_root=real_root,
+                        override=spec.override_for(parsed, agent, ev),
+                    )
+                    by_event[ev] = _resolved_to_effective(ev_res)
+                except WorkerModelError as e:
+                    by_event[ev] = {"agent": agent, "error": str(e)}
+            item["by_event"] = by_event
+        auto_eff[name] = item
+
+    return {"default": default_eff, "automations": auto_eff}
+
+
+def _normalize_catalog_models(agent: str, raw_models: list[Any]) -> tuple[bool, list[dict[str, Any]]]:
+    supports_effort = agent not in NO_EFFORT_AGENTS
+    models: list[dict[str, Any]] = []
+    for raw in raw_models:
+        if not isinstance(raw, dict):
+            continue
+        model_id = raw.get("id")
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        label = raw.get("label") if isinstance(raw.get("label"), str) and raw["label"] else model_id
+        is_default = bool(raw.get("isDefault"))
+        default_effort = raw.get("defaultEffort") if isinstance(raw.get("defaultEffort"), str) else None
+        raw_efforts = raw.get("efforts") if isinstance(raw.get("efforts"), list) else []
+        efforts = [
+            {"value": e["value"], "label": e["label"] if isinstance(e.get("label"), str) and e["label"] else e["value"]}
+            for e in raw_efforts
+            if isinstance(e, dict) and isinstance(e.get("value"), str) and e["value"]
+        ]
+        if supports_effort:
+            models.append({
+                "id": model_id,
+                "label": label,
+                "isDefault": is_default,
+                "efforts": efforts,
+                "defaultEffort": default_effort,
+            })
+        elif efforts:
+            for eff in efforts:
+                models.append({
+                    "id": f"{model_id}-{eff['value']}",
+                    "label": f"{label} ({eff['label']})",
+                    "isDefault": bool(is_default and eff["value"] == default_effort),
+                    "efforts": [],
+                    "defaultEffort": None,
+                })
+        else:
+            models.append({
+                "id": model_id,
+                "label": label,
+                "isDefault": is_default,
+                "efforts": [],
+                "defaultEffort": None,
+            })
+    return supports_effort, models
+
+
+def _fetch_agent_catalog(orca_cmd: str, agent: str) -> dict[str, Any]:
+    cmd = [orca_cmd, "agent", "models", "--agent", agent, "--json"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=CATALOG_TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"ok": False, "error": f"failed to run {orca_cmd!r}: {e}"}
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        return {"ok": False, "error": detail or f"{orca_cmd} exited {proc.returncode}"}
+    try:
+        envelope = json.loads(proc.stdout)
+    except ValueError as e:
+        return {"ok": False, "error": f"invalid JSON from {orca_cmd}: {e}"}
+    if not isinstance(envelope, dict) or envelope.get("ok") is not True:
+        err = envelope.get("error") if isinstance(envelope, dict) else None
+        return {"ok": False, "error": str(err or f"unexpected response from {orca_cmd}")}
+    result = envelope.get("result")
+    raw_models = result.get("models") if isinstance(result, dict) else None
+    if not isinstance(raw_models, list):
+        return {"ok": False, "error": f"missing result.models from {orca_cmd}"}
+    supports_effort, models = _normalize_catalog_models(agent, raw_models)
+    return {
+        "ok": True,
+        "supportsEffort": supports_effort,
+        "models": models,
+    }
+
+
+def build_snapshot(bots_root: str, *, orca_cmd: str, skip_catalog: bool) -> dict[str, Any]:
+    real_root = os.path.realpath(bots_root)
+    global_path = os.path.join(real_root, GLOBAL_CONFIG_REL)
+    global_state = _read_worker_models_state(real_root, global_path)
+
+    bots: list[dict[str, Any]] = []
+    catalog_agents: list[str] = list(DEFAULT_CATALOG_AGENTS)
+
+    if os.path.isdir(real_root):
+        try:
+            entries = sorted(os.listdir(real_root))
+        except OSError:
+            entries = []
+        for entry_name in entries:
+            if entry_name == "_orca":
+                continue
+            bot_dir = os.path.join(real_root, entry_name)
+            if not _is_within_root(real_root, bot_dir) or not os.path.isdir(bot_dir):
+                continue
+            if not os.path.lexists(os.path.join(bot_dir, BOT_JSON_REL)):
+                continue
+            real_bot_dir = os.path.realpath(bot_dir)
+            bot_name, agent, agent_error = _read_bot_json(real_root, real_bot_dir)
+            if agent and agent not in catalog_agents:
+                catalog_agents.append(agent)
+            bot_wm = _read_worker_models_state(real_root, os.path.join(real_bot_dir, BOT_CONFIG_REL))
+
+            automations: list[dict[str, Any]] = []
+            parsed_automations: dict[str, tuple[AutomationSpec, Any, Optional[str]]] = {}
+            auto_dir = os.path.join(real_bot_dir, AUTOMATIONS_REL)
+            if _is_within_root(real_root, auto_dir) and os.path.isdir(auto_dir):
+                try:
+                    auto_files = sorted(os.listdir(auto_dir))
+                except OSError:
+                    auto_files = []
+                for fname in auto_files:
+                    if not fname.endswith(".yaml"):
+                        continue
+                    fpath = os.path.join(auto_dir, fname)
+                    if os.path.isdir(fpath) and not os.path.islink(fpath):
+                        continue
+                    auto_entry, parsed = _read_automation_entry(real_root, fpath)
+                    automations.append(auto_entry)
+                    if auto_entry["supportsWorkerModels"]:
+                        parsed_automations[auto_entry["name"]] = (
+                            AUTOMATION_SPECS[auto_entry["name"]],
+                            parsed,
+                            auto_entry["error"],
+                        )
+
+            effective = _build_effective_for_bot(agent, agent_error, real_bot_dir, real_root, parsed_automations)
+            bot_record: dict[str, Any] = {
+                "dirName": entry_name,
+                "name": bot_name or entry_name,
+                "agent": agent,
+                "workerModels": bot_wm,
+                "automations": automations,
+                "effective": effective,
+            }
+            if agent_error is not None:
+                bot_record["agentError"] = agent_error
+            bots.append(bot_record)
+
+    catalog: dict[str, Any] = {}
+    if not skip_catalog:
+        for agent in catalog_agents:
+            catalog[agent] = _fetch_agent_catalog(orca_cmd, agent)
+
+    return {
+        "ok": True,
+        "botsRoot": real_root,
+        "globalWorkerModels": global_state,
+        "bots": bots,
+        "catalog": catalog,
+    }
+
+
+# ---------------------------------------------------------------- preview & save
+
+def _load_payload(args: argparse.Namespace) -> dict[str, Any]:
+    if args.payload_file and args.payload_b64:
+        raise ApiError("validation_error", "pass at most one of --payload-file and --payload-b64")
+    if args.payload_file:
+        try:
+            with open(args.payload_file, encoding="utf-8") as f:
+                raw_text = f.read()
+        except (OSError, UnicodeDecodeError) as e:
+            raise ApiError("validation_error", f"cannot read --payload-file: {e}") from None
+    elif args.payload_b64 is not None:
+        try:
+            raw_text = base64.b64decode(args.payload_b64.encode("ascii"), validate=True).decode("utf-8")
+        except (ValueError, UnicodeDecodeError) as e:
+            raise ApiError("validation_error", f"invalid --payload-b64: {e}") from None
+    else:
+        raw_text = sys.stdin.read()
+    try:
+        payload = json.loads(raw_text)
+    except ValueError as e:
+        raise ApiError("validation_error", f"invalid JSON payload: {e}") from None
+    if not isinstance(payload, dict):
+        raise ApiError("validation_error", "payload must be a JSON object")
+    return payload
+
+
+def _parse_expected_sha(payload: dict[str, Any]) -> Optional[str]:
+    if "expectedSha256" not in payload:
+        raise ApiError("validation_error", "payload is missing required key 'expectedSha256'")
+    val = payload["expectedSha256"]
+    if val is None:
+        return None
+    if not isinstance(val, str) or not _SHA256_RE.fullmatch(val):
+        raise ApiError("validation_error", "expectedSha256 must be a 64-character lowercase hex SHA-256 or null")
+    return val
+
+
+def _resolve_target_path(real_root: str, target: Any) -> tuple[str, dict[str, str], Optional[AutomationSpec]]:
+    if not isinstance(target, dict):
+        raise ApiError("validation_error", "payload.target must be an object")
+    kind = target.get("kind")
+    if kind == "global_worker_models":
+        path = _ensure_within_root(real_root, os.path.join(real_root, GLOBAL_CONFIG_REL), "global_worker_models")
+        return path, {"kind": kind}, None
+
+    if kind == "bot_worker_models":
+        bot_dir = _validate_safe_name(target.get("botDir"), "target.botDir")
+        if bot_dir == "_orca":
+            raise ApiError("validation_error", "target.botDir: '_orca' is reserved")
+        bot_path = _ensure_within_root(real_root, os.path.join(real_root, bot_dir), "target.botDir")
+        if not os.path.isdir(bot_path):
+            raise ApiError("validation_error", f"bot directory does not exist: {bot_dir}")
+        if not os.path.lexists(os.path.join(bot_path, BOT_JSON_REL)):
+            raise ApiError("validation_error", f"bot.json does not exist in: {bot_dir}")
+        path = _ensure_within_root(real_root, os.path.join(bot_path, BOT_CONFIG_REL), "bot_worker_models")
+        return path, {"kind": kind, "botDir": bot_dir}, None
+
+    if kind == "automation_worker_models":
+        bot_dir = _validate_safe_name(target.get("botDir"), "target.botDir")
+        if bot_dir == "_orca":
+            raise ApiError("validation_error", "target.botDir: '_orca' is reserved")
+        auto_name = _validate_safe_name(target.get("automation"), "target.automation")
+        spec = AUTOMATION_SPECS.get(auto_name)
+        if spec is None:
+            raise ApiError(
+                "validation_error",
+                f"target.automation: {auto_name!r} does not support worker_models editing "
+                f"(supported: {', '.join(sorted(AUTOMATION_SPECS))})",
+            )
+        bot_path = _ensure_within_root(real_root, os.path.join(real_root, bot_dir), "target.botDir")
+        if not os.path.isdir(bot_path):
+            raise ApiError("validation_error", f"bot directory does not exist: {bot_dir}")
+        auto_path = _ensure_within_root(
+            real_root,
+            os.path.join(bot_path, AUTOMATIONS_REL, f"{auto_name}.yaml"),
+            "automation_worker_models",
+        )
+        return auto_path, {"kind": kind, "botDir": bot_dir, "automation": auto_name}, spec
+
+    raise ApiError("validation_error", f"target.kind: unsupported kind {kind!r}")
+
+
+def _make_diff(old_text: Optional[str], new_text: Optional[str], display_path: str) -> str:
+    from_file = "/dev/null" if old_text is None else f"a/{display_path}"
+    to_file = "/dev/null" if new_text is None else f"b/{display_path}"
+    old_lines = [] if old_text is None else old_text.splitlines(keepends=True)
+    new_lines = [] if new_text is None else new_text.splitlines(keepends=True)
+    return "".join(difflib.unified_diff(old_lines, new_lines, fromfile=from_file, tofile=to_file))
+
+
+def _prepare_edit(
+    real_root: str,
+    payload: dict[str, Any],
+) -> tuple[str, dict[str, str], str, Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """Validates payload, checks optimistic lock, generates and validates next content.
+
+    Returns (target_path, normalized_target, action, prev_sha, next_sha, diff, new_text).
+    """
+    expected_sha = _parse_expected_sha(payload)
+    target_path, norm_target, auto_spec = _resolve_target_path(real_root, payload.get("target"))
+
+    exists, raw_bytes, read_err = _read_file_bytes(target_path)
+    if read_err is not None:
+        raise ApiError("validation_error", read_err)
+    prev_sha = _sha256_bytes(raw_bytes) if exists and raw_bytes is not None else None
+
+    if prev_sha != expected_sha:
+        raise ApiError(
+            "conflict",
+            "file changed on disk since snapshot was loaded",
+            {"expectedSha256": expected_sha, "currentSha256": prev_sha, "path": target_path},
+        )
+
+    old_text: Optional[str] = None
+    if exists and raw_bytes is not None:
+        try:
+            old_text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise ApiError("validation_error", f"{target_path}: cannot decode UTF-8: {e}") from None
+
+    kind = norm_target["kind"]
+    rel_display = os.path.relpath(target_path, real_root)
+
+    if kind in ("global_worker_models", "bot_worker_models"):
+        if "agents" not in payload:
+            raise ApiError("validation_error", "payload is missing required key 'agents'")
+        specs = _parse_agent_specs_payload(payload["agents"], "agents")
+        delete_when_empty = payload.get("deleteWhenEmpty", False)
+        if not isinstance(delete_when_empty, bool):
+            raise ApiError("validation_error", "deleteWhenEmpty must be a boolean")
+        if not specs and kind == "bot_worker_models" and delete_when_empty:
+            new_text: Optional[str] = None
+        else:
+            new_text = _render_worker_models_file(specs)
+            _validate_worker_models_file_text(new_text, target_path)
+    else:
+        assert auto_spec is not None
+        if not exists or old_text is None:
+            raise ApiError("validation_error", f"automation config does not exist: {target_path}")
+        raw_wm = payload.get("workerModels")
+        if raw_wm is None:
+            default_specs: dict[str, ModelSpec] = {}
+            by_event_specs: dict[str, dict[str, ModelSpec]] = {}
+        elif not isinstance(raw_wm, dict):
+            raise ApiError("validation_error", "workerModels must be an object or null")
+        else:
+            allowed_keys = ("default", "by_event") if auto_spec.supports_by_event else ("default",)
+            unknown = sorted(k for k in raw_wm if k not in allowed_keys)
+            if unknown:
+                raise ApiError(
+                    "validation_error",
+                    f"workerModels: unknown keys {unknown}; allowed keys are {list(allowed_keys)}",
+                )
+            default_specs = _parse_agent_specs_payload(raw_wm.get("default"), "workerModels.default")
+            by_event_specs = {}
+            raw_by_event = raw_wm.get("by_event")
+            if raw_by_event is not None:
+                if not isinstance(raw_by_event, dict):
+                    raise ApiError("validation_error", "workerModels.by_event must be a mapping")
+                for event_name, raw_agents in raw_by_event.items():
+                    if event_name not in auto_spec.supported_events:
+                        raise ApiError(
+                            "validation_error",
+                            f"workerModels.by_event.{event_name}: unknown event; "
+                            f"allowed events are {list(auto_spec.supported_events)}",
+                        )
+                    parsed_ev = _parse_agent_specs_payload(raw_agents, f"workerModels.by_event.{event_name}")
+                    if parsed_ev:
+                        by_event_specs[event_name] = parsed_ev
+        new_text = _patch_automation_worker_models(old_text, default_specs, by_event_specs)
+        _validate_automation_file_text(new_text, auto_spec, target_path)
+
+    next_sha = _sha256_bytes(new_text.encode("utf-8")) if new_text is not None else None
+    if new_text is None:
+        action = "delete" if exists else "noop"
+    elif exists and new_text == old_text:
+        action = "noop"
+    else:
+        action = "write"
+    diff = _make_diff(old_text, new_text if action != "delete" else None, rel_display)
+    return target_path, norm_target, action, prev_sha, next_sha, diff, new_text
+
+
+# ---------------------------------------------------------------- CLI
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="bot_config_api.py",
+        description="JSON CLI backend for Orca bot worker model configs.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_snap = sub.add_parser("snapshot", help="Read bot worker model configs, effective values, and catalog.")
+    p_snap.add_argument("--bots-root", default=None, metavar="DIR")
+    p_snap.add_argument("--orca-cmd", default=None, metavar="CMD")
+    p_snap.add_argument("--skip-catalog", action="store_true")
+    p_snap.add_argument("--framed", action="store_true")
+
+    for name, help_text in (
+        ("preview", "Validate an edit and print the unified diff without writing."),
+        ("save", "Validate an edit, atomically save it, and return the updated snapshot."),
+    ):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("--bots-root", default=None, metavar="DIR")
+        p.add_argument("--orca-cmd", default=None, metavar="CMD")
+        p.add_argument("--payload-file", default=None, metavar="PATH")
+        p.add_argument("--payload-b64", default=None, metavar="BASE64")
+        p.add_argument("--skip-catalog", action="store_true")
+        p.add_argument("--framed", action="store_true")
+
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    framed = bool(args.framed)
+    try:
+        bots_root = _resolve_bots_root(args.bots_root)
+        orca_cmd = _resolve_orca_cmd(args.orca_cmd)
+
+        if args.command == "snapshot":
+            result = build_snapshot(bots_root, orca_cmd=orca_cmd, skip_catalog=args.skip_catalog)
+            _emit(result, framed=framed)
+            return 0
+
+        payload = _load_payload(args)
+        target_path, norm_target, action, prev_sha, next_sha, diff, new_text = _prepare_edit(bots_root, payload)
+
+        if args.command == "preview":
+            _emit({
+                "ok": True,
+                "action": action,
+                "path": target_path,
+                "target": norm_target,
+                "previousSha256": prev_sha,
+                "nextSha256": next_sha,
+                "changed": action != "noop",
+                "diff": diff,
+                "content": new_text,
+            }, framed=framed)
+            return 0
+
+        if action == "write":
+            assert new_text is not None
+            parent = os.path.dirname(target_path)
+            os.makedirs(parent, exist_ok=True)
+            _ensure_within_root(bots_root, parent, norm_target["kind"])
+            _atomic_write_text(target_path, new_text)
+        elif action == "delete":
+            os.unlink(target_path)
+            _fsync_dir(os.path.dirname(target_path))
+
+        snapshot = build_snapshot(bots_root, orca_cmd=orca_cmd, skip_catalog=args.skip_catalog)
+        _emit({
+            "ok": True,
+            "action": action,
+            "path": target_path,
+            "target": norm_target,
+            "previousSha256": prev_sha,
+            "sha256": next_sha,
+            "changed": action != "noop",
+            "deleted": action == "delete",
+            "diff": diff,
+            "snapshot": snapshot,
+        }, framed=framed)
+        return 0
+
+    except ApiError as e:
+        body: dict[str, Any] = {"ok": False, "code": e.code, "error": e.message}
+        body.update(e.extra)
+        _emit(body, framed=framed)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

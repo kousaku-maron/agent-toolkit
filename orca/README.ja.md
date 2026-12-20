@@ -119,6 +119,32 @@ resolved = resolve_worker_model("claude", bot_home="<bot_home>")
 args = format_worker_start_args(resolved)
 ```
 
+## Bot 設定 API
+
+`orca/lib/bot_config_api.py` は、グローバル・Bot 個別・Automation（`crazy-diamond` と `aerosmith`）の worker モデル設定を読み取り、差分プレビューし、アトミックに保存する JSON CLI。`worker_model.py`、`yaml_subset.py`、各 Automation の `worker_models` パーサーを再利用する。
+
+```bash
+python3 orca/lib/bot_config_api.py snapshot --bots-root <bots_root> [--orca-cmd <cmd>] [--skip-catalog] [--framed]
+python3 orca/lib/bot_config_api.py preview --bots-root <bots_root> [--payload-file <path> | --payload-b64 <base64>] [--skip-catalog] [--framed]
+python3 orca/lib/bot_config_api.py save --bots-root <bots_root> [--orca-cmd <cmd>] [--payload-file <path> | --payload-b64 <base64>] [--skip-catalog] [--framed]
+```
+
+| サブコマンド | すること |
+|---|---|
+| `snapshot` | `_orca/worker-models.yaml`、`bot.json` を持つ各 Bot、`config/automations/*.yaml`、解決結果（`effective`）、`orca agent models --agent <id> --json` のカタログを返す。`antigravity` は `supportsEffort: false` として各 effort を `<model>-<effort>` に展開する。 |
+| `preview` | 入力ペイロードを検証し、ファイルを書き換えずに unified diff を返す。 |
+| `save` | 入力ペイロードを検証し、同一ディレクトリ内の一時ファイルへ `fsync` してから `os.replace` で保存する（削除時は `unlink`）。保存後に最新の snapshot を返す。 |
+
+`--framed` を付けると、UTF-8 の JSON を Base64 エンコードして `<<<ORCA_BOT_CONFIG_BEGIN>>>` と `<<<ORCA_BOT_CONFIG_END>>>` の行で囲んで出力する。`preview` と `save` のペイロードは `--payload-file`、`--payload-b64`、または stdin で渡す。
+
+| `target.kind` | 対象パス | ペイロード項目 |
+|---|---|---|
+| `global_worker_models` | `<bots_root>/_orca/worker-models.yaml` | `expectedSha256`、`agents` |
+| `bot_worker_models` | `<bots_root>/<botDir>/config/worker-models.yaml` | `expectedSha256`、`agents`、任意の `deleteWhenEmpty` |
+| `automation_worker_models` | `<bots_root>/<botDir>/config/automations/<automation>.yaml` | `expectedSha256`、`workerModels` |
+
+すべての編集で `expectedSha256`（不在を期待するときは `null`）が必須になる。現在の SHA-256 と食い違うと `ok: false` と `code: "conflict"` を返して何も書かない。パストラバーサル、`--bots-root` の外へ出るシンボリックリンク、`antigravity` への `effort` 指定、YAML やパーサーのエラーは `ok: false` と `code: "validation_error"` を返して何も書かない。`automation_worker_models` の編集はトップレベルの `worker_models:` ブロックだけを更新・挿入・削除し、他のキーとコメントを保つ。
+
 ## テスト
 
 ```bash

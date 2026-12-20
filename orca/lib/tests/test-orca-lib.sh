@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tests the shared modules in orca/lib that bots import (notion_codex, worker_model, yaml_subset),
-# against in-memory stand-ins, never the real Codex or Notion.
+# Tests the shared modules in orca/lib that bots import (notion_codex, worker_model, yaml_subset, bot_config_api),
+# against in-memory stand-ins, never the real Codex, Notion, or Orca CLI.
 #
 #   ./orca/lib/tests/test-orca-lib.sh
 
@@ -14,7 +14,7 @@ export HOME="$SANDBOX/home"
 mkdir -p "$HOME"
 export TMPDIR="$SANDBOX"
 export PYTHONDONTWRITEBYTECODE=1
-unset CODEX_HOME CODEX_BIN ORCA_BOTS_ROOT
+unset CODEX_HOME CODEX_BIN ORCA_BOTS_ROOT ORCA_CLI_COMMAND
 
 cd "$SCRIPT_DIR/.."
 python3 "$SCRIPT_DIR/../../../dev/lib/unittest_parallel.py" tests
