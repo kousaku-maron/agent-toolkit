@@ -2,7 +2,7 @@ name: auto-merge
 
 # Decides on every pull request event whether GitHub's Auto-merge is on:
 # .github/scripts/auto-merge-gate.sh turns it on for Dependabot's patch and
-# minor updates and the owner's small changes to allowed files, and off for
+# minor updates and the owner's changes that touch no held file, and off for
 # anything else. GitHub merges once the checks in the main ruleset
 # (.github/rulesets/main.json) pass. The ruleset requires this job too, so a
 # failed run, or one that has not yet turned Auto-merge off after a push, stops

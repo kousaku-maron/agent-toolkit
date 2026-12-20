@@ -23,7 +23,7 @@ FAILURES=0
 # The fake gh prints what the real one prints after --jq. The pull request is
 # FAKE/<field> files: head_sha, author, head_repo, base, draft, opted_out, count
 # (overrides the file count), other_commits (the commits that are not verified
-# Dependabot ones), and files ("<status>\t<lines>\t<path>" lines).
+# Dependabot ones), and files ("<status>\t<path>[\t<previous path>]" lines).
 # FAKE/auto and FAKE/labeled exist while Auto-merge is on and the auto-merge
 # label is set; the fake's merge and label calls change them. FAKE/rules holds
 # the number of required checks in main's rules. Every write is appended to
@@ -39,14 +39,13 @@ case "$*" in
   "api repos/o/r/pulls/7 --jq "*)
     if [ -f "$FAKE/api-down" ]; then echo "fake gh: HTTP 502" >&2; exit 1; fi
     count=$(get count "$(grep -c . "$FAKE/files" || true)")
-    lines=$(awk -F'\t' '{ n += $2 } END { print n + 0 }' "$FAKE/files")
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(get head_sha abc123)" "$(get author o)" "$(get head_repo o/r)" \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(get head_sha abc123)" "$(get author o)" "$(get head_repo o/r)" \
       "$(get base main)" "$(get draft false)" "$(get opted_out false)" \
-      "$(has labeled)" "$(has auto)" "$count" "$lines"
+      "$(has labeled)" "$(has auto)" "$count"
     ;;
   "api --paginate repos/o/r/pulls/7/files?per_page=100 --jq "*)
     if [ -f "$FAKE/lists-down" ]; then echo "fake gh: HTTP 502" >&2; exit 1; fi
-    cut -f1,3 "$FAKE/files" ;;
+    cat "$FAKE/files" ;;
   # The commits that are not verified Dependabot ones.
   "api --paginate repos/o/r/pulls/7/commits?per_page=100 --jq "*)
     if [ -f "$FAKE/lists-down" ]; then echo "fake gh: HTTP 502" >&2; exit 1; fi
@@ -63,8 +62,8 @@ esac
 GH
 chmod +x "$SANDBOX/bin/gh"
 
-# f <status> <path> [<lines>]: one line of the fake file list.
-f() { printf '%s\t%s\t%s\n' "$1" "${3:-1}" "$2"; }
+# f <status> <path> [<previous path>]: one line of the fake file list.
+f() { if [ -n "${3:-}" ]; then printf '%s\t%s\t%s\n' "$1" "$2" "$3"; else printf '%s\t%s\n' "$1" "$2"; fi; }
 
 # fresh <files>: a new fake pull request. Each VAR=value in the environment
 # named after a FAKE field (HEAD_SHA_NOW, AUTHOR, OTHER_COMMITS, HEAD_REPO, BASE, DRAFT, OPTED_OUT, COUNT,
@@ -123,60 +122,91 @@ expect() {
   report "$1" "$2"
 }
 
-# The allowlist. Every pull request starts with Auto-merge on, so a rejected
-# file list shows that the gate turns it off.
-allow() { AUTO=1 expect "$1" "allowlist: $2" "$3"; }
-allow on "the root README" "$(f modified README.md)"
-allow on "READMEs in several folders" "$(f modified README.ja.md; f added plugins/README.md)"
-allow on "vscode-extensions/orca-build/ source and its README" "$(f modified vscode-extensions/orca-build/src/extension.ts; f modified vscode-extensions/orca-build/README.md)"
-allow on "a skill in plugins/mstack/" "$(f modified plugins/mstack/skills/capture/SKILL.md; f added plugins/mstack/skills/capture/scripts/new.mjs)"
-allow off "a README and another file" "$(f modified README.md; f modified dev/run-all.sh)"
-allow off "AGENTS.md" "$(f modified AGENTS.md)"
-allow off "CLAUDE.md beside a README" "$(f modified README.md; f modified CLAUDE.md)"
-allow off "AGENTS.md in plugins/mstack/" "$(f added plugins/mstack/AGENTS.md)"
-allow off "vscode-extensions/orca-build/package.json" "$(f modified vscode-extensions/orca-build/src/extension.ts; f modified vscode-extensions/orca-build/package.json)"
-allow off "vscode-extensions/orca-build/package-lock.json" "$(f modified vscode-extensions/orca-build/package-lock.json)"
-allow off "a lockfile in plugins/mstack/" "$(f added plugins/mstack/skills/capture/pnpm-lock.yaml)"
-allow off "a dot file in vscode-extensions/orca-build/" "$(f modified vscode-extensions/orca-build/.vscodeignore)"
-allow off "the plugin manifest" "$(f modified plugins/mstack/.claude-plugin/plugin.json)"
-allow off "the marketplace" "$(f modified .claude-plugin/marketplace.json)"
-allow off "a workflow" "$(f modified .github/workflows/check.yml)"
-allow off "the ruleset" "$(f modified .github/rulesets/main.json)"
-allow off "a README in .github/" "$(f added .github/README.md)"
-allow off "a SKILL.md in another plugin" "$(f modified plugins/other/skills/x/SKILL.md)"
-allow off "a README in another plugin" "$(f modified plugins/other/README.md)"
-allow off "a removed README" "$(f removed plugins/README.md)"
-allow off "a removed vscode-extensions/orca-build/ file" "$(f removed vscode-extensions/orca-build/src/old.ts)"
-allow off "a renamed plugins/mstack/ file" "$(f renamed plugins/mstack/skills/capture/scripts/b.mjs)"
-allow off "a mode-only change" "$(f changed README.md)"
-allow off "another Markdown file at the root" "$(f added NOTES.md)"
-allow off "a file only named like a README" "$(f added README.md.sh)"
-allow off "the framework README" "$(f modified overlays/pstack-out-of-tree/README.md)"
-allow off "a recipe README" "$(f modified overlays/pstack-out-of-tree/recipes/ja-pr/README.md)"
-allow off "a README in playbooks/" "$(f added overlays/pstack-out-of-tree/playbooks/README.md)"
-allow on "orca/ automations and lib" "$(f modified orca/automations/harvest/run.sh; f added orca/lib/notify.sh)"
-allow on "tests of orca/ and plugins/mstack/" "$(f modified orca/automations/tests/test-install.sh; f added plugins/mstack/tests/fixtures/a.json)"
-allow on "the framework's tests" "$(f modified overlays/pstack-out-of-tree/tests/test-recipes.sh; f added overlays/pstack-out-of-tree/tests/fixtures/hook.json)"
-allow on "tests of another plugin" "$(f added plugins/other/tests/test-x.sh)"
-allow on "a root test in dev/" "$(f modified dev/test-auto-merge.sh; f added dev/test-new.sh)"
-allow off "dev/check-repo.sh" "$(f modified dev/test-check-repo.sh; f modified dev/check-repo.sh)"
-allow off "dev/run-all.sh" "$(f modified dev/run-all.sh)"
-allow off "dev/japanese-allowlist.txt" "$(f modified dev/japanese-allowlist.txt)"
-allow off "a helper in dev/lib/" "$(f modified dev/lib/check-language.pl)"
-allow off "a test-named file in dev/lib/" "$(f added dev/lib/test-x.sh)"
-allow off "a tests/ folder in dev/lib/" "$(f added dev/lib/tests/test-x.sh)"
-allow off "a file in a test-named folder in dev/" "$(f added dev/test-x/run.sh)"
-allow off "a dev/ file that only starts like a test" "$(f added dev/test-notes.txt)"
-allow off "a framework script beside its tests" "$(f modified overlays/pstack-out-of-tree/tests/test-recipes.sh; f modified overlays/pstack-out-of-tree/scripts/install.sh)"
-allow off "a tests/ folder in the wrapper template" "$(f added overlays/pstack-out-of-tree/wrapper-template/tests/test-x.sh)"
-allow off "a removed test" "$(f removed orca/lib/tests/test-old.sh)"
-allow off "package.json in orca/" "$(f modified orca/automations/harvest/package.json)"
-allow off "AGENTS.md in orca/" "$(f added orca/AGENTS.md)"
-allow off "a dot folder in a tests/ folder" "$(f added plugins/mstack/tests/.claude/settings.json)"
-allow off "no files" ""
-allow on "300 changed lines" "$(f modified README.md 120; f modified vscode-extensions/orca-build/src/a.ts 180)"
-allow off "301 changed lines" "$(f modified README.md 121; f modified vscode-extensions/orca-build/src/a.ts 180)"
-COUNT=3001 allow off "a file list cut short by GitHub" "$(f modified README.md)"
+# The held list. Every pull request starts with Auto-merge on, so a held file
+# shows that the gate turns it off.
+held() { AUTO=1 expect "$1" "held list: $2" "$3"; }
+FREE="$(f modified README.md; f modified README.ja.md; f modified AGENTS.md; f modified CLAUDE.md
+  f modified dev/check-repo.sh; f modified dev/run-all.sh; f modified dev/lib/check-language.pl
+  f modified dev/japanese-allowlist.txt; f modified .claude-plugin/marketplace.json; f modified .claude/settings.json
+  f modified vscode-extensions/orca-build/package.json; f modified vscode-extensions/orca-build/package-lock.json
+  f modified plugins/mstack/skills/x-read/SKILL.md; f modified plugins/other/skills/x/SKILL.md
+  f modified overlays/pstack-out-of-tree/README.md; f modified overlays/pstack-out-of-tree/playbooks/wrapper-pr.md
+  f modified overlays/pstack-out-of-tree/recipes/ja-pr/ja-pr.md; f modified overlays/pstack-out-of-tree/wrapper-template/AGENTS.md
+  f modified overlays/pstack-out-of-tree/tests/test-install-wrapper.sh; f added overlays/pstack-out-of-tree/tests/fixtures/hook.json
+  f modified orca/lib/install.py; f modified orca/automations/aerosmith/scripts/state.py
+  f modified orca/automations/harvest/scripts/compare.py; f modified orca/automations/hierophant-green/scripts/precheck.py
+  f modified orca/automations/harvest/README.md; f modified orca/automations/harvest/config.example.yaml
+  f added orca/automations/crazy-diamond/tests/test-new.py; f added orca/lib/tests/test_notion_codex.py
+  f removed dev/test-old.sh; f renamed plugins/mstack/b.mjs plugins/mstack/a.mjs; f changed dev/select-tests.sh)"
+held on "a pull request of 1000 files with no held file" "$(i=0; while [ "$i" -lt 970 ]; do f added "plugins/mstack/gen/$i.md"; i=$((i + 1)); done; printf '%s\n' "$FREE")"
+held on "agent rules, checks, dependencies, other plugins, and the framework's Markdown and tests" "$FREE"
+held off "no files" ""
+COUNT=3001 held off "a file list cut short by GitHub" "$FREE"
+# hold <group> <description> <files> [<held path>]: the free files plus <files>
+# turn Auto-merge off, and the notice names each held file under <group>: every
+# path in <files>, or only <held path> when given.
+hold() {
+  fresh "$FREE
+$3"
+  touch "$FAKE/auto" "$FAKE/labeled"
+  run_cmd "$GATE"
+  want=$(printf '%s\n' "$3" | awk -F'\t' -v g="$1" -v only="${4:-}" 'NF {
+    for (i = 2; i <= NF; i++) if (only == "" || $i == only) print g ": " $1 " " $i }')
+  missing=$(printf '%s\n' "$want" | while IFS= read -r line; do printf '%s\n' "$OUT" | grep -qxF "$line" || echo "$line"; done)
+  extra=$(printf '%s\n' "$OUT" | grep -E '^(hook|write|github): ' | grep -vxF "$want" || true)
+  if [ -n "$missing" ] || [ -n "$extra" ]; then GOT="notice missing [$missing] extra [$extra]"; fi
+  report off "held list ($1): $2"
+}
+hold hook "install.sh" "$(f modified overlays/pstack-out-of-tree/scripts/install.sh)"
+hold hook "the agent PreToolUse hook" "$(f modified overlays/pstack-out-of-tree/scripts/agent-hooks/pre-tool-use)"
+hold hook "the claude worktree hook" "$(f modified overlays/pstack-out-of-tree/scripts/claude-hooks/worktree-create)"
+hold hook "a git hook" "$(f added overlays/pstack-out-of-tree/scripts/git-hooks/pre-push)"
+hold hook "a helper the hooks source" "$(f modified overlays/pstack-out-of-tree/scripts/lib/exceptions.sh)"
+hold hook "a recipe gate and its hook registration" "$(f modified overlays/pstack-out-of-tree/recipes/ja-pr/ja-pr-gate.sh; f modified overlays/pstack-out-of-tree/recipes/ja-pr/claude-settings.json)"
+hold hook "the wrapper's hook registrations" "$(f modified overlays/pstack-out-of-tree/wrapper-template/.claude/settings.json; f modified overlays/pstack-out-of-tree/wrapper-template/.opencode/plugins/pstack-out-of-tree.js)"
+hold hook "the wrapper's guardrail shim" "$(f modified overlays/pstack-out-of-tree/wrapper-template/scripts/guardrail-runner.sh)"
+hold hook "a removed hook" "$(f removed overlays/pstack-out-of-tree/scripts/opencode/pre-tool-use.mjs)"
+hold write "the connector transport" "$(f modified orca/lib/codex_connector/__init__.py)"
+hold write "the shared Notion session" "$(f modified orca/lib/notion_codex.py)"
+hold write "a bot skill" "$(f modified orca/automations/aerosmith/skills/aerosmith/SKILL.md)"
+hold write "a new bot's skill" "$(f added orca/automations/new-bot/skills/new-bot/SKILL.md)"
+hold write "a tests/ folder inside a skill" "$(f added orca/automations/harvest/skills/harvest/tests/run.sh)"
+hold write "aerosmith's Notion adapter" "$(f modified orca/automations/aerosmith/scripts/notion_codex_adapter.py)"
+hold write "harvest's Notion adapter and the code that decides its writes" "$(f modified orca/automations/harvest/scripts/notion_adapter.py; f modified orca/automations/harvest/scripts/precheck.py; f modified orca/automations/harvest/scripts/ledger.py)"
+hold write "crazy-diamond's dispatch" "$(f modified orca/automations/crazy-diamond/scripts/state.py; f modified orca/automations/crazy-diamond/scripts/automation-precheck.sh)"
+hold write "hierophant-green's Slack post" "$(f modified orca/automations/hierophant-green/scripts/slack_codex.py; f modified orca/automations/hierophant-green/scripts/hierophant.py)"
+hold write "a held file renamed out of the list" "$(f renamed orca/lib/notion_free.py orca/lib/notion_codex.py)" orca/lib/notion_codex.py
+hold write "a free file renamed into the list" "$(f renamed orca/lib/notion_codex.py orca/lib/other.py)" orca/lib/notion_codex.py
+hold github "a workflow" "$(f modified .github/workflows/check.yml)"
+hold github "the ruleset" "$(f modified .github/rulesets/main.json)"
+hold github "the gate itself" "$(f modified .github/scripts/auto-merge-gate.sh)"
+hold github "a new file in .github/" "$(f added .github/README.md)"
+hold github "a removed workflow" "$(f removed .github/workflows/security.yml)"
+
+# Every HELD pattern still matches a file of the repository, so a move updates
+# the list in the same change.
+patterns=$(awk '/^HELD="$/ { on = 1; next } on && /^"$/ { exit } on' "$GATE" | cut -f2)
+files=$(git -C "$ROOT" ls-files)
+stale=""
+while IFS= read -r pattern; do
+  [ -n "$pattern" ] || continue
+  hit=""
+  while IFS= read -r file; do
+    # shellcheck disable=SC2254 # the pattern is a glob on purpose
+    case "$file" in $pattern) hit=1; break ;; esac
+  done <<EOT2
+$files
+EOT2
+  [ -n "$hit" ] || stale="$stale $pattern;"
+done <<EOT
+$patterns
+EOT
+if [ -n "$patterns" ] && [ -z "$stale" ]; then
+  echo "ok   - every HELD pattern matches a file of the repository"
+else
+  echo "FAIL - every HELD pattern matches a file of the repository (none for:$stale)"
+  FAILURES=$((FAILURES + 1))
+fi
 
 # The pull request itself. Each starts with Auto-merge on and an allowed file.
 README="$(f modified README.md)"
@@ -195,32 +225,22 @@ AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-major expect o
 AUTO=1 AUTHOR='dependabot[bot]' expect off "Dependabot: an update fetch-metadata could not verify" "$WORKFLOW"
 AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch OTHER_COMMITS=def456 expect off "Dependabot: a later commit by someone else" "$WORKFLOW"
 AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch OPTED_OUT=true expect off "Dependabot: the no-auto-merge label" "$WORKFLOW"
-AUTO=1 UPDATE_TYPE=version-update:semver-patch expect off "the owner: an update type does not widen the allowlist" "$WORKFLOW"
+AUTO=1 UPDATE_TYPE=version-update:semver-patch expect off "the owner: an update type does not release a held file" "$WORKFLOW"
 
 # What the gate writes.
-expect none "a rejected pull request with Auto-merge off is left alone" "$(f modified AGENTS.md)"
+expect none "a rejected pull request with Auto-merge off is left alone" "$WORKFLOW"
 RULES=0 expect none "no required check on main: nothing is turned on" "$README"
 AUTO=1 LISTS_DOWN=1 expect off "no file list from GitHub: Auto-merge goes off" "$README"
 AUTO=1 LISTS_DOWN=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch expect off "Dependabot: no commit list from GitHub: Auto-merge goes off" "$WORKFLOW"
 API_DOWN=1 AUTO=1 expect refused "no pull request from GitHub: the run fails before any change" "$README"
-fresh "$(f modified README.md; f modified AGENTS.md; f modified CLAUDE.md)"
-run_cmd "$GATE"
-if printf '%s\n' "$OUT" | grep -qx 'modified CLAUDE.md'; then
-  echo "ok   - the notice lists each file outside the allowlist on its own line"
-else
-  echo "FAIL - the notice lists each file outside the allowlist on its own line"
-  printf '%s\n' "$OUT" | sed 's/^/       /'
-  FAILURES=$((FAILURES + 1))
-fi
-
-# A later push: the same pull request, decided again after a push adds a file
-# outside the allowlist.
+# A later push: the same pull request, decided again after a push adds a held
+# file.
 fresh "$README"
 run_cmd "$GATE"
 report on "a later push: the first event turns Auto-merge on"
-printf '%s\n' "$(f modified AGENTS.md)" >> "$FAKE/files"
+printf '%s\n' "$(f modified overlays/pstack-out-of-tree/scripts/install.sh)" >> "$FAKE/files"
 run_cmd "$GATE"
-report off "a later push: adding AGENTS.md turns Auto-merge off"
+report off "a later push: adding install.sh turns Auto-merge off"
 if [ ! -f "$FAKE/auto" ] && [ ! -f "$FAKE/labeled" ]; then
   echo "ok   - a later push: Auto-merge and the label end up off"
 else
@@ -278,7 +298,7 @@ run_cmd step "$WITH_SCRIPT"
 report on "workflow: the base script turns Auto-merge on for an allowed change"
 AUTO=1 fresh "$(f modified .github/scripts/auto-merge-gate.sh; f modified README.md)"
 run_cmd step "$WITH_SCRIPT"
-report off "workflow: a pull request that rewrites the base's allowlist is turned off"
+report off "workflow: a pull request that rewrites the base's held list is turned off"
 
 # The ruleset requires only checks some workflow job reports, by name.
 RULESET="$ROOT/.github/rulesets/main.json"
@@ -293,6 +313,24 @@ if [ -n "$contexts" ] && [ -z "$missing" ]; then
   echo "ok   - every required check in main.json is a job a workflow runs"
 else
   echo "FAIL - every required check in main.json is a job a workflow runs (missing:$missing)"
+  FAILURES=$((FAILURES + 1))
+fi
+
+# The required check-repo (ubuntu-latest) job waits for every test job a pull
+# request runs, so one failed shard fails it. Only macOS, which runs on main,
+# stays out.
+CHECK="$ROOT/.github/workflows/check.yml"
+test_jobs=$(sed -n 's/^  \(test-[a-z0-9-]*\):$/\1/p' "$CHECK" | grep -vx test-macos)
+needs=$(awk '/^  check-repo-ubuntu:$/ { on = 1; next } on && /^  [a-z]/ { exit } on && /^    needs:/ { print }' "$CHECK")
+unawaited=""
+for job in $test_jobs; do
+  printf '%s\n' "$needs" | grep -qE "[[ ,]${job}[],]" || unawaited="$unawaited $job"
+done
+if grep -qxF '    name: check-repo (ubuntu-latest)' "$CHECK" && [ -n "$test_jobs" ] && [ -z "$unawaited" ] \
+  && printf '%s\n' "$contexts" | grep -qxF 'check-repo (ubuntu-latest)'; then
+  echo "ok   - main.json requires check-repo (ubuntu-latest), which waits for$(printf ' %s' $test_jobs)"
+else
+  echo "FAIL - main.json requires check-repo (ubuntu-latest), which waits for every test job but macOS (missing:$unawaited)"
   FAILURES=$((FAILURES + 1))
 fi
 
