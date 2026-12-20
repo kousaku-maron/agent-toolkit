@@ -2,12 +2,12 @@
   "draft-pr": {
     "PreToolUse": [
       {
-        "matcher": "run_command",
+        "matcher": "run_command|call_mcp_tool|mcp_.*(create_pull_request|pull_request_create)",
         "hooks": [
           {
             "type": "command",
-            "command": "\"$(git rev-parse --show-toplevel)/guardrails/hooks/draft-pr-gate.sh\"",
-            "timeout": 10
+            "command": "\"$(git rev-parse --show-toplevel)/guardrails/hooks/draft-pr-gate.sh\" || echo '{\"decision\":\"deny\",\"reason\":\"BLOCKED: draft-pr-gate.sh did not run; check guardrails/hooks/draft-pr-gate.sh.\"}'",
+            "timeout": 60
           }
         ]
       }

@@ -6,8 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$(git rev-parse --show-toplevel)/guardrails/hooks/ja-pr-gate.sh\"",
-            "timeout": 10
+            "command": "\"$(git rev-parse --show-toplevel)/guardrails/hooks/ja-pr-gate.sh\" || echo '{\"decision\":\"deny\",\"reason\":\"BLOCKED: ja-pr-gate.sh did not run; check guardrails/hooks/ja-pr-gate.sh.\"}'",
+            "timeout": 60
           }
         ]
       }

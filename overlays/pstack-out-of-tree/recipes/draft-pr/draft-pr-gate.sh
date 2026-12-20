@@ -5,9 +5,12 @@
 # because this wrapper's team opens pull requests as drafts.
 #   Shell: every `gh ... pr create` in the command needs --draft (or -d).
 #   MCP:   a pull-request create tool needs "draft": true.
-# Claude Code and Codex send {"tool_name", "tool_input": {"command"}} and take
+# Claude Code and Codex send {"tool_name", "tool_input", "cwd"} and take
 # hookSpecificOutput.permissionDecision. Antigravity sends
-# {"toolCall": {"name", "args": {"CommandLine"}}} and takes {"decision"}.
+# {"toolCall": {"name", "args"}, "cwd"} (run_command, call_mcp_tool or
+# mcp_<server>_<tool>) and takes {"decision"}. The call is read by
+# scripts/lib/gh-text.awk of the installed pstack-out-of-tree, so fixes to the
+# reader reach this copy.
 # Every path exits 0: the decision travels on stdout.
 
 payload="$(cat)"
@@ -16,42 +19,46 @@ case "$payload" in
   *) harness="claude-codex" ;;
 esac
 
-verdict="$(printf '%s' "$payload" | awk -v harness="$harness" '
+decide() {
+  # decide [<reason>]: denies with <reason>, or allows
+  if [[ "$harness" == "antigravity" ]]; then
+    if [[ -n "${1:-}" ]]; then
+      printf '{"decision":"deny","reason":"BLOCKED: %s"}\n' "$1"
+    else
+      printf '{"decision":"allow"}\n'
+    fi
+  elif [[ -n "${1:-}" ]]; then
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"BLOCKED: %s"}}\n' "$1"
+  fi
+  exit 0
+}
+
+case "$payload" in
+  *gh[!A-Za-z0-9_-]* | *mcp_* | *create_pull_request* | *pull_request_create*) ;;
+  *) decide ;;
+esac
+
+reader="$(dirname -- "$0")/../../scripts/lib/gh-text.awk"
+[[ -f "$reader" ]] || reader="${PSTACK_OUT_OF_TREE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pstack-out-of-tree}/scripts/lib/gh-text.awk"
+[[ -r "$reader" ]] || decide "draft-pr-gate.sh could not find scripts/lib/gh-text.awk in pstack-out-of-tree. Update pstack-out-of-tree (git -C ~/.config/pstack-out-of-tree pull) and run its scripts/install.sh."
+
+# One printf format: the bytes 0x80 to 0xF4, which scripts/lib/gh-text.awk
+# needs to decode \u escapes.
+U8="$(printf '\200\201\202\203\204\205\206\207\210\211\212\213\214\215\216\217\220\221\222\223\224\225\226\227\230\231\232\233\234\235\236\237\240\241\242\243'\
+'\244\245\246\247\250\251\252\253\254\255\256\257\260\261\262\263\264\265\266\267\270\271\272\273\274\275\276\277\300\301\302\303\304\305\306\307'\
+'\310\311\312\313\314\315\316\317\320\321\322\323\324\325\326\327\330\331\332\333\334\335\336\337\340\341\342\343\344\345\346\347\350\351\352\353'\
+'\354\355\356\357\360\361\362\363\364')"
+
+verdict="$(printf '%s' "$payload" | LC_ALL=C awk -v harness="$harness" -v U8="$U8" "$(cat "$reader")"'
   { s = s $0 "\n" }
   END {
-    key = "command"
-    if (harness == "antigravity") {
-      key = "CommandLine"
-    } else {
-      tool = ""
-      if (match(s, /"tool_name"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
-        tool = substr(s, RSTART, RLENGTH)
-        sub(/^"tool_name"[[:space:]]*:[[:space:]]*"/, "", tool)
-        sub(/"$/, "", tool)
-      }
-      if (tool != "Bash") {
-        if (tool ~ /(create_pull_request|pull_request_create)$/ && s !~ /"draft"[[:space:]]*:[[:space:]]*true/) print "mcp"; else print "ok"
-        exit
-      }
+    read_call(s, harness)
+    if (CALL_TOOL != "shell") {
+      if (CALL_TOOL ~ /(create_pull_request|pull_request_create)$/ && jtop(CALL_INPUT, "draft") != "true") print "mcp"
+      else print "ok"
+      exit
     }
-    i = index(s, "\"" key "\"")
-    if (i == 0) { print "ok"; exit }
-    rest = substr(s, i + length(key) + 2)
-    j = index(rest, "\"")
-    cmd = ""
-    k = j + 1
-    while (k <= length(rest)) {
-      c = substr(rest, k, 1)
-      if (c == "\\") {
-        n = substr(rest, k + 1, 1)
-        if (n == "n") cmd = cmd "\n"; else if (n == "t") cmd = cmd " "; else cmd = cmd n
-        k += 2
-        continue
-      }
-      if (c == "\"") break
-      cmd = cmd c
-      k++
-    }
+    cmd = CALL_CMD
     gsub(/&&|\|\||;|\|/, "\n", cmd)
     nseg = split(cmd, segs, "\n")
     for (x = 1; x <= nseg; x++) {
@@ -71,16 +78,7 @@ verdict="$(printf '%s' "$payload" | awk -v harness="$harness" '
 case "$verdict" in
   shell) reason="This wrapper's team opens pull requests as drafts. Add --draft to gh pr create, and mark it ready later with gh pr ready." ;;
   mcp) reason="This wrapper's team opens pull requests as drafts. Call this pull request tool with draft set to true, or use gh pr create --draft." ;;
-  *) reason="" ;;
+  ok) reason="" ;;
+  *) reason="draft-pr-gate.sh could not check this call. Update pstack-out-of-tree and copy recipes/draft-pr/draft-pr-gate.sh into this wrapper again." ;;
 esac
-
-if [[ "$harness" == "antigravity" ]]; then
-  if [[ -n "$reason" ]]; then
-    printf '{"decision":"deny","reason":"BLOCKED: %s"}\n' "$reason"
-  else
-    printf '{"decision":"allow"}\n'
-  fi
-elif [[ -n "$reason" ]]; then
-  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"BLOCKED: %s"}}\n' "$reason"
-fi
-exit 0
+decide "$reason"

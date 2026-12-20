@@ -3,8 +3,8 @@
 # Not run by itself: a hook puts its own awk code after this file's text and
 # runs both under LC_ALL=C, so that text is bytes in gawk, mawk and macOS awk
 # alike. The hook passes -v U8=<the bytes 0x80 to 0xF4 in order>, which decodes
-# \u escapes. recipes/ja-pr/ja-pr-gate.sh also runs as a copy in wrappers, so
-# keep the names below.
+# \u escapes. recipes/draft-pr/draft-pr-gate.sh and recipes/ja-pr/ja-pr-gate.sh
+# also run as copies in wrappers, so keep the names below.
 #
 # collect_writes(payload, harness) reads the call with read_call (below),
 # returns the number of writes w and sets CWD (the directory the call runs in)
@@ -787,6 +787,8 @@ function read_mcp(tool, input,   name, on, op, repo, r, title, hast) {
 #   run_command with args CommandLine and Cwd. An MCP tool is call_mcp_tool with
 #   args ServerName, ToolName and Arguments (an object, or JSON in a string), or
 #   mcp_<server>_<tool> with the tool's own args when the server loads eagerly.
+#   invoke_subagent is passed through with its args so pre-tool-use can check
+#   Workspace modes.
 function read_call(payload, harness,   call, args, name, v) {
   CALL_TOOL = CALL_CMD = CALL_INPUT = ""
   if (harness == "antigravity") {
@@ -803,11 +805,13 @@ function read_call(payload, harness,   call, args, name, v) {
       CALL_INPUT = substr(v, 1, 1) == "\"" ? jtopstr(args, "Arguments") : v
     } else if (name ~ /^mcp_/) {
       CALL_TOOL = "mcp__" substr(name, 5); CALL_INPUT = args
+    } else if (name == "invoke_subagent") {
+      CALL_TOOL = "invoke_subagent"; CALL_INPUT = args
     }
   } else {
     CWD = jstr(payload, "cwd")
     name = jstr(payload, "tool_name")
-    CALL_INPUT = substr(payload, index(payload, "\"tool_input\""))
+    CALL_INPUT = jtop(payload, "tool_input")
     if (name == "Bash" || name == "run_terminal_command" || name == "Shell") {
       CALL_TOOL = "shell"; CALL_CMD = jstr(CALL_INPUT, "command")
       if ((v = jtopstr(jtop(payload, "tool_input"), "working_directory")) != "") CWD = v ~ /^\// ? v : CWD "/" v
