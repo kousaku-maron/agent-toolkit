@@ -67,9 +67,9 @@ Settings → Plugins → Bot Config から設定できる。
 パネルは区切り線を用いた縦 1 画面レイアウトで構成される。
 
 - **ヘッダー**: 選択中 Bot 名、Agent バッジ、稼働ホスト名、再読み込みボタン（更新中は小さなスピナーを表示）。Bot 以外のワークスペース選択時のみ直下に Bot 切り替え `Select` を表示する。
-- **既定 Worker**: 実効モデルと継承元バッジ（`Bot 上書き` / `全体既定` / `Agent 既定`）を表示する。スイッチを ON にすると上書き入力欄（`supportsEffort: true` の Agent は Effort も表示）が現れる。カタログ外の既存値は警告バッジ付きで維持する。OFF のまま保存すると `deleteWhenEmpty: true` で個別設定ファイルを削除する。
-- **Automations**（0 件なら非表示）: `config/automations/*.yaml` を縦に並べる。対応 Automation（`crazy-diamond`、`aerosmith`）は継承選択肢付きの `default` モデル `Select` を持ち、`crazy-diamond` は `by_event` の行の追加・編集・削除に対応する。非対応の Automation は「モデル設定なし」の 1 行で表示する。
-- **サーバー全体既定**（既定で折りたたみ）: 見出しに現在の設定を 1 行要約で表示する。開いたときだけ `_orca/worker-models.yaml` の各 Agent を追加・編集・削除できる。
+- **既定 Worker**: 実効モデル、継承元バッジ（`Bot 上書き` / `全体既定` / `Agent 既定`）、および設定時のフォールバック要約を表示する。スイッチを ON にすると上書き入力欄（`supportsEffort: true` の Agent は Effort も表示）が現れる。`antigravity` ではクォータ残量に応じた多段 `fallbacks`（追加・置換・並び替え・削除）と切り替え残量（既定 `5%`、プリセット `10%` / `15%` / `20%` / `30%` / `50%`）も編集できる。フォールバックが空のときは `fallbacks` と切り替え残量をペイロードから省略し、主モデルを変更すると一致するフォールバックを自動で除外する。カタログ外の既存値は警告バッジ付きで維持する。OFF のまま保存すると `deleteWhenEmpty: true` で個別設定ファイルを削除する。
+- **Automations**（0 件なら非表示）: `config/automations/*.yaml` を縦に並べる。対応 Automation（`crazy-diamond`、`aerosmith`）は継承選択肢付きの `default` モデル `Select` を持ち、`crazy-diamond` は `by_event` の行の追加・編集・削除に対応する。`antigravity` では `default`（継承時を除く）と `by_event` の両方で `fallbacks` と切り替え残量を編集でき、実効既定にフォールバックがある場合はヘッダーにも要約を表示する。非対応の Automation は「モデル設定なし」の 1 行で表示する。
+- **サーバー全体既定**（既定で折りたたみ）: 見出しに現在の設定（フォールバックと切り替え残量を含む）を 1 行要約で表示する。開いたときだけ `_orca/worker-models.yaml` の各 Agent を追加・編集・削除でき、`antigravity` のフォールバックも編集できる。
 - **差分確認と保存**: 未保存の変更がある対象にだけ「リセット」「変更を確認」ボタンを表示する。「変更を確認」で `preview` を実行し、`CodeView` に unified diff を表示する。「保存する」で SHA-256 楽観ロック付きの `save` を実行し、返却された最新 `snapshot` で画面を更新する。外部変更による競合時は Callout に再読み込みボタンを表示する。
 
 ## テスト

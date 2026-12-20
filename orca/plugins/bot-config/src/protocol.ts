@@ -1,6 +1,8 @@
 export interface ModelSpec {
   model: string
   effort: string | null
+  fallbacks?: string[]
+  minRemainingPercent?: number | null
 }
 
 export type AgentModelsMap = Record<string, ModelSpec>
@@ -22,6 +24,8 @@ export interface EffectiveSuccess {
   effort: string | null
   source: EffectiveSource
   worker_start_args: string[]
+  fallbacks?: string[]
+  minRemainingPercent?: number | null
 }
 
 export interface EffectiveFailure {
