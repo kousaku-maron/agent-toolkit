@@ -6,20 +6,29 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import {
   AGENT_TOOLKIT_NAME,
+  ANTIGRAVITY_AGENT,
+  DEFAULT_MIN_REMAINING_PERCENT,
   DEFAULT_ORCA_CLI_PATHS,
   EFFORT_UNSET_VALUE,
   ENV_HOST_PREFIX,
   FRAME_BEGIN,
   FRAME_END,
   LOCAL_HOST_ID,
+  MIN_REMAINING_PERCENT_PRESETS,
+  addFallbackModel,
+  applyPrimaryModelChange,
   areAgentMapsEqual,
+  buildAddFallbackOptions,
   buildApiCommand,
   buildApiScriptPath,
   buildAutomationPayload,
   buildBotOverridePayload,
   buildCatalogModelOptions,
   buildEffortOptions,
+  buildFallbackRowOptions,
   buildGlobalPayload,
+  buildMinRemainingPercentOptions,
+  cloneModelSpec,
   createCliEnvTerminalDeps,
   createSerialQueue,
   defaultSpecForAgent,
@@ -28,6 +37,7 @@ import {
   extractFramedPayload,
   findBotInSnapshot,
   formatEnvHostId,
+  formatFallbackSummary,
   formatGlobalSummary,
   formatModelSpec,
   getOrcaCliCandidates,
@@ -35,7 +45,10 @@ import {
   isBotFolderPath,
   isBotOverrideDirty,
   matchHostAndBotForContext,
+  moveFallbackModel,
+  normalizeAgentMap,
   normalizeHostId,
+  normalizeModelSpec,
   parseApiResult,
   parseCliRepos,
   parseCliTerminalHandle,
@@ -45,11 +58,15 @@ import {
   parsePairedEnvironments,
   pathBasename,
   pickDefaultHostForNonBot,
+  removeFallbackModel,
+  replaceFallbackModel,
   resolveHostTargets,
   resolvePairedEnvironmentHost,
   runFramedCommand,
+  setMinRemainingPercent,
   shellQuote,
   shellQuotePath,
+  supportsFallbacks,
 } from './core.ts'
 import type { BotRecord, CatalogEntry, HostOption, ProjectEntry, Snapshot, WorkspaceOption } from './protocol.ts'
 
@@ -1328,5 +1345,436 @@ describe('workspace context matching and inspector helpers', () => {
       'antigravity: gemini-helium-high · claude: claude-opus-4 / high',
     )
     assert.equal(formatGlobalSummary({}, 'unset'), 'unset')
+  })
+})
+
+describe('antigravity quota fallback helpers', () => {
+  const antigravityCatalog: CatalogEntry = {
+    ok: true,
+    supportsEffort: false,
+    models: [
+      {
+        id: 'gemini-helium-high',
+        label: 'Gemini Helium (High)',
+        isDefault: true,
+        efforts: [],
+        defaultEffort: null,
+      },
+      {
+        id: 'gemini-helium-low',
+        label: 'Gemini Helium (Low)',
+        isDefault: false,
+        efforts: [],
+        defaultEffort: null,
+      },
+      {
+        id: 'gemini-neon-high',
+        label: 'Gemini Neon (High)',
+        isDefault: false,
+        efforts: [],
+        defaultEffort: null,
+      },
+      {
+        id: 'claude-sonnet-4',
+        label: 'Claude Sonnet 4',
+        isDefault: false,
+        efforts: [],
+        defaultEffort: null,
+      },
+    ],
+  }
+
+  test('constants and supportsFallbacks identify antigravity only', () => {
+    assert.equal(ANTIGRAVITY_AGENT, 'antigravity')
+    assert.equal(DEFAULT_MIN_REMAINING_PERCENT, 5)
+    assert.deepEqual(MIN_REMAINING_PERCENT_PRESETS, [5, 10, 15, 20, 30, 50])
+    assert.equal(supportsFallbacks('antigravity'), true)
+    assert.equal(supportsFallbacks('claude'), false)
+    assert.equal(supportsFallbacks('codex'), false)
+  })
+
+  test('cloneModelSpec copies fallbacks array and preserves non-null threshold', () => {
+    const original = {
+      model: 'gemini-helium-high',
+      effort: null,
+      fallbacks: ['gemini-helium-low', 'claude-sonnet-4'],
+      minRemainingPercent: 10,
+    }
+    const cloned = cloneModelSpec(original)
+    assert.deepEqual(cloned, original)
+    assert.notEqual(cloned.fallbacks, original.fallbacks)
+    cloned.fallbacks?.push('gemini-neon-high')
+    assert.deepEqual(original.fallbacks, ['gemini-helium-low', 'claude-sonnet-4'])
+
+    const plain = cloneModelSpec({
+      model: 'claude-opus-4',
+      effort: 'high',
+      fallbacks: [],
+      minRemainingPercent: null,
+    })
+    assert.deepEqual(plain, { model: 'claude-opus-4', effort: 'high' })
+    assert.equal('fallbacks' in plain, false)
+    assert.equal('minRemainingPercent' in plain, false)
+  })
+
+  test('adds, replaces, removes, and reorders multi-step fallbacks cleanly', () => {
+    const start = { model: 'gemini-helium-high', effort: null }
+    const step1 = addFallbackModel('antigravity', start, 'gemini-helium-low')
+    assert.deepEqual(step1, {
+      model: 'gemini-helium-high',
+      effort: null,
+      fallbacks: ['gemini-helium-low'],
+    })
+
+    // Reject duplicate, primary model, and blank entries
+    assert.deepEqual(addFallbackModel('antigravity', step1, 'gemini-helium-low'), step1)
+    assert.deepEqual(addFallbackModel('antigravity', step1, 'gemini-helium-high'), step1)
+    assert.deepEqual(addFallbackModel('antigravity', step1, '   '), step1)
+
+    const step2 = addFallbackModel('antigravity', step1, ' gemini-neon-high ')
+    assert.deepEqual(step2.fallbacks, ['gemini-helium-low', 'gemini-neon-high'])
+
+    const withThreshold = setMinRemainingPercent('antigravity', step2, 15)
+    assert.equal(withThreshold.minRemainingPercent, 15)
+
+    // Replace valid row preserves threshold; rejects duplicate/primary/out-of-bounds
+    const replaced = replaceFallbackModel('antigravity', withThreshold, 0, 'claude-sonnet-4')
+    assert.deepEqual(replaced, {
+      model: 'gemini-helium-high',
+      effort: null,
+      fallbacks: ['claude-sonnet-4', 'gemini-neon-high'],
+      minRemainingPercent: 15,
+    })
+    assert.deepEqual(
+      replaceFallbackModel('antigravity', replaced, 0, 'gemini-neon-high'),
+      replaced,
+    )
+    assert.deepEqual(
+      replaceFallbackModel('antigravity', replaced, 0, 'gemini-helium-high'),
+      replaced,
+    )
+    assert.deepEqual(
+      replaceFallbackModel('antigravity', replaced, 5, 'gemini-helium-low'),
+      replaced,
+    )
+
+    // Move up / down and out-of-bounds no-ops
+    const movedDown = moveFallbackModel('antigravity', replaced, 0, 1)
+    assert.deepEqual(movedDown.fallbacks, ['gemini-neon-high', 'claude-sonnet-4'])
+    assert.equal(movedDown.minRemainingPercent, 15)
+    assert.deepEqual(moveFallbackModel('antigravity', replaced, 0, -1), replaced)
+    assert.deepEqual(moveFallbackModel('antigravity', movedDown, 1, 1), movedDown)
+
+    const movedUp = moveFallbackModel('antigravity', movedDown, 1, -1)
+    assert.deepEqual(movedUp.fallbacks, ['claude-sonnet-4', 'gemini-neon-high'])
+
+    // Removing one keeps remaining fallback and threshold
+    const oneLeft = removeFallbackModel('antigravity', movedUp, 0)
+    assert.deepEqual(oneLeft, {
+      model: 'gemini-helium-high',
+      effort: null,
+      fallbacks: ['gemini-neon-high'],
+      minRemainingPercent: 15,
+    })
+
+    // Removing last clears both fallbacks and minRemainingPercent
+    const empty = removeFallbackModel('antigravity', oneLeft, 0)
+    assert.deepEqual(empty, { model: 'gemini-helium-high', effort: null })
+    assert.equal('fallbacks' in empty, false)
+    assert.equal('minRemainingPercent' in empty, false)
+  })
+
+  test('excludes primary model and duplicates from add and row options', () => {
+    const spec = {
+      model: 'gemini-helium-high',
+      effort: null,
+      fallbacks: ['gemini-helium-low', 'legacy-model'],
+    }
+    const addOpts = buildAddFallbackOptions(antigravityCatalog, spec)
+    assert.deepEqual(
+      addOpts.map((o) => o.value),
+      ['gemini-neon-high', 'claude-sonnet-4'],
+    )
+
+    const row0 = buildFallbackRowOptions(antigravityCatalog, spec, 0)
+    assert.equal(row0.hasUnknownCurrent, false)
+    assert.deepEqual(
+      row0.options.map((o) => o.value),
+      ['gemini-helium-low', 'gemini-neon-high', 'claude-sonnet-4'],
+    )
+
+    const row1 = buildFallbackRowOptions(antigravityCatalog, spec, 1)
+    assert.equal(row1.hasUnknownCurrent, true)
+    assert.deepEqual(row1.options[0], {
+      value: 'legacy-model',
+      label: '(current: legacy-model)',
+    })
+    assert.deepEqual(
+      row1.options.map((o) => o.value),
+      ['legacy-model', 'gemini-neon-high', 'claude-sonnet-4'],
+    )
+  })
+
+  test('primary model change removes duplicate fallback and clears threshold when empty', () => {
+    const single = {
+      model: 'gemini-helium-high',
+      effort: null,
+      fallbacks: ['gemini-helium-low'],
+      minRemainingPercent: 20,
+    }
+    const becameEmpty = applyPrimaryModelChange('antigravity', single, {
+      model: 'gemini-helium-low',
+      effort: null,
+    })
+    assert.deepEqual(becameEmpty, { model: 'gemini-helium-low', effort: null })
+    assert.equal('fallbacks' in becameEmpty, false)
+    assert.equal('minRemainingPercent' in becameEmpty, false)
+
+    const multi = {
+      model: 'gemini-helium-high',
+      effort: null,
+      fallbacks: ['gemini-helium-low', 'claude-sonnet-4'],
+      minRemainingPercent: 5,
+    }
+    const filtered = applyPrimaryModelChange('antigravity', multi, {
+      model: 'gemini-helium-low',
+      effort: null,
+    })
+    assert.deepEqual(filtered, {
+      model: 'gemini-helium-low',
+      effort: null,
+      fallbacks: ['claude-sonnet-4'],
+      minRemainingPercent: 5,
+    })
+  })
+
+  test('handles explicit minRemainingPercent including 5, non-preset integers, and invalid values', () => {
+    const base = {
+      model: 'gemini-helium-high',
+      effort: null,
+      fallbacks: ['gemini-helium-low'],
+    }
+    const explicitFive = setMinRemainingPercent('antigravity', base, 5)
+    assert.equal(explicitFive.minRemainingPercent, 5)
+
+    const cleared = setMinRemainingPercent('antigravity', explicitFive, null)
+    assert.equal('minRemainingPercent' in cleared, false)
+
+    // Cannot set threshold when fallbacks is empty
+    const noFb = setMinRemainingPercent(
+      'antigravity',
+      { model: 'gemini-helium-high', effort: null },
+      10,
+    )
+    assert.equal('minRemainingPercent' in noFb, false)
+
+    // Invalid numbers are ignored without corrupting valid threshold
+    assert.equal(setMinRemainingPercent('antigravity', explicitFive, -1).minRemainingPercent, 5)
+    assert.equal(setMinRemainingPercent('antigravity', explicitFive, 101).minRemainingPercent, 5)
+    assert.equal(setMinRemainingPercent('antigravity', explicitFive, 12.5).minRemainingPercent, 5)
+
+    const defaultOpts = buildMinRemainingPercentOptions(undefined)
+    assert.equal(defaultOpts.value, '5')
+    assert.equal(defaultOpts.hasUnknownCurrent, false)
+    assert.deepEqual(
+      defaultOpts.options.map((o) => o.value),
+      ['5', '10', '15', '20', '30', '50'],
+    )
+
+    const customOpts = buildMinRemainingPercentOptions(12)
+    assert.equal(customOpts.value, '12')
+    assert.equal(customOpts.hasUnknownCurrent, true)
+    assert.deepEqual(customOpts.options[0], { value: '12', label: '(current: 12%)' })
+
+    const outOfRange = buildMinRemainingPercentOptions(150)
+    assert.equal(outOfRange.value, '5')
+    assert.equal(outOfRange.hasUnknownCurrent, false)
+
+    const floatOpts = buildMinRemainingPercentOptions(7.5)
+    assert.equal(floatOpts.value, '5')
+    assert.equal(floatOpts.hasUnknownCurrent, false)
+  })
+
+  test('strips fallbacks and threshold from non-antigravity agents and invalid specs', () => {
+    const normalizedClaude = normalizeModelSpec('claude', {
+      model: 'claude-opus-4',
+      effort: 'high',
+      fallbacks: ['claude-sonnet-4'],
+      minRemainingPercent: 10,
+    })
+    assert.deepEqual(normalizedClaude, { model: 'claude-opus-4', effort: 'high' })
+    assert.equal('fallbacks' in normalizedClaude, false)
+    assert.equal('minRemainingPercent' in normalizedClaude, false)
+
+    const normalizedAg = normalizeModelSpec('antigravity', {
+      model: 'gemini-helium-high',
+      effort: null,
+      fallbacks: ['  ', 'gemini-helium-high', 'gemini-helium-low', 'gemini-helium-low', 'claude-sonnet-4'],
+      minRemainingPercent: 12.5,
+    })
+    assert.deepEqual(normalizedAg, {
+      model: 'gemini-helium-high',
+      effort: null,
+      fallbacks: ['gemini-helium-low', 'claude-sonnet-4'],
+    })
+    assert.equal('minRemainingPercent' in normalizedAg, false)
+
+    const map = normalizeAgentMap({
+      claude: {
+        model: 'claude-opus-4',
+        effort: 'high',
+        fallbacks: ['claude-sonnet-4'],
+        minRemainingPercent: 10,
+      },
+      antigravity: {
+        model: 'gemini-helium-high',
+        effort: null,
+        fallbacks: ['gemini-helium-low'],
+        minRemainingPercent: 5,
+      },
+    })
+    assert.deepEqual(map, {
+      antigravity: {
+        model: 'gemini-helium-high',
+        effort: null,
+        fallbacks: ['gemini-helium-low'],
+        minRemainingPercent: 5,
+      },
+      claude: { model: 'claude-opus-4', effort: 'high' },
+    })
+
+    const sha = 'b'.repeat(64)
+    assert.deepEqual(buildGlobalPayload(sha, map), {
+      target: { kind: 'global_worker_models' },
+      expectedSha256: sha,
+      agents: map,
+    })
+    assert.deepEqual(
+      buildBotOverridePayload('bot-beta', sha, true, {
+        claude: {
+          model: 'claude-opus-4',
+          effort: 'high',
+          fallbacks: ['claude-sonnet-4'],
+          minRemainingPercent: 20,
+        },
+      }),
+      {
+        target: { kind: 'bot_worker_models', botDir: 'bot-beta' },
+        expectedSha256: sha,
+        agents: { claude: { model: 'claude-opus-4', effort: 'high' } },
+        deleteWhenEmpty: false,
+      },
+    )
+    assert.deepEqual(
+      buildAutomationPayload('bot-beta', 'crazy-diamond', sha, true, {
+        default: {
+          antigravity: {
+            model: 'gemini-helium-high',
+            effort: null,
+            fallbacks: ['gemini-helium-low'],
+            minRemainingPercent: 10,
+          },
+        },
+        by_event: {
+          conflict: {
+            claude: {
+              model: 'claude-opus-4',
+              effort: 'high',
+              fallbacks: ['claude-sonnet-4'],
+              minRemainingPercent: 10,
+            },
+          },
+        },
+      }),
+      {
+        target: { kind: 'automation_worker_models', botDir: 'bot-beta', automation: 'crazy-diamond' },
+        expectedSha256: sha,
+        workerModels: {
+          default: {
+            antigravity: {
+              model: 'gemini-helium-high',
+              effort: null,
+              fallbacks: ['gemini-helium-low'],
+              minRemainingPercent: 10,
+            },
+          },
+          by_event: {
+            conflict: { claude: { model: 'claude-opus-4', effort: 'high' } },
+          },
+        },
+      },
+    )
+  })
+
+  test('detects dirty state on fallback reorder and threshold changes', () => {
+    const base = {
+      antigravity: {
+        model: 'gemini-helium-high',
+        effort: null,
+        fallbacks: ['gemini-helium-low', 'claude-sonnet-4'],
+        minRemainingPercent: 10,
+      },
+    }
+    const reordered = {
+      antigravity: {
+        model: 'gemini-helium-high',
+        effort: null,
+        fallbacks: ['claude-sonnet-4', 'gemini-helium-low'],
+        minRemainingPercent: 10,
+      },
+    }
+    const thresholdChanged = {
+      antigravity: {
+        model: 'gemini-helium-high',
+        effort: null,
+        fallbacks: ['gemini-helium-low', 'claude-sonnet-4'],
+        minRemainingPercent: 20,
+      },
+    }
+    assert.equal(areAgentMapsEqual(base, reordered), false)
+    assert.equal(areAgentMapsEqual(base, thresholdChanged), false)
+    assert.equal(
+      areAgentMapsEqual(
+        { antigravity: { model: 'gemini-helium-high', effort: null, fallbacks: ['gemini-helium-low'] } },
+        { antigravity: { model: 'gemini-helium-high', effort: null, fallbacks: ['gemini-helium-low'], minRemainingPercent: 5 } },
+      ),
+      false,
+    )
+  })
+
+  test('formats fallback summary and global summary with catalog labels', () => {
+    assert.equal(formatFallbackSummary({ fallbacks: [] }, antigravityCatalog), null)
+    assert.equal(formatFallbackSummary({}, antigravityCatalog), null)
+    assert.equal(
+      formatFallbackSummary(
+        { fallbacks: ['gemini-helium-low', 'unknown-model'] },
+        antigravityCatalog,
+      ),
+      '→ Gemini Helium (Low) → unknown-model (5%)',
+    )
+    assert.equal(
+      formatFallbackSummary(
+        { fallbacks: ['gemini-helium-low', 'claude-sonnet-4'], minRemainingPercent: 15 },
+        antigravityCatalog,
+      ),
+      '→ Gemini Helium (Low) → Claude Sonnet 4 (15%)',
+    )
+
+    assert.equal(
+      formatGlobalSummary(
+        {
+          claude: { model: 'claude-opus-4', effort: 'high' },
+          antigravity: {
+            model: 'gemini-helium-high',
+            effort: null,
+            fallbacks: ['gemini-helium-low', 'claude-sonnet-4'],
+            minRemainingPercent: 10,
+          },
+        },
+        'unset',
+        { antigravity: antigravityCatalog },
+      ),
+      'antigravity: gemini-helium-high → Gemini Helium (Low) → Claude Sonnet 4 (10%) · claude: claude-opus-4 / high',
+    )
   })
 })

@@ -28,6 +28,9 @@ export const CLI_TERMINAL_TIMEOUT_MS = 20_000
 export const API_SCRIPT_REL = 'orca/lib/bot_config_api.py'
 export const EFFORT_UNSET_VALUE = '__orca_effort_none__'
 export const INHERIT_MODEL_VALUE = '__orca_model_inherit__'
+export const ANTIGRAVITY_AGENT = 'antigravity'
+export const DEFAULT_MIN_REMAINING_PERCENT = 5
+export const MIN_REMAINING_PERCENT_PRESETS = [5, 10, 15, 20, 30, 50] as const
 export const LOCAL_HOST_ID = 'local'
 export const ENV_HOST_PREFIX = 'env:'
 export const AGENT_TOOLKIT_NAME = 'agent-toolkit'
@@ -770,6 +773,201 @@ export function pickDefaultHostForNonBot(
   return selectedHostId
 }
 
+export function supportsFallbacks(agent: string): boolean {
+  return agent === ANTIGRAVITY_AGENT
+}
+
+function isValidMinRemainingPercent(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100
+}
+
+export function cloneModelSpec(spec: ModelSpec): ModelSpec {
+  const out: ModelSpec = {
+    model: spec.model,
+    effort: spec.effort,
+  }
+  if (spec.fallbacks && spec.fallbacks.length > 0) {
+    out.fallbacks = [...spec.fallbacks]
+  }
+  if (spec.minRemainingPercent !== null && spec.minRemainingPercent !== undefined) {
+    out.minRemainingPercent = spec.minRemainingPercent
+  }
+  return out
+}
+
+export function normalizeModelSpec(agent: string, spec: ModelSpec): ModelSpec {
+  const out: ModelSpec = {
+    model: spec.model,
+    effort: spec.effort ? spec.effort : null,
+  }
+  if (!supportsFallbacks(agent)) {
+    return out
+  }
+  const seen = new Set<string>()
+  const fallbacks: string[] = []
+  for (const raw of spec.fallbacks ?? []) {
+    if (typeof raw !== 'string') {
+      continue
+    }
+    const trimmed = raw.trim()
+    if (!trimmed || trimmed === spec.model || seen.has(trimmed)) {
+      continue
+    }
+    seen.add(trimmed)
+    fallbacks.push(trimmed)
+  }
+  if (fallbacks.length === 0) {
+    return out
+  }
+  out.fallbacks = fallbacks
+  if (isValidMinRemainingPercent(spec.minRemainingPercent)) {
+    out.minRemainingPercent = spec.minRemainingPercent
+  }
+  return out
+}
+
+export function applyPrimaryModelChange(
+  agent: string,
+  currentSpec: ModelSpec,
+  nextBase: { model: string; effort: string | null },
+): ModelSpec {
+  return normalizeModelSpec(agent, {
+    ...currentSpec,
+    model: nextBase.model,
+    effort: nextBase.effort,
+  })
+}
+
+export function addFallbackModel(agent: string, spec: ModelSpec, modelId: string): ModelSpec {
+  const base = normalizeModelSpec(agent, spec)
+  if (!supportsFallbacks(agent)) {
+    return base
+  }
+  const trimmed = modelId.trim()
+  const current = base.fallbacks ?? []
+  if (!trimmed || trimmed === base.model || current.includes(trimmed)) {
+    return base
+  }
+  return normalizeModelSpec(agent, {
+    ...base,
+    fallbacks: [...current, trimmed],
+  })
+}
+
+export function replaceFallbackModel(
+  agent: string,
+  spec: ModelSpec,
+  index: number,
+  modelId: string,
+): ModelSpec {
+  const base = normalizeModelSpec(agent, spec)
+  if (!supportsFallbacks(agent)) {
+    return base
+  }
+  const current = base.fallbacks ?? []
+  const trimmed = modelId.trim()
+  if (
+    !Number.isInteger(index) ||
+    index < 0 ||
+    index >= current.length ||
+    !trimmed ||
+    trimmed === base.model ||
+    current.some((existing, i) => i !== index && existing === trimmed)
+  ) {
+    return base
+  }
+  const next = [...current]
+  next[index] = trimmed
+  return normalizeModelSpec(agent, {
+    ...base,
+    fallbacks: next,
+  })
+}
+
+export function removeFallbackModel(agent: string, spec: ModelSpec, index: number): ModelSpec {
+  const base = normalizeModelSpec(agent, spec)
+  if (!supportsFallbacks(agent)) {
+    return base
+  }
+  const current = base.fallbacks ?? []
+  if (!Number.isInteger(index) || index < 0 || index >= current.length) {
+    return base
+  }
+  return normalizeModelSpec(agent, {
+    ...base,
+    fallbacks: current.filter((_, i) => i !== index),
+  })
+}
+
+export function moveFallbackModel(
+  agent: string,
+  spec: ModelSpec,
+  index: number,
+  delta: -1 | 1,
+): ModelSpec {
+  const base = normalizeModelSpec(agent, spec)
+  if (!supportsFallbacks(agent)) {
+    return base
+  }
+  const current = base.fallbacks ?? []
+  const target = index + delta
+  if (
+    !Number.isInteger(index) ||
+    index < 0 ||
+    index >= current.length ||
+    target < 0 ||
+    target >= current.length
+  ) {
+    return base
+  }
+  const next = [...current]
+  const tmp = next[index]
+  next[index] = next[target]
+  next[target] = tmp
+  return normalizeModelSpec(agent, {
+    ...base,
+    fallbacks: next,
+  })
+}
+
+export function setMinRemainingPercent(
+  agent: string,
+  spec: ModelSpec,
+  percent: number | null,
+): ModelSpec {
+  const base = normalizeModelSpec(agent, spec)
+  if (!supportsFallbacks(agent) || !base.fallbacks || base.fallbacks.length === 0) {
+    return base
+  }
+  if (percent === null) {
+    return normalizeModelSpec(agent, {
+      ...base,
+      minRemainingPercent: null,
+    })
+  }
+  if (!isValidMinRemainingPercent(percent)) {
+    return base
+  }
+  return normalizeModelSpec(agent, {
+    ...base,
+    minRemainingPercent: percent,
+  })
+}
+
+function areStringArraysEqual(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const listA = a ?? []
+  const listB = b ?? []
+  if (listA.length !== listB.length) {
+    return false
+  }
+  for (let i = 0; i < listA.length; i++) {
+    if (listA[i] !== listB[i]) {
+      return false
+    }
+  }
+  return true
+}
+
 export function areAgentMapsEqual(a: AgentModelsMap, b: AgentModelsMap): boolean {
   const na = normalizeAgentMap(a)
   const nb = normalizeAgentMap(b)
@@ -781,7 +979,13 @@ export function areAgentMapsEqual(a: AgentModelsMap, b: AgentModelsMap): boolean
   for (const key of keysA) {
     const sa = na[key]
     const sb = nb[key]
-    if (!sb || sa.model !== sb.model || sa.effort !== sb.effort) {
+    if (
+      !sb ||
+      sa.model !== sb.model ||
+      sa.effort !== sb.effort ||
+      !areStringArraysEqual(sa.fallbacks, sb.fallbacks) ||
+      (sa.minRemainingPercent ?? null) !== (sb.minRemainingPercent ?? null)
+    ) {
       return false
     }
   }
@@ -846,7 +1050,32 @@ export function formatModelSpec(
   return effort ? `${model} / ${effort}` : model
 }
 
-export function formatGlobalSummary(agents: AgentModelsMap, emptyText: string): string {
+export function formatFallbackSummary(
+  spec: Pick<ModelSpec, 'fallbacks' | 'minRemainingPercent'>,
+  catalogEntry?: CatalogEntry,
+): string | null {
+  const fallbacks = spec.fallbacks
+  if (!fallbacks || fallbacks.length === 0) {
+    return null
+  }
+  const labelsById = new Map<string, string>()
+  if (catalogEntry && catalogEntry.ok) {
+    for (const model of catalogEntry.models) {
+      labelsById.set(model.id, model.label)
+    }
+  }
+  const chain = fallbacks.map((id) => `→ ${labelsById.get(id) ?? id}`).join(' ')
+  const percent = isValidMinRemainingPercent(spec.minRemainingPercent)
+    ? spec.minRemainingPercent
+    : DEFAULT_MIN_REMAINING_PERCENT
+  return `${chain} (${percent}%)`
+}
+
+export function formatGlobalSummary(
+  agents: AgentModelsMap,
+  emptyText: string,
+  catalog?: Readonly<Record<string, CatalogEntry>>,
+): string {
   const normalized = normalizeAgentMap(agents)
   const keys = Object.keys(normalized)
   if (keys.length === 0) {
@@ -855,7 +1084,9 @@ export function formatGlobalSummary(agents: AgentModelsMap, emptyText: string): 
   return keys
     .map((agent) => {
       const spec = normalized[agent]
-      return `${agent}: ${formatModelSpec(spec.model, spec.effort, emptyText)}`
+      const base = `${agent}: ${formatModelSpec(spec.model, spec.effort, emptyText)}`
+      const fallbackSummary = formatFallbackSummary(spec, catalog?.[agent])
+      return fallbackSummary ? `${base} ${fallbackSummary}` : base
     })
     .join(' · ')
 }
@@ -980,6 +1211,111 @@ export function buildEffortOptions(
   }
 }
 
+export interface MinRemainingPercentLabels {
+  formatCurrentValue: (value: string) => string
+  defaultPercentLabel: (percent: number) => string
+  percentLabel: (percent: number) => string
+}
+
+export interface MinRemainingPercentSelectState {
+  options: SelectOption[]
+  value: string
+  hasUnknownCurrent: boolean
+}
+
+const DEFAULT_MIN_REMAINING_PERCENT_LABELS: MinRemainingPercentLabels = {
+  formatCurrentValue: DEFAULT_LABELS.formatCurrentValue,
+  defaultPercentLabel: (percent) => `${percent}% (default)`,
+  percentLabel: (percent) => `${percent}%`,
+}
+
+export function buildAddFallbackOptions(
+  entry: CatalogEntry | undefined,
+  spec: ModelSpec,
+  labels: Pick<LabelFormatters, 'formatCurrentValue' | 'defaultModelSuffix'> = DEFAULT_LABELS,
+): SelectOption[] {
+  if (!entry || !entry.ok) {
+    return []
+  }
+  const excluded = new Set<string>()
+  if (spec.model) {
+    excluded.add(spec.model)
+  }
+  for (const fb of spec.fallbacks ?? []) {
+    const trimmed = fb.trim()
+    if (trimmed) {
+      excluded.add(trimmed)
+    }
+  }
+  return entry.models
+    .filter((m) => !excluded.has(m.id))
+    .map((m) => ({
+      value: m.id,
+      label: m.isDefault ? `${m.label}${labels.defaultModelSuffix}` : m.label,
+    }))
+}
+
+export function buildFallbackRowOptions(
+  entry: CatalogEntry | undefined,
+  spec: ModelSpec,
+  index: number,
+  labels: Pick<LabelFormatters, 'formatCurrentValue' | 'defaultModelSuffix'> = DEFAULT_LABELS,
+): ModelSelectState {
+  const fallbacks = spec.fallbacks ?? []
+  const currentValue = index >= 0 && index < fallbacks.length ? fallbacks[index] : null
+  const excluded = new Set<string>()
+  if (spec.model) {
+    excluded.add(spec.model)
+  }
+  for (let i = 0; i < fallbacks.length; i++) {
+    if (i !== index) {
+      const trimmed = fallbacks[i].trim()
+      if (trimmed) {
+        excluded.add(trimmed)
+      }
+    }
+  }
+  const base = buildCatalogModelOptions(entry, currentValue, labels)
+  return {
+    ...base,
+    options: base.options.filter((opt) => opt.value === currentValue || !excluded.has(opt.value)),
+  }
+}
+
+export function buildMinRemainingPercentOptions(
+  current: number | null | undefined,
+  labels: MinRemainingPercentLabels = DEFAULT_MIN_REMAINING_PERCENT_LABELS,
+): MinRemainingPercentSelectState {
+  const options: SelectOption[] = MIN_REMAINING_PERCENT_PRESETS.map((percent) => ({
+    value: String(percent),
+    label:
+      percent === DEFAULT_MIN_REMAINING_PERCENT
+        ? labels.defaultPercentLabel(percent)
+        : labels.percentLabel(percent),
+  }))
+  const isPreset = (val: number): boolean =>
+    MIN_REMAINING_PERCENT_PRESETS.some((preset) => preset === val)
+  if (isValidMinRemainingPercent(current)) {
+    const hasUnknownCurrent = !isPreset(current)
+    if (hasUnknownCurrent) {
+      options.unshift({
+        value: String(current),
+        label: labels.formatCurrentValue(`${current}%`),
+      })
+    }
+    return {
+      options,
+      value: String(current),
+      hasUnknownCurrent,
+    }
+  }
+  return {
+    options,
+    value: String(DEFAULT_MIN_REMAINING_PERCENT),
+    hasUnknownCurrent: false,
+  }
+}
+
 export function defaultSpecForAgent(entry: CatalogEntry | undefined, fallbackModel = ''): ModelSpec | null {
   if (!entry || !entry.ok || entry.models.length === 0) {
     return fallbackModel ? { model: fallbackModel, effort: null } : null
@@ -998,10 +1334,7 @@ export function normalizeAgentMap(agents: AgentModelsMap): AgentModelsMap {
     if (!spec || !spec.model) {
       continue
     }
-    out[agent] = {
-      model: spec.model,
-      effort: spec.effort ? spec.effort : null,
-    }
+    out[agent] = normalizeModelSpec(agent, spec)
   }
   return out
 }
