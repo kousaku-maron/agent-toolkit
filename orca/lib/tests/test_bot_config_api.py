@@ -1,0 +1,662 @@
+"""Tests for orca/lib/bot_config_api.py."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+LIB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+SCRIPT = os.path.join(LIB_DIR, "bot_config_api.py")
+FRAME_BEGIN = "<<<ORCA_BOT_CONFIG_BEGIN>>>"
+FRAME_END = "<<<ORCA_BOT_CONFIG_END>>>"
+
+CRAZY_DIAMOND_SAMPLE = """# top comment
+repositories:
+  - example-org/example-app
+
+actions:
+  conflict: merge_base
+  ci_failed: fix_ci
+  comment: triage_comments
+
+max_parallel_workers: 2
+quiet_minutes: 15
+
+# worker_models:
+#   default:
+#     claude:
+#       model: commented-out
+"""
+
+AEROSMITH_SAMPLE = """# aerosmith comment
+repository: "example-org/example-app"
+max_parallel_workers: 2
+
+# trailing comment
+"""
+
+
+def _write(path: str, text: str, mode: int | None = None) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    if mode is not None:
+        os.chmod(path, mode)
+
+
+def _read(path: str) -> str:
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def _sha256_file(path: str) -> str:
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def _decode_framed(stdout: str) -> dict:
+    start = stdout.index(FRAME_BEGIN) + len(FRAME_BEGIN)
+    end = stdout.index(FRAME_END, start)
+    raw = "".join(stdout[start:end].split())
+    return json.loads(base64.b64decode(raw.encode("ascii")).decode("utf-8"))
+
+
+class BotConfigApiFixtureTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.bots_root = os.path.join(self.root, "bots")
+        self.fake_home = os.path.join(self.root, "home")
+        self.outside = os.path.join(self.root, "outside")
+        os.makedirs(self.bots_root, exist_ok=True)
+        os.makedirs(self.fake_home, exist_ok=True)
+        os.makedirs(self.outside, exist_ok=True)
+
+    def make_bot(self, dir_name: str, agent: str = "claude", name: str | None = None) -> str:
+        bot_dir = os.path.join(self.bots_root, dir_name)
+        data: dict[str, str] = {"agent": agent}
+        if name is not None:
+            data["name"] = name
+        _write(os.path.join(bot_dir, "bot.json"), json.dumps(data))
+        return bot_dir
+
+    def make_fake_orca(self, responses: dict[str, dict | int]) -> str:
+        data_path = os.path.join(self.root, "fake_orca_responses.json")
+        _write(data_path, json.dumps(responses))
+        script_path = os.path.join(self.root, "fake_orca.py")
+        _write(
+            script_path,
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            "if args[:2] != ['agent', 'models'] or '--agent' not in args or '--json' not in args:\n"
+            "    print(f'unexpected args: {args}', file=sys.stderr)\n"
+            "    sys.exit(2)\n"
+            "agent = args[args.index('--agent') + 1]\n"
+            f"with open({data_path!r}, encoding='utf-8') as f:\n"
+            "    table = json.load(f)\n"
+            "if agent not in table:\n"
+            "    print(f'probe failed for {agent}', file=sys.stderr)\n"
+            "    sys.exit(1)\n"
+            "val = table[agent]\n"
+            "if isinstance(val, int):\n"
+            "    print(f'boom {agent}', file=sys.stderr)\n"
+            "    sys.exit(val)\n"
+            "print(json.dumps(val))\n",
+            mode=0o755,
+        )
+        return script_path
+
+    def run_cli(
+        self,
+        *args: str,
+        stdin_text: str | None = None,
+        env_extra: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        env = {k: v for k, v in os.environ.items() if k not in ("ORCA_BOTS_ROOT", "ORCA_CLI_COMMAND")}
+        env["HOME"] = self.fake_home
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        if env_extra:
+            env.update(env_extra)
+        return subprocess.run(
+            [sys.executable, SCRIPT, *args],
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=self.root,
+        )
+
+    def run_json(self, *args: str, payload: dict | None = None, framed: bool = False) -> tuple[int, dict]:
+        full_args = list(args)
+        if framed:
+            full_args.append("--framed")
+        stdin_text = json.dumps(payload) if payload is not None else None
+        res = self.run_cli(*full_args, stdin_text=stdin_text)
+        data = _decode_framed(res.stdout) if framed else json.loads(res.stdout)
+        return res.returncode, data
+
+
+class SnapshotTest(BotConfigApiFixtureTest):
+    def test_missing_bots_root_returns_empty_snapshot(self) -> None:
+        missing = os.path.join(self.root, "does-not-exist")
+        code, snap = self.run_json("snapshot", "--bots-root", missing, "--skip-catalog")
+        self.assertEqual(code, 0)
+        self.assertTrue(snap["ok"])
+        self.assertEqual(snap["bots"], [])
+        self.assertFalse(snap["globalWorkerModels"]["exists"])
+        self.assertIsNone(snap["globalWorkerModels"]["sha256"])
+        self.assertEqual(snap["globalWorkerModels"]["agents"], {})
+        self.assertEqual(snap["catalog"], {})
+
+    def test_reads_global_bot_automations_and_effective_resolution(self) -> None:
+        _write(
+            os.path.join(self.bots_root, "_orca", "worker-models.yaml"),
+            "claude:\n  model: global-claude\n  effort: medium\n"
+            "antigravity:\n  model: gemini-4-neon-high\n",
+        )
+        alpha = self.make_bot("alpha", agent="claude", name="Alpha Bot")
+        _write(
+            os.path.join(alpha, "config", "worker-models.yaml"),
+            "claude:\n  model: bot-claude\n  effort: high\n",
+        )
+        _write(
+            os.path.join(alpha, "config", "automations", "crazy-diamond.yaml"),
+            CRAZY_DIAMOND_SAMPLE
+            + "\nworker_models:\n"
+            "  default:\n"
+            "    claude:\n"
+            "      model: cd-default\n"
+            "  by_event:\n"
+            "    ci_failed:\n"
+            "      claude:\n"
+            "        model: cd-ci\n"
+            "        effort: xhigh\n",
+        )
+        _write(
+            os.path.join(alpha, "config", "automations", "aerosmith.yaml"),
+            AEROSMITH_SAMPLE
+            + "\nworker_models:\n"
+            "  default:\n"
+            "    claude:\n"
+            "      model: aero-model\n",
+        )
+        _write(
+            os.path.join(alpha, "config", "automations", "harvest.yaml"),
+            "repositories: []\n",
+        )
+        # Non-bot dir should be ignored.
+        os.makedirs(os.path.join(self.bots_root, "notes"), exist_ok=True)
+        # Escaping symlink bot should be ignored.
+        escaped_bot = os.path.join(self.outside, "evil")
+        _write(os.path.join(escaped_bot, "bot.json"), '{"agent": "claude"}')
+        os.symlink(escaped_bot, os.path.join(self.bots_root, "evil-link"))
+
+        code, snap = self.run_json("snapshot", "--bots-root", self.bots_root, "--skip-catalog", framed=True)
+        self.assertEqual(code, 0)
+        self.assertTrue(snap["ok"])
+        self.assertTrue(snap["globalWorkerModels"]["exists"])
+        self.assertEqual(
+            snap["globalWorkerModels"]["agents"],
+            {
+                "claude": {"model": "global-claude", "effort": "medium"},
+                "antigravity": {"model": "gemini-4-neon-high", "effort": None},
+            },
+        )
+        self.assertEqual([b["dirName"] for b in snap["bots"]], ["alpha"])
+        bot = snap["bots"][0]
+        self.assertEqual(bot["name"], "Alpha Bot")
+        self.assertEqual(bot["agent"], "claude")
+        self.assertEqual(bot["workerModels"]["agents"], {"claude": {"model": "bot-claude", "effort": "high"}})
+
+        autos = {a["name"]: a for a in bot["automations"]}
+        self.assertEqual(set(autos), {"aerosmith", "crazy-diamond", "harvest"})
+        self.assertTrue(autos["crazy-diamond"]["supportsWorkerModels"])
+        self.assertTrue(autos["crazy-diamond"]["supportsByEvent"])
+        self.assertEqual(autos["crazy-diamond"]["supportedEvents"], ["conflict", "ci_failed", "comment"])
+        self.assertTrue(autos["aerosmith"]["supportsWorkerModels"])
+        self.assertFalse(autos["aerosmith"]["supportsByEvent"])
+        self.assertEqual(autos["aerosmith"]["supportedEvents"], [])
+        self.assertFalse(autos["harvest"]["supportsWorkerModels"])
+        self.assertIsNone(autos["harvest"]["workerModels"])
+
+        self.assertEqual(
+            bot["effective"]["default"],
+            {
+                "agent": "claude",
+                "model": "bot-claude",
+                "effort": "high",
+                "source": "bot",
+                "worker_start_args": ["--agent", "claude", "--model", "bot-claude", "--effort", "high"],
+            },
+        )
+        cd_eff = bot["effective"]["automations"]["crazy-diamond"]
+        self.assertEqual(cd_eff["default"]["model"], "cd-default")
+        self.assertIsNone(cd_eff["default"]["effort"])
+        self.assertEqual(cd_eff["default"]["source"], "override")
+        self.assertEqual(cd_eff["by_event"]["ci_failed"]["model"], "cd-ci")
+        self.assertEqual(cd_eff["by_event"]["ci_failed"]["effort"], "xhigh")
+        self.assertEqual(cd_eff["by_event"]["conflict"]["model"], "cd-default")
+        self.assertEqual(
+            bot["effective"]["automations"]["aerosmith"]["default"]["worker_start_args"],
+            ["--agent", "claude", "--model", "aero-model"],
+        )
+
+    def test_surfaces_corrupt_yaml_without_failing_snapshot(self) -> None:
+        _write(os.path.join(self.bots_root, "_orca", "worker-models.yaml"), "claude:\n  effort: high\n")
+        alpha = self.make_bot("alpha", agent="claude")
+        _write(
+            os.path.join(alpha, "config", "automations", "crazy-diamond.yaml"),
+            "repositories: [unclosed\n",
+        )
+        code, snap = self.run_json("snapshot", "--bots-root", self.bots_root, "--skip-catalog")
+        self.assertEqual(code, 0)
+        self.assertIsNotNone(snap["globalWorkerModels"]["error"])
+        bot = snap["bots"][0]
+        self.assertIn("error", bot["effective"]["default"])
+        self.assertIsNotNone(bot["automations"][0]["error"])
+
+    def test_catalog_normalizes_antigravity_and_keeps_errors_per_agent(self) -> None:
+        self.make_bot("extra", agent="custom-agent")
+        fake_orca = self.make_fake_orca({
+            "claude": {
+                "ok": True,
+                "result": {
+                    "agent": "claude",
+                    "models": [
+                        {
+                            "id": "claude-opus-5-5",
+                            "label": "Opus 5.5",
+                            "isDefault": True,
+                            "efforts": [{"value": "low", "label": "Low"}, {"value": "high", "label": "High"}],
+                            "defaultEffort": "high",
+                        },
+                        {
+                            "id": "claude-haiku-4-5",
+                            "label": "Haiku 4.5",
+                            "isDefault": False,
+                            "efforts": [],
+                        },
+                    ],
+                },
+            },
+            "antigravity": {
+                "ok": True,
+                "result": {
+                    "agent": "antigravity",
+                    "models": [
+                        {
+                            "id": "gemini-4-neon",
+                            "label": "Gemini Neon",
+                            "isDefault": True,
+                            "efforts": [{"value": "low", "label": "Low"}, {"value": "high", "label": "High"}],
+                            "defaultEffort": "high",
+                        },
+                        {
+                            "id": "gemini-pro-orchestrator-neon",
+                            "label": "Orchestrator (Neon)",
+                            "isDefault": False,
+                            "efforts": [],
+                        },
+                    ],
+                },
+            },
+            "codex": 1,
+            "custom-agent": {"ok": False, "error": "unsupported"},
+        })
+
+        code, snap = self.run_json("snapshot", "--bots-root", self.bots_root, "--orca-cmd", fake_orca)
+        self.assertEqual(code, 0)
+        cat = snap["catalog"]
+        self.assertTrue(cat["claude"]["ok"])
+        self.assertTrue(cat["claude"]["supportsEffort"])
+        self.assertEqual(cat["claude"]["models"][0]["defaultEffort"], "high")
+        self.assertEqual(cat["claude"]["models"][1]["efforts"], [])
+
+        self.assertTrue(cat["antigravity"]["ok"])
+        self.assertFalse(cat["antigravity"]["supportsEffort"])
+        self.assertEqual(
+            cat["antigravity"]["models"],
+            [
+                {"id": "gemini-4-neon-low", "label": "Gemini Neon (Low)", "isDefault": False, "efforts": [], "defaultEffort": None},
+                {"id": "gemini-4-neon-high", "label": "Gemini Neon (High)", "isDefault": True, "efforts": [], "defaultEffort": None},
+                {"id": "gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)", "isDefault": False, "efforts": [], "defaultEffort": None},
+            ],
+        )
+
+        self.assertFalse(cat["codex"]["ok"])
+        self.assertIn("boom codex", cat["codex"]["error"])
+        self.assertFalse(cat["custom-agent"]["ok"])
+        self.assertEqual(cat["custom-agent"]["error"], "unsupported")
+
+    def test_framed_preserves_utf8_bot_name(self) -> None:
+        self.make_bot("jp", agent="claude", name="設定テスト")
+        code, snap = self.run_json("snapshot", "--bots-root", self.bots_root, "--skip-catalog", framed=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(snap["bots"][0]["name"], "設定テスト")
+
+
+class PreviewAndSaveTest(BotConfigApiFixtureTest):
+    def test_preview_and_save_global_and_bot_worker_models(self) -> None:
+        global_path = os.path.join(self.bots_root, "_orca", "worker-models.yaml")
+        payload = {
+            "target": {"kind": "global_worker_models"},
+            "expectedSha256": None,
+            "agents": {
+                "claude": {"model": "claude-opus-5-5", "effort": "high"},
+                "antigravity": {"model": "gemini-4-neon-high"},
+                "codex": {"model": "model with spaces; #1"},
+            },
+        }
+        code, prev = self.run_json("preview", "--bots-root", self.bots_root, "--skip-catalog", payload=payload)
+        self.assertEqual(code, 0)
+        self.assertEqual(prev["action"], "write")
+        self.assertTrue(prev["changed"])
+        self.assertIn("--- /dev/null", prev["diff"])
+        self.assertFalse(os.path.exists(global_path))
+
+        # Test --payload-b64 input and save.
+        b64 = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
+        code, saved = self.run_json("save", "--bots-root", self.bots_root, "--skip-catalog", "--payload-b64", b64)
+        self.assertEqual(code, 0)
+        self.assertTrue(saved["ok"])
+        self.assertEqual(saved["sha256"], _sha256_file(global_path))
+        self.assertEqual(
+            saved["snapshot"]["globalWorkerModels"]["agents"]["codex"],
+            {"model": "model with spaces; #1", "effort": None},
+        )
+        # Ensure no temp files remain.
+        self.assertEqual(os.listdir(os.path.dirname(global_path)), ["worker-models.yaml"])
+
+        # Re-saving identical payload is a noop.
+        payload["expectedSha256"] = saved["sha256"]
+        code, noop = self.run_json("save", "--bots-root", self.bots_root, "--skip-catalog", payload=payload)
+        self.assertEqual(code, 0)
+        self.assertEqual(noop["action"], "noop")
+        self.assertFalse(noop["changed"])
+
+        # Bot save preserves existing mode, then deletes when deleteWhenEmpty=true.
+        alpha = self.make_bot("alpha", agent="claude")
+        bot_cfg = os.path.join(alpha, "config", "worker-models.yaml")
+        _write(bot_cfg, "claude:\n  model: old\n", mode=0o600)
+        bot_sha = _sha256_file(bot_cfg)
+        payload_file = os.path.join(self.root, "payload.json")
+        _write(
+            payload_file,
+            json.dumps({
+                "target": {"kind": "bot_worker_models", "botDir": "alpha"},
+                "expectedSha256": bot_sha,
+                "agents": {"claude": {"model": "new", "effort": "low"}},
+            }),
+        )
+        code, bot_saved = self.run_json(
+            "save", "--bots-root", self.bots_root, "--skip-catalog", "--payload-file", payload_file
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stat.S_IMODE(os.stat(bot_cfg).st_mode), 0o600)
+
+        code, bot_deleted = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "bot_worker_models", "botDir": "alpha"},
+                "expectedSha256": bot_saved["sha256"],
+                "agents": {},
+                "deleteWhenEmpty": True,
+            },
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(bot_deleted["deleted"])
+        self.assertIsNone(bot_deleted["sha256"])
+        self.assertFalse(os.path.exists(bot_cfg))
+
+        # Deleting again is an idempotent noop.
+        code, del_noop = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "bot_worker_models", "botDir": "alpha"},
+                "expectedSha256": None,
+                "agents": {},
+                "deleteWhenEmpty": True,
+            },
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(del_noop["action"], "noop")
+        self.assertFalse(del_noop["deleted"])
+
+    def test_patches_automation_yaml_preserving_comments_and_other_keys(self) -> None:
+        alpha = self.make_bot("alpha", agent="claude")
+        cd_path = os.path.join(alpha, "config", "automations", "crazy-diamond.yaml")
+        _write(cd_path, CRAZY_DIAMOND_SAMPLE)
+
+        # Insert worker_models.
+        code, saved1 = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_worker_models", "botDir": "alpha", "automation": "crazy-diamond"},
+                "expectedSha256": _sha256_file(cd_path),
+                "workerModels": {
+                    "default": {"claude": {"model": "cd-default", "effort": "high"}},
+                    "by_event": {
+                        "ci_failed": {"antigravity": {"model": "gemini-4-neon-xhigh"}},
+                        "conflict": {},
+                    },
+                },
+            },
+        )
+        self.assertEqual(code, 0)
+        text1 = _read(cd_path)
+        self.assertIn("# top comment\n", text1)
+        self.assertIn("# worker_models:\n#   default:\n#     claude:\n#       model: commented-out\n", text1)
+        self.assertIn("quiet_minutes: 15\n", text1)
+        self.assertIn("worker_models:\n  default:\n", text1)
+        self.assertNotIn("conflict:\n      ", text1)
+        self.assertEqual(
+            saved1["snapshot"]["bots"][0]["effective"]["automations"]["crazy-diamond"]["default"]["model"],
+            "cd-default",
+        )
+
+        # Update block located before a trailing column-0 comment and another key.
+        mid_text = (
+            "repositories:\n  - example-org/example-app\n\n"
+            "worker_models:\n  default:\n    claude:\n      model: old\n\n"
+            "# keep this comment\nquiet_minutes: 5\n"
+        )
+        _write(cd_path, mid_text)
+        code, saved2 = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_worker_models", "botDir": "alpha", "automation": "crazy-diamond"},
+                "expectedSha256": _sha256_file(cd_path),
+                "workerModels": {"default": {"claude": {"model": "new"}}},
+            },
+        )
+        self.assertEqual(code, 0)
+        text2 = _read(cd_path)
+        self.assertIn("model: new\n\n# keep this comment\nquiet_minutes: 5\n", text2)
+
+        # Remove block when empty.
+        code, _ = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_worker_models", "botDir": "alpha", "automation": "crazy-diamond"},
+                "expectedSha256": saved2["sha256"],
+                "workerModels": {"default": {}, "by_event": {}},
+            },
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            _read(cd_path),
+            "repositories:\n  - example-org/example-app\n\n# keep this comment\nquiet_minutes: 5\n",
+        )
+
+        # CRLF preservation on aerosmith.
+        aero_path = os.path.join(alpha, "config", "automations", "aerosmith.yaml")
+        _write(aero_path, AEROSMITH_SAMPLE.replace("\n", "\r\n"))
+        code, _ = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_worker_models", "botDir": "alpha", "automation": "aerosmith"},
+                "expectedSha256": _sha256_file(aero_path),
+                "workerModels": {"default": {"antigravity": {"model": "gemini-4-neon-high"}}},
+            },
+        )
+        self.assertEqual(code, 0)
+        aero_text = _read(aero_path)
+        self.assertIn("\r\nworker_models:\r\n  default:\r\n", aero_text)
+        self.assertIn("# trailing comment\r\n", aero_text)
+
+    def test_optimistic_lock_conflict_writes_nothing(self) -> None:
+        global_path = os.path.join(self.bots_root, "_orca", "worker-models.yaml")
+        original = "claude:\n  model: keep-me\n"
+        _write(global_path, original)
+
+        code, err = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            framed=True,
+            payload={
+                "target": {"kind": "global_worker_models"},
+                "expectedSha256": "0" * 64,
+                "agents": {"claude": {"model": "overwrite"}},
+            },
+        )
+        self.assertEqual(code, 1)
+        self.assertFalse(err["ok"])
+        self.assertEqual(err["code"], "conflict")
+        self.assertEqual(err["currentSha256"], _sha256_file(global_path))
+        self.assertEqual(_read(global_path), original)
+
+        # Missing expectedSha256 is a validation error.
+        code, err2 = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={"target": {"kind": "global_worker_models"}, "agents": {}},
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(err2["code"], "validation_error")
+
+    def test_validation_guards_and_path_traversal_rejection(self) -> None:
+        alpha = self.make_bot("alpha", agent="claude")
+        cd_path = os.path.join(alpha, "config", "automations", "crazy-diamond.yaml")
+        aero_path = os.path.join(alpha, "config", "automations", "aerosmith.yaml")
+        _write(cd_path, CRAZY_DIAMOND_SAMPLE)
+        _write(aero_path, AEROSMITH_SAMPLE)
+        cd_sha = _sha256_file(cd_path)
+        aero_sha = _sha256_file(aero_path)
+
+        # Symlink escaping bots_root.
+        evil_bot = os.path.join(self.outside, "evil")
+        _write(os.path.join(evil_bot, "bot.json"), '{"agent": "claude"}')
+        os.symlink(evil_bot, os.path.join(self.bots_root, "evil-bot"))
+        outside_yaml = os.path.join(self.outside, "secret.yaml")
+        _write(outside_yaml, "claude:\n  model: secret\n")
+        os.makedirs(os.path.join(alpha, "config"), exist_ok=True)
+        os.symlink(outside_yaml, os.path.join(alpha, "config", "worker-models.yaml"))
+
+        cases = [
+            {"target": {"kind": "bot_worker_models", "botDir": "../outside"}, "expectedSha256": None, "agents": {}},
+            {"target": {"kind": "bot_worker_models", "botDir": "a/b"}, "expectedSha256": None, "agents": {}},
+            {"target": {"kind": "bot_worker_models", "botDir": "_orca"}, "expectedSha256": None, "agents": {}},
+            {"target": {"kind": "bot_worker_models", "botDir": "evil-bot"}, "expectedSha256": None, "agents": {}},
+            {"target": {"kind": "bot_worker_models", "botDir": "alpha"}, "expectedSha256": None, "agents": {}},
+            {
+                "target": {"kind": "global_worker_models"},
+                "expectedSha256": None,
+                "agents": {"antigravity": {"model": "gemini-4-neon", "effort": "high"}},
+            },
+            {
+                "target": {"kind": "global_worker_models"},
+                "expectedSha256": None,
+                "agents": {"claude": {"model": "m", "effort": ""}},
+            },
+            {
+                "target": {"kind": "global_worker_models"},
+                "expectedSha256": None,
+                "agents": {"bad:agent": {"model": "m"}},
+            },
+            {
+                "target": {"kind": "automation_worker_models", "botDir": "alpha", "automation": "harvest"},
+                "expectedSha256": None,
+                "workerModels": {},
+            },
+            {
+                "target": {"kind": "automation_worker_models", "botDir": "alpha", "automation": "crazy-diamond"},
+                "expectedSha256": cd_sha,
+                "workerModels": {"by_event": {"unknown_event": {"claude": {"model": "m"}}}},
+            },
+            {
+                "target": {"kind": "automation_worker_models", "botDir": "alpha", "automation": "crazy-diamond"},
+                "expectedSha256": cd_sha,
+                "workerModels": {"by_event": {"ci_failed": {"antigravity": {"model": "gemini-4-neon", "effort": "low"}}}},
+            },
+            {
+                "target": {"kind": "automation_worker_models", "botDir": "alpha", "automation": "aerosmith"},
+                "expectedSha256": aero_sha,
+                "workerModels": {"by_event": {"ci_failed": {"claude": {"model": "m"}}}},
+            },
+        ]
+        for payload in cases:
+            with self.subTest(payload=payload):
+                code, err = self.run_json("save", "--bots-root", self.bots_root, "--skip-catalog", payload=payload)
+                self.assertEqual(code, 1)
+                self.assertFalse(err["ok"])
+                self.assertEqual(err["code"], "validation_error")
+
+        # Verify untouched files.
+        self.assertEqual(_read(outside_yaml), "claude:\n  model: secret\n")
+        self.assertEqual(_read(cd_path), CRAZY_DIAMOND_SAMPLE)
+        self.assertEqual(_read(aero_path), AEROSMITH_SAMPLE)
+        self.assertFalse(os.path.exists(os.path.join(self.bots_root, "_orca", "worker-models.yaml")))
+
+    def test_rejects_broken_existing_automation_yaml_without_writing(self) -> None:
+        alpha = self.make_bot("alpha", agent="claude")
+        cd_path = os.path.join(alpha, "config", "automations", "crazy-diamond.yaml")
+        broken = 'repositories: "unclosed\n'
+        _write(cd_path, broken)
+        code, err = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_worker_models", "botDir": "alpha", "automation": "crazy-diamond"},
+                "expectedSha256": _sha256_file(cd_path),
+                "workerModels": {"default": {"claude": {"model": "m"}}},
+            },
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(err["code"], "validation_error")
+        self.assertEqual(_read(cd_path), broken)
+
+
+if __name__ == "__main__":
+    unittest.main()

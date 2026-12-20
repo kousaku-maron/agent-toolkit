@@ -119,6 +119,32 @@ resolved = resolve_worker_model("claude", bot_home="<bot_home>")
 args = format_worker_start_args(resolved)
 ```
 
+## Bot config API
+
+`orca/lib/bot_config_api.py` is a JSON CLI that reads, previews, and atomically writes global, per-bot, and automation (`crazy-diamond` and `aerosmith`) worker model configs. It reuses `worker_model.py`, `yaml_subset.py`, and each automation's `worker_models` parser.
+
+```bash
+python3 orca/lib/bot_config_api.py snapshot --bots-root <bots_root> [--orca-cmd <cmd>] [--skip-catalog] [--framed]
+python3 orca/lib/bot_config_api.py preview --bots-root <bots_root> [--payload-file <path> | --payload-b64 <base64>] [--skip-catalog] [--framed]
+python3 orca/lib/bot_config_api.py save --bots-root <bots_root> [--orca-cmd <cmd>] [--payload-file <path> | --payload-b64 <base64>] [--skip-catalog] [--framed]
+```
+
+| Subcommand | Does |
+|---|---|
+| `snapshot` | Reads `_orca/worker-models.yaml`, every bot directory with `bot.json`, `config/automations/*.yaml`, effective resolutions, and model catalogs from `orca agent models --agent <id> --json`. For `antigravity`, it expands each effort variant into a flat `<model>-<effort>` entry with `supportsEffort: false`. |
+| `preview` | Validates a payload and returns a unified diff without writing any file. |
+| `save` | Validates a payload, writes through a temporary file with `fsync` and `os.replace` (or unlinks when deleting), and returns the updated snapshot. |
+
+Pass `--framed` to wrap the UTF-8 Base64-encoded JSON output between `<<<ORCA_BOT_CONFIG_BEGIN>>>` and `<<<ORCA_BOT_CONFIG_END>>>` lines for PTY transport. For `preview` and `save`, pass the JSON payload with `--payload-file`, `--payload-b64`, or stdin.
+
+| Target kind | Path | Payload fields |
+|---|---|---|
+| `global_worker_models` | `<bots_root>/_orca/worker-models.yaml` | `expectedSha256`, `agents` |
+| `bot_worker_models` | `<bots_root>/<botDir>/config/worker-models.yaml` | `expectedSha256`, `agents`, optional `deleteWhenEmpty` |
+| `automation_worker_models` | `<bots_root>/<botDir>/config/automations/<automation>.yaml` | `expectedSha256`, `workerModels` |
+
+Every edit requires `expectedSha256` (`null` when expecting the file to be absent). A SHA-256 mismatch returns `ok: false` with `code: "conflict"` and writes nothing. Path traversal, symlink escapes outside `--bots-root`, `effort` on `antigravity`, and YAML or parser errors return `ok: false` with `code: "validation_error"` and write nothing. Editing `automation_worker_models` updates, inserts, or removes only the top-level `worker_models:` block and preserves other keys and comments.
+
 ## Tests
 
 ```bash
