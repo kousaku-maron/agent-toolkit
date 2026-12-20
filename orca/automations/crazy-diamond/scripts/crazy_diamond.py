@@ -19,12 +19,16 @@ import sys
 SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib")))
 from worker_model import (  # noqa: E402
+    ALLOWED_ENTRY_KEYS,
     BOT_JSON_REL,
     ModelSpec,
     WorkerModelError,
     format_worker_start_args,
+    parse_fallbacks,
+    parse_min_remaining_percent,
     resolve_agent,
     resolve_worker_model,
+    validate_fallback_fields,
 )
 from yaml_subset import YamlError, parse_yaml  # noqa: E402
 
@@ -137,7 +141,6 @@ class Replies:
 
 _KNOWN = {"repositories", "exclude", "comment_authors", "actions", "max_parallel_workers", "quiet_minutes",
           "state_dir", "replies", "worker_models"}
-_WORKER_MODEL_KEYS = ("model", "effort")
 REPO_RE = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 
 
@@ -250,9 +253,9 @@ def parse_worker_models(value, problems):
                 problems.append(f"{where}: must be a mapping")
                 continue
             problems.extend(
-                f"{where}.{key}: unknown key; allowed keys are model, effort"
+                f"{where}.{key}: unknown key; allowed keys are {', '.join(ALLOWED_ENTRY_KEYS)}"
                 for key in entry
-                if key not in _WORKER_MODEL_KEYS
+                if key not in ALLOWED_ENTRY_KEYS
             )
             ok = True
             model = entry.get("model")
@@ -270,8 +273,36 @@ def parse_worker_models(value, problems):
                     ok = False
                 else:
                     effort = raw_effort
+            fallbacks = ()
+            if "fallbacks" in entry:
+                try:
+                    fallbacks = parse_fallbacks(entry["fallbacks"], f"{where}.fallbacks")
+                except WorkerModelError as e:
+                    problems.append(str(e))
+                    ok = False
+            min_remaining_percent = None
+            if "min_remaining_percent" in entry:
+                try:
+                    min_remaining_percent = parse_min_remaining_percent(
+                        entry["min_remaining_percent"],
+                        f"{where}.min_remaining_percent",
+                        allow_numeric_str=True,
+                    )
+                except WorkerModelError as e:
+                    problems.append(str(e))
+                    ok = False
             if ok:
-                specs[agent] = ModelSpec(model=model, effort=effort)
+                try:
+                    validate_fallback_fields(agent, model, fallbacks, min_remaining_percent, where)
+                except WorkerModelError as e:
+                    problems.append(str(e))
+                    continue
+                specs[agent] = ModelSpec(
+                    model=model,
+                    effort=effort,
+                    fallbacks=fallbacks,
+                    min_remaining_percent=min_remaining_percent,
+                )
         return specs
 
     default = parse_agents(value.get("default"), "worker_models.default")
