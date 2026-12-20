@@ -9,11 +9,10 @@ set -euo pipefail
 # - Dependabot's patch and minor updates (UPDATE_TYPE, from
 #   dependabot/fetch-metadata; empty when it could not verify the update) whose
 #   commits are all verified Dependabot commits.
-# - The owner's changes of at most MAX_LINES lines to the files auto_mergeable
-#   accepts.
+# - The owner's changes that touch no file HELD lists, at any size.
 # Both must come from a branch of $REPO, target main, be ready for review, and
 # lack the no-auto-merge label. Any other pull request has Auto-merge turned off
-# (and the label removed), so a later push that adds another file stops it.
+# (and the label removed), so a later push that adds a held file stops it.
 #
 # Without a required check in main's rules, --auto would merge at once, so then
 # the script turns nothing on.
@@ -22,70 +21,82 @@ set -euo pipefail
 
 : "${REPO:?}" "${PR_NUMBER:?}" "${HEAD_SHA:?}" "${OWNER:?}"
 UPDATE_TYPE="${UPDATE_TYPE:-}"
-MAX_LINES=300
 LABEL="auto-merge"
 
-# auto_mergeable <status> <path>: the allowlist. Only the owner uses what
-# vscode-extensions/orca-build/, plugins/mstack/, and orca/ hold. A test file
-# under a component's tests/ or a dev/test-*.sh runs only in this repository,
-# and a README.md or README.ja.md elsewhere is written for people.
-# Dependencies, CI, marketplace settings, agent instructions, the checks in
-# dev/, and the framework stay with a person.
-auto_mergeable() {
-  case "$1" in
-    added | modified) ;;
-    *) return 1 ;; # removed, renamed, copied, changed (mode only)
-  esac
-  case "$2" in
-    # Dot files and folders: .github/, .claude-plugin/, agent settings,
-    # project playbooks, ignore lists.
-    .* | */.*) return 1 ;;
-  esac
-  case "${2##*/}" in
-    AGENTS.md | CLAUDE.md) return 1 ;;
-    package.json | package-lock.json | npm-shrinkwrap.json | yarn.lock | pnpm-lock.yaml | bun.lock | bun.lockb) return 1 ;;
-  esac
-  case "$2" in
-    # install.sh links the whole framework into ~/.config, but nothing a
-    # wrapper runs or copies reads its tests/.
-    overlays/pstack-out-of-tree/tests/*) return 0 ;;
-    # Wrappers and agents receive the rest of the framework, its READMEs
-    # included.
-    overlays/pstack-out-of-tree/*) return 1 ;;
-    # dev/ holds the checks themselves (check-repo.sh, run-all.sh, lib/).
-    dev/test-*/*) return 1 ;;
-    dev/test-*.sh) return 0 ;;
-    dev/*) return 1 ;;
-    */tests/* | vscode-extensions/orca-build/* | plugins/mstack/* | orca/*) return 0 ;;
-    # Any other plugin under plugins/ ships to people other than the owner.
-    plugins/*/*) return 1 ;;
-  esac
-  case "${2##*/}" in
-    README.md | README.ja.md) return 0 ;;
-  esac
-  return 1
+# HELD: the files whose change waits for the owner's approval, one
+# "<group><tab><case pattern>" line each; the first pattern a path matches
+# decides, and the group "pass" holds nothing. dev/test-auto-merge.sh checks
+# that every pattern still matches a file of the repository.
+# - hook: install.sh links the framework into ~/.config and wires its hooks
+#   into every wrapper, so everything under overlays/pstack-out-of-tree/ runs
+#   for every agent on the machine once merged, except Markdown and tests.
+# - write: the code and agent instructions that write to the team's Notion,
+#   GitHub, or Slack as the owner: the connector transport, each write
+#   adapter, the code the harvest-status-writes and crazy-diamond-dispatch
+#   models check, hierophant-green's post gate, and every bot skill.
+# - github: the gate itself, CI, and the ruleset.
+HELD="
+pass	overlays/pstack-out-of-tree/tests/*
+pass	overlays/pstack-out-of-tree/*.md
+hook	overlays/pstack-out-of-tree/*
+write	orca/lib/codex_connector/*
+write	orca/lib/notion_codex.py
+write	orca/automations/*/skills/*
+write	orca/automations/aerosmith/scripts/notion_codex_adapter.py
+write	orca/automations/harvest/scripts/notion_adapter.py
+write	orca/automations/harvest/scripts/precheck.py
+write	orca/automations/harvest/scripts/ledger.py
+write	orca/automations/crazy-diamond/scripts/*
+write	orca/automations/hierophant-green/scripts/slack_codex.py
+write	orca/automations/hierophant-green/scripts/hierophant.py
+github	.github/*
+"
+
+held_groups=()
+held_patterns=()
+while IFS="$(printf '\t')" read -r g p; do
+  [ -z "$p" ] || { held_groups+=("$g"); held_patterns+=("$p"); }
+done <<EOT
+$HELD
+EOT
+
+# held_group <path>: sets group to the HELD group of <path>, or to nothing.
+held_group() {
+  local i
+  group=""
+  for i in "${!held_patterns[@]}"; do
+    # shellcheck disable=SC2254 # the pattern is a glob on purpose
+    case "$1" in
+      ${held_patterns[$i]})
+        [ "${held_groups[$i]}" = pass ] || group="${held_groups[$i]}"
+        return
+        ;;
+    esac
+  done
 }
 
 # owner_files_reason: why the owner's files keep Auto-merge off, or nothing.
-# The file list stops at 3000 files, so its length is checked against the pull
-# request's own count.
+# A rename counts both its old and its new path. The file list stops at 3000
+# files, so its length is checked against the pull request's own count.
 owner_files_reason() {
-  local list listed=0 others="" status path
-  list=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --jq '.[] | [.status, .filename] | @tsv') \
+  local list listed=0 held="" status path previous p group
+  list=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --jq '.[] | [.status, .filename, .previous_filename // ""] | @tsv') \
     || { echo "GitHub did not list the files."; return; }
-  while IFS="$(printf '\t')" read -r status path; do
+  while IFS="$(printf '\t')" read -r status path previous; do
     [ -n "$path" ] || continue
     listed=$((listed + 1))
-    auto_mergeable "$status" "$path" || others="$others$status $path"$'\n'
+    for p in "$path" "$previous"; do
+      [ -n "$p" ] || continue
+      held_group "$p"
+      [ -z "$group" ] || held="$held$group: $status $p"$'\n'
+    done
   done <<EOT
 $list
 EOT
   if [ "$listed" -eq 0 ] || [ "$listed" -ne "$changed_files" ]; then
     echo "GitHub listed $listed of $changed_files changed files."
-  elif [ -n "$others" ]; then
-    printf 'These files are outside the allowlist:\n%s' "$others"
-  elif [ "$lines" -gt "$MAX_LINES" ]; then
-    echo "It changes $lines lines, more than $MAX_LINES."
+  elif [ -n "$held" ]; then
+    printf 'These files wait for the owner'"'"'s approval:\n%s' "$held"
   fi
 }
 
@@ -105,9 +116,9 @@ dependabot_commits_reason() {
 pr=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '[
   .head.sha, .user.login, .head.repo.full_name, .base.ref, .draft,
   any(.labels[]; .name == "no-auto-merge"), any(.labels[]; .name == "'"$LABEL"'"),
-  .auto_merge != null, .changed_files, .additions + .deletions
+  .auto_merge != null, .changed_files
 ] | @tsv')
-IFS="$(printf '\t')" read -r head_sha author head_repo base draft opted_out labeled auto changed_files lines <<EOT
+IFS="$(printf '\t')" read -r head_sha author head_repo base draft opted_out labeled auto changed_files <<EOT
 $pr
 EOT
 
