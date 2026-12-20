@@ -195,6 +195,18 @@ export interface CliWorktreeEntry {
   botHome?: boolean
 }
 
+export interface BotWorkspaceRef {
+  workspaceId: string
+  displayName: string
+  dirName: string
+}
+
+export interface WorkspaceContextSummary {
+  workspaceId?: string
+  displayName: string
+  branch: string
+}
+
 interface HostOptionBase {
   hostId: string
   label: string
@@ -203,6 +215,7 @@ interface HostOptionBase {
   apiScriptPath: string | null
   hasBotFolder: boolean
   hasAgentToolkit: boolean
+  botWorkspaces: BotWorkspaceRef[]
 }
 
 export type HostOption =
