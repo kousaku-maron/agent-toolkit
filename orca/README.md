@@ -71,6 +71,54 @@ To check what an install would do to an Automation you made by hand, run it with
 
 `prompt.md`, beside it, is the Automation's prompt. `displayName`, `trigger`, `timezone`, and `precheck.command` may hold `{home}` (the bot's home), `{bot}` (the bot's name), and `{<input>}`. The installer quotes the values it puts in `precheck.command`. Every input must be used, and every placeholder must be an input or `{home}` or `{bot}`. `orca/lib/tests/test_install.py` checks each `automation.json` in this folder.
 
+## Worker models
+
+`orca/lib/worker_model.py` resolves the worker model and reasoning effort for one coding agent.
+
+Put top-level coding agent IDs in `<bots_root>/_orca/worker-models.yaml` and `<bot_home>/config/worker-models.yaml`. Do not wrap them in an `agents:` key.
+
+```yaml
+antigravity:
+  model: gemini-helium-xhigh
+
+claude:
+  model: claude-opus-5-5
+  effort: high
+```
+
+Each agent entry accepts only `model` and `effort`. `model` is required and must be a non-empty string. `effort` is optional. Omit `effort` when you do not want to pass it, because `effort:` or an empty string fails validation. Because `yaml_subset.py` reads bare words as strings, do not write `effort: null`.
+
+Resolution checks these layers in order and returns the first match:
+
+1. Caller override (`override`)
+2. `<bot_home>/config/worker-models.yaml` (`bot`)
+3. `<bots_root>/_orca/worker-models.yaml` (`global`)
+4. Agent ID only, with `model` and `effort` unset (`default`)
+
+The winning layer replaces `model` and `effort` as one set. It never inherits `effort` from a lower layer. Every existing YAML file is loaded and validated on each call, so a broken lower file fails even when a higher layer matches. Missing, empty, and comment-only files are skipped.
+
+```bash
+python3 orca/lib/worker_model.py --home <bot_home> --format shell
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--home DIR` | `.` | The bot home directory |
+| `--bots-root DIR` | `ORCA_BOTS_ROOT`, else parent of `--home` | Directory that contains `_orca/worker-models.yaml` |
+| `--agent ID` | `agent` in `<home>/bot.json` | Coding agent ID |
+| `--override-model ID` | none | Override model ID |
+| `--override-effort LEVEL` | none | Override reasoning effort. Requires `--override-model` |
+| `--format shell\|args\|json` | `shell` | Print shell-quoted flags, one argument per line, or JSON |
+
+From Python, import `resolve_worker_model` and `format_worker_start_args`:
+
+```python
+from worker_model import format_worker_start_args, resolve_worker_model
+
+resolved = resolve_worker_model("claude", bot_home="<bot_home>")
+args = format_worker_start_args(resolved)
+```
+
 ## Tests
 
 ```bash
