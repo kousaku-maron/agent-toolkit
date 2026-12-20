@@ -157,35 +157,51 @@ export interface ApiErrorResult {
   path?: string
 }
 
+export interface ProjectEntry {
+  id: string
+  name: string
+  path: string
+  hostId: string | null
+}
+
 export interface WorkspaceOption {
   id: string
   name: string
   project: string | null
+  projectId?: string | null
   path: string
   branch: string | null
   hostId: string | null
 }
 
-export interface ListWorkspacesOutput {
-  workspaces: WorkspaceOption[]
-  selectedWorkspaceId: string | null
-  configuredWorkspaceName: string
+export interface HostOption {
+  hostId: string
+  isLocal: boolean
+  runnerWorkspaceId: string
+  apiScriptPath: string | null
+  hasBotFolder: boolean
+  hasAgentToolkit: boolean
+}
+
+export interface ListHostsOutput {
+  hosts: HostOption[]
+  selectedHostId: string | null
 }
 
 export interface BotConfigRequest {
-  workspaceId?: string
+  hostId?: string
 }
 
 export interface EditRequest {
-  workspaceId?: string
+  hostId?: string
   payload: EditPayload
 }
 
 declare module 'orca' {
   interface PluginRequests {
-    'botConfig.listWorkspaces': {
+    'botConfig.listHosts': {
       input: undefined
-      output: ListWorkspacesOutput
+      output: ListHostsOutput
     }
     'botConfig.snapshot': {
       input: BotConfigRequest

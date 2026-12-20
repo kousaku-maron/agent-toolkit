@@ -1,10 +1,10 @@
 export const UI = {
   title: 'Bot 設定',
   subtitle: 'worker-models.yaml と Automation の worker_models を安全に確認・編集',
-  workspaceLabel: '実行ワークスペース',
-  workspacePlaceholder: 'ワークスペースを選択',
-  noWorkspaceMatch: (name: string) =>
-    `設定の workspaceName (${name}) に一致するワークスペースが見つかりません。実行ワークスペースを選択してください。`,
+  hostLabel: '対象サーバー',
+  hostPlaceholder: 'サーバーを選択',
+  noHostAvailable: '接続できるサーバー（開いているワークスペース）が見つかりません。',
+  localHostLabel: 'ローカル (local)',
   reload: '再読み込み',
   loadingSnapshot: '設定を読み込んでいます…',
   loadingPreview: '変更差分を作成しています…',

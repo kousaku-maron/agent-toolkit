@@ -4,7 +4,10 @@ import type {
   AutomationWorkerModels,
   CatalogEntry,
   EditPayload,
+  HostOption,
+  ListHostsOutput,
   ModelSpec,
+  ProjectEntry,
   WorkspaceOption,
 } from './protocol.ts'
 
@@ -14,6 +17,23 @@ export const POLL_INTERVAL_MS = 150
 export const COMMAND_TIMEOUT_MS = 75_000
 export const API_SCRIPT_REL = 'orca/lib/bot_config_api.py'
 export const EFFORT_UNSET_VALUE = '__orca_effort_none__'
+export const LOCAL_HOST_ID = 'local'
+export const AGENT_TOOLKIT_NAME = 'agent-toolkit'
+
+const FALLBACK_RESOLVER_PY =
+  'import base64,json,os,runpy,sys; ' +
+  'link=os.path.join(os.environ.get("HOME") or os.path.expanduser("~"),".config","pstack-out-of-tree"); ' +
+  'real=os.path.realpath(link) if os.path.exists(link) else ""; ' +
+  'drv,rest=os.path.splitdrive(real); ' +
+  'parts=[p for p in rest.split(os.sep) if p]; ' +
+  'root=drv+(os.sep if rest.startswith(os.sep) else ""); ' +
+  'found=next((os.path.join(root,*parts[:i],"orca","lib","bot_config_api.py") for i in range(len(parts),-1,-1) if real and os.path.isfile(os.path.join(root,*parts[:i],"orca","lib","bot_config_api.py"))),None); ' +
+  'sys.argv=[found]+sys.argv[1:] if found else sys.argv; ' +
+  'runpy.run_path(found,run_name="__main__") if found else (' +
+  'print("<<<ORCA_BOT_CONFIG_"+"BEGIN>>>"),' +
+  'print(base64.b64encode(json.dumps({"ok":False,"code":"api_script_not_found","error":"Could not resolve orca/lib/bot_config_api.py from "+link+". Set apiScriptPath in plugin settings."}).encode("utf-8")).decode("ascii")),' +
+  'print("<<<ORCA_BOT_CONFIG_"+"END>>>"),' +
+  'sys.exit(1))'
 
 const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g
 const ANSI_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g
@@ -99,8 +119,17 @@ export function shellQuotePath(value: string): string {
   return shellQuote(value)
 }
 
-export function buildApiScriptPath(workspacePath: string): string {
-  const trimmed = workspacePath.trim().replace(/\/+$/, '')
+export function normalizeHostId(hostId: string | null | undefined): string {
+  const trimmed = hostId?.trim() ?? ''
+  return trimmed || LOCAL_HOST_ID
+}
+
+export function isBotFolderPath(path: string): boolean {
+  return path.includes('/.orca/bots/') || path.includes('\\.orca\\bots\\')
+}
+
+export function buildApiScriptPath(basePath: string): string {
+  const trimmed = basePath.trim().replace(/\/+$/, '')
   if (!trimmed) {
     return API_SCRIPT_REL
   }
@@ -108,15 +137,17 @@ export function buildApiScriptPath(workspacePath: string): string {
 }
 
 export interface BuildApiCommandArgs {
-  workspacePath: string
+  apiScriptPath: string | null
   subcommand: 'snapshot' | 'preview' | 'save'
   botsRoot?: string
   payloadJson?: string
 }
 
 export function buildApiCommand(args: BuildApiCommandArgs): string {
-  const scriptPath = buildApiScriptPath(args.workspacePath)
-  const parts = ['python3', shellQuotePath(scriptPath), args.subcommand, '--framed']
+  const trimmedScript = args.apiScriptPath?.trim() ?? ''
+  const parts = trimmedScript
+    ? ['python3', shellQuotePath(trimmedScript), args.subcommand, '--framed']
+    : ['python3', '-c', shellQuote(FALLBACK_RESOLVER_PY), args.subcommand, '--framed']
   const trimmedRoot = args.botsRoot?.trim() ?? ''
   if (trimmedRoot) {
     parts.push('--bots-root', shellQuotePath(trimmedRoot))
@@ -145,30 +176,93 @@ export function createSerialQueue(): SerialQueue {
   }
 }
 
-export interface WorkspaceSelection {
-  matches: WorkspaceOption[]
-  selected: WorkspaceOption | null
+export interface ResolveHostTargetsInput {
+  workspaces: readonly WorkspaceOption[]
+  projects: readonly ProjectEntry[]
+  configuredApiScriptPath?: string
 }
 
-export function selectWorkspaces(
-  workspaces: readonly WorkspaceOption[],
-  configuredName: string,
-  requestedId?: string,
-): WorkspaceSelection {
-  const trimmed = configuredName.trim()
-  const matches = trimmed
-    ? workspaces.filter((ws) => ws.project === trimmed || ws.name === trimmed)
-    : []
-  if (requestedId) {
-    const requested = workspaces.find((ws) => ws.id === requestedId)
-    if (requested) {
-      return { matches, selected: requested }
+function hostSelectionRank(host: HostOption): number {
+  if (host.hasBotFolder && host.apiScriptPath !== null && !host.isLocal) return 0
+  if (host.hasBotFolder && host.apiScriptPath !== null && host.isLocal) return 1
+  if (host.hasBotFolder) return 2
+  if (host.hasAgentToolkit && !host.isLocal) return 3
+  if (host.hasAgentToolkit && host.isLocal) return 4
+  return 5
+}
+
+export function resolveHostTargets(input: ResolveHostTargetsInput): ListHostsOutput {
+  const workspacesByHost = new Map<string, WorkspaceOption[]>()
+  for (const ws of input.workspaces) {
+    const hostId = normalizeHostId(ws.hostId)
+    const list = workspacesByHost.get(hostId)
+    if (list) {
+      list.push(ws)
+    } else {
+      workspacesByHost.set(hostId, [ws])
     }
   }
-  return {
-    matches,
-    selected: matches.length > 0 ? matches[0] : null,
+
+  const projectsByHost = new Map<string, ProjectEntry[]>()
+  for (const project of input.projects) {
+    const hostId = normalizeHostId(project.hostId)
+    const list = projectsByHost.get(hostId)
+    if (list) {
+      list.push(project)
+    } else {
+      projectsByHost.set(hostId, [project])
+    }
   }
+
+  const configuredPath = input.configuredApiScriptPath?.trim() ?? ''
+  const hosts: HostOption[] = []
+
+  for (const [hostId, hostWorkspaces] of workspacesByHost) {
+    const hostProjects = projectsByHost.get(hostId) ?? []
+    const agentToolkitProjects = hostProjects.filter((p) => p.name === AGENT_TOOLKIT_NAME)
+    const agentToolkitProjectIds = new Set(agentToolkitProjects.map((p) => p.id))
+    const isAgentToolkitWs = (ws: WorkspaceOption): boolean =>
+      ws.project === AGENT_TOOLKIT_NAME ||
+      ws.name === AGENT_TOOLKIT_NAME ||
+      (ws.projectId != null && agentToolkitProjectIds.has(ws.projectId))
+
+    const agentToolkitWs = hostWorkspaces.find(isAgentToolkitWs)
+    const botFolderWs = hostWorkspaces.find((ws) => isBotFolderPath(ws.path))
+    const runnerWorkspace = agentToolkitWs ?? botFolderWs ?? hostWorkspaces[0]
+
+    const projectWithPath = agentToolkitProjects.find((p) => p.path.trim() !== '')
+    const wsWithPath = hostWorkspaces.find((ws) => isAgentToolkitWs(ws) && ws.path.trim() !== '')
+
+    let apiScriptPath: string | null = null
+    if (configuredPath) {
+      apiScriptPath = configuredPath
+    } else if (projectWithPath) {
+      apiScriptPath = buildApiScriptPath(projectWithPath.path)
+    } else if (wsWithPath) {
+      apiScriptPath = buildApiScriptPath(wsWithPath.path)
+    }
+
+    hosts.push({
+      hostId,
+      isLocal: hostId === LOCAL_HOST_ID,
+      runnerWorkspaceId: runnerWorkspace.id,
+      apiScriptPath,
+      hasBotFolder: botFolderWs !== undefined,
+      hasAgentToolkit: agentToolkitProjects.length > 0 || agentToolkitWs !== undefined,
+    })
+  }
+
+  let selectedHostId: string | null = null
+  let bestRank = Number.POSITIVE_INFINITY
+  for (const host of hosts) {
+    const rank = hostSelectionRank(host)
+    if (rank < bestRank) {
+      bestRank = rank
+      selectedHostId = host.hostId
+    }
+  }
+
+  return { hosts, selectedHostId }
 }
 
 export interface ModelSelectState {

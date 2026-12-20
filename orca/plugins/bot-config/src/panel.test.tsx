@@ -1,25 +1,46 @@
 import { afterEach, describe, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as assert from 'node:assert/strict'
 import * as panelModule from './panel'
-import type { ListWorkspacesOutput, Snapshot } from './protocol.ts'
+import type { ListHostsOutput, Snapshot } from './protocol.ts'
 import { UI } from './ui-text.ts'
 
 let panel: TestPanel | undefined
 afterEach(() => panel?.unmount())
 
-const workspacesOutput: ListWorkspacesOutput = {
-  workspaces: [
+const singleHostOutput: ListHostsOutput = {
+  hosts: [
     {
-      id: 'ws-1',
-      name: 'main',
-      project: 'agent-toolkit',
-      path: '/work/agent-toolkit',
-      branch: 'main',
       hostId: 'local',
+      isLocal: true,
+      runnerWorkspaceId: 'ws-1',
+      apiScriptPath: '/work/agent-toolkit/orca/lib/bot_config_api.py',
+      hasBotFolder: true,
+      hasAgentToolkit: true,
     },
   ],
-  selectedWorkspaceId: 'ws-1',
-  configuredWorkspaceName: 'agent-toolkit',
+  selectedHostId: 'local',
+}
+
+const multiHostOutput: ListHostsOutput = {
+  hosts: [
+    {
+      hostId: 'local',
+      isLocal: true,
+      runnerWorkspaceId: 'ws-local',
+      apiScriptPath: '/local/agent-toolkit/orca/lib/bot_config_api.py',
+      hasBotFolder: false,
+      hasAgentToolkit: true,
+    },
+    {
+      hostId: 'ssh:box',
+      isLocal: false,
+      runnerWorkspaceId: 'ws-bot',
+      apiScriptPath: '/remote/agent-toolkit/orca/lib/bot_config_api.py',
+      hasBotFolder: true,
+      hasAgentToolkit: true,
+    },
+  ],
+  selectedHostId: 'ssh:box',
 }
 
 function makeSnapshot(): Snapshot {
@@ -109,11 +130,44 @@ function makeSnapshot(): Snapshot {
   }
 }
 
+const REMOVED_WORKSPACE_LABEL = '\u5b9f\u884c\u30ef\u30fc\u30af\u30b9\u30da\u30fc\u30b9'
+
 describe('bot-config panel', () => {
+  test('hides server and workspace selectors when only one host exists', async () => {
+    const host = mockHost({
+      requests: {
+        'botConfig.listHosts': () => singleHostOutput,
+        'botConfig.snapshot': () => makeSnapshot(),
+      },
+    })
+    panel = await mount(panelModule, { host })
+
+    assert.equal(panel.find({ type: 'Select', label: UI.hostLabel }), null)
+    assert.equal(panel.find({ type: 'Select', label: REMOVED_WORKSPACE_LABEL }), null)
+  })
+
+  test('shows server selector with auto-selected remote host when multiple hosts exist', async () => {
+    let requestedHostId: string | undefined
+    const host = mockHost({
+      requests: {
+        'botConfig.listHosts': () => multiHostOutput,
+        'botConfig.snapshot': (input) => {
+          requestedHostId = input?.hostId
+          return makeSnapshot()
+        },
+      },
+    })
+    panel = await mount(panelModule, { host })
+
+    assert.ok(panel.find({ type: 'Select', label: UI.hostLabel }))
+    assert.equal(requestedHostId, 'ssh:box')
+    assert.equal(panel.find({ type: 'Select', label: REMOVED_WORKSPACE_LABEL }), null)
+  })
+
   test('renders model and effort selects for claude and model-only for antigravity', async () => {
     const host = mockHost({
       requests: {
-        'botConfig.listWorkspaces': () => workspacesOutput,
+        'botConfig.listHosts': () => singleHostOutput,
         'botConfig.snapshot': () => makeSnapshot(),
       },
     })
@@ -131,7 +185,7 @@ describe('bot-config panel', () => {
   test('shows conflict callout when backend returns conflict', async () => {
     const host = mockHost({
       requests: {
-        'botConfig.listWorkspaces': () => workspacesOutput,
+        'botConfig.listHosts': () => singleHostOutput,
         'botConfig.snapshot': () => ({
           ok: false,
           code: 'conflict',
@@ -150,7 +204,7 @@ describe('bot-config panel', () => {
     let saved = false
     const host = mockHost({
       requests: {
-        'botConfig.listWorkspaces': () => workspacesOutput,
+        'botConfig.listHosts': () => singleHostOutput,
         'botConfig.snapshot': () => snapshot,
         'botConfig.preview': () => ({
           ok: true,
@@ -199,7 +253,7 @@ describe('bot-config panel', () => {
     const snapshot = makeSnapshot()
     const host = mockHost({
       requests: {
-        'botConfig.listWorkspaces': () => workspacesOutput,
+        'botConfig.listHosts': () => singleHostOutput,
         'botConfig.snapshot': () => snapshot,
         'botConfig.preview': () => ({
           ok: true,
@@ -238,7 +292,7 @@ describe('bot-config panel', () => {
     })
     const host = mockHost({
       requests: {
-        'botConfig.listWorkspaces': () => workspacesOutput,
+        'botConfig.listHosts': () => singleHostOutput,
         'botConfig.snapshot': () => {
           calls += 1
           if (calls === 1) {
