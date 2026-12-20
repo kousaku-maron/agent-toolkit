@@ -14,7 +14,7 @@
     state.py [--home DIR] route                          puts every goal's open tasks in a bundle; prints where
     state.py [--home DIR] answer <goal> merge|new        the owner's answer to a route's ask (goal: pr#N, or the
                                                          ticket id): join that PR, or make a new bundle and PR
-    state.py [--home DIR] next                           starts the oldest queued bundle if a slot is free
+    state.py [--home DIR] next [--agent ID]              starts the oldest queued bundle if a slot is free
     state.py [--home DIR] started <bundle> --item N --dispatch D   records the worker of a bundle `next` started
     state.py [--home DIR] done <bundle> --report FILE    the worker's report: {"pr", "handled", "left", "reason",
                                                          "retarget": {task: why its goal is wrong}}
@@ -248,9 +248,11 @@ def bundle_view(ledger, bid):
             "run": b["run"], "pr": b["pr"], "tasks": tasks}
 
 
-def next_bundle(home, state, ledger):
+def next_bundle(home, state, ledger, agent=None):
     """Marks the oldest queued bundle running and prints it; exit 1 when none is queued or no slot is free."""
-    limit = aerosmith.load_config(home).max_parallel_workers
+    cfg = aerosmith.load_config(home)
+    worker_launch = aerosmith.resolve_worker_launch(cfg, home, agent=agent)
+    limit = cfg.max_parallel_workers
     running, queued = (aerosmith.bundles(ledger, (aerosmith.RUNNING,)),
                        aerosmith.bundles(ledger, (aerosmith.QUEUED,)))
     if not queued:
@@ -260,7 +262,14 @@ def next_bundle(home, state, ledger):
     bid, b = queued[0]
     b.update(state=aerosmith.RUNNING, dispatch=None, started_at=aerosmith.now_iso())
     aerosmith.write_json(state.ledger, ledger)
-    return emit(bundle_view(ledger, bid))
+    return emit(dict(bundle_view(ledger, bid), **worker_launch))
+
+
+def next_cmd(home, state, ledger, args):
+    agent, args = aerosmith.agent_arg(args)
+    if args:
+        return aerosmith.usage_exit(USAGE)
+    return next_bundle(home, state, ledger, agent=agent)
 
 
 def started(state, ledger, args):
@@ -373,7 +382,7 @@ def main(argv):
         return 0
     commands = {"label": lambda: label(home, state, ledger, args),
                 "route": lambda: route(home, state, ledger) if not args else aerosmith.usage_exit(USAGE),
-                "next": lambda: next_bundle(home, state, ledger) if not args else aerosmith.usage_exit(USAGE),
+                "next": lambda: next_cmd(home, state, ledger, args),
                 "answer": lambda: answer(state, ledger, args),
                 "target": lambda: target(home, state, ledger, args),
                 "ask-target": lambda: ask_target(state, ledger, args),

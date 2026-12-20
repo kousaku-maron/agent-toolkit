@@ -63,3 +63,11 @@ jev:                            # Have Jev (typesafe's judging model) label new 
   timeout_seconds: 15           # Past this, the ticket stays unclassified and the agent picks
 
 adapter: ""                     # Empty uses the bundled Codex adapter. To replace it, give an executable's path
+
+# worker_models:                  # Optional. Omit to inherit bot, _orca, or agent defaults.
+#   default:
+#     claude:
+#       model: claude-opus-5-5
+#       effort: high
+#     antigravity:
+#       model: gemini-helium-xhigh

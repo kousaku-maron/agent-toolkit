@@ -170,10 +170,34 @@ When it stops with 10 or above, the reason stays in `state/aerosmith/stop.json`.
 | `notion.url_properties` | none | Properties whose values are read for issue URLs, besides the body |
 | `notion.include` | none | A list of values per property name. Picks up only tickets that have one of the listed values in every property given |
 | `notion.exclude` | none | A list of values per property name. Never picks up a ticket that has one of the listed values in any property given |
+| `worker_models` | none | Optional `default` mapping of agent ID to `model` and optional `effort` for bundle workers ([Worker models](#worker-models)) |
 
 In `include` and `exclude`, the value `""` means empty. For example, `Priority: [""]` under `exclude` skips tickets with no priority. When a property name is not in the data source, the precheck stops with exit code 12.
 
 When a worker stops without reporting, stop its bundle with `state.py stop <bundle> '<reason>'` to free its slot.
+
+## Worker models
+
+`worker_models` configures the model and optional reasoning effort passed to `orca orchestration worker-start` through `worker_model` and `worker_start_args` in `pending.json` and `state.py next`. Only `default` is allowed under `worker_models`.
+
+```yaml
+worker_models:
+  default:
+    claude:
+      model: claude-opus-5-5
+      effort: high
+    antigravity:
+      model: gemini-helium-xhigh
+```
+
+For the selected agent, resolution uses set-level replacement (`effort` is never merged across layers) in this order:
+
+1. `worker_models.default.<agent>` in `<bot home>/config/automations/aerosmith.yaml`
+2. `<bot home>/config/worker-models.yaml`
+3. `<bots_root>/_orca/worker-models.yaml` (`ORCA_BOTS_ROOT` if set, otherwise the parent of `<bot home>`)
+4. Agent default (no `--model` or `--effort`)
+
+Omit `worker_models` or an agent entry to inherit the lower layers. Omit `effort` when the model does not take one, as with `antigravity` above. Both `precheck.py` and `state.py next` accept `--agent <agent>` to select or override the agent; otherwise they read `<bot home>/bot.json`. When `<bot home>/bot.json` is absent and `--agent` is not passed, `worker_model` and `worker_start_args` are omitted from their JSON output.
 
 ## Enable the Automation
 

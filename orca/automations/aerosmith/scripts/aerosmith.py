@@ -17,6 +17,14 @@ SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 LIB_DIR = os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib"))
 sys.path.insert(0, LIB_DIR)
 from notion_codex import normalize_id, normalize_user, property_values  # noqa: E402
+from worker_model import (  # noqa: E402
+    BOT_JSON_REL,
+    ModelSpec,
+    WorkerModelError,
+    format_worker_start_args,
+    resolve_agent,
+    resolve_worker_model,
+)
 from yaml_subset import YamlError, parse_yaml  # noqa: E402
 
 CONFIG_REL = os.path.join("config", "automations", "aerosmith.yaml")
@@ -111,19 +119,71 @@ class Config:
     jev: Jev
     adapter: str
     merge: dict  # PR state (MERGE_STATES) -> AUTO or ASK
+    worker_models: dict  # agent -> ModelSpec
 
     def label(self, name):
         return next((lab for lab in self.labels if lab.name == name), None)
 
 
 _KNOWN = {
-    "": {"codex", "notion", "repository", "state_dir", "max_parallel_workers", "labels", "jev", "adapter", "merge"},
+    "": {"codex", "notion", "repository", "state_dir", "max_parallel_workers", "labels", "jev", "adapter", "merge",
+         "worker_models"},
     "codex": {"home", "link_name", "workspace_name"},
     "notion": {"data_source_id", "title_property", "status_property", "assignee_property",
                "assignee_user_id", "exclude_statuses", "include", "exclude", "url_properties"},
     "jev": {"enabled", "api_key_file", "url", "model", "timeout_seconds"},
     "merge": set(MERGE_STATES),
 }
+
+
+def parse_worker_models(value, problems):
+    """Parses optional worker_models.default into {agent: ModelSpec}, appending any errors to `problems`."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        problems.append("worker_models: must be a mapping")
+        return {}
+    for key in value:
+        if key != "default":
+            problems.append(f"worker_models.{key}: unknown key; allowed keys are default")
+    default = value.get("default")
+    if default is None:
+        return {}
+    if not isinstance(default, dict):
+        problems.append("worker_models.default: must be a mapping")
+        return {}
+    specs = {}
+    for agent, entry in default.items():
+        if not isinstance(agent, str) or not agent or any(ch.isspace() for ch in agent):
+            problems.append(f"worker_models.default.{agent!r}: agent must be a non-empty string with no whitespace")
+            continue
+        where = f"worker_models.default.{agent}"
+        if not isinstance(entry, dict):
+            problems.append(f"{where}: must be a mapping with model and optional effort")
+            continue
+        for key in entry:
+            if key not in ("model", "effort"):
+                problems.append(f"{where}.{key}: unknown key")
+        model = entry.get("model")
+        if "model" not in entry:
+            problems.append(f"{where}.model: missing")
+            model_ok = False
+        else:
+            model_ok = isinstance(model, str) and bool(model.strip())
+            if not model_ok:
+                problems.append(f"{where}.model: must be a non-empty string")
+        effort = None
+        effort_ok = True
+        if "effort" in entry:
+            raw_effort = entry["effort"]
+            effort_ok = isinstance(raw_effort, str) and bool(raw_effort.strip())
+            if not effort_ok:
+                problems.append(f"{where}.effort: must be a non-empty string")
+            else:
+                effort = raw_effort
+        if model_ok and effort_ok:
+            specs[agent] = ModelSpec(model=model, effort=effort)
+    return specs
 
 
 def config_path(home):
@@ -260,6 +320,7 @@ def parse_config(data, home):
         jev=jev,
         adapter=text("", "adapter", required=False),
         merge=merge,
+        worker_models=parse_worker_models(data.get("worker_models"), problems),
     )
     if problems:
         raise ConfigError("; ".join(problems))
@@ -279,6 +340,27 @@ def load_config(home):
         return parse_config(data, home)
     except ConfigError as e:
         raise ConfigError(f"{path}: {e}") from None
+
+
+def resolve_worker_launch(cfg, bot_home, agent=None):
+    """Returns worker_model and worker_start_args for the bot, or {} when no agent is set and bot.json is absent."""
+    if agent is None and not os.path.lexists(os.path.join(bot_home, BOT_JSON_REL)):
+        return {}
+    try:
+        resolved_agent = resolve_agent(agent, bot_home)
+        override = cfg.worker_models.get(resolved_agent)
+        resolved = resolve_worker_model(
+            resolved_agent,
+            bot_home=bot_home,
+            bots_root=os.environ.get("ORCA_BOTS_ROOT") or None,
+            override=override,
+        )
+    except WorkerModelError as e:
+        raise ConfigError(str(e)) from None
+    return {
+        "worker_model": resolved.to_dict(),
+        "worker_start_args": format_worker_start_args(resolved),
+    }
 
 
 def resolve_state_dir(home):
@@ -786,6 +868,20 @@ def home_arg(argv):
         else:
             rest.append(a)
     return os.path.abspath(home), rest
+
+
+def agent_arg(argv):
+    """Splits --agent ID out of argv; returns (agent, rest)."""
+    agent, rest, it = None, [], iter(argv)
+    for a in it:
+        if a == "--agent":
+            val = next(it, None)
+            if val is None:
+                raise SystemExit(usage_exit("--agent needs an ID"))
+            agent = val
+        else:
+            rest.append(a)
+    return agent, rest
 
 
 def usage_exit(message):

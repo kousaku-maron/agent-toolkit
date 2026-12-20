@@ -1556,5 +1556,380 @@ class ExampleConfig(unittest.TestCase):
         self.assertFalse(defaults.jev.enabled, "Jev is off by default")
 
 
+class WorkerModels(unittest.TestCase):
+    def setUp(self):
+        self.bots_root = tempfile.mkdtemp(prefix="aerosmith-bots.")
+        self.addCleanup(shutil.rmtree, self.bots_root)
+        self.home = os.path.join(self.bots_root, "bot")
+        os.makedirs(self.home)
+        self.state = os.path.join(self.home, "state", "aerosmith")
+        self.fixture = os.path.join(self.home, "fixture.json")
+        self.gh_fixture = os.path.join(self.home, "gh.json")
+        self.log = os.path.join(self.home, "calls.jsonl")
+        self.gh_log = os.path.join(self.home, "gh-calls.jsonl")
+        self.bin = os.path.join(self.home, "bin")
+        os.makedirs(self.bin)
+        with open(os.path.join(self.bin, "gh"), "w") as f:
+            f.write(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_GH}" "$@"\n')
+        os.chmod(os.path.join(self.bin, "gh"), 0o755)
+        self.write_json(self.gh_fixture, {})
+        self.write_config(base_config())
+        self.write_json(self.fixture, dict(base_fixture(), rows=[]))
+        self.assertEqual(self.run_script("precheck.py", "--baseline").returncode, 0)
+        self.write_json(self.fixture, base_fixture())
+
+    def write_json(self, path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+
+    def write_text(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def write_config(self, cfg):
+        self.write_text(os.path.join(self.home, "config", "automations", "aerosmith.yaml"), to_yaml(cfg) + "\n")
+
+    def write_bot_json(self, data):
+        self.write_json(os.path.join(self.home, "bot.json"), data)
+
+    def write_bot_models(self, text):
+        self.write_text(os.path.join(self.home, "config", "worker-models.yaml"), text)
+
+    def write_global_models(self, text, root=None):
+        self.write_text(os.path.join(root or self.bots_root, "_orca", "worker-models.yaml"), text)
+
+    def run_script(self, name, *args, extra_env=None):
+        env = dict(os.environ, CODEX_BIN=FAKE, FAKE_CODEX_FIXTURE=self.fixture, FAKE_CODEX_LOG=self.log,
+                   FAKE_GH_FIXTURE=self.gh_fixture, FAKE_GH_LOG=self.gh_log,
+                   PATH=self.bin + os.pathsep + os.environ.get("PATH", ""))
+        env.pop("ORCA_BOTS_ROOT", None)
+        if extra_env:
+            env.update(extra_env)
+        cmd = [sys.executable, os.path.join(SCRIPTS, name), "--home", self.home]
+        return subprocess.run(cmd + list(args), capture_output=True, text=True, env=env, timeout=120)
+
+    def state_file(self, name):
+        path = os.path.join(self.state, name)
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def queue_one_bundle(self):
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pending = self.state_file("pending.json")
+        self.assertEqual(self.run_script("state.py", "claim").returncode, 0)
+        batch = self.state_file("processing.json")
+        for entry in batch["triage"]:
+            for t in entry["tasks"]:
+                if "label" in t["needs"]:
+                    r = self.run_script("state.py", "label", t["id"], "bug")
+                    self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.run_script("state.py", "route").returncode, 0)
+        self.assertEqual(self.run_script("state.py", "release").returncode, 0)
+        return pending
+
+    def clear_logs(self):
+        for p in (self.log, self.gh_log):
+            if os.path.exists(p):
+                os.remove(p)
+
+    def test_override_and_inheritance_order_without_effort_leak(self):
+        self.write_global_models(
+            "claude:\n  model: global-claude\n  effort: low\n"
+            "antigravity:\n  model: global-ag\n  effort: medium\n"
+            "codex:\n  model: global-codex\n  effort: high\n"
+        )
+        self.write_bot_models(
+            "antigravity:\n  model: bot-ag\n"
+            "claude:\n  model: bot-claude\n  effort: medium\n"
+        )
+        cfg = base_config()
+        cfg["worker_models"] = {"default": {"claude": {"model": "override-claude"}}}
+        self.write_config(cfg)
+        self.write_bot_json({"agent": "claude"})
+
+        pending = self.queue_one_bundle()
+        self.assertEqual(pending["worker_model"], {
+            "agent": "claude", "model": "override-claude", "effort": None, "source": "override"})
+        self.assertEqual(pending["worker_start_args"], ["--agent", "claude", "--model", "override-claude"])
+
+        # Switch to antigravity: inherits bot layer without leaking global effort.
+        r = self.run_script("state.py", "next", "--agent", "antigravity")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["worker_model"], {
+            "agent": "antigravity", "model": "bot-ag", "effort": None, "source": "bot"})
+        self.assertEqual(out["worker_start_args"], ["--agent", "antigravity", "--model", "bot-ag"])
+
+        # Switch to codex: inherits global layer with effort.
+        r = self.run_script("state.py", "next", "--agent", "codex")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["worker_model"], {
+            "agent": "codex", "model": "global-codex", "effort": "high", "source": "global"})
+        self.assertEqual(out["worker_start_args"], ["--agent", "codex", "--model", "global-codex", "--effort", "high"])
+
+        # Verify state.json does not persist worker_model or worker_start_args.
+        raw_state = json.dumps(self.state_file("state.json"))
+        self.assertNotIn("worker_model", raw_state)
+        self.assertNotIn("worker_start_args", raw_state)
+
+    def test_claude_with_effort_and_antigravity_without_effort(self):
+        cfg = base_config()
+        cfg["worker_models"] = {"default": {
+            "claude": {"model": "claude-opus-5-5", "effort": "high"},
+            "antigravity": {"model": "gemini-helium-xhigh"},
+        }}
+        self.write_config(cfg)
+        self.write_bot_json({"agent": "claude"})
+
+        pending = self.queue_one_bundle()
+        self.assertEqual(pending["worker_model"], {
+            "agent": "claude", "model": "claude-opus-5-5", "effort": "high", "source": "override"})
+        self.assertEqual(pending["worker_start_args"],
+                         ["--agent", "claude", "--model", "claude-opus-5-5", "--effort", "high"])
+
+        r = self.run_script("state.py", "next")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["worker_start_args"],
+                         ["--agent", "claude", "--model", "claude-opus-5-5", "--effort", "high"])
+
+        r = self.run_script("state.py", "next", "--agent", "antigravity")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["worker_model"], {
+            "agent": "antigravity", "model": "gemini-helium-xhigh", "effort": None, "source": "override"})
+        self.assertEqual(out["worker_start_args"], ["--agent", "antigravity", "--model", "gemini-helium-xhigh"])
+
+    def test_orca_bots_root_env_var_and_agent_default(self):
+        alt_root = tempfile.mkdtemp(prefix="aerosmith-alt-root.")
+        self.addCleanup(shutil.rmtree, alt_root)
+        self.write_global_models("claude:\n  model: parent-claude\n")
+        self.write_global_models("claude:\n  model: env-claude\n  effort: low\n", root=alt_root)
+        self.write_bot_json({"agent": "claude"})
+
+        r = self.run_script("precheck.py", extra_env={"ORCA_BOTS_ROOT": alt_root})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pending = self.state_file("pending.json")
+        self.assertEqual(pending["worker_model"], {
+            "agent": "claude", "model": "env-claude", "effort": "low", "source": "global"})
+        self.assertEqual(pending["worker_start_args"],
+                         ["--agent", "claude", "--model", "env-claude", "--effort", "low"])
+
+        # Agent absent from all layers falls back to agent default.
+        os.remove(os.path.join(self.state, "pending.json"))
+        r = self.run_script("precheck.py", "--agent", "other-agent", extra_env={"ORCA_BOTS_ROOT": alt_root})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pending = self.state_file("pending.json")
+        self.assertEqual(pending["worker_model"], {
+            "agent": "other-agent", "model": None, "effort": None, "source": "default"})
+        self.assertEqual(pending["worker_start_args"], ["--agent", "other-agent"])
+
+    def test_missing_bot_json_omits_fields_and_agent_flag_supplies_them(self):
+        cfg = base_config()
+        cfg["worker_models"] = {"default": {"claude": {"model": "claude-opus-5-5", "effort": "high"}}}
+        self.write_config(cfg)
+
+        pending = self.queue_one_bundle()
+        self.assertNotIn("worker_model", pending)
+        self.assertNotIn("worker_start_args", pending)
+
+        r = self.run_script("state.py", "next")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertNotIn("worker_model", out)
+        self.assertNotIn("worker_start_args", out)
+
+        r = self.run_script("state.py", "next", "--agent", "claude")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["worker_start_args"],
+                         ["--agent", "claude", "--model", "claude-opus-5-5", "--effort", "high"])
+
+        r = self.run_script("precheck.py", "--agent", "claude")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state_file("pending.json")["worker_model"]["agent"], "claude")
+
+    def test_corrupt_bot_json_dangling_symlink_and_bad_agent_args(self):
+        self.queue_one_bundle()
+        before_ledger = self.state_file("state.json")
+        bot_json = os.path.join(self.home, "bot.json")
+
+        # Bare --agent exits 2.
+        for cmd in (("precheck.py", "--agent"), ("state.py", "next", "--agent")):
+            r = self.run_script(*cmd)
+            self.assertEqual(r.returncode, 2, f"{cmd}: {r.stdout}{r.stderr}")
+
+        # Empty --agent "" exits 10 without mutating state.json.
+        self.clear_logs()
+        r = self.run_script("precheck.py", "--agent", "")
+        self.assertEqual(r.returncode, 10, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(self.log))
+        self.assertFalse(os.path.exists(self.gh_log))
+        r = self.run_script("state.py", "next", "--agent", "")
+        self.assertEqual(r.returncode, 10, r.stdout + r.stderr)
+        self.assertEqual(self.state_file("state.json"), before_ledger)
+
+        # Corrupt JSON, missing agent, non-object JSON, whitespace agent, dangling symlink, directory.
+        cases = [
+            ("text", "{not json"),
+            ("text", '{"name": "bot"}'),
+            ("text", '["claude"]'),
+            ("text", '{"agent": "claude code"}'),
+            ("symlink", os.path.join(self.home, "nonexistent.json")),
+            ("dir", None),
+        ]
+        for kind, value in cases:
+            if os.path.lexists(bot_json):
+                shutil.rmtree(bot_json) if os.path.isdir(bot_json) and not os.path.islink(bot_json) else os.remove(bot_json)
+            if kind == "text":
+                self.write_text(bot_json, value)
+            elif kind == "symlink":
+                os.symlink(value, bot_json)
+            else:
+                os.mkdir(bot_json)
+            self.clear_logs()
+            r = self.run_script("precheck.py")
+            self.assertEqual(r.returncode, 10, f"{kind}={value!r}: {r.stdout}{r.stderr}")
+            self.assertFalse(os.path.exists(self.log), f"{kind}={value!r} called Codex")
+            self.assertFalse(os.path.exists(self.gh_log), f"{kind}={value!r} called gh")
+            r = self.run_script("state.py", "next")
+            self.assertEqual(r.returncode, 10, f"{kind}={value!r}: {r.stdout}{r.stderr}")
+            self.assertEqual(self.state_file("state.json"), before_ledger)
+
+    def test_corrupt_bot_and_global_worker_models_fail_fast(self):
+        self.queue_one_bundle()
+        before_ledger = self.state_file("state.json")
+        self.write_bot_json({"agent": "claude"})
+
+        for target in ("bot", "global"):
+            bot_path = os.path.join(self.home, "config", "worker-models.yaml")
+            global_path = os.path.join(self.bots_root, "_orca", "worker-models.yaml")
+            for p in (bot_path, global_path):
+                if os.path.exists(p):
+                    os.remove(p)
+            broken = "claude:\n  effort: high\n"
+            if target == "bot":
+                self.write_bot_models(broken)
+            else:
+                self.write_global_models(broken)
+            cfg = base_config()
+            cfg["jev"] = {"enabled": "true", "api_key_file": os.path.join(self.home, "missing-key")}
+            self.write_config(cfg)
+            self.clear_logs()
+            r = self.run_script("precheck.py")
+            self.assertEqual(r.returncode, 10, f"{target}: {r.stdout}{r.stderr}")
+            self.assertFalse(os.path.exists(self.log), f"{target} called Codex")
+            self.assertFalse(os.path.exists(self.gh_log), f"{target} called gh")
+            r = self.run_script("state.py", "next")
+            self.assertEqual(r.returncode, 10, f"{target}: {r.stdout}{r.stderr}")
+            self.assertEqual(self.state_file("state.json"), before_ledger)
+
+    def test_baseline_ignores_corrupt_bot_json(self):
+        self.write_text(os.path.join(self.home, "bot.json"), "{not json")
+        r = self.run_script("precheck.py", "--baseline", "--agent", "claude")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_validation_errors(self):
+        sys.path.insert(0, SCRIPTS)
+        import aerosmith
+
+        def parse_raw(yaml_tail):
+            cfg_path = os.path.join(self.home, "config", "automations", "aerosmith.yaml")
+            self.write_text(cfg_path, to_yaml(base_config()) + "\n" + yaml_tail)
+            return self.run_script("precheck.py")
+
+        # Unknown key under worker_models (including by_event).
+        r = parse_raw("worker_models:\n  by_event:\n    claude:\n      model: m\n")
+        self.assertEqual(r.returncode, 10, r.stdout)
+        self.assertIn("worker_models.by_event: unknown key; allowed keys are default", r.stdout)
+
+        # Non-mapping worker_models emits one clean error without duplicate unknown-key error.
+        r = parse_raw("worker_models: nope\n")
+        self.assertEqual(r.returncode, 10, r.stdout)
+        self.assertIn("worker_models: must be a mapping", r.stdout)
+        self.assertNotIn("unknown key", r.stdout)
+
+        bad_cases = [
+            ("worker_models:\n  default: nope\n", "worker_models.default: must be a mapping"),
+            ("worker_models:\n  default:\n    claude:\n", "worker_models.default.claude: must be a mapping"),
+            ("worker_models:\n  default:\n    claude: scalar\n", "worker_models.default.claude: must be a mapping"),
+            ("worker_models:\n  default:\n    claude:\n      - item\n", "worker_models.default.claude: must be a mapping"),
+            ("worker_models:\n  default:\n    claude:\n      effort: high\n", "worker_models.default.claude.model: missing"),
+            ('worker_models:\n  default:\n    claude:\n      model: ""\n',
+             "worker_models.default.claude.model: must be a non-empty string"),
+            ('worker_models:\n  default:\n    claude:\n      model: "   "\n',
+             "worker_models.default.claude.model: must be a non-empty string"),
+            ("worker_models:\n  default:\n    claude:\n      model: m\n      effort:\n",
+             "worker_models.default.claude.effort: must be a non-empty string"),
+            ('worker_models:\n  default:\n    claude:\n      model: m\n      effort: ""\n',
+             "worker_models.default.claude.effort: must be a non-empty string"),
+            ('worker_models:\n  default:\n    claude:\n      model: m\n      effort: "   "\n',
+             "worker_models.default.claude.effort: must be a non-empty string"),
+            ("worker_models:\n  default:\n    claude:\n      model: m\n      effort:\n        - high\n",
+             "worker_models.default.claude.effort: must be a non-empty string"),
+            ("worker_models:\n  default:\n    claude:\n      model: m\n      extra: x\n",
+             "worker_models.default.claude.extra: unknown key"),
+            ("worker_models:\n  default:\n    bad agent:\n      model: m\n",
+             "agent must be a non-empty string with no whitespace"),
+        ]
+        for yaml_tail, needle in bad_cases:
+            r = parse_raw(yaml_tail)
+            self.assertEqual(r.returncode, 10, f"{yaml_tail!r}: {r.stdout}{r.stderr}")
+            self.assertIn(needle, r.stdout, yaml_tail)
+
+        # Bare word "null" is kept as string "null", not special-cased to None.
+        parsed = aerosmith.parse_config(
+            aerosmith.parse_yaml(
+                to_yaml(base_config()) + "\nworker_models:\n  default:\n    claude:\n      model: m\n      effort: null\n"
+            ),
+            self.home,
+        )
+        self.assertEqual(parsed.worker_models["claude"].effort, "null")
+
+        # Empty agent ID rejected via parse_config directly (yaml_subset rejects empty keys).
+        data = aerosmith.parse_yaml(to_yaml(base_config()))
+        data["worker_models"] = {"default": {"": {"model": "m"}}}
+        with self.assertRaises(aerosmith.ConfigError) as ctx:
+            aerosmith.parse_config(data, self.home)
+        self.assertIn("agent must be a non-empty string with no whitespace", str(ctx.exception))
+
+        # Empty worker_models: and worker_models.default: return {}.
+        for tail in ("worker_models:\n", "worker_models:\n  default:\n"):
+            parsed = aerosmith.parse_config(aerosmith.parse_yaml(to_yaml(base_config()) + "\n" + tail), self.home)
+            self.assertEqual(parsed.worker_models, {})
+
+    def test_example_and_readme_worker_models_blocks_parse_and_match(self):
+        sys.path.insert(0, SCRIPTS)
+        import aerosmith
+
+        def parse_block(yaml_text):
+            raw = to_yaml(base_config()) + "\n" + yaml_text + "\n"
+            return aerosmith.parse_config(aerosmith.parse_yaml(raw), self.home).worker_models
+
+        with open(os.path.join(AUTOMATION, "config.example.yaml"), encoding="utf-8") as f:
+            example_text = f.read()
+        marker = "# worker_models:"
+        block = example_text[example_text.index(marker):]
+        uncommented = "\n".join(line[2:] for line in block.splitlines() if line.startswith("# "))
+        # Strip inline comment on the header line by relying on parse_yaml.
+        example_models = parse_block(uncommented)
+        self.assertEqual(example_models["claude"], aerosmith.ModelSpec(model="claude-opus-5-5", effort="high"))
+        self.assertEqual(example_models["antigravity"], aerosmith.ModelSpec(model="gemini-helium-xhigh", effort=None))
+
+        for readme_name in ("README.md", "README.ja.md"):
+            with open(os.path.join(AUTOMATION, readme_name), encoding="utf-8") as f:
+                text = f.read()
+            start = text.index("```yaml\nworker_models:") + len("```yaml\n")
+            end = text.index("\n```", start)
+            readme_models = parse_block(text[start:end])
+            self.assertEqual(readme_models, example_models, readme_name)
+
+
 if __name__ == "__main__":
     unittest.main()
