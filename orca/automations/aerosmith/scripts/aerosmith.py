@@ -3,6 +3,7 @@
 Python standard library only. Every script takes --home DIR (the bot home, default: the current
 directory) and reads <home>/config/automations/aerosmith.yaml.
 """
+from __future__ import annotations
 import dataclasses
 import datetime
 import hashlib
@@ -119,7 +120,7 @@ class Config:
     jev: Jev
     adapter: str
     merge: dict  # PR state (MERGE_STATES) -> AUTO or ASK
-    worker_models: dict  # agent -> ModelSpec
+    worker_models: dict[str, ModelSpec]
 
     def label(self, name):
         return next((lab for lab in self.labels if lab.name == name), None)
@@ -137,7 +138,6 @@ _KNOWN = {
 
 
 def parse_worker_models(value, problems):
-    """Parses optional worker_models.default into {agent: ModelSpec}, appending any errors to `problems`."""
     if value is None:
         return {}
     if not isinstance(value, dict):

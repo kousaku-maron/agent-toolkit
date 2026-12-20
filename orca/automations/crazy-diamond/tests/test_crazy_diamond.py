@@ -852,7 +852,6 @@ class ExampleConfig(unittest.TestCase):
 
 
 class WorkerModelsTests(unittest.TestCase):
-    """worker_models resolution in precheck.py and state.py next, isolated inside temp dirs."""
 
     def setUp(self):
         self.bots_root = tempfile.mkdtemp(prefix="crazy-diamond-bots.")
@@ -1120,15 +1119,14 @@ class WorkerModelsTests(unittest.TestCase):
         self.write_config(dict(base_config(), max_parallel_workers="1",
                                actions={"conflict": "notify"},
                                worker_models={"by_event": {"ci_failed": {"claude": {"model": "ci-sonnet", "effort": "high"}}}}))
-        # Queue PR 2 first so PR 1 stays queued when PR 2 occupies the single worker slot.
         self.set_prs(pr_node(1), pr_node(2, checks=[check("lint")]))
         self.assertEqual(self.precheck().returncode, 0)
         self.route_all()
-        self.next_worker()  # PR 2 is now running
+        self.next_worker()
 
         self.set_prs(pr_node(1, checks=[check("lint")]), pr_node(2, checks=[check("lint")]))
         self.assertEqual(self.precheck().returncode, 0)
-        [ev_ci] = self.route_all()  # PR 1 is now queued with ci_failed
+        [ev_ci] = self.route_all()
         self.assertEqual(ev_ci["worker_model"]["model"], "ci-sonnet")
 
         self.assertEqual(self.run_script("state.py", "hold", REPO, "3", "--for", "1h").returncode, 0)
@@ -1150,7 +1148,6 @@ class WorkerModelsTests(unittest.TestCase):
         self.assertNotIn("worker_model", by_kind["hold_expired"])
         self.assertNotIn("worker_start_args", by_kind["hold_expired"])
 
-        # Stale pending.json fields are stripped once bot.json is removed.
         pending_path = os.path.join(self.state, "pending.json")
         old = time.time() - 20 * 60
         os.utime(pending_path, (old, old))

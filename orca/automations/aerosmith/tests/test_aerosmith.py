@@ -1657,7 +1657,6 @@ class WorkerModels(unittest.TestCase):
             "agent": "claude", "model": "override-claude", "effort": None, "source": "override"})
         self.assertEqual(pending["worker_start_args"], ["--agent", "claude", "--model", "override-claude"])
 
-        # Switch to antigravity: inherits bot layer without leaking global effort.
         r = self.run_script("state.py", "next", "--agent", "antigravity")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = json.loads(r.stdout)
@@ -1665,7 +1664,6 @@ class WorkerModels(unittest.TestCase):
             "agent": "antigravity", "model": "bot-ag", "effort": None, "source": "bot"})
         self.assertEqual(out["worker_start_args"], ["--agent", "antigravity", "--model", "bot-ag"])
 
-        # Switch to codex: inherits global layer with effort.
         r = self.run_script("state.py", "next", "--agent", "codex")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = json.loads(r.stdout)
@@ -1673,7 +1671,6 @@ class WorkerModels(unittest.TestCase):
             "agent": "codex", "model": "global-codex", "effort": "high", "source": "global"})
         self.assertEqual(out["worker_start_args"], ["--agent", "codex", "--model", "global-codex", "--effort", "high"])
 
-        # Verify state.json does not persist worker_model or worker_start_args.
         raw_state = json.dumps(self.state_file("state.json"))
         self.assertNotIn("worker_model", raw_state)
         self.assertNotIn("worker_start_args", raw_state)
@@ -1721,7 +1718,6 @@ class WorkerModels(unittest.TestCase):
         self.assertEqual(pending["worker_start_args"],
                          ["--agent", "claude", "--model", "env-claude", "--effort", "low"])
 
-        # Agent absent from all layers falls back to agent default.
         os.remove(os.path.join(self.state, "pending.json"))
         r = self.run_script("precheck.py", "--agent", "other-agent", extra_env={"ORCA_BOTS_ROOT": alt_root})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1760,12 +1756,10 @@ class WorkerModels(unittest.TestCase):
         before_ledger = self.state_file("state.json")
         bot_json = os.path.join(self.home, "bot.json")
 
-        # Bare --agent exits 2.
         for cmd in (("precheck.py", "--agent"), ("state.py", "next", "--agent")):
             r = self.run_script(*cmd)
             self.assertEqual(r.returncode, 2, f"{cmd}: {r.stdout}{r.stderr}")
 
-        # Empty --agent "" exits 10 without mutating state.json.
         self.clear_logs()
         r = self.run_script("precheck.py", "--agent", "")
         self.assertEqual(r.returncode, 10, r.stdout + r.stderr)
@@ -1775,7 +1769,6 @@ class WorkerModels(unittest.TestCase):
         self.assertEqual(r.returncode, 10, r.stdout + r.stderr)
         self.assertEqual(self.state_file("state.json"), before_ledger)
 
-        # Corrupt JSON, missing agent, non-object JSON, whitespace agent, dangling symlink, directory.
         cases = [
             ("text", "{not json"),
             ("text", '{"name": "bot"}'),
@@ -1844,12 +1837,10 @@ class WorkerModels(unittest.TestCase):
             self.write_text(cfg_path, to_yaml(base_config()) + "\n" + yaml_tail)
             return self.run_script("precheck.py")
 
-        # Unknown key under worker_models (including by_event).
         r = parse_raw("worker_models:\n  by_event:\n    claude:\n      model: m\n")
         self.assertEqual(r.returncode, 10, r.stdout)
         self.assertIn("worker_models.by_event: unknown key; allowed keys are default", r.stdout)
 
-        # Non-mapping worker_models emits one clean error without duplicate unknown-key error.
         r = parse_raw("worker_models: nope\n")
         self.assertEqual(r.returncode, 10, r.stdout)
         self.assertIn("worker_models: must be a mapping", r.stdout)
@@ -1883,7 +1874,6 @@ class WorkerModels(unittest.TestCase):
             self.assertEqual(r.returncode, 10, f"{yaml_tail!r}: {r.stdout}{r.stderr}")
             self.assertIn(needle, r.stdout, yaml_tail)
 
-        # Bare word "null" is kept as string "null", not special-cased to None.
         parsed = aerosmith.parse_config(
             aerosmith.parse_yaml(
                 to_yaml(base_config()) + "\nworker_models:\n  default:\n    claude:\n      model: m\n      effort: null\n"
@@ -1892,14 +1882,12 @@ class WorkerModels(unittest.TestCase):
         )
         self.assertEqual(parsed.worker_models["claude"].effort, "null")
 
-        # Empty agent ID rejected via parse_config directly (yaml_subset rejects empty keys).
         data = aerosmith.parse_yaml(to_yaml(base_config()))
         data["worker_models"] = {"default": {"": {"model": "m"}}}
         with self.assertRaises(aerosmith.ConfigError) as ctx:
             aerosmith.parse_config(data, self.home)
         self.assertIn("agent must be a non-empty string with no whitespace", str(ctx.exception))
 
-        # Empty worker_models: and worker_models.default: return {}.
         for tail in ("worker_models:\n", "worker_models:\n  default:\n"):
             parsed = aerosmith.parse_config(aerosmith.parse_yaml(to_yaml(base_config()) + "\n" + tail), self.home)
             self.assertEqual(parsed.worker_models, {})
@@ -1917,7 +1905,6 @@ class WorkerModels(unittest.TestCase):
         marker = "# worker_models:"
         block = example_text[example_text.index(marker):]
         uncommented = "\n".join(line[2:] for line in block.splitlines() if line.startswith("# "))
-        # Strip inline comment on the header line by relying on parse_yaml.
         example_models = parse_block(uncommented)
         self.assertEqual(example_models["claude"], aerosmith.ModelSpec(model="claude-opus-5-5", effort="high"))
         self.assertEqual(example_models["antigravity"], aerosmith.ModelSpec(model="gemini-helium-xhigh", effort=None))

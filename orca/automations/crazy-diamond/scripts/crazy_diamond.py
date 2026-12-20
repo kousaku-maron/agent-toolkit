@@ -3,6 +3,7 @@
 Python standard library only. Every script takes --home DIR (the bot home, default: the current
 directory) and reads <home>/config/automations/crazy-diamond.yaml.
 """
+from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime
@@ -87,11 +88,10 @@ class Config:
 
 @dataclasses.dataclass(frozen=True)
 class WorkerModels:
-    default: dict   # agent -> ModelSpec
-    by_event: dict  # kind (in KINDS) -> dict[agent -> ModelSpec]
+    default: dict[str, ModelSpec]
+    by_event: dict[str, dict[str, ModelSpec]]
 
     def override_for(self, agent, event_kinds):
-        """ModelSpec override for one agent and a sequence of event kinds, or None."""
         fallback = self.default.get(agent)
         if not event_kinds:
             return fallback
@@ -223,7 +223,6 @@ def parse_config(data, home):
 
 
 def parse_worker_models(value, problems):
-    """The worker_models section; appends to problems what is wrong with it."""
     if value is None:
         return WorkerModels(default={}, by_event={})
     if not isinstance(value, dict):
