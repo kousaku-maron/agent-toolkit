@@ -7,7 +7,7 @@ For a team that opens pull requests as drafts. pstack opens them ready for revie
 `draft-pr-gate.sh` is one PreToolUse hook for Claude Code, Codex and Antigravity. It blocks:
 
 - a shell command with `gh ... pr create` and no `--draft` (or `-d`), anywhere in a chain such as `make verify && gh pr create --fill`;
-- on Claude Code and Codex, an MCP pull-request create tool (a name ending in `create_pull_request` or `pull_request_create`) called without `"draft": true`.
+- an MCP pull-request create tool (a name ending in `create_pull_request` or `pull_request_create`) called without `"draft": true`, including Antigravity `call_mcp_tool` and eager `mcp_<server>_<tool>` calls.
 
 It does not see `gh api` calls to the pulls endpoint. Each harness also has its own gaps, listed under [Limits](#limits).
 
@@ -48,10 +48,10 @@ From the wrapper root:
 
    Then ask the agent in each harness to run `gh pr create --title t --body b` in a repository with no GitHub remote: the hook should block it before `gh` runs.
 
-The hook needs only `bash` and `awk`, and always exits 0: the decision travels on stdout.
+The hook needs only `bash` and `awk`, and always exits 0: the decision travels on stdout. It reads the call with `scripts/lib/gh-text.awk` from the installed `pstack-out-of-tree` (via `PSTACK_OUT_OF_TREE_DIR` or `~/.config/pstack-out-of-tree`), and denies calls that touch `gh` or PR-create MCP tools when that file is missing.
 
 ## Limits
 
 - **All:** it reads the command as text. A script that calls `gh pr create` inside it, or an alias, gets past it.
 - **Codex:** project hooks run only in a trusted project, after the hook is trusted in `/hooks`. Codex's docs say PreToolUse does not cover every tool path, and that a hook error lets the tool run. The command finds the hook through `git rev-parse --show-toplevel`, so launch Codex from the wrapper root, not from inside `./<repo>/`.
-- **Antigravity:** PreToolUse hooks are reported not to run at all under `--dangerously-skip-permissions`. On Antigravity this gate checks only shell commands, not pull requests opened through MCP tools. A maintainer checked the recipe in a live Antigravity CLI session, run by hand: plain `gh pr create` and `true && gh pr create` were blocked, and `--draft` passed. Antigravity's terms limit driving it from other tools, so `overlays/pstack-out-of-tree/tests/test-recipes.sh` covers it only with the JSON from its hook docs.
+- **Antigravity:** PreToolUse hooks are reported not to run at all under `--dangerously-skip-permissions`. The gate reads MCP tools called through `call_mcp_tool` or as eager `mcp_<server>_<tool>` tools, and [`antigravity-hooks.json`](./antigravity-hooks.json) wraps failures so errors exit as `deny` instead of failing open. A maintainer checked shell blocking in a live Antigravity CLI session, run by hand: plain `gh pr create` and `true && gh pr create` were blocked, and `--draft` passed. Antigravity's terms limit driving it from other tools, so `overlays/pstack-out-of-tree/tests/test-recipes.sh` covers it only with the JSON from its hook docs.

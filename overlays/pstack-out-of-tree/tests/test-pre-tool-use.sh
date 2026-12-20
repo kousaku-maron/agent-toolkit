@@ -172,6 +172,21 @@ ask() {
   BLOCK=mine decide "$1" "$3" "$2" "$input"
 }
 
+# Rule 1: Antigravity invoke_subagent must not use Workspace "share" or
+# "branch" from the wrapper repository (same boundary as WorktreeCreate).
+agy_subagent() { printf '{"toolCall":{"id":"t1","name":"invoke_subagent","args":%s},"stepIdx":3,"cwd":"%s"}' "$1" "$2"; }
+decide deny "Antigravity: invoke_subagent Workspace share at the wrapper root is denied" antigravity "$(agy_subagent '{"TypeName":"self","Role":"Worker","Prompt":"do x","Workspace":"share"}' "$W")"
+decide deny "Antigravity: invoke_subagent Workspace branch at the wrapper root is denied" antigravity "$(agy_subagent '{"TypeName":"self","Role":"Worker","Prompt":"do x","Workspace":"branch"}' "$W")"
+decide deny "Antigravity: invoke_subagent Workspace share from a wrapper subdirectory is denied" antigravity "$(agy_subagent '{"TypeName":"self","Role":"Worker","Prompt":"do x","Workspace":"share"}' "$W/guardrails")"
+out="$(agy_subagent '{"TypeName":"self","Role":"Worker","Prompt":"do x","Workspace":"share"}' "$W" | "$GATE" antigravity)"
+case "$out" in *'git -C ./app worktree add'*) pass "Antigravity: invoke_subagent deny reason names the team-repo worktree command" ;; *) fail "Antigravity: invoke_subagent deny reason names the team-repo worktree command (got $out)" ;; esac
+decide allow "Antigravity: invoke_subagent Workspace inherit at the wrapper root passes" antigravity "$(agy_subagent '{"TypeName":"self","Role":"Worker","Prompt":"do x","Workspace":"inherit"}' "$W")"
+decide allow "Antigravity: invoke_subagent without Workspace at the wrapper root passes" antigravity "$(agy_subagent '{"TypeName":"self","Role":"Worker","Prompt":"do x"}' "$W")"
+decide allow "Antigravity: invoke_subagent mentioning Workspace share in Prompt passes" antigravity "$(agy_subagent '{"TypeName":"self","Role":"Worker","Prompt":"Avoid \"Workspace\": \"share\" and guardrail-runner and gh pr create"}' "$W")"
+decide allow "Antigravity: invoke_subagent Workspace share inside the team repo passes" antigravity "$(agy_subagent '{"TypeName":"self","Role":"Worker","Prompt":"do x","Workspace":"share"}' "$W/app")"
+decide allow "Antigravity: invoke_subagent Workspace share in a task worktree passes" antigravity "$(agy_subagent '{"TypeName":"self","Role":"Worker","Prompt":"do x","Workspace":"share"}' "$W/worktrees/task")"
+decide allow "Antigravity: invoke_subagent Workspace share outside a wrapper passes" antigravity "$(agy_subagent '{"TypeName":"self","Role":"Worker","Prompt":"do x","Workspace":"share"}' "$SANDBOX/elsewhere")"
+
 # Rule 2: gh and git at the wrapper root mean the wrapper repository.
 expect deny claude "gh pr view at the wrapper root is denied" 'gh pr view' "$W"
 expect deny claude "gh pr checks at the root after a cd into the root is denied" 'cd app && cd .. && gh pr checks' "$W"
@@ -689,6 +704,11 @@ for spec in ".claude/settings.json:claude" ".codex/hooks.json:codex" ".agents/ho
     *) fail "$file fails closed without pstack-out-of-tree (exit $rc, got $out)" ;;
   esac
 done
+if grep -Fq 'invoke_subagent' "$W/.agents/hooks.json"; then
+  pass ".agents/hooks.json matcher includes invoke_subagent"
+else
+  fail ".agents/hooks.json matcher includes invoke_subagent"
+fi
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-pre-tool-use: $FAILURES failure(s)." >&2

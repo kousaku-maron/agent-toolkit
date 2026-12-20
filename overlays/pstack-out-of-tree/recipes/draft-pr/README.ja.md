@@ -7,7 +7,7 @@ PR を draft で作るチーム向けです。pstack は PR をレビュー可�
 `draft-pr-gate.sh` は、Claude Code・Codex・Antigravity の3つで使える PreToolUse hook です。次のものを止めます。
 
 - `--draft`（または `-d`）の無い `gh ... pr create` を含むシェルコマンド。`make verify && gh pr create --fill` のように、つないだコマンドの途中にあっても止めます。
-- Claude Code と Codex では、`"draft": true` を付けずに呼んだ MCP の PR 作成ツール（名前が `create_pull_request` か `pull_request_create` で終わるもの）。
+- `"draft": true` を付けずに呼んだ MCP の PR 作成ツール（名前が `create_pull_request` か `pull_request_create` で終わるもの）。Antigravity の `call_mcp_tool` と eager な `mcp_<server>_<tool>` も対象です。
 
 `gh api` で pulls のエンドポイントを直接呼ぶ場合は見えません。ハーネスごとの抜け穴は[制限](#制限)にまとめています。
 
@@ -48,10 +48,10 @@ wrapper のルートで実行します。
 
    そのあと、GitHub のリモートが無いリポジトリで、各ハーネスのエージェントに `gh pr create --title t --body b` を実行させてください。`gh` が動く前に hook が止めれば成功です。
 
-hook に必要なのは `bash` と `awk` だけです。終了コードは常に 0 で、判定は標準出力で伝えます。
+hook に必要なのは `bash` と `awk` だけです。終了コードは常に 0 で、判定は標準出力で伝えます。呼び出しの読み取りにはインストール済みの `pstack-out-of-tree`（`PSTACK_OUT_OF_TREE_DIR` または `~/.config/pstack-out-of-tree`）の `scripts/lib/gh-text.awk` を使い、そのファイルが無いときは `gh` や PR 作成 MCP ツールの呼び出しを拒否します。
 
 ## 制限
 
 - **共通：** コマンドを文字列として読んでいるだけです。スクリプトの中で `gh pr create` を呼ぶ場合や、エイリアスを使う場合はすり抜けます。
 - **Codex：** プロジェクトの hook は、信頼済みのプロジェクトで、かつ `/hooks` で hook を信頼したあとでしか動きません。Codex のドキュメントによると、PreToolUse はすべてのツールの経路を拾うわけではなく、hook がエラーになるとツールはそのまま実行されます。また、hook の場所を `git rev-parse --show-toplevel` で探すので、Codex は `./<repo>/` の中ではなく wrapper のルートから起動してください。
-- **Antigravity：** `--dangerously-skip-permissions` を付けると、PreToolUse の hook はまったく動かないと報告されています。Antigravity では、このゲートはシェルコマンドだけを確かめ、MCP ツールで開く PR は確かめません。メンテナーが Antigravity CLI の実際のセッションを手で動かして確かめました。`gh pr create` も `true && gh pr create` も止まり、`--draft` 付きは通りました。ただし Antigravity は規約で他のツールから動かすことを制限しているため、`overlays/pstack-out-of-tree/tests/test-recipes.sh` では hook のドキュメントにある JSON でしかテストしていません。
+- **Antigravity：** `--dangerously-skip-permissions` を付けると、PreToolUse の hook はまったく動かないと報告されています。`call_mcp_tool` と eager な `mcp_<server>_<tool>` の両方を読み、[`antigravity-hooks.json`](./antigravity-hooks.json) ではエラー時に fail-open にならないよう `deny` を返すラッパーを付けています。シェルコマンドの遮断はメンテナーが Antigravity CLI の実際のセッションを手で動かして確かめました。`gh pr create` も `true && gh pr create` も止まり、`--draft` 付きは通りました。ただし Antigravity は規約で他のツールから動かすことを制限しているため、`overlays/pstack-out-of-tree/tests/test-recipes.sh` では hook のドキュメントにある JSON でしかテストしていません。

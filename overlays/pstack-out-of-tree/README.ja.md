@@ -75,7 +75,7 @@ claude   # または codex など AGENTS.md 対応ハーネス
 | :--- | :--- | :--- | :--- |
 | Claude Code | `/plugin install pstack@pstack-claude` | 効く。`WorktreeCreate` も効く | 効く |
 | Codex | `codex plugin marketplace add michael-denyer/pstack-claude` のあと `codex plugin add pstack@pstack-claude` | `/hooks` で `.codex/hooks.json` を信頼すると効く。Codex の hook は人に聞けないので、マージと force push は拒否する | 効く |
-| Antigravity (`agy`) | `npx open-pstack --only agy` | 効く。シェルコマンドと MCP ツールの両方。`.agents/hooks.json` は `run_command`、`call_mcp_tool`（Antigravity が既定で MCP ツールを呼ぶ形）、名前に `pull_request`・`issue`・`pending_review` を含む eager な MCP ツールに一致する | 効く |
+| Antigravity (`agy`) | `npx open-pstack --only agy` | 効く。シェルコマンド・MCP ツール・`invoke_subagent`（ラッパー直下での `Workspace: "share"` / `"branch"`）が対象。`.agents/hooks.json` は `run_command`、`call_mcp_tool`（Antigravity が既定で MCP ツールを呼ぶ形）、名前に `pull_request`・`issue`・`pending_review` を含む eager な MCP ツール、`invoke_subagent` に一致する | 効く |
 | Grok Build（旧 Cursor） | ターミナル UI: `npx open-pstack --only grok`。デスクトップアプリ: `npx open-pstack --only skills`（`~/.agents/skills` にリンク） | プロジェクトの hook を信頼すると（`/hooks-trust`）効く。ターミナル UI は `.claude/settings.json` のゲートを、シェルコマンドと MCP ツールで動かす。タイムアウトは Grok の既定の5秒ではなく、その項目の600秒になる。デスクトップアプリも同じ項目を読み、シェルは確かめるが、MCP ツールは確かめない | 効く |
 | OpenCode 2 | `opencode plugin add 'github:michael-denyer/pstack-claude#main'` | 効く。プラグイン `.opencode/plugins/pstack-out-of-tree.js` が、シェルコマンドと MCP ツール（Code Mode の中も）を確かめる。OpenCode のプラグインは人に聞けないので、マージと force push は拒否する | 効く |
 

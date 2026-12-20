@@ -79,6 +79,59 @@ expect allow "Antigravity: other commands pass" "$(agy_input 'git status')"
 out="$(agy_input 'git status' | "$GATE")"
 if [[ "$out" == '{"decision":"allow"}' ]]; then echo "ok   - Antigravity: an allowed call prints an explicit allow"; else echo "FAIL - Antigravity: an allowed call prints an explicit allow (got '$out')"; FAILURES=$((FAILURES + 1)); fi
 
+# Antigravity: MCP pull-request tools need "draft": true (lazy object, lazy string, eager)
+expect deny "Antigravity call_mcp_tool: create without draft is blocked" '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"create_pull_request","Arguments":{"title":"x"}}},"cwd":"/w"}'
+expect deny "Antigravity call_mcp_tool: create with draft false is blocked" '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"create_pull_request","Arguments":{"title":"x","draft":false}}},"cwd":"/w"}'
+expect deny "Antigravity call_mcp_tool: draft true inside body string does not count" '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"create_pull_request","Arguments":{"title":"x","body":"example \"draft\": true"}}},"cwd":"/w"}'
+expect deny "Antigravity call_mcp_tool: draft as string true is blocked" '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"create_pull_request","Arguments":{"title":"x","draft":"true"}}},"cwd":"/w"}'
+expect allow "Antigravity call_mcp_tool: create with draft true passes" '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"create_pull_request","Arguments":{"title":"x","draft":true}}},"cwd":"/w"}'
+expect deny "Antigravity call_mcp_tool (string Arguments): create without draft is blocked" '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"create_pull_request","Arguments":"{\"title\":\"x\",\"draft\":false}"}},"cwd":"/w"}'
+expect allow "Antigravity call_mcp_tool (string Arguments): create with draft true passes" '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"create_pull_request","Arguments":"{\"title\":\"x\",\"draft\":true}"}},"cwd":"/w"}'
+expect allow "Antigravity call_mcp_tool: unrelated tool passes" '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"github","ToolName":"list_issues","Arguments":{"owner":"o","repo":"r"}}},"cwd":"/w"}'
+expect deny "Antigravity eager MCP: create without draft is blocked" '{"toolCall":{"name":"mcp_github_create_pull_request","args":{"title":"x"}},"cwd":"/w"}'
+expect deny "Antigravity eager MCP: create with draft false is blocked" '{"toolCall":{"name":"mcp_github_create_pull_request","args":{"title":"x","draft":false}}},"cwd":"/w"}'
+expect allow "Antigravity eager MCP: create with draft true passes" '{"toolCall":{"name":"mcp_github_create_pull_request","args":{"title":"x","draft":true}},"cwd":"/w"}'
+expect allow "Antigravity eager MCP: review tool passes" '{"toolCall":{"name":"mcp_github_create_pull_request_review","args":{"event":"APPROVE"}},"cwd":"/w"}'
+
+# A draft-pr copy fails closed when gh-text.awk is missing, and its
+# antigravity-hooks.json entry wraps failures and matches MCP tools.
+DRAFT_COPY="$TMP/draft-wrapper/guardrails/hooks/draft-pr-gate.sh"
+mkdir -p "${DRAFT_COPY%/*}"
+cp "$ROOT/recipes/draft-pr/draft-pr-gate.sh" "$DRAFT_COPY"
+GATE="$DRAFT_COPY"
+expect_reason "gh-text.awk" "draft-pr: a copy without pstack-out-of-tree blocks and names the missing file" "$(agy_input 'gh pr create --fill')"
+expect allow "draft-pr: a copy without pstack-out-of-tree still passes non-PR calls" "$(agy_input 'git status')"
+GATE="$ROOT/recipes/draft-pr/draft-pr-gate.sh"
+
+# Check both recipes' antigravity-hooks.json: MCP matcher, timeout >= 30, and
+# fail-closed command wrapper when the gate script is missing.
+for spec in "draft-pr:run_command|call_mcp_tool|mcp_.*(create_pull_request|pull_request_create)" "ja-pr:run_command|call_mcp_tool|mcp_.*(pull_request|issue|pending_review).*"; do
+  recipe="${spec%%:*}"
+  want_matcher="${spec#*:}"
+  hooks_file="$ROOT/recipes/$recipe/antigravity-hooks.json"
+  if grep -Fq "\"matcher\": \"$want_matcher\"" "$hooks_file"; then
+    echo "ok   - $recipe/antigravity-hooks.json matches shell and MCP tools"
+  else
+    echo "FAIL - $recipe/antigravity-hooks.json missing matcher '$want_matcher'"
+    FAILURES=$((FAILURES + 1))
+  fi
+  timeout_val="$(sed -n 's/^ *"timeout": \([0-9]*\).*$/\1/p' "$hooks_file")"
+  if [[ -n "$timeout_val" && "$timeout_val" -ge 30 ]]; then
+    echo "ok   - $recipe/antigravity-hooks.json timeout is $timeout_val (>= 30)"
+  else
+    echo "FAIL - $recipe/antigravity-hooks.json timeout is '$timeout_val' (want >= 30)"
+    FAILURES=$((FAILURES + 1))
+  fi
+  cmd="$(sed -n 's/^ *"command": "\(.*\)",\{0,1\}$/\1/p' "$hooks_file" | sed 's/\\"/"/g')"
+  empty_repo="$TMP/empty-$recipe"
+  mkdir -p "$empty_repo"
+  out="$(cd "$empty_repo" && sh -c "$cmd" 2>/dev/null <<<"$(agy_input 'gh pr create --fill')")" && rc=0 || rc=$?
+  case "$rc:$out" in
+    0:*'"decision":"deny"'*) echo "ok   - $recipe/antigravity-hooks.json fails closed when the gate script is missing" ;;
+    *) echo "FAIL - $recipe/antigravity-hooks.json fails closed when the gate script is missing (exit $rc, got '$out')"; FAILURES=$((FAILURES + 1)) ;;
+  esac
+done
+
 GATE="$ROOT/recipes/ja-pr/ja-pr-gate.sh"
 mkdir -p "$TMP/sub"
 printf '## Why\nログインに失敗する。\n' >"$TMP/ja.md"
