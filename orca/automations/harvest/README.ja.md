@@ -243,13 +243,13 @@ orca/automations/harvest/install.sh ~/.orca/bots/<bot> --bot "<ボットの名�
 ```
 
 - このフォルダの `skills/harvest/SKILL.md` を読ませる `<bot home>/skills/harvest/SKILL.md` を書き、`<bot home>/scripts/harvest` にこのフォルダの `scripts/` へのリンクを作る。
-- `<bot home>/config/harvest.yaml` がなければ、`config.example.yaml` をコピーする。
+- `<bot home>/config/automations/harvest.yaml` がなければ、`config.example.yaml` をコピーする。
 - `automation.json` と `prompt.md` から、Automation「Harvest」を無効の状態でボットに登録する。渡したタイムゾーンで 15 分ごとに動き、precheck の制限時間は 300 秒（トラッカーの呼び出しは毎回 Codex を起動する）、`--results-to none`。`--set schedule=<cron>` で時刻を変えられる。
 - 何度実行しても同じ結果になる。リンク以外のファイルがすでにある場所には書かない。ボットに同じ名前の Automation があれば、新しく足さずにそれを使う。オプションは[インストーラー](../../README.ja.md#automation-を入れる)にある。
 
 ## 設定
 
-`<bot home>/config/harvest.yaml` を編集する。各キーの説明は `config.example.yaml` のコメントにある。
+`<bot home>/config/automations/harvest.yaml` を編集する。各キーの説明は `config.example.yaml` のコメントにある。
 
 | 設定 | 既定 | 意味 |
 |---|---|---|
@@ -277,7 +277,7 @@ python3 scripts/harvest/precheck.py --home . --dry-run   # ずれを全部表示
 python3 scripts/harvest/precheck.py --home .             # baseline
 ```
 
-`--dry-run --config <file>` は、`config/harvest.yaml` の代わりにその config を読む。試し運転の config と並べて、本番の config を試すときに使う。その中のパス（フックのスキルと `state_dir`）は、変わらず home の中を指す。`ledger.py` とエージェントは `config/harvest.yaml` を読むので、`--config` を取るのはドライランだけ。
+`--dry-run --config <file>` は、`config/automations/harvest.yaml` の代わりにその config を読む。試し運転の config と並べて、本番の config を試すときに使う。その中のパス（フックのスキルと `state_dir`）は、変わらず home の中を指す。`ledger.py` とエージェントは `config/automations/harvest.yaml` を読むので、`--config` を取るのはドライランだけ。
 
 最初の本番の実行は、その時点のずれを全部「知らせ済み」として記録し、種類ごとの件数を表示し、誰も起こさない。それより後のずれだけがエージェントを起こす。
 
@@ -333,7 +333,7 @@ python3 scripts/harvest/precheck.py --home <bot home> --shadow
 
 - shadow 実行は通常の実行と同じように GitHub とトラッカーを読み、状態ディレクトリに `snapshot.jsonl` を書く。中身は今ある結びつきとずれ、その回の API 回数。
 - `pending.json` も `stop.json` も書かず、exit 0 で終わることもない。Automation の precheck にしてもエージェントを起こさない。止まったときは理由を出力し、そのコードで終わる。
-- `config/harvest.yaml` で専用の `state_dir`（`state/harvest-shadow` など）を与える。shadow 実行は通常の実行が使う状態ディレクトリを拒み、通常の実行は shadow 実行が使った状態ディレクトリを拒む。
+- `config/automations/harvest.yaml` で専用の `state_dir`（`state/harvest-shadow` など）を与える。shadow 実行は通常の実行が使う状態ディレクトリを拒み、通常の実行は shadow 実行が使った状態ディレクトリを拒む。
 - snapshot には、検索の外にあっても判断やチケットが名前を挙げる item（古い閉じた issue など）の結びつきも入る。
 - Automation には `--precheck-timeout 300 --precheck "<bot home>/scripts/harvest/precheck.py --home <bot home> --shadow"` で登録する。プロンプトは走らない。
 

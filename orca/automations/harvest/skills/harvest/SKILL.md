@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # harvest
 
-This runs in the bot's home (the folder that holds `config/harvest.yaml`). Below, `S` is `scripts/harvest`. Run every command from the home. Never change a ticket, an issue, or a PR yourself, except inside a hook skill the owner chose (see "3. Run hooks"). The precheck alone writes a ticket's status: on its own when `fix_status` says `auto`, or after the owner answers fix.
+This runs in the bot's home (the folder that holds `config/automations/harvest.yaml`). Below, `S` is `scripts/harvest`. Run every command from the home. Never change a ticket, an issue, or a PR yourself, except inside a hook skill the owner chose (see "3. Run hooks"). The precheck alone writes a ticket's status: on its own when `fix_status` says `auto`, or after the owner answers fix.
 
 ```bash
 python3 S/state.py show                       # pending, processing, stop, and the last run's counts
@@ -56,7 +56,7 @@ For each `hook_due` event:
 2. Read `skills/<hook.skill>/SKILL.md` in the home and follow it with the event as its input.
 3. End with `python3 S/ledger.py hook-done <run> '<result>'`, whatever happened. The result is JSON: `{"ok": true or false, "summary": "...", "link": {"item": "<item>", "ticket": "<ticket>"}, "draft": "...", "error": "..."}`, with only `ok` required. A `link` is recorded as the owner's link, so the drift it settles goes away on the next run.
 4. Update the case's Orca item. This step is safe to repeat: when the case has no open Orca item, an earlier run closed it, so add none, except for a `detect` hook that needs the owner (not `ok`, or `ok` with a `then`): then add one with `orca bot item add --title '<what the hook was for>' --done-means '<what closes it>' --link <subject>`.
-   - `ok` and the hook has a `then`: set Needs you with the `summary` and the `draft`, offer the `then` hook's `option` from `config/harvest.yaml` (following its `ask_hint` there the same way), and end the comment with a line `run: <run>`.
+   - `ok` and the hook has a `then`: set Needs you with the `summary` and the `draft`, offer the `then` hook's `option` from `config/automations/harvest.yaml` (following its `ask_hint` there the same way), and end the comment with a line `run: <run>`.
    - `ok` and no `then`: close the Orca item with `orca bot item done <n> --force --reason '<summary>'`.
    - not `ok`: set Needs you with the `error`, and for a `detect` hook the drift's line from "4. Ask the owner". harvest never runs this run again.
 

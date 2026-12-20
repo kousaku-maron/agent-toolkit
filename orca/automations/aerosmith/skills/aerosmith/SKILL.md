@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # aerosmith
 
-This runs in the bot's home (the folder that holds `config/aerosmith.yaml`). Below, `S` is `scripts/aerosmith`. Run every command from the home.
+This runs in the bot's home (the folder that holds `config/automations/aerosmith.yaml`). Below, `S` is `scripts/aerosmith`. Run every command from the home.
 
 ```bash
 python3 S/state.py show                       # current state: state.json (tickets, tasks, bundles), pending, stop

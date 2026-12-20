@@ -243,13 +243,13 @@ orca/automations/harvest/install.sh ~/.orca/bots/<bot> --bot "<bot name>" --set 
 ```
 
 - Writes `<bot home>/skills/harvest/SKILL.md`, which sends the agent to this folder's `skills/harvest/SKILL.md`, and links `<bot home>/scripts/harvest` to this folder's `scripts/`.
-- Copies `config.example.yaml` to `<bot home>/config/harvest.yaml` if that file does not exist.
+- Copies `config.example.yaml` to `<bot home>/config/automations/harvest.yaml` if that file does not exist.
 - Registers the Automation "Harvest" on the bot, disabled, from `automation.json` and `prompt.md`: every 15 minutes in the timezone you give, a 300-second precheck (each tracker call starts Codex), and `--results-to none`. `--set schedule=<cron>` changes the schedule.
 - Gives the same result however many times it runs. It never writes where a file other than its link already exists, and it reuses the bot's Automation of the same name instead of adding one. [The installer](../../README.md#install-an-automation) lists its options.
 
 ## Configuration
 
-Edit `<bot home>/config/harvest.yaml`. The comments in `config.example.yaml` explain each key.
+Edit `<bot home>/config/automations/harvest.yaml`. The comments in `config.example.yaml` explain each key.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -277,7 +277,7 @@ python3 scripts/harvest/precheck.py --home . --dry-run   # prints every drift an
 python3 scripts/harvest/precheck.py --home .             # the baseline
 ```
 
-`--dry-run --config <file>` reads that config in place of `config/harvest.yaml`, such as the production config beside a trial one. Paths in it, the hooks' skills and `state_dir`, are still in the home. Only a dry run takes `--config`, because `ledger.py` and the agent read `config/harvest.yaml`.
+`--dry-run --config <file>` reads that config in place of `config/automations/harvest.yaml`, such as the production config beside a trial one. Paths in it, the hooks' skills and `state_dir`, are still in the home. Only a dry run takes `--config`, because `ledger.py` and the agent read `config/automations/harvest.yaml`.
 
 The first real run records every drift there is now as already reported, prints the count per kind, and wakes nobody. Only drift after it wakes the agent.
 
@@ -333,7 +333,7 @@ python3 scripts/harvest/precheck.py --home <bot home> --shadow
 
 - A shadow run reads GitHub and the tracker like a normal run and writes `snapshot.jsonl` in the state dir: the links and the drift there is now, and the API counts of the run.
 - It never writes `pending.json` or `stop.json`, and it never exits 0, so used as the Automation's precheck it never wakes the agent. A stop is printed and exits with its code.
-- Give it its own `state_dir` in `config/harvest.yaml`, such as `state/harvest-shadow`. A shadow run refuses a state dir that live runs use, and a live run refuses one that shadow runs used.
+- Give it its own `state_dir` in `config/automations/harvest.yaml`, such as `state/harvest-shadow`. A shadow run refuses a state dir that live runs use, and a live run refuses one that shadow runs used.
 - The snapshot also has links of items outside the searches that a decision or a ticket names, such as old closed issues.
 - Register it as an Automation with `--precheck-timeout 300 --precheck "<bot home>/scripts/harvest/precheck.py --home <bot home> --shadow"`. The prompt never runs.
 

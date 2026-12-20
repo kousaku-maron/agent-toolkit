@@ -113,7 +113,7 @@ class BotHome(unittest.TestCase):
                         "tickets": [], "find": {}}
 
     def write_config(self, text=None):
-        path = os.path.join(self.home, "config", "harvest.yaml")
+        path = os.path.join(self.home, "config", "automations", "harvest.yaml")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(text if text is not None else to_yaml(self.config) + "\n")
@@ -2160,17 +2160,17 @@ class DetectTest(HookSteps, BotHome):
         self.due()
 
     def test_a_dry_run_reads_another_config_with_config(self):
-        other = os.path.join(self.home, "config", "production.yaml")
+        other = os.path.join(self.home, "config", "automations", "production.yaml")
         with open(other, "w", encoding="utf-8") as f:
             f.write(to_yaml(dict(self.config, hooks={})) + "\n")
         r = self.precheck("--dry-run", "--config", other)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(f"event notify {self.key}", r.stdout)  # no detect hook in that config
         self.assertNotIn("hook due", r.stdout)
-        r = self.precheck("--dry-run", "--config", os.path.join(self.home, "config", "none.yaml"))
+        r = self.precheck("--dry-run", "--config", os.path.join(self.home, "config", "automations", "none.yaml"))
         self.assertEqual(r.returncode, 10)
         self.assertIn("none.yaml is missing", r.stdout)
-        self.assertEqual(self.precheck("--config", other).returncode, 2)  # live runs read config/harvest.yaml only
+        self.assertEqual(self.precheck("--config", other).returncode, 2)  # live runs read config/automations/harvest.yaml only
         self.assertEqual(self.precheck("--shadow", "--config", other).returncode, 2)
         self.due()
 

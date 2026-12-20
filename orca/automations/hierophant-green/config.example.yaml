@@ -1,4 +1,4 @@
-# hierophant-green config. install.sh copies it to <bot home>/config/hierophant-green.yaml.
+# hierophant-green config. install.sh copies it to <bot home>/config/automations/hierophant-green.yaml.
 # Every value is an example. Replace each with your own.
 
 slack:

@@ -417,7 +417,7 @@ def install_automation(a, home, bot_name, given, ask, name=None, update=False):
         home.link(os.path.join(a.folder, "scripts"), os.path.join("scripts", a.name))
     example = os.path.join(a.folder, "config.example.yaml")
     if os.path.isfile(example):
-        home.seed(example, os.path.join("config", f"{a.name}.yaml"), " (edit it before the first run)")
+        home.seed(example, os.path.join("config", "automations", f"{a.name}.yaml"), " (edit it before the first run)")
 
     if cmd is None:
         home.say(kind, text)

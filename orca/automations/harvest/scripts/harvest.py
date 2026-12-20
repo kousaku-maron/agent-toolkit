@@ -1,7 +1,7 @@
 """Shared parts of harvest: config, state files, the gh runner, the tracker adapter runner, and URL parsing.
 
 Python standard library only. Every script takes --home DIR (the bot home, default: the current
-directory) and reads <home>/config/harvest.yaml.
+directory) and reads <home>/config/automations/harvest.yaml.
 """
 import dataclasses
 import datetime
@@ -17,7 +17,7 @@ SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib")))
 from yaml_subset import YamlError, parse_yaml  # noqa: E402
 
-CONFIG_REL = os.path.join("config", "harvest.yaml")
+CONFIG_REL = os.path.join("config", "automations", "harvest.yaml")
 DEFAULT_STATE_DIR = os.path.join("state", "harvest")
 BUNDLED_ADAPTER = os.path.join(SCRIPTS_DIR, "notion_adapter.py")
 
@@ -427,7 +427,7 @@ def parse_ignored_setters(raw, problems):
 
 
 def load_config(home, path=None):
-    """The config at `path`, by default <home>/config/harvest.yaml. Paths in it are relative to the home."""
+    """The config at `path`, by default <home>/config/automations/harvest.yaml. Paths in it are relative to the home."""
     path = path or os.path.join(home, CONFIG_REL)
     try:
         with open(path, encoding="utf-8") as f:

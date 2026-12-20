@@ -1,4 +1,4 @@
-# aerosmith config. install.sh copies it to <bot home>/config/aerosmith.yaml.
+# aerosmith config. install.sh copies it to <bot home>/config/automations/aerosmith.yaml.
 # Every value is an example. Replace each with your own.
 
 codex:

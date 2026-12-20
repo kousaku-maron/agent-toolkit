@@ -25,7 +25,7 @@ orca/automations/<名前>/install.sh ~/.orca/bots/<bot> --bot "<ボットの名�
 ```
 
 1. `automation.json` を検査し、ボットを探し、`orca automations list` でそのボットに同じ名前の Automation があるかを見る。入力が足りない、ボットがない、同じ名前の Automation が 2 つある、のどれかなら、何も変えずに止まる。
-2. `skills/` の各フォルダについて、`<bot home>/skills/<スキル>/SKILL.md` を本物のフォルダの中の本物のファイルとして書く。Orca が Bot に出すのはそういうスキルだけで、リンクは出さないため。このファイルはスキルの frontmatter を持ち、本文はこのチェックアウトにあるスキルの `SKILL.md` を読むようエージェントに伝える。スキルの本文の更新は pull だけで届く。`description` など frontmatter を変えたときは、`install.sh` をもう一度実行して書き直す。`scripts/` は `<bot home>/scripts/<名前>` にリンクする。`<bot home>/config/<名前>.yaml` がなければ `config.example.yaml` をコピーする。自分で書いたりリンクしたりしたものでないファイルは置き換えない。
+2. `skills/` の各フォルダについて、`<bot home>/skills/<スキル>/SKILL.md` を本物のフォルダの中の本物のファイルとして書く。Orca が Bot に出すのはそういうスキルだけで、リンクは出さないため。このファイルはスキルの frontmatter を持ち、本文はこのチェックアウトにあるスキルの `SKILL.md` を読むようエージェントに伝える。スキルの本文の更新は pull だけで届く。`description` など frontmatter を変えたときは、`install.sh` をもう一度実行して書き直す。`scripts/` は `<bot home>/scripts/<名前>` にリンクする。`<bot home>/config/automations/<名前>.yaml` がなければ `config.example.yaml` をコピーする。自分で書いたりリンクしたりしたものでないファイルは置き換えない。
 3. 同じ名前の Automation がなければ、`orca automations create --bot <bot> ... --disabled` で作る。precheck を手で確かめてから `orca automations edit <id> --enabled` で有効にする。
 4. あれば、それを使い、何も変えない。`automation.json` と違う設定を 1 つずつ表示する。
 

@@ -1,7 +1,7 @@
 """Shared parts of aerosmith: config, tickets, tasks and bundles, state files, GitHub, and the adapter runner.
 
 Python standard library only. Every script takes --home DIR (the bot home, default: the current
-directory) and reads <home>/config/aerosmith.yaml.
+directory) and reads <home>/config/automations/aerosmith.yaml.
 """
 import dataclasses
 import datetime
@@ -19,7 +19,7 @@ sys.path.insert(0, LIB_DIR)
 from notion_codex import normalize_id, normalize_user, property_values  # noqa: E402
 from yaml_subset import YamlError, parse_yaml  # noqa: E402
 
-CONFIG_REL = os.path.join("config", "aerosmith.yaml")
+CONFIG_REL = os.path.join("config", "automations", "aerosmith.yaml")
 DEFAULT_STATE_DIR = os.path.join("state", "aerosmith")
 BUNDLED_ADAPTER = os.path.join(SCRIPTS_DIR, "notion_codex_adapter.py")
 

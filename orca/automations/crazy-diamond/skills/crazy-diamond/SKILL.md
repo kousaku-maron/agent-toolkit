@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # crazy-diamond
 
-This runs in the bot's home (the folder that holds `config/crazy-diamond.yaml`). Below, `S` is `scripts/crazy-diamond`. Run every command from the home.
+This runs in the bot's home (the folder that holds `config/automations/crazy-diamond.yaml`). Below, `S` is `scripts/crazy-diamond`. Run every command from the home.
 
 ```bash
 python3 S/state.py show                       # current state

@@ -30,8 +30,8 @@ PROFILE_TEXT = json.dumps({"result": "User ID: UOWNER\nUsername: owner\nReal Nam
 
 def make_home(registered=True, expired=False):
     home = tempfile.mkdtemp()
-    os.makedirs(os.path.join(home, "config"))
-    with open(os.path.join(home, "config", "hierophant-green.yaml"), "w") as f:
+    os.makedirs(os.path.join(home, "config", "automations"))
+    with open(os.path.join(home, "config", "automations", "hierophant-green.yaml"), "w") as f:
         f.write('slack:\n  workspaces:\n    example.slack.com:\n      adapter: "codex"\n      link_name: "Example"\n'
 )
     if registered:

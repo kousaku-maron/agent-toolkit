@@ -42,14 +42,14 @@ class Home(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.home)
-        os.makedirs(os.path.join(self.home, "config"))
+        os.makedirs(os.path.join(self.home, "config", "automations"))
         self.fixture = os.path.join(self.home, "fixture.json")
         self.log = os.path.join(self.home, "calls.jsonl")
         self.config(max_active=5)
         self.threads({})
 
     def config(self, max_active, reply_to_owner="true"):
-        with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
+        with open(os.path.join(self.home, "config", "automations", "hierophant-green.yaml"), "w") as f:
             f.write(slack_config(os.path.join(HERE, "fake_slack.py")) + f'ignore_users:\n  - "{BOT}"\n'
                     f'reply_to_owner: "{reply_to_owner}"\n'
                     f'max_active: "{max_active}"\n')
@@ -332,7 +332,7 @@ sys.exit(subprocess.run([sys.executable, {os.path.join(HERE, "fake_slack.py")!r}
                         input=payload, text=True).returncode)
 """)
         os.chmod(bad, 0o755)
-        with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
+        with open(os.path.join(self.home, "config", "automations", "hierophant-green.yaml"), "w") as f:
             f.write(slack_config(bad))
         self.ok("register.py", "add", link(1))
         self.threads({ID: [PARENT, msg(1, ALICE, "question?")]})
@@ -351,7 +351,7 @@ print(json.dumps({{"user": "UOWNER"}} if sys.argv[-1] == "own_user" else
                  {{"messages": [], "next_cursor": "1700000000.000100"}}))
 """)
         os.chmod(stuck, 0o755)
-        with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
+        with open(os.path.join(self.home, "config", "automations", "hierophant-green.yaml"), "w") as f:
             f.write(slack_config(stuck))
         r = self.precheck()
         self.assertIn("does not move", r.stderr)
@@ -616,7 +616,7 @@ class Owner(Home):
         self.assertEqual(self.precheck().returncode, 0)
 
     def test_owner_ids_is_no_longer_a_setting(self):
-        with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "a") as f:
+        with open(os.path.join(self.home, "config", "automations", "hierophant-green.yaml"), "a") as f:
             f.write(f'owner_ids:\n  - "{OWNER}"\n')
         self.assertIn("owner_ids: unknown key", self.precheck().stderr)
 
@@ -624,7 +624,7 @@ class Owner(Home):
 class Config(Home):
     def test_a_malformed_config_or_state_is_a_problem_not_a_traceback(self):
         self.ok("register.py", "add", LINK)
-        path = os.path.join(self.home, "config", "hierophant-green.yaml")
+        path = os.path.join(self.home, "config", "automations", "hierophant-green.yaml")
         for text in ('slack: "codex"\n', 'slack:\n  adapter: "codex"\npoll: "5m"\n'):
             with open(path, "w") as f:
                 f.write(text)
@@ -677,7 +677,7 @@ class Polling(Home):
         self.assertEqual(self.reads(), 5)  # the aside made it busy again, though it wakes nobody: every run
 
     def test_the_intervals_come_from_the_config(self):
-        with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "a") as f:
+        with open(os.path.join(self.home, "config", "automations", "hierophant-green.yaml"), "a") as f:
             f.write('poll:\n  quiet_after: "10m"\n  quiet_every: "15m"\n')
         self.precheck()
         self.age(changed_at=6, read_at=1)
@@ -809,7 +809,7 @@ sys.exit(subprocess.run([sys.executable, {os.path.join(HERE, "fake_slack.py")!r}
         return path
 
     def two_workspaces(self):
-        with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
+        with open(os.path.join(self.home, "config", "automations", "hierophant-green.yaml"), "w") as f:
             f.write(f'slack:\n  workspaces:\n    example.slack.com:\n      adapter: "{os.path.join(HERE, "fake_slack.py")}"\n'
                     f'      link_name: "First"\n    other-ws.slack.com:\n      adapter: "{self.second}"\n'
                     '      link_name: "Second"\n')
@@ -836,7 +836,7 @@ sys.exit(subprocess.run([sys.executable, {os.path.join(HERE, "fake_slack.py")!r}
     def test_refuses_a_thread_in_a_workspace_the_config_does_not_name_and_says_what_to_add(self):
         r = self.run_script("register.py", "add", OTHER_LINK)
         self.assertEqual(r.returncode, 1)
-        for words in ("other-ws.slack.com", "config/hierophant-green.yaml", "workspaces", "adapter", "link_name"):
+        for words in ("other-ws.slack.com", "config/automations/hierophant-green.yaml", "workspaces", "adapter", "link_name"):
             self.assertIn(words, r.stderr)
         self.assertEqual(self.registered(), [])
 
@@ -858,7 +858,7 @@ sys.exit(subprocess.run([sys.executable, {os.path.join(HERE, "fake_slack.py")!r}
         self.assertEqual(sorted(self.state("owners.json").values()), [OWNER, OWNER])
 
     def test_a_config_with_no_workspace_or_the_old_single_link_is_a_problem(self):
-        path = os.path.join(self.home, "config", "hierophant-green.yaml")
+        path = os.path.join(self.home, "config", "automations", "hierophant-green.yaml")
         for text, words in (('max_active: "5"\n', "slack.workspaces: missing"),
                             ('slack:\n  adapter: "codex"\n', "slack.adapter: unknown key"),
                             ('slack:\n  workspaces:\n    example:\n      adapter: "codex"\n',
@@ -973,7 +973,7 @@ class Stops(Home):
         self.assertNotIn("stopped", self.state("progress.json")[ID])
 
     def test_a_workspace_dropped_from_the_config_stops_its_registrations(self):
-        with open(os.path.join(self.home, "config", "hierophant-green.yaml"), "w") as f:
+        with open(os.path.join(self.home, "config", "automations", "hierophant-green.yaml"), "w") as f:
             f.write(slack_config(os.path.join(HERE, "fake_slack.py"), "elsewhere.slack.com"))
         self.assertEqual(self.precheck().returncode, 0)
         self.assertIn("example.slack.com: no Slack link", self.state("pending.json")["stopped"][0]["reason"])
