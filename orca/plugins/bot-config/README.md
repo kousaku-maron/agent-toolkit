@@ -1,0 +1,73 @@
+# Bot Config
+
+> **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
+
+An Orca desktop sidebar plugin that inspects and edits bot `worker-models.yaml` files and supported automation `worker_models` blocks (`crazy-diamond` and `aerosmith`) through [`orca/lib/bot_config_api.py`](../../lib/bot_config_api.py).
+
+## Install and approve
+
+Validate the plugin folder first:
+
+```bash
+orca plugin validate orca/plugins/bot-config --json
+```
+
+Load it into the Orca desktop app as a development plugin:
+
+```bash
+orca plugin dev load orca/plugins/bot-config --json
+```
+
+Because this plugin uses `execution: "trusted-worker"` and requests `workspace:read`, `terminal:send`, `terminal:read`, and `settings:own`, the first load fails with `approval_required` (exit code `3`). Review the granted capabilities printed in `error.data`, then re-run the printed command with `--approve <fingerprint>`.
+
+After approval, open the sidebar panel:
+
+```bash
+orca plugin open local.bot-config --panel main
+```
+
+To generate editor typings locally (`.orca/` is git-ignored):
+
+```bash
+orca plugin types orca/plugins/bot-config
+```
+
+## Settings
+
+Configure these options under Settings -> Plugins -> Bot Config:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `workspaceName` | `agent-toolkit` | Workspace or project name used to run `orca/lib/bot_config_api.py`. If multiple workspaces match, switch between them in the panel. |
+| `botsRoot` | `""` | Optional `--bots-root` override on the target host. Leave empty to use `~/.orca/bots`. |
+
+## Usage
+
+All backend calls run one at a time through a temporary background terminal (`terminal.create` -> `terminal.read` -> `terminal.close` in `finally`). Payloads are passed as UTF-8 Base64 via `--payload-b64`, and responses are decoded from `--framed` Base64 output after stripping ANSI escapes and PTY line wraps.
+
+- **Worker models tab**:
+  - Edit global defaults (`_orca/worker-models.yaml`) with Select controls. Agents with `supportsEffort: true` show Model and Effort selects (hiding Effort when the chosen model has no efforts); agents with `supportsEffort: false` (`antigravity`) show only the flattened Model select. Existing values outside the catalog stay selectable with a warning badge.
+  - Edit per-bot overrides (`<bot>/config/worker-models.yaml`). Turning the override switch off previews and saves with `deleteWhenEmpty: true`.
+  - Inspect resolved effective values (`agent / model / effort / source`) for every bot.
+- **Automations tab**:
+  - Select a bot to list its `config/automations/*.yaml` files.
+  - Edit `default` on supported automations (`crazy-diamond`, `aerosmith`), and `by_event` entries on `crazy-diamond`. Other automations appear read-only.
+- **Preview before save**:
+  - Press the preview button to run `preview` and inspect the target path and unified diff.
+  - Press the save button to run `save` with optimistic SHA-256 locking and refresh from the returned snapshot. If the file changed externally, the panel shows a conflict notice and prompts you to reload.
+
+## Tests
+
+Run the pure logic suite directly with Node:
+
+```bash
+./orca/plugins/bot-config/tests/test-bot-config-plugin.sh
+```
+
+Run Orca's plugin checks on a host that ships the declarative plugin test runtime:
+
+```bash
+orca plugin validate orca/plugins/bot-config --json
+orca plugin test orca/plugins/bot-config --json
+orca plugin check orca/plugins/bot-config --json
+```

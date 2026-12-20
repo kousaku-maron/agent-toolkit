@@ -1,0 +1,48 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "bot-config",
+  "name": "Bot Config",
+  "version": "0.1.0",
+  "description": "Inspect and safely edit Orca bot worker-models.yaml and automation worker_models via bot_config_api.py.",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "terminal:send" },
+    { "kind": "terminal:read" },
+    { "kind": "settings:own" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "main",
+        "title": "Bot Config",
+        "icon": "bot",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "workspaceName",
+        "title": "Workspace name",
+        "description": "Workspace or project name used to run orca/lib/bot_config_api.py.",
+        "type": "string",
+        "default": "agent-toolkit",
+        "placeholder": "agent-toolkit"
+      },
+      {
+        "key": "botsRoot",
+        "title": "Bots root",
+        "description": "Override the bots root directory on the target host. Leave empty for ~/.orca/bots.",
+        "type": "string",
+        "default": "",
+        "placeholder": "~/.orca/bots"
+      }
+    ]
+  }
+}
