@@ -262,8 +262,8 @@ with_matcher() {
   awk -v m="$2" '/"matcher":/ { if (m != "") print "        \"matcher\": \"" m "\","; next } { print }' "$REPO_ROOT/wrapper-template/$1"
 }
 check "the templates match an MCP pull request" sh -c "grep -Fq '$CLAUDE_MATCHER' '$M/.claude/settings.json' && grep -Fq '$CODEX_MATCHER' '$M/.codex/hooks.json'"
-AGY_MATCHER='run_command|call_mcp_tool|mcp_.*(pull_request|issue|pending_review).*'
-check "the Antigravity template matches MCP calls" grep -Fq "$AGY_MATCHER" "$M/.agents/hooks.json"
+AGY_MATCHER='run_command|call_mcp_tool|mcp_.*(pull_request|issue|pending_review).*|invoke_subagent'
+check "the Antigravity template matches MCP and invoke_subagent calls" grep -Fq "$AGY_MATCHER" "$M/.agents/hooks.json"
 
 # matcher_case <exit code> <description> <file> <matcher>: installs over a <file>
 # edited by hand, which holds a recipe's entry with its own matcher first.
@@ -286,11 +286,13 @@ matcher_case 0 "a hand-edited hooks.json with the template's matcher passes" .co
 matcher_case 0 "a gate with no matcher passes" .claude/settings.json ''
 matcher_case 1 "a hand-edited .agents/hooks.json whose gate sees only run_command fails" .agents/hooks.json 'run_command'
 check "the report names the Antigravity matcher to set" grep -Fq "\"$AGY_MATCHER\"" "$SANDBOX/out29.txt"
-matcher_case 1 "an .agents/hooks.json gate that misses call_mcp_tool fails" .agents/hooks.json 'run_command|mcp_.*'
-matcher_case 1 "an .agents/hooks.json gate that misses eager MCP tools fails" .agents/hooks.json 'run_command|call_mcp_tool'
+matcher_case 1 "an .agents/hooks.json gate that misses call_mcp_tool fails" .agents/hooks.json 'run_command|mcp_.*|invoke_subagent'
+matcher_case 1 "an .agents/hooks.json gate that misses eager MCP tools fails" .agents/hooks.json 'run_command|call_mcp_tool|invoke_subagent'
+matcher_case 1 "an .agents/hooks.json gate that misses invoke_subagent fails" .agents/hooks.json 'run_command|call_mcp_tool|mcp_.*(pull_request|issue|pending_review).*'
+check "the report names invoke_subagent and the Antigravity matcher to set" sh -c "grep 'invoke_subagent Workspace modes' '$SANDBOX/out29.txt' | grep -Fq '\"$AGY_MATCHER\"'"
 matcher_case 0 "a hand-edited .agents/hooks.json with the template's matcher passes" .agents/hooks.json "$AGY_MATCHER"
-matcher_case 0 "an .agents/hooks.json gate with the documented MCP matcher passes" .agents/hooks.json 'run_command|call_mcp_tool|mcp_.*'
-matcher_case 0 "an .agents/hooks.json gate that names call_mcp_tool with \\w passes" .agents/hooks.json 'run_command|call_mcp_tool|mcp_\\\\w+'
+matcher_case 0 "an .agents/hooks.json gate with the documented MCP and invoke_subagent matcher passes" .agents/hooks.json 'run_command|call_mcp_tool|mcp_.*|invoke_subagent'
+matcher_case 0 "an .agents/hooks.json gate that names call_mcp_tool and invoke_subagent with \\w passes" .agents/hooks.json 'run_command|call_mcp_tool|invoke_subagent|mcp_\\\\w+'
 matcher_case 0 "a gate with the matcher * passes" .claude/settings.json '*'
 matcher_case 0 "a gate that lists the MCP tools by name passes" .claude/settings.json 'Bash|mcp__github__create_pull_request|mcp__github__update_pull_request|mcp__github__pull_request_review_write|mcp__github__issue_write|mcp__github__add_issue_comment|mcp__github__add_comment_to_pending_review'
 matcher_case 0 "a comma-separated list of the MCP tools passes" .claude/settings.json 'Bash, mcp__github__create_pull_request, mcp__github__update_pull_request, mcp__github__pull_request_review_write, mcp__github__issue_write, mcp__github__add_issue_comment, mcp__github__add_comment_to_pending_review'

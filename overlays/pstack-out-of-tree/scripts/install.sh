@@ -226,23 +226,29 @@ matcher_covers() {
     fi
     ! printf '%s\n' "$1" | grep -Eq -- "$m" 2>/dev/null || return 0
     [[ "$js" == 1 ]] || continue
-    case "$1:$m" in *pull_request*:*pull_request* | *issue*:*issue* | *pending_review:*pending_review* | call_mcp_tool:*call_mcp_tool*) return 0 ;; esac
+    case "$1:$m" in *pull_request*:*pull_request* | *issue*:*issue* | *pending_review:*pending_review* | call_mcp_tool:*call_mcp_tool* | invoke_subagent:*invoke_subagent*) return 0 ;; esac
   done
   return 1
 }
 
 # Antigravity names an MCP tool call_mcp_tool, or mcp_<server>_<tool> when the
 # server loads eagerly; Claude Code and Codex name it mcp__<server>__<tool>.
+# Antigravity also runs invoke_subagent through the gate to block wrapper
+# worktree modes.
 check_gate_matcher() {
-  local file="$1" src="$2" have tool prefix="mcp__github__" lazy="" match=""
-  [[ "$file" != */.agents/hooks.json ]] || { prefix="mcp_github_"; lazy="call_mcp_tool"; match="whole"; }
+  local file="$1" src="$2" have tool prefix="mcp__github__" extra="" match=""
+  [[ "$file" != */.agents/hooks.json ]] || { prefix="mcp_github_"; extra="call_mcp_tool invoke_subagent"; match="whole"; }
   gate_matchers "$src" | matcher_covers "${prefix}create_pull_request" "$match" || return 0
   have="$(gate_matchers "$file")"
   [[ -n "$have" ]] || return 0
-  for tool in $lazy "${prefix}"create_pull_request "${prefix}"update_pull_request "${prefix}"pull_request_review_write \
+  for tool in $extra "${prefix}"create_pull_request "${prefix}"update_pull_request "${prefix}"pull_request_review_write \
     "${prefix}"issue_write "${prefix}"add_issue_comment "${prefix}"add_comment_to_pending_review; do
     if ! printf '%s\n' "$have" | matcher_covers "$tool" "$match"; then
-      echo "SKIP: $file runs scripts/agent-hooks/pre-tool-use only for \"$(printf '%s' "$have" | tr '\n' ' ')\", so the gate never sees pull request and issue text sent through MCP tools. Set that entry's matcher to \"$(gate_matchers "$src")\" by hand." >&2
+      if [[ "$tool" == invoke_subagent ]]; then
+        echo "SKIP: $file runs scripts/agent-hooks/pre-tool-use only for \"$(printf '%s' "$have" | tr '\n' ' ')\", so the gate never sees invoke_subagent Workspace modes. Set that entry's matcher to \"$(gate_matchers "$src")\" by hand." >&2
+      else
+        echo "SKIP: $file runs scripts/agent-hooks/pre-tool-use only for \"$(printf '%s' "$have" | tr '\n' ' ')\", so the gate never sees pull request and issue text sent through MCP tools. Set that entry's matcher to \"$(gate_matchers "$src")\" by hand." >&2
+      fi
       SYNC_SKIPPED="1"
       return 0
     fi

@@ -56,6 +56,11 @@ actions="$(printf '%s' "$payload" | LC_ALL=C awk -v harness="$harness" -v pwd="$
     read_call(s, harness)
     cmd = CALL_CMD; dir = CWD
     if (CALL_TOOL ~ /^mcp__.*merge_pull_request$/) { printf "mcp-merge\t-\t-\t-\t-\t%s\n", dir; exit }
+    if (CALL_TOOL == "invoke_subagent") {
+      ws = jtopstr(CALL_INPUT, "Workspace")
+      if (ws == "share" || ws == "branch") printf "subagent-ws\t%s\t-\t-\t-\t%s\n", ws, dir
+      exit
+    }
     if (CALL_TOOL != "shell") exit
     gsub(/&&|\|\||;|\||\(|\)/, "\n", cmd)
     nseg = split(cmd, segs, "\n")
@@ -330,6 +335,12 @@ while IFS="$(printf '\t')" read -r kind a b ref base dir; do
   top="$(git -C "$real" rev-parse --show-toplevel 2>/dev/null)" && top="$(CDPATH='' cd -- "$top" && pwd -P)" || top=""
   is_wrapper=0
   [[ "$top" == "$wrapper" || ( -z "$top" && "$real" == "$wrapper" ) ]] && is_wrapper=1
+  if [[ "$kind" == "subagent-ws" ]]; then
+    if [[ "$is_wrapper" == 1 ]]; then
+      denies="${denies}invoke_subagent with Workspace \"$a\" here would branch or clone the pstack-out-of-tree wrapper repository, not ./${target_repo:-<repo>} (AGENTS.md rule 1). Create a worktree from the team repository with git -C ./${target_repo:-<repo>} worktree add ../worktrees/<task> -b <branch> <base> and pass its path with Workspace \"inherit\" (or omit Workspace). "
+    fi
+    continue
+  fi
   if [[ "$kind" == "push" ]]; then
     if [[ "$is_wrapper" == 1 ]]; then
       asks="${asks}This pushes the wrapper repository, not ./${target_repo:-<repo>}: git at the wrapper root means the wrapper (AGENTS.md rule 2). For product work use $in_repo push or push from the task worktree. "
