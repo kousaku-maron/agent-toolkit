@@ -269,8 +269,19 @@ fi
 # SKILL.md frontmatter sets disable-model-invocation: true. Skills under
 # orca/automations/ and .claude/skills/ stay out of scope: agents must load
 # those on their own.
+#
+# The mstack skills an agent may start on its own, one name per case pattern:
+# - x-read: the user pastes an X post URL and expects the agent to read it,
+#   without typing /x-read first. Its SKILL.md names when to use it.
+model_invoked_mstack_skill() {
+  case "$1" in
+    x-read) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 for f in "${FILES[@]}"; do
-  [[ "$f" =~ ^plugins/mstack/skills/[^/]+/SKILL\.md$ ]] || continue
+  [[ "$f" =~ ^plugins/mstack/skills/([^/]+)/SKILL\.md$ ]] || continue
+  model_invoked_mstack_skill "${BASH_REMATCH[1]}" && continue
   value="$(awk '
     NR == 1 && $0 != "---" { exit }
     NR == 1 { open = 1; next }
