@@ -1,10 +1,17 @@
 import { describe, test } from 'node:test'
 import * as assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
 import {
+  AGENT_TOOLKIT_NAME,
   EFFORT_UNSET_VALUE,
   FRAME_BEGIN,
   FRAME_END,
+  LOCAL_HOST_ID,
   buildApiCommand,
+  buildApiScriptPath,
   buildAutomationPayload,
   buildBotOverridePayload,
   buildCatalogModelOptions,
@@ -14,13 +21,15 @@ import {
   defaultSpecForAgent,
   encodeUtf8Base64,
   extractFramedPayload,
+  isBotFolderPath,
+  normalizeHostId,
   parseApiResult,
+  resolveHostTargets,
   runFramedCommand,
-  selectWorkspaces,
   shellQuote,
   shellQuotePath,
 } from './core.ts'
-import type { CatalogEntry, WorkspaceOption } from './protocol.ts'
+import type { CatalogEntry, ProjectEntry, WorkspaceOption } from './protocol.ts'
 
 function frame(value: unknown, wrapAt?: number): string {
   const b64 = encodeUtf8Base64(JSON.stringify(value))
@@ -82,14 +91,14 @@ describe('command construction and shell quoting', () => {
 
   test('buildApiCommand uses --framed, optional --bots-root, and --payload-b64', () => {
     const snap = buildApiCommand({
-      workspacePath: '/work/agent-toolkit/',
+      apiScriptPath: buildApiScriptPath('/work/agent-toolkit/'),
       subcommand: 'snapshot',
     })
     assert.equal(snap, "python3 '/work/agent-toolkit/orca/lib/bot_config_api.py' snapshot --framed")
 
     const payloadJson = JSON.stringify({ target: { kind: 'global_worker_models' }, note: "';id;#" })
     const preview = buildApiCommand({
-      workspacePath: "/work/o'reilly",
+      apiScriptPath: buildApiScriptPath("/work/o'reilly"),
       subcommand: 'preview',
       botsRoot: '~/bots dir',
       payloadJson,
@@ -98,6 +107,96 @@ describe('command construction and shell quoting', () => {
     assert.ok(preview.includes('--bots-root "$HOME"/\'bots dir\''))
     assert.ok(preview.includes(`--payload-b64 '${encodeUtf8Base64(payloadJson)}'`))
     assert.ok(!preview.includes('id;#'))
+  })
+
+  test('buildApiCommand emits single-line fallback resolver without literal frame markers', () => {
+    const cmd = buildApiCommand({
+      apiScriptPath: null,
+      subcommand: 'snapshot',
+      botsRoot: '~/custom bots',
+    })
+    assert.ok(!cmd.includes('\n'))
+    assert.ok(!cmd.includes(FRAME_BEGIN))
+    assert.ok(!cmd.includes(FRAME_END))
+    assert.ok(cmd.includes('pstack-out-of-tree'))
+    assert.ok(cmd.includes('--framed'))
+    assert.ok(cmd.includes('--bots-root "$HOME"/\'custom bots\''))
+  })
+
+  test('fallback resolver command resolves symlink and reports missing link as framed error', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-config-fallback-'))
+    const isolatedHome = path.join(tmpRoot, 'home')
+    const unrelatedCwd = path.join(tmpRoot, 'cwd')
+    const repoRoot = path.join(tmpRoot, 'repo')
+    const overlayDir = path.join(repoRoot, 'overlays', 'pstack-out-of-tree')
+    const apiDir = path.join(repoRoot, 'orca', 'lib')
+    const apiFile = path.join(apiDir, 'bot_config_api.py')
+    const configDir = path.join(isolatedHome, '.config')
+    const symlinkPath = path.join(configDir, 'pstack-out-of-tree')
+
+    try {
+      fs.mkdirSync(unrelatedCwd, { recursive: true })
+      fs.mkdirSync(overlayDir, { recursive: true })
+      fs.mkdirSync(apiDir, { recursive: true })
+      fs.mkdirSync(configDir, { recursive: true })
+      fs.writeFileSync(
+        apiFile,
+        [
+          'import base64, json, sys',
+          `print(${JSON.stringify(FRAME_BEGIN)})`,
+          'print(base64.b64encode(json.dumps({"ok": True, "argv": sys.argv}).encode("utf-8")).decode("ascii"))',
+          `print(${JSON.stringify(FRAME_END)})`,
+        ].join('\n'),
+        'utf-8',
+      )
+      fs.symlinkSync(overlayDir, symlinkPath)
+
+      const cmd = buildApiCommand({
+        apiScriptPath: null,
+        subcommand: 'snapshot',
+        botsRoot: '/tmp/sample-bots',
+      })
+      const okStdout = execFileSync('/bin/sh', ['-c', cmd], {
+        cwd: unrelatedCwd,
+        env: { ...process.env, HOME: isolatedHome },
+        encoding: 'utf-8',
+      })
+      const okParsed = extractFramedPayload(okStdout)
+      assert.equal(okParsed.status, 'ok')
+      if (okParsed.status === 'ok') {
+        assert.deepEqual(okParsed.data, {
+          ok: true,
+          argv: [fs.realpathSync(apiFile), 'snapshot', '--framed', '--bots-root', '/tmp/sample-bots'],
+        })
+      }
+
+      fs.unlinkSync(symlinkPath)
+      let missingStatus: number | undefined
+      let missingStdout = ''
+      try {
+        execFileSync('/bin/sh', ['-c', cmd], {
+          cwd: unrelatedCwd,
+          env: { ...process.env, HOME: isolatedHome },
+          encoding: 'utf-8',
+        })
+      } catch (err) {
+        const execErr = err as { status?: number; stdout?: string }
+        missingStatus = execErr.status
+        missingStdout = execErr.stdout ?? ''
+      }
+      assert.equal(missingStatus, 1)
+      const missingParsed = extractFramedPayload(missingStdout)
+      assert.equal(missingParsed.status, 'ok')
+      if (missingParsed.status === 'ok') {
+        const apiRes = parseApiResult<{ ok: true }>(missingParsed.data)
+        assert.equal(apiRes.ok, false)
+        if (!apiRes.ok) {
+          assert.equal(apiRes.code, 'api_script_not_found')
+        }
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
   })
 })
 
@@ -260,27 +359,150 @@ describe('runFramedCommand', () => {
   })
 })
 
-describe('selectWorkspaces', () => {
-  const workspaces: WorkspaceOption[] = [
-    { id: 'w1', name: 'main', project: 'agent-toolkit', path: '/a', branch: 'main', hostId: 'local' },
-    { id: 'w2', name: 'agent-toolkit', project: 'other', path: '/b', branch: 'dev', hostId: 'local' },
-    { id: 'w3', name: 'feat', project: 'unrelated', path: '/c', branch: 'feat', hostId: 'local' },
-  ]
+describe('resolveHostTargets', () => {
+  test('normalizes host ids and detects bot folder paths on POSIX and Windows', () => {
+    assert.equal(normalizeHostId(null), LOCAL_HOST_ID)
+    assert.equal(normalizeHostId(undefined), LOCAL_HOST_ID)
+    assert.equal(normalizeHostId('  '), LOCAL_HOST_ID)
+    assert.equal(normalizeHostId('ssh:prod'), 'ssh:prod')
 
-  test('matches project or name and respects requestedId', () => {
-    const auto = selectWorkspaces(workspaces, 'agent-toolkit')
-    assert.deepEqual(
-      auto.matches.map((w) => w.id),
-      ['w1', 'w2'],
-    )
-    assert.equal(auto.selected?.id, 'w1')
+    assert.equal(isBotFolderPath('/u/.orca/bots/alpha'), true)
+    assert.equal(isBotFolderPath('C:\\u\\.orca\\bots\\alpha'), true)
+    assert.equal(isBotFolderPath('/u/work/other'), false)
+  })
 
-    const switched = selectWorkspaces(workspaces, 'agent-toolkit', 'w2')
-    assert.equal(switched.selected?.id, 'w2')
+  test('resolves apiScriptPath from project.list and borrows bot folder when agent-toolkit workspace is closed', () => {
+    const workspaces: WorkspaceOption[] = [
+      { id: 'ws-app', name: 'app', project: 'app', path: '/srv/app', branch: 'main', hostId: 'ssh:box' },
+      { id: 'ws-bot', name: 'alpha', project: 'alpha', path: '/srv/.orca/bots/alpha', branch: null, hostId: 'ssh:box' },
+    ]
+    const projects: ProjectEntry[] = [
+      { id: 'p-tk', name: AGENT_TOOLKIT_NAME, path: '/srv/agent-toolkit/', hostId: 'ssh:box' },
+      { id: 'p-only', name: AGENT_TOOLKIT_NAME, path: '/other/agent-toolkit', hostId: 'ssh:closed' },
+    ]
+    const out = resolveHostTargets({ workspaces, projects })
+    assert.equal(out.hosts.length, 1)
+    assert.equal(out.selectedHostId, 'ssh:box')
+    assert.deepEqual(out.hosts[0], {
+      hostId: 'ssh:box',
+      isLocal: false,
+      runnerWorkspaceId: 'ws-bot',
+      apiScriptPath: '/srv/agent-toolkit/orca/lib/bot_config_api.py',
+      hasBotFolder: true,
+      hasAgentToolkit: true,
+    })
 
-    const missing = selectWorkspaces(workspaces, 'nope')
-    assert.deepEqual(missing.matches, [])
-    assert.equal(missing.selected, null)
+    const winOut = resolveHostTargets({
+      workspaces: [
+        { id: 'ws-other', name: 'other', project: null, path: 'C:\\work\\other', branch: null, hostId: null },
+        { id: 'ws-win-bot', name: 'bot', project: null, path: 'C:\\u\\.orca\\bots\\beta', branch: null, hostId: null },
+      ],
+      projects: [],
+    })
+    assert.equal(winOut.hosts[0]?.runnerWorkspaceId, 'ws-win-bot')
+    assert.equal(winOut.hosts[0]?.hasBotFolder, true)
+    assert.equal(winOut.hosts[0]?.apiScriptPath, null)
+  })
+
+  test('applies runner workspace and apiScriptPath priority orders', () => {
+    const workspaces: WorkspaceOption[] = [
+      { id: 'ws-first', name: 'first', project: 'other', path: '/work/first', branch: 'main', hostId: null },
+      { id: 'ws-bot', name: 'bot', project: 'bot', path: '/work/.orca/bots/alpha', branch: null, hostId: null },
+      { id: 'ws-tk', name: 'main', project: 'other', projectId: 'p-tk', path: '/work/tk-ws', branch: 'main', hostId: null },
+    ]
+    const projects: ProjectEntry[] = [
+      { id: 'p-tk', name: AGENT_TOOLKIT_NAME, path: '/work/tk-proj', hostId: 'local' },
+    ]
+
+    const fromProject = resolveHostTargets({ workspaces, projects })
+    assert.equal(fromProject.hosts[0]?.runnerWorkspaceId, 'ws-tk')
+    assert.equal(fromProject.hosts[0]?.apiScriptPath, '/work/tk-proj/orca/lib/bot_config_api.py')
+
+    const fromSetting = resolveHostTargets({
+      workspaces,
+      projects,
+      configuredApiScriptPath: '  /override/bot_config_api.py  ',
+    })
+    assert.equal(fromSetting.hosts[0]?.apiScriptPath, '/override/bot_config_api.py')
+
+    const fromWorkspace = resolveHostTargets({
+      workspaces,
+      projects: [{ id: 'p-tk', name: AGENT_TOOLKIT_NAME, path: '', hostId: 'local' }],
+    })
+    assert.equal(fromWorkspace.hosts[0]?.apiScriptPath, '/work/tk-ws/orca/lib/bot_config_api.py')
+
+    const fallback = resolveHostTargets({
+      workspaces: [workspaces[0]],
+      projects: [],
+    })
+    assert.equal(fallback.hosts[0]?.runnerWorkspaceId, 'ws-first')
+    assert.equal(fallback.hosts[0]?.apiScriptPath, null)
+  })
+
+  test('picks initial host across all priority ranks and handles empty input', () => {
+    assert.deepEqual(resolveHostTargets({ workspaces: [], projects: [] }), {
+      hosts: [],
+      selectedHostId: null,
+    })
+
+    const rank0Vs1 = resolveHostTargets({
+      workspaces: [
+        { id: 'l-bot', name: 'b', project: null, path: '/l/.orca/bots/a', branch: null, hostId: null },
+        { id: 'r-bot', name: 'b', project: null, path: '/r/.orca/bots/a', branch: null, hostId: 'ssh:r' },
+      ],
+      projects: [
+        { id: 'p-l', name: AGENT_TOOLKIT_NAME, path: '/l/tk', hostId: 'local' },
+        { id: 'p-r', name: AGENT_TOOLKIT_NAME, path: '/r/tk', hostId: 'ssh:r' },
+      ],
+    })
+    assert.equal(rank0Vs1.selectedHostId, 'ssh:r')
+
+    const rank1Vs2 = resolveHostTargets({
+      workspaces: [
+        { id: 'r-bot', name: 'b', project: null, path: '/r/.orca/bots/a', branch: null, hostId: 'ssh:r' },
+        { id: 'l-bot', name: 'b', project: null, path: '/l/.orca/bots/a', branch: null, hostId: 'local' },
+      ],
+      projects: [
+        { id: 'p-l', name: AGENT_TOOLKIT_NAME, path: '/l/tk', hostId: 'local' },
+      ],
+    })
+    assert.equal(rank1Vs2.selectedHostId, 'local')
+
+    const rank2Vs3 = resolveHostTargets({
+      workspaces: [
+        { id: 'r-tk', name: 'agent-toolkit', project: null, path: '/r/tk', branch: null, hostId: 'ssh:r' },
+        { id: 'l-bot', name: 'b', project: null, path: '/l/.orca/bots/a', branch: null, hostId: 'local' },
+      ],
+      projects: [],
+    })
+    assert.equal(rank2Vs3.selectedHostId, 'local')
+
+    const rank3Vs4 = resolveHostTargets({
+      workspaces: [
+        { id: 'l-tk', name: 'agent-toolkit', project: null, path: '/l/tk', branch: null, hostId: 'local' },
+        { id: 'r-tk', name: 'agent-toolkit', project: null, path: '/r/tk', branch: null, hostId: 'ssh:r' },
+      ],
+      projects: [],
+    })
+    assert.equal(rank3Vs4.selectedHostId, 'ssh:r')
+
+    const rank4Vs5 = resolveHostTargets({
+      workspaces: [
+        { id: 'r-other', name: 'app', project: null, path: '/r/app', branch: null, hostId: 'ssh:r' },
+        { id: 'l-tk', name: 'agent-toolkit', project: null, path: '/l/tk', branch: null, hostId: 'local' },
+      ],
+      projects: [],
+    })
+    assert.equal(rank4Vs5.selectedHostId, 'local')
+
+    const rank5TieBreak = resolveHostTargets({
+      workspaces: [
+        { id: 'h1', name: 'app1', project: null, path: '/1', branch: null, hostId: 'ssh:one' },
+        { id: 'h2', name: 'app2', project: null, path: '/2', branch: null, hostId: 'ssh:two' },
+      ],
+      projects: [],
+    })
+    assert.equal(rank5TieBreak.selectedHostId, 'ssh:one')
   })
 })
 

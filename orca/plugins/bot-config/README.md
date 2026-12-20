@@ -38,8 +38,19 @@ Configure these options under Settings -> Plugins -> Bot Config:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `workspaceName` | `agent-toolkit` | Workspace or project name used to run `orca/lib/bot_config_api.py`. If multiple workspaces match, switch between them in the panel. |
+| `apiScriptPath` | `""` | Optional override for the `bot_config_api.py` path on the target host. Leave empty to resolve automatically. |
 | `botsRoot` | `""` | Optional `--bots-root` override on the target host. Leave empty to use `~/.orca/bots`. |
+
+## Automatic host and script resolution
+
+The plugin groups open workspaces from `workspace.list()` by host (treating empty or `null` `hostId` as `local`) and combines them with `project.list()`. Hosts that only appear in `project.list()` with no open workspace are skipped because `terminal.create` needs a `workspaceId`.
+
+On each host:
+- **Runner workspace priority**: (1) an open `agent-toolkit` workspace (matched by `project`, `name`, or `projectId`), (2) an open bot-folder workspace (`/.orca/bots/` or `\.orca\bots\`), (3) the first open workspace on that host.
+- **`bot_config_api.py` path priority**: (1) `apiScriptPath` from plugin settings, (2) an `agent-toolkit` project path on the same host, (3) an `agent-toolkit` workspace path on the same host, (4) a runtime symlink fallback walking parent directories from `$HOME/.config/pstack-out-of-tree`.
+- **Default target host priority**: (1) remote host with a bot folder and resolved script path, (2) local host with a bot folder and resolved script path, (3) any host with a bot folder, (4) remote host with `agent-toolkit`, (5) local host with `agent-toolkit`, (6) any remaining host.
+
+When only one host has open workspaces, the server selector stays hidden. When two or more hosts are available, the panel shows a target server selector to switch between them.
 
 ## Usage
 

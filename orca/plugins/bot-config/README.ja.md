@@ -38,8 +38,19 @@ Settings → Plugins → Bot Config から設定できる。
 
 | キー | 既定値 | 意味 |
 |---|---|---|
-| `workspaceName` | `agent-toolkit` | `orca/lib/bot_config_api.py` を実行するワークスペース名またはプロジェクト名。複数一致したときはパネル上で切り替えられる。 |
+| `apiScriptPath` | `""` | 対象ホスト上の `bot_config_api.py` パスの上書き。空なら自動解決する。 |
 | `botsRoot` | `""` | 対象ホスト上の `--bots-root` 上書き。空なら `~/.orca/bots` を使う。 |
+
+## ホストとスクリプトの自動解決
+
+プラグインは `workspace.list()` の開いているワークスペースをホストごとにまとめ（空や `null` の `hostId` は `local` として扱う）、`project.list()` と突き合わせる。`terminal.create` には `workspaceId` が必要なため、開いているワークスペースがないホストは候補から外す。
+
+各ホストでの優先順位:
+- **実行ワークスペース**: (1) 開いている `agent-toolkit` ワークスペース（`project` / `name` / `projectId` で判定）、(2) 開いている Bot フォルダのワークスペース（`/.orca/bots/` または `\.orca\bots\`）、(3) そのホストで最初のワークスペース。
+- **`bot_config_api.py` のパス**: (1) 設定の `apiScriptPath`、(2) 同じホストの `agent-toolkit` プロジェクトのパス、(3) 同じホストの `agent-toolkit` ワークスペースのパス、(4) 実行時に `$HOME/.config/pstack-out-of-tree` の実体から親ディレクトリを遡って探すフォールバック。
+- **初期選択ホスト**: (1) Bot フォルダとスクリプトパスを持つリモートホスト、(2) Bot フォルダとスクリプトパスを持つローカルホスト、(3) Bot フォルダを持つホスト、(4) `agent-toolkit` を持つリモートホスト、(5) `agent-toolkit` を持つローカルホスト、(6) その他のホスト。
+
+開いているワークスペースを持つホストが 1 つだけのときはサーバー選択欄を表示しない。2 つ以上あるときだけ **対象サーバー** の Select を表示して切り替えられる。
 
 ## 使い方
 

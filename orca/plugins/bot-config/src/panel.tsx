@@ -37,10 +37,10 @@ import type {
   BotRecord,
   EffectiveResolution,
   EditPayload,
+  HostOption,
   ModelSpec,
   PreviewResult,
   Snapshot,
-  WorkspaceOption,
 } from './protocol.ts'
 import {
   EFFORT_UNSET_VALUE,
@@ -75,9 +75,8 @@ const phaseAtom = atom<PanelPhase>('idle')
 const errorAtom = atom<PanelError | null>(null)
 const noticeAtom = atom<string | null>(null)
 
-const workspacesAtom = atom<WorkspaceOption[]>([])
-const configuredWorkspaceNameAtom = atom<string>('agent-toolkit')
-const selectedWorkspaceIdAtom = atom<string>('')
+const hostsAtom = atom<HostOption[]>([])
+const selectedHostIdAtom = atom<string>('')
 const snapshotAtom = atom<Snapshot | null>(null)
 
 const activeTabAtom = atom('activeTab', 'workers')
@@ -239,7 +238,7 @@ function updateAutomationDraft(
   })
 }
 
-async function loadSnapshot(workspaceIdOverride?: string): Promise<void> {
+async function loadSnapshot(hostIdOverride?: string): Promise<void> {
   if (read(busyAtom)) {
     return
   }
@@ -248,30 +247,29 @@ async function loadSnapshot(workspaceIdOverride?: string): Promise<void> {
   set(noticeAtom, null)
   set(previewAtom, null)
   try {
-    let targetWorkspaceId = workspaceIdOverride ?? ''
-    if (!targetWorkspaceId) {
-      const previousWorkspaceId = read(selectedWorkspaceIdAtom)
-      const wsInfo = await plugin.request('botConfig.listWorkspaces', undefined, {
+    let targetHostId = hostIdOverride ?? ''
+    if (!targetHostId) {
+      const previousHostId = read(selectedHostIdAtom)
+      const hostInfo = await plugin.request('botConfig.listHosts', undefined, {
         timeoutMs: REQUEST_TIMEOUT_MS,
       })
-      set(workspacesAtom, wsInfo.workspaces)
-      set(configuredWorkspaceNameAtom, wsInfo.configuredWorkspaceName)
+      set(hostsAtom, hostInfo.hosts)
       const keepPrevious =
-        previousWorkspaceId !== '' &&
-        wsInfo.workspaces.some((ws) => ws.id === previousWorkspaceId)
-      targetWorkspaceId = keepPrevious ? previousWorkspaceId : (wsInfo.selectedWorkspaceId ?? '')
-      set(selectedWorkspaceIdAtom, targetWorkspaceId)
-      if (!targetWorkspaceId) {
+        previousHostId !== '' &&
+        hostInfo.hosts.some((host) => host.hostId === previousHostId)
+      targetHostId = keepPrevious ? previousHostId : (hostInfo.selectedHostId ?? '')
+      set(selectedHostIdAtom, targetHostId)
+      if (!targetHostId) {
         set(errorAtom, {
           kind: 'connection',
-          message: UI.noWorkspaceMatch(wsInfo.configuredWorkspaceName),
+          message: UI.noHostAvailable,
         })
         return
       }
     }
     const res = await plugin.request(
       'botConfig.snapshot',
-      { workspaceId: targetWorkspaceId },
+      { hostId: targetHostId },
       { timeoutMs: REQUEST_TIMEOUT_MS },
     )
     if (!res.ok) {
@@ -291,9 +289,9 @@ async function requestPreview(payload: EditPayload): Promise<void> {
   if (read(busyAtom)) {
     return
   }
-  const workspaceId = read(selectedWorkspaceIdAtom)
-  if (!workspaceId) {
-    set(errorAtom, { kind: 'connection', message: UI.noWorkspaceMatch(read(configuredWorkspaceNameAtom)) })
+  const hostId = read(selectedHostIdAtom)
+  if (!hostId) {
+    set(errorAtom, { kind: 'connection', message: UI.noHostAvailable })
     return
   }
   set(phaseAtom, 'previewing')
@@ -302,7 +300,7 @@ async function requestPreview(payload: EditPayload): Promise<void> {
   try {
     const res = await plugin.request(
       'botConfig.preview',
-      { workspaceId, payload },
+      { hostId, payload },
       { timeoutMs: REQUEST_TIMEOUT_MS },
     )
     if (!res.ok) {
@@ -325,9 +323,9 @@ async function confirmSave(): Promise<void> {
   if (!pending || read(busyAtom)) {
     return
   }
-  const workspaceId = read(selectedWorkspaceIdAtom)
-  if (!workspaceId) {
-    set(errorAtom, { kind: 'connection', message: UI.noWorkspaceMatch(read(configuredWorkspaceNameAtom)) })
+  const hostId = read(selectedHostIdAtom)
+  if (!hostId) {
+    set(errorAtom, { kind: 'connection', message: UI.noHostAvailable })
     return
   }
   set(phaseAtom, 'saving')
@@ -336,7 +334,7 @@ async function confirmSave(): Promise<void> {
   try {
     const res = await plugin.request(
       'botConfig.save',
-      { workspaceId, payload: pending.payload },
+      { hostId, payload: pending.payload },
       { timeoutMs: REQUEST_TIMEOUT_MS },
     )
     if (!res.ok) {
@@ -1072,8 +1070,8 @@ export default function BotConfigPanel() {
   const busy = read(busyAtom)
   const error = read(errorAtom)
   const notice = read(noticeAtom)
-  const workspaces = read(workspacesAtom)
-  const selectedWorkspaceId = read(selectedWorkspaceIdAtom)
+  const hosts = read(hostsAtom)
+  const selectedHostId = read(selectedHostIdAtom)
   const snapshot = read(snapshotAtom)
   const activeTab = read(activeTabAtom)
   const preview = read(previewAtom)
@@ -1109,20 +1107,20 @@ export default function BotConfigPanel() {
         />
       </Row>
 
-      {workspaces.length > 1 || (workspaces.length > 0 && !selectedWorkspaceId) ? (
-        <Field label={UI.workspaceLabel}>
+      {hosts.length >= 2 ? (
+        <Field label={UI.hostLabel}>
           <Select
-            label={UI.workspaceLabel}
+            label={UI.hostLabel}
             labelHidden
-            value={selectedWorkspaceId}
-            placeholder={UI.workspacePlaceholder}
-            options={workspaces.map((ws) => ({
-              value: ws.id,
-              label: ws.project ? `${ws.project} / ${ws.name}` : ws.name,
+            value={selectedHostId}
+            placeholder={UI.hostPlaceholder}
+            options={hosts.map((host) => ({
+              value: host.hostId,
+              label: host.isLocal ? UI.localHostLabel : host.hostId,
             }))}
             disabled={busy}
             onChange={(val) => {
-              set(selectedWorkspaceIdAtom, val)
+              set(selectedHostIdAtom, val)
               void loadSnapshot(val)
             }}
           />

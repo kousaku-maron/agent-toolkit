@@ -6,7 +6,7 @@
   "version": "0.1.0",
   "description": "Inspect and safely edit Orca bot worker-models.yaml and automation worker_models via bot_config_api.py.",
   "engines": {
-    "orca": ">=1.4.259"
+    "orca": ">=1.4.276"
   },
   "pluginApi": 1,
   "main": "src/worker.ts",
@@ -28,12 +28,12 @@
     ],
     "settings": [
       {
-        "key": "workspaceName",
-        "title": "Workspace name",
-        "description": "Workspace or project name used to run orca/lib/bot_config_api.py.",
+        "key": "apiScriptPath",
+        "title": "API script path",
+        "description": "Override the path to bot_config_api.py on the target host. Leave empty to resolve automatically.",
         "type": "string",
-        "default": "agent-toolkit",
-        "placeholder": "agent-toolkit"
+        "default": "",
+        "placeholder": ""
       },
       {
         "key": "botsRoot",

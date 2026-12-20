@@ -1,19 +1,18 @@
 import { defineCheck } from 'orca/testing'
-import type { ListWorkspacesOutput, Snapshot } from './protocol.ts'
+import type { ListHostsOutput, Snapshot } from './protocol.ts'
 
-const sampleWorkspaces: ListWorkspacesOutput = {
-  workspaces: [
+const sampleHosts: ListHostsOutput = {
+  hosts: [
     {
-      id: 'ws-1',
-      name: 'main',
-      project: 'agent-toolkit',
-      path: '/workspace/agent-toolkit',
-      branch: 'main',
       hostId: 'local',
+      isLocal: true,
+      runnerWorkspaceId: 'ws-1',
+      apiScriptPath: '/workspace/agent-toolkit/orca/lib/bot_config_api.py',
+      hasBotFolder: true,
+      hasAgentToolkit: true,
     },
   ],
-  selectedWorkspaceId: 'ws-1',
-  configuredWorkspaceName: 'agent-toolkit',
+  selectedHostId: 'local',
 }
 
 const sampleSnapshot: Snapshot = {
@@ -115,7 +114,7 @@ const sampleSnapshot: Snapshot = {
 export default defineCheck({
   empty: {
     requests: {
-      'botConfig.listWorkspaces': () => sampleWorkspaces,
+      'botConfig.listHosts': () => sampleHosts,
       'botConfig.snapshot': () => ({
         ok: true,
         botsRoot: '/workspace/bots',
@@ -134,13 +133,13 @@ export default defineCheck({
   },
   loaded: {
     requests: {
-      'botConfig.listWorkspaces': () => sampleWorkspaces,
+      'botConfig.listHosts': () => sampleHosts,
       'botConfig.snapshot': () => sampleSnapshot,
     },
   },
   conflict: {
     requests: {
-      'botConfig.listWorkspaces': () => sampleWorkspaces,
+      'botConfig.listHosts': () => sampleHosts,
       'botConfig.snapshot': () => ({
         ok: false,
         code: 'conflict',
