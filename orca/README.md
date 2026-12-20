@@ -81,13 +81,19 @@ Put top-level coding agent IDs in `<bots_root>/_orca/worker-models.yaml` and `<b
 ```yaml
 antigravity:
   model: gemini-helium-xhigh
+  fallbacks:
+    - claude-opus-5-5-high
+    - claude-sonnet-5-5-high
+  min_remaining_percent: 5
 
 claude:
   model: claude-opus-5-5
   effort: high
 ```
 
-Each agent entry accepts only `model` and `effort`. `model` is required and must be a non-empty string. `effort` is optional. Omit `effort` when you do not want to pass it, because `effort:` or an empty string fails validation. Because `yaml_subset.py` reads bare words as strings, do not write `effort: null`.
+Each agent entry accepts `model`, `effort`, `fallbacks`, and `min_remaining_percent`. `model` is required and must be a non-empty string. `effort` is optional. Omit `effort` when you do not want to pass it, because `effort:` or an empty string fails validation. Because `yaml_subset.py` reads bare words as strings, do not write `effort: null`.
+
+`fallbacks` and `min_remaining_percent` are supported only for `antigravity`. `fallbacks` is a non-empty list of unique fallback model IDs (block `- item` or inline `[a, b]`), none equal to `model`. `min_remaining_percent` requires `fallbacks` and must be an integer from `0` to `100` (default `5`). When `fallbacks` is set and the primary model belongs to a known quota group (`gemini-*` -> `Gemini Models`, `claude-*`/`gpt-*` -> `Claude and GPT models`), `worker_model.py` runs `agy usage --json` (overridable via `AGY_CLI_COMMAND`, 5s timeout) and takes the lowest `remaining_fraction` bucket in each group. It evaluates `[model, *fallbacks]` in order, selecting the first candidate whose group has at least `min_remaining_percent` remaining (or whose prefix is not in a known group). If every known candidate is below the threshold, it picks the highest remaining percent (ties keep the earliest candidate). Missing CLI, errors, timeouts, invalid JSON, or missing primary quota group fail open and keep `model`. When a fallback is chosen, `--format json` adds `"fallback_used": true` and `"primary_model"`.
 
 Resolution checks these layers in order and returns the first match:
 
@@ -96,7 +102,7 @@ Resolution checks these layers in order and returns the first match:
 3. `<bots_root>/_orca/worker-models.yaml` (`global`)
 4. Agent ID only, with `model` and `effort` unset (`default`)
 
-The winning layer replaces `model` and `effort` as one set. It never inherits `effort` from a lower layer. Every existing YAML file is loaded and validated on each call, so a broken lower file fails even when a higher layer matches. Missing, empty, and comment-only files are skipped.
+The winning layer replaces `model`, `effort`, `fallbacks`, and `min_remaining_percent` as one set. It never inherits fields from a lower layer. Every existing YAML file is loaded and validated on each call, so a broken lower file fails even when a higher layer matches. Missing, empty, and comment-only files are skipped.
 
 ```bash
 python3 orca/lib/worker_model.py --home <bot_home> --format shell
@@ -109,6 +115,7 @@ python3 orca/lib/worker_model.py --home <bot_home> --format shell
 | `--agent ID` | `agent` in `<home>/bot.json` | Coding agent ID |
 | `--override-model ID` | none | Override model ID |
 | `--override-effort LEVEL` | none | Override reasoning effort. Requires `--override-model` |
+| `--no-quota-check` | off | Skip calling `agy usage --json` and keep the primary model |
 | `--format shell\|args\|json` | `shell` | Print shell-quoted flags, one argument per line, or JSON |
 
 From Python, import `resolve_worker_model` and `format_worker_start_args`:
@@ -132,7 +139,7 @@ python3 orca/lib/bot_config_api.py save --bots-root <bots_root> [--orca-cmd <cmd
 
 | Subcommand | Does |
 |---|---|
-| `snapshot` | Reads `_orca/worker-models.yaml`, every bot directory with `bot.json`, `config/automations/*.yaml`, effective resolutions, and model catalogs from `orca agent models --agent <id> --json`. For `antigravity`, it expands each effort variant into a flat `<model>-<effort>` entry with `supportsEffort: false`. |
+| `snapshot` | Reads `_orca/worker-models.yaml`, every bot directory with `bot.json`, `config/automations/*.yaml`, effective resolutions (without calling `agy usage`), and model catalogs from `orca agent models --agent <id> --json`. For `antigravity`, it expands each effort variant into a flat `<model>-<effort>` entry with `supportsEffort: false`, and exposes configured `fallbacks` and `minRemainingPercent` on agent entries and `effective` objects (omitted when unset). |
 | `preview` | Validates a payload and returns a unified diff without writing any file. |
 | `save` | Validates a payload, writes through a temporary file with `fsync` and `os.replace` (or unlinks when deleting), and returns the updated snapshot. |
 
@@ -144,7 +151,7 @@ Pass `--framed` to wrap the UTF-8 Base64-encoded JSON output between `<<<ORCA_BO
 | `bot_worker_models` | `<bots_root>/<botDir>/config/worker-models.yaml` | `expectedSha256`, `agents`, optional `deleteWhenEmpty` |
 | `automation_worker_models` | `<bots_root>/<botDir>/config/automations/<automation>.yaml` | `expectedSha256`, `workerModels` |
 
-Every edit requires `expectedSha256` (`null` when expecting the file to be absent). A SHA-256 mismatch returns `ok: false` with `code: "conflict"` and writes nothing. Path traversal, symlink escapes outside `--bots-root`, `effort` on `antigravity`, and YAML or parser errors return `ok: false` with `code: "validation_error"` and write nothing. Editing `automation_worker_models` updates, inserts, or removes only the top-level `worker_models:` block and preserves other keys and comments.
+Every edit requires `expectedSha256` (`null` when expecting the file to be absent). A SHA-256 mismatch returns `ok: false` with `code: "conflict"` and writes nothing. In JSON payloads, `antigravity` entries accept `fallbacks` (non-empty array of unique strings differing from `model`, or `null` to clear) and `minRemainingPercent` (integer `0..100` requiring `fallbacks`, or `null` to clear), rendered in YAML as block-style `fallbacks:` and `min_remaining_percent:`. Path traversal, symlink escapes outside `--bots-root`, `effort` on `antigravity`, `fallbacks` or `minRemainingPercent` on other agents, and YAML or parser errors return `ok: false` with `code: "validation_error"` and write nothing. Editing `automation_worker_models` updates, inserts, or removes only the top-level `worker_models:` block and preserves other keys and comments.
 
 ## Tests
 

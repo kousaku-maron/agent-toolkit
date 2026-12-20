@@ -81,13 +81,19 @@ orca/automations/<名前>/install.sh ~/.orca/bots/<bot> --bot "<ボットの名�
 ```yaml
 antigravity:
   model: gemini-helium-xhigh
+  fallbacks:
+    - claude-opus-5-5-high
+    - claude-sonnet-5-5-high
+  min_remaining_percent: 5
 
 claude:
   model: claude-opus-5-5
   effort: high
 ```
 
-各エントリに書けるキーは `model` と `effort` だけ。`model` は必須で、空でない文字列にする。`effort` は省略できる。渡さないときは `effort` の行ごと省く。`effort:` や空文字は検証エラーになる。`yaml_subset.py` は裸の語を文字列として読むため、`effort: null` とは書かない。
+各エントリに書けるキーは `model`、`effort`、`fallbacks`、`min_remaining_percent`。`model` は必須で、空でない文字列にする。`effort` は省略できる。渡さないときは `effort` の行ごと省く。`effort:` や空文字は検証エラーになる。`yaml_subset.py` は裸の語を文字列として読むため、`effort: null` とは書かない。
+
+`fallbacks` と `min_remaining_percent` は `antigravity` でのみ使える。`fallbacks` は空でない重複なしのモデル ID のリスト（ブロック `- item` またはインライン `[a, b]`）で、`model` と同じ値は書けない。`min_remaining_percent` には `fallbacks` が必須で、`0`〜`100` の整数にする（既定は `5`）。`fallbacks` があり、`model` が既知のクォータグループ（`gemini-*` → `Gemini Models`、`claude-*` / `gpt-*` → `Claude and GPT models`）に属するとき、`worker_model.py` は `agy usage --json`（`AGY_CLI_COMMAND` で差し替え可、タイムアウト 5 秒）を呼び、各グループで最も低い `remaining_fraction` を使う。`[model, *fallbacks]` を順に見て、残量が `min_remaining_percent` 以上ある最初か、既知グループに属さない最初の候補を選ぶ。すべての既知候補がしきい値未満なら、残量が最も高い候補（同率は先頭側）を選ぶ。CLI 不在・失敗・タイムアウト・不正な JSON・primary グループの欠落は fail-open で `model` を保つ。フォールバックに切り替えたとき、`--format json` には `"fallback_used": true` と `"primary_model"` が加わる。
 
 解決は次の順で見て、最初に見つかった層を返す。
 
@@ -96,7 +102,7 @@ claude:
 3. `<bots_root>/_orca/worker-models.yaml`（`global`）
 4. agent ID だけ、`model` と `effort` は未設定（`default`）
 
-勝った層が `model` と `effort` をひとまとめで置き換える。下の層の `effort` は引き継がない。存在する YAML ファイルは毎回すべて読み込んで検証するため、上の層が一致していても下の層が壊れていればエラーになる。ファイルがない、空、またはコメントだけのときは読み飛ばす。
+勝った層が `model`、`effort`、`fallbacks`、`min_remaining_percent` をひとまとめで置き換える。下の層の項目は引き継がない。存在する YAML ファイルは毎回すべて読み込んで検証するため、上の層が一致していても下の層が壊れていればエラーになる。ファイルがない、空、またはコメントだけのときは読み飛ばす。
 
 ```bash
 python3 orca/lib/worker_model.py --home <bot_home> --format shell
@@ -109,6 +115,7 @@ python3 orca/lib/worker_model.py --home <bot_home> --format shell
 | `--agent ID` | `<home>/bot.json` の `agent` | coding agent の ID |
 | `--override-model ID` | なし | 上書きするモデル ID |
 | `--override-effort LEVEL` | なし | 上書きする reasoning effort。`--override-model` が必須 |
+| `--no-quota-check` | off | `agy usage --json` を呼ばず primary モデルをそのまま使う |
 | `--format shell\|args\|json` | `shell` | シェル用にクォートした引数、1 行 1 引数、JSON のどれかで出す |
 
 Python からは `resolve_worker_model` と `format_worker_start_args` を使う。
@@ -132,7 +139,7 @@ python3 orca/lib/bot_config_api.py save --bots-root <bots_root> [--orca-cmd <cmd
 
 | サブコマンド | すること |
 |---|---|
-| `snapshot` | `_orca/worker-models.yaml`、`bot.json` を持つ各 Bot、`config/automations/*.yaml`、解決結果（`effective`）、`orca agent models --agent <id> --json` のカタログを返す。`antigravity` は `supportsEffort: false` として各 effort を `<model>-<effort>` に展開する。 |
+| `snapshot` | `_orca/worker-models.yaml`、`bot.json` を持つ各 Bot、`config/automations/*.yaml`、解決結果（`effective`。`agy usage` は呼ばない）、`orca agent models --agent <id> --json` のカタログを返す。`antigravity` は `supportsEffort: false` として各 effort を `<model>-<effort>` に展開し、設定された `fallbacks` と `minRemainingPercent` を各エントリと `effective` に含める（未設定時は省略）。 |
 | `preview` | 入力ペイロードを検証し、ファイルを書き換えずに unified diff を返す。 |
 | `save` | 入力ペイロードを検証し、同一ディレクトリ内の一時ファイルへ `fsync` してから `os.replace` で保存する（削除時は `unlink`）。保存後に最新の snapshot を返す。 |
 
@@ -144,7 +151,7 @@ python3 orca/lib/bot_config_api.py save --bots-root <bots_root> [--orca-cmd <cmd
 | `bot_worker_models` | `<bots_root>/<botDir>/config/worker-models.yaml` | `expectedSha256`、`agents`、任意の `deleteWhenEmpty` |
 | `automation_worker_models` | `<bots_root>/<botDir>/config/automations/<automation>.yaml` | `expectedSha256`、`workerModels` |
 
-すべての編集で `expectedSha256`（不在を期待するときは `null`）が必須になる。現在の SHA-256 と食い違うと `ok: false` と `code: "conflict"` を返して何も書かない。パストラバーサル、`--bots-root` の外へ出るシンボリックリンク、`antigravity` への `effort` 指定、YAML やパーサーのエラーは `ok: false` と `code: "validation_error"` を返して何も書かない。`automation_worker_models` の編集はトップレベルの `worker_models:` ブロックだけを更新・挿入・削除し、他のキーとコメントを保つ。
+すべての編集で `expectedSha256`（不在を期待するときは `null`）が必須になる。現在の SHA-256 と食い違うと `ok: false` と `code: "conflict"` を返して何も書かない。JSON ペイロードでは `antigravity` のエントリに `fallbacks`（`model` と異なる重複なし・空でない文字列配列、解除は `null`）と `minRemainingPercent`（`fallbacks` 必須の `0`〜`100` の整数、解除は `null`）を受け付け、YAML にはブロック形式の `fallbacks:` と `min_remaining_percent:` で書く。パストラバーサル、`--bots-root` の外へ出るシンボリックリンク、`antigravity` への `effort` 指定、他エージェントへの `fallbacks` や `minRemainingPercent` 指定、YAML やパーサーのエラーは `ok: false` と `code: "validation_error"` を返して何も書かない。`automation_worker_models` の編集はトップレベルの `worker_models:` ブロックだけを更新・挿入・削除し、他のキーとコメントを保つ。
 
 ## テスト
 
