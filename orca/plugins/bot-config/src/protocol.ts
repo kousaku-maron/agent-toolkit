@@ -174,14 +174,47 @@ export interface WorkspaceOption {
   hostId: string | null
 }
 
-export interface HostOption {
+export interface PairedEnvironment {
+  id: string
+  name: string
+}
+
+export interface CliRepoEntry {
+  id: string
+  path: string
+  displayName: string
+  hiddenAt?: number | null
+}
+
+export interface CliWorktreeEntry {
+  worktreeId: string
+  repoId?: string | null
+  path: string
+  repo: string | null
+  displayName: string
+  botHome?: boolean
+}
+
+interface HostOptionBase {
   hostId: string
+  label: string
   isLocal: boolean
   runnerWorkspaceId: string
   apiScriptPath: string | null
   hasBotFolder: boolean
   hasAgentToolkit: boolean
 }
+
+export type HostOption =
+  | (HostOptionBase & {
+      transport: 'host-api'
+    })
+  | (HostOptionBase & {
+      transport: 'cli-env'
+      environmentId: string
+    })
+
+export type PairedHostOption = Extract<HostOption, { transport: 'cli-env' }>
 
 export interface ListHostsOutput {
   hosts: HostOption[]

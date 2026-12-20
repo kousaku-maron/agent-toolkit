@@ -1121,7 +1121,7 @@ export default function BotConfigPanel() {
             placeholder={UI.hostPlaceholder}
             options={hosts.map((host) => ({
               value: host.hostId,
-              label: host.isLocal ? UI.localHostLabel : host.hostId,
+              label: host.isLocal ? UI.localHostLabel : host.label,
             }))}
             disabled={busy}
             onChange={(val) => {
