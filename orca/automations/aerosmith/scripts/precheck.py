@@ -164,7 +164,7 @@ def changed_tickets(cfg, ledger, now_seen, fetched):
         current[tid] = None if entry.get("missing") else (aerosmith.Ticket.from_dict(entry),
                                                           entry.get("in_data_source", True))
     out = []
-    for tid in sorted({b["ticket"] for _, b in aerosmith.bundles(ledger, aerosmith.OPEN_BUNDLE_STATES)}):
+    for tid in sorted({t for _, b in aerosmith.bundles(ledger, aerosmith.OPEN_BUNDLE_STATES) for t in b["tickets"]}):
         record = ledger["tickets"][tid]
         before = {"status": record.get("status", ""), "assignees": sorted(record.get("assignees", []))}
         now = current.get(tid)
@@ -193,45 +193,107 @@ def changed_tickets(cfg, ledger, now_seen, fetched):
     return out
 
 
-def check_issues(ledger):
-    """Closes the unworked issue tasks whose issue is closed."""
+def check_issues(cfg, ledger):
+    """Closes the unworked issue tasks whose issue is closed, and gathers the candidate goal PRs of those that
+    have no goal yet."""
     for tid, task in sorted(ledger["tasks"].items()):
-        if task["kind"] == aerosmith.ISSUE and task["state"] in (aerosmith.UNLABELED, aerosmith.OPEN):
-            if gh(["issue", "view", task["ref"], "--json", "state"]).get("state") != "OPEN":
-                task.update(state=aerosmith.CLOSED, reason="the issue is closed")
+        if task["kind"] != aerosmith.ISSUE or task["state"] not in (aerosmith.UNLABELED, aerosmith.OPEN):
+            continue
+        needs_goal = not task.get("goal")
+        fields = "state,body,comments,closedByPullRequestsReferences" if needs_goal else "state"
+        view = gh(["issue", "view", task["ref"], "--json", fields])
+        if view.get("state") != "OPEN":
+            task.update(state=aerosmith.CLOSED, reason="the issue is closed")
+        elif needs_goal:
+            try:
+                task["candidates"] = aerosmith.issue_candidates(ledger, cfg.repository, int(tid.rsplit("#", 1)[1]),
+                                                                view)
+            except aerosmith.GhError as e:
+                raise Stop("github", str(e)) from None
 
 
-def pr_state(view):
-    """merged, closed, draft, approved, or review, from `gh pr view --json state,isDraft,reviewDecision`."""
-    if view.get("state") == "MERGED":
-        return "merged"
-    if view.get("state") == "CLOSED":
-        return "closed"
-    if view.get("isDraft"):
-        return "draft"
-    return "approved" if view.get("reviewDecision") == "APPROVED" else "review"
+def refresh_targets(cfg, ledger):
+    """Reads again the goal PR of every goal with open tasks or a queued join_target bundle, so route sees it as it
+    is now. A queued join_target bundle whose goal PR merged meanwhile opens a new PR on the branch it landed on
+    instead; one whose goal PR closed stops, and its tasks open again for the owner to name another goal."""
+    queued = aerosmith.bundles(ledger, (aerosmith.QUEUED,))
+    numbers = sorted(({aerosmith.goal_pr(t["goal"]["key"]) for t in ledger["tasks"].values()
+                       if t["state"] == aerosmith.OPEN and t.get("goal")}
+                      | {aerosmith.goal_pr(b["goal"]) for _, b in queued if b["mode"] == aerosmith.JOIN_TARGET})
+                     - {None})
+    if not numbers:
+        return
+    try:
+        me = aerosmith.gh_user()
+        for n in numbers:
+            told = ledger["targets"].get(str(n), {}).get("told_closed")
+            ledger["targets"][str(n)] = dict(aerosmith.read_target(cfg.repository, n, me), told_closed=told)
+    except aerosmith.GhError as e:
+        raise Stop("github", str(e)) from None
+    for _, b in queued:
+        target = ledger["targets"].get(str(aerosmith.goal_pr(b["goal"])), {})
+        if b["mode"] != aerosmith.JOIN_TARGET or target.get("state") not in ("merged", "closed"):
+            continue
+        if target["state"] == "merged":
+            b.update(mode=aerosmith.NEW_PR, pr=None, base=target.get("landing"))
+            continue
+        for tid in b["tasks"]:
+            if ledger["tasks"][tid]["state"] == aerosmith.BUNDLED:
+                ledger["tasks"][tid].update(state=aerosmith.OPEN, bundle=None)
+        b.update(state=aerosmith.BUNDLE_STOPPED, reason="the goal PR closed without merging before work started")
 
 
-def check_prs(ledger):
+def bundle_event(ledger, kind, bid, b, **extra):
+    lead = aerosmith.lead_ticket(b)
+    return dict({"id": f"{kind}:{bid}", "kind": kind, "bundle": bid, "ticket": lead, "tickets": list(b["tickets"]),
+                 "pr": (b.get("pr") or {}).get("url"), "item": ledger["tickets"][lead].get("item"),
+                 "tasks": list(b["tasks"])}, **extra)
+
+
+def check_prs(cfg, ledger):
     """Records the state of each open bundle's PR, and moves a bundle whose PR is open and whose worker is done
-    forward when the PR merged or closed; returns the events the owner is told of."""
+    forward when the PR merged or closed; returns the events the owner is told of: a PR closed without merging,
+    and, once per PR, a PR a bundle's PR had to merge before that merged first."""
     events = []
     for bid, b in aerosmith.bundles(ledger, (aerosmith.PR_OPEN, aerosmith.RUNNING)):
         if not (b.get("pr") or {}).get("url"):
             continue
-        state = pr_state(gh(["pr", "view", b["pr"]["url"], "--json", "state,isDraft,reviewDecision"]))
+        state = aerosmith.pr_state(gh(["pr", "view", b["pr"]["url"], "--json", "state,isDraft,reviewDecision"]))
         b["pr"]["state"] = state
-        if b["state"] != aerosmith.PR_OPEN or state not in ("merged", "closed"):
+        if b["state"] == aerosmith.PR_OPEN and state in ("merged", "closed"):
+            b["state"] = aerosmith.PR_MERGED if state == "merged" else aerosmith.PR_CLOSED
+            for tid in b["tasks"]:
+                task = ledger["tasks"][tid]
+                if task["state"] == aerosmith.IN_PR:
+                    task.update(state=aerosmith.MERGED) if state == "merged" else task.update(
+                        state=aerosmith.STOPPED, reason=PR_CLOSED_REASON)
+            if state == "closed":
+                events.append(bundle_event(ledger, "pr_closed", bid, b))
+        if state == "merged":
             continue
-        b["state"] = aerosmith.PR_MERGED if state == "merged" else aerosmith.PR_CLOSED
-        for tid in b["tasks"]:
-            task = ledger["tasks"][tid]
-            if task["state"] == aerosmith.IN_PR:
-                task.update(state=aerosmith.MERGED) if state == "merged" else task.update(
-                    state=aerosmith.STOPPED, reason=PR_CLOSED_REASON)
-        if state == "closed":
-            events.append({"kind": "pr_closed", "bundle": bid, "ticket": b["ticket"], "pr": b["pr"]["url"],
-                           "item": ledger["tickets"][b["ticket"]].get("item"), "tasks": list(b["tasks"])})
+        for n in [n for n in b["before"] if n not in b.get("order_told", [])]:
+            url = aerosmith.pr_url(cfg.repository, n)
+            if aerosmith.pr_state(gh(["pr", "view", url, "--json", "state,isDraft,reviewDecision"])) == "merged":
+                b["order_told"] = b.get("order_told", []) + [n]
+                event = bundle_event(ledger, "order_broken", bid, b, before=url)
+                events.append(dict(event, id=f"order_broken:{bid}:{n}"))
+    return events
+
+
+def closed_targets(ledger):
+    """Once per goal PR, the goals whose PR closed without merging while tasks of theirs wait to be bundled."""
+    events = []
+    for n, target in sorted(ledger["targets"].items()):
+        goal = aerosmith.pr_goal(n)
+        tasks = sorted(t for t, task in ledger["tasks"].items()
+                       if task["state"] == aerosmith.OPEN and (task.get("goal") or {}).get("key") == goal)
+        if target["state"] != "closed" or target.get("told_closed") or not tasks:
+            continue
+        target["told_closed"] = True
+        tickets = sorted({ledger["tasks"][t]["ticket"] for t in tasks})
+        events.append({"id": f"target_closed:{goal}", "kind": "target_closed", "goal": goal, "pr": target["url"],
+                       "ticket": tickets[0], "tickets": tickets, "item": ledger["tickets"][tickets[0]].get("item"),
+                       "tasks": tasks})
     return events
 
 
@@ -278,13 +340,26 @@ def label_body_tasks(home, cfg, key, ledger, added, bodies):
         print(f"labeled: {tid} {lab.name}")
 
 
+def needs(task):
+    """What the agent still owes a task before it can be bundled: a label, a goal, or both."""
+    out = ["label"] if task["state"] == aerosmith.UNLABELED else []
+    if (task["kind"] == aerosmith.ISSUE and task["state"] in (aerosmith.UNLABELED, aerosmith.OPEN)
+            and not task.get("goal") and not task.get("goal_question")):
+        out.append("target")
+    return out
+
+
 def triage_view(ledger):
-    """[{ticket, tasks}] of the tickets that have unlabeled tasks."""
+    """[{ticket, tasks}] of the tickets that have tasks needing a label or a goal. An issue task carries the
+    candidate goal PRs the precheck found, and the worker's reason when it sent the task back."""
     out = {}
     for tid, task in sorted(ledger["tasks"].items()):
-        if task["state"] == aerosmith.UNLABELED and ledger["tickets"][task["ticket"]].get("active"):
-            out.setdefault(task["ticket"], []).append({"id": tid, "kind": task["kind"], "ref": task["ref"],
-                                                       "title": task["title"]})
+        owed = needs(task)
+        if owed and ledger["tickets"][task["ticket"]].get("active"):
+            entry = {"id": tid, "kind": task["kind"], "ref": task["ref"], "title": task["title"], "needs": owed}
+            if task["kind"] == aerosmith.ISSUE:
+                entry.update(candidates=task.get("candidates") or [], retarget=task.get("retarget"))
+            out.setdefault(task["ticket"], []).append(entry)
     return [{"ticket": dict(ledger["tickets"][t], id=t), "tasks": tasks} for t, tasks in sorted(out.items())]
 
 
@@ -332,20 +407,21 @@ def run(home, cfg, state, take_baseline=False):
     for tid, record in ledger["tickets"].items():
         record["active"] = tid in wanted_ids
     seen = {t.id for t in queried}
-    gone = sorted({b["ticket"] for _, b in aerosmith.bundles(ledger, aerosmith.OPEN_BUNDLE_STATES)} - seen)
+    gone = sorted({t for _, b in aerosmith.bundles(ledger, aerosmith.OPEN_BUNDLE_STATES) for t in b["tickets"]}
+                  - seen)
     fetched = adapter(home, cfg, "get", {"ids": gone}).get("tickets", []) if gone else []
     changed = changed_tickets(cfg, ledger, queried, fetched)
-    check_issues(ledger)
-    events = check_prs(ledger)
+    check_issues(cfg, ledger)
+    refresh_targets(cfg, ledger)
+    events = check_prs(cfg, ledger) + closed_targets(ledger)
     requeue_unstarted(ledger)
     label_body_tasks(home, cfg, key, ledger, added, bodies)
     aerosmith.write_json(state.ledger, ledger)
 
     triage = triage_view(ledger)
-    route = [t for t in sorted(ledger["tickets"])
-             if aerosmith.route_plan(cfg, ledger, t)["to"] not in aerosmith.QUIET_ROUTES]
+    route = [p["goal"] for p in aerosmith.route_plans(cfg, ledger) if p["to"] not in aerosmith.QUIET_ROUTES]
     changed = carried(state, "changed", changed, "id")
-    events = carried(state, "events", events, "bundle")
+    events = carried(state, "events", events, "id")
     running = len(aerosmith.bundles(ledger, (aerosmith.RUNNING,)))
     queued = len(aerosmith.bundles(ledger, (aerosmith.QUEUED,)))
     startable = min(queued, max(0, cfg.max_parallel_workers - running))
@@ -358,7 +434,7 @@ def run(home, cfg, state, take_baseline=False):
         "generated_at": now, "triage": triage, "route": route, "changed": changed, "events": events,
         "workers": {"running": running, "queued": queued, "max": cfg.max_parallel_workers, "startable": startable},
         "labels": labels})
-    print(f"pending: {sum(len(t['tasks']) for t in triage)} tasks to label, {len(route)} tickets to route, "
+    print(f"pending: {sum(len(t['tasks']) for t in triage)} tasks to triage, {len(route)} goals to route, "
           f"{len(changed)} changed, {len(events)} events, {startable} bundles to start -> {state.pending}")
     return 0
 

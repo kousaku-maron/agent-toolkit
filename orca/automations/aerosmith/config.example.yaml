@@ -32,8 +32,8 @@ repository: "example-org/example-app"   # Repository to fix (gh's OWNER/REPO); o
 state_dir: "state/aerosmith"  # Relative to the bot's home
 max_parallel_workers: 2         # Bundle workers that run at once. Extra bundles wait as queued and start oldest first
 
-merge:                          # A task added to a ticket whose bundle runs or whose PR is open, by the PR's state:
-  draft: "auto"                 # auto: put it in that PR (a running bundle with no PR yet counts as draft)
+merge:                          # A task whose goal's bundle runs or has an open PR, or whose goal PR is open, by that PR's state:
+  draft: "auto"                 # auto: put it in that PR (a running bundle with no PR yet counts as draft); only for the gh user's own PRs
   review: "ask"                 # ask: ask the owner on the ticket's item whether to put it in that PR or a new one
   approved: "ask"
 
