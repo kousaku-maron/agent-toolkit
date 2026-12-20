@@ -4,7 +4,7 @@
     state.py [--home DIR] claim                                   pending.json -> processing.json, printed
     state.py [--home DIR] route <event key>                       sends a claimed event to the owner, the PR's
                                                                   running worker, or the PR's queued record
-    state.py [--home DIR] next                                    starts the oldest queued PR that is not held
+    state.py [--home DIR] next [--agent ID]                        starts the oldest queued PR that is not held
                                                                   or moving, if a slot is free
     state.py [--home DIR] started <pr key> --item N --dispatch D  records a running worker's item and dispatch
     state.py [--home DIR] done <pr key>                           deletes the PR's worker record, frees its slot
@@ -85,9 +85,14 @@ def route(state, key):
     return emit({"to": "queue", "key": pr["key"]})
 
 
-def next_worker(cfg, state):
+def next_worker(cfg, state, home, agent=None):
     """Marks the oldest queued PR that is not blocked running and prints its record, with the head and base
     the quiet window saw; exit 1 when none is queued, no slot is free, or every queued PR is blocked."""
+    try:
+        crazy_diamond.resolve_worker_launch(cfg, home, (), agent=agent)
+    except crazy_diamond.ConfigError as e:
+        print(e, file=sys.stderr)
+        raise SystemExit(10) from None
     seen = (crazy_diamond.read_json(state.seen) or {}).get("prs") or {}
     workers = crazy_diamond.live_workers(crazy_diamond.read_json(state.workers, {}) or {}, seen)
     running = [k for k, r in workers.items() if r["state"] == crazy_diamond.RUNNING]
@@ -108,10 +113,18 @@ def next_worker(cfg, state):
         print(f"{len(queued)} queued, none can start: {held} held, {len(queued) - held} moving", file=sys.stderr)
         return 1
     key = ready[0]
+    event_kinds = tuple(e["kind"] for e in workers[key]["events"])
+    try:
+        worker_launch = crazy_diamond.resolve_worker_launch(cfg, home, event_kinds, agent=agent)
+    except crazy_diamond.ConfigError as e:
+        print(e, file=sys.stderr)
+        raise SystemExit(10) from None
     workers[key].update(state=crazy_diamond.RUNNING, started_at=now.isoformat())
     crazy_diamond.write_json(state.workers, workers)
     head = heads.get(key) or {}
-    return emit(dict(workers[key], key=key, **{k: head[k] for k in ("head_sha", "base_ref", "base_sha") if k in head}))
+    return emit(dict(workers[key], key=key,
+                     **{k: head[k] for k in ("head_sha", "base_ref", "base_sha") if k in head},
+                     **worker_launch))
 
 
 def started(state, args):
@@ -209,11 +222,13 @@ def main(argv):
     cmd, args = rest[0], rest[1:]
     if cmd == "reply" and len(args) >= 2:
         return reply(args[0], args[1:])
-    if cmd == "next" and not args:
-        cfg = load_config(home)
-        state = crazy_diamond.State(cfg.state_dir)
-        with crazy_diamond.locked(state):
-            return next_worker(cfg, state)
+    if cmd == "next":
+        agent, args = crazy_diamond.agent_arg(args)
+        if not args:
+            cfg = load_config(home)
+            state = crazy_diamond.State(cfg.state_dir)
+            with crazy_diamond.locked(state):
+                return next_worker(cfg, state, home, agent=agent)
     if cmd == "hold":
         target = hold_args(args) if len(args) == 4 and args[2] == "--for" else None
         duration = re.fullmatch(r"([0-9]+)([mhd])", args[3]) if target else None

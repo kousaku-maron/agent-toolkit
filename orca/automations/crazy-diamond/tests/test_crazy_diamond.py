@@ -828,6 +828,459 @@ class ExampleConfig(unittest.TestCase):
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 1, block + r.stderr)
 
+    def test_the_worker_models_examples_in_the_docs_parse(self):
+        with open(os.path.join(AUTOMATION, "config.example.yaml")) as f:
+            example = f.read()
+        commented = example.split("\n# worker_models:", 1)[1].split("\n\n", 1)[0]
+        uncommented = "worker_models:" + "\n".join(line[2:] for line in commented.splitlines())
+        blocks = [uncommented]
+        for readme in ("README.md", "README.ja.md"):
+            with open(os.path.join(AUTOMATION, readme)) as f:
+                text = f.read()
+            blocks.append(text.split("```yaml\nworker_models:", 1)[1].split("```", 1)[0].join(["worker_models:", ""]))
+        for block in blocks:
+            bot = tempfile.mkdtemp(prefix="crazy-diamond-bot.")
+            self.addCleanup(shutil.rmtree, bot)
+            os.makedirs(os.path.join(bot, "config", "automations"))
+            with open(os.path.join(bot, "config", "automations", "crazy-diamond.yaml"), "w") as f:
+                f.write(f"repositories:\n  - {REPO}\n{block}\n")
+            self.assertIn("default:", block)
+            self.assertIn("by_event:", block)
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "state.py"), "--home", bot, "next"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1, block + r.stderr)
+
+
+class WorkerModelsTests(unittest.TestCase):
+    """worker_models resolution in precheck.py and state.py next, isolated inside temp dirs."""
+
+    def setUp(self):
+        self.bots_root = tempfile.mkdtemp(prefix="crazy-diamond-bots.")
+        self.addCleanup(shutil.rmtree, self.bots_root)
+        self.home = os.path.join(self.bots_root, "bot")
+        os.makedirs(self.home)
+        self.state = os.path.join(self.home, "state", "crazy-diamond")
+        self.fixture = os.path.join(self.home, "fixture.json")
+        self.log = os.path.join(self.home, "calls.jsonl")
+        self.bin = os.path.join(self.home, "bin")
+        os.makedirs(self.bin)
+        os.symlink(os.path.join(HERE, "fake_gh.py"), os.path.join(self.bin, "gh"))
+        self.write_bot_json({"agent": "claude"})
+        self.write_config(base_config())
+        self.write_fixture({"viewer": "alice", "repos": [REPO, OTHER_REPO], "prs": [pr_node(1), pr_node(2)]})
+        r = self.precheck()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("baseline: recorded 2 PRs", r.stdout)
+
+    def write_file(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def write_bot_json(self, data):
+        self.write_file(os.path.join(self.home, "bot.json"), json.dumps(data))
+
+    def remove_file(self, path):
+        if os.path.lexists(path):
+            os.unlink(path)
+
+    def write_config(self, cfg):
+        self.write_file(os.path.join(self.home, "config", "automations", "crazy-diamond.yaml"), to_yaml(cfg) + "\n")
+
+    def write_raw_config(self, text):
+        self.write_file(os.path.join(self.home, "config", "automations", "crazy-diamond.yaml"), text)
+
+    def write_bot_models(self, text):
+        self.write_file(os.path.join(self.home, "config", "worker-models.yaml"), text)
+
+    def write_global_models(self, text, bots_root=None):
+        root = bots_root or self.bots_root
+        self.write_file(os.path.join(root, "_orca", "worker-models.yaml"), text)
+
+    def write_fixture(self, fx):
+        self.fx = fx
+        self.write_file(self.fixture, json.dumps(fx))
+
+    def set_prs(self, *nodes, **extra):
+        self.write_fixture(dict(self.fx, prs=list(nodes), **extra))
+
+    def run_script(self, name, *args, env_extra=None):
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], FAKE_GH_FIXTURE=self.fixture,
+                   FAKE_GH_LOG=self.log)
+        env.pop("ORCA_BOTS_ROOT", None)
+        if env_extra:
+            env.update(env_extra)
+        cmd = [sys.executable, os.path.join(SCRIPTS, name), "--home", self.home]
+        return subprocess.run(cmd + list(args), capture_output=True, text=True, env=env, timeout=60)
+
+    def precheck(self, *args, env_extra=None):
+        return self.run_script("precheck.py", *args, env_extra=env_extra)
+
+    def state_file(self, name):
+        path = os.path.join(self.state, name)
+        if not os.path.exists(path):
+            return None
+        with open(path) as f:
+            return json.load(f)
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [json.loads(line) for line in f]
+
+    def route_all(self):
+        claimed = self.run_script("state.py", "claim")
+        self.assertEqual(claimed.returncode, 0, claimed.stderr)
+        events = json.loads(claimed.stdout)["events"]
+        for ev in events:
+            r = self.run_script("state.py", "route", ev["key"])
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.run_script("state.py", "finish")
+        return events
+
+    def next_worker(self, *args, env_extra=None):
+        r = self.run_script("state.py", "next", *args, env_extra=env_extra)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_single_event_same_override_unlisted_and_mixed_events(self):
+        cfg = dict(base_config(), worker_models={
+            "by_event": {
+                "ci_failed": {"claude": {"model": "claude-sonnet-5-5", "effort": "high"}},
+                "conflict": {"claude": {"model": "claude-sonnet-5-5", "effort": "high"}},
+            }
+        })
+        self.write_config(cfg)
+        sonnet = {"agent": "claude", "model": "claude-sonnet-5-5", "effort": "high", "source": "override"}
+        sonnet_args = ["--agent", "claude", "--model", "claude-sonnet-5-5", "--effort", "high"]
+        default_m = {"agent": "claude", "model": None, "effort": None, "source": "default"}
+        default_args = ["--agent", "claude"]
+
+        cases = [
+            ("ci_failed", pr_node(1, checks=[check("lint")]), sonnet, sonnet_args),
+            ("conflict", pr_node(1, mergeable="CONFLICTING"), sonnet, sonnet_args),
+            ("both_same", pr_node(1, mergeable="CONFLICTING", checks=[check("lint")]), sonnet, sonnet_args),
+            ("comment", pr_node(1, comments=[comment("C1")]), default_m, default_args),
+            ("mixed", pr_node(1, checks=[check("lint")], comments=[comment("C1")]), default_m, default_args),
+        ]
+        for label, node, expected_model, expected_args in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.state)
+                self.set_prs(pr_node(1), pr_node(2))
+                self.assertEqual(self.precheck().returncode, 1)
+                self.set_prs(node, pr_node(2))
+                r = self.precheck()
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                events = self.route_all()
+                for ev in events:
+                    self.assertEqual(ev["worker_model"], expected_model)
+                    self.assertEqual(ev["worker_start_args"], expected_args)
+                rec = self.next_worker()
+                self.assertEqual(rec["worker_model"], expected_model)
+                self.assertEqual(rec["worker_start_args"], expected_args)
+                stored = self.state_file("workers.json")[f"{REPO}#1"]
+                self.assertNotIn("worker_model", stored)
+                self.assertNotIn("worker_start_args", stored)
+
+    def test_conflicting_by_event_overrides_fall_back_to_default_or_lower_layer(self):
+        self.write_bot_models("claude:\n  model: claude-haiku-4-5\n  effort: low\n")
+        self.write_config(dict(base_config(), worker_models={
+            "by_event": {
+                "ci_failed": {"claude": {"model": "m1", "effort": "low"}},
+                "conflict": {"claude": {"model": "m2", "effort": "high"}},
+            }
+        }))
+        self.set_prs(pr_node(1, mergeable="CONFLICTING", checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        events = self.route_all()
+        bot_model = {"agent": "claude", "model": "claude-haiku-4-5", "effort": "low", "source": "bot"}
+        for ev in events:
+            self.assertEqual(ev["worker_model"], bot_model)
+            self.assertEqual(ev["worker_start_args"], ["--agent", "claude", "--model", "claude-haiku-4-5", "--effort", "low"])
+        rec = self.next_worker()
+        self.assertEqual(rec["worker_model"], bot_model)
+
+        shutil.rmtree(self.state)
+        self.write_config(dict(base_config(), worker_models={
+            "default": {"claude": {"model": "claude-opus-4-6", "effort": "max"}},
+            "by_event": {
+                "ci_failed": {"claude": {"model": "m1", "effort": "low"}},
+                "conflict": {"claude": {"model": "m2", "effort": "high"}},
+            }
+        }))
+        self.set_prs(pr_node(1), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 1)
+        self.set_prs(pr_node(1, mergeable="CONFLICTING", checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        events = self.route_all()
+        opus = {"agent": "claude", "model": "claude-opus-4-6", "effort": "max", "source": "override"}
+        for ev in events:
+            self.assertEqual(ev["worker_model"], opus)
+        self.assertEqual(self.next_worker()["worker_model"], opus)
+
+    def test_default_only_and_default_plus_by_event(self):
+        opus = {"agent": "claude", "model": "claude-opus-4-6", "effort": "max", "source": "override"}
+        sonnet = {"agent": "claude", "model": "claude-sonnet-5-5", "effort": "high", "source": "override"}
+
+        self.write_config(dict(base_config(), worker_models={
+            "default": {"claude": {"model": "claude-opus-4-6", "effort": "max"}}
+        }))
+        self.set_prs(pr_node(1, comments=[comment("C1")]), pr_node(2, checks=[check("lint")]))
+        self.assertEqual(self.precheck().returncode, 0)
+        for ev in self.route_all():
+            self.assertEqual(ev["worker_model"], opus)
+
+        shutil.rmtree(self.state)
+        self.write_config(dict(base_config(), worker_models={
+            "default": {"claude": {"model": "claude-opus-4-6", "effort": "max"}},
+            "by_event": {"ci_failed": {"claude": {"model": "claude-sonnet-5-5", "effort": "high"}}},
+        }))
+        for label, node, expected in (
+            ("ci_only", pr_node(1, checks=[check("lint")]), sonnet),
+            ("comment_only", pr_node(1, comments=[comment("C1")]), opus),
+            ("mixed", pr_node(1, checks=[check("lint")], comments=[comment("C1")]), opus),
+        ):
+            with self.subTest(label):
+                shutil.rmtree(self.state, ignore_errors=True)
+                self.set_prs(pr_node(1), pr_node(2))
+                self.assertEqual(self.precheck().returncode, 1)
+                self.set_prs(node, pr_node(2))
+                self.assertEqual(self.precheck().returncode, 0)
+                for ev in self.route_all():
+                    self.assertEqual(ev["worker_model"], expected)
+                self.assertEqual(self.next_worker()["worker_model"], expected)
+
+    def test_antigravity_and_claude_switching_omits_effort_for_antigravity(self):
+        self.write_config(dict(base_config(), worker_models={
+            "default": {
+                "claude": {"model": "claude-sonnet-5-5", "effort": "high"},
+                "antigravity": {"model": "gemini-helium-xhigh"},
+            }
+        }))
+        self.set_prs(pr_node(1, checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        [ev] = self.route_all()
+        self.assertEqual(ev["worker_start_args"], ["--agent", "claude", "--model", "claude-sonnet-5-5", "--effort", "high"])
+        rec = self.next_worker("--agent", "antigravity")
+        self.assertEqual(rec["worker_model"], {
+            "agent": "antigravity", "model": "gemini-helium-xhigh", "effort": None, "source": "override"
+        })
+        self.assertEqual(rec["worker_start_args"], ["--agent", "antigravity", "--model", "gemini-helium-xhigh"])
+
+        shutil.rmtree(self.state)
+        self.write_bot_json({"agent": "antigravity"})
+        self.set_prs(pr_node(1), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 1)
+        self.set_prs(pr_node(1, checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        [ev] = self.route_all()
+        self.assertEqual(ev["worker_model"]["effort"], None)
+        self.assertEqual(ev["worker_start_args"], ["--agent", "antigravity", "--model", "gemini-helium-xhigh"])
+        self.assertEqual(self.next_worker()["worker_start_args"],
+                         ["--agent", "antigravity", "--model", "gemini-helium-xhigh"])
+
+    def test_inheritance_set_level_replacement_and_orca_bots_root(self):
+        self.write_global_models("claude:\n  model: global-m\n  effort: high\n")
+        self.set_prs(pr_node(1, checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        [ev] = self.route_all()
+        self.assertEqual(ev["worker_model"],
+                         {"agent": "claude", "model": "global-m", "effort": "high", "source": "global"})
+        self.assertEqual(ev["worker_start_args"], ["--agent", "claude", "--model", "global-m", "--effort", "high"])
+        self.assertEqual(self.next_worker()["worker_model"]["source"], "global")
+
+        other_root = tempfile.mkdtemp(prefix="crazy-diamond-other-root.")
+        self.addCleanup(shutil.rmtree, other_root)
+        self.write_global_models("claude:\n  model: alt-global\n  effort: medium\n", bots_root=other_root)
+        self.set_prs(pr_node(1, checks=[check("lint")], comments=[comment("C1")]), pr_node(2))
+        self.assertEqual(self.precheck(env_extra={"ORCA_BOTS_ROOT": other_root}).returncode, 0)
+        [ev] = self.route_all()
+        self.assertEqual(ev["worker_model"],
+                         {"agent": "claude", "model": "alt-global", "effort": "medium", "source": "global"})
+
+        self.write_bot_models("claude:\n  model: bot-m\n")
+        self.set_prs(pr_node(1, sha="sha2", checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        [ev] = self.route_all()
+        self.assertEqual(ev["worker_model"],
+                         {"agent": "claude", "model": "bot-m", "effort": None, "source": "bot"})
+        self.assertEqual(ev["worker_start_args"], ["--agent", "claude", "--model", "bot-m"])
+
+        self.write_config(dict(base_config(), worker_models={"default": {"claude": {"model": "ov-m"}}}))
+        self.set_prs(pr_node(1, sha="sha3", checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        [ev] = self.route_all()
+        self.assertEqual(ev["worker_model"],
+                         {"agent": "claude", "model": "ov-m", "effort": None, "source": "override"})
+        self.assertEqual(ev["worker_start_args"], ["--agent", "claude", "--model", "ov-m"])
+
+    def test_precheck_merges_queued_events_strips_stale_and_excludes_notify_and_hold_expired(self):
+        self.write_bot_models("claude:\n  model: bot-opus\n  effort: low\n")
+        self.write_config(dict(base_config(), max_parallel_workers="1",
+                               actions={"conflict": "notify"},
+                               worker_models={"by_event": {"ci_failed": {"claude": {"model": "ci-sonnet", "effort": "high"}}}}))
+        # Queue PR 2 first so PR 1 stays queued when PR 2 occupies the single worker slot.
+        self.set_prs(pr_node(1), pr_node(2, checks=[check("lint")]))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.next_worker()  # PR 2 is now running
+
+        self.set_prs(pr_node(1, checks=[check("lint")]), pr_node(2, checks=[check("lint")]))
+        self.assertEqual(self.precheck().returncode, 0)
+        [ev_ci] = self.route_all()  # PR 1 is now queued with ci_failed
+        self.assertEqual(ev_ci["worker_model"]["model"], "ci-sonnet")
+
+        self.assertEqual(self.run_script("state.py", "hold", REPO, "3", "--for", "1h").returncode, 0)
+        holds = self.state_file("holds.json")
+        holds["holds"][f"{REPO} 3"]["until"] = minutes_ago(1)
+        self.write_file(os.path.join(self.state, "holds.json"), json.dumps(holds))
+
+        self.set_prs(
+            pr_node(1, checks=[check("lint")], comments=[comment("C1")]),
+            pr_node(2, checks=[check("lint")], mergeable="CONFLICTING"),
+        )
+        self.assertEqual(self.precheck().returncode, 0)
+        events = self.state_file("pending.json")["events"]
+        by_kind = {e["kind"]: e for e in events}
+        self.assertEqual(by_kind["comment"]["worker_model"],
+                         {"agent": "claude", "model": "bot-opus", "effort": "low", "source": "bot"})
+        self.assertNotIn("worker_model", by_kind["conflict"])
+        self.assertNotIn("worker_start_args", by_kind["conflict"])
+        self.assertNotIn("worker_model", by_kind["hold_expired"])
+        self.assertNotIn("worker_start_args", by_kind["hold_expired"])
+
+        # Stale pending.json fields are stripped once bot.json is removed.
+        pending_path = os.path.join(self.state, "pending.json")
+        old = time.time() - 20 * 60
+        os.utime(pending_path, (old, old))
+        self.remove_file(os.path.join(self.home, "bot.json"))
+        self.assertEqual(self.precheck().returncode, 0)
+        for ev in self.state_file("pending.json")["events"]:
+            self.assertNotIn("worker_model", ev)
+            self.assertNotIn("worker_start_args", ev)
+
+    def test_bot_json_absent_corrupt_dangling_and_agent_flag(self):
+        self.write_config(dict(base_config(), worker_models={
+            "default": {"claude": {"model": "ov-claude", "effort": "high"}}
+        }))
+        bot_json = os.path.join(self.home, "bot.json")
+        self.remove_file(bot_json)
+
+        self.set_prs(pr_node(1, checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        [ev] = self.route_all()
+        self.assertNotIn("worker_model", ev)
+        self.assertNotIn("worker_start_args", ev)
+        rec = self.next_worker()
+        self.assertNotIn("worker_model", rec)
+        self.assertNotIn("worker_start_args", rec)
+
+        shutil.rmtree(self.state)
+        self.set_prs(pr_node(1), pr_node(2))
+        self.assertEqual(self.precheck("--agent", "claude").returncode, 1)
+        self.set_prs(pr_node(1, checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck("--agent", "claude").returncode, 0)
+        [ev] = self.route_all()
+        self.assertEqual(ev["worker_model"],
+                         {"agent": "claude", "model": "ov-claude", "effort": "high", "source": "override"})
+        self.assertEqual(self.next_worker("--agent", "claude")["worker_model"]["agent"], "claude")
+
+        self.assertEqual(self.precheck("--agent", "").returncode, 10)
+        self.assertEqual(self.run_script("state.py", "next", "--agent", "").returncode, 10)
+        self.assertEqual(self.precheck("--agent").returncode, 2)
+        self.assertEqual(self.run_script("state.py", "next", "--agent").returncode, 2)
+
+        def queue_pr1():
+            shutil.rmtree(self.state)
+            self.write_bot_json({"agent": "claude"})
+            self.set_prs(pr_node(1), pr_node(2))
+            self.assertEqual(self.precheck().returncode, 1)
+            self.set_prs(pr_node(1, checks=[check("lint")]), pr_node(2))
+            self.assertEqual(self.precheck().returncode, 0)
+            self.route_all()
+
+        for label, setup in (
+            ("invalid_json", lambda: self.write_file(bot_json, "{bad")),
+            ("non_object", lambda: self.write_file(bot_json, "[]")),
+            ("missing_agent", lambda: self.write_file(bot_json, "{}")),
+            ("whitespace_agent", lambda: self.write_bot_json({"agent": "claude code"})),
+            ("directory", lambda: os.mkdir(bot_json)),
+            ("dangling_symlink", lambda: os.symlink(os.path.join(self.home, "missing.json"), bot_json)),
+        ):
+            with self.subTest(label):
+                queue_pr1()
+                if os.path.isdir(bot_json) and not os.path.islink(bot_json):
+                    shutil.rmtree(bot_json)
+                else:
+                    self.remove_file(bot_json)
+                setup()
+                calls_before = len(self.calls())
+                r = self.precheck()
+                self.assertEqual(r.returncode, 10, r.stdout + r.stderr)
+                self.assertEqual(len(self.calls()), calls_before)
+                r_next = self.run_script("state.py", "next")
+                self.assertEqual(r_next.returncode, 10, r_next.stderr)
+                self.assertEqual(self.state_file("workers.json")[f"{REPO}#1"]["state"], "queued")
+                if os.path.isdir(bot_json) and not os.path.islink(bot_json):
+                    shutil.rmtree(bot_json)
+                else:
+                    self.remove_file(bot_json)
+
+    def test_corrupt_bot_and_global_worker_models_stop_before_gh_and_keep_queued(self):
+        self.set_prs(pr_node(1, checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+
+        bot_path = os.path.join(self.home, "config", "worker-models.yaml")
+        global_path = os.path.join(self.bots_root, "_orca", "worker-models.yaml")
+        for label, path in (("bot", bot_path), ("global", global_path)):
+            with self.subTest(label):
+                self.write_file(path, "claude:\n  effort: high\n")
+                calls_before = len(self.calls())
+                r = self.precheck()
+                self.assertEqual(r.returncode, 10, r.stdout + r.stderr)
+                self.assertEqual(len(self.calls()), calls_before)
+                r_next = self.run_script("state.py", "next")
+                self.assertEqual(r_next.returncode, 10, r_next.stderr)
+                self.assertEqual(self.state_file("workers.json")[f"{REPO}#1"]["state"], "queued")
+                self.remove_file(path)
+
+    def test_worker_models_validation_errors_exit_10(self):
+        bad_configs = [
+            f"repositories:\n  - {REPO}\nworker_models: nope\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  extra: x\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  default: nope\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  by_event: nope\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  by_event:\n    opened:\n      claude:\n        model: m\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  by_event:\n    ci_failed: nope\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  default:\n    claude:\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  default:\n    claude: nope\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  default:\n    claude:\n      - m\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  default:\n    claude:\n      effort: high\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  default:\n    claude:\n      model: \"\"\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  default:\n    claude:\n      model: \"   \"\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  default:\n    claude:\n      model: m\n      effort:\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  default:\n    claude:\n      model: m\n      effort: \"\"\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  default:\n    claude:\n      model: m\n      effort: \"   \"\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  default:\n    claude:\n      model: m\n      extra: x\n",
+            f"repositories:\n  - {REPO}\nworker_models:\n  default:\n    \"claude code\":\n      model: m\n",
+        ]
+        for text in bad_configs:
+            with self.subTest(text):
+                self.write_raw_config(text)
+                r = self.precheck()
+                self.assertEqual(r.returncode, 10, (text, r.stdout, r.stderr))
+                self.assertIn("stopped (10 config)", r.stdout)
+
+        sys.path.insert(0, SCRIPTS)
+        import crazy_diamond
+        with self.assertRaises(crazy_diamond.ConfigError):
+            crazy_diamond.parse_config(
+                {"repositories": [REPO], "worker_models": {"default": {"": {"model": "m"}}}},
+                self.home,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
