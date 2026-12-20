@@ -120,7 +120,7 @@ class BotConfigApiFixtureTest(unittest.TestCase):
         stdin_text: str | None = None,
         env_extra: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        env = {k: v for k, v in os.environ.items() if k not in ("ORCA_BOTS_ROOT", "ORCA_CLI_COMMAND")}
+        env = {k: v for k, v in os.environ.items() if k not in ("ORCA_BOTS_ROOT", "ORCA_CLI_COMMAND", "AGY_CLI_COMMAND")}
         env["HOME"] = self.fake_home
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         if env_extra:
@@ -656,6 +656,212 @@ class PreviewAndSaveTest(BotConfigApiFixtureTest):
         self.assertEqual(code, 1)
         self.assertEqual(err["code"], "validation_error")
         self.assertEqual(_read(cd_path), broken)
+
+
+class FallbacksApiTest(BotConfigApiFixtureTest):
+    def test_snapshot_never_invokes_agy_and_exposes_effective_fallbacks(self) -> None:
+        _write(
+            os.path.join(self.bots_root, "_orca", "worker-models.yaml"),
+            "antigravity:\n"
+            "  model: gemini-helium-high\n"
+            "  fallbacks:\n"
+            "    - claude-opus-5-5-high\n"
+            "    - claude-sonnet-5-5-high\n"
+            "  min_remaining_percent: 10\n",
+        )
+        self.make_bot("ag", agent="antigravity", name="AG Bot")
+
+        marker = os.path.join(self.root, "agy_called")
+        fake_agy = os.path.join(self.root, "fake_agy.py")
+        _write(
+            fake_agy,
+            "#!/usr/bin/env python3\n"
+            f"open({marker!r}, 'w', encoding='utf-8').write('called')\n"
+            "raise SystemExit(1)\n",
+            mode=0o755,
+        )
+        res = self.run_cli(
+            "snapshot", "--bots-root", self.bots_root, "--skip-catalog",
+            env_extra={"AGY_CLI_COMMAND": fake_agy},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(os.path.exists(marker))
+        snap = json.loads(res.stdout)
+        self.assertEqual(
+            snap["globalWorkerModels"]["agents"]["antigravity"],
+            {
+                "model": "gemini-helium-high",
+                "effort": None,
+                "fallbacks": ["claude-opus-5-5-high", "claude-sonnet-5-5-high"],
+                "minRemainingPercent": 10,
+            },
+        )
+        self.assertEqual(
+            snap["bots"][0]["effective"]["default"],
+            {
+                "agent": "antigravity",
+                "model": "gemini-helium-high",
+                "effort": None,
+                "source": "global",
+                "worker_start_args": ["--agent", "antigravity", "--model", "gemini-helium-high"],
+                "fallbacks": ["claude-opus-5-5-high", "claude-sonnet-5-5-high"],
+                "minRemainingPercent": 10,
+            },
+        )
+
+    def test_round_trip_global_bot_and_automations_preserve_comments(self) -> None:
+        ag = self.make_bot("ag", agent="antigravity")
+        cd_path = os.path.join(ag, "config", "automations", "crazy-diamond.yaml")
+        aero_path = os.path.join(ag, "config", "automations", "aerosmith.yaml")
+        _write(cd_path, CRAZY_DIAMOND_SAMPLE)
+        _write(aero_path, AEROSMITH_SAMPLE)
+
+        # Global save renders block-style fallbacks list.
+        code, g_saved = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "global_worker_models"},
+                "expectedSha256": None,
+                "agents": {
+                    "antigravity": {
+                        "model": "gemini-helium-high",
+                        "fallbacks": ["claude-opus-5-5-high", "gpt-oss-120b"],
+                        "minRemainingPercent": 15,
+                    }
+                },
+            },
+        )
+        self.assertEqual(code, 0, g_saved)
+        global_text = _read(os.path.join(self.bots_root, "_orca", "worker-models.yaml"))
+        self.assertEqual(
+            global_text,
+            "antigravity:\n"
+            "  model: gemini-helium-high\n"
+            "  fallbacks:\n"
+            "    - claude-opus-5-5-high\n"
+            "    - gpt-oss-120b\n"
+            "  min_remaining_percent: 15\n",
+        )
+
+        # Bot save without fallbacks replaces global set in effective output.
+        code, b_saved = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "bot_worker_models", "botDir": "ag"},
+                "expectedSha256": None,
+                "agents": {
+                    "antigravity": {"model": "gemini-helium-low", "fallbacks": None, "minRemainingPercent": None}
+                },
+            },
+        )
+        self.assertEqual(code, 0, b_saved)
+        bot_eff = b_saved["snapshot"]["bots"][0]["effective"]["default"]
+        self.assertEqual(bot_eff["model"], "gemini-helium-low")
+        self.assertNotIn("fallbacks", bot_eff)
+        self.assertNotIn("minRemainingPercent", bot_eff)
+
+        # crazy-diamond save (default and by_event) preserves comments.
+        code, cd_saved = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_worker_models", "botDir": "ag", "automation": "crazy-diamond"},
+                "expectedSha256": _sha256_file(cd_path),
+                "workerModels": {
+                    "default": {
+                        "antigravity": {
+                            "model": "gemini-helium-high",
+                            "fallbacks": ["claude-opus-5-5-high"],
+                        }
+                    },
+                    "by_event": {
+                        "ci_failed": {
+                            "antigravity": {
+                                "model": "gemini-helium-xhigh",
+                                "fallbacks": ["claude-opus-5-5-high", "claude-sonnet-5-5-high"],
+                                "minRemainingPercent": 20,
+                            }
+                        }
+                    },
+                },
+            },
+        )
+        self.assertEqual(code, 0, cd_saved)
+        cd_text = _read(cd_path)
+        self.assertIn("# top comment\n", cd_text)
+        self.assertIn("# worker_models:\n", cd_text)
+        self.assertIn("      fallbacks:\n        - claude-opus-5-5-high\n", cd_text)
+        cd_eff = cd_saved["snapshot"]["bots"][0]["effective"]["automations"]["crazy-diamond"]
+        self.assertEqual(cd_eff["default"]["fallbacks"], ["claude-opus-5-5-high"])
+        self.assertNotIn("minRemainingPercent", cd_eff["default"])
+        self.assertEqual(cd_eff["by_event"]["ci_failed"]["fallbacks"], ["claude-opus-5-5-high", "claude-sonnet-5-5-high"])
+        self.assertEqual(cd_eff["by_event"]["ci_failed"]["minRemainingPercent"], 20)
+
+        # aerosmith save preserves comments and exposes effective fallbacks.
+        code, aero_saved = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_worker_models", "botDir": "ag", "automation": "aerosmith"},
+                "expectedSha256": _sha256_file(aero_path),
+                "workerModels": {
+                    "default": {
+                        "antigravity": {
+                            "model": "gemini-helium-high",
+                            "fallbacks": ["claude-opus-5-5-high"],
+                            "minRemainingPercent": 0,
+                        }
+                    }
+                },
+            },
+        )
+        self.assertEqual(code, 0, aero_saved)
+        aero_text = _read(aero_path)
+        self.assertIn("# aerosmith comment\n", aero_text)
+        self.assertIn("# trailing comment\n", aero_text)
+        aero_eff = aero_saved["snapshot"]["bots"][0]["effective"]["automations"]["aerosmith"]["default"]
+        self.assertEqual(aero_eff["fallbacks"], ["claude-opus-5-5-high"])
+        self.assertEqual(aero_eff["minRemainingPercent"], 0)
+
+    def test_rejects_invalid_fallback_payloads(self) -> None:
+        invalid_agents = [
+            {"claude": {"model": "claude-opus-5-5", "fallbacks": ["claude-sonnet-5-5"]}},
+            {"claude": {"model": "claude-opus-5-5", "minRemainingPercent": 5}},
+            {"antigravity": {"model": "gemini-helium-high", "fallback": "claude-opus-5-5-high"}},
+            {"antigravity": {"model": "gemini-helium-high", "fallbacks": "claude-opus-5-5-high"}},
+            {"antigravity": {"model": "gemini-helium-high", "fallbacks": []}},
+            {"antigravity": {"model": "gemini-helium-high", "fallbacks": [""]}},
+            {"antigravity": {"model": "gemini-helium-high", "fallbacks": ["gemini-helium-high"]}},
+            {"antigravity": {"model": "gemini-helium-high", "fallbacks": ["claude-opus-5-5-high", "claude-opus-5-5-high"]}},
+            {"antigravity": {"model": "gemini-helium-high", "minRemainingPercent": 5}},
+            {"antigravity": {"model": "gemini-helium-high", "fallbacks": ["claude-opus-5-5-high"], "minRemainingPercent": True}},
+            {"antigravity": {"model": "gemini-helium-high", "fallbacks": ["claude-opus-5-5-high"], "minRemainingPercent": "5"}},
+            {"antigravity": {"model": "gemini-helium-high", "fallbacks": ["claude-opus-5-5-high"], "minRemainingPercent": 5.5}},
+            {"antigravity": {"model": "gemini-helium-high", "fallbacks": ["claude-opus-5-5-high"], "minRemainingPercent": -1}},
+            {"antigravity": {"model": "gemini-helium-high", "fallbacks": ["claude-opus-5-5-high"], "minRemainingPercent": 101}},
+        ]
+        for agents in invalid_agents:
+            with self.subTest(agents=agents):
+                code, err = self.run_json(
+                    "save",
+                    "--bots-root",
+                    self.bots_root,
+                    "--skip-catalog",
+                    payload={"target": {"kind": "global_worker_models"}, "expectedSha256": None, "agents": agents},
+                )
+                self.assertEqual(code, 1)
+                self.assertFalse(err["ok"])
+                self.assertEqual(err["code"], "validation_error")
 
 
 if __name__ == "__main__":

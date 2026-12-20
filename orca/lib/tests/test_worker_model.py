@@ -11,6 +11,7 @@ LIB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 SCRIPT = os.path.join(LIB_DIR, "worker_model.py")
 sys.path.insert(0, LIB_DIR)
 from worker_model import (  # noqa: E402
+    AGY_CLI_ENV,
     BOT_CONFIG_REL,
     BOT_JSON_REL,
     BOT_SOURCE,
@@ -61,7 +62,11 @@ class WorkerModelFixtureTest(unittest.TestCase):
         return path
 
     def run_cli(self, *args, env_extra=None, cwd=None):
-        env = {k: v for k, v in os.environ.items() if k != "ORCA_BOTS_ROOT"}
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("ORCA_BOTS_ROOT", AGY_CLI_ENV)
+        }
         env["HOME"] = self.fake_home
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         if env_extra:
@@ -74,6 +79,28 @@ class WorkerModelFixtureTest(unittest.TestCase):
             cwd=cwd or self.root,
         )
 
+    def make_fake_agy(self, body, *, name="fake_agy.py"):
+        script_path = os.path.join(self.root, name)
+        _write(script_path, "#!/usr/bin/env python3\n" + body)
+        os.chmod(script_path, 0o755)
+        return script_path
+
+    def make_usage_agy(self, groups, *, status="SUCCESS", command_name="usage", marker=None, name="fake_agy.py"):
+        payload = {
+            "status": status,
+            "command": {"name": command_name, "data": {"groups": groups}},
+        }
+        marker_line = ""
+        if marker is not None:
+            marker_line = f"open({marker!r}, 'a', encoding='utf-8').write('called\\n')\n"
+        return self.make_fake_agy(
+            "import json, sys\n"
+            + marker_line
+            + "assert sys.argv[1:] == ['usage', '--json'], sys.argv[1:]\n"
+            + f"print({json.dumps(json.dumps(payload))})\n",
+            name=name,
+        )
+
 
 class ModelTypesTest(unittest.TestCase):
     def test_model_spec_rejects_blank_values(self):
@@ -81,11 +108,52 @@ class ModelTypesTest(unittest.TestCase):
             with self.subTest(model=model, effort=effort), self.assertRaises(WorkerModelError):
                 ModelSpec(model=model, effort=effort)
 
+    def test_model_spec_fallback_invariants_and_hashability(self):
+        spec = ModelSpec(model="gemini-helium-high", fallbacks=("claude-opus-5-5-high", "claude-sonnet-5-5-high"), min_remaining_percent=10)
+        self.assertEqual(len({spec}), 1)
+        invalid = [
+            {"model": "m", "fallbacks": ["a"]},
+            {"model": "m", "fallbacks": "a"},
+            {"model": "m", "fallbacks": ("",)},
+            {"model": "m", "fallbacks": ("   ",)},
+            {"model": "m", "fallbacks": ("m",)},
+            {"model": "m", "fallbacks": ("a", "a")},
+            {"model": "m", "fallbacks": (1,)},
+            {"model": "m", "min_remaining_percent": 5},
+            {"model": "m", "fallbacks": ("a",), "min_remaining_percent": -1},
+            {"model": "m", "fallbacks": ("a",), "min_remaining_percent": 101},
+            {"model": "m", "fallbacks": ("a",), "min_remaining_percent": True},
+            {"model": "m", "fallbacks": ("a",), "min_remaining_percent": False},
+            {"model": "m", "fallbacks": ("a",), "min_remaining_percent": 5.5},
+            {"model": "m", "fallbacks": ("a",), "min_remaining_percent": "5"},
+        ]
+        for kwargs in invalid:
+            with self.subTest(kwargs=kwargs), self.assertRaises(WorkerModelError):
+                ModelSpec(**kwargs)
+
     def test_resolved_worker_model_enforces_invariants(self):
         resolved = ResolvedWorkerModel(agent="claude", model="m", effort="high", source=BOT_SOURCE)
         self.assertEqual(
             resolved.to_dict(),
             {"agent": "claude", "model": "m", "effort": "high", "source": "bot"},
+        )
+        fallback_resolved = ResolvedWorkerModel(
+            agent="antigravity",
+            model="claude-opus-5-5-high",
+            source=GLOBAL_SOURCE,
+            fallback_used=True,
+            primary_model="gemini-helium-high",
+        )
+        self.assertEqual(
+            fallback_resolved.to_dict(),
+            {
+                "agent": "antigravity",
+                "model": "claude-opus-5-5-high",
+                "effort": None,
+                "source": "global",
+                "fallback_used": True,
+                "primary_model": "gemini-helium-high",
+            },
         )
         invalid = [
             {"agent": "", "source": DEFAULT_SOURCE},
@@ -94,6 +162,11 @@ class ModelTypesTest(unittest.TestCase):
             {"agent": "claude", "model": None, "effort": "high", "source": OVERRIDE_SOURCE},
             {"agent": "claude", "model": "", "source": OVERRIDE_SOURCE},
             {"agent": "claude", "model": "m", "effort": "   ", "source": OVERRIDE_SOURCE},
+            {"agent": "antigravity", "model": None, "source": OVERRIDE_SOURCE, "fallback_used": True, "primary_model": "p"},
+            {"agent": "antigravity", "model": "m", "source": OVERRIDE_SOURCE, "fallback_used": True, "primary_model": None},
+            {"agent": "antigravity", "model": "m", "source": OVERRIDE_SOURCE, "fallback_used": True, "primary_model": "   "},
+            {"agent": "antigravity", "model": "m", "source": OVERRIDE_SOURCE, "fallback_used": True, "primary_model": "m"},
+            {"agent": "antigravity", "model": "m", "source": OVERRIDE_SOURCE, "fallback_used": False, "primary_model": "p"},
         ]
         for kwargs in invalid:
             with self.subTest(kwargs=kwargs), self.assertRaises(WorkerModelError):
@@ -400,6 +473,320 @@ class CliTest(WorkerModelFixtureTest):
                 res = self.run_cli(*args)
                 self.assertEqual(res.returncode, 1)
                 self.assertTrue(res.stderr.startswith("worker_model: "), res.stderr)
+
+
+class FallbackValidationTest(WorkerModelFixtureTest):
+    def test_parses_block_and_inline_fallbacks_and_bounds(self):
+        cases = [
+            (
+                "antigravity:\n  model: gemini-helium-high\n  fallbacks:\n    - claude-opus-5-5-high\n    - claude-sonnet-5-5-high\n  min_remaining_percent: 0\n",
+                ModelSpec("gemini-helium-high", None, ("claude-opus-5-5-high", "claude-sonnet-5-5-high"), 0),
+            ),
+            (
+                "antigravity:\n  model: gemini-helium-high\n  fallbacks: [claude-opus-5-5-high, gpt-oss-120b]\n  min_remaining_percent: 100\n",
+                ModelSpec("gemini-helium-high", None, ("claude-opus-5-5-high", "gpt-oss-120b"), 100),
+            ),
+            (
+                "antigravity:\n  model: gemini-helium-high\n  fallbacks:\n    - claude-opus-5-5-high\n",
+                ModelSpec("gemini-helium-high", None, ("claude-opus-5-5-high",), None),
+            ),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                path = self.write_global(text)
+                self.assertEqual(load_worker_models(path), {"antigravity": expected})
+
+    def test_rejects_invalid_fallback_yaml(self):
+        cases = [
+            "claude:\n  model: claude-opus-5-5\n  fallbacks:\n    - claude-sonnet-5-5\n",
+            "codex:\n  model: gpt-5\n  fallbacks: [other]\n",
+            "claude:\n  model: claude-opus-5-5\n  min_remaining_percent: 5\n",
+            "antigravity:\n  model: gemini-helium-high\n  fallback: claude-opus-5-5-high\n",
+            "antigravity:\n  fallbacks:\n    - claude-opus-5-5-high\n",
+            "antigravity:\n  model: gemini-helium-high\n  fallbacks: claude-opus-5-5-high\n",
+            "antigravity:\n  model: gemini-helium-high\n  fallbacks: []\n",
+            "antigravity:\n  model: gemini-helium-high\n  fallbacks:\n",
+            'antigravity:\n  model: gemini-helium-high\n  fallbacks: [""]\n',
+            'antigravity:\n  model: gemini-helium-high\n  fallbacks: ["   "]\n',
+            "antigravity:\n  model: gemini-helium-high\n  fallbacks:\n    - gemini-helium-high\n",
+            "antigravity:\n  model: gemini-helium-high\n  fallbacks:\n    - claude-opus-5-5-high\n    - claude-opus-5-5-high\n",
+            "antigravity:\n  model: gemini-helium-high\n  min_remaining_percent: 5\n",
+            "antigravity:\n  model: gemini-helium-high\n  fallbacks: [claude-opus-5-5-high]\n  min_remaining_percent:\n",
+            "antigravity:\n  model: gemini-helium-high\n  fallbacks: [claude-opus-5-5-high]\n  min_remaining_percent: -1\n",
+            "antigravity:\n  model: gemini-helium-high\n  fallbacks: [claude-opus-5-5-high]\n  min_remaining_percent: 101\n",
+            "antigravity:\n  model: gemini-helium-high\n  fallbacks: [claude-opus-5-5-high]\n  min_remaining_percent: 5.0\n",
+            "antigravity:\n  model: gemini-helium-high\n  fallbacks: [claude-opus-5-5-high]\n  min_remaining_percent: true\n",
+            "antigravity:\n  model: gemini-helium-high\n  fallbacks: [claude-opus-5-5-high]\n  min_remaining_percent: false\n",
+            'antigravity:\n  model: gemini-helium-high\n  fallbacks: [claude-opus-5-5-high]\n  min_remaining_percent: " 5 "\n',
+            'antigravity:\n  model: gemini-helium-high\n  fallbacks: [claude-opus-5-5-high]\n  min_remaining_percent: ""\n',
+            "antigravity:\n  model: gemini-helium-high\n  fallbacks: [claude-opus-5-5-high]\n  min_remaining_percent: abc\n",
+        ]
+        for text in cases:
+            with self.subTest(text=text):
+                path = self.write_global(text)
+                with self.assertRaises(WorkerModelError):
+                    load_worker_models(path)
+
+    def test_override_rejects_invalid_fallbacks_and_replaces_lower_layer(self):
+        self.write_global(
+            "antigravity:\n"
+            "  model: gemini-helium-high\n"
+            "  fallbacks:\n"
+            "    - claude-opus-5-5-high\n"
+            "  min_remaining_percent: 20\n"
+        )
+        # Bot layer without fallbacks replaces global set completely (no quota call).
+        self.write_bot("antigravity:\n  model: gemini-helium-low\n")
+        marker = os.path.join(self.root, "agy.called")
+        fake_agy = self.make_usage_agy([], marker=marker)
+        res = self.run_cli(
+            "--home", self.bot_home, "--agent", "antigravity", "--format", "json",
+            env_extra={AGY_CLI_ENV: fake_agy},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout)["model"], "gemini-helium-low")
+        self.assertFalse(os.path.exists(marker))
+
+        # Override accepts fallbacks: null as unset.
+        self.assertEqual(
+            resolve_worker_model(
+                "antigravity",
+                bot_home=self.bot_home,
+                override={"model": "gemini-helium-xhigh", "fallbacks": None, "min_remaining_percent": None},
+                check_quota=False,
+            ),
+            ResolvedWorkerModel(agent="antigravity", model="gemini-helium-xhigh", source=OVERRIDE_SOURCE),
+        )
+
+        # Invalid overrides raise WorkerModelError.
+        invalid = [
+            ("claude", ModelSpec("claude-opus-5-5", fallbacks=("claude-sonnet-5-5",))),
+            ("claude", {"claude": ModelSpec("claude-opus-5-5", fallbacks=("claude-sonnet-5-5",))}),
+            ("claude", {"model": "claude-opus-5-5", "fallbacks": ["claude-sonnet-5-5"]}),
+            ("antigravity", {"model": "gemini-helium-high", "fallback": "claude-opus-5-5-high"}),
+            ("antigravity", {"model": "gemini-helium-high", "fallbacks": []}),
+            ("antigravity", {"model": "gemini-helium-high", "fallbacks": ["claude-opus-5-5-high"], "min_remaining_percent": "5"}),
+            ("antigravity", {"model": "gemini-helium-high", "fallbacks": ["claude-opus-5-5-high"], "min_remaining_percent": True}),
+            ("antigravity", {"model": "gemini-helium-high", "fallbacks": None, "min_remaining_percent": 5}),
+        ]
+        for agent, override in invalid:
+            with self.subTest(agent=agent, override=override), self.assertRaises(WorkerModelError):
+                resolve_worker_model(agent, bot_home=self.bot_home, override=override, check_quota=False)
+
+
+class QuotaFallbackCliTest(WorkerModelFixtureTest):
+    def setUp(self):
+        super().setUp()
+        self.write_bot_json('{"agent": "antigravity"}')
+
+    def _groups(self, gemini_5h, gemini_weekly, claude_5h, claude_weekly):
+        return [
+            {
+                "name": "Gemini Models",
+                "buckets": [
+                    {"name": "5h", "remaining_fraction": gemini_5h},
+                    {"name": "weekly", "remaining_fraction": gemini_weekly},
+                ],
+            },
+            {
+                "name": "Claude and GPT models",
+                "buckets": [
+                    {"name": "5h", "remaining_fraction": claude_5h},
+                    {"name": "weekly", "remaining_fraction": claude_weekly},
+                ],
+            },
+        ]
+
+    def test_keeps_primary_when_remaining_at_or_above_threshold(self):
+        self.write_global(
+            "antigravity:\n"
+            "  model: gemini-helium-high\n"
+            "  fallbacks:\n"
+            "    - claude-opus-5-5-high\n"
+        )
+        fake_agy = self.make_usage_agy(self._groups(0.05, 0.9, 0.8, 0.8))
+        res_json = self.run_cli("--home", self.bot_home, "--format", "json", env_extra={AGY_CLI_ENV: fake_agy})
+        self.assertEqual(res_json.returncode, 0, res_json.stderr)
+        data = json.loads(res_json.stdout)
+        self.assertEqual(data, {"agent": "antigravity", "model": "gemini-helium-high", "effort": None, "source": "global"})
+
+        res_shell = self.run_cli("--home", self.bot_home, "--format", "shell", env_extra={AGY_CLI_ENV: fake_agy})
+        self.assertEqual(res_shell.stdout.strip(), "--agent antigravity --model gemini-helium-high")
+
+    def test_switches_to_first_candidate_meeting_threshold_and_handles_min_bucket(self):
+        self.write_global(
+            "antigravity:\n"
+            "  model: gemini-helium-high\n"
+            "  fallbacks:\n"
+            "    - gemini-helium-low\n"
+            "    - claude-opus-5-5-high\n"
+            "    - claude-sonnet-5-5-high\n"
+        )
+        for g5, gw in [(0.04, 0.8), (0.8, 0.04)]:
+            with self.subTest(g5=g5, gw=gw):
+                fake_agy = self.make_usage_agy(self._groups(g5, gw, 0.5, 0.5))
+                res_json = self.run_cli("--home", self.bot_home, "--format", "json", env_extra={AGY_CLI_ENV: fake_agy})
+                self.assertEqual(res_json.returncode, 0, res_json.stderr)
+                self.assertEqual(
+                    json.loads(res_json.stdout),
+                    {
+                        "agent": "antigravity",
+                        "model": "claude-opus-5-5-high",
+                        "effort": None,
+                        "source": "global",
+                        "fallback_used": True,
+                        "primary_model": "gemini-helium-high",
+                    },
+                )
+                res_shell = self.run_cli("--home", self.bot_home, "--format", "shell", env_extra={AGY_CLI_ENV: fake_agy})
+                self.assertEqual(res_shell.stdout.strip(), "--agent antigravity --model claude-opus-5-5-high")
+
+    def test_custom_threshold_and_decimal_precision(self):
+        self.write_global(
+            "antigravity:\n"
+            "  model: gemini-helium-high\n"
+            "  fallbacks:\n"
+            "    - claude-opus-5-5-high\n"
+            "  min_remaining_percent: 29\n"
+        )
+        # In float arithmetic 0.29 * 100 < 29; Decimal keeps primary.
+        fake_agy = self.make_usage_agy(self._groups(0.29, 0.9, 0.9, 0.9))
+        res = self.run_cli("--home", self.bot_home, "--format", "json", env_extra={AGY_CLI_ENV: fake_agy})
+        self.assertEqual(json.loads(res.stdout)["model"], "gemini-helium-high")
+
+        fake_low = self.make_usage_agy(self._groups(0.289, 0.9, 0.9, 0.9))
+        res_low = self.run_cli("--home", self.bot_home, "--format", "json", env_extra={AGY_CLI_ENV: fake_low})
+        self.assertEqual(json.loads(res_low.stdout)["model"], "claude-opus-5-5-high")
+
+    def test_all_below_threshold_picks_highest_and_ties_prefer_earliest(self):
+        self.write_global(
+            "antigravity:\n"
+            "  model: gemini-helium-high\n"
+            "  fallbacks:\n"
+            "    - claude-opus-5-5-high\n"
+            "    - claude-sonnet-5-5-high\n"
+        )
+        # Both groups at 0% -> keep primary.
+        res0 = self.run_cli("--home", self.bot_home, "--format", "json", env_extra={AGY_CLI_ENV: self.make_usage_agy(self._groups(0, 0, 0, 0))})
+        self.assertEqual(json.loads(res0.stdout)["model"], "gemini-helium-high")
+        self.assertNotIn("fallback_used", json.loads(res0.stdout))
+
+        # Primary 2%, fallback lower (1%) -> keep primary.
+        res_lower = self.run_cli("--home", self.bot_home, "--format", "json", env_extra={AGY_CLI_ENV: self.make_usage_agy(self._groups(0.02, 0.5, 0.01, 0.5))})
+        self.assertEqual(json.loads(res_lower.stdout)["model"], "gemini-helium-high")
+
+        # Primary 2%, both Claude fallbacks 4% (< 5%) -> pick earliest fallback.
+        res_tie = self.run_cli("--home", self.bot_home, "--format", "json", env_extra={AGY_CLI_ENV: self.make_usage_agy(self._groups(0.02, 0.5, 0.04, 0.5))})
+        data_tie = json.loads(res_tie.stdout)
+        self.assertEqual(data_tie["model"], "claude-opus-5-5-high")
+        self.assertTrue(data_tie["fallback_used"])
+        self.assertEqual(data_tie["primary_model"], "gemini-helium-high")
+
+    def test_unknown_prefixes_and_same_group_and_no_quota_flag(self):
+        # Unknown primary skips calling agy.
+        self.write_global(
+            "antigravity:\n"
+            "  model: custom-primary\n"
+            "  fallbacks: [claude-opus-5-5-high]\n"
+        )
+        marker = os.path.join(self.root, "unknown.called")
+        fake_agy = self.make_usage_agy(self._groups(0, 0, 1, 1), marker=marker)
+        res = self.run_cli("--home", self.bot_home, "--format", "json", env_extra={AGY_CLI_ENV: fake_agy})
+        self.assertEqual(json.loads(res.stdout)["model"], "custom-primary")
+        self.assertFalse(os.path.exists(marker))
+
+        # Unknown fallback is selected when primary is below threshold.
+        self.write_global(
+            "antigravity:\n"
+            "  model: gemini-helium-high\n"
+            "  fallbacks: [custom-fallback]\n"
+        )
+        res_fb = self.run_cli("--home", self.bot_home, "--format", "json", env_extra={AGY_CLI_ENV: self.make_usage_agy(self._groups(0.01, 0.5, 0.01, 0.5))})
+        data_fb = json.loads(res_fb.stdout)
+        self.assertEqual(data_fb["model"], "custom-fallback")
+        self.assertTrue(data_fb["fallback_used"])
+
+        # Same-group fallback keeps primary.
+        self.write_global(
+            "antigravity:\n"
+            "  model: gemini-helium-high\n"
+            "  fallbacks: [gemini-helium-low]\n"
+        )
+        res_same = self.run_cli("--home", self.bot_home, "--format", "json", env_extra={AGY_CLI_ENV: self.make_usage_agy(self._groups(0.01, 0.5, 0.9, 0.9))})
+        self.assertEqual(json.loads(res_same.stdout)["model"], "gemini-helium-high")
+
+        # --no-quota-check skips calling agy.
+        self.write_global(
+            "antigravity:\n"
+            "  model: gemini-helium-high\n"
+            "  fallbacks: [claude-opus-5-5-high]\n"
+        )
+        marker2 = os.path.join(self.root, "noquota.called")
+        res_skip = self.run_cli(
+            "--home", self.bot_home, "--no-quota-check", "--format", "json",
+            env_extra={AGY_CLI_ENV: self.make_usage_agy(self._groups(0, 0, 1, 1), marker=marker2)},
+        )
+        self.assertEqual(json.loads(res_skip.stdout)["model"], "gemini-helium-high")
+        self.assertFalse(os.path.exists(marker2))
+
+    def test_fail_open_cases(self):
+        self.write_global(
+            "antigravity:\n"
+            "  model: gemini-helium-high\n"
+            "  fallbacks: [claude-opus-5-5-high]\n"
+        )
+        bad_scripts = {
+            "missing": os.path.join(self.root, "no-such-agy"),
+            "nonzero": self.make_fake_agy("import sys; sys.exit(2)\n", name="agy_nonzero.py"),
+            "timeout": self.make_fake_agy("import time; time.sleep(7)\n", name="agy_timeout.py"),
+            "bad_json": self.make_fake_agy("print('not json')\n", name="agy_bad_json.py"),
+            "bad_status": self.make_usage_agy(self._groups(0, 0, 1, 1), status="ERROR", name="agy_bad_status.py"),
+            "missing_primary": self.make_usage_agy([
+                {"name": "Claude and GPT models", "buckets": [{"name": "5h", "remaining_fraction": 1.0}]}
+            ], name="agy_missing_primary.py"),
+            "missing_fallback": self.make_usage_agy([
+                {"name": "Gemini Models", "buckets": [{"name": "5h", "remaining_fraction": 0.01}]}
+            ], name="agy_missing_fallback.py"),
+            "bool_fraction": self.make_usage_agy([
+                {"name": "Gemini Models", "buckets": [{"name": "5h", "remaining_fraction": False}]},
+                {"name": "Claude and GPT models", "buckets": [{"name": "5h", "remaining_fraction": 1.0}]},
+            ], name="agy_bool_fraction.py"),
+            "str_fraction": self.make_usage_agy([
+                {"name": "Gemini Models", "buckets": [{"name": "5h", "remaining_fraction": "0.01"}]},
+                {"name": "Claude and GPT models", "buckets": [{"name": "5h", "remaining_fraction": 1.0}]},
+            ], name="agy_str_fraction.py"),
+            "nan_fraction": self.make_fake_agy(
+                "print('{\"status\": \"SUCCESS\", \"command\": {\"name\": \"usage\", \"data\": {\"groups\": [{\"name\": \"Gemini Models\", \"buckets\": [{\"remaining_fraction\": NaN}]}]}}}')\n",
+                name="agy_nan_fraction.py",
+            ),
+        }
+        for name, script in bad_scripts.items():
+            with self.subTest(case=name):
+                res = self.run_cli(
+                    "--home", self.bot_home, "--format", "json", env_extra={AGY_CLI_ENV: script}
+                )
+                self.assertEqual(res.returncode, 0, f"{name}: {res.stderr}")
+                data = json.loads(res.stdout)
+                self.assertEqual(data["model"], "gemini-helium-high", name)
+                self.assertNotIn("fallback_used", data, name)
+
+    def test_skips_missing_known_fallback_group_and_uses_next_candidate(self):
+        self.write_global(
+            "antigravity:\n"
+            "  model: gemini-helium-high\n"
+            "  fallbacks:\n"
+            "    - claude-opus-5-5-high\n"
+            "    - custom-last-resort\n"
+        )
+        fake_agy = self.make_usage_agy([
+            {"name": "Gemini Models", "buckets": [{"name": "5h", "remaining_fraction": 0.01}]}
+        ])
+        res = self.run_cli("--home", self.bot_home, "--format", "json", env_extra={AGY_CLI_ENV: fake_agy})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["model"], "custom-last-resort")
+        self.assertTrue(data["fallback_used"])
+        self.assertEqual(data["primary_model"], "gemini-helium-high")
 
 
 if __name__ == "__main__":

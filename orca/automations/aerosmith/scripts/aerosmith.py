@@ -19,12 +19,16 @@ LIB_DIR = os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib"))
 sys.path.insert(0, LIB_DIR)
 from notion_codex import normalize_id, normalize_user, property_values  # noqa: E402
 from worker_model import (  # noqa: E402
+    ALLOWED_ENTRY_KEYS,
     BOT_JSON_REL,
     ModelSpec,
     WorkerModelError,
     format_worker_start_args,
+    parse_fallbacks,
+    parse_min_remaining_percent,
     resolve_agent,
     resolve_worker_model,
+    validate_fallback_fields,
 )
 from yaml_subset import YamlError, parse_yaml  # noqa: E402
 
@@ -162,7 +166,7 @@ def parse_worker_models(value, problems):
             problems.append(f"{where}: must be a mapping with model and optional effort")
             continue
         for key in entry:
-            if key not in ("model", "effort"):
+            if key not in ALLOWED_ENTRY_KEYS:
                 problems.append(f"{where}.{key}: unknown key")
         model = entry.get("model")
         if "model" not in entry:
@@ -181,8 +185,38 @@ def parse_worker_models(value, problems):
                 problems.append(f"{where}.effort: must be a non-empty string")
             else:
                 effort = raw_effort
-        if model_ok and effort_ok:
-            specs[agent] = ModelSpec(model=model, effort=effort)
+        fallbacks = ()
+        fallbacks_ok = True
+        if "fallbacks" in entry:
+            try:
+                fallbacks = parse_fallbacks(entry["fallbacks"], f"{where}.fallbacks")
+            except WorkerModelError as e:
+                problems.append(str(e))
+                fallbacks_ok = False
+        min_remaining_percent = None
+        min_ok = True
+        if "min_remaining_percent" in entry:
+            try:
+                min_remaining_percent = parse_min_remaining_percent(
+                    entry["min_remaining_percent"],
+                    f"{where}.min_remaining_percent",
+                    allow_numeric_str=True,
+                )
+            except WorkerModelError as e:
+                problems.append(str(e))
+                min_ok = False
+        if model_ok and effort_ok and fallbacks_ok and min_ok:
+            try:
+                validate_fallback_fields(agent, model, fallbacks, min_remaining_percent, where)
+            except WorkerModelError as e:
+                problems.append(str(e))
+                continue
+            specs[agent] = ModelSpec(
+                model=model,
+                effort=effort,
+                fallbacks=fallbacks,
+                min_remaining_percent=min_remaining_percent,
+            )
     return specs
 
 
