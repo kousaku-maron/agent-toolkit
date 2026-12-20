@@ -12,8 +12,9 @@ Skills for coding agents, grouped into plugins in this repository's plugin marke
 | `mstack` | [`add-formal-verification-oracle`](./mstack/skills/add-formal-verification-oracle/) | Uses a TLA+ model that pstack's `/create-formal-verification-skill` wrote as the test oracle for the real code. It writes a test that runs the code in random scenarios, records each step in the model's words, and asks TLC whether the model can take the same steps. It also proves that broken copies of the code fail that test, sorts each difference into a bug in the code, a stale model, or a recording error, and turns the model's counterexamples into tests of the code. It never changes product code or the model. |
 | `mstack` | [`openai-image`](./mstack/skills/openai-image/) | Makes images from a text description, or edits local images, through the OpenAI Images API, and saves them as PNG files. It never overwrites a file. |
 | `mstack` | [`nano-banana`](./mstack/skills/nano-banana/) | Makes images from a text description, or edits local images, through the Nano Banana models in the Gemini API, and saves them as PNG files. It never overwrites a file. |
+| `mstack` | [`x-read`](./mstack/skills/x-read/) | Reads an X (formerly Twitter) post, the same author's thread after it, and an X Article in full, without a login or an API key, and returns Markdown. It reads replies only when asked. It goes through public mirror APIs, the approach [x-post-reader](https://github.com/escape9th/x-post-reader) (MIT) uses, and never writes to X. |
 
-Every `mstack` skill runs only when you call it by name. The agent never starts one on its own.
+Every `mstack` skill but `x-read` runs only when you call it by name, and the agent never starts one on its own. The agent starts `x-read` by itself when you paste the URL of a post and it needs the post's content. Its [`SKILL.md`](./mstack/skills/x-read/SKILL.md) lists when it does and does not.
 
 ## Install
 
@@ -65,7 +66,7 @@ codex plugin marketplace add kousaku-maron/agent-toolkit
 codex plugin add mstack@agent-toolkit
 ```
 
-Start a new session. Type `$` and the skill name, such as `$capture`, then choose its entry, which inserts `$mstack:capture`. The skills run only when you call them with `$`.
+Start a new session. Type `$` and the skill name, such as `$capture`, then choose its entry, which inserts `$mstack:capture`. The skills run only when you call them with `$`, except `x-read`.
 
 To update, run these, then start a new session:
 
@@ -146,6 +147,8 @@ Outside Claude Code, write what you want in the same message as the skill name, 
 `add-formal-verification-oracle` needs a skill that `/create-formal-verification-skill` wrote with a TLA+ model, the command in it that runs TLC, and `java` (JDK 11 or later). The test it writes runs in the repository's own test command.
 
 `openai-image` and `nano-banana` need Node.js 18.11 or later and an API key. `openai-image` reads the key from `OPENAI_API_KEY` or the file `~/.config/mstack/openai-api-key`, and `nano-banana` from `GEMINI_API_KEY` or `~/.config/mstack/gemini-api-key`. If you keep the key in a file, run `chmod 600` on it so that only you can read it. The API's vendor bills each run to the account that owns the key.
+
+`x-read` needs Node.js 18.3 or later and access to the public mirror APIs it reads through.
 
 ## Set up an app
 

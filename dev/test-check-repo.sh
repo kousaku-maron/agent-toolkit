@@ -293,6 +293,9 @@ expect fail "rule 12: an mstack skill without frontmatter" put "$SKILL" '# Probe
 expect_output "$SKILL has no frontmatter"
 expect fail "rule 12: an empty mstack skill" put "$SKILL"
 expect fail "rule 12: an existing mstack skill that drops the key" sh -c 'grep -v "^disable-model-invocation:" plugins/mstack/skills/capture/SKILL.md > s.tmp && mv s.tmp plugins/mstack/skills/capture/SKILL.md'
+expect pass "rule 12: x-read, which the allowlist names, without the key" put plugins/mstack/skills/x-read/SKILL.md '---' 'name: x-read' '---'
+expect fail "rule 12: a skill named like x-read that the allowlist does not name" put plugins/mstack/skills/x-read-all/SKILL.md '---' 'name: x-read-all' '---'
+expect_output "plugins/mstack/skills/x-read-all/SKILL.md does not set disable-model-invocation"
 expect pass "rule 12: an automation skill an agent loads" put orca/automations/aerosmith/skills/probe/SKILL.md '---' 'name: probe' '---'
 expect pass "rule 12: a project skill an agent loads" put .claude/skills/probe/SKILL.md '---' 'name: probe' '---'
 

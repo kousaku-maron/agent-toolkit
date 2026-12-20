@@ -244,7 +244,7 @@ check_hits private-ref "looks like a personal path or a credential" "Replace it 
 # Each line drops its allowed github.com URLs first, so a private URL beside a
 # public one still fails. A <placeholder> owner passes. In a package-lock.json
 # the funding links and deprecation notices npm packages publish are skipped. The brackets keep this file from matching itself.
-PUBLIC_OWNERS='michael-denyer|gitleaks|google|koalaman|posaune0423|tlaplus'
+PUBLIC_OWNERS='escape9th|michael-denyer|gitleaks|google|koalaman|posaune0423|tlaplus'
 THIS_REPO='kousaku-maron/agent-toolkit(\.git)?'
 MADE_UP_REPOS='(acme/app|me/alpha|me/wrapped|o/r|o/web)(\.git)?'
 check_hits private-ref "names a repository outside the public owner list" "Replace the owner with a placeholder such as <org>, or, for a public upstream, add it to PUBLIC_OWNERS in dev/check-repo.sh" 7 \
@@ -269,8 +269,19 @@ fi
 # SKILL.md frontmatter sets disable-model-invocation: true. Skills under
 # orca/automations/ and .claude/skills/ stay out of scope: agents must load
 # those on their own.
+#
+# The mstack skills an agent may start on its own, one name per case pattern:
+# - x-read: the user pastes an X post URL and expects the agent to read it,
+#   without typing /x-read first. Its SKILL.md names when to use it.
+model_invoked_mstack_skill() {
+  case "$1" in
+    x-read) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 for f in "${FILES[@]}"; do
-  [[ "$f" =~ ^plugins/mstack/skills/[^/]+/SKILL\.md$ ]] || continue
+  [[ "$f" =~ ^plugins/mstack/skills/([^/]+)/SKILL\.md$ ]] || continue
+  model_invoked_mstack_skill "${BASH_REMATCH[1]}" && continue
   value="$(awk '
     NR == 1 && $0 != "---" { exit }
     NR == 1 { open = 1; next }

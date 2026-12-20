@@ -12,8 +12,9 @@
 | `mstack` | [`add-formal-verification-oracle`](./mstack/skills/add-formal-verification-oracle/) | pstack の `/create-formal-verification-skill` が書いた TLA+ のモデルを、実際のコードの判定役（テストオラクル）にします。コードをランダムな手順で動かし、1手ずつモデルの言葉で記録して、同じ手順がモデルでも起こりうるかを TLC に判定させるテストを書きます。わざと壊したコードでそのテストが落ちることも確かめ、差分をコードのバグ・古いモデル・記録の誤りに分け、モデルの反例をコードのテストに落とします。製品のコードとモデルは変えません。 |
 | `mstack` | [`openai-image`](./mstack/skills/openai-image/) | OpenAI の画像 API で、文章から画像を作るか、手元の画像を直して、PNG で保存します。ファイルを上書きすることはありません。 |
 | `mstack` | [`nano-banana`](./mstack/skills/nano-banana/) | Gemini API の Nano Banana のモデルで、文章から画像を作るか、手元の画像を直して、PNG で保存します。ファイルを上書きすることはありません。 |
+| `mstack` | [`x-read`](./mstack/skills/x-read/) | X（旧 Twitter）の投稿と、その後に続く同じ人のスレッド、X の記事の全文を、ログインも API キーもなしで読み、Markdown で返します。返信は求められたときだけ読みます。[x-post-reader](https://github.com/escape9th/x-post-reader)（MIT）と同じく公開ミラー API を通して読み、X に書き込むことはありません。 |
 
-`mstack` のスキルはどれも、名前を指定して呼んだときだけ動きます。エージェントが自分で起動することはありません。
+`x-read` のほかの `mstack` のスキルは、名前を指定して呼んだときだけ動きます。エージェントが自分で起動することはありません。`x-read` だけは、投稿の URL を貼ってその中身が要るときに、エージェントが自分で使います。使うときと使わないときは [`SKILL.md`](./mstack/skills/x-read/SKILL.md) にあります。
 
 ## 入れ方
 
@@ -65,7 +66,7 @@ codex plugin marketplace add kousaku-maron/agent-toolkit
 codex plugin add mstack@agent-toolkit
 ```
 
-新しいセッションを開きます。`$` に続けて `$capture` のようにスキル名を打ち、出てきた候補を選ぶと `$mstack:capture` が入ります。スキルは `$` で呼んだときだけ動きます。
+新しいセッションを開きます。`$` に続けて `$capture` のようにスキル名を打ち、出てきた候補を選ぶと `$mstack:capture` が入ります。`x-read` のほかのスキルは、`$` で呼んだときだけ動きます。
 
 更新するには、次を実行し、新しいセッションを開きます。
 
@@ -146,6 +147,8 @@ Claude Code 以外では、`$mstack:pr-summary --repo OWNER/NAME` のように�
 `add-formal-verification-oracle` には、`/create-formal-verification-skill` が TLA+ のモデルで書いたスキルと、その中の TLC を動かすコマンドと、`java`（JDK 11 以上）が要ります。書いたテストは、そのリポジトリのテストのコマンドで動きます。
 
 `openai-image` と `nano-banana` には、Node.js 18.11 以上と API キーが要ります。`openai-image` は `OPENAI_API_KEY` かファイル `~/.config/mstack/openai-api-key` から、`nano-banana` は `GEMINI_API_KEY` か `~/.config/mstack/gemini-api-key` からキーを読みます。キーをファイルに置くときは、`chmod 600` で自分だけが読めるようにします。実行するたびに、API の提供元がキーのアカウントに料金を請求します。
+
+`x-read` には、Node.js 18.3 以上と、読むのに使う公開ミラー API に届くネットワークが要ります。
 
 ## アプリごとの設定
 
