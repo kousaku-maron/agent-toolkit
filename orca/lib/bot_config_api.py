@@ -38,7 +38,10 @@ from worker_model import (  # noqa: E402
     WorkerModelError,
     format_worker_start_args,
     load_worker_models,
+    parse_fallbacks,
+    parse_min_remaining_percent,
     resolve_worker_model,
+    validate_fallback_fields,
 )
 from yaml_subset import YamlError, parse_yaml  # noqa: E402
 
@@ -103,11 +106,16 @@ def _parse_aerosmith_wm(value: Any) -> dict[str, ModelSpec]:
     return parsed
 
 
-def _spec_to_dict(spec: ModelSpec) -> dict[str, Optional[str]]:
-    return {"model": spec.model, "effort": spec.effort}
+def _spec_to_dict(spec: ModelSpec) -> dict[str, Any]:
+    out: dict[str, Any] = {"model": spec.model, "effort": spec.effort}
+    if spec.fallbacks:
+        out["fallbacks"] = list(spec.fallbacks)
+    if spec.min_remaining_percent is not None:
+        out["minRemainingPercent"] = spec.min_remaining_percent
+    return out
 
 
-def _specs_map_to_dict(specs: dict[str, ModelSpec]) -> dict[str, dict[str, Optional[str]]]:
+def _specs_map_to_dict(specs: dict[str, ModelSpec]) -> dict[str, dict[str, Any]]:
     return {agent: _spec_to_dict(spec) for agent, spec in specs.items()}
 
 
@@ -255,27 +263,30 @@ def _format_scalar(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _render_model_spec_lines(agent: str, spec: ModelSpec, indent: str = "") -> list[str]:
+    lines = [f"{indent}{agent}:", f"{indent}  model: {_format_scalar(spec.model)}"]
+    if spec.effort is not None:
+        lines.append(f"{indent}  effort: {_format_scalar(spec.effort)}")
+    if spec.fallbacks:
+        lines.append(f"{indent}  fallbacks:")
+        for fb in spec.fallbacks:
+            lines.append(f"{indent}    - {_format_scalar(fb)}")
+    if spec.min_remaining_percent is not None:
+        lines.append(f"{indent}  min_remaining_percent: {spec.min_remaining_percent}")
+    return lines
+
+
 def _render_agent_entries(agents: dict[str, ModelSpec], indent: str = "") -> list[str]:
     lines: list[str] = []
     for agent in sorted(agents):
-        spec = agents[agent]
-        lines.append(f"{indent}{agent}:")
-        lines.append(f"{indent}  model: {_format_scalar(spec.model)}")
-        if spec.effort is not None:
-            lines.append(f"{indent}  effort: {_format_scalar(spec.effort)}")
+        lines.extend(_render_model_spec_lines(agent, agents[agent], indent=indent))
     return lines
 
 
 def _render_worker_models_file(agents: dict[str, ModelSpec]) -> str:
     if not agents:
         return ""
-    blocks: list[str] = []
-    for agent in sorted(agents):
-        spec = agents[agent]
-        block = [f"{agent}:", f"  model: {_format_scalar(spec.model)}"]
-        if spec.effort is not None:
-            block.append(f"  effort: {_format_scalar(spec.effort)}")
-        blocks.append("\n".join(block))
+    blocks = ["\n".join(_render_model_spec_lines(agent, agents[agent])) for agent in sorted(agents)]
     return "\n\n".join(blocks) + "\n"
 
 
@@ -360,6 +371,9 @@ def _patch_automation_worker_models(
 
 # ---------------------------------------------------------------- payload validation
 
+_PAYLOAD_ENTRY_KEYS = ("model", "effort", "fallbacks", "minRemainingPercent")
+
+
 def _parse_agent_specs_payload(raw_agents: Any, where: str) -> dict[str, ModelSpec]:
     if raw_agents is None:
         return {}
@@ -370,10 +384,16 @@ def _parse_agent_specs_payload(raw_agents: Any, where: str) -> dict[str, ModelSp
         agent_where = f"{where}.{agent}"
         _validate_yaml_agent_id(agent, agent_where)
         if not isinstance(entry, dict):
-            raise ApiError("validation_error", f"{agent_where}: must be a mapping with 'model' and optional 'effort'")
-        unknown = sorted(k for k in entry if k not in ("model", "effort"))
+            raise ApiError(
+                "validation_error",
+                f"{agent_where}: must be a mapping with keys {list(_PAYLOAD_ENTRY_KEYS)}",
+            )
+        unknown = sorted(k for k in entry if k not in _PAYLOAD_ENTRY_KEYS)
         if unknown:
-            raise ApiError("validation_error", f"{agent_where}: unknown keys {unknown}; allowed keys are ['model', 'effort']")
+            raise ApiError(
+                "validation_error",
+                f"{agent_where}: unknown keys {unknown}; allowed keys are {list(_PAYLOAD_ENTRY_KEYS)}",
+            )
         if "model" not in entry:
             raise ApiError("validation_error", f"{agent_where}: missing required key 'model'")
         model = entry["model"]
@@ -390,7 +410,26 @@ def _parse_agent_specs_payload(raw_agents: Any, where: str) -> dict[str, ModelSp
                     f"{agent_where}.effort: agent {agent!r} does not accept --effort; encode effort in model ID instead",
                 )
             effort = raw_effort
-        specs[agent] = ModelSpec(model=model, effort=effort)
+        fallbacks: tuple[str, ...] = ()
+        min_remaining_percent: Optional[int] = None
+        try:
+            if "fallbacks" in entry and entry["fallbacks"] is not None:
+                fallbacks = parse_fallbacks(entry["fallbacks"], f"{agent_where}.fallbacks")
+            if "minRemainingPercent" in entry and entry["minRemainingPercent"] is not None:
+                min_remaining_percent = parse_min_remaining_percent(
+                    entry["minRemainingPercent"],
+                    f"{agent_where}.minRemainingPercent",
+                    allow_numeric_str=False,
+                )
+            validate_fallback_fields(agent, model, fallbacks, min_remaining_percent, agent_where)
+        except WorkerModelError as e:
+            raise ApiError("validation_error", str(e)) from None
+        specs[agent] = ModelSpec(
+            model=model,
+            effort=effort,
+            fallbacks=fallbacks,
+            min_remaining_percent=min_remaining_percent,
+        )
     return specs
 
 
@@ -480,9 +519,29 @@ def _read_worker_models_state(real_root: str, path: str) -> dict[str, Any]:
     }
 
 
-def _resolved_to_effective(resolved: Any) -> dict[str, Any]:
+def _winning_spec_dict(
+    source: str,
+    agent: str,
+    global_agents: dict[str, Any],
+    bot_agents: dict[str, Any],
+    override_spec: Optional[ModelSpec],
+) -> Optional[dict[str, Any]]:
+    if source == "override":
+        return _spec_to_dict(override_spec) if override_spec is not None else None
+    if source == "bot":
+        return bot_agents.get(agent)
+    if source == "global":
+        return global_agents.get(agent)
+    return None
+
+
+def _resolved_to_effective(resolved: Any, source_spec: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     out = resolved.to_dict()
     out["worker_start_args"] = format_worker_start_args(resolved)
+    if source_spec is not None and "fallbacks" in source_spec:
+        out["fallbacks"] = list(source_spec["fallbacks"])
+        if "minRemainingPercent" in source_spec:
+            out["minRemainingPercent"] = source_spec["minRemainingPercent"]
     return out
 
 
@@ -548,6 +607,8 @@ def _build_effective_for_bot(
     agent_error: Optional[str],
     bot_home: str,
     real_root: str,
+    global_agents: dict[str, Any],
+    bot_agents: dict[str, Any],
     parsed_automations: dict[str, tuple[AutomationSpec, Any, Optional[str]]],
 ) -> dict[str, Any]:
     if agent is None:
@@ -556,8 +617,11 @@ def _build_effective_for_bot(
         return {"default": err, "automations": auto_eff}
 
     try:
-        default_resolved = resolve_worker_model(agent, bot_home=bot_home, bots_root=real_root)
-        default_eff = _resolved_to_effective(default_resolved)
+        default_resolved = resolve_worker_model(
+            agent, bot_home=bot_home, bots_root=real_root, check_quota=False
+        )
+        default_spec = _winning_spec_dict(default_resolved.source, agent, global_agents, bot_agents, None)
+        default_eff = _resolved_to_effective(default_resolved, default_spec)
     except WorkerModelError as e:
         default_eff = {"agent": agent, "error": str(e)}
 
@@ -567,26 +631,32 @@ def _build_effective_for_bot(
             auto_eff[name] = {"default": {"agent": agent, "error": parse_error or "invalid automation config"}}
             continue
         try:
+            override_spec = spec.override_for(parsed, agent, None)
             res = resolve_worker_model(
                 agent,
                 bot_home=bot_home,
                 bots_root=real_root,
-                override=spec.override_for(parsed, agent, None),
+                override=override_spec,
+                check_quota=False,
             )
-            item: dict[str, Any] = {"default": _resolved_to_effective(res)}
+            win_spec = _winning_spec_dict(res.source, agent, global_agents, bot_agents, override_spec)
+            item: dict[str, Any] = {"default": _resolved_to_effective(res, win_spec)}
         except WorkerModelError as e:
             item = {"default": {"agent": agent, "error": str(e)}}
         if spec.supports_by_event:
             by_event: dict[str, Any] = {}
             for ev in spec.supported_events:
                 try:
+                    ev_override = spec.override_for(parsed, agent, ev)
                     ev_res = resolve_worker_model(
                         agent,
                         bot_home=bot_home,
                         bots_root=real_root,
-                        override=spec.override_for(parsed, agent, ev),
+                        override=ev_override,
+                        check_quota=False,
                     )
-                    by_event[ev] = _resolved_to_effective(ev_res)
+                    ev_win_spec = _winning_spec_dict(ev_res.source, agent, global_agents, bot_agents, ev_override)
+                    by_event[ev] = _resolved_to_effective(ev_res, ev_win_spec)
                 except WorkerModelError as e:
                     by_event[ev] = {"agent": agent, "error": str(e)}
             item["by_event"] = by_event
@@ -719,7 +789,15 @@ def build_snapshot(bots_root: str, *, orca_cmd: str, skip_catalog: bool) -> dict
                             auto_entry["error"],
                         )
 
-            effective = _build_effective_for_bot(agent, agent_error, real_bot_dir, real_root, parsed_automations)
+            effective = _build_effective_for_bot(
+                agent,
+                agent_error,
+                real_bot_dir,
+                real_root,
+                global_state["agents"],
+                bot_wm["agents"],
+                parsed_automations,
+            )
             bot_record: dict[str, Any] = {
                 "dirName": entry_name,
                 "name": bot_name or entry_name,
