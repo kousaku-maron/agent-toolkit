@@ -50,7 +50,7 @@ Edit `<bot home>/config/automations/moody-blues.yaml`.
 | `max_parallel_workers` | `1` | Maximum concurrent verification workers (`>= 1`) |
 | `state_dir` | `state/moody-blues` | State directory relative to the bot home |
 | `artifacts_dir` | `state/verifications` | Directory for immutable verification JSON files, relative to the bot home |
-| `publish_pr_artifact` | `false` | When `true`, `state.py write-artifact` publishes a Markdown `verification-report` (with a `## Verification History` summary table) to GitHub Pull Request Artifacts via `gh api` |
+| `publish_pr_artifact` | `false` | When `true`, `state.py write-artifact` publishes a Markdown `verification-report` (with `## Verification History` and expanded `## Previous Findings` tables) to GitHub Pull Request Artifacts via `gh api` |
 | `worker_models` | inherit | Optional `default`-only worker model overrides (same structure as `aerosmith`) |
 
 ### CI green rule
@@ -212,7 +212,7 @@ python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUM
 
 `write-artifact` reads JSON from `--input-file` or stdin, normalizes and writes it atomically, and prints the final artifact JSON. It exits `0` on success, `3` if the artifact already exists, `1` on validation/path/IO error, and `2` on usage error.
 
-When `publish_pr_artifact: true`, `write-artifact` saves the local JSON first and then calls `orca/lib/pr_artifact.py` to `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` via `gh api` with a Markdown summary table, escaped findings table, a `## Verification History` summary table of all valid verification artifacts for the same `(repo, pr_number)`, and collapsible raw JSON block. Publishing never deletes or rolls back the local artifact. On success the output JSON adds `"pr_artifact_published": true`. On failure it warns on stderr, keeps the local JSON, adds `"pr_artifact_published": false` and `"pr_artifact_error"`, and still exits `0`. When `false`, `gh` is not called.
+When `publish_pr_artifact: true`, `write-artifact` saves the local JSON first and then calls `orca/lib/pr_artifact.py` to `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` via `gh api` with a Markdown summary table, escaped findings table, a `## Verification History` summary table of all valid verification artifacts for the same `(repo, pr_number)`, an expanded `## Previous Findings` table of findings from past SHAs (omitted when none exist), and a collapsible raw JSON block. Publishing never deletes or rolls back the local artifact. On success the output JSON adds `"pr_artifact_published": true`. On failure it warns on stderr, keeps the local JSON, adds `"pr_artifact_published": false` and `"pr_artifact_error"`, and still exits `0`. When `false`, `gh` is not called.
 
 ## Enable the Automation
 

@@ -1402,6 +1402,173 @@ class PrecheckAndStateTests(unittest.TestCase):
             [sha_tie_z, sha_tie_a, sha_plus0, sha_z, sha_plus9],
         )
 
+    def test_write_artifact_publish_includes_previous_findings_three_rounds(self):
+        self.write_config(f"repositories:\n  - {REPO}\npublish_pr_artifact: true\n")
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": []})
+
+        art1 = make_artifact(
+            pr_number=90,
+            target_sha=SHA1,
+            created_at="2026-12-20T10:00:00Z",
+            review_mode="full",
+            previous_sha=None,
+            skills_run=["interrogate"],
+            verdict="fail",
+            findings=[
+                make_finding(
+                    id="F1",
+                    skill="interrogate",
+                    severity="blocking",
+                    file="src/a.py",
+                    line=42,
+                    summary="First bug",
+                    failure_path="POST /a fails",
+                ),
+                make_finding(
+                    id="F2",
+                    skill="thermos",
+                    severity="suggestion",
+                    file="src/b.py",
+                    line=None,
+                    summary="Minor nit",
+                    failure_path="",
+                ),
+            ],
+        )
+        r1 = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(art1))
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertTrue(json.loads(r1.stdout)["pr_artifact_published"])
+
+        art2 = make_artifact(
+            pr_number=90,
+            target_sha=SHA2,
+            created_at="2026-12-21T11:00:00Z",
+            review_mode="incremental",
+            previous_sha=SHA1,
+            skills_run=["interrogate"],
+            verdict="fail",
+            findings=[
+                make_finding(
+                    id="F3",
+                    skill="interrogate",
+                    severity="blocking",
+                    file="src/c.py",
+                    line=10,
+                    summary="Second bug",
+                    failure_path="GET /c crashes",
+                ),
+            ],
+        )
+        r2 = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(art2))
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertTrue(json.loads(r2.stdout)["pr_artifact_published"])
+
+        sha3 = "3333333333333333333333333333333333333333"
+        art3 = make_artifact(
+            pr_number=90,
+            target_sha=sha3,
+            created_at="2026-12-22T12:00:00Z",
+            review_mode="incremental",
+            previous_sha=SHA2,
+            skills_run=["interrogate"],
+            verdict="pass",
+            findings=[],
+        )
+        r3 = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(art3))
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        self.assertTrue(json.loads(r3.stdout)["pr_artifact_published"])
+
+        entries = self.read_call_entries()
+        self.assertEqual(len(entries), 3)
+
+        body1 = json.loads(entries[0]["stdin"])["body"]
+        self.assertNotIn("## Previous Findings", body1)
+
+        body3 = json.loads(entries[2]["stdin"])["body"]
+        history_idx = body3.index("## Verification History")
+        prev_idx = body3.index("## Previous Findings")
+        details_idx = body3.index("<details>\n<summary>Raw JSON</summary>")
+        self.assertLess(history_idx, prev_idx)
+        self.assertLess(prev_idx, details_idx)
+
+        prev_section = body3[prev_idx:details_idx]
+        self.assertNotIn("<details>", prev_section)
+        expected_table = "\n".join(
+            [
+                "## Previous Findings",
+                "",
+                "| SHA | ID | Severity | Skill | File | Summary | Failure Path |",
+                "| --- | --- | --- | --- | --- | --- | --- |",
+                f"| `{SHA2[:12]}` | F3 | blocking | interrogate | src/c.py:10 | Second bug | GET /c crashes |",
+                f"| `{SHA1[:12]}` | F1 | blocking | interrogate | src/a.py:42 | First bug | POST /a fails |",
+                f"| `{SHA1[:12]}` | F2 | suggestion | thermos | src/b.py | Minor nit | - |",
+            ]
+        )
+        self.assertIn(expected_table, prev_section)
+
+    def test_render_verification_report_previous_findings_omitted_and_escaped(self):
+        art = make_artifact(pr_number=91, target_sha=SHA2, created_at="2026-12-21T10:00:00Z")
+        for hist in (
+            None,
+            [],
+            [art],
+            [
+                make_artifact(
+                    pr_number=91,
+                    target_sha=SHA1,
+                    created_at="2026-12-20T10:00:00Z",
+                    findings=[],
+                ),
+                art,
+            ],
+        ):
+            with self.subTest(history=hist):
+                md = moody_blues.render_verification_report_markdown(art, history=hist)
+                self.assertNotIn("## Previous Findings", md)
+
+        escaped_hist = [
+            art,
+            {
+                "schema_version": 1,
+                "repo": REPO,
+                "pr_number": 91,
+                "target_sha": "abc|def\n1234567890",
+                "created_at": "2026-12-20T10:00:00Z",
+                "review_mode": "full",
+                "skills_run": ["interrogate"],
+                "verdict": "fail",
+                "findings": [
+                    {
+                        "id": "F|1\nx",
+                        "skill": "interrogate|a\nb",
+                        "severity": "blocking|s\n1",
+                        "file": "src/a|b.py",
+                        "line": 7,
+                        "summary": "bad | text\nline2",
+                        "failure_path": "boom | path\nline3",
+                    },
+                    {
+                        "id": "F2",
+                        "skill": "thermos",
+                        "severity": "suggestion",
+                        "file": "src/c.py",
+                        "line": None,
+                        "summary": "note",
+                        "failure_path": "   ",
+                    },
+                ],
+            },
+        ]
+        md = moody_blues.render_verification_report_markdown(art, history=escaped_hist)
+        self.assertIn(
+            r"| `abc\|def<br>1234` | F\|1<br>x | blocking\|s<br>1 | interrogate\|a<br>b | src/a\|b.py:7 | bad \| text<br>line2 | boom \| path<br>line3 |",
+            md,
+        )
+        self.assertIn(
+            r"| `abc\|def<br>1234` | F2 | suggestion | thermos | src/c.py | note | - |",
+            md,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

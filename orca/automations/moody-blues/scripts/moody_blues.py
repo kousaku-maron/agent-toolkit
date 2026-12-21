@@ -1095,6 +1095,12 @@ def _count_findings_by_severity(artifact):
     return blocking, suggestion
 
 
+def _format_finding_location(finding):
+    file_path = finding.get("file") or ""
+    line = finding.get("line")
+    return f"{file_path}:{line}" if line is not None else file_path
+
+
 def render_verification_report_markdown(artifact, history=None):
     """Renders a normalized verification artifact dict as a GitHub Pull Request Artifact Markdown report."""
     verdict = str(artifact.get("verdict", "")).upper()
@@ -1137,9 +1143,6 @@ def render_verification_report_markdown(artifact, history=None):
         lines.append("| ID | Severity | Skill | Location | Summary | Failure Path |")
         lines.append("| --- | --- | --- | --- | --- | --- |")
         for finding in findings:
-            file_path = finding.get("file", "")
-            line = finding.get("line")
-            location = f"{file_path}:{line}" if line is not None else file_path
             lines.append(
                 "| "
                 + " | ".join(
@@ -1147,7 +1150,7 @@ def render_verification_report_markdown(artifact, history=None):
                         escape_md_cell(finding.get("id", "")),
                         escape_md_cell(finding.get("severity", "")),
                         escape_md_cell(finding.get("skill", "")),
-                        escape_md_cell(location),
+                        escape_md_cell(_format_finding_location(finding)),
                         escape_md_cell(finding.get("summary", "")),
                         escape_md_cell(finding.get("failure_path", "")),
                     )
@@ -1166,10 +1169,12 @@ def render_verification_report_markdown(artifact, history=None):
             ]
         )
         current_sha_lower = str(target_sha).lower()
+        previous_rows = []
         for item in history:
             item_sha = str(item.get("target_sha", ""))
             short_sha = item_sha[:12]
-            if item_sha and item_sha.lower() == current_sha_lower:
+            is_current = bool(item_sha and item_sha.lower() == current_sha_lower)
+            if is_current:
                 sha_cell = f"`{escape_md_cell(short_sha)}` (current)"
             else:
                 sha_cell = f"`{escape_md_cell(short_sha)}`"
@@ -1192,6 +1197,45 @@ def render_verification_report_markdown(artifact, history=None):
                     )
                 )
                 + " |"
+            )
+            if not is_current:
+                item_findings = item.get("findings")
+                if isinstance(item_findings, list):
+                    for finding in item_findings:
+                        if not isinstance(finding, dict):
+                            continue
+                        failure_path = finding.get("failure_path")
+                        failure_path_cell = (
+                            escape_md_cell(failure_path)
+                            if isinstance(failure_path, str) and failure_path.strip()
+                            else "-"
+                        )
+                        previous_rows.append(
+                            "| "
+                            + " | ".join(
+                                (
+                                    f"`{escape_md_cell(short_sha)}`",
+                                    escape_md_cell(finding.get("id", "")),
+                                    escape_md_cell(finding.get("severity", "")),
+                                    escape_md_cell(finding.get("skill", "")),
+                                    escape_md_cell(_format_finding_location(finding)),
+                                    escape_md_cell(finding.get("summary", "")),
+                                    failure_path_cell,
+                                )
+                            )
+                            + " |"
+                        )
+
+        if previous_rows:
+            lines.extend(
+                [
+                    "",
+                    "## Previous Findings",
+                    "",
+                    "| SHA | ID | Severity | Skill | File | Summary | Failure Path |",
+                    "| --- | --- | --- | --- | --- | --- | --- |",
+                    *previous_rows,
+                ]
             )
 
     raw_json = json.dumps(artifact, ensure_ascii=False, indent=2)
