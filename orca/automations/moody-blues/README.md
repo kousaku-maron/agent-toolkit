@@ -1,5 +1,7 @@
 # moody-blues
 
+![A purple armored figure fans out a trail of diff cards and points at a red crack splitting one card](./assets/hero.webp)
+
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
 An Automation in which an Orca Bot verifies your open PRs in a separate read-only context and stores proven findings as immutable JSON artifacts.

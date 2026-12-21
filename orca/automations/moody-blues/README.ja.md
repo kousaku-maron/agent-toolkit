@@ -1,5 +1,7 @@
 # moody-blues
 
+![紫の装甲の人物が並んだ差分のカードを扇状に広げ、赤い亀裂の入った 1 枚を指さしている](./assets/hero.webp)
+
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
 自分の open な PR を Orca Bot が別コンテキストの読み取り専用環境で検証し、証明できた指摘を不変な JSON 証跡として保存する Automation。
