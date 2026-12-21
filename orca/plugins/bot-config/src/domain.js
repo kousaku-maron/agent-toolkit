@@ -674,6 +674,76 @@ export function buildAutomationPayload(botDir, automation, expectedSha256, suppo
   }
 }
 
+export function buildAutomationSettingsPayload(botDir, automation, expectedSha256, patch) {
+  return {
+    target: { kind: 'automation_settings', botDir, automation },
+    expectedSha256,
+    patch: { ...patch },
+  }
+}
+
+function matchesFullPattern(pattern, value) {
+  if (!pattern) return true
+  const anchored = pattern.startsWith('^') && pattern.endsWith('$') ? pattern : `^(?:${pattern})$`
+  return new RegExp(anchored).test(value)
+}
+
+export function validateSettingValue(field, value) {
+  if (field.type === 'bool') {
+    return typeof value === 'boolean' ? null : `${field.key}: must be a boolean`
+  }
+  if (field.type === 'enum') {
+    if (typeof value !== 'string') {
+      return `${field.key}: must be a string`
+    }
+    if ((field.options ?? []).includes(value)) {
+      return null
+    }
+    if (field.extraPattern && matchesFullPattern(field.extraPattern, value)) {
+      return null
+    }
+    return `${field.key}: invalid option`
+  }
+  if (field.type === 'number') {
+    if (typeof value !== 'number' || !Number.isInteger(value)) {
+      return `${field.key}: must be an integer`
+    }
+    if (field.min !== undefined && value < field.min) {
+      return `${field.key}: must be >= ${field.min}`
+    }
+    return null
+  }
+  if (field.type === 'string') {
+    if (typeof value !== 'string') {
+      return `${field.key}: must be a string`
+    }
+    if (field.required && !value.trim()) {
+      return `${field.key}: cannot be empty`
+    }
+    if (value && field.pattern && !matchesFullPattern(field.pattern, value)) {
+      return `${field.key}: invalid format`
+    }
+    return null
+  }
+  if (field.type === 'string_list') {
+    if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || !item)) {
+      return `${field.key}: must be a list of non-empty strings`
+    }
+    if (field.required && value.length === 0) {
+      return `${field.key}: list cannot be empty`
+    }
+    if (field.itemPattern) {
+      for (const item of value) {
+        if (!matchesFullPattern(field.itemPattern, item)) {
+          return `${field.key}: invalid item "${item}"`
+        }
+      }
+    }
+    return null
+  }
+  return null
+}
+
 export function formatUnknownError(err) {
   if (err instanceof Error) {
     return err.message

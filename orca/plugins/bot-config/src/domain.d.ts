@@ -1,5 +1,8 @@
 import type {
   AgentModelsMap,
+  AutomationSettingField,
+  AutomationSettingsPatch,
+  AutomationSettingValue,
   AutomationWorkerModels,
   BotRecord,
   CatalogEntry,
@@ -172,4 +175,14 @@ export function buildAutomationPayload(
   supportsByEvent: boolean,
   draft: AutomationWorkerModels,
 ): EditPayload
+export function buildAutomationSettingsPayload(
+  botDir: string,
+  automation: string,
+  expectedSha256: string | null,
+  patch: AutomationSettingsPatch,
+): EditPayload
+export function validateSettingValue(
+  field: AutomationSettingField,
+  value: AutomationSettingValue,
+): string | null
 export function formatUnknownError(err: unknown): string

@@ -5,6 +5,7 @@ import {
   applyPrimaryModelChange,
   buildAddFallbackOptions,
   buildAutomationPayload,
+  buildAutomationSettingsPayload,
   buildBotPayload,
   buildEffortOptions,
   buildFallbackRowOptions,
@@ -25,6 +26,7 @@ import {
   replaceFallbackModel,
   setMinRemainingPercent,
   supportsFallbacks,
+  validateSettingValue,
 } from './domain.js'
 import { UI } from './ui-text.js'
 
@@ -314,6 +316,72 @@ function buildAutomationRows(bot, automation, catalog) {
   return rows
 }
 
+function buildSettingRow(bot, automation, field, rawValue) {
+  const value = rawValue !== undefined ? rawValue : field.default
+  const label = UI.settingFieldLabel(automation.name, field.key)
+  let valueText = ''
+  let options = []
+  let hasCustomValue = false
+
+  if (field.type === 'bool') {
+    valueText = ''
+  } else if (field.type === 'enum') {
+    const knownOptions = field.options ?? []
+    options = knownOptions.map((opt) => ({
+      value: opt,
+      label: UI.settingEnumLabel(opt),
+      isCustom: false,
+    }))
+    if (typeof value === 'string' && value && !knownOptions.includes(value)) {
+      options.unshift({
+        value,
+        label: value,
+        isCustom: true,
+        rawValue: value,
+      })
+      hasCustomValue = true
+    }
+    valueText = typeof value === 'string' && value ? UI.settingEnumLabel(value) : UI.settingEmptyValue
+  } else if (field.type === 'number') {
+    valueText = value === '' || value === null || value === undefined ? UI.settingEmptyValue : String(value)
+  } else if (field.type === 'string') {
+    valueText = typeof value === 'string' && value ? value : UI.settingEmptyValue
+  } else if (field.type === 'string_list') {
+    const items = Array.isArray(value) ? value : []
+    valueText = items.length > 0 ? items.join(', ') : UI.settingEmptyList
+  }
+
+  return {
+    key: `setting:${bot.dirName}:${automation.name}:${field.key}`,
+    automationName: automation.name,
+    botDir: bot.dirName,
+    fieldKey: field.key,
+    group: field.group,
+    type: field.type,
+    label,
+    value,
+    valueText,
+    defaultValue: field.default,
+    required: Boolean(field.required),
+    options,
+    hasCustomValue,
+    pattern: field.pattern ?? null,
+    itemPattern: field.itemPattern ?? null,
+    extraPattern: field.extraPattern ?? null,
+    min: field.min ?? null,
+  }
+}
+
+function buildAutomationSettingRows(bot, automation) {
+  if (!automation.supportsSettings || !Array.isArray(automation.settingsSchema)) {
+    return []
+  }
+  const settings = automation.settings ?? {}
+  return automation.settingsSchema.map((field) =>
+    buildSettingRow(bot, automation, field, settings[field.key]),
+  )
+}
+
 export function buildViewSections(snapshot, bot) {
   const allAgents = availableAgentsFor(snapshot)
   const catalog = snapshot?.catalog ?? {}
@@ -356,22 +424,30 @@ export function buildViewSections(snapshot, bot) {
     const supported = []
     const unsupported = []
     for (const auto of bot.automations) {
-      if (auto.supportsWorkerModels) {
-        const scopeOptions = buildAutomationScopeOptions(auto, allAgents)
+      const supportsSettings = Boolean(auto.supportsSettings)
+      const supportsWorkerModels = Boolean(auto.supportsWorkerModels)
+      if (supportsSettings || supportsWorkerModels) {
+        const scopeOptions = supportsWorkerModels
+          ? buildAutomationScopeOptions(auto, allAgents)
+          : []
         supported.push({
           name: auto.name,
           fileName: auto.fileName,
-          supportsByEvent: auto.supportsByEvent,
-          rows: buildAutomationRows(bot, auto, catalog),
+          supportsSettings,
+          supportsWorkerModels,
+          supportsByEvent: Boolean(auto.supportsByEvent),
+          settingRows: buildAutomationSettingRows(bot, auto),
+          rows: supportsWorkerModels ? buildAutomationRows(bot, auto, catalog) : [],
           scopeOptions,
           canAdd: scopeOptions.length > 0,
           error: auto.error ?? null,
+          settingsError: auto.settingsError ?? null,
         })
       } else {
         unsupported.push({
           name: auto.name,
           fileName: auto.fileName,
-          label: UI.automationNoModelConfig,
+          label: UI.automationNoConfig,
         })
       }
     }
@@ -383,6 +459,159 @@ export function buildViewSections(snapshot, bot) {
   }
 
   return { server, bot: botSection, automations }
+}
+
+export function buildToggleSettingPayload(snapshot, bot, automationName, fieldKey, nextValue) {
+  if (!bot) return null
+  const auto = bot.automations.find((a) => a.name === automationName)
+  if (!auto || !auto.supportsSettings) return null
+  return buildAutomationSettingsPayload(bot.dirName, auto.name, auto.sha256, {
+    [fieldKey]: Boolean(nextValue),
+  })
+}
+
+export function buildRemoveListItemPayload(snapshot, bot, automationName, fieldKey, index) {
+  if (!bot) return null
+  const auto = bot.automations.find((a) => a.name === automationName)
+  if (!auto || !auto.supportsSettings) return null
+  const field = (auto.settingsSchema ?? []).find((f) => f.key === fieldKey)
+  if (!field || field.type !== 'string_list') return null
+  const current = Array.isArray(auto.settings?.[fieldKey]) ? auto.settings[fieldKey] : []
+  if (!Number.isInteger(index) || index < 0 || index >= current.length) return null
+  const next = current.filter((_, i) => i !== index)
+  if (field.required && next.length === 0) {
+    return null
+  }
+  return buildAutomationSettingsPayload(bot.dirName, auto.name, auto.sha256, {
+    [fieldKey]: next,
+  })
+}
+
+export function openSettingModal(automationName, row, mode) {
+  const initialValue =
+    mode === 'add_list_item'
+      ? ''
+      : row.value === null || row.value === undefined
+        ? ''
+        : String(row.value)
+  return {
+    modalKind: 'setting',
+    mode,
+    title: `${automationName}: ${row.label}`,
+    botDir: row.botDir,
+    automationName,
+    fieldKey: row.fieldKey,
+    fieldType: row.type,
+    required: row.required,
+    options: row.options ?? [],
+    pattern: row.pattern ?? null,
+    itemPattern: row.itemPattern ?? null,
+    extraPattern: row.extraPattern ?? null,
+    min: row.min ?? null,
+    value: initialValue,
+    saving: false,
+    error: null,
+  }
+}
+
+export function setSettingModalValue(modal, value) {
+  if (!modal || modal.saving || modal.modalKind !== 'setting') {
+    return modal
+  }
+  return {
+    ...modal,
+    value: String(value),
+    error: null,
+  }
+}
+
+export function buildSettingModalSavePayload(modal, snapshot, bot, overrideValue) {
+  if (!modal || modal.modalKind !== 'setting' || !bot || bot.dirName !== modal.botDir) {
+    return { error: UI.connectionErrorTitle }
+  }
+  const auto = bot.automations.find((a) => a.name === modal.automationName)
+  if (!auto || !auto.supportsSettings) {
+    return { error: UI.connectionErrorTitle }
+  }
+  const field = (auto.settingsSchema ?? []).find((f) => f.key === modal.fieldKey)
+  if (!field) {
+    return { error: UI.connectionErrorTitle }
+  }
+  const rawInput = overrideValue !== undefined ? String(overrideValue) : modal.value
+
+  if (modal.mode === 'enum') {
+    const err = validateSettingValue(field, rawInput)
+    if (err) {
+      return { error: err }
+    }
+    return {
+      payload: buildAutomationSettingsPayload(bot.dirName, auto.name, auto.sha256, {
+        [field.key]: rawInput,
+      }),
+    }
+  }
+
+  if (modal.mode === 'add_list_item') {
+    const trimmed = rawInput.trim()
+    if (!trimmed) {
+      return { error: UI.settingRequiredError }
+    }
+    const current = Array.isArray(auto.settings?.[field.key]) ? auto.settings[field.key] : []
+    if (current.includes(trimmed)) {
+      return { error: UI.settingDuplicateError }
+    }
+    const next = [...current, trimmed]
+    const err = validateSettingValue(field, next)
+    if (err) {
+      return {
+        error: field.itemPattern ? UI.settingPatternError(field.itemPattern) : err,
+      }
+    }
+    return {
+      payload: buildAutomationSettingsPayload(bot.dirName, auto.name, auto.sha256, {
+        [field.key]: next,
+      }),
+    }
+  }
+
+  if (field.type === 'number') {
+    const trimmed = rawInput.trim()
+    if (!trimmed || !/^-?\d+$/.test(trimmed)) {
+      return { error: UI.settingInvalidNumberError }
+    }
+    const num = Number(trimmed)
+    if (!Number.isInteger(num)) {
+      return { error: UI.settingInvalidNumberError }
+    }
+    if (field.min !== undefined && num < field.min) {
+      return { error: UI.settingMinNumberError(field.min) }
+    }
+    return {
+      payload: buildAutomationSettingsPayload(bot.dirName, auto.name, auto.sha256, {
+        [field.key]: num,
+      }),
+    }
+  }
+
+  if (field.type === 'string') {
+    const value = rawInput
+    if (field.required && !value.trim()) {
+      return { error: UI.settingRequiredError }
+    }
+    const err = validateSettingValue(field, value)
+    if (err) {
+      return {
+        error: field.pattern ? UI.settingPatternError(field.pattern) : err,
+      }
+    }
+    return {
+      payload: buildAutomationSettingsPayload(bot.dirName, auto.name, auto.sha256, {
+        [field.key]: value,
+      }),
+    }
+  }
+
+  return { error: UI.connectionErrorTitle }
 }
 
 export function buildDeleteRowPayload(snapshot, bot, target) {
