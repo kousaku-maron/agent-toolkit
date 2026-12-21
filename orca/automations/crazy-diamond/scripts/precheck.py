@@ -413,7 +413,9 @@ def run(cfg, state, home, agent=None):
         prev_heads = (crazy_diamond.read_json(state.heads) or {}).get("prs") or {}
         heads = track_heads(prev_heads, prs, now)
         holds = (crazy_diamond.read_json(state.holds) or {}).get("holds") or {}
-        verifier_artifacts = crazy_diamond.load_verifier_artifacts(cfg, prs)
+        triage_entries = crazy_diamond.read_verifier_triage(state.verifier_triage)
+        suppressed = crazy_diamond.suppressed_verifier_fingerprints(triage_entries)
+        verifier_artifacts = crazy_diamond.load_verifier_artifacts(cfg, prs, suppressed=suppressed)
         if seen is None:
             _, new_seen, _ = plan(cfg, data["viewer"]["login"], {}, prs, verifier_artifacts=verifier_artifacts)
             write_heads(state, heads, new_seen)

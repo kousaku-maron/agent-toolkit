@@ -9,8 +9,10 @@ import dataclasses
 import datetime
 import fcntl
 import fnmatch
+import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -59,6 +61,24 @@ NOTIFY, IGNORE = "notify", "ignore"
 ACTIONS = ("merge_base", "fix_ci", "triage_comments", "fix_verifier", NOTIFY, IGNORE)  # or skill:<name>
 VERIFIER_SCHEMA_VERSION = 1
 SAFE_PATH_PART_RE = r"[A-Za-z0-9._-]+"
+TRIAGE_SCHEMA_VERSION = 1
+TRIAGE_DISPOSITIONS = ("fixed", "needs_human", "wontfix", "false_positive")
+SUPPRESSING_DISPOSITIONS = frozenset(("wontfix", "false_positive"))
+TRIAGE_ACTORS = ("worker", "owner")
+FINGERPRINT_RE = re.compile(r"^[0-9a-f]{16,64}$")
+TRIAGE_REQUIRED_KEYS = (
+    "schema_version",
+    "recorded_at",
+    "repo",
+    "pr_number",
+    "target_sha",
+    "artifact",
+    "fingerprint",
+    "disposition",
+    "actor",
+    "reason",
+    "commit_sha",
+)
 
 # How a worker answers a comment, by author class (machine: a GitHub Bot account; human: anyone else).
 # Most cautious first: a reply that covers several findings follows the first kind among them.
@@ -706,6 +726,201 @@ def _safe_path_part(value):
     return isinstance(value, str) and value not in ("", ".", "..") and bool(re.fullmatch(SAFE_PATH_PART_RE, value))
 
 
+class TriageError(Exception):
+    pass
+
+
+def _first_non_empty(mapping, keys):
+    for key in keys:
+        value = mapping.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
+
+
+def _normalize_triage_text(text):
+    return re.sub(r"\s+", " ", text.strip().lower())
+
+
+def _normalize_triage_file(text):
+    if not text:
+        return ""
+    value = text.strip().replace("\\", "/")
+    value = re.sub(r"/+", "/", value)
+    while value.startswith("./"):
+        value = value[2:]
+    if not value:
+        return ""
+    norm = posixpath.normpath(value)
+    return "" if norm == "." else norm
+
+
+def finding_fingerprint(finding):
+    """Returns a stable 24-hex SHA-256 fingerprint for a verifier finding."""
+    norm_skill = _normalize_triage_text(_first_non_empty(finding, ("skill", "source", "rule")))
+    norm_file = _normalize_triage_file(_first_non_empty(finding, ("file", "path")))
+    norm_summary = _normalize_triage_text(_first_non_empty(finding, ("summary", "title")))
+    canonical = json.dumps(
+        {"file": norm_file, "skill": norm_skill, "summary": norm_summary},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
+
+
+def validate_triage_entry(raw):
+    """Validates and normalizes one verifier triage JSONL entry, or raises TriageError."""
+    if not isinstance(raw, dict):
+        raise TriageError("entry must be a JSON object")
+    missing = [key for key in TRIAGE_REQUIRED_KEYS if key not in raw]
+    if missing:
+        raise TriageError(f"missing required key(s): {', '.join(missing)}")
+
+    schema_version = raw["schema_version"]
+    if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != TRIAGE_SCHEMA_VERSION:
+        raise TriageError(f"schema_version must be {TRIAGE_SCHEMA_VERSION}, got {schema_version!r}")
+
+    recorded_at = raw["recorded_at"]
+    if not isinstance(recorded_at, str) or not recorded_at.strip():
+        raise TriageError(f"recorded_at must be a non-empty ISO timestamp, got {recorded_at!r}")
+    try:
+        parse_iso(recorded_at)
+    except (ValueError, TypeError):
+        raise TriageError(f"recorded_at is not a valid ISO timestamp: {recorded_at!r}") from None
+
+    repo = raw["repo"]
+    if not isinstance(repo, str) or not re.fullmatch(REPO_RE, repo):
+        raise TriageError(f"repo must be OWNER/REPO, got {repo!r}")
+    owner, repo_name = repo.split("/", 1)
+    if owner in (".", "..") or repo_name in (".", ".."):
+        raise TriageError(f"repo segments must not be '.' or '..', got {repo!r}")
+
+    pr_number = raw["pr_number"]
+    if isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number < 1:
+        raise TriageError(f"pr_number must be an integer >= 1, got {pr_number!r}")
+
+    target_sha = raw["target_sha"]
+    if not _safe_path_part(target_sha):
+        raise TriageError(f"target_sha is not a safe identifier: {target_sha!r}")
+
+    artifact = raw["artifact"]
+    if not _safe_path_part(artifact):
+        raise TriageError(f"artifact must be a safe basename without path separators: {artifact!r}")
+
+    raw_fp = raw["fingerprint"]
+    if not isinstance(raw_fp, str):
+        raise TriageError(f"fingerprint must be a hex string, got {raw_fp!r}")
+    fingerprint = raw_fp.strip().lower()
+    if not FINGERPRINT_RE.fullmatch(fingerprint):
+        raise TriageError(f"fingerprint must be 16-64 lowercase hex characters, got {raw_fp!r}")
+
+    disposition = raw["disposition"]
+    if not isinstance(disposition, str) or disposition not in TRIAGE_DISPOSITIONS:
+        raise TriageError(
+            f"disposition must be one of {', '.join(TRIAGE_DISPOSITIONS)}, got {disposition!r}"
+        )
+
+    actor = raw["actor"]
+    if not isinstance(actor, str) or actor not in TRIAGE_ACTORS:
+        raise TriageError(f"actor must be one of {', '.join(TRIAGE_ACTORS)}, got {actor!r}")
+
+    if disposition in SUPPRESSING_DISPOSITIONS and actor != "owner":
+        raise TriageError(f"disposition {disposition!r} requires actor 'owner', got {actor!r}")
+
+    reason = raw["reason"]
+    if not isinstance(reason, str) or not reason.strip():
+        raise TriageError("reason must be a non-empty string")
+    if any(ch in reason for ch in ("\n", "\r", "\x00")):
+        raise TriageError("reason must be a single line without NUL bytes")
+
+    commit_sha = raw["commit_sha"]
+    if disposition == "fixed":
+        if not _safe_path_part(commit_sha):
+            raise TriageError(f"commit_sha is required and must be safe when disposition is 'fixed', got {commit_sha!r}")
+    elif commit_sha is not None and not _safe_path_part(commit_sha):
+        raise TriageError(f"commit_sha must be null or a safe identifier, got {commit_sha!r}")
+
+    return {
+        "schema_version": schema_version,
+        "recorded_at": recorded_at,
+        "repo": repo,
+        "pr_number": pr_number,
+        "target_sha": target_sha,
+        "artifact": artifact,
+        "fingerprint": fingerprint,
+        "disposition": disposition,
+        "actor": actor,
+        "reason": reason.strip(),
+        "commit_sha": commit_sha,
+    }
+
+
+def is_suppressing_triage_entry(entry):
+    return entry.get("actor") == "owner" and entry.get("disposition") in SUPPRESSING_DISPOSITIONS
+
+
+def read_verifier_triage(path):
+    """Reads valid entries from verifier-triage.jsonl, warning and skipping invalid lines."""
+    entries = []
+    try:
+        with open(path, "rb") as f:
+            for lineno, raw_line in enumerate(f, 1):
+                try:
+                    text = raw_line.decode("utf-8").strip()
+                except UnicodeDecodeError as e:
+                    print(f"warning: skipping invalid verifier triage entry at line {lineno}: {e}",
+                          file=sys.stderr)
+                    continue
+                if not text:
+                    continue
+                try:
+                    raw = json.loads(text)
+                    entries.append(validate_triage_entry(raw))
+                except (ValueError, TriageError) as e:
+                    print(f"warning: skipping invalid verifier triage entry at line {lineno}: {e}",
+                          file=sys.stderr)
+    except FileNotFoundError:
+        return []
+    return entries
+
+
+def append_verifier_triage(path, entry):
+    """Validates and appends one triage entry as a flushed, fsynced JSONL line."""
+    validated = validate_triage_entry(entry)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    line = json.dumps(validated, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(line)
+        f.flush()
+        os.fsync(f.fileno())
+    return validated
+
+
+def suppressed_verifier_fingerprints(entries):
+    """Returns {(repo, pr_number, fingerprint)} for owner-approved suppressing triage entries."""
+    return {
+        (e["repo"], e["pr_number"], e["fingerprint"])
+        for e in entries
+        if is_suppressing_triage_entry(e)
+    }
+
+
+def filter_suppressed_blocking(pr, detail, suppressed):
+    """Filters owner-suppressed blocking findings out of a verifier artifact detail."""
+    if not suppressed:
+        return detail
+    remaining = [
+        item for item in detail["blocking"]
+        if (pr.repo, pr.number, item["fingerprint"]) not in suppressed
+    ]
+    if not remaining:
+        return None
+    return dict(detail, blocking=remaining)
+
+
 def load_verifier_artifact(artifacts_dir, artifacts_dir_rel, pr):
     """Loads and validates the verifier artifact for pr's current head_sha, or returns None."""
     if "/" not in pr.repo:
@@ -762,6 +977,7 @@ def load_verifier_artifact(artifacts_dir, artifacts_dir_rel, pr):
         return None
     blocking = [
         {
+            "fingerprint": finding_fingerprint(item),
             "file": item.get("file") if isinstance(item.get("file"), str) else "",
             "line": (item.get("line")
                      if isinstance(item.get("line"), int) and not isinstance(item.get("line"), bool)
@@ -785,7 +1001,7 @@ def load_verifier_artifact(artifacts_dir, artifacts_dir_rel, pr):
     }
 
 
-def load_verifier_artifacts(cfg, prs):
+def load_verifier_artifacts(cfg, prs, suppressed=frozenset()):
     """Returns {pr.key: artifact_detail} for PRs with actionable verifier artifacts."""
     if not cfg.verifier_artifacts_dir:
         return {}
@@ -799,7 +1015,9 @@ def load_verifier_artifacts(cfg, prs):
     for pr in prs:
         detail = load_verifier_artifact(cfg.verifier_artifacts_dir, cfg.verifier_artifacts_dir_rel, pr)
         if detail is not None:
-            found[pr.key] = detail
+            detail = filter_suppressed_blocking(pr, detail, suppressed)
+            if detail is not None:
+                found[pr.key] = detail
     return found
 
 
@@ -883,15 +1101,26 @@ def graphql(query, variables=None, repo_aliases=None, missing_ok=False):
 
 # ---------------------------------------------------------------- state files
 
+FILE_NAMES = {
+    "seen": "seen.json",
+    "heads": "heads.json",
+    "holds": "holds.json",
+    "workers": "workers.json",
+    "rounds": "rounds.json",
+    "pending": "pending.json",
+    "processing": "processing.json",
+    "stop": "stop.json",
+    "verifier_triage": "verifier-triage.jsonl",
+}
+FILES = tuple(FILE_NAMES)
+
+
 class State:
     def __init__(self, state_dir):
         self.dir = state_dir
-        for name in FILES:
-            setattr(self, name, os.path.join(state_dir, f"{name}.json"))
+        for name, filename in FILE_NAMES.items():
+            setattr(self, name, os.path.join(state_dir, filename))
         self.lock = os.path.join(state_dir, "state.lock")
-
-
-FILES = ("seen", "heads", "holds", "workers", "rounds", "pending", "processing", "stop")
 
 
 def empty_round_counts():

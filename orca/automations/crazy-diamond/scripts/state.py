@@ -10,6 +10,13 @@
     state.py [--home DIR] done <pr key> [--head-sha <sha>]      records worker outcome, deletes record, frees slot
     state.py [--home DIR] reset-rounds <pr key> [--bucket <bucket>]
                                                                   resets all round counts or one bucket for the PR
+    state.py [--home DIR] record-triage --repo <OWNER/REPO> --pr <N> --target-sha <sha>
+                                        --artifact <filename> --disposition <d> --actor <a>
+                                        --reason <text> [--commit-sha <sha>]
+                                        (--fingerprint <hex> | --file <path> --summary <text> [--skill <name>])
+                                                                  appends one verifier triage entry
+    state.py [--home DIR] list-triage [--repo <OWNER/REPO>] [--pr <N>]
+                                                                  lists valid verifier triage entries
     state.py [--home DIR] hold <OWNER/REPO> <target> --for <n>m|h|d
                                                                   no worker starts on matching PRs until then;
                                                                   target is a PR number or a head branch glob;
@@ -233,6 +240,119 @@ def ack_stop(state):
     return 0
 
 
+RECORD_TRIAGE_USAGE = (
+    "usage: state.py record-triage --repo <OWNER/REPO> --pr <N> --target-sha <sha> "
+    "--artifact <filename> --disposition <fixed|needs_human|wontfix|false_positive> "
+    "--actor <worker|owner> --reason <text> [--commit-sha <sha>] "
+    "(--fingerprint <hex> | --file <path> --summary <text> [--skill <name>])"
+)
+LIST_TRIAGE_USAGE = "usage: state.py list-triage [--repo <OWNER/REPO>] [--pr <N>]"
+
+
+def parse_flag_values(args, allowed_flags, usage):
+    """Parses --flag value pairs strictly without unknown or duplicate flags."""
+    values = {}
+    i = 0
+    while i < len(args):
+        flag = args[i]
+        if flag not in allowed_flags:
+            raise ValueError(f"unknown or unexpected argument: {flag}\n{usage}")
+        if flag in values:
+            raise ValueError(f"duplicate flag: {flag}\n{usage}")
+        if i + 1 >= len(args):
+            raise ValueError(f"{flag} needs a value\n{usage}")
+        values[flag] = args[i + 1]
+        i += 2
+    return values
+
+
+def parse_pr_flag(raw):
+    if not isinstance(raw, str) or not re.fullmatch(r"[0-9]+", raw) or int(raw) < 1:
+        raise ValueError(f"--pr must be a positive integer, got {raw!r}")
+    return int(raw)
+
+
+def record_triage(state, args):
+    allowed = (
+        "--repo",
+        "--pr",
+        "--target-sha",
+        "--artifact",
+        "--disposition",
+        "--actor",
+        "--reason",
+        "--commit-sha",
+        "--fingerprint",
+        "--skill",
+        "--file",
+        "--summary",
+    )
+    required = ("--repo", "--pr", "--target-sha", "--artifact", "--disposition", "--actor", "--reason")
+    try:
+        opts = parse_flag_values(args, allowed, RECORD_TRIAGE_USAGE)
+        missing = [flag for flag in required if flag not in opts]
+        if missing:
+            raise ValueError(f"missing required flag(s): {', '.join(missing)}\n{RECORD_TRIAGE_USAGE}")
+        pr_number = parse_pr_flag(opts["--pr"])
+        has_fp = "--fingerprint" in opts
+        has_parts = any(flag in opts for flag in ("--skill", "--file", "--summary"))
+        if has_fp and has_parts:
+            raise ValueError(f"cannot mix --fingerprint with --skill/--file/--summary\n{RECORD_TRIAGE_USAGE}")
+        if not has_fp and not has_parts:
+            raise ValueError(f"specify --fingerprint or --file and --summary\n{RECORD_TRIAGE_USAGE}")
+        if has_parts and ("--file" not in opts or "--summary" not in opts):
+            raise ValueError(f"--file and --summary are required when --fingerprint is omitted\n{RECORD_TRIAGE_USAGE}")
+    except ValueError as e:
+        return crazy_diamond.usage_exit(str(e))
+
+    if has_fp:
+        fingerprint = opts["--fingerprint"]
+    else:
+        fingerprint = crazy_diamond.finding_fingerprint({
+            "skill": opts.get("--skill") or "",
+            "file": opts["--file"],
+            "summary": opts["--summary"],
+        })
+
+    entry = {
+        "schema_version": crazy_diamond.TRIAGE_SCHEMA_VERSION,
+        "recorded_at": crazy_diamond.now_iso(),
+        "repo": opts["--repo"],
+        "pr_number": pr_number,
+        "target_sha": opts["--target-sha"],
+        "artifact": opts["--artifact"],
+        "fingerprint": fingerprint,
+        "disposition": opts["--disposition"],
+        "actor": opts["--actor"],
+        "reason": opts["--reason"],
+        "commit_sha": opts.get("--commit-sha"),
+    }
+    try:
+        with crazy_diamond.locked(state):
+            recorded = crazy_diamond.append_verifier_triage(state.verifier_triage, entry)
+    except crazy_diamond.TriageError as e:
+        return crazy_diamond.usage_exit(f"invalid triage entry: {e}")
+    return emit(recorded)
+
+
+def list_triage(state, args):
+    try:
+        opts = parse_flag_values(args, ("--repo", "--pr"), LIST_TRIAGE_USAGE)
+        repo = opts.get("--repo")
+        if repo is not None and not re.fullmatch(crazy_diamond.REPO_RE, repo):
+            raise ValueError(f"--repo must be OWNER/REPO, got {repo!r}\n{LIST_TRIAGE_USAGE}")
+        pr_number = parse_pr_flag(opts["--pr"]) if "--pr" in opts else None
+    except ValueError as e:
+        return crazy_diamond.usage_exit(str(e))
+    entries = crazy_diamond.read_verifier_triage(state.verifier_triage)
+    if repo is not None:
+        entries = [e for e in entries if e["repo"] == repo]
+    if pr_number is not None:
+        entries = [e for e in entries if e["pr_number"] == pr_number]
+    print(json.dumps(entries, ensure_ascii=False, indent=2))
+    return 0
+
+
 def reply(replies_json, kinds):
     try:
         replies = json.loads(replies_json)
@@ -330,12 +450,24 @@ def main(argv):
         return 0
     if cmd == "ack-stop" and not args:
         return ack_stop(state)
+    if cmd == "record-triage":
+        return record_triage(state, args)
+    if cmd == "list-triage":
+        return list_triage(state, args)
     if cmd == "unreported-stop" and not args:
         stop = crazy_diamond.read_json(state.stop)
         return 0 if stop and not stop.get("reported") else 1
     if cmd == "show" and not args:
-        print(json.dumps({name: crazy_diamond.read_json(getattr(state, name)) for name in crazy_diamond.FILES},
-                         ensure_ascii=False, indent=2))
+        data = {
+            name: (
+                (crazy_diamond.read_verifier_triage(state.verifier_triage)
+                 if os.path.exists(state.verifier_triage) else None)
+                if name == "verifier_triage"
+                else crazy_diamond.read_json(getattr(state, name))
+            )
+            for name in crazy_diamond.FILES
+        }
+        print(json.dumps(data, ensure_ascii=False, indent=2))
         return 0
     return crazy_diamond.usage_exit(USAGE)
 
