@@ -1329,8 +1329,9 @@ class RoundLimitsTests(BotHome):
         cfg = crazy_diamond.parse_config({"repositories": [REPO]}, self.home)
         self.assertEqual(
             (cfg.round_limits.conflict, cfg.round_limits.ci_failed, cfg.round_limits.comment_machine,
-             cfg.round_limits.comment_human, cfg.round_limits.comment_overrides, cfg.round_limits.total),
-            (10, 10, 5, 10, {}, 20),
+             cfg.round_limits.comment_human, cfg.round_limits.comment_overrides, cfg.round_limits.verifier,
+             cfg.round_limits.total),
+            (10, 10, 5, 10, {}, 2, 20),
         )
         custom = crazy_diamond.parse_config({
             "repositories": [REPO],
@@ -1342,6 +1343,7 @@ class RoundLimitsTests(BotHome):
                     "human": 6,
                     "overrides": {"Alice": "1", "review-bot[bot]": 3},
                 },
+                "verifier": 5,
                 "total": "9",
             },
         }, self.home)
@@ -1350,6 +1352,7 @@ class RoundLimitsTests(BotHome):
         self.assertEqual(custom.round_limits.comment_machine, 2)
         self.assertEqual(custom.round_limits.comment_human, 6)
         self.assertEqual(custom.round_limits.comment_overrides, {"alice": 1, "review-bot": 3})
+        self.assertEqual(custom.round_limits.verifier, 5)
         self.assertEqual(custom.round_limits.total, 9)
 
         empty_overrides = crazy_diamond.parse_config({
@@ -1430,7 +1433,7 @@ class RoundLimitsTests(BotHome):
         entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
         self.assertEqual(entry["rounds"], {
             "conflict": 0, "ci_failed": 1, "comment_machine": 0,
-            "comment_human": 1, "comment_authors": {}, "total": 1,
+            "comment_human": 1, "comment_authors": {}, "verifier": 0, "total": 1,
         })
         self.assertEqual(entry["last_worker_head_sha"], "sha2")
 
@@ -1726,6 +1729,360 @@ class RoundLimitsTests(BotHome):
         self.assertEqual(self.run_script("state.py", "reset-rounds", f"{REPO}#1", "--bucket", "conflict").returncode, 0)
         evs = self.events()
         self.assertEqual([e["kind"] for e in evs], ["conflict"])
+
+
+def verifier_artifact(number=1, repo=REPO, sha="sha1", verdict="fail", findings=None, schema_version=1):
+    if findings is None:
+        findings = [{
+            "severity": "blocking",
+            "file": "src/app.py",
+            "line": 42,
+            "summary": "Missing null check",
+            "failure_path": "request -> handler -> crash",
+        }]
+    return {
+        "schema_version": schema_version,
+        "repo": repo,
+        "pr_number": number,
+        "target_sha": sha,
+        "verdict": verdict,
+        "findings": findings,
+    }
+
+
+class VerifierTests(BotHome):
+    def setUp(self):
+        super().setUp()
+        self.artifacts_rel = os.path.join("state", "verifications")
+        self.artifacts_dir = os.path.join(self.home, self.artifacts_rel)
+
+    def enable_verifier(self, **extra):
+        cfg = dict(base_config(), verifier_artifacts_dir=self.artifacts_rel, **extra)
+        self.write_config(cfg)
+
+    def artifact_path(self, number=1, repo=REPO, sha="sha1"):
+        owner, name = repo.split("/", 1)
+        return os.path.join(self.artifacts_dir, f"{owner}__{name}__{number}__{sha}.json")
+
+    def write_artifact(self, payload, number=1, repo=REPO, sha="sha1"):
+        os.makedirs(self.artifacts_dir, exist_ok=True)
+        path = self.artifact_path(number=number, repo=repo, sha=sha)
+        with open(path, "w", encoding="utf-8") as f:
+            if isinstance(payload, str):
+                f.write(payload)
+            else:
+                json.dump(payload, f)
+        return path
+
+    def start_one(self):
+        r = self.run_script("state.py", "next")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rec = json.loads(r.stdout)
+        ok = self.run_script("state.py", "started", rec["key"], "--item", "1", "--dispatch", "ctx_1")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        return rec
+
+    def test_unset_or_missing_dir_keeps_existing_behavior(self):
+        self.write_artifact(verifier_artifact(number=1, sha="sha1"))
+        self.assert_quiet()
+        self.assertNotIn("verifier", self.state_file("seen.json")["prs"][f"{REPO}#1"])
+
+        shutil.rmtree(self.artifacts_dir)
+        self.enable_verifier()
+        self.assert_quiet()
+        self.assertNotIn("verifier", self.state_file("seen.json")["prs"][f"{REPO}#1"])
+
+    def test_config_validation_rejects_bad_artifacts_dir_and_limits(self):
+        outside = tempfile.mkdtemp(prefix="crazy-diamond-outside.")
+        self.addCleanup(shutil.rmtree, outside)
+        link_path = os.path.join(self.home, "state", "escape-link")
+        os.makedirs(os.path.dirname(link_path), exist_ok=True)
+        os.symlink(outside, link_path)
+
+        bad_configs = [
+            dict(base_config(), verifier_artifacts_dir=""),
+            dict(base_config(), verifier_artifacts_dir="   "),
+            dict(base_config(), verifier_artifacts_dir=outside),
+            dict(base_config(), verifier_artifacts_dir="../outside"),
+            dict(base_config(), verifier_artifacts_dir="state/escape-link/../sub"),
+            dict(base_config(), verifier_artifacts_dir="."),
+            dict(base_config(), verifier_artifacts_dir="state/escape-link"),
+            dict(base_config(), actions={"verifier": "invalid"}),
+            dict(base_config(), round_limits={"verifier": "0"}),
+            dict(base_config(), round_limits={"verifier": "-1"}),
+            dict(base_config(), round_limits={"verifier": "1.5"}),
+        ]
+        for cfg in bad_configs:
+            with self.subTest(cfg):
+                self.write_config(cfg)
+                r = self.precheck()
+                self.assertEqual(r.returncode, 10, (cfg, r.stdout, r.stderr))
+
+        sys.path.insert(0, SCRIPTS)
+        import crazy_diamond
+        for bad_val in (True, False, 1.5, 0, -2):
+            with self.subTest(bad_val), self.assertRaises(crazy_diamond.ConfigError):
+                crazy_diamond.parse_config({"repositories": [REPO], "round_limits": {"verifier": bad_val}}, self.home)
+        with self.assertRaises(crazy_diamond.ConfigError):
+            crazy_diamond.parse_config({"repositories": [REPO], "verifier_artifacts_dir": "state/bad\x00dir"}, self.home)
+
+    def test_matching_blocking_artifact_fires_and_non_actionable_ones_are_ignored(self):
+        self.enable_verifier()
+        # Stale SHA file, pass verdict, non-blocking finding, empty failure_path are ignored
+        self.write_artifact(verifier_artifact(number=1, sha="oldsha"), sha="oldsha")
+        self.write_artifact(verifier_artifact(number=1, sha="sha1", verdict="pass"), sha="sha1")
+        self.write_artifact(verifier_artifact(number=2, sha="sha1", findings=[
+            {"severity": "warning", "file": "a.py", "line": 1, "summary": "nit", "failure_path": "p"},
+            {"severity": "blocking", "file": "b.py", "line": 2, "summary": "empty", "failure_path": "   "},
+        ]), number=2, sha="sha1")
+        self.assert_quiet()
+
+        # Replace PR 1 with valid blocking fail artifact
+        self.write_artifact(verifier_artifact(number=1, sha="sha1", findings=[
+            {"severity": "warning", "file": "x.py", "line": 3, "summary": "skip", "failure_path": "p0"},
+            {"severity": "blocking", "file": "src/app.py", "line": 42, "summary": "Null deref",
+             "failure_path": "GET /item -> handler -> crash"},
+        ]), number=1, sha="sha1")
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["action"], ev["pr"]["key"]), ("verifier", "fix_verifier", f"{REPO}#1"))
+        self.assertEqual(ev["detail"], {
+            "sha": "sha1",
+            "artifact": os.path.join(self.artifacts_rel, "example-org__example-app__1__sha1.json"),
+            "verdict": "fail",
+            "blocking": [{
+                "file": "src/app.py",
+                "line": 42,
+                "summary": "Null deref",
+                "failure_path": "GET /item -> handler -> crash",
+            }],
+        })
+
+    def test_corrupt_schema_mismatch_and_traversal_symlink_do_not_block_other_prs(self):
+        self.enable_verifier()
+        outside = tempfile.mkdtemp(prefix="crazy-diamond-escape.")
+        self.addCleanup(shutil.rmtree, outside)
+        outside_file = os.path.join(outside, "evil.json")
+        with open(outside_file, "w", encoding="utf-8") as f:
+            json.dump(verifier_artifact(number=1, sha="sha1"), f)
+
+        self.set_prs(pr_node(1), pr_node(2), pr_node(3), pr_node(4), pr_node(5), pr_node(6),
+                     pr_node(7), pr_node(8), pr_node(9), pr_node(10), pr_node(11), pr_node(12))
+        self.assert_quiet()
+
+        os.makedirs(self.artifacts_dir, exist_ok=True)
+        os.symlink(outside_file, self.artifact_path(number=1, sha="sha1"))
+        self.write_artifact("{not json", number=2, sha="sha1")
+        self.write_artifact(verifier_artifact(number=3, sha="sha1", schema_version=2), number=3, sha="sha1")
+        self.write_artifact(verifier_artifact(number=4, repo=OTHER_REPO, sha="sha1"), number=4, sha="sha1")
+        self.write_artifact(verifier_artifact(number=5, sha="oldsha"), number=5, sha="sha1")
+        self.write_artifact(verifier_artifact(number=6, sha="sha1", schema_version=1.0), number=6, sha="sha1")
+        bad_pr_num = verifier_artifact(number=7, sha="sha1")
+        bad_pr_num["pr_number"] = 7.0
+        self.write_artifact(bad_pr_num, number=7, sha="sha1")
+        self.write_artifact(verifier_artifact(number=8, sha="sha1", verdict="unknown"), number=8, sha="sha1")
+        bad_findings = verifier_artifact(number=9, sha="sha1")
+        bad_findings["findings"] = "not-a-list"
+        self.write_artifact(bad_findings, number=9, sha="sha1")
+        self.write_artifact("[]", number=10, sha="sha1")
+        os.mkdir(self.artifact_path(number=11, sha="sha1"))
+        self.write_artifact(verifier_artifact(number=12, sha="sha1", findings=[{
+            "severity": "blocking", "file": "src/app.py", "line": True,
+            "summary": "bool line", "failure_path": "a -> b",
+        }]), number=12, sha="sha1")
+
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("outside artifacts dir", r.stderr)
+        self.assertIn("invalid verifier artifact", r.stderr)
+        self.assertIn("unsupported schema_version 2", r.stderr)
+        self.assertIn("unsupported schema_version 1.0", r.stderr)
+        self.assertIn("repo/pr_number/target_sha mismatch", r.stderr)
+        self.assertIn("unknown verdict 'unknown'", r.stderr)
+        self.assertIn("findings must be a list", r.stderr)
+        self.assertIn("root must be an object", r.stderr)
+        self.assertIn("non-file verifier artifact", r.stderr)
+        claimed = json.loads(self.run_script("state.py", "claim").stdout)["events"]
+        self.run_script("state.py", "finish")
+        self.assertEqual([(e["kind"], e["pr"]["key"]) for e in claimed], [("verifier", f"{REPO}#12")])
+        self.assertIsNone(claimed[0]["detail"]["blocking"][0]["line"])
+
+    def test_baseline_records_existing_verifier_artifact_without_firing(self):
+        shutil.rmtree(self.state)
+        self.enable_verifier()
+        self.write_artifact(verifier_artifact(number=1, sha="sha1"))
+        r = self.precheck()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.state_file("seen.json")["prs"][f"{REPO}#1"]["verifier"], {"sha": "sha1"})
+        self.assert_quiet()
+
+    def test_dedupes_same_sha_and_refires_on_new_sha(self):
+        self.enable_verifier()
+        self.write_artifact(verifier_artifact(number=1, sha="sha1"))
+        [ev] = self.events()
+        self.assertEqual(ev["detail"]["sha"], "sha1")
+        self.assert_quiet()
+
+        self.set_prs(pr_node(1, sha="sha2"), pr_node(2))
+        self.write_artifact(verifier_artifact(number=1, sha="sha2"), sha="sha2")
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["detail"]["sha"]), ("verifier", "sha2"))
+        self.assert_quiet()
+
+    def test_verifier_round_limit_default_2_and_bucket_reset(self):
+        with open(os.path.join(self.home, "bot.json"), "w", encoding="utf-8") as f:
+            json.dump({"agent": "claude"}, f)
+        self.enable_verifier()
+
+        # Round 1: sha1 -> worker pushes sha2
+        self.write_artifact(verifier_artifact(number=1, sha="sha1"))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha2").returncode, 0)
+
+        # Round 2: sha2 -> worker pushes sha3 (hits default 2/2)
+        self.set_prs(pr_node(1, sha="sha2"), pr_node(2))
+        self.write_artifact(verifier_artifact(number=1, sha="sha2"), sha="sha2")
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha3").returncode, 0)
+
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertEqual(entry["rounds"]["verifier"], 2)
+        self.assertEqual(entry["rounds"]["total"], 2)
+        self.assertEqual(entry["last_worker_head_sha"], "sha3")
+
+        # Third verifier artifact on sha3 hits limit_reached (no worker_model / worker_start_args)
+        self.set_prs(pr_node(1, sha="sha3"), pr_node(2))
+        self.write_artifact(verifier_artifact(number=1, sha="sha3"), sha="sha3")
+        [lr] = self.events()
+        self.assertEqual(lr["kind"], "limit_reached")
+        self.assertEqual(lr["action"], "notify")
+        self.assertNotIn("worker_model", lr)
+        self.assertNotIn("worker_start_args", lr)
+        self.assertEqual(lr["detail"], {
+            "bucket": "verifier",
+            "count": 2,
+            "limit": 2,
+            "head_sha": "sha3",
+            "blocked_kinds": ["verifier"],
+        })
+        self.assertEqual(self.state_file("seen.json")["prs"][f"{REPO}#1"]["verifier"], {"sha": "sha2"})
+        self.assert_quiet()
+
+        # Resetting only verifier bucket keeps total and last_worker_head_sha and lets sha3 fire
+        res = self.run_script("state.py", "reset-rounds", f"{REPO}#1", "--bucket", "verifier")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertEqual(entry["rounds"]["verifier"], 0)
+        self.assertEqual(entry["rounds"]["total"], 2)
+        self.assertEqual(entry["last_worker_head_sha"], "sha3")
+
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["action"], ev["detail"]["sha"]), ("verifier", "fix_verifier", "sha3"))
+
+    def test_total_limit_blocks_verifier(self):
+        self.enable_verifier(round_limits={"verifier": "5", "total": "1"})
+        self.write_artifact(verifier_artifact(number=1, sha="sha1"))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha2").returncode, 0)
+
+        self.set_prs(pr_node(1, sha="sha2"), pr_node(2))
+        self.write_artifact(verifier_artifact(number=1, sha="sha2"), sha="sha2")
+        [lr] = self.events()
+        self.assertEqual(lr["kind"], "limit_reached")
+        self.assertEqual(lr["detail"]["bucket"], "total")
+        self.assertEqual(lr["detail"]["blocked_kinds"], ["verifier"])
+
+    def test_worker_models_by_event_and_actions_verifier(self):
+        with open(os.path.join(self.home, "bot.json"), "w", encoding="utf-8") as f:
+            json.dump({"agent": "claude"}, f)
+        self.enable_verifier(worker_models={
+            "default": {"claude": {"model": "claude-sonnet-5-5", "effort": "medium"}},
+            "by_event": {"verifier": {"claude": {"model": "claude-opus-4-6", "effort": "high"}}},
+        })
+        self.write_artifact(verifier_artifact(number=1, sha="sha1"))
+        [ev] = self.events()
+        self.assertEqual(ev["worker_model"], {
+            "agent": "claude", "model": "claude-opus-4-6", "effort": "high", "source": "override"
+        })
+
+        # notify: owner only, no worker_model, not blocked by round_limits
+        self.enable_verifier(actions={"verifier": "notify"}, round_limits={"total": "1"})
+        self.edit_state("rounds.json", lambda d: d["prs"].update({f"{REPO}#1": {
+            "rounds": {"conflict": 0, "ci_failed": 0, "comment_machine": 0, "comment_human": 0,
+                       "comment_authors": {}, "verifier": 1, "total": 1},
+            "last_worker_head_sha": "sha2",
+            "limit_notified": {},
+        }}))
+        self.set_prs(pr_node(1, sha="sha2"), pr_node(2))
+        self.write_artifact(verifier_artifact(number=1, sha="sha2"), sha="sha2")
+        self.assertEqual(self.precheck().returncode, 0)
+        claimed = json.loads(self.run_script("state.py", "claim").stdout)["events"]
+        self.assertEqual(len(claimed), 1)
+        self.assertEqual(claimed[0]["action"], "notify")
+        self.assertNotIn("worker_model", claimed[0])
+        route = json.loads(self.run_script("state.py", "route", claimed[0]["key"]).stdout)
+        self.assertEqual(route["to"], "owner")
+        self.run_script("state.py", "finish")
+
+        # ignore: recorded, wakes nobody
+        self.enable_verifier(actions={"verifier": "ignore"})
+        self.set_prs(pr_node(1, sha="sha3"), pr_node(2))
+        self.write_artifact(verifier_artifact(number=1, sha="sha3"), sha="sha3")
+        self.assert_quiet()
+        self.assertEqual(self.state_file("seen.json")["prs"][f"{REPO}#1"]["verifier"], {"sha": "sha3"})
+
+        # skill:<name>: worker event
+        self.enable_verifier(actions={"verifier": "skill:custom-verify"})
+        self.set_prs(pr_node(1, sha="sha4"), pr_node(2))
+        self.write_artifact(verifier_artifact(number=1, sha="sha4"), sha="sha4")
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["action"]), ("verifier", "skill:custom-verify"))
+
+    def test_blocked_and_excluded_prs_handle_verifier_correctly(self):
+        self.enable_verifier(exclude={"labels": ["skip-cd"]})
+        self.assertEqual(self.run_script("state.py", "hold", REPO, "1", "--for", "1h").returncode, 0)
+        self.set_prs(pr_node(1, sha="sha1"), pr_node(2, sha="sha1", labels=["skip-cd"]))
+        self.write_artifact(verifier_artifact(number=1, sha="sha1"), number=1, sha="sha1")
+        self.write_artifact(verifier_artifact(number=2, sha="sha1"), number=2, sha="sha1")
+        self.assert_quiet()
+        # Held PR stays unrecorded; excluded PR is recorded
+        self.assertNotIn("verifier", self.state_file("seen.json")["prs"][f"{REPO}#1"])
+        self.assertEqual(self.state_file("seen.json")["prs"][f"{REPO}#2"]["verifier"], {"sha": "sha1"})
+
+        self.run_script("state.py", "release", REPO, "1")
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["pr"]["key"]), ("verifier", f"{REPO}#1"))
+
+    def test_done_without_head_sha_and_stale_limit_reached_drop_for_verifier(self):
+        self.enable_verifier(round_limits={"verifier": "1", "total": "5"})
+        self.write_artifact(verifier_artifact(number=1, sha="sha1"))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1").returncode, 0)
+        self.assertIn("pending_round", self.state_file("rounds.json")["prs"][f"{REPO}#1"])
+
+        self.set_prs(pr_node(1, sha="sha2"), pr_node(2))
+        self.assert_quiet()
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertEqual(entry["rounds"]["verifier"], 1)
+        self.assertEqual(entry["rounds"]["total"], 1)
+        self.assertEqual(entry["last_worker_head_sha"], "sha2")
+
+        # Hit limit_reached on sha2, make pending.json stale, reset verifier bucket -> verifier fires
+        self.write_artifact(verifier_artifact(number=1, sha="sha2"), sha="sha2")
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([e["kind"] for e in self.state_file("pending.json")["events"]], ["limit_reached"])
+        old = time.time() - 20 * 60
+        os.utime(os.path.join(self.state, "pending.json"), (old, old))
+        self.assertEqual(self.run_script("state.py", "reset-rounds", f"{REPO}#1", "--bucket", "verifier").returncode, 0)
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["detail"]["sha"]), ("verifier", "sha2"))
 
 
 if __name__ == "__main__":

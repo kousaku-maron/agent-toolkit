@@ -8,7 +8,7 @@ An Automation in which an Orca Bot watches your own open PRs and has workers han
 
 Like the stand Crazy Diamond, which restores what is broken, it fixes your broken PRs.
 
-- A precheck (no LLM) makes one GitHub GraphQL call on a schedule. It looks at the open PRs you authored in the configured repositories for three kinds of change: a new merge conflict, a CI failure not reported yet for the head commit, and a new or edited comment.
+- A precheck (no LLM) makes one GitHub GraphQL call on a schedule. It looks at the open PRs you authored in the configured repositories for four kinds of change: a new merge conflict, a CI failure not reported yet for the head commit, a new or edited comment, and (when `verifier_artifacts_dir` is set) a failing verifier artifact with blocking findings for the head commit.
 - The Automation's agent wakes only when there is a change. It follows `skills/crazy-diamond/SKILL.md` and gives each change to the PR's worker, one worker per PR.
 - At most `max_parallel_workers` workers (default 2) run at once. PRs over the limit wait and start oldest first when a worker frees up. A change on a PR whose worker is running goes to that worker.
 - Workers push only to the PR's own head branch, or to your own open stacked PR's head branch when propagating a change upward, and never force-push. By default they write replies as drafts in your pending review, and you submit it. `replies` in the config lets them post some replies as ordinary comments. They never submit, approve, or request changes on a review, and never open, merge, or close a PR.
@@ -23,8 +23,9 @@ Each kind of change has an action, set under `actions` in the config.
 | `conflict` | `merge_base` | A worker merges the base branch into the PR (merge, not rebase), runs the checks, and pushes. It then propagates the merge bottom-up into any open stacked PRs you authored, checking CI after each push. It aborts and reports when it hits a branch, a cycle, a hold, concurrent work, or a conflict that needs new code or a design decision |
 | `ci_failed` | `fix_ci` | A worker reads the failed logs, fixes the cause, pushes, and propagates to open stacked PRs when it pushes a commit. A failure the PR did not cause (an outage or a flaky test) is only reported |
 | `comment` | `triage_comments` | A worker fixes the small, clear requests, answers each comment as [Replies](#replies) sets (by default a draft in your pending review, and a thumbs-up for a comment that only agrees), and propagates to open stacked PRs when it pushes a commit |
+| `verifier` | `fix_verifier` | When `verifier_artifacts_dir` is configured and `<owner>__<repo>__<number>__<head_sha>.json` reports `schema_version: 1`, matching `repo`/`pr_number`/`target_sha`, `verdict: "fail"`, and at least one `severity: "blocking"` finding with a non-empty `failure_path`, a worker fixes the blocking findings, runs checks, pushes without force-push or PR comments, and propagates to open stacked PRs when it pushes a commit. Findings that need a design or spec decision are reported on Needs you |
 
-Any of `merge_base`, `fix_ci`, and `triage_comments` works for any kind. Two more values:
+Any of `merge_base`, `fix_ci`, `triage_comments`, and `fix_verifier` works for any kind. Two more values:
 
 - `notify`: the agent puts the change on the PR's Orca item as Needs you and starts no worker.
 - `ignore`: the precheck records the change and wakes nobody.
@@ -96,10 +97,11 @@ round_limits:
     overrides:
       alice: 2
       review-bot: 3
+  verifier: 2
   total: 20
 ```
 
-Omitted keys default to `10` (`conflict`), `10` (`ci_failed`), `5` (`comment.machine`), `10` (`comment.human`), and `20` (`total`), with no overrides. Every limit must be a whole number of 1 or more. Override keys are GitHub logins, lowercased with a trailing `[bot]` stripped; duplicates after normalization are rejected.
+Omitted keys default to `10` (`conflict`), `10` (`ci_failed`), `5` (`comment.machine`), `10` (`comment.human`), `2` (`verifier`), and `20` (`total`), with no overrides. Every limit must be a whole number of 1 or more. Override keys are GitHub logins, lowercased with a trailing `[bot]` stripped; duplicates after normalization are rejected.
 
 - **Counting:** Only a worker run that moves the PR's head commit (`end_head_sha != start_head_sha`) counts. When a worker reports without pushing, no bucket increments and `last_worker_head_sha` is updated. When one worker handles several event kinds together, each unique bucket increments by 1 and `total` increments by 1. When `state.py done` is called without `--head-sha`, the run is stored as `pending_round` and resolved on the next precheck.
 - **Independent override quotas:** Comments from an author listed in `comment.overrides` count only against `comment.override:<login>`, not `comment.human` or `comment.machine`. If one author reaches their override limit while another author comments (or CI fails) on the same tick, only the limited author's comments are held back and reported as `limit_reached`; the remaining events still start a worker.
@@ -112,14 +114,14 @@ python3 scripts/crazy-diamond/state.py --home . reset-rounds example-org/example
 python3 scripts/crazy-diamond/state.py --home . reset-rounds example-org/example-app#42 --bucket comment.override:alice
 ```
 
-Resetting all buckets clears every count, `limit_notified`, and `last_worker_head_sha`. Passing `--bucket <bucket>` (`conflict`, `ci_failed`, `comment.machine`, `comment.human`, `comment.override:<login>`, or `total`) clears only that bucket and its `limit_notified` entry while preserving other buckets and `last_worker_head_sha`. The command is idempotent.
+Resetting all buckets clears every count, `limit_notified`, and `last_worker_head_sha`. Passing `--bucket <bucket>` (`conflict`, `ci_failed`, `comment.machine`, `comment.human`, `comment.override:<login>`, `verifier`, or `total`) clears only that bucket and its `limit_notified` entry while preserving other buckets and `last_worker_head_sha`. The command is idempotent.
 
 ## Worker models
 
 `worker_models` in the config overrides the model and reasoning effort passed to each worker. Omit the whole section to inherit the bot, global, or agent default.
 
 - `default` maps an agent ID (such as `claude` or `antigravity`) to `{ model, effort }`. `effort` is optional.
-- `by_event` maps an event kind (`conflict`, `ci_failed`, or `comment`) to the same `<agent>: { model, effort }` mapping.
+- `by_event` maps an event kind (`conflict`, `ci_failed`, `comment`, or `verifier`) to the same `<agent>: { model, effort }` mapping.
 - When a PR combines multiple event kinds in one launch (including events already queued for that PR), a `by_event` override applies only when every event kind resolves to the same choice; otherwise it falls back to `default` (or the lower layers when `default` has no entry for that agent).
 
 Resolution order is set-level replacement (an override never inherits `effort` from a lower layer):
@@ -186,7 +188,8 @@ Edit `<bot home>/config/automations/crazy-diamond.yaml`. The comments in `config
 | `comment_authors` | everyone but you | Only comments from these logins count. `name[bot]` matches `name`, case does not matter, and your own comments never count |
 | `replies` | drafts only | Which comments count, and how a worker answers them. See [Replies](#replies) |
 | `actions` | as in [Actions](#actions) | The action for each kind of change |
-| `round_limits` | `10 / 10 / 5 / 10 / 20` | Max worker pushes per PR before notifying you on the PR's item. See [Round limits](#round-limits) |
+| `verifier_artifacts_dir` | unset (disabled) | Optional directory relative to the bot's home (for example `state/verifications`) holding verifier artifact JSON files (`<owner>__<repo>__<number>__<head_sha>.json`) |
+| `round_limits` | `10 / 10 / 5 / 10 / 2 / 20` | Max worker pushes per PR before notifying you on the PR's item. See [Round limits](#round-limits) |
 | `worker_models` | inherit | Optional model and effort overrides for workers, automation-wide or per event kind. See [Worker models](#worker-models) |
 | `max_parallel_workers` | 2 | Workers running at once |
 | `quiet_minutes` | 15 | A PR's changes wake the agent only after its head and base have not moved for this many minutes. `0` wakes it at once |
@@ -290,7 +293,7 @@ A hold that ran out is an event with `"kind": "hold_expired"`, `"action": "notif
 
 When `<bot home>/bot.json` exists or `--agent` is passed, each event that starts a worker (one with `pr` and an `action` other than `notify`) also carries `worker_model` (`{"agent", "model", "effort", "source"}`) and `worker_start_args` (a list such as `["--agent", "claude", "--model", "...", "--effort", "..."]`). `hold_expired` and `notify` events omit them. `state.py next` emits the same two fields for the worker it starts without storing them in `workers.json`.
 
-`detail` is `{}` for `conflict`, and for `comment` it is `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`. `type` is `issue_comment`, `review`, or `review_comment`. `class` is `machine` or `human`, and `replies` is `{"needs_owner", "wont_fix", "fixed", "agree"}`, each `post`, `draft`, `react`, or `none`, with `overrides` applied. Comment bodies are not copied; the worker reads them with `gh`.
+`detail` is `{}` for `conflict`, `{"sha", "artifact", "verdict", "blocking": [{"file", "line", "summary", "failure_path"}]}` for `verifier` (`artifact` is relative to the bot's home), and for `comment` it is `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`. `type` is `issue_comment`, `review`, or `review_comment`. `class` is `machine` or `human`, and `replies` is `{"needs_owner", "wont_fix", "fixed", "agree"}`, each `post`, `draft`, `react`, or `none`, with `overrides` applied. Comment bodies are not copied; the worker reads them with `gh`.
 
 ## State files
 
@@ -298,7 +301,7 @@ All in `state/crazy-diamond/`.
 
 | File | Written by | Holds |
 |---|---|---|
-| `seen.json` | the precheck only | Each open PR's last mergeable state, reported CI failures for its head commit, and the comments seen |
+| `seen.json` | the precheck only | Each open PR's last mergeable state, reported CI failures for its head commit, comments seen, and last processed verifier artifact SHA |
 | `heads.json` | the precheck only | Each open PR's head commit, base branch, and base commit, and when the precheck saw them change last. The precheck writes it before `pending.json` |
 | `holds.json` | `state.py hold` and `release`; `route` removes a hold that ran out | The holds and their end times |
 | `workers.json` | `state.py` only | One record per PR with a worker: `queued` or `running`, its events, its item, its dispatch, and its `start_head_sha` |

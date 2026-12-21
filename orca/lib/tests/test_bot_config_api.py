@@ -222,7 +222,7 @@ class SnapshotTest(BotConfigApiFixtureTest):
         self.assertEqual(set(autos), {"aerosmith", "crazy-diamond", "harvest"})
         self.assertTrue(autos["crazy-diamond"]["supportsWorkerModels"])
         self.assertTrue(autos["crazy-diamond"]["supportsByEvent"])
-        self.assertEqual(autos["crazy-diamond"]["supportedEvents"], ["conflict", "ci_failed", "comment"])
+        self.assertEqual(autos["crazy-diamond"]["supportedEvents"], ["conflict", "ci_failed", "comment", "verifier"])
         self.assertTrue(autos["aerosmith"]["supportsWorkerModels"])
         self.assertFalse(autos["aerosmith"]["supportsByEvent"])
         self.assertEqual(autos["aerosmith"]["supportedEvents"], [])
