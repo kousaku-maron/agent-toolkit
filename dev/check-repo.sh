@@ -267,8 +267,8 @@ fi
 
 # Rule 12: every plugins/mstack skill runs only when a person calls it, so its
 # SKILL.md frontmatter sets disable-model-invocation: true. Skills under
-# orca/automations/ and .claude/skills/ stay out of scope: agents must load
-# those on their own.
+# orca/automations/, .agents/skills/, and .claude/skills/ stay out of scope:
+# agents must load those on their own.
 #
 # The mstack skills an agent may start on its own, one name per case pattern:
 # - x-read: the user pastes an X post URL and expects the agent to read it,
@@ -296,6 +296,41 @@ for f in "${FILES[@]}"; do
   esac
   fail "$f $problem. Add the line 'disable-model-invocation: true' between its --- lines, so the skill runs only when a person types it (AGENTS.md rule 12)."
 done
+
+# Rule 13: repo-local skills live under .agents/skills/<name>/, and
+# .claude/skills/<name> is a relative symlink to ../../.agents/skills/<name>.
+RULE13_FIX="Keep the canonical skill under .agents/skills/<name>/ and make .claude/skills/<name> a relative symlink to ../../.agents/skills/<name> (AGENTS.md rule 13)."
+if [[ -L .claude/skills ]]; then
+  fail ".claude/skills is a symlink. $RULE13_FIX"
+elif [[ -d .claude/skills ]]; then
+  for e in .claude/skills/* .claude/skills/.[!.]*; do
+    [[ -e "$e" || -L "$e" ]] || continue
+    name="${e##*/}"
+    want="../../.agents/skills/$name"
+    if [[ ! -L "$e" ]]; then
+      fail "$e is not a symlink. $RULE13_FIX"
+      continue
+    fi
+    target="$(readlink "$e")"
+    if [[ "$target" != "$want" ]]; then
+      fail "$e links to '$target', not '$want'. $RULE13_FIX"
+    elif [[ ! -e "$e" ]]; then
+      fail "$e is a broken symlink (target '$target' does not exist). $RULE13_FIX"
+    elif [[ ! -d "$e" ]]; then
+      fail "$e does not point to a directory. $RULE13_FIX"
+    fi
+  done
+fi
+if [[ -d .agents/skills ]]; then
+  for d in .agents/skills/*; do
+    [[ -d "$d" && -f "$d/SKILL.md" ]] || continue
+    name="${d##*/}"
+    link=".claude/skills/$name"
+    if [[ ! -e "$link" && ! -L "$link" ]]; then
+      fail "$d/ has no symlink at $link. $RULE13_FIX"
+    fi
+  done
+fi
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "check-repo: $FAILURES failure(s)." >&2

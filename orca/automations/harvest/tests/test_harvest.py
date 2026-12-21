@@ -1192,7 +1192,7 @@ class FixStatusTest(FixStatusHome):
         self.assertEqual((ev["action"], ev["cause"]), ("ask", "other_changed"))
         self.assertEqual(len(self.writes()), 1)
 
-    # the Gap row of .claude/skills/harvest-status-writes/expected.tsv: Notion has no conditional write
+    # the Gap row of .agents/skills/harvest-status-writes/expected.tsv: Notion has no conditional write
     @unittest.expectedFailure
     def test_a_status_set_between_the_read_again_and_the_write_is_not_lost_silently(self):
         self.gh["items"] = [pr(2, state="MERGED", merged_at="2026-12-12T00:00:00Z")]

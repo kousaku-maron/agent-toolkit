@@ -58,7 +58,7 @@ scope_of() {
     orca/*) echo linux orca/ ;;
     # A project skill named <bot>-<what> models that bot, and its tests read it.
     # The add-formal-verification-oracle test checks the skill files it cites.
-    .claude/skills/*)
+    .agents/skills/* | .claude/skills/*)
       echo linux plugins/mstack/tests/test-add-formal-verification-oracle.sh \
         "$(bot_tests_of_skill "$(echo "$1" | cut -d/ -f3)")"
       ;;
@@ -73,7 +73,7 @@ scope_of() {
     # dev/test-check-repo.sh appends to the allowlist.
     dev/japanese-allowlist.txt) echo linux dev/test-check-repo.sh ;;
     # Only dev/check-repo.sh reads these.
-    *.md | .agents/skills/* | .agents/capture/*) echo linux ;;
+    *.md | .agents/capture/*) echo linux ;;
     *) echo bash32 all ;;
   esac
 }
