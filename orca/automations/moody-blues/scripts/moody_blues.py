@@ -851,10 +851,9 @@ def parse_iso_timestamp(value):
     return dt.astimezone(datetime.timezone.utc)
 
 
-def resolve_previous_artifact(artifacts_dir, repo, pr_number, current_head_sha):
-    current_lower = current_head_sha.lower()
-    best_key = None
-    best_artifact = None
+def list_pr_artifacts(artifacts_dir, repo, pr_number):
+    """Returns valid schema_version=1 artifacts for (repo, pr_number), newest UTC first."""
+    entries = []
     for name in list_artifact_files(artifacts_dir):
         path = os.path.join(artifacts_dir, name)
         try:
@@ -877,17 +876,21 @@ def resolve_previous_artifact(artifacts_dir, repo, pr_number, current_head_sha):
         if not isinstance(raw_sha, str) or not SHA_RE.fullmatch(raw_sha):
             print(f"warning: ignoring artifact {name}: invalid target_sha {raw_sha!r}", file=sys.stderr)
             continue
-        if raw_sha.lower() == current_lower:
-            continue
         created_at = parse_iso_timestamp(data.get("created_at"))
         if created_at is None:
             print(f"warning: ignoring artifact {name}: invalid created_at {data.get('created_at')!r}", file=sys.stderr)
             continue
-        key = (created_at, name)
-        if best_key is None or key > best_key:
-            best_key = key
-            best_artifact = data
-    return best_artifact
+        entries.append(((created_at, name), data))
+    entries.sort(key=lambda entry: entry[0], reverse=True)
+    return [data for _, data in entries]
+
+
+def resolve_previous_artifact(artifacts_dir, repo, pr_number, current_head_sha):
+    current_lower = current_head_sha.lower()
+    for data in list_pr_artifacts(artifacts_dir, repo, pr_number):
+        if data["target_sha"].lower() != current_lower:
+            return data
+    return None
 
 
 def resolve_review_mode(artifacts_dir, repo, pr_number, current_head_sha):
@@ -1083,7 +1086,16 @@ def write_artifact_atomic(artifacts_dir, artifact):
     return dest
 
 
-def render_verification_report_markdown(artifact):
+def _count_findings_by_severity(artifact):
+    findings = artifact.get("findings")
+    if not isinstance(findings, list):
+        return 0, 0
+    blocking = sum(1 for f in findings if isinstance(f, dict) and f.get("severity") == "blocking")
+    suggestion = sum(1 for f in findings if isinstance(f, dict) and f.get("severity") == "suggestion")
+    return blocking, suggestion
+
+
+def render_verification_report_markdown(artifact, history=None):
     """Renders a normalized verification artifact dict as a GitHub Pull Request Artifact Markdown report."""
     verdict = str(artifact.get("verdict", "")).upper()
     target_sha = artifact.get("target_sha", "")
@@ -1101,8 +1113,7 @@ def render_verification_report_markdown(artifact):
     skills_text = ", ".join(f"`{s}`" for s in skills) if skills else "none"
 
     findings = artifact.get("findings") or []
-    blocking_count = sum(1 for f in findings if f.get("severity") == "blocking")
-    suggestion_count = sum(1 for f in findings if f.get("severity") == "suggestion")
+    blocking_count, suggestion_count = _count_findings_by_severity(artifact)
 
     lines = [
         "# Verification Report",
@@ -1139,6 +1150,45 @@ def render_verification_report_markdown(artifact):
                         escape_md_cell(location),
                         escape_md_cell(finding.get("summary", "")),
                         escape_md_cell(finding.get("failure_path", "")),
+                    )
+                )
+                + " |"
+            )
+
+    if history:
+        lines.extend(
+            [
+                "",
+                "## Verification History",
+                "",
+                "| Created At | SHA | Mode | Verdict | Blocking | Suggestion | Skills |",
+                "| --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        current_sha_lower = str(target_sha).lower()
+        for item in history:
+            item_sha = str(item.get("target_sha", ""))
+            short_sha = item_sha[:12]
+            if item_sha and item_sha.lower() == current_sha_lower:
+                sha_cell = f"`{escape_md_cell(short_sha)}` (current)"
+            else:
+                sha_cell = f"`{escape_md_cell(short_sha)}`"
+            item_mode = item.get("review_mode")
+            mode_cell = f"`{escape_md_cell(item_mode)}`" if item_mode else "-"
+            item_blocking, item_suggestion = _count_findings_by_severity(item)
+            item_skills = item.get("skills_run") or []
+            skills_val = ", ".join(f"`{s}`" for s in item_skills) if item_skills else "none"
+            lines.append(
+                "| "
+                + " | ".join(
+                    (
+                        escape_md_cell(item.get("created_at", "")),
+                        sha_cell,
+                        mode_cell,
+                        escape_md_cell(str(item.get("verdict", "")).upper()),
+                        str(item_blocking),
+                        str(item_suggestion),
+                        escape_md_cell(skills_val),
                     )
                 )
                 + " |"

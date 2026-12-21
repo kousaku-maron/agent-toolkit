@@ -1237,6 +1237,171 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertEqual(shown.returncode, 0, shown.stderr)
         self.assertEqual(json.loads(shown.stdout)["pr_number"], 53)
 
+    def test_write_artifact_publish_includes_verification_history_table(self):
+        self.write_config(f"repositories:\n  - {REPO}\npublish_pr_artifact: true\n")
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": []})
+
+        art1 = make_artifact(
+            pr_number=60,
+            target_sha=SHA1,
+            created_at="2026-12-20T10:00:00Z",
+            review_mode="full",
+            previous_sha=None,
+            skills_run=["interrogate"],
+            verdict="pass",
+            findings=[],
+        )
+        r1 = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(art1))
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertTrue(json.loads(r1.stdout)["pr_artifact_published"])
+
+        art2 = make_artifact(
+            pr_number=60,
+            target_sha=SHA2,
+            created_at="2026-12-21T12:00:00Z",
+            review_mode="incremental",
+            previous_sha=SHA1,
+            skills_run=["interrogate", "thermos"],
+            verdict="fail",
+            findings=[
+                make_finding(id="F1", severity="blocking", failure_path="POST /x crashes"),
+                make_finding(id="F2", severity="suggestion", failure_path=""),
+            ],
+        )
+        r2 = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(art2))
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertTrue(json.loads(r2.stdout)["pr_artifact_published"])
+
+        entries = self.read_call_entries()
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(
+            entries[1]["argv"],
+            ["api", "--method", "PUT", f"/repos/{REPO}/pulls/60/artifacts/verification-report", "--input", "-"],
+        )
+        body = json.loads(entries[1]["stdin"])["body"]
+
+        findings_idx = body.index("## Findings")
+        history_idx = body.index("## Verification History")
+        details_idx = body.index("<details>\n<summary>Raw JSON</summary>")
+        self.assertLess(findings_idx, history_idx)
+        self.assertLess(history_idx, details_idx)
+
+        history_section = body[history_idx:details_idx]
+        expected_table = "\n".join(
+            [
+                "## Verification History",
+                "",
+                "| Created At | SHA | Mode | Verdict | Blocking | Suggestion | Skills |",
+                "| --- | --- | --- | --- | --- | --- | --- |",
+                f"| 2026-12-21T12:00:00Z | `{SHA2[:12]}` (current) | `incremental` | FAIL | 1 | 1 | `interrogate`, `thermos` |",
+                f"| 2026-12-20T10:00:00Z | `{SHA1[:12]}` | `full` | PASS | 0 | 0 | `interrogate` |",
+            ]
+        )
+        self.assertIn(expected_table, history_section)
+
+    def test_write_artifact_history_filters_unrelated_symlink_and_corrupt(self):
+        self.write_config(f"repositories:\n  - {REPO}\npublish_pr_artifact: true\n")
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": []})
+
+        art1 = make_artifact(
+            pr_number=61,
+            target_sha=SHA1,
+            created_at="2026-12-20T10:00:00Z",
+            review_mode="full",
+            previous_sha=None,
+            skills_run=["interrogate"],
+            findings=[],
+        )
+        r1 = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(art1))
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+
+        # Noise: other repo, other PR, symlink, corrupt JSON
+        self._write_raw_artifact(
+            moody_blues.artifact_filename(OTHER_REPO, 61, SHA1),
+            make_artifact(repo=OTHER_REPO, pr_number=61, target_sha=SHA1, created_at="2026-12-25T00:00:00Z"),
+        )
+        self._write_raw_artifact(
+            moody_blues.artifact_filename(REPO, 62, SHA1),
+            make_artifact(repo=REPO, pr_number=62, target_sha=SHA1, created_at="2026-12-25T00:00:00Z"),
+        )
+        outside = os.path.join(self.home, "outside-history.json")
+        with open(outside, "w", encoding="utf-8") as f:
+            json.dump(make_artifact(pr_number=61, target_sha="aaaaaaa9999999", created_at="2026-12-25T00:00:00Z"), f)
+        art_dir = os.path.join(self.home, "state", "verifications")
+        os.symlink(outside, os.path.join(art_dir, "linked-history.json"))
+        self._write_raw_artifact("corrupt-history.json", "{not valid json")
+
+        art2 = make_artifact(
+            pr_number=61,
+            target_sha=SHA2,
+            created_at="2026-12-21T10:00:00Z",
+            review_mode="incremental",
+            previous_sha=SHA1,
+            skills_run=[],
+            verdict="pass",
+            findings=[],
+        )
+        r2 = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(art2))
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertTrue(json.loads(r2.stdout)["pr_artifact_published"])
+        self.assertIn("warning: ignoring artifact corrupt-history.json:", r2.stderr)
+
+        body = json.loads(self.read_call_entries()[1]["stdin"])["body"]
+        history_section = body[body.index("## Verification History"):body.index("<details>\n<summary>Raw JSON</summary>")]
+        rows = [line for line in history_section.splitlines() if line.startswith("| 20")]
+        self.assertEqual(len(rows), 2)
+        self.assertIn(f"`{SHA2[:12]}` (current)", rows[0])
+        self.assertIn("none", rows[0])
+        self.assertIn(f"`{SHA1[:12]}`", rows[1])
+        self.assertNotIn("aaaaaaa99999", history_section)
+
+    def test_render_verification_report_history_omitted_and_escaped(self):
+        art = make_artifact(pr_number=70, target_sha=SHA1, created_at="2026-12-20T10:00:00Z")
+        for hist in (None, []):
+            with self.subTest(history=hist):
+                md = moody_blues.render_verification_report_markdown(art, history=hist)
+                self.assertNotIn("## Verification History", md)
+
+        escaped_hist = [
+            {
+                "schema_version": 1,
+                "repo": REPO,
+                "pr_number": 70,
+                "target_sha": "abc|def\n1234567",
+                "created_at": "2026-12-20|10:00\nZ",
+                "review_mode": "full|mode\nline",
+                "skills_run": ["interrogate|s\n1"],
+                "verdict": "pass|ok\nnow",
+                "findings": "not-a-list",
+            }
+        ]
+        md = moody_blues.render_verification_report_markdown(art, history=escaped_hist)
+        self.assertIn(r"| 2026-12-20\|10:00<br>Z | `abc\|def<br>1234` | `full\|mode<br>line` | PASS\|OK<br>NOW | 0 | 0 | `interrogate\|s<br>1` |", md)
+
+    def test_list_pr_artifacts_orders_utc_desc_and_filename_desc(self):
+        art_dir = os.path.join(self.home, "state", "verifications")
+        os.makedirs(art_dir, exist_ok=True)
+        sha_z = "11111111111111"
+        sha_plus9 = "22222222222222"
+        sha_plus0 = "33333333333333"
+        sha_tie_a = "44444444444444"
+        sha_tie_z = "55555555555555"
+
+        # 2026-12-20T19:00:00+09:00 == 2026-12-20T10:00:00Z (oldest)
+        # 2026-12-20T10:05:00Z (middle)
+        # 2026-12-20T10:10:00+00:00 (newest, tie broken by filename descending)
+        self._write_raw_artifact("file_z.json", make_artifact(pr_number=80, target_sha=sha_plus9, created_at="2026-12-20T19:00:00+09:00"))
+        self._write_raw_artifact("file_m.json", make_artifact(pr_number=80, target_sha=sha_z, created_at="2026-12-20T10:05:00Z"))
+        self._write_raw_artifact("a_tie.json", make_artifact(pr_number=80, target_sha=sha_tie_a, created_at="2026-12-20T10:10:00+00:00"))
+        self._write_raw_artifact("z_tie.json", make_artifact(pr_number=80, target_sha=sha_tie_z, created_at="2026-12-20T10:10:00Z"))
+        self._write_raw_artifact("file_b.json", make_artifact(pr_number=80, target_sha=sha_plus0, created_at="2026-12-20T10:06:00+00:00"))
+
+        items = moody_blues.list_pr_artifacts(art_dir, REPO, 80)
+        self.assertEqual(
+            [item["target_sha"] for item in items],
+            [sha_tie_z, sha_tie_a, sha_plus0, sha_z, sha_plus9],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

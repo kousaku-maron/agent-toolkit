@@ -117,7 +117,12 @@ def write_artifact(artifacts_dir, args, publish_enabled=False):
 
     output = dict(artifact)
     if publish_enabled:
-        markdown = moody_blues.render_verification_report_markdown(artifact)
+        history = moody_blues.list_pr_artifacts(
+            artifacts_dir,
+            artifact["repo"],
+            artifact["pr_number"],
+        )
+        markdown = moody_blues.render_verification_report_markdown(artifact, history=history)
         try:
             moody_blues.publish_pr_artifact(
                 artifact["repo"],
