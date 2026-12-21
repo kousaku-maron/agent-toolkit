@@ -128,6 +128,24 @@ resolved = resolve_worker_model("claude", bot_home="<bot_home>")
 args = format_worker_start_args(resolved)
 ```
 
+## PR artifacts
+
+`orca/lib/pr_artifact.py` publishes or updates a Markdown report on a GitHub Pull Request Artifact through the standard `gh` CLI, with no extension required:
+
+```python
+from pr_artifact import publish_pr_artifact
+
+publish_pr_artifact(
+    "example-org/example-app",
+    42,
+    "verification-report",
+    "# Verification Report\n",
+    commit_oid="0123456789abcdef0123456789abcdef01234567",
+)
+```
+
+It validates `repo` (`OWNER/REPO`, no `.` or `..` segments), `pr_number` (positive `int`, not `bool`), `identifier` (`^[A-Za-z0-9._-]+$`, not `.`/`..`, not ASCII digits only), non-empty `body`, and optional `commit_oid` (7 to 64 hex characters, normalized to lowercase and omitted from the payload when `None`). It runs `gh api --method PUT /repos/{owner}/{repo}/pulls/{pull_number}/artifacts/{identifier} --input -` with `{"type": "generic", "body": ...}` on stdin and raises `PrArtifactError` on validation errors, non-zero exits, timeouts, or missing binaries. It also provides `escape_md_cell` and `markdown_code_fence` for Markdown tables and embedded code blocks. `moody-blues` (`verification-report`) and `crazy-diamond` (`verification-triage`) call it only when `publish_pr_artifact: true`.
+
 ## Bot config API
 
 `orca/lib/bot_config_api.py` is a JSON CLI that reads, previews, and atomically writes global, per-bot, and automation worker model configs (`crazy-diamond` and `aerosmith`) as well as automation-specific settings (`harvest`, `crazy-diamond`, `aerosmith`, and `hierophant-green`). It reuses `worker_model.py`, `yaml_subset.py`, and each automation's config parser.

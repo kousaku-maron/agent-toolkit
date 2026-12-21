@@ -128,6 +128,24 @@ resolved = resolve_worker_model("claude", bot_home="<bot_home>")
 args = format_worker_start_args(resolved)
 ```
 
+## PR Artifacts
+
+`orca/lib/pr_artifact.py` は拡張機能なしで標準の `gh` CLI から GitHub Pull Request Artifacts に Markdown レポートを公開・更新する共通ヘルパー。
+
+```python
+from pr_artifact import publish_pr_artifact
+
+publish_pr_artifact(
+    "example-org/example-app",
+    42,
+    "verification-report",
+    "# Verification Report\n",
+    commit_oid="0123456789abcdef0123456789abcdef01234567",
+)
+```
+
+`repo`（`.`/`..` を含まない `OWNER/REPO`）、`pr_number`（正の `int`、`bool` 不可）、`identifier`（`^[A-Za-z0-9._-]+$`、`.`/`..` 不可、ASCII 数字のみ不可）、非空の `body`、任意の `commit_oid`（7〜64 桁の hex を小文字化し、`None` のときはペイロードから省略）を検証する。`gh api --method PUT /repos/{owner}/{repo}/pulls/{pull_number}/artifacts/{identifier} --input -` に標準入力で `{"type": "generic", "body": ...}` を渡し、検証エラー・非 0 終了・タイムアウト・バイナリ不在時は `PrArtifactError` を送出する。Markdown 表のセルをエスケープする `escape_md_cell` とコードフェンスを選ぶ `markdown_code_fence` も提供する。`moody-blues`（`verification-report`）と `crazy-diamond`（`verification-triage`）は `publish_pr_artifact: true` のときだけこれを呼ぶ。
+
 ## Bot 設定 API
 
 `orca/lib/bot_config_api.py` は、グローバル・Bot 個別・Automation（`crazy-diamond` と `aerosmith`）の worker モデル設定と、4 つの Automation（`harvest`、`crazy-diamond`、`aerosmith`、`hierophant-green`）の固有設定を読み取り、差分プレビューし、アトミックに保存する JSON CLI。`worker_model.py`、`yaml_subset.py`、各 Automation の設定パーサーを再利用する。
