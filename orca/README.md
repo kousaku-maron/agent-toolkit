@@ -143,7 +143,7 @@ python3 orca/lib/bot_config_api.py save --bots-root <bots_root> [--orca-cmd <cmd
 | `preview` | Validates a payload and returns a unified diff without writing any file. |
 | `save` | Validates a payload, writes through a temporary file with `fsync` and `os.replace` (or unlinks when deleting), and returns the updated snapshot. |
 
-Pass `--framed` to wrap the UTF-8 Base64-encoded JSON output between `<<<ORCA_BOT_CONFIG_BEGIN>>>` and `<<<ORCA_BOT_CONFIG_END>>>` lines for PTY transport. For `preview` and `save`, pass the JSON payload with `--payload-file`, `--payload-b64`, or stdin.
+Pass `--framed` to compress the compact UTF-8 JSON output with `gzip` (`compresslevel=6, mtime=0`), encode it as Base64 wrapped at 76 characters per line, and wrap it between `<<<ORCA_BOT_CONFIG_BEGIN>>>` and `<<<ORCA_BOT_CONFIG_END>>>` lines for PTY transport. For `preview` and `save`, pass the JSON payload with `--payload-file`, `--payload-b64`, or stdin.
 
 | Target kind | Path | Payload fields |
 |---|---|---|

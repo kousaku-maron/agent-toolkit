@@ -62,7 +62,7 @@ On each host:
 
 ## Usage
 
-All backend calls run one at a time through a temporary background terminal (`terminal.create` -> `terminal.read` -> `terminal.close` in `finally`). For `cli-env` hosts, the worker runs `orca terminal create --environment <id>`, `orca terminal read --environment <id> --limit 2000`, and `orca terminal close --environment <id> --tab` in `finally`. Payloads are passed as UTF-8 Base64 via `--payload-b64`, and responses are decoded from `--framed` Base64 output after stripping ANSI escapes and PTY line wraps.
+All backend calls run one at a time through a temporary background terminal (`terminal.create` -> `terminal.read` -> `terminal.close` in `finally`). For `cli-env` hosts, the worker runs `orca terminal create --environment <id>`, `orca terminal read --environment <id> --limit 2000` (paging with `--cursor` from `oldestCursor` / `nextCursor` when output is limited), and `orca terminal close --environment <id> --tab` in `finally`. Payloads are passed as UTF-8 Base64 via `--payload-b64`, and responses are decoded from `--framed` gzip-compressed, 76-char-wrapped Base64 output after stripping ANSI escapes and PTY line wraps. If `<<<ORCA_BOT_CONFIG_END>>>` appears without `<<<ORCA_BOT_CONFIG_BEGIN>>>`, the worker fails immediately instead of waiting for the 75-second timeout.
 
 The panel uses Orca's native grouped-row settings layout with three sections:
 

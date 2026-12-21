@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib'
 import type {
   ApiErrorResult,
   BotWorkspaceRef,
@@ -85,7 +86,7 @@ export const DEFAULT_ORCA_CLI_PATHS = [
 export type OrcaJsonRunner = (args: string[], options?: { timeoutMs?: number }) => Promise<unknown>
 
 const FALLBACK_RESOLVER_PY =
-  'import base64,json,os,runpy,sys; ' +
+  'import base64,gzip,json,os,runpy,sys; ' +
   'link=os.path.join(os.environ.get("HOME") or os.path.expanduser("~"),".config","pstack-out-of-tree"); ' +
   'real=os.path.realpath(link) if os.path.exists(link) else ""; ' +
   'drv,rest=os.path.splitdrive(real); ' +
@@ -95,7 +96,7 @@ const FALLBACK_RESOLVER_PY =
   'sys.argv=[found]+sys.argv[1:] if found else sys.argv; ' +
   'runpy.run_path(found,run_name="__main__") if found else (' +
   'print("<<<ORCA_BOT_CONFIG_"+"BEGIN>>>"),' +
-  'print(base64.b64encode(json.dumps({"ok":False,"code":"api_script_not_found","error":"Could not resolve orca/lib/bot_config_api.py from "+link+". Set apiScriptPath in plugin settings."}).encode("utf-8")).decode("ascii")),' +
+  'print(base64.encodebytes(gzip.compress(json.dumps({"ok":False,"code":"api_script_not_found","error":"Could not resolve orca/lib/bot_config_api.py from "+link+". Set apiScriptPath in plugin settings."},ensure_ascii=False,separators=(",",":")).encode("utf-8"),compresslevel=6,mtime=0)).decode("ascii"),end=""),' +
   'print("<<<ORCA_BOT_CONFIG_"+"END>>>"),' +
   'sys.exit(1))'
 
@@ -127,19 +128,16 @@ export function encodeUtf8Base64(text: string): string {
   return btoa(binary)
 }
 
-export function decodeUtf8Base64(base64: string): string {
-  const binary = atob(base64)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i)
-  }
-  return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-}
-
 export function extractFramedPayload(rawOutput: string): FramedParseResult {
   const cleaned = stripAnsi(rawOutput)
   const beginIdx = cleaned.indexOf(FRAME_BEGIN)
   if (beginIdx === -1) {
+    if (cleaned.indexOf(FRAME_END) !== -1) {
+      return {
+        status: 'error',
+        message: 'bot_config_api.py output was truncated (BEGIN marker missing before END marker).',
+      }
+    }
     return { status: 'pending' }
   }
   const contentStart = beginIdx + FRAME_BEGIN.length
@@ -153,9 +151,14 @@ export function extractFramedPayload(rawOutput: string): FramedParseResult {
   }
   let jsonText: string
   try {
-    jsonText = decodeUtf8Base64(compact)
+    const compressed = Buffer.from(compact, 'base64')
+    const decompressed = gunzipSync(compressed)
+    jsonText = new TextDecoder('utf-8', { fatal: true }).decode(decompressed)
   } catch (err) {
-    return { status: 'error', message: `Failed to decode framed base64 payload: ${formatUnknownError(err)}` }
+    return {
+      status: 'error',
+      message: `Failed to decode framed gzip/base64 payload: ${formatUnknownError(err)}`,
+    }
   }
   try {
     return { status: 'ok', data: JSON.parse(jsonText) as unknown }
@@ -333,11 +336,33 @@ export function parseCliTerminalHandle(result: unknown): string {
   return handle
 }
 
-export function parseCliTerminalRead(result: unknown): { lines: string[]; truncated: boolean } {
+export interface TerminalReadPage {
+  lines: string[]
+  truncated: boolean
+  limited?: boolean
+  oldestCursor?: number | null
+  nextCursor?: number | null
+  latestCursor?: number | null
+}
+
+function parseOptionalCursor(value: unknown, fieldName: string): number | null | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (value === null) {
+    return null
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(`Orca CLI terminal read result has invalid terminal.${fieldName}.`)
+  }
+  return value
+}
+
+export function parseCliTerminalRead(result: unknown): TerminalReadPage {
   if (!isPlainObject(result) || !isPlainObject(result.terminal)) {
     throw new Error('Orca CLI terminal read result is missing terminal object.')
   }
-  const { tail, truncated } = result.terminal
+  const { tail, truncated, limited, oldestCursor, nextCursor, latestCursor } = result.terminal
   if (!Array.isArray(tail)) {
     throw new Error('Orca CLI terminal read result is missing terminal.tail array.')
   }
@@ -351,7 +376,26 @@ export function parseCliTerminalRead(result: unknown): { lines: string[]; trunca
   if (truncated !== undefined && typeof truncated !== 'boolean') {
     throw new Error('Orca CLI terminal read result has non-boolean terminal.truncated.')
   }
-  return { lines, truncated: truncated ?? false }
+  if (limited !== undefined && typeof limited !== 'boolean') {
+    throw new Error('Orca CLI terminal read result has non-boolean terminal.limited.')
+  }
+  const page: TerminalReadPage = { lines, truncated: truncated ?? false }
+  if (limited !== undefined) {
+    page.limited = limited
+  }
+  const parsedOldest = parseOptionalCursor(oldestCursor, 'oldestCursor')
+  if (parsedOldest !== undefined) {
+    page.oldestCursor = parsedOldest
+  }
+  const parsedNext = parseOptionalCursor(nextCursor, 'nextCursor')
+  if (parsedNext !== undefined) {
+    page.nextCursor = parsedNext
+  }
+  const parsedLatest = parseOptionalCursor(latestCursor, 'latestCursor')
+  if (parsedLatest !== undefined) {
+    page.latestCursor = parsedLatest
+  }
+  return page
 }
 
 export function isBotFolderPath(path: string): boolean {
@@ -657,7 +701,7 @@ export function parseApiResult<T extends { ok: true }>(raw: unknown): T | ApiErr
 
 export interface FramedCommandDeps {
   createTerminal: (params: { workspaceId: string; title: string; command: string }) => Promise<{ terminalId: string }>
-  readTerminal: (params: { terminalId: string; maxLines: number }) => Promise<{ lines: string[]; truncated: boolean }>
+  readTerminal: (params: { terminalId: string; maxLines: number; cursor?: number }) => Promise<TerminalReadPage>
   closeTerminal: (params: { terminalId: string }) => Promise<unknown>
   sleep: (ms: number) => Promise<void>
   now: () => number
@@ -693,21 +737,20 @@ export function createCliEnvTerminalDeps(params: CreateCliEnvTerminalDepsParams)
       )
       return { terminalId: parseCliTerminalHandle(result) }
     },
-    readTerminal: async ({ terminalId, maxLines }) => {
-      const result = await params.runOrcaJson(
-        [
-          'terminal',
-          'read',
-          '--environment',
-          params.environmentId,
-          '--terminal',
-          terminalId,
-          '--limit',
-          String(maxLines),
-          '--json',
-        ],
-        timeoutOptions,
-      )
+    readTerminal: async ({ terminalId, maxLines, cursor }) => {
+      const args = [
+        'terminal',
+        'read',
+        '--environment',
+        params.environmentId,
+        '--terminal',
+        terminalId,
+      ]
+      if (cursor !== undefined) {
+        args.push('--cursor', String(cursor))
+      }
+      args.push('--limit', String(maxLines), '--json')
+      const result = await params.runOrcaJson(args, timeoutOptions)
       return parseCliTerminalRead(result)
     },
     closeTerminal: async ({ terminalId }) => {
@@ -737,6 +780,15 @@ export interface FramedCommandOptions {
   title?: string
 }
 
+function formatTimeoutError(timeoutMs: number, output: string): Error {
+  const tail = stripAnsi(output).trim().slice(-600)
+  return new Error(
+    tail
+      ? `Timed out waiting for bot_config_api.py response (${timeoutMs}ms). Output tail:\n${tail}`
+      : `Timed out waiting for bot_config_api.py response (${timeoutMs}ms).`,
+  )
+}
+
 export async function runFramedCommand(
   deps: FramedCommandDeps,
   command: string,
@@ -754,6 +806,9 @@ export async function runFramedCommand(
 
   const { terminalId } = await deps.createTerminal({ workspaceId, title, command })
   let lastOutput = ''
+  let cursor: number | null = null
+  let bufferedLines: string[] = []
+  let restartedFromOldest = false
   const deadline = deps.now() + timeoutMs
 
   try {
@@ -761,28 +816,58 @@ export async function runFramedCommand(
       if (signal?.aborted) {
         throw new Error('Request was cancelled while waiting for bot_config_api.py.')
       }
-      const { lines, truncated } = await deps.readTerminal({ terminalId, maxLines: 2000 })
-      lastOutput = lines.join('\n')
+      const prevCursor = cursor
+      const page = await deps.readTerminal({
+        terminalId,
+        maxLines: 2000,
+        ...(prevCursor !== null ? { cursor: prevCursor } : {}),
+      })
+
+      if (
+        prevCursor === null &&
+        !restartedFromOldest &&
+        page.limited === true &&
+        typeof page.oldestCursor === 'number'
+      ) {
+        const quick = extractFramedPayload(page.lines.join('\n'))
+        if (quick.status === 'ok') {
+          return quick.data
+        }
+        restartedFromOldest = true
+        cursor = page.oldestCursor
+        bufferedLines = []
+        if (deps.now() >= deadline) {
+          throw formatTimeoutError(timeoutMs, page.lines.join('\n'))
+        }
+        continue
+      }
+
+      bufferedLines = prevCursor === null ? page.lines : bufferedLines.concat(page.lines)
+      if (typeof page.nextCursor === 'number') {
+        cursor = page.nextCursor
+      }
+
+      lastOutput = bufferedLines.join('\n')
       const parsed = extractFramedPayload(lastOutput)
       if (parsed.status === 'ok') {
         return parsed.data
       }
-      if (parsed.status === 'error') {
+
+      const morePagesAvailable =
+        page.limited === true &&
+        typeof page.nextCursor === 'number' &&
+        page.nextCursor !== prevCursor &&
+        (typeof page.latestCursor !== 'number' || page.nextCursor !== page.latestCursor) &&
+        page.lines.length > 0
+
+      if (!morePagesAvailable && parsed.status === 'error') {
         throw new Error(parsed.message)
       }
-      if (truncated) {
-        const cleaned = stripAnsi(lastOutput)
-        if (cleaned.indexOf(FRAME_BEGIN) === -1 && cleaned.indexOf(FRAME_END) !== -1) {
-          throw new Error('bot_config_api.py output was truncated before the start marker; terminal buffer exceeded maxLines.')
-        }
-      }
       if (deps.now() >= deadline) {
-        const tail = stripAnsi(lastOutput).trim().slice(-600)
-        throw new Error(
-          tail
-            ? `Timed out waiting for bot_config_api.py response (${timeoutMs}ms). Output tail:\n${tail}`
-            : `Timed out waiting for bot_config_api.py response (${timeoutMs}ms).`,
-        )
+        throw formatTimeoutError(timeoutMs, lastOutput)
+      }
+      if (morePagesAvailable) {
+        continue
       }
       await deps.sleep(pollIntervalMs)
     }

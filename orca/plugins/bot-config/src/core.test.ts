@@ -4,6 +4,8 @@ import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 import {
   AGENT_TOOLKIT_NAME,
   ANTIGRAVITY_AGENT,
@@ -68,24 +70,32 @@ import {
 } from './core.ts'
 import type { BotRecord, CatalogEntry, HostOption, ProjectEntry, Snapshot, WorkspaceOption } from './protocol.ts'
 
-function frame(value: unknown, wrapAt?: number): string {
-  const b64 = encodeUtf8Base64(JSON.stringify(value))
-  const body = wrapAt
-    ? b64.match(new RegExp(`.{1,${wrapAt}}`, 'g'))?.join('\r\n') ?? b64
-    : b64
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url))
+const REAL_API_SCRIPT = path.resolve(TEST_DIR, '../../../lib/bot_config_api.py')
+
+function frame(value: unknown, wrapAt = 76): string {
+  const compressed = gzipSync(Buffer.from(JSON.stringify(value), 'utf8'))
+  const b64 = compressed.toString('base64')
+  const body = b64.match(new RegExp(`.{1,${wrapAt}}`, 'g'))?.join('\r\n') ?? b64
   return `${FRAME_BEGIN}\r\n${body}\r\n${FRAME_END}`
 }
 
+function wrapB64Lines(value: unknown, wrapAt = 76): string[] {
+  const compressed = gzipSync(Buffer.from(JSON.stringify(value), 'utf8'))
+  const b64 = compressed.toString('base64')
+  return b64.match(new RegExp(`.{1,${wrapAt}}`, 'g')) ?? [b64]
+}
+
 describe('extractFramedPayload', () => {
-  test('decodes framed UTF-8 JSON with Japanese text', () => {
-    const payload = { ok: true, message: 'bot-config-ok', bots: [{ name: 'Bot Alpha' }] }
+  test('decodes framed gzip UTF-8 JSON with multibyte text', () => {
+    const payload = { ok: true, message: 'bot-config-ok', bots: [{ name: '\u8a2d\u5b9a\u30c6\u30b9\u30c8' }] }
     const res = extractFramedPayload(`prompt> cmd\r\n${frame(payload)}\r\nprompt>`)
     assert.deepEqual(res, { status: 'ok', data: payload })
   })
 
   test('handles PTY line wrapping, CRLF, and ANSI escapes inside markers and base64', () => {
     const payload = { ok: true, diff: '--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n' }
-    const b64 = encodeUtf8Base64(JSON.stringify(payload))
+    const b64 = gzipSync(Buffer.from(JSON.stringify(payload), 'utf8')).toString('base64')
     const mid = Math.floor(b64.length / 2)
     const noisy = [
       '\x1b]0;Bot Config\x07',
@@ -102,17 +112,72 @@ describe('extractFramedPayload', () => {
     assert.deepEqual(extractFramedPayload(noisy), { status: 'ok', data: payload })
   })
 
-  test('returns pending when markers are incomplete', () => {
-    assert.deepEqual(extractFramedPayload('still running...'), { status: 'pending' })
-    assert.deepEqual(extractFramedPayload(`${FRAME_BEGIN}\nYWJj`), { status: 'pending' })
+  test('decodes real bot_config_api.py --framed output with injected ANSI noise', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-config-real-framed-'))
+    try {
+      const botDir = path.join(tmpRoot, 'alpha')
+      const autoDir = path.join(botDir, 'config', 'automations')
+      fs.mkdirSync(autoDir, { recursive: true })
+      fs.writeFileSync(path.join(botDir, 'bot.json'), JSON.stringify({ agent: 'claude', name: '\u8a2d\u5b9a\u30c6\u30b9\u30c8' }), 'utf-8')
+      fs.writeFileSync(
+        path.join(autoDir, 'harvest.yaml'),
+        'tracker:\n  scope:\n    view_url: "https://www.notion.so/00000000000000000000000000000000"\n',
+        'utf-8',
+      )
+      const plainStdout = execFileSync(
+        'python3',
+        [REAL_API_SCRIPT, 'snapshot', '--bots-root', tmpRoot, '--skip-catalog'],
+        { encoding: 'utf-8' },
+      )
+      const framedStdout = execFileSync(
+        'python3',
+        [REAL_API_SCRIPT, 'snapshot', '--bots-root', tmpRoot, '--skip-catalog', '--framed'],
+        { encoding: 'utf-8' },
+      )
+      const framedLines = framedStdout.trim().split('\n')
+      assert.equal(framedLines[0], FRAME_BEGIN)
+      assert.equal(framedLines[framedLines.length - 1], FRAME_END)
+      const bodyLines = framedLines.slice(1, -1)
+      assert.ok(bodyLines.length > 1)
+      assert.ok(bodyLines.every((line) => line.length > 0 && line.length <= 76))
+
+      const noisy = [
+        '\x1b]0;Bot Config\x07',
+        `\x1b[32m${FRAME_BEGIN}\x1b[0m`,
+        ...bodyLines.map((line, i) => (i % 3 === 0 ? `\x1b[1K${line}\r` : line)),
+        `\x1b[33m${FRAME_END}\x1b[0m`,
+      ].join('\r\n')
+      assert.deepEqual(extractFramedPayload(noisy), {
+        status: 'ok',
+        data: JSON.parse(plainStdout) as unknown,
+      })
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
   })
 
-  test('returns error on corrupt base64 or invalid JSON', () => {
+  test('returns pending when markers are incomplete and errors immediately when BEGIN is missing', () => {
+    assert.deepEqual(extractFramedPayload('still running...'), { status: 'pending' })
+    assert.deepEqual(extractFramedPayload(`${FRAME_BEGIN}\nYWJj`), { status: 'pending' })
+    const missingBegin = extractFramedPayload(`truncated...\n${FRAME_END}`)
+    assert.equal(missingBegin.status, 'error')
+    if (missingBegin.status === 'error') {
+      assert.match(missingBegin.message, /BEGIN/)
+      assert.match(missingBegin.message, /truncated/)
+    }
+  })
+
+  test('returns error on corrupt base64, uncompressed JSON, or invalid JSON', () => {
     const badB64 = extractFramedPayload(`${FRAME_BEGIN}\n!!!\n${FRAME_END}`)
     assert.equal(badB64.status, 'error')
 
+    const uncompressed = extractFramedPayload(
+      `${FRAME_BEGIN}\n${encodeUtf8Base64('{"ok":true}')}\n${FRAME_END}`,
+    )
+    assert.equal(uncompressed.status, 'error')
+
     const badJson = extractFramedPayload(
-      `${FRAME_BEGIN}\n${encodeUtf8Base64('{not-json')}\n${FRAME_END}`,
+      `${FRAME_BEGIN}\n${gzipSync(Buffer.from('{not-json', 'utf8')).toString('base64')}\n${FRAME_END}`,
     )
     assert.equal(badJson.status, 'error')
   })
@@ -179,9 +244,10 @@ describe('command construction and shell quoting', () => {
       fs.writeFileSync(
         apiFile,
         [
-          'import base64, json, sys',
+          'import base64, gzip, json, sys',
           `print(${JSON.stringify(FRAME_BEGIN)})`,
-          'print(base64.b64encode(json.dumps({"ok": True, "argv": sys.argv}).encode("utf-8")).decode("ascii"))',
+          'raw = json.dumps({"ok": True, "argv": sys.argv}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")',
+          'print(base64.encodebytes(gzip.compress(raw, compresslevel=6, mtime=0)).decode("ascii"), end="")',
           `print(${JSON.stringify(FRAME_END)})`,
         ].join('\n'),
         'utf-8',
@@ -222,6 +288,10 @@ describe('command construction and shell quoting', () => {
         missingStdout = execErr.stdout ?? ''
       }
       assert.equal(missingStatus, 1)
+      const missingLines = missingStdout.trim().split('\n')
+      assert.equal(missingLines[0], FRAME_BEGIN)
+      assert.equal(missingLines[missingLines.length - 1], FRAME_END)
+      assert.ok(missingLines.slice(1, -1).every((line) => line.length > 0 && line.length <= 76))
       const missingParsed = extractFramedPayload(missingStdout)
       assert.equal(missingParsed.status, 'ok')
       if (missingParsed.status === 'ok') {
@@ -347,13 +417,17 @@ describe('runFramedCommand', () => {
     assert.deepEqual(closed, ['term-timeout'])
   })
 
-  test('fails fast and closes terminal when output is truncated before begin marker', async () => {
+  test('fails fast and closes terminal when END marker appears without BEGIN even if truncated is false', async () => {
+    let reads = 0
     const closed: string[] = []
     await assert.rejects(
       runFramedCommand(
         {
           createTerminal: async () => ({ terminalId: 'term-trunc' }),
-          readTerminal: async () => ({ lines: ['partial...', FRAME_END], truncated: true }),
+          readTerminal: async () => {
+            reads += 1
+            return { lines: ['partial...', FRAME_END], truncated: false }
+          },
           closeTerminal: async ({ terminalId }) => {
             closed.push(terminalId)
           },
@@ -362,11 +436,125 @@ describe('runFramedCommand', () => {
         },
         'cmd',
         'ws-1',
-        { timeoutMs: 5000, pollIntervalMs: 1 },
+        { timeoutMs: 75_000, pollIntervalMs: 1 },
       ),
       /truncated/,
     )
+    assert.equal(reads, 1)
     assert.deepEqual(closed, ['term-trunc'])
+  })
+
+  test('pages from oldestCursor when limited and appends nextCursor chunks', async () => {
+    const payload = { ok: true, value: 'a'.repeat(500) }
+    const b64Lines = wrapB64Lines(payload, 16)
+    const allLines = [FRAME_BEGIN, ...b64Lines, FRAME_END]
+    assert.ok(allLines.length >= 6, `expected >= 6 lines, got ${allLines.length}`)
+    const split1 = 2
+    const split2 = 4
+    const seenCursors: Array<number | undefined> = []
+    const closed: string[] = []
+
+    const result = await runFramedCommand(
+      {
+        createTerminal: async () => ({ terminalId: 'term-page' }),
+        readTerminal: async ({ cursor }) => {
+          seenCursors.push(cursor)
+          if (cursor === undefined) {
+            return {
+              lines: allLines.slice(split2),
+              truncated: false,
+              limited: true,
+              oldestCursor: 0,
+              nextCursor: allLines.length,
+              latestCursor: allLines.length,
+            }
+          }
+          if (cursor === 0) {
+            return {
+              lines: allLines.slice(0, split1),
+              truncated: false,
+              limited: true,
+              oldestCursor: 0,
+              nextCursor: split1,
+              latestCursor: allLines.length,
+            }
+          }
+          if (cursor === split1) {
+            return {
+              lines: allLines.slice(split1, split2),
+              truncated: false,
+              limited: true,
+              oldestCursor: 0,
+              nextCursor: split2,
+              latestCursor: allLines.length,
+            }
+          }
+          return {
+            lines: allLines.slice(split2),
+            truncated: false,
+            limited: false,
+            oldestCursor: 0,
+            nextCursor: allLines.length,
+            latestCursor: allLines.length,
+          }
+        },
+        closeTerminal: async ({ terminalId }) => {
+          closed.push(terminalId)
+        },
+        sleep: async () => undefined,
+        now: () => 0,
+      },
+      'cmd',
+      'ws-1',
+      { timeoutMs: 5000, pollIntervalMs: 1 },
+    )
+    assert.deepEqual(result, payload)
+    assert.deepEqual(seenCursors, [undefined, 0, split1, split2])
+    assert.deepEqual(closed, ['term-page'])
+  })
+
+  test('fails fast after draining pages when BEGIN was evicted from scrollback', async () => {
+    const closed: string[] = []
+    const seenCursors: Array<number | undefined> = []
+    await assert.rejects(
+      runFramedCommand(
+        {
+          createTerminal: async () => ({ terminalId: 'term-evicted' }),
+          readTerminal: async ({ cursor }) => {
+            seenCursors.push(cursor)
+            if (cursor === undefined) {
+              return {
+                lines: ['partial...', FRAME_END],
+                truncated: true,
+                limited: true,
+                oldestCursor: 5,
+                nextCursor: 10,
+                latestCursor: 10,
+              }
+            }
+            return {
+              lines: ['still-missing-begin', FRAME_END],
+              truncated: true,
+              limited: false,
+              oldestCursor: 5,
+              nextCursor: 10,
+              latestCursor: 10,
+            }
+          },
+          closeTerminal: async ({ terminalId }) => {
+            closed.push(terminalId)
+          },
+          sleep: async () => undefined,
+          now: () => 0,
+        },
+        'cmd',
+        'ws-1',
+        { timeoutMs: 75_000, pollIntervalMs: 1 },
+      ),
+      /BEGIN/,
+    )
+    assert.deepEqual(seenCursors, [undefined, 5])
+    assert.deepEqual(closed, ['term-evicted'])
   })
 
   test('closes terminal when aborted', async () => {
@@ -710,16 +898,36 @@ describe('paired Orca CLI helpers and parsers', () => {
     assert.throws(() => parseCliTerminalHandle({ terminal: { handle: '' } }), /missing terminal handle/)
 
     assert.deepEqual(
-      parseCliTerminalRead({ terminal: { handle: 't1', status: 'running', tail: ['a', 'b'], truncated: true } }),
-      { lines: ['a', 'b'], truncated: true },
+      parseCliTerminalRead({
+        terminal: {
+          handle: 't1',
+          status: 'running',
+          tail: ['a', 'b'],
+          truncated: true,
+          limited: true,
+          oldestCursor: 0,
+          nextCursor: 2,
+          latestCursor: 10,
+        },
+      }),
+      {
+        lines: ['a', 'b'],
+        truncated: true,
+        limited: true,
+        oldestCursor: 0,
+        nextCursor: 2,
+        latestCursor: 10,
+      },
     )
     assert.deepEqual(
-      parseCliTerminalRead({ terminal: { tail: ['only'] } }),
-      { lines: ['only'], truncated: false },
+      parseCliTerminalRead({ terminal: { tail: ['only'], nextCursor: null } }),
+      { lines: ['only'], truncated: false, nextCursor: null },
     )
     assert.throws(() => parseCliTerminalRead({ lines: ['legacy'] }), /missing terminal object/)
     assert.throws(() => parseCliTerminalRead({ terminal: { tail: ['ok', 42] } }), /non-string line/)
     assert.throws(() => parseCliTerminalRead({ terminal: { tail: [], truncated: 'no' } }), /non-boolean/)
+    assert.throws(() => parseCliTerminalRead({ terminal: { tail: [], limited: 'yes' } }), /non-boolean/)
+    assert.throws(() => parseCliTerminalRead({ terminal: { tail: [], nextCursor: '2' } }), /nextCursor/)
   })
 
   test('resolvePairedEnvironmentHost handles hidden repos, botHome, fallback paths, and empty worktrees', () => {
@@ -872,8 +1080,10 @@ describe('paired Orca CLI helpers and parsers', () => {
     assert.ok(envCalls.some((c) => c.join(' ') === 'worktree ps --environment ok --limit 50 --json'))
   })
 
-  test('createCliEnvTerminalDeps drives runFramedCommand and always closes tab', async () => {
+  test('createCliEnvTerminalDeps drives runFramedCommand with cursor paging and always closes tab', async () => {
     const okCalls: string[][] = []
+    const payload = { ok: true, n: 3 }
+    const b64Lines = wrapB64Lines(payload, 20)
     const okDeps = createCliEnvTerminalDeps({
       environmentId: 'env-1',
       sleep: async () => undefined,
@@ -884,13 +1094,54 @@ describe('paired Orca CLI helpers and parsers', () => {
           return { terminal: { handle: 'term-cli-1' } }
         }
         if (args[1] === 'read') {
-          return { terminal: { handle: 'term-cli-1', status: 'running', tail: [frame({ ok: true, n: 3 })], truncated: false } }
+          const cursorIdx = args.indexOf('--cursor')
+          if (cursorIdx === -1) {
+            return {
+              terminal: {
+                handle: 'term-cli-1',
+                status: 'running',
+                tail: [FRAME_END],
+                truncated: false,
+                limited: true,
+                oldestCursor: 0,
+                nextCursor: 3,
+                latestCursor: 3,
+              },
+            }
+          }
+          const cursor = Number(args[cursorIdx + 1])
+          if (cursor === 0) {
+            return {
+              terminal: {
+                handle: 'term-cli-1',
+                status: 'running',
+                tail: [FRAME_BEGIN, ...b64Lines],
+                truncated: false,
+                limited: true,
+                oldestCursor: 0,
+                nextCursor: 2,
+                latestCursor: 3,
+              },
+            }
+          }
+          return {
+            terminal: {
+              handle: 'term-cli-1',
+              status: 'running',
+              tail: [FRAME_END],
+              truncated: false,
+              limited: false,
+              oldestCursor: 0,
+              nextCursor: 3,
+              latestCursor: 3,
+            },
+          }
         }
         return { close: { handle: 'term-cli-1', tabId: 'tab-1', closeMode: 'tab', ptyKilled: true } }
       },
     })
     const res = await runFramedCommand(okDeps, 'python3 x --framed', 'repo::/srv/tk', { title: 'Bot Config' })
-    assert.deepEqual(res, { ok: true, n: 3 })
+    assert.deepEqual(res, payload)
     assert.deepEqual(okCalls, [
       [
         'terminal',
@@ -906,6 +1157,8 @@ describe('paired Orca CLI helpers and parsers', () => {
         '--json',
       ],
       ['terminal', 'read', '--environment', 'env-1', '--terminal', 'term-cli-1', '--limit', '2000', '--json'],
+      ['terminal', 'read', '--environment', 'env-1', '--terminal', 'term-cli-1', '--cursor', '0', '--limit', '2000', '--json'],
+      ['terminal', 'read', '--environment', 'env-1', '--terminal', 'term-cli-1', '--cursor', '2', '--limit', '2000', '--json'],
       ['terminal', 'close', '--environment', 'env-1', '--terminal', 'term-cli-1', '--tab', '--json'],
     ])
 

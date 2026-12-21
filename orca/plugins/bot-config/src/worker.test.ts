@@ -3,16 +3,16 @@ import * as assert from 'node:assert/strict'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { gzipSync } from 'node:zlib'
 import * as worker from './worker'
-import { FRAME_BEGIN, FRAME_END, encodeUtf8Base64 } from './core.ts'
+import { FRAME_BEGIN, FRAME_END } from './core.ts'
 
 function framed(payload: unknown): string[] {
-  const b64 = encodeUtf8Base64(JSON.stringify(payload))
-  const mid = Math.floor(b64.length / 2)
+  const b64 = gzipSync(Buffer.from(JSON.stringify(payload), 'utf8')).toString('base64')
+  const wrapped = b64.match(/.{1,76}/g) ?? [b64]
   return [
     `\x1b[32m${FRAME_BEGIN}\x1b[0m`,
-    `${b64.slice(0, mid)}\r`,
-    b64.slice(mid),
+    ...wrapped.map((line, i) => (i === 0 ? `${line}\r` : line)),
     FRAME_END,
   ]
 }
@@ -464,6 +464,43 @@ describe('bot-config worker', () => {
       const snap = await w.request('botConfig.snapshot', { hostId: 'local' })
       assert.deepEqual(snap, sampleSnapshot)
       assert.equal(host.callsOf('terminal.create').length, 1)
+      assert.equal(host.callsOf('terminal.close').length, 1)
+      await w.deactivate()
+    })
+  })
+
+  test('fails fast and closes terminal when END arrives without BEGIN and truncated is false', async () => {
+    await withFakeOrcaCli({ envListOk: false }, async () => {
+      const host = mockHost({
+        settings: { apiScriptPath: '', botsRoot: '' },
+        results: {
+          'workspace.list': {
+            workspaces: [
+              {
+                id: 'ws-local',
+                kind: 'worktree',
+                name: 'agent-toolkit',
+                project: 'agent-toolkit',
+                path: '/local/agent-toolkit',
+                branch: 'main',
+                hostId: null,
+              },
+            ],
+            truncated: false,
+          },
+          'project.list': { projects: [], truncated: false },
+          'terminal.create': { terminalId: 't-trunc' },
+          'terminal.read': { lines: ['...cut off...', FRAME_END], truncated: false },
+          'terminal.close': { closed: true },
+        },
+      })
+      const w = await mountWorker(worker, { host })
+      const res = await w.request('botConfig.snapshot', { hostId: 'local' })
+      assert.equal(res.ok, false)
+      if (!res.ok) {
+        assert.match(res.error, /truncated/)
+      }
+      assert.equal(host.callsOf('terminal.read').length, 1)
       assert.equal(host.callsOf('terminal.close').length, 1)
       await w.deactivate()
     })
