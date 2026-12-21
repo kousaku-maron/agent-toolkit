@@ -129,7 +129,7 @@ args = format_worker_start_args(resolved)
 
 ## Bot config API
 
-`orca/lib/bot_config_api.py` is a JSON CLI that reads, previews, and atomically writes global, per-bot, and automation (`crazy-diamond` and `aerosmith`) worker model configs. It reuses `worker_model.py`, `yaml_subset.py`, and each automation's `worker_models` parser.
+`orca/lib/bot_config_api.py` is a JSON CLI that reads, previews, and atomically writes global, per-bot, and automation worker model configs (`crazy-diamond` and `aerosmith`) as well as automation-specific settings (`harvest`, `crazy-diamond`, `aerosmith`, and `hierophant-green`). It reuses `worker_model.py`, `yaml_subset.py`, and each automation's config parser.
 
 ```bash
 python3 orca/lib/bot_config_api.py snapshot --bots-root <bots_root> [--orca-cmd <cmd>] [--skip-catalog] [--framed]
@@ -139,7 +139,7 @@ python3 orca/lib/bot_config_api.py save --bots-root <bots_root> [--orca-cmd <cmd
 
 | Subcommand | Does |
 |---|---|
-| `snapshot` | Reads `_orca/worker-models.yaml`, every bot directory with `bot.json`, `config/automations/*.yaml`, effective resolutions (without calling `agy usage`), and model catalogs from `orca agent models --agent <id> --json`. For `antigravity`, it expands each effort variant into a flat `<model>-<effort>` entry with `supportsEffort: false`, and exposes configured `fallbacks` and `minRemainingPercent` on agent entries and `effective` objects (omitted when unset). |
+| `snapshot` | Reads `_orca/worker-models.yaml`, every bot directory with `bot.json`, `config/automations/*.yaml` (including `settings`, `settingsSchema`, and `settingsError` for the four known automations), effective resolutions (without calling `agy usage`), and model catalogs from `orca agent models --agent <id> --json`. For `antigravity`, it expands each effort variant into a flat `<model>-<effort>` entry with `supportsEffort: false`, and exposes configured `fallbacks` and `minRemainingPercent` on agent entries and `effective` objects (omitted when unset). |
 | `preview` | Validates a payload and returns a unified diff without writing any file. |
 | `save` | Validates a payload, writes through a temporary file with `fsync` and `os.replace` (or unlinks when deleting), and returns the updated snapshot. |
 
@@ -150,8 +150,9 @@ Pass `--framed` to wrap the UTF-8 Base64-encoded JSON output between `<<<ORCA_BO
 | `global_worker_models` | `<bots_root>/_orca/worker-models.yaml` | `expectedSha256`, `agents` |
 | `bot_worker_models` | `<bots_root>/<botDir>/config/worker-models.yaml` | `expectedSha256`, `agents`, optional `deleteWhenEmpty` |
 | `automation_worker_models` | `<bots_root>/<botDir>/config/automations/<automation>.yaml` | `expectedSha256`, `workerModels` |
+| `automation_settings` | `<bots_root>/<botDir>/config/automations/<automation>.yaml` | `expectedSha256`, `patch` |
 
-Every edit requires `expectedSha256` (`null` when expecting the file to be absent). A SHA-256 mismatch returns `ok: false` with `code: "conflict"` and writes nothing. In JSON payloads, `antigravity` entries accept `fallbacks` (non-empty array of unique strings differing from `model`, or `null` to clear) and `minRemainingPercent` (integer `0..100` requiring `fallbacks`, or `null` to clear), rendered in YAML as block-style `fallbacks:` and `min_remaining_percent:`. Path traversal, symlink escapes outside `--bots-root`, `effort` on `antigravity`, `fallbacks` or `minRemainingPercent` on other agents, and YAML or parser errors return `ok: false` with `code: "validation_error"` and write nothing. Editing `automation_worker_models` updates, inserts, or removes only the top-level `worker_models:` block and preserves other keys and comments.
+Every edit requires `expectedSha256` (`null` when expecting the file to be absent). A SHA-256 mismatch returns `ok: false` with `code: "conflict"` and writes nothing. In JSON payloads, `antigravity` entries accept `fallbacks` (non-empty array of unique strings differing from `model`, or `null` to clear) and `minRemainingPercent` (integer `0..100` requiring `fallbacks`, or `null` to clear), rendered in YAML as block-style `fallbacks:` and `min_remaining_percent:`. Path traversal, symlink escapes outside `--bots-root`, `effort` on `antigravity`, `fallbacks` or `minRemainingPercent` on other agents, and YAML or parser errors return `ok: false` with `code: "validation_error"` and write nothing. Editing `automation_worker_models` updates, inserts, or removes only the top-level `worker_models:` block and preserves other keys and comments. Editing `automation_settings` updates only the dotted keys in `patch`, preserves comments, unknown keys, complex blocks, and `worker_models:`, and validates the resulting YAML with the target automation's parser before writing.
 
 ## Tests
 

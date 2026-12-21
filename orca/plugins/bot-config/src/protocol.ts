@@ -40,6 +40,25 @@ export interface AutomationWorkerModels {
   by_event?: Record<string, AgentModelsMap>
 }
 
+export type SettingFieldType = 'bool' | 'enum' | 'number' | 'string' | 'string_list'
+
+export type AutomationSettingValue = boolean | number | string | string[]
+
+export interface AutomationSettingField {
+  key: string
+  group: string
+  type: SettingFieldType
+  default: AutomationSettingValue
+  required: boolean
+  options?: string[]
+  extraPattern?: string
+  pattern?: string
+  itemPattern?: string
+  min?: number
+}
+
+export type AutomationSettingsPatch = Record<string, AutomationSettingValue>
+
 export interface AutomationEntry {
   name: string
   fileName: string
@@ -49,6 +68,10 @@ export interface AutomationEntry {
   supportsByEvent: boolean
   supportedEvents: string[]
   workerModels: AutomationWorkerModels | null
+  supportsSettings?: boolean
+  settings?: Record<string, AutomationSettingValue> | null
+  settingsSchema?: AutomationSettingField[] | null
+  settingsError?: string | null
   error: string | null
 }
 
@@ -106,6 +129,7 @@ export type EditTarget =
   | { kind: 'global_worker_models' }
   | { kind: 'bot_worker_models'; botDir: string }
   | { kind: 'automation_worker_models'; botDir: string; automation: string }
+  | { kind: 'automation_settings'; botDir: string; automation: string }
 
 export type EditPayload =
   | {
@@ -123,6 +147,11 @@ export type EditPayload =
       target: { kind: 'automation_worker_models'; botDir: string; automation: string }
       expectedSha256: string | null
       workerModels: AutomationWorkerModels | null
+    }
+  | {
+      target: { kind: 'automation_settings'; botDir: string; automation: string }
+      expectedSha256: string | null
+      patch: AutomationSettingsPatch
     }
 
 export type EditAction = 'write' | 'delete' | 'noop'

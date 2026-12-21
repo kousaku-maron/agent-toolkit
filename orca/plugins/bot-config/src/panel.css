@@ -939,3 +939,112 @@ select:focus-visible {
   padding: 10px 12px;
   border-top: 1px solid var(--bc-divider);
 }
+
+/* Toggle switch & automation setting rows */
+
+.setting-row-toggle {
+  cursor: default;
+}
+
+.toggle-switch {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  width: 34px;
+  height: 20px;
+  padding: 2px;
+  border: 1px solid var(--orca-border);
+  border-radius: 999px;
+  background: var(--orca-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.toggle-switch:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.toggle-switch-on {
+  background: var(--orca-primary);
+  border-color: var(--orca-primary);
+}
+
+.toggle-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--orca-background);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transform: translateX(0);
+  transition: transform 140ms ease;
+}
+
+.toggle-switch-on .toggle-thumb {
+  background: var(--orca-primary-foreground);
+  transform: translateX(14px);
+}
+
+.setting-row-list-header {
+  cursor: default;
+  min-height: 34px;
+}
+
+.setting-row-list-item {
+  cursor: default;
+  min-height: 30px;
+  padding: 4px 10px 4px 22px;
+  border-top: 1px solid color-mix(in srgb, var(--bc-divider) 55%, transparent);
+}
+
+.setting-list-item-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-family: var(--bc-font-mono);
+  color: var(--orca-muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.setting-row-delete-list {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.setting-row-list-item:hover:not(.setting-row-busy) .setting-row-delete-list,
+.setting-row-list-item:focus-within:not(.setting-row-busy) .setting-row-delete-list {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.modal-dialog-compact {
+  max-width: 340px;
+}
+
+.modal-form {
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-controls-plain {
+  border-bottom: 0;
+  padding: 12px;
+}
+
+.setting-text-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--bc-radius-sm);
+  border: 1px solid var(--orca-input);
+  background: var(--orca-background);
+  color: var(--orca-foreground);
+  font-size: 12.5px;
+}
+
+.setting-text-input::placeholder {
+  color: var(--orca-muted-foreground);
+}

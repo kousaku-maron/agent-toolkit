@@ -9,6 +9,9 @@ import {
   beginModalSave,
   buildDeleteRowPayload,
   buildModalSavePayload,
+  buildRemoveListItemPayload,
+  buildSettingModalSavePayload,
+  buildToggleSettingPayload,
   buildViewSections,
   closeModal,
   contextKey,
@@ -22,6 +25,7 @@ import {
   openAddBotModal,
   openAddServerModal,
   openEditModal,
+  openSettingModal,
   removeModalFallback,
   replaceModalFallback,
   resolveContextAction,
@@ -32,6 +36,7 @@ import {
   setModalMinRemainingPercent,
   setModalScope,
   setModalSearch,
+  setSettingModalValue,
 } from './panel-state.js'
 import { UI } from './ui-text.js'
 
@@ -791,6 +796,221 @@ function renderAgentSection(section, addLabel, onAdd) {
   )
 }
 
+async function saveAutomationPatch(busyKey, payload) {
+  if (isBusy() || !payload) return
+  const hostId = state.selectedHostId
+  if (!hostId) return
+
+  state.deletingKey = busyKey
+  state.error = null
+  state.notice = null
+  render()
+
+  try {
+    const res = await orca.plugin.request(
+      'botConfig.save',
+      { hostId, payload },
+      { timeoutMs: REQUEST_TIMEOUT_MS },
+    )
+    if (!res.ok) {
+      state.error = apiErrorToPanelError(res)
+      return
+    }
+    applySnapshot(hostId, res.snapshot)
+    state.notice = UI.saveSuccess(res.path, res.action)
+  } catch (err) {
+    state.error = { kind: 'connection', message: formatUnknownError(err) }
+  } finally {
+    state.deletingKey = null
+    render()
+  }
+}
+
+async function saveSettingModal(overrideValue) {
+  if (!state.modal || state.modal.saving || state.modal.modalKind !== 'setting') return
+  const snapshot = activeSnapshot()
+  const bot = activeBot()
+  const hostId = state.selectedHostId
+  if (!snapshot || !hostId) return
+
+  const built = buildSettingModalSavePayload(state.modal, snapshot, bot, overrideValue)
+  if (!built.payload) {
+    state.modal = failModalSave(state.modal, {
+      kind: 'validation',
+      message: built.error,
+    })
+    render()
+    return
+  }
+
+  state.modal = beginModalSave(state.modal)
+  state.notice = null
+  render()
+
+  try {
+    const res = await orca.plugin.request(
+      'botConfig.save',
+      { hostId, payload: built.payload },
+      { timeoutMs: REQUEST_TIMEOUT_MS },
+    )
+    if (!res.ok) {
+      state.modal = failModalSave(state.modal, apiErrorToPanelError(res))
+      render()
+      return
+    }
+    applySnapshot(hostId, res.snapshot)
+    state.modal = null
+    state.error = null
+    state.notice = UI.saveSuccess(res.path, res.action)
+    render()
+  } catch (err) {
+    state.modal = failModalSave(state.modal, {
+      kind: 'connection',
+      message: formatUnknownError(err),
+    })
+    render()
+  }
+}
+
+function renderAutomationSettingRow(autoName, row, snapshot, bot) {
+  const busy = state.deletingKey === row.key
+  const disabled = isBusy()
+
+  if (row.type === 'bool') {
+    const checked = Boolean(row.value)
+    return el(
+      'div',
+      { className: `setting-row setting-row-toggle${busy ? ' setting-row-busy' : ''}` },
+      el('span', { className: 'setting-row-label' }, row.label),
+      el(
+        'span',
+        { className: 'setting-row-right' },
+        busy ? spinnerEl(true) : null,
+        el(
+          'button',
+          {
+            type: 'button',
+            role: 'switch',
+            'aria-checked': String(checked),
+            'aria-label': UI.settingToggleLabel(row.label),
+            className: `toggle-switch${checked ? ' toggle-switch-on' : ''}`,
+            disabled,
+            onClick: () => {
+              const payload = buildToggleSettingPayload(snapshot, bot, autoName, row.fieldKey, !checked)
+              void saveAutomationPatch(row.key, payload)
+            },
+          },
+          el('span', { className: 'toggle-thumb' }),
+        ),
+      ),
+    )
+  }
+
+  if (row.type === 'string_list') {
+    const items = Array.isArray(row.value) ? row.value : []
+    const canDeleteItem = !(row.required && items.length <= 1)
+    return [
+      el(
+        'div',
+        { className: 'setting-row setting-row-list-header' },
+        el('span', { className: 'setting-row-label' }, row.label),
+        el(
+          'span',
+          { className: 'setting-row-right' },
+          items.length === 0 ? el('span', { className: 'setting-row-value' }, UI.settingEmptyList) : null,
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'icon-btn icon-btn-xs',
+              title: UI.settingAddItemLabel(row.label),
+              'aria-label': UI.settingAddItemLabel(row.label),
+              disabled,
+              onClick: () => {
+                if (isBusy()) return
+                state.modal = openSettingModal(autoName, row, 'add_list_item')
+                render()
+              },
+            },
+            svgIcon('plus', 13),
+          ),
+        ),
+      ),
+      ...items.map((item, idx) => {
+        const itemKey = `${row.key}:${idx}`
+        const itemBusy = state.deletingKey === itemKey
+        return el(
+          'div',
+          { className: `setting-row setting-row-list-item${itemBusy ? ' setting-row-busy' : ''}` },
+          el('span', { className: 'setting-list-item-text', title: item }, item),
+          el(
+            'span',
+            { className: 'setting-row-tail' },
+            itemBusy
+              ? spinnerEl(true)
+              : canDeleteItem
+                ? el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'setting-row-delete setting-row-delete-list',
+                      title: UI.settingRemoveItemLabel(row.label, item),
+                      'aria-label': UI.settingRemoveItemLabel(row.label, item),
+                      disabled,
+                      onClick: () => {
+                        const payload = buildRemoveListItemPayload(snapshot, bot, autoName, row.fieldKey, idx)
+                        void saveAutomationPatch(itemKey, payload)
+                      },
+                    },
+                    svgIcon('close', 13),
+                  )
+                : null,
+          ),
+        )
+      }),
+    ]
+  }
+
+  const mode = row.type === 'enum' ? 'enum' : 'scalar'
+  return el(
+    'div',
+    { className: `setting-row${busy ? ' setting-row-busy' : ''}` },
+    el(
+      'button',
+      {
+        type: 'button',
+        className: 'setting-row-main',
+        disabled,
+        onClick: () => {
+          if (isBusy()) return
+          state.modal = openSettingModal(autoName, row, mode)
+          render()
+        },
+      },
+      el('span', { className: 'setting-row-label' }, row.label),
+      el(
+        'span',
+        { className: 'setting-row-right' },
+        el(
+          'span',
+          {
+            className: `setting-row-value${row.hasCustomValue ? ' setting-row-value-unknown' : ''}`,
+            title: row.valueText,
+          },
+          row.valueText,
+        ),
+      ),
+    ),
+    el(
+      'span',
+      { className: 'setting-row-tail' },
+      busy
+        ? spinnerEl(true)
+        : el('span', { className: 'setting-row-chevron' }, svgIcon('chevronRight', 13)),
+    ),
+  )
+}
+
 function renderAutomationsSection(automations, snapshot, bot) {
   if (!automations) return null
   return el(
@@ -801,36 +1021,41 @@ function renderAutomationsSection(automations, snapshot, bot) {
       { className: 'section-header' },
       el('h2', { className: 'section-title' }, automations.title),
     ),
-    automations.supported.map((auto) =>
-      el(
+    automations.supported.map((auto) => {
+      const hasCardRows = auto.settingRows.length > 0 || auto.rows.length > 0
+      return el(
         'div',
         { className: 'automation-group' },
         el(
           'div',
           { className: 'automation-header' },
           el('span', { className: 'automation-name' }, auto.name),
-          el(
-            'button',
-            {
-              type: 'button',
-              className: 'icon-btn icon-btn-xs',
-              title: UI.addAutomationSetting(auto.name),
-              'aria-label': UI.addAutomationSetting(auto.name),
-              disabled: isBusy() || !auto.canAdd,
-              onClick: () => {
-                if (isBusy()) return
-                state.modal = openAddAutomationModal(snapshot, bot, auto.name, auto.scopeOptions)
-                render()
-              },
-            },
-            svgIcon('plus', 14),
-          ),
+          auto.supportsWorkerModels
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'icon-btn icon-btn-xs',
+                  title: UI.addAutomationSetting(auto.name),
+                  'aria-label': UI.addAutomationSetting(auto.name),
+                  disabled: isBusy() || !auto.canAdd,
+                  onClick: () => {
+                    if (isBusy()) return
+                    state.modal = openAddAutomationModal(snapshot, bot, auto.name, auto.scopeOptions)
+                    render()
+                  },
+                },
+                svgIcon('plus', 14),
+              )
+            : null,
         ),
         auto.error ? renderAlert(auto.error, 'file', null) : null,
-        auto.rows.length > 0
+        auto.settingsError ? renderAlert(auto.settingsError, 'warning', null) : null,
+        hasCardRows
           ? el(
               'div',
               { className: 'group-card' },
+              auto.settingRows.flatMap((row) => renderAutomationSettingRow(auto.name, row, snapshot, bot)),
               auto.rows.map((row) =>
                 renderSettingRow(
                   row,
@@ -839,8 +1064,8 @@ function renderAutomationsSection(automations, snapshot, bot) {
               ),
             )
           : null,
-      ),
-    ),
+      )
+    }),
     automations.unsupported.length > 0
       ? el(
           'div',
@@ -863,9 +1088,158 @@ function renderAutomationsSection(automations, snapshot, bot) {
   )
 }
 
+function renderSettingModal(modal) {
+  const isEnum = modal.mode === 'enum'
+  const isAddItem = modal.mode === 'add_list_item'
+  const isNumber = !isAddItem && modal.fieldType === 'number'
+
+  return el(
+    'div',
+    {
+      className: 'modal-backdrop',
+      onClick: (event) => {
+        if (event.target === event.currentTarget) {
+          requestCloseModal()
+        }
+      },
+    },
+    el(
+      'div',
+      {
+        className: 'modal-dialog modal-dialog-compact',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': modal.title,
+      },
+      el(
+        'div',
+        { className: 'modal-header' },
+        el('h2', { className: 'modal-title' }, modal.title),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'icon-btn icon-btn-xs',
+            'aria-label': UI.modalCloseLabel,
+            disabled: modal.saving,
+            onClick: () => requestCloseModal(),
+          },
+          svgIcon('close', 14),
+        ),
+      ),
+      isEnum
+        ? el(
+            'div',
+            { className: 'modal-body' },
+            el(
+              'div',
+              { className: 'model-list', role: 'listbox' },
+              modal.options.map((opt) => {
+                const selected = opt.value === modal.value
+                return el(
+                  'button',
+                  {
+                    type: 'button',
+                    role: 'option',
+                    'aria-selected': String(selected),
+                    className: `model-item${selected ? ' model-item-selected' : ''}`,
+                    disabled: modal.saving,
+                    onClick: () => {
+                      void saveSettingModal(opt.value)
+                    },
+                  },
+                  el(
+                    'span',
+                    { className: 'model-item-text' },
+                    el(
+                      'span',
+                      { className: 'model-item-label-row' },
+                      el('span', { className: 'model-item-label' }, opt.label),
+                      opt.isCustom
+                        ? el('span', { className: 'badge badge-warning' }, UI.settingCustomValueBadge)
+                        : null,
+                    ),
+                    opt.label !== opt.value
+                      ? el('span', { className: 'model-item-id' }, opt.value)
+                      : null,
+                  ),
+                  selected
+                    ? el('span', { className: 'model-item-check' }, modal.saving ? spinnerEl(true) : svgIcon('check', 15))
+                    : null,
+                )
+              }),
+            ),
+          )
+        : el(
+            'form',
+            {
+              className: 'modal-form',
+              onSubmit: (event) => {
+                event.preventDefault()
+                void saveSettingModal()
+              },
+            },
+            el(
+              'div',
+              { className: 'modal-controls modal-controls-plain' },
+              el('input', {
+                id: 'setting-modal-input',
+                type: isNumber ? 'number' : 'text',
+                className: 'setting-text-input',
+                min: isNumber && modal.min !== null ? String(modal.min) : undefined,
+                step: isNumber ? '1' : undefined,
+                placeholder: isAddItem ? UI.settingListItemPlaceholder : UI.settingValuePlaceholder,
+                disabled: modal.saving,
+                value: modal.value,
+                onInput: (event) => {
+                  state.modal = setSettingModalValue(state.modal, event.target.value)
+                },
+              }),
+            ),
+            modal.error
+              ? el('div', { className: 'modal-error' }, renderAlert(modal.error, modal.error.kind, null))
+              : null,
+            el(
+              'div',
+              { className: 'modal-footer' },
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-ghost',
+                  disabled: modal.saving,
+                  onClick: () => requestCloseModal(),
+                },
+                UI.cancelButton,
+              ),
+              el(
+                'button',
+                {
+                  type: 'submit',
+                  className: 'btn btn-primary',
+                  disabled: modal.saving,
+                },
+                modal.saving
+                  ? [spinnerEl(true), UI.saving]
+                  : isAddItem
+                    ? UI.settingAddItemButton
+                    : UI.saveButton,
+              ),
+            ),
+          ),
+      isEnum && modal.error
+        ? el('div', { className: 'modal-error' }, renderAlert(modal.error, modal.error.kind, null))
+        : null,
+    ),
+  )
+}
+
 function renderModal(snapshot) {
   const modal = state.modal
   if (!modal || !snapshot) return null
+  if (modal.modalKind === 'setting') {
+    return renderSettingModal(modal)
+  }
 
   const modelList = getModalModelList(modal, snapshot)
   const effortState = getModalEffortState(modal, snapshot)

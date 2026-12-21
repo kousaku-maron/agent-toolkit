@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""JSON CLI backend for inspecting and safely editing Orca bot worker model configs.
+"""JSON CLI backend for inspecting and safely editing Orca bot worker model and automation configs.
 
     bot_config_api.py snapshot [--bots-root DIR] [--orca-cmd CMD] [--skip-catalog] [--framed]
     bot_config_api.py preview  [--bots-root DIR] [--payload-file FILE | --payload-b64 B64] [--skip-catalog] [--framed]
     bot_config_api.py save     [--bots-root DIR] [--orca-cmd CMD] [--payload-file FILE | --payload-b64 B64] [--skip-catalog] [--framed]
 
-Reuses worker_model.py, yaml_subset.py, and the crazy-diamond / aerosmith worker_models parsers.
+Reuses worker_model.py, yaml_subset.py, and the automation config parsers.
 Python standard library only.
 """
 from __future__ import annotations
@@ -78,6 +78,280 @@ def _load_automation_module(module_name: str, automation_name: str) -> Any:
 
 _crazy_diamond = _load_automation_module("crazy_diamond", "crazy-diamond")
 _aerosmith = _load_automation_module("aerosmith", "aerosmith")
+_harvest = _load_automation_module("harvest", "harvest")
+_hierophant = _load_automation_module("hierophant", "hierophant-green")
+
+
+@dataclasses.dataclass(frozen=True)
+class SettingFieldSpec:
+    key: str
+    group: str
+    field_type: str  # bool | enum | number | string | string_list
+    default: Any
+    options: tuple[str, ...] = ()
+    extra_pattern: Optional[str] = None
+    pattern: Optional[str] = None
+    item_pattern: Optional[str] = None
+    required: bool = False
+    min_value: Optional[int] = None
+    quote_bool: bool = True
+    quote_number: bool = False
+    quote_string: bool = True
+    empty_list_as_default: bool = False
+
+    def path(self) -> tuple[str, ...]:
+        return tuple(self.key.split("."))
+
+    def to_schema_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "key": self.key,
+            "group": self.group,
+            "type": self.field_type,
+            "default": list(self.default) if isinstance(self.default, (list, tuple)) else self.default,
+            "required": self.required,
+        }
+        if self.options:
+            out["options"] = list(self.options)
+        if self.extra_pattern:
+            out["extraPattern"] = self.extra_pattern
+        if self.pattern:
+            out["pattern"] = self.pattern
+        if self.item_pattern:
+            out["itemPattern"] = self.item_pattern
+        if self.min_value is not None:
+            out["min"] = self.min_value
+        return out
+
+
+@dataclasses.dataclass(frozen=True)
+class AutomationSettingsSpec:
+    name: str
+    fields: tuple[SettingFieldSpec, ...]
+    validate_full: Callable[[str, str, str], None]
+
+    def field_map(self) -> dict[str, SettingFieldSpec]:
+        return {field.key: field for field in self.fields}
+
+
+def _validate_via_parse_config(parser_fn: Callable[[dict[str, Any], str], Any], err_cls: type[Exception]) -> Callable[[str, str, str], None]:
+    def _validate(text: str, bot_home: str, label: str) -> None:
+        try:
+            data = parse_yaml(text)
+        except YamlError as e:
+            raise ApiError("validation_error", f"{label}: {e}") from None
+        try:
+            parser_fn(data, bot_home)
+        except err_cls as e:
+            raise ApiError("validation_error", f"{label}: {e}") from None
+    return _validate
+
+
+def _validate_hierophant_full(text: str, _bot_home: str, label: str) -> None:
+    try:
+        parse_yaml(text)
+    except YamlError as e:
+        raise ApiError("validation_error", f"{label}: {e}") from None
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_dir = os.path.join(tmpdir, AUTOMATIONS_REL)
+        os.makedirs(cfg_dir, exist_ok=True)
+        cfg_path = os.path.join(cfg_dir, "hierophant-green.yaml")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            f.write(text)
+        try:
+            _hierophant.load_config(tmpdir)
+        except _hierophant.Problem as e:
+            msg = str(e).replace(cfg_path, label)
+            raise ApiError("validation_error", msg) from None
+
+
+_HARVEST_ACTION_OPTIONS = tuple(_harvest.ACTIONS)
+_HARVEST_FIX_OPTIONS = tuple(_harvest.FIX_MODES)
+_HARVEST_FIELDS: tuple[SettingFieldSpec, ...] = (
+    *(
+        SettingFieldSpec(
+            key=f"fix_status.{cause}",
+            group="fix_status",
+            field_type="enum",
+            default=_harvest.ASK,
+            options=_HARVEST_FIX_OPTIONS,
+        )
+        for cause in _harvest.FIX_CAUSES
+    ),
+    *(
+        SettingFieldSpec(
+            key=f"actions.{kind}",
+            group="actions",
+            field_type="enum",
+            default=default_action,
+            options=_HARVEST_ACTION_OPTIONS,
+        )
+        for kind, (_, default_action) in _harvest.KINDS.items()
+    ),
+    SettingFieldSpec(key="follow_parent_pr", group="general", field_type="bool", default=True, quote_bool=True),
+    SettingFieldSpec(key="tracker.append_links", group="tracker", field_type="bool", default=False, quote_bool=True),
+    SettingFieldSpec(
+        key="masters.existence",
+        group="masters",
+        field_type="enum",
+        default=_harvest.DEFAULT_MASTERS["existence"],
+        options=tuple(_harvest.MASTERS["existence"]),
+    ),
+    SettingFieldSpec(
+        key="landed_bases",
+        group="general",
+        field_type="string_list",
+        default=("^main$",),
+        empty_list_as_default=True,
+    ),
+    SettingFieldSpec(key="untracked_statuses", group="general", field_type="string_list", default=()),
+    SettingFieldSpec(
+        key="ask_from",
+        group="general",
+        field_type="string",
+        default="",
+        pattern=r"^\d{4}-\d{2}-\d{2}$",
+    ),
+    SettingFieldSpec(key="tracker.scope.view_url", group="tracker", field_type="string", default="", required=True),
+    SettingFieldSpec(key="tracker.url_properties", group="tracker", field_type="string_list", default=()),
+    SettingFieldSpec(key="state_dir", group="general", field_type="string", default=_harvest.DEFAULT_STATE_DIR),
+)
+
+_CRAZY_DIAMOND_ACTION_OPTIONS = tuple(_crazy_diamond.ACTIONS)
+_CRAZY_DIAMOND_FIELDS: tuple[SettingFieldSpec, ...] = (
+    SettingFieldSpec(
+        key="repositories",
+        group="general",
+        field_type="string_list",
+        default=(),
+        required=True,
+        item_pattern=f"^{_crazy_diamond.REPO_RE}$",
+        quote_string=False,
+    ),
+    *(
+        SettingFieldSpec(
+            key=f"actions.{kind}",
+            group="actions",
+            field_type="enum",
+            default=_crazy_diamond.DEFAULT_ACTIONS[kind],
+            options=_CRAZY_DIAMOND_ACTION_OPTIONS,
+            extra_pattern=r"^skill:[A-Za-z0-9_.:-]+$",
+            quote_string=False,
+        )
+        for kind in _crazy_diamond.KINDS
+    ),
+    SettingFieldSpec(
+        key="max_parallel_workers",
+        group="general",
+        field_type="number",
+        default=_crazy_diamond.DEFAULT_MAX_PARALLEL_WORKERS,
+        min_value=1,
+    ),
+    SettingFieldSpec(
+        key="quiet_minutes",
+        group="general",
+        field_type="number",
+        default=_crazy_diamond.DEFAULT_QUIET_MINUTES,
+        min_value=0,
+    ),
+    SettingFieldSpec(key="exclude.drafts", group="exclude", field_type="bool", default=False, quote_bool=True),
+    SettingFieldSpec(key="exclude.labels", group="exclude", field_type="string_list", default=(), quote_string=False),
+    SettingFieldSpec(key="exclude.branches", group="exclude", field_type="string_list", default=(), quote_string=False),
+    SettingFieldSpec(key="comment_authors", group="general", field_type="string_list", default=(), quote_string=False),
+    SettingFieldSpec(
+        key="state_dir",
+        group="general",
+        field_type="string",
+        default=_crazy_diamond.DEFAULT_STATE_DIR,
+    ),
+)
+
+_AEROSMITH_MERGE_OPTIONS = (_aerosmith.AUTO, _aerosmith.ASK)
+_AEROSMITH_FIELDS: tuple[SettingFieldSpec, ...] = (
+    SettingFieldSpec(key="repository", group="general", field_type="string", default="", required=True),
+    *(
+        SettingFieldSpec(
+            key=f"merge.{state}",
+            group="merge",
+            field_type="enum",
+            default=_aerosmith.DEFAULT_MERGE[state],
+            options=_AEROSMITH_MERGE_OPTIONS,
+        )
+        for state in _aerosmith.MERGE_STATES
+    ),
+    SettingFieldSpec(key="jev.enabled", group="jev", field_type="bool", default=False, quote_bool=False),
+    SettingFieldSpec(
+        key="jev.timeout_seconds",
+        group="jev",
+        field_type="number",
+        default=_aerosmith.JEV_TIMEOUT_SECONDS,
+        min_value=1,
+    ),
+    SettingFieldSpec(key="jev.api_key_file", group="jev", field_type="string", default=_aerosmith.JEV_KEY_FILE),
+    SettingFieldSpec(
+        key="max_parallel_workers",
+        group="general",
+        field_type="number",
+        default=_aerosmith.DEFAULT_MAX_PARALLEL_WORKERS,
+        min_value=1,
+    ),
+    SettingFieldSpec(key="notion.exclude_statuses", group="notion", field_type="string_list", default=(), quote_string=False),
+    SettingFieldSpec(key="notion.url_properties", group="notion", field_type="string_list", default=()),
+    SettingFieldSpec(key="notion.data_source_id", group="notion", field_type="string", default="", required=True),
+    SettingFieldSpec(key="notion.assignee_user_id", group="notion", field_type="string", default="", required=True),
+    SettingFieldSpec(key="adapter", group="general", field_type="string", default=""),
+    SettingFieldSpec(key="state_dir", group="general", field_type="string", default=_aerosmith.DEFAULT_STATE_DIR),
+)
+
+_HIEROPHANT_FIELDS: tuple[SettingFieldSpec, ...] = (
+    SettingFieldSpec(key="reply_to_owner", group="general", field_type="bool", default=False, quote_bool=True),
+    SettingFieldSpec(key="ignore_users", group="general", field_type="string_list", default=()),
+    SettingFieldSpec(
+        key="max_active",
+        group="general",
+        field_type="number",
+        default=_hierophant.DEFAULT_MAX_ACTIVE,
+        min_value=1,
+        quote_number=True,
+    ),
+    SettingFieldSpec(
+        key="poll.quiet_after",
+        group="poll",
+        field_type="string",
+        default="5m",
+        pattern=r"^\d+[mhd]$",
+    ),
+    SettingFieldSpec(
+        key="poll.quiet_every",
+        group="poll",
+        field_type="string",
+        default="5m",
+        pattern=r"^\d+[mhd]$",
+    ),
+    SettingFieldSpec(key="slack.codex.home", group="slack", field_type="string", default=""),
+)
+
+AUTOMATION_SETTINGS_SPECS: dict[str, AutomationSettingsSpec] = {
+    "harvest": AutomationSettingsSpec(
+        name="harvest",
+        fields=_HARVEST_FIELDS,
+        validate_full=_validate_via_parse_config(_harvest.parse_config, _harvest.ConfigError),
+    ),
+    "crazy-diamond": AutomationSettingsSpec(
+        name="crazy-diamond",
+        fields=_CRAZY_DIAMOND_FIELDS,
+        validate_full=_validate_via_parse_config(_crazy_diamond.parse_config, _crazy_diamond.ConfigError),
+    ),
+    "aerosmith": AutomationSettingsSpec(
+        name="aerosmith",
+        fields=_AEROSMITH_FIELDS,
+        validate_full=_validate_via_parse_config(_aerosmith.parse_config, _aerosmith.ConfigError),
+    ),
+    "hierophant-green": AutomationSettingsSpec(
+        name="hierophant-green",
+        fields=_HIEROPHANT_FIELDS,
+        validate_full=_validate_hierophant_full,
+    ),
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -329,6 +603,317 @@ def _find_worker_models_block(lines: list[str]) -> Optional[tuple[int, int]]:
     return None
 
 
+_KEY_LINE_RE = re.compile(r"^([^\"'#:][^:]*):(?:[ \t]+(.*))?$")
+
+
+def _split_line_comment(raw_no_eol: str) -> tuple[str, str]:
+    """Splits a line (without EOL) into (body_without_trailing_ws, trailing_ws_and_comment)."""
+    quote: Optional[str] = None
+    flow = False
+    for i, c in enumerate(raw_no_eol):
+        if quote:
+            if c == quote:
+                quote = None
+        elif c in "\"'" and (i == 0 or raw_no_eol[i - 1] in " \t:-" or (flow and raw_no_eol[i - 1] in "[,")):
+            quote = c
+        elif c == "[" and i > 0 and raw_no_eol[i - 1] in " \t":
+            flow = True
+        elif c == "#" and (i == 0 or raw_no_eol[i - 1] in " \t"):
+            body = raw_no_eol[:i].rstrip(" \t")
+            return body, raw_no_eol[len(body):]
+    body = raw_no_eol.rstrip(" \t")
+    return body, raw_no_eol[len(body):]
+
+
+def _is_blank_or_comment(line: str) -> bool:
+    stripped = line.strip()
+    return not stripped or stripped.startswith("#")
+
+
+def _line_indent(line: str) -> int:
+    body = line.rstrip("\r\n")
+    return len(body) - len(body.lstrip(" "))
+
+
+def _parse_key_line(line: str) -> Optional[tuple[int, str, str, str]]:
+    raw = line.rstrip("\r\n")
+    body, trailing = _split_line_comment(raw)
+    if not body.strip():
+        return None
+    indent = len(body) - len(body.lstrip(" "))
+    content = body[indent:]
+    if content == "-" or content.startswith("- ") or content.startswith("\t"):
+        return None
+    m = _KEY_LINE_RE.match(content)
+    if not m:
+        return None
+    return indent, m.group(1).strip(), (m.group(2) or "").strip(), trailing
+
+
+def _find_block_children(
+    lines: list[str],
+    start: int,
+    end: int,
+    parent_indent: int,
+    target_key: str,
+) -> tuple[Optional[tuple[int, int, int, str, str]], int, int]:
+    """Scans mapping lines [start, end) for `target_key`.
+
+    Returns (found_or_none, child_indent, content_end) where found_or_none is
+    (key_idx, val_end, key_indent, rest, trailing_ws_and_comment).
+    """
+    child_indent: Optional[int] = None
+    content_end = start
+    found: Optional[tuple[int, int, int, str, str]] = None
+    i = start
+    while i < end:
+        line = lines[i]
+        if _is_blank_or_comment(line):
+            i += 1
+            continue
+        ind = _line_indent(line)
+        if ind <= parent_indent:
+            break
+        if child_indent is None:
+            child_indent = ind
+        if ind > child_indent:
+            content_end = i + 1
+            i += 1
+            continue
+        parsed = _parse_key_line(line)
+        val_end = i + 1
+        j = i + 1
+        while j < end:
+            if _is_blank_or_comment(lines[j]):
+                j += 1
+                continue
+            if _line_indent(lines[j]) > ind:
+                val_end = j + 1
+                j += 1
+                continue
+            break
+        content_end = max(content_end, val_end)
+        if found is None and parsed is not None and parsed[1] == target_key:
+            found = (i, val_end, ind, parsed[2], parsed[3])
+        i = j
+    return found, (child_indent if child_indent is not None else parent_indent + 2), content_end
+
+
+def _render_setting_value(field: SettingFieldSpec, value: Any) -> tuple[Optional[str], Optional[list[str]]]:
+    if field.field_type == "bool":
+        raw = "true" if value else "false"
+        return (f'"{raw}"' if field.quote_bool else raw), None
+    if field.field_type == "number":
+        return (json.dumps(str(value)) if field.quote_number else str(value)), None
+    if field.field_type in ("enum", "string"):
+        if value == "":
+            return '""', None
+        if field.quote_string:
+            return json.dumps(value, ensure_ascii=False), None
+        return _format_scalar(value), None
+    if field.field_type == "string_list":
+        if not value:
+            return "[]", None
+        items = [
+            json.dumps(item, ensure_ascii=False) if field.quote_string else _format_scalar(item)
+            for item in value
+        ]
+        return None, items
+    raise ApiError("validation_error", f"{field.key}: unsupported field type {field.field_type!r}")
+
+
+def _build_entry_lines(
+    key: str,
+    indent: int,
+    inline_val: Optional[str],
+    list_items: Optional[list[str]],
+    trailing: str,
+    newline: str,
+) -> list[str]:
+    pad = " " * indent
+    if inline_val is not None:
+        return [f"{pad}{key}: {inline_val}{trailing}{newline}"]
+    out = [f"{pad}{key}:{trailing}{newline}"]
+    for item in list_items or []:
+        out.append(f"{pad}  - {item}{newline}")
+    return out
+
+
+def _ensure_trailing_newline(lines: list[str], idx: int, newline: str) -> None:
+    if 0 < idx <= len(lines) and not lines[idx - 1].endswith(("\n", "\r\n")):
+        lines[idx - 1] = lines[idx - 1] + newline
+
+
+def _set_yaml_path(
+    text: str,
+    field: SettingFieldSpec,
+    value: Any,
+) -> str:
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines(keepends=True)
+    path = field.path()
+    inline_val, list_items = _render_setting_value(field, value)
+
+    start, end, parent_indent = 0, len(lines), -1
+    depth = 0
+    while depth < len(path):
+        segment = path[depth]
+        found, child_indent, content_end = _find_block_children(lines, start, end, parent_indent, segment)
+        is_leaf = depth == len(path) - 1
+        if found is None:
+            new_lines: list[str] = []
+            cur_indent = child_indent
+            for missing_key in path[depth:-1]:
+                new_lines.append(f"{' ' * cur_indent}{missing_key}:{newline}")
+                cur_indent += 2
+            new_lines.extend(_build_entry_lines(path[-1], cur_indent, inline_val, list_items, "", newline))
+
+            if depth == 0:
+                wm_block = _find_worker_models_block(lines)
+                if wm_block is not None:
+                    insert_at = wm_block[0]
+                    while insert_at > 0 and not lines[insert_at - 1].strip():
+                        insert_at -= 1
+                    _ensure_trailing_newline(lines, insert_at, newline)
+                    prefix = [newline] if insert_at > 0 and lines[insert_at - 1].strip() else []
+                    return "".join(lines[:insert_at] + prefix + new_lines + [newline] + lines[wm_block[0]:])
+                insert_at = len(lines)
+                _ensure_trailing_newline(lines, insert_at, newline)
+                prefix = [newline] if insert_at > 0 and lines[insert_at - 1].strip() else []
+                return "".join(lines + prefix + new_lines)
+
+            _ensure_trailing_newline(lines, content_end, newline)
+            return "".join(lines[:content_end] + new_lines + lines[content_end:])
+
+        key_idx, val_end, key_indent, rest, trailing = found
+        if is_leaf:
+            replacement = _build_entry_lines(segment, key_indent, inline_val, list_items, trailing, newline)
+            return "".join(lines[:key_idx] + replacement + lines[val_end:])
+
+        if rest:
+            raise ApiError(
+                "validation_error",
+                f"{'.'.join(path[:depth + 1])}: must be a mapping",
+            )
+        start, end, parent_indent = key_idx + 1, val_end, key_indent
+        depth += 1
+
+    return text
+
+
+def _patch_automation_settings(
+    original_text: str,
+    spec: AutomationSettingsSpec,
+    patch: dict[str, Any],
+) -> str:
+    field_map = spec.field_map()
+    updated = original_text
+    for key, value in patch.items():
+        field = field_map[key]
+        updated = _set_yaml_path(updated, field, value)
+    return updated
+
+
+def _read_yaml_path(data: dict[str, Any], path: tuple[str, ...]) -> Any:
+    cur: Any = data
+    for segment in path:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(segment)
+    return cur
+
+
+def _coerce_setting_from_yaml(field: SettingFieldSpec, raw: Any) -> Any:
+    if field.field_type == "bool":
+        if raw is None or raw == "":
+            return bool(field.default)
+        text = str(raw).strip().lower()
+        if text in ("true", "yes"):
+            return True
+        if text in ("false", "no"):
+            return False
+        return str(raw)
+    if field.field_type == "number":
+        if raw is None or raw == "":
+            return field.default
+        if isinstance(raw, str) and raw.isdigit():
+            return int(raw)
+        return raw
+    if field.field_type == "enum":
+        if raw is None or raw == "":
+            return field.default
+        return str(raw)
+    if field.field_type == "string":
+        if raw is None:
+            return field.default
+        return str(raw)
+    if field.field_type == "string_list":
+        if raw is None:
+            return list(field.default)
+        if isinstance(raw, list):
+            items = [str(v) for v in raw if v is not None]
+            if not items and field.empty_list_as_default:
+                return list(field.default)
+            return items
+        return list(field.default)
+    return raw
+
+
+def _extract_automation_settings(data: dict[str, Any], spec: AutomationSettingsSpec) -> dict[str, Any]:
+    return {
+        field.key: _coerce_setting_from_yaml(field, _read_yaml_path(data, field.path()))
+        for field in spec.fields
+    }
+
+
+def _validate_settings_patch(spec: AutomationSettingsSpec, raw_patch: Any) -> dict[str, Any]:
+    if not isinstance(raw_patch, dict) or not raw_patch:
+        raise ApiError("validation_error", "patch must be a non-empty object")
+    field_map = spec.field_map()
+    validated: dict[str, Any] = {}
+    for key, value in raw_patch.items():
+        field = field_map.get(key)
+        if field is None:
+            raise ApiError("validation_error", f"patch.{key}: unknown setting key for {spec.name}")
+        if field.field_type == "bool":
+            if not isinstance(value, bool):
+                raise ApiError("validation_error", f"patch.{key}: must be a boolean")
+            validated[key] = value
+        elif field.field_type == "enum":
+            if not isinstance(value, str):
+                raise ApiError("validation_error", f"patch.{key}: must be a string")
+            if value not in field.options and not (field.extra_pattern and re.fullmatch(field.extra_pattern, value)):
+                allowed = ", ".join(field.options)
+                extra_note = f" or match {field.extra_pattern}" if field.extra_pattern else ""
+                raise ApiError("validation_error", f"patch.{key}: {value!r} must be one of {allowed}{extra_note}")
+            validated[key] = value
+        elif field.field_type == "number":
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise ApiError("validation_error", f"patch.{key}: must be an integer")
+            if field.min_value is not None and value < field.min_value:
+                raise ApiError("validation_error", f"patch.{key}: must be >= {field.min_value}")
+            validated[key] = value
+        elif field.field_type == "string":
+            if not isinstance(value, str):
+                raise ApiError("validation_error", f"patch.{key}: must be a string")
+            if field.required and not value.strip():
+                raise ApiError("validation_error", f"patch.{key}: cannot be empty")
+            if value and field.pattern and not re.fullmatch(field.pattern, value):
+                raise ApiError("validation_error", f"patch.{key}: {value!r} does not match {field.pattern}")
+            validated[key] = value
+        elif field.field_type == "string_list":
+            if not isinstance(value, list) or not all(isinstance(v, str) and bool(v) for v in value):
+                raise ApiError("validation_error", f"patch.{key}: must be a list of non-empty strings")
+            if field.required and not value:
+                raise ApiError("validation_error", f"patch.{key}: list cannot be empty")
+            if field.item_pattern:
+                for item in value:
+                    if not re.fullmatch(field.item_pattern, item):
+                        raise ApiError("validation_error", f"patch.{key}: {item!r} does not match {field.item_pattern}")
+            validated[key] = list(value)
+    return validated
+
+
 def _patch_automation_worker_models(
     original_text: str,
     default_specs: dict[str, ModelSpec],
@@ -566,10 +1151,11 @@ def _read_bot_json(real_root: str, bot_dir_path: str) -> tuple[Optional[str], Op
     return name, agent, None
 
 
-def _read_automation_entry(real_root: str, file_path: str) -> tuple[dict[str, Any], Optional[Any]]:
+def _read_automation_entry(real_root: str, file_path: str, bot_home: str) -> tuple[dict[str, Any], Optional[Any]]:
     file_name = os.path.basename(file_path)
     name = file_name[:-5]
     spec = AUTOMATION_SPECS.get(name)
+    settings_spec = AUTOMATION_SETTINGS_SPECS.get(name)
     entry: dict[str, Any] = {
         "name": name,
         "fileName": file_name,
@@ -579,6 +1165,10 @@ def _read_automation_entry(real_root: str, file_path: str) -> tuple[dict[str, An
         "supportsByEvent": spec.supports_by_event if spec else False,
         "supportedEvents": list(spec.supported_events) if spec else [],
         "workerModels": None,
+        "supportsSettings": settings_spec is not None,
+        "settings": None,
+        "settingsSchema": [f.to_schema_dict() for f in settings_spec.fields] if settings_spec else None,
+        "settingsError": None,
         "error": None,
     }
     if not _is_within_root(real_root, file_path):
@@ -589,14 +1179,26 @@ def _read_automation_entry(real_root: str, file_path: str) -> tuple[dict[str, An
         entry["error"] = read_err or f"{file_path}: file missing"
         return entry, None
     entry["sha256"] = _sha256_bytes(raw_bytes)
-    if spec is None:
+    if spec is None and settings_spec is None:
         return entry, None
     try:
         text = raw_bytes.decode("utf-8")
         data = parse_yaml(text)
+    except (UnicodeDecodeError, YamlError) as e:
+        entry["error"] = f"{file_path}: {e}"
+        return entry, None
+    if settings_spec is not None:
+        entry["settings"] = _extract_automation_settings(data, settings_spec)
+        try:
+            settings_spec.validate_full(text, bot_home, file_path)
+        except ApiError as e:
+            entry["settingsError"] = e.message
+    if spec is None:
+        return entry, None
+    try:
         parsed = spec.parse_raw(data.get("worker_models"))
-    except (UnicodeDecodeError, YamlError, ApiError) as e:
-        entry["error"] = f"{file_path}: {e.message if isinstance(e, ApiError) else e}"
+    except ApiError as e:
+        entry["error"] = f"{file_path}: {e.message}"
         return entry, None
     entry["workerModels"] = spec.to_dict(parsed)
     return entry, parsed
@@ -780,7 +1382,7 @@ def build_snapshot(bots_root: str, *, orca_cmd: str, skip_catalog: bool) -> dict
                     fpath = os.path.join(auto_dir, fname)
                     if os.path.isdir(fpath) and not os.path.islink(fpath):
                         continue
-                    auto_entry, parsed = _read_automation_entry(real_root, fpath)
+                    auto_entry, parsed = _read_automation_entry(real_root, fpath, real_bot_dir)
                     automations.append(auto_entry)
                     if auto_entry["supportsWorkerModels"]:
                         parsed_automations[auto_entry["name"]] = (
@@ -862,13 +1464,16 @@ def _parse_expected_sha(payload: dict[str, Any]) -> Optional[str]:
     return val
 
 
-def _resolve_target_path(real_root: str, target: Any) -> tuple[str, dict[str, str], Optional[AutomationSpec]]:
+def _resolve_target_path(
+    real_root: str,
+    target: Any,
+) -> tuple[str, dict[str, str], Optional[AutomationSpec], Optional[AutomationSettingsSpec]]:
     if not isinstance(target, dict):
         raise ApiError("validation_error", "payload.target must be an object")
     kind = target.get("kind")
     if kind == "global_worker_models":
         path = _ensure_within_root(real_root, os.path.join(real_root, GLOBAL_CONFIG_REL), "global_worker_models")
-        return path, {"kind": kind}, None
+        return path, {"kind": kind}, None, None
 
     if kind == "bot_worker_models":
         bot_dir = _validate_safe_name(target.get("botDir"), "target.botDir")
@@ -880,7 +1485,7 @@ def _resolve_target_path(real_root: str, target: Any) -> tuple[str, dict[str, st
         if not os.path.lexists(os.path.join(bot_path, BOT_JSON_REL)):
             raise ApiError("validation_error", f"bot.json does not exist in: {bot_dir}")
         path = _ensure_within_root(real_root, os.path.join(bot_path, BOT_CONFIG_REL), "bot_worker_models")
-        return path, {"kind": kind, "botDir": bot_dir}, None
+        return path, {"kind": kind, "botDir": bot_dir}, None, None
 
     if kind == "automation_worker_models":
         bot_dir = _validate_safe_name(target.get("botDir"), "target.botDir")
@@ -902,7 +1507,29 @@ def _resolve_target_path(real_root: str, target: Any) -> tuple[str, dict[str, st
             os.path.join(bot_path, AUTOMATIONS_REL, f"{auto_name}.yaml"),
             "automation_worker_models",
         )
-        return auto_path, {"kind": kind, "botDir": bot_dir, "automation": auto_name}, spec
+        return auto_path, {"kind": kind, "botDir": bot_dir, "automation": auto_name}, spec, None
+
+    if kind == "automation_settings":
+        bot_dir = _validate_safe_name(target.get("botDir"), "target.botDir")
+        if bot_dir == "_orca":
+            raise ApiError("validation_error", "target.botDir: '_orca' is reserved")
+        auto_name = _validate_safe_name(target.get("automation"), "target.automation")
+        settings_spec = AUTOMATION_SETTINGS_SPECS.get(auto_name)
+        if settings_spec is None:
+            raise ApiError(
+                "validation_error",
+                f"target.automation: {auto_name!r} does not support settings editing "
+                f"(supported: {', '.join(sorted(AUTOMATION_SETTINGS_SPECS))})",
+            )
+        bot_path = _ensure_within_root(real_root, os.path.join(real_root, bot_dir), "target.botDir")
+        if not os.path.isdir(bot_path):
+            raise ApiError("validation_error", f"bot directory does not exist: {bot_dir}")
+        auto_path = _ensure_within_root(
+            real_root,
+            os.path.join(bot_path, AUTOMATIONS_REL, f"{auto_name}.yaml"),
+            "automation_settings",
+        )
+        return auto_path, {"kind": kind, "botDir": bot_dir, "automation": auto_name}, None, settings_spec
 
     raise ApiError("validation_error", f"target.kind: unsupported kind {kind!r}")
 
@@ -924,7 +1551,7 @@ def _prepare_edit(
     Returns (target_path, normalized_target, action, prev_sha, next_sha, diff, new_text).
     """
     expected_sha = _parse_expected_sha(payload)
-    target_path, norm_target, auto_spec = _resolve_target_path(real_root, payload.get("target"))
+    target_path, norm_target, auto_spec, settings_spec = _resolve_target_path(real_root, payload.get("target"))
 
     exists, raw_bytes, read_err = _read_file_bytes(target_path)
     if read_err is not None:
@@ -960,6 +1587,18 @@ def _prepare_edit(
         else:
             new_text = _render_worker_models_file(specs)
             _validate_worker_models_file_text(new_text, target_path)
+    elif kind == "automation_settings":
+        assert settings_spec is not None
+        if not exists or old_text is None:
+            raise ApiError("validation_error", f"automation config does not exist: {target_path}")
+        try:
+            parse_yaml(old_text)
+        except YamlError as e:
+            raise ApiError("validation_error", f"{target_path}: {e}") from None
+        patch = _validate_settings_patch(settings_spec, payload.get("patch"))
+        new_text = _patch_automation_settings(old_text, settings_spec, patch)
+        bot_path = _ensure_within_root(real_root, os.path.join(real_root, norm_target["botDir"]), "target.botDir")
+        settings_spec.validate_full(new_text, bot_path, target_path)
     else:
         assert auto_spec is not None
         if not exists or old_text is None:

@@ -864,5 +864,440 @@ class FallbacksApiTest(BotConfigApiFixtureTest):
                 self.assertEqual(err["code"], "validation_error")
 
 
+HARVEST_FULL_SAMPLE = """# harvest top comment
+repositories:
+  example-org/example-app:
+    issues: "assignee:@me"
+    prs: "author:@me"
+    window_days: "14"
+
+landed_bases:
+  - "^main$"
+follow_parent_pr: "true" # inline bool comment
+
+tracker:
+  adapter: "notion-codex"
+  codex:
+    home: ""
+    link_name: "Example"
+    workspace_name: "Example Inc."
+  title_property: "Name"
+  status_property: "Status"
+  url_properties:
+    - "PR URL"
+  scope:
+    view_url: "https://www.notion.so/00000000000000000000000000000000?v=11111111111111111111111111111111"
+  append_links: "false"
+
+masters:
+  existence: "github"
+  status: "github_pr"
+  link: "github"
+
+status_map:
+  no_pr:
+    allowed:
+      - "Not started"
+    set_to: "Not started"
+untracked_statuses:
+  - "Deprioritized"
+  # - "Operating"
+
+actions:
+  ticket_missing: "notify"
+  merged_without_ticket: "notify"
+  issue_missing: "ignore"
+  ticket_gone: "notify"
+  status_mismatch: "notify"
+  all_prs_closed: "notify"
+  issue_left_open: "notify"
+  pr_link_missing: "notify"
+  link_ai_unconfirmed: "notify"
+  link_conflict: "notify"
+
+fix_status:
+  github_moved: "auto" # keep inline
+  owner_changed: "ask"
+  other_changed: "ask"
+
+ask_from: "2026-12-01"
+state_dir: "state/harvest"
+"""
+
+AEROSMITH_FULL_SAMPLE = """# aerosmith top comment
+codex:
+  home: ""
+  link_name: "Example"
+  workspace_name: "Example Inc."
+
+notion:
+  data_source_id: "00000000-0000-0000-0000-000000000000"
+  title_property: "Name"
+  status_property: "Status"
+  assignee_property: "Assignee"
+  assignee_user_id: "11111111-1111-1111-1111-111111111111"
+  exclude_statuses:
+    - Done
+    # - Archived
+  url_properties:
+    - "PR URL"
+
+repository: "example-org/example-app"
+state_dir: "state/aerosmith"
+max_parallel_workers: 2
+
+merge:
+  draft: "auto"
+  review: "ask"
+  approved: "ask"
+
+jev:
+  enabled: false # toggle comment
+  api_key_file: "~/.config/typesafe/api-key"
+  timeout_seconds: 15
+
+adapter: ""
+
+worker_models:
+  default:
+    claude:
+      model: claude-opus-5-5
+      effort: high
+"""
+
+CRAZY_DIAMOND_WITH_WM = """# cd top comment
+repositories:
+  - example-org/example-app
+
+# exclude:
+#   drafts: "true"
+
+actions:
+  conflict: merge_base
+  ci_failed: fix_ci
+  comment: triage_comments
+
+max_parallel_workers: 2
+quiet_minutes: 15
+state_dir: "state/crazy-diamond"
+
+worker_models:
+  default:
+    claude:
+      model: claude-sonnet-5-5
+      effort: high
+  by_event:
+    ci_failed:
+      antigravity:
+        model: gemini-helium-xhigh
+"""
+
+HIEROPHANT_FULL_SAMPLE = """# hg top comment
+slack:
+  codex:
+    home: ""
+  workspaces:
+    example.slack.com:
+      adapter: "codex"
+      link_name: "Example"
+
+reply_to_owner: "false"
+ignore_users: []
+max_active: "5"
+
+poll:
+  quiet_after: "5m"
+  quiet_every: "5m"
+"""
+
+
+class AutomationSettingsApiTest(BotConfigApiFixtureTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.bot = self.make_bot("alpha", agent="claude", name="Alpha")
+        self.auto_dir = os.path.join(self.bot, "config", "automations")
+        self.harvest_path = os.path.join(self.auto_dir, "harvest.yaml")
+        self.cd_path = os.path.join(self.auto_dir, "crazy-diamond.yaml")
+        self.aero_path = os.path.join(self.auto_dir, "aerosmith.yaml")
+        self.hg_path = os.path.join(self.auto_dir, "hierophant-green.yaml")
+        self.unknown_path = os.path.join(self.auto_dir, "custom-auto.yaml")
+        _write(self.harvest_path, HARVEST_FULL_SAMPLE)
+        _write(self.cd_path, CRAZY_DIAMOND_WITH_WM)
+        _write(self.aero_path, AEROSMITH_FULL_SAMPLE)
+        _write(self.hg_path, HIEROPHANT_FULL_SAMPLE)
+        _write(self.unknown_path, "foo: bar\n")
+
+    def test_snapshot_exposes_settings_and_schema_for_known_automations(self) -> None:
+        code, snap = self.run_json("snapshot", "--bots-root", self.bots_root, "--skip-catalog")
+        self.assertEqual(code, 0, snap)
+        autos = {a["name"]: a for a in snap["bots"][0]["automations"]}
+
+        for name in ("harvest", "crazy-diamond", "aerosmith", "hierophant-green"):
+            entry = autos[name]
+            self.assertTrue(entry["supportsSettings"], name)
+            self.assertIsInstance(entry["settings"], dict, name)
+            self.assertIsInstance(entry["settingsSchema"], list, name)
+            self.assertIsNone(entry["settingsError"], name)
+
+        self.assertFalse(autos["harvest"]["supportsWorkerModels"])
+        self.assertEqual(autos["harvest"]["settings"]["fix_status.github_moved"], "auto")
+        self.assertEqual(autos["harvest"]["settings"]["actions.issue_missing"], "ignore")
+        self.assertTrue(autos["harvest"]["settings"]["follow_parent_pr"])
+        self.assertFalse(autos["harvest"]["settings"]["tracker.append_links"])
+        self.assertEqual(autos["harvest"]["settings"]["untracked_statuses"], ["Deprioritized"])
+
+        self.assertTrue(autos["crazy-diamond"]["supportsWorkerModels"])
+        self.assertTrue(autos["crazy-diamond"]["supportsByEvent"])
+        self.assertEqual(autos["crazy-diamond"]["settings"]["repositories"], ["example-org/example-app"])
+        self.assertEqual(autos["crazy-diamond"]["settings"]["actions.comment"], "triage_comments")
+        self.assertFalse(autos["crazy-diamond"]["settings"]["exclude.drafts"])
+        self.assertEqual(autos["crazy-diamond"]["settings"]["max_parallel_workers"], 2)
+
+        self.assertTrue(autos["aerosmith"]["supportsWorkerModels"])
+        self.assertFalse(autos["aerosmith"]["supportsByEvent"])
+        self.assertFalse(autos["aerosmith"]["settings"]["jev.enabled"])
+        self.assertEqual(autos["aerosmith"]["settings"]["jev.timeout_seconds"], 15)
+        self.assertEqual(autos["aerosmith"]["settings"]["merge.draft"], "auto")
+        self.assertEqual(autos["aerosmith"]["settings"]["notion.exclude_statuses"], ["Done"])
+
+        self.assertFalse(autos["hierophant-green"]["supportsWorkerModels"])
+        self.assertFalse(autos["hierophant-green"]["settings"]["reply_to_owner"])
+        self.assertEqual(autos["hierophant-green"]["settings"]["ignore_users"], [])
+        self.assertEqual(autos["hierophant-green"]["settings"]["max_active"], 5)
+        self.assertEqual(autos["hierophant-green"]["settings"]["poll.quiet_after"], "5m")
+
+        unknown = autos["custom-auto"]
+        self.assertFalse(unknown["supportsSettings"])
+        self.assertIsNone(unknown["settings"])
+        self.assertIsNone(unknown["settingsSchema"])
+
+    def test_harvest_preview_and_save_preserve_comments_and_other_blocks(self) -> None:
+        sha = _sha256_file(self.harvest_path)
+        payload = {
+            "target": {"kind": "automation_settings", "botDir": "alpha", "automation": "harvest"},
+            "expectedSha256": sha,
+            "patch": {
+                "fix_status.github_moved": "ask",
+                "actions.issue_missing": "notify",
+                "follow_parent_pr": False,
+                "tracker.append_links": True,
+                "masters.existence": "tracker",
+                "untracked_statuses": ["Deprioritized", "Operating"],
+                "ask_from": "",
+            },
+        }
+        code, prev = self.run_json("preview", "--bots-root", self.bots_root, "--skip-catalog", payload=payload)
+        self.assertEqual(code, 0, prev)
+        self.assertTrue(prev["changed"])
+        self.assertEqual(_sha256_file(self.harvest_path), sha)
+
+        code, saved = self.run_json("save", "--bots-root", self.bots_root, "--skip-catalog", payload=payload)
+        self.assertEqual(code, 0, saved)
+        text = _read(self.harvest_path)
+        self.assertIn("# harvest top comment\n", text)
+        self.assertIn('follow_parent_pr: "false" # inline bool comment\n', text)
+        self.assertIn('github_moved: "ask" # keep inline\n', text)
+        self.assertIn('  issue_missing: "notify"\n', text)
+        self.assertIn('  append_links: "true"\n', text)
+        self.assertIn('  existence: "tracker"\n', text)
+        self.assertIn('  # - "Operating"\n', text)
+        self.assertIn('ask_from: ""\n', text)
+        self.assertIn("status_map:\n", text)
+        autos = {a["name"]: a for a in saved["snapshot"]["bots"][0]["automations"]}
+        self.assertEqual(autos["harvest"]["settings"]["untracked_statuses"], ["Deprioritized", "Operating"])
+        self.assertEqual(autos["harvest"]["settings"]["fix_status.github_moved"], "ask")
+        self.assertFalse(autos["harvest"]["settings"]["follow_parent_pr"])
+
+    def test_crazy_diamond_inserts_missing_section_and_keeps_worker_models(self) -> None:
+        wm_tail = CRAZY_DIAMOND_WITH_WM[CRAZY_DIAMOND_WITH_WM.index("worker_models:"):]
+        sha = _sha256_file(self.cd_path)
+        code, saved = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_settings", "botDir": "alpha", "automation": "crazy-diamond"},
+                "expectedSha256": sha,
+                "patch": {
+                    "repositories": ["example-org/example-app", "example-org/example-lib"],
+                    "exclude.drafts": True,
+                    "exclude.labels": ["no-bot"],
+                    "actions.comment": "skill:custom-triage",
+                    "max_parallel_workers": 4,
+                    "quiet_minutes": 0,
+                },
+            },
+        )
+        self.assertEqual(code, 0, saved)
+        text = _read(self.cd_path)
+        self.assertIn("# cd top comment\n", text)
+        self.assertIn("# exclude:\n#   drafts: \"true\"\n", text)
+        self.assertTrue(text.endswith(wm_tail))
+        self.assertIn('  drafts: "true"\n', text)
+        self.assertIn("    - no-bot\n", text)
+        self.assertIn('  comment: "skill:custom-triage"\n', text)
+        self.assertIn("max_parallel_workers: 4\n", text)
+        self.assertIn("quiet_minutes: 0\n", text)
+        autos = {a["name"]: a for a in saved["snapshot"]["bots"][0]["automations"]}
+        self.assertEqual(autos["crazy-diamond"]["settings"]["actions.comment"], "skill:custom-triage")
+        self.assertTrue(autos["crazy-diamond"]["settings"]["exclude.drafts"])
+
+    def test_aerosmith_toggles_jev_and_keeps_worker_models_and_comments(self) -> None:
+        wm_tail = AEROSMITH_FULL_SAMPLE[AEROSMITH_FULL_SAMPLE.index("worker_models:"):]
+        sha = _sha256_file(self.aero_path)
+        code, saved = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_settings", "botDir": "alpha", "automation": "aerosmith"},
+                "expectedSha256": sha,
+                "patch": {
+                    "jev.enabled": True,
+                    "jev.timeout_seconds": 30,
+                    "merge.draft": "ask",
+                    "merge.review": "auto",
+                    "notion.exclude_statuses": ["Done", "Canceled"],
+                },
+            },
+        )
+        self.assertEqual(code, 0, saved)
+        text = _read(self.aero_path)
+        self.assertIn("# aerosmith top comment\n", text)
+        self.assertIn("  enabled: true # toggle comment\n", text)
+        self.assertIn("  timeout_seconds: 30\n", text)
+        self.assertIn('  draft: "ask"\n', text)
+        self.assertIn('  review: "auto"\n', text)
+        self.assertIn("    # - Archived\n", text)
+        self.assertTrue(text.endswith(wm_tail))
+        autos = {a["name"]: a for a in saved["snapshot"]["bots"][0]["automations"]}
+        self.assertTrue(autos["aerosmith"]["settings"]["jev.enabled"])
+        self.assertEqual(autos["aerosmith"]["settings"]["merge.review"], "auto")
+
+    def test_hierophant_green_round_trip_list_and_bool_and_duration(self) -> None:
+        sha = _sha256_file(self.hg_path)
+        code, saved = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_settings", "botDir": "alpha", "automation": "hierophant-green"},
+                "expectedSha256": sha,
+                "patch": {
+                    "reply_to_owner": True,
+                    "ignore_users": ["U00000001", "U00000002"],
+                    "max_active": 8,
+                    "poll.quiet_after": "10m",
+                    "poll.quiet_every": "15m",
+                },
+            },
+        )
+        self.assertEqual(code, 0, saved)
+        text = _read(self.hg_path)
+        self.assertIn("# hg top comment\n", text)
+        self.assertIn("    example.slack.com:\n", text)
+        self.assertIn('reply_to_owner: "true"\n', text)
+        self.assertIn('  - "U00000001"\n', text)
+        self.assertIn('max_active: "8"\n', text)
+        self.assertIn('  quiet_after: "10m"\n', text)
+        self.assertIn('  quiet_every: "15m"\n', text)
+
+        # Clear list back to []
+        code, cleared = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_settings", "botDir": "alpha", "automation": "hierophant-green"},
+                "expectedSha256": _sha256_file(self.hg_path),
+                "patch": {"ignore_users": []},
+            },
+        )
+        self.assertEqual(code, 0, cleared)
+        self.assertIn("ignore_users: []\n", _read(self.hg_path))
+
+    def test_rejects_invalid_settings_conflict_and_unknown_automation(self) -> None:
+        h_sha = _sha256_file(self.harvest_path)
+        cd_sha = _sha256_file(self.cd_path)
+        aero_sha = _sha256_file(self.aero_path)
+        hg_sha = _sha256_file(self.hg_path)
+
+        # Conflict check
+        code, conflict = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_settings", "botDir": "alpha", "automation": "aerosmith"},
+                "expectedSha256": "0" * 64,
+                "patch": {"jev.enabled": True},
+            },
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(conflict["code"], "conflict")
+
+        invalid_cases = [
+            ("harvest", h_sha, {"fix_status.github_moved": "maybe"}),
+            ("harvest", h_sha, {"actions.issue_missing": "auto"}),
+            ("harvest", h_sha, {"ask_from": "2026/12/01"}),
+            ("harvest", h_sha, {"tracker.scope.view_url": "https://example.com/not-notion"}),
+            ("harvest", h_sha, {"unknown.key": "x"}),
+            ("harvest", h_sha, {}),
+            ("crazy-diamond", cd_sha, {"actions.conflict": "bogus"}),
+            ("crazy-diamond", cd_sha, {"repositories": []}),
+            ("crazy-diamond", cd_sha, {"repositories": ["not-a-repo"]}),
+            ("crazy-diamond", cd_sha, {"max_parallel_workers": 0}),
+            ("crazy-diamond", cd_sha, {"quiet_minutes": -1}),
+            ("aerosmith", aero_sha, {"jev.enabled": "true"}),
+            ("aerosmith", aero_sha, {"merge.draft": "ignore"}),
+            ("aerosmith", aero_sha, {"notion.data_source_id": "not-a-uuid"}),
+            ("hierophant-green", hg_sha, {"poll.quiet_after": "5s"}),
+            ("hierophant-green", hg_sha, {"max_active": 0}),
+            ("custom-auto", _sha256_file(self.unknown_path), {"foo": "baz"}),
+        ]
+        for auto_name, sha, patch in invalid_cases:
+            with self.subTest(auto=auto_name, patch=patch):
+                code, err = self.run_json(
+                    "save",
+                    "--bots-root",
+                    self.bots_root,
+                    "--skip-catalog",
+                    payload={
+                        "target": {"kind": "automation_settings", "botDir": "alpha", "automation": auto_name},
+                        "expectedSha256": sha,
+                        "patch": patch,
+                    },
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(err["code"], "validation_error")
+
+        # Verify none of the files were mutated.
+        self.assertEqual(_read(self.harvest_path), HARVEST_FULL_SAMPLE)
+        self.assertEqual(_read(self.cd_path), CRAZY_DIAMOND_WITH_WM)
+        self.assertEqual(_read(self.aero_path), AEROSMITH_FULL_SAMPLE)
+        self.assertEqual(_read(self.hg_path), HIEROPHANT_FULL_SAMPLE)
+        self.assertEqual(_read(self.unknown_path), "foo: bar\n")
+
+    def test_rejects_path_traversal_on_automation_settings(self) -> None:
+        code, err = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_settings", "botDir": "../outside", "automation": "harvest"},
+                "expectedSha256": None,
+                "patch": {"follow_parent_pr": False},
+            },
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(err["code"], "validation_error")
+
+
 if __name__ == "__main__":
     unittest.main()

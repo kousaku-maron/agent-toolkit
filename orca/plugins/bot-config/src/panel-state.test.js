@@ -11,6 +11,9 @@ import {
   beginModalSave,
   buildDeleteRowPayload,
   buildModalSavePayload,
+  buildRemoveListItemPayload,
+  buildSettingModalSavePayload,
+  buildToggleSettingPayload,
   buildViewSections,
   closeModal,
   contextKey,
@@ -24,6 +27,7 @@ import {
   openAddBotModal,
   openAddServerModal,
   openEditModal,
+  openSettingModal,
   removeModalFallback,
   replaceModalFallback,
   resolveContextAction,
@@ -34,6 +38,7 @@ import {
   setModalMinRemainingPercent,
   setModalScope,
   setModalSearch,
+  setSettingModalValue,
 } from './panel-state.js'
 import { UI } from './ui-text.js'
 
@@ -304,7 +309,7 @@ describe('buildViewSections', () => {
     assert.equal(sections.automations.supported.length, 2)
     assert.equal(sections.automations.unsupported.length, 1)
     assert.equal(sections.automations.unsupported[0].name, 'harvest')
-    assert.equal(sections.automations.unsupported[0].label, UI.automationNoModelConfig)
+    assert.equal(sections.automations.unsupported[0].label, UI.automationNoConfig)
 
     const cd = sections.automations.supported[0]
     assert.equal(cd.rows.length, 2)
@@ -739,5 +744,231 @@ describe('workspace.changed context and cache resolution', () => {
     assert.equal(hostDisplayLabel('env:env-1', hosts), 'Paired Host')
     assert.equal(contextKey(null), '__null__')
     assert.equal(resolveSelectedBot(snap, 'missing').dirName, 'bot-alpha')
+  })
+})
+
+describe('automation settings sections and controls', () => {
+  const SHA_HARVEST = '1'.repeat(64)
+  const SHA_HG = '2'.repeat(64)
+
+  function makeFullAutomationsBot() {
+    return {
+      dirName: 'bot-alpha',
+      name: 'bot-alpha',
+      agent: 'claude',
+      workerModels: {
+        exists: false,
+        path: '/srv/bots/bot-alpha/config/worker-models.yaml',
+        sha256: null,
+        raw: '',
+        agents: {},
+        error: null,
+      },
+      automations: [
+        {
+          name: 'harvest',
+          fileName: 'harvest.yaml',
+          path: '/srv/bots/bot-alpha/config/automations/harvest.yaml',
+          sha256: SHA_HARVEST,
+          supportsWorkerModels: false,
+          supportsByEvent: false,
+          supportedEvents: [],
+          workerModels: null,
+          supportsSettings: true,
+          settings: {
+            'fix_status.github_moved': 'auto',
+            'actions.issue_missing': 'ignore',
+            follow_parent_pr: true,
+            untracked_statuses: ['Deprioritized'],
+            ask_from: '2026-12-01',
+          },
+          settingsSchema: [
+            { key: 'fix_status.github_moved', group: 'fix_status', type: 'enum', default: 'ask', required: false, options: ['auto', 'ask'] },
+            { key: 'actions.issue_missing', group: 'actions', type: 'enum', default: 'ignore', required: false, options: ['notify', 'ignore'] },
+            { key: 'follow_parent_pr', group: 'general', type: 'bool', default: true, required: false },
+            { key: 'untracked_statuses', group: 'general', type: 'string_list', default: [], required: false },
+            { key: 'ask_from', group: 'general', type: 'string', default: '', required: false, pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+          ],
+          settingsError: null,
+          error: null,
+        },
+        {
+          name: 'crazy-diamond',
+          fileName: 'crazy-diamond.yaml',
+          path: '/srv/bots/bot-alpha/config/automations/crazy-diamond.yaml',
+          sha256: SHA_CD,
+          supportsWorkerModels: true,
+          supportsByEvent: true,
+          supportedEvents: ['conflict', 'ci_failed', 'comment'],
+          workerModels: {
+            default: { claude: { model: 'claude-opus-4', effort: 'high' } },
+            by_event: {},
+          },
+          supportsSettings: true,
+          settings: {
+            repositories: ['example-org/example-app'],
+            'actions.comment': 'skill:custom-triage',
+            max_parallel_workers: 2,
+          },
+          settingsSchema: [
+            { key: 'repositories', group: 'general', type: 'string_list', default: [], required: true, itemPattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' },
+            { key: 'actions.comment', group: 'actions', type: 'enum', default: 'triage_comments', required: false, options: ['merge_base', 'fix_ci', 'triage_comments', 'notify', 'ignore'], extraPattern: '^skill:[A-Za-z0-9_.:-]+$' },
+            { key: 'max_parallel_workers', group: 'general', type: 'number', default: 2, required: false, min: 1 },
+          ],
+          settingsError: null,
+          error: null,
+        },
+        {
+          name: 'aerosmith',
+          fileName: 'aerosmith.yaml',
+          path: '/srv/bots/bot-alpha/config/automations/aerosmith.yaml',
+          sha256: SHA_AERO,
+          supportsWorkerModels: true,
+          supportsByEvent: false,
+          supportedEvents: [],
+          workerModels: null,
+          supportsSettings: true,
+          settings: {
+            'jev.enabled': false,
+            'merge.draft': 'auto',
+          },
+          settingsSchema: [
+            { key: 'jev.enabled', group: 'jev', type: 'bool', default: false, required: false },
+            { key: 'merge.draft', group: 'merge', type: 'enum', default: 'auto', required: false, options: ['auto', 'ask'] },
+          ],
+          settingsError: null,
+          error: null,
+        },
+        {
+          name: 'hierophant-green',
+          fileName: 'hierophant-green.yaml',
+          path: '/srv/bots/bot-alpha/config/automations/hierophant-green.yaml',
+          sha256: SHA_HG,
+          supportsWorkerModels: false,
+          supportsByEvent: false,
+          supportedEvents: [],
+          workerModels: null,
+          supportsSettings: true,
+          settings: {
+            reply_to_owner: false,
+            ignore_users: [],
+          },
+          settingsSchema: [
+            { key: 'reply_to_owner', group: 'general', type: 'bool', default: false, required: false },
+            { key: 'ignore_users', group: 'general', type: 'string_list', default: [], required: false },
+          ],
+          settingsError: null,
+          error: null,
+        },
+        {
+          name: 'custom-auto',
+          fileName: 'custom-auto.yaml',
+          path: '/srv/bots/bot-alpha/config/automations/custom-auto.yaml',
+          sha256: 'f'.repeat(64),
+          supportsWorkerModels: false,
+          supportsByEvent: false,
+          supportedEvents: [],
+          workerModels: null,
+          supportsSettings: false,
+          settings: null,
+          settingsSchema: null,
+          settingsError: null,
+          error: null,
+        },
+      ],
+      effective: { default: { agent: 'claude', model: null, effort: null, source: 'default', worker_start_args: [] }, automations: {} },
+    }
+  }
+
+  test('builds sections for all 4 known automations and keeps unknown read-only', () => {
+    const bot = makeFullAutomationsBot()
+    const snap = makeSnapshot({ bots: [bot] })
+    const sections = buildViewSections(snap, bot)
+
+    assert.ok(sections.automations)
+    assert.deepEqual(
+      sections.automations.supported.map((a) => a.name),
+      ['harvest', 'crazy-diamond', 'aerosmith', 'hierophant-green'],
+    )
+    assert.deepEqual(
+      sections.automations.unsupported.map((a) => ({ name: a.name, label: a.label })),
+      [{ name: 'custom-auto', label: UI.automationNoConfig }],
+    )
+
+    const cd = sections.automations.supported[1]
+    assert.equal(cd.settingRows.length, 3)
+    assert.equal(cd.rows.length, 1)
+    assert.equal(cd.canAdd, true)
+    const commentRow = cd.settingRows.find((r) => r.fieldKey === 'actions.comment')
+    assert.equal(commentRow.hasCustomValue, true)
+    assert.equal(commentRow.options[0].value, 'skill:custom-triage')
+    assert.equal(commentRow.options[0].isCustom, true)
+
+    const harvest = sections.automations.supported[0]
+    assert.equal(harvest.supportsWorkerModels, false)
+    assert.equal(harvest.canAdd, false)
+    assert.equal(harvest.settingRows.find((r) => r.fieldKey === 'fix_status.github_moved').valueText, UI.settingEnumLabel('auto'))
+  })
+
+  test('builds bool toggle payload and validates enum/scalar/list modal saves', () => {
+    const bot = makeFullAutomationsBot()
+    const snap = makeSnapshot({ bots: [bot] })
+    const sections = buildViewSections(snap, bot)
+
+    // Bool toggle (aerosmith jev.enabled)
+    const togglePayload = buildToggleSettingPayload(snap, bot, 'aerosmith', 'jev.enabled', true)
+    assert.deepEqual(togglePayload, {
+      target: { kind: 'automation_settings', botDir: 'bot-alpha', automation: 'aerosmith' },
+      expectedSha256: SHA_AERO,
+      patch: { 'jev.enabled': true },
+    })
+
+    // Enum modal selection (harvest fix_status.github_moved)
+    const fixRow = sections.automations.supported[0].settingRows.find((r) => r.fieldKey === 'fix_status.github_moved')
+    const enumModal = openSettingModal('harvest', fixRow, 'enum')
+    assert.deepEqual(buildSettingModalSavePayload(enumModal, snap, bot, 'ask'), {
+      payload: {
+        target: { kind: 'automation_settings', botDir: 'bot-alpha', automation: 'harvest' },
+        expectedSha256: SHA_HARVEST,
+        patch: { 'fix_status.github_moved': 'ask' },
+      },
+    })
+
+    // Scalar modal validation (number min & date pattern)
+    const workersRow = sections.automations.supported[1].settingRows.find((r) => r.fieldKey === 'max_parallel_workers')
+    let numModal = openSettingModal('crazy-diamond', workersRow, 'scalar')
+    numModal = setSettingModalValue(numModal, '0')
+    assert.equal(buildSettingModalSavePayload(numModal, snap, bot).error, UI.settingMinNumberError(1))
+    numModal = setSettingModalValue(numModal, '3')
+    assert.deepEqual(buildSettingModalSavePayload(numModal, snap, bot).payload.patch, { max_parallel_workers: 3 })
+
+    const askFromRow = sections.automations.supported[0].settingRows.find((r) => r.fieldKey === 'ask_from')
+    let dateModal = openSettingModal('harvest', askFromRow, 'scalar')
+    dateModal = setSettingModalValue(dateModal, '2026/12/01')
+    assert.ok(buildSettingModalSavePayload(dateModal, snap, bot).error)
+    dateModal = setSettingModalValue(dateModal, '')
+    assert.deepEqual(buildSettingModalSavePayload(dateModal, snap, bot).payload.patch, { ask_from: '' })
+
+    // List add/remove (required list prevents removing last item)
+    const repoRow = sections.automations.supported[1].settingRows.find((r) => r.fieldKey === 'repositories')
+    assert.equal(buildRemoveListItemPayload(snap, bot, 'crazy-diamond', 'repositories', 0), null)
+    let addRepoModal = openSettingModal('crazy-diamond', repoRow, 'add_list_item')
+    addRepoModal = setSettingModalValue(addRepoModal, 'example-org/example-app')
+    assert.equal(buildSettingModalSavePayload(addRepoModal, snap, bot).error, UI.settingDuplicateError)
+    addRepoModal = setSettingModalValue(addRepoModal, 'invalid')
+    assert.ok(buildSettingModalSavePayload(addRepoModal, snap, bot).error)
+    addRepoModal = setSettingModalValue(addRepoModal, 'example-org/second-app')
+    assert.deepEqual(buildSettingModalSavePayload(addRepoModal, snap, bot).payload, {
+      target: { kind: 'automation_settings', botDir: 'bot-alpha', automation: 'crazy-diamond' },
+      expectedSha256: SHA_CD,
+      patch: { repositories: ['example-org/example-app', 'example-org/second-app'] },
+    })
+
+    // Optional list removal (harvest untracked_statuses)
+    assert.deepEqual(buildRemoveListItemPayload(snap, bot, 'harvest', 'untracked_statuses', 0), {
+      target: { kind: 'automation_settings', botDir: 'bot-alpha', automation: 'harvest' },
+      expectedSha256: SHA_HARVEST,
+      patch: { untracked_statuses: [] },
+    })
   })
 })
