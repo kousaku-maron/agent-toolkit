@@ -47,8 +47,10 @@ DEFAULT_MAX_PARALLEL_WORKERS = 1
 DEFAULT_STATE_DIR = "state/moody-blues"
 DEFAULT_ARTIFACTS_DIR = "state/verifications"
 ARTIFACT_SCHEMA_VERSION = 1
+REVIEW_MODES = ("full", "incremental")
 SEVERITIES = ("blocking", "suggestion")
 VERDICTS = ("pass", "fail")
+_MISSING = object()
 
 MAX_PRS = 20
 MAX_CONTEXTS = 100
@@ -83,6 +85,8 @@ _ARTIFACT_KEYS = {
     "pr_number",
     "target_sha",
     "created_at",
+    "review_mode",
+    "previous_sha",
     "skills_run",
     "verdict",
     "findings",
@@ -156,7 +160,7 @@ class PR:
     files: tuple
     files_total: int
 
-    def to_dict(self):
+    def to_dict(self, review_mode="full", previous_sha=None):
         return {
             "key": self.key,
             "repo": self.repo,
@@ -169,6 +173,8 @@ class PR:
             "base_sha": self.base_sha,
             "is_draft": self.is_draft,
             "ci": self.ci,
+            "review_mode": review_mode,
+            "previous_sha": previous_sha,
         }
 
 
@@ -784,6 +790,110 @@ def artifact_path(artifacts_dir, repo, pr_number, target_sha):
     return dest
 
 
+def list_artifact_files(artifacts_dir):
+    if not os.path.isdir(artifacts_dir):
+        return []
+    base_real = os.path.realpath(artifacts_dir)
+    names = []
+    for entry in sorted(os.listdir(artifacts_dir)):
+        if not entry.endswith(".json") or entry.startswith(".tmp-"):
+            continue
+        full = os.path.join(artifacts_dir, entry)
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue
+        target_real = os.path.realpath(full)
+        if os.path.commonpath([base_real, target_real]) != base_real or os.path.dirname(target_real) != base_real:
+            continue
+        names.append(entry)
+    return names
+
+
+def parse_iso_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc)
+
+
+def resolve_previous_artifact(artifacts_dir, repo, pr_number, current_head_sha):
+    current_lower = current_head_sha.lower()
+    best_key = None
+    best_artifact = None
+    for name in list_artifact_files(artifacts_dir):
+        path = os.path.join(artifacts_dir, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError, UnicodeDecodeError) as e:
+            print(f"warning: ignoring artifact {name}: {e}", file=sys.stderr)
+            continue
+        if not isinstance(data, dict):
+            print(f"warning: ignoring artifact {name}: root must be a JSON object", file=sys.stderr)
+            continue
+        schema_version = data.get("schema_version")
+        if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != ARTIFACT_SCHEMA_VERSION:
+            print(f"warning: ignoring artifact {name}: unsupported schema_version {schema_version!r}", file=sys.stderr)
+            continue
+        art_pr = data.get("pr_number")
+        if data.get("repo") != repo or isinstance(art_pr, bool) or not isinstance(art_pr, int) or art_pr != pr_number:
+            continue
+        raw_sha = data.get("target_sha")
+        if not isinstance(raw_sha, str) or not SHA_RE.fullmatch(raw_sha):
+            print(f"warning: ignoring artifact {name}: invalid target_sha {raw_sha!r}", file=sys.stderr)
+            continue
+        if raw_sha.lower() == current_lower:
+            continue
+        created_at = parse_iso_timestamp(data.get("created_at"))
+        if created_at is None:
+            print(f"warning: ignoring artifact {name}: invalid created_at {data.get('created_at')!r}", file=sys.stderr)
+            continue
+        key = (created_at, name)
+        if best_key is None or key > best_key:
+            best_key = key
+            best_artifact = data
+    return best_artifact
+
+
+def resolve_review_mode(artifacts_dir, repo, pr_number, current_head_sha):
+    prev = resolve_previous_artifact(artifacts_dir, repo, pr_number, current_head_sha)
+    if prev is None:
+        return ("full", None)
+    return ("incremental", prev["target_sha"].lower())
+
+
+def validate_review_metadata(review_mode, previous_sha, target_sha=None):
+    if review_mode is _MISSING and previous_sha is _MISSING:
+        return {}
+    if review_mode is _MISSING:
+        if previous_sha is None:
+            return {"previous_sha": None}
+        raise ArtifactError("previous_sha: cannot be set without review_mode")
+    if review_mode == "full":
+        if previous_sha is not _MISSING and previous_sha is not None:
+            raise ArtifactError(f"previous_sha: must be null for review_mode 'full', got {previous_sha!r}")
+        return {"review_mode": "full", "previous_sha": None}
+    if review_mode == "incremental":
+        if not isinstance(previous_sha, str) or not SHA_RE.fullmatch(previous_sha):
+            raise ArtifactError(
+                f"previous_sha: must be 7-64 hex characters for review_mode 'incremental', got {previous_sha!r}"
+            )
+        prev_lower = previous_sha.lower()
+        if target_sha is not None and prev_lower == target_sha.lower():
+            raise ArtifactError("previous_sha: must differ from target_sha for review_mode 'incremental'")
+        return {"review_mode": "incremental", "previous_sha": prev_lower}
+    raise ArtifactError(f"review_mode: must be one of {', '.join(REVIEW_MODES)}, got {review_mode!r}")
+
+
 def normalize_artifact(raw, *, now=None):
     if not isinstance(raw, dict):
         raise ArtifactError("artifact must be a JSON object")
@@ -810,8 +920,14 @@ def normalize_artifact(raw, *, now=None):
         if not isinstance(created_at, str) or not created_at.strip():
             raise ArtifactError("created_at: must be a non-empty string")
 
+    review_meta = validate_review_metadata(
+        raw.get("review_mode", _MISSING),
+        raw.get("previous_sha", _MISSING),
+        target_sha=target_sha,
+    )
+
     skills_run = raw.get("skills_run")
-    if not isinstance(skills_run, list) or not skills_run:
+    if not isinstance(skills_run, list):
         raise ArtifactError("skills_run: must be a non-empty list of valid skills")
     seen_skills = set()
     normalized_skills = []
@@ -884,9 +1000,13 @@ def normalize_artifact(raw, *, now=None):
             "failure_path": failure_path,
         })
 
+    is_clean_merge_skip = review_meta.get("review_mode") == "incremental" and not normalized_findings
+    if not normalized_skills and not is_clean_merge_skip:
+        raise ArtifactError("skills_run: must be a non-empty list of valid skills")
+
     verdict = "fail" if any(f["severity"] == "blocking" for f in normalized_findings) else "pass"
 
-    return {
+    artifact = {
         "schema_version": schema_version,
         "repo": repo,
         "pr_number": pr_number,
@@ -896,6 +1016,8 @@ def normalize_artifact(raw, *, now=None):
         "verdict": verdict,
         "findings": normalized_findings,
     }
+    artifact.update(review_meta)
+    return artifact
 
 
 def _fsync_dir(path):

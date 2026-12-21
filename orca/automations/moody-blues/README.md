@@ -13,7 +13,7 @@ Like Moody Blues replaying a scene to uncover what went wrong, it verifies a PR'
 - PRs are filtered by baseline `seen.json`, `exclude`, `require_ci_green`, optional `path_globs`, and whether an artifact already exists for the PR's current `head_sha`.
 - Each matching PR is verified in a separate read-only worker context using the enabled `pstack` verification skills (`interrogate`, `blast-radius`, `thermos`).
 - Workers never edit files, commit, push, comment on PRs, submit reviews, change labels, or close/merge PRs.
-- Results are stored as immutable `1 PR x 1 SHA = 1 JSON` files under `artifacts_dir` (default `state/verifications/`). A new commit (`head_sha`) triggers a fresh verification automatically.
+- Results are stored as immutable `1 PR x 1 SHA = 1 JSON` files under `artifacts_dir` (default `state/verifications/`). A new commit (`head_sha`) triggers a fresh verification automatically. The first review runs in `full` mode, and subsequent commits run in `incremental` mode against the latest verified artifact SHA when that commit is still an ancestor.
 
 ## Requirements
 
@@ -104,6 +104,8 @@ Each completed verification writes one immutable file:
   "pr_number": 42,
   "target_sha": "abc1234",
   "created_at": "2026-12-21T10:00:00Z",
+  "review_mode": "incremental",
+  "previous_sha": "0123456",
   "skills_run": ["interrogate"],
   "verdict": "fail",
   "findings": [
@@ -120,12 +122,27 @@ Each completed verification writes one immutable file:
 }
 ```
 
+### Full and incremental verification
+
+When `precheck.py` selects a PR, it inspects `artifacts_dir` for the latest valid `schema_version: 1` artifact matching the same `repo` and `pr_number` with a different `target_sha`:
+
+- Candidates are ordered by parsed `created_at` in UTC descending, with filename descending as the deterministic tie-break.
+- Corrupt JSON, non-object files, unsupported `schema_version`, invalid `target_sha`, and missing or invalid `created_at` are skipped with a warning on stderr. Artifacts for other repos or PR numbers and symlinks are ignored silently.
+- If no previous artifact exists, `pending.json` sets `"review_mode": "full"` and `"previous_sha": null`, and the worker verifies the full PR diff (`base_sha...head_sha`).
+- If a previous artifact exists, `pending.json` sets `"review_mode": "incremental"` and `"previous_sha": "<prev_target_sha>"`.
+  - If `previous_sha` is missing locally or is not an ancestor of `head_sha` (rebase, force-push, or shallow clone), the worker falls back to `full` verification and records `"review_mode": "full"` and `"previous_sha": null`.
+  - When `previous_sha` is an ancestor of `head_sha`, the worker excludes unrelated upstream changes from base-branch merges by intersecting `<previous_sha>..<head_sha>` with the PR's own changed files (`git diff --name-only <base_sha>...<head_sha>`) and inspecting non-merge diffs (`git log --no-merges -p <previous_sha>..<head_sha> -- <pr_files>`).
+  - If the update is only a clean base-branch merge with no meaningful new PR-side diff, the worker skips running skills and writes `"skills_run": []`, `"verdict": "pass"`, `"findings": []`, `"review_mode": "incremental"`, and `"previous_sha": "<previous_sha>"`.
+
+`review_mode` and `previous_sha` are optional fields on `schema_version: 1` artifacts. When both are omitted from `write-artifact` input and CLI flags, both keys are omitted from the saved JSON to stay compatible with `crazy-diamond`.
+
 ### Noise prevention
 
-`normalize_artifact` enforces two mechanical rules before writing:
+`normalize_artifact` enforces three mechanical rules before writing:
 
 1. **Demotion:** any finding with `severity: "blocking"` whose `failure_path` is missing, `null`, empty, or whitespace-only is automatically demoted to `"suggestion"`.
 2. **Verdict recomputation:** `verdict` is always recomputed from the final findings: `"fail"` if at least one finding remains `"blocking"`, otherwise `"pass"`.
+3. **Review metadata validation:** `review_mode: "full"` requires `previous_sha` to be absent or `null`; `review_mode: "incremental"` requires a valid `previous_sha` different from `target_sha`. `skills_run: []` is allowed only when `review_mode` is `"incremental"` and `findings` is empty.
 
 Writes use a temp file in `artifacts_dir` with `flush()`, `os.fsync()`, `os.replace()`, and directory fsync. If the file for `(repo, pr_number, target_sha)` already exists, writing fails with exit code `3`.
 
@@ -187,7 +204,7 @@ python3 scripts/moody-blues/state.py --home . ack-stop
 python3 scripts/moody-blues/state.py --home . unreported-stop
 python3 scripts/moody-blues/state.py --home . ack-missing-skills
 python3 scripts/moody-blues/state.py --home . show
-python3 scripts/moody-blues/state.py --home . write-artifact [--input-file PATH]
+python3 scripts/moody-blues/state.py --home . write-artifact [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
 python3 scripts/moody-blues/state.py --home . list-artifacts [--repo OWNER/REPO] [--pr NUMBER]
 python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUMBER> <SHA>
 ```

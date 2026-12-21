@@ -905,6 +905,229 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertEqual(self.read_seen()["prs"], {f"{REPO}#1": SHA1})
         self.assertFalse(os.path.exists(os.path.join(self.home, "state", "moody-blues", "pending.json")))
 
+    def _write_raw_artifact(self, filename, content):
+        art_dir = os.path.join(self.home, "state", "verifications")
+        os.makedirs(art_dir, exist_ok=True)
+        path = os.path.join(art_dir, filename)
+        with open(path, "w", encoding="utf-8") as f:
+            if isinstance(content, str):
+                f.write(content)
+            else:
+                json.dump(content, f)
+        return path
+
+    def test_precheck_review_mode_full_and_incremental_selection(self):
+        self.seed_seen()
+        sha3 = "3333333ccccccc"
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(12, sha=sha3)]})
+
+        # No existing artifact -> full mode
+        r1 = self.run_script("precheck.py")
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        pr1 = json.loads(r1.stdout)["prs"][0]
+        self.assertEqual(pr1["review_mode"], "full")
+        self.assertIsNone(pr1["previous_sha"])
+
+        # Single existing artifact for a different SHA -> incremental mode
+        os.remove(os.path.join(self.home, "state", "moody-blues", "pending.json"))
+        self._write_raw_artifact(
+            moody_blues.artifact_filename(REPO, 12, SHA1),
+            make_artifact(pr_number=12, target_sha=SHA1, created_at="2026-12-20T10:00:00Z"),
+        )
+        r2 = self.run_script("precheck.py")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        pr2 = json.loads(r2.stdout)["prs"][0]
+        self.assertEqual(pr2["review_mode"], "incremental")
+        self.assertEqual(pr2["previous_sha"], SHA1)
+
+        # Multiple artifacts: UTC conversion picks the true newest timestamp (+00:00 beats Z and +09:00)
+        os.remove(os.path.join(self.home, "state", "moody-blues", "pending.json"))
+        self._write_raw_artifact(
+            moody_blues.artifact_filename(REPO, 12, SHA2),
+            make_artifact(pr_number=12, target_sha=SHA2, created_at="2026-12-20T10:05:00+00:00"),
+        )
+        self._write_raw_artifact(
+            moody_blues.artifact_filename(REPO, 12, "4444444ddddddd"),
+            make_artifact(pr_number=12, target_sha="4444444ddddddd", created_at="2026-12-20T19:00:00+09:00"),
+        )
+        r3 = self.run_script("precheck.py")
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        pr3 = json.loads(r3.stdout)["prs"][0]
+        self.assertEqual(pr3["review_mode"], "incremental")
+        self.assertEqual(pr3["previous_sha"], SHA2)
+
+    def test_precheck_review_mode_tie_breaks_by_filename_descending(self):
+        self.seed_seen()
+        same_ts = "2026-12-20T12:00:00Z"
+        same_ts_plus = "2026-12-20T12:00:00+00:00"
+        sha_a = "aaaaaaa1111111"
+        sha_b = "bbbbbbb2222222"
+        sha_head = "ccccccc3333333"
+        self._write_raw_artifact("a_first.json", make_artifact(pr_number=5, target_sha=sha_a, created_at=same_ts))
+        self._write_raw_artifact("z_second.json", make_artifact(pr_number=5, target_sha=sha_b, created_at=same_ts_plus))
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(5, sha=sha_head)]})
+
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pr = json.loads(r.stdout)["prs"][0]
+        self.assertEqual(pr["review_mode"], "incremental")
+        self.assertEqual(pr["previous_sha"], sha_b)
+
+    def test_precheck_ignores_corrupt_invalid_unrelated_and_symlink_artifacts(self):
+        self.seed_seen()
+        outside = os.path.join(self.home, "outside-prev.json")
+        with open(outside, "w", encoding="utf-8") as f:
+            json.dump(make_artifact(pr_number=1, target_sha=SHA1, created_at="2026-12-30T00:00:00Z"), f)
+        art_dir = os.path.join(self.home, "state", "verifications")
+        os.makedirs(art_dir, exist_ok=True)
+        os.symlink(outside, os.path.join(art_dir, "linked.json"))
+
+        self._write_raw_artifact("01-corrupt.json", "{broken")
+        self._write_raw_artifact("02-array.json", "[]")
+        self._write_raw_artifact("03-bad-schema.json", make_artifact(pr_number=1, schema_version=2, created_at="2026-12-30T00:00:00Z"))
+        self._write_raw_artifact("04-bool-schema.json", make_artifact(pr_number=1, schema_version=True, created_at="2026-12-30T00:00:00Z"))
+        self._write_raw_artifact("05-float-schema.json", make_artifact(pr_number=1, schema_version=1.0, created_at="2026-12-30T00:00:00Z"))
+        self._write_raw_artifact("06-bad-sha.json", make_artifact(pr_number=1, target_sha="not-a-sha", created_at="2026-12-30T00:00:00Z"))
+        self._write_raw_artifact("07-bad-time.json", make_artifact(pr_number=1, target_sha=SHA1, created_at="not-a-time"))
+        self._write_raw_artifact("08-missing-time.json", make_artifact(pr_number=1, target_sha=SHA1))
+        self._write_raw_artifact("09-other-repo.json", make_artifact(repo=OTHER_REPO, pr_number=1, target_sha=SHA1, created_at="2026-12-30T00:00:00Z"))
+        self._write_raw_artifact("10-other-pr.json", make_artifact(pr_number=2, target_sha=SHA1, created_at="2026-12-30T00:00:00Z"))
+        self._write_raw_artifact("11-bool-pr.json", make_artifact(pr_number=True, target_sha=SHA1, created_at="2026-12-30T00:00:00Z"))
+
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(1, sha=SHA2)]})
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pr = json.loads(r.stdout)["prs"][0]
+        self.assertEqual(pr["review_mode"], "full")
+        self.assertIsNone(pr["previous_sha"])
+
+        for name in (
+            "01-corrupt.json",
+            "02-array.json",
+            "03-bad-schema.json",
+            "04-bool-schema.json",
+            "05-float-schema.json",
+            "06-bad-sha.json",
+            "07-bad-time.json",
+            "08-missing-time.json",
+        ):
+            self.assertIn(name, r.stderr)
+        for silent in ("09-other-repo.json", "10-other-pr.json", "11-bool-pr.json", "linked.json"):
+            self.assertNotIn(silent, r.stderr)
+
+    def test_write_artifact_review_metadata_and_clean_merge_skip(self):
+        # Omitting review_mode and previous_sha preserves exact backward-compatible schema
+        r_legacy = self.run_script(
+            "state.py", "write-artifact",
+            stdin_text=json.dumps(make_artifact(pr_number=10, target_sha=SHA1)),
+        )
+        self.assertEqual(r_legacy.returncode, 0, r_legacy.stderr)
+        legacy = json.loads(r_legacy.stdout)
+        self.assertNotIn("review_mode", legacy)
+        self.assertNotIn("previous_sha", legacy)
+
+        # --review-mode full sets review_mode="full" and previous_sha=None
+        r_full = self.run_script(
+            "state.py", "write-artifact", "--review-mode", "full",
+            stdin_text=json.dumps(make_artifact(pr_number=11, target_sha=SHA1)),
+        )
+        self.assertEqual(r_full.returncode, 0, r_full.stderr)
+        full = json.loads(r_full.stdout)
+        self.assertEqual(full["review_mode"], "full")
+        self.assertIsNone(full["previous_sha"])
+
+        # --review-mode incremental --previous-sha normalizes SHA to lowercase
+        r_inc = self.run_script(
+            "state.py", "write-artifact", "--review-mode", "incremental", "--previous-sha", SHA1.upper(),
+            stdin_text=json.dumps(make_artifact(pr_number=11, target_sha=SHA2)),
+        )
+        self.assertEqual(r_inc.returncode, 0, r_inc.stderr)
+        inc = json.loads(r_inc.stdout)
+        self.assertEqual(inc["review_mode"], "incremental")
+        self.assertEqual(inc["previous_sha"], SHA1.lower())
+
+        # JSON fields accepted and clean base-branch merge skip allows skills_run: []
+        clean_merge = make_artifact(
+            pr_number=12,
+            target_sha=SHA2,
+            review_mode="incremental",
+            previous_sha=SHA1.upper(),
+            skills_run=[],
+            verdict="pass",
+            findings=[],
+        )
+        r_skip = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(clean_merge))
+        self.assertEqual(r_skip.returncode, 0, r_skip.stderr)
+        skip_out = json.loads(r_skip.stdout)
+        self.assertEqual(skip_out["review_mode"], "incremental")
+        self.assertEqual(skip_out["previous_sha"], SHA1.lower())
+        self.assertEqual(skip_out["skills_run"], [])
+        self.assertEqual(skip_out["verdict"], "pass")
+
+        # Omitted review_mode with previous_sha: null is allowed and omits review_mode
+        r_null_prev = self.run_script(
+            "state.py", "write-artifact",
+            stdin_text=json.dumps(make_artifact(pr_number=13, target_sha=SHA1, previous_sha=None)),
+        )
+        self.assertEqual(r_null_prev.returncode, 0, r_null_prev.stderr)
+        null_prev = json.loads(r_null_prev.stdout)
+        self.assertNotIn("review_mode", null_prev)
+        self.assertIsNone(null_prev["previous_sha"])
+
+    def test_write_artifact_review_metadata_validation_errors(self):
+        # CLI validation errors (exit 1)
+        cli_bad = [
+            (["--review-mode", "partial"], make_artifact(pr_number=20, target_sha=SHA2)),
+            (["--review-mode", "incremental"], make_artifact(pr_number=21, target_sha=SHA2)),
+            (["--review-mode", "incremental", "--previous-sha", ""], make_artifact(pr_number=22, target_sha=SHA2)),
+            (["--review-mode", "incremental", "--previous-sha", "bad"], make_artifact(pr_number=23, target_sha=SHA2)),
+            (["--review-mode", "incremental", "--previous-sha", SHA2.upper()], make_artifact(pr_number=24, target_sha=SHA2)),
+            (["--review-mode", "full", "--previous-sha", SHA1], make_artifact(pr_number=25, target_sha=SHA2)),
+        ]
+        for args, art in cli_bad:
+            with self.subTest(args=args):
+                r = self.run_script("state.py", "write-artifact", *args, stdin_text=json.dumps(art))
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+        # JSON validation errors (exit 1)
+        json_bad = [
+            make_artifact(pr_number=30, target_sha=SHA2, previous_sha=SHA1),
+            make_artifact(pr_number=31, target_sha=SHA2, review_mode=None),
+            make_artifact(pr_number=32, target_sha=SHA2, review_mode=True),
+            make_artifact(pr_number=33, target_sha=SHA2, review_mode="full", skills_run=[]),
+            make_artifact(pr_number=34, target_sha=SHA2, skills_run=[]),
+            make_artifact(
+                pr_number=35, target_sha=SHA2, review_mode="incremental", previous_sha=SHA1,
+                skills_run=[], findings=[make_finding()],
+            ),
+            make_artifact(
+                pr_number=36, target_sha=SHA2, review_mode="incremental", previous_sha=SHA1,
+                skills_run=[], findings=[make_finding(failure_path="")],
+            ),
+        ]
+        for art in json_bad:
+            with self.subTest(art=art):
+                r = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(art))
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+        # Duplicate / missing / unknown CLI flags exit 2
+        in_file = os.path.join(self.home, "dummy.json")
+        with open(in_file, "w", encoding="utf-8") as f:
+            json.dump(make_artifact(), f)
+        for bad_args in (
+            ["--input-file", in_file, "--input-file", in_file],
+            ["--review-mode", "full", "--review-mode", "full"],
+            ["--previous-sha", SHA1, "--previous-sha", SHA2],
+            ["--review-mode"],
+            ["--previous-sha"],
+            ["--input-file"],
+            ["--input-file", ""],
+            ["--unknown", "1"],
+        ):
+            with self.subTest(bad_args=bad_args):
+                r = self.run_script("state.py", "write-artifact", *bad_args, stdin_text=json.dumps(make_artifact()))
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

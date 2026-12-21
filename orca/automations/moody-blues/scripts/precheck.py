@@ -266,9 +266,16 @@ def run(cfg, state, home, agent=None, skills_home=None, dry_run=False):
         print("nothing to do")
         return 1
 
+    prs_payload = []
+    for pr in selected:
+        review_mode, previous_sha = moody_blues.resolve_review_mode(
+            cfg.artifacts_dir, pr.repo, pr.number, pr.head_sha
+        )
+        prs_payload.append(pr.to_dict(review_mode=review_mode, previous_sha=previous_sha))
+
     payload = {
         "generated_at": moody_blues.now_iso(),
-        "prs": [pr.to_dict() for pr in selected],
+        "prs": prs_payload,
         "checks": dict(cfg.checks),
         "skills": list(cfg.enabled_skills()),
         "artifacts_dir": cfg.artifacts_dir,
