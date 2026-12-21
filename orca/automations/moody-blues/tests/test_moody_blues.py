@@ -313,6 +313,23 @@ class PrecheckAndStateTests(unittest.TestCase):
         with open(self.fixture, "w", encoding="utf-8") as f:
             json.dump(fx, f)
 
+    def seed_seen(self, prs=None, baseline_at="2026-01-01T00:00:00+00:00"):
+        path = os.path.join(self.home, "state", "moody-blues", "seen.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"baseline_at": baseline_at, "prs": dict(prs or {})}, f)
+        return path
+
+    def read_seen(self):
+        path = os.path.join(self.home, "state", "moody-blues", "seen.json")
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def seen_path(self):
+        return os.path.join(self.home, "state", "moody-blues", "seen.json")
+
     def read_calls(self):
         if not os.path.exists(self.log):
             return []
@@ -336,6 +353,7 @@ class PrecheckAndStateTests(unittest.TestCase):
         return subprocess.run(cmd, input=stdin_text, capture_output=True, text=True, env=env, timeout=60)
 
     def test_filters_exclude_and_ci_green(self):
+        self.seed_seen()
         prs = [
             pr_node(1, contexts=[check_run("ci", "SUCCESS"), check_run("lint", "NEUTRAL"), check_run("opt", "SKIPPED")]),
             pr_node(2, labels=["no-moody-blues"]),
@@ -382,6 +400,7 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertEqual([p["number"] for p in payload["prs"]], [1, 5, 6, 7, 8, 9, 10, 11])
 
     def test_path_globs_and_pagination(self):
+        self.seed_seen()
         small_match = pr_node(1, files=["apps/api/migrations/001.sql"])
         small_miss = pr_node(2, files=["apps/api/notmigrations/001.sql"])
         big_files = [f"docs/page-{i}.md" for i in range(105)] + ["migrations/999.sql"]
@@ -410,6 +429,7 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertEqual(rest_calls[0][-1], f"repos/{REPO}/pulls/3/files")
 
     def test_skips_existing_artifact_and_refires_on_new_sha(self):
+        self.seed_seen()
         self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(12, sha=SHA1)]})
         art = make_artifact(pr_number=12, target_sha=SHA1)
         wr = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(art))
@@ -426,6 +446,7 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertEqual(json.loads(r.stdout)["prs"][0]["head_sha"], SHA2)
 
     def test_worker_model_resolution(self):
+        self.seed_seen()
         self.write_config(
             f"repositories:\n  - {REPO}\n"
             "worker_models:\n"
@@ -491,6 +512,8 @@ class PrecheckAndStateTests(unittest.TestCase):
 
         # Installing the remaining skill clears missing_skills.json and proceeds via env override.
         self.install_skill(".claude/skills/blast-radius/SKILL.md")
+        self.assertIsNone(self.read_seen())
+        self.seed_seen()
         r4 = self.run_script("precheck.py", extra_env={"MOODY_BLUES_SKILLS_HOME": self.skills_home.name})
         self.assertEqual(r4.returncode, 0, r4.stderr)
         payload4 = json.loads(r4.stdout)
@@ -530,6 +553,7 @@ class PrecheckAndStateTests(unittest.TestCase):
         )
 
     def test_busy_processing_and_pending_timeouts(self):
+        self.seed_seen()
         state_dir = os.path.join(self.home, "state", "moody-blues")
         os.makedirs(state_dir, exist_ok=True)
         proc_path = os.path.join(state_dir, "processing.json")
@@ -652,6 +676,7 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertEqual(json.loads(self.run_script("state.py", "list-artifacts").stdout), [])
 
     def test_claim_finish_show(self):
+        self.seed_seen()
         self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(1)]})
         self.assertEqual(self.run_script("precheck.py").returncode, 0)
         claimed = self.run_script("state.py", "claim")
@@ -660,9 +685,225 @@ class PrecheckAndStateTests(unittest.TestCase):
         shown = json.loads(self.run_script("state.py", "show").stdout)
         self.assertIsNone(shown["pending"])
         self.assertIsNotNone(shown["processing"])
+        self.assertIsNotNone(shown["seen"])
         self.assertEqual(shown["artifacts"], [])
         self.assertEqual(self.run_script("state.py", "finish").returncode, 0)
         self.assertIsNone(json.loads(self.run_script("state.py", "show").stdout)["processing"])
+
+    def test_first_run_records_baseline_for_all_open_prs_and_exits_1(self):
+        prs = [
+            pr_node(1, sha=SHA1, files=["src/app.py"]),
+            pr_node(2, sha=SHA1, labels=["skip"], files=["docs/a.md"]),
+            pr_node(3, sha=SHA1, draft=True, contexts=[check_run("ci", "FAILURE")], rollup_state="FAILURE"),
+            pr_node(4, sha=SHA1, contexts=[], has_rollup=False, files=["other/file.txt"]),
+        ]
+        self.write_config(
+            f"repositories:\n  - {REPO}\n"
+            "exclude:\n"
+            "  labels:\n    - skip\n"
+            '  drafts: "true"\n'
+            "path_globs:\n"
+            '  - "src/**"\n'
+            "require_ci_green: true\n"
+        )
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": prs})
+
+        # --dry-run does not create seen.json
+        dry = self.run_script("precheck.py", "--dry-run")
+        self.assertEqual(dry.returncode, 1, dry.stderr)
+        self.assertIn("baseline (dry-run): would record 4 PRs", dry.stdout)
+        self.assertIsNone(self.read_seen())
+        self.assertFalse(os.path.exists(os.path.join(self.home, "state", "moody-blues", "pending.json")))
+
+        # First real run records all 4 open PRs regardless of filters, exits 1
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("baseline: recorded 4 PRs", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.home, "state", "moody-blues", "pending.json")))
+
+        seen = self.read_seen()
+        self.assertIsNotNone(seen)
+        self.assertIn("T", seen["baseline_at"])
+        self.assertTrue(seen["baseline_at"].endswith("+00:00"))
+        self.assertEqual(
+            seen["prs"],
+            {f"{REPO}#1": SHA1, f"{REPO}#2": SHA1, f"{REPO}#3": SHA1, f"{REPO}#4": SHA1},
+        )
+
+    def test_missing_skills_does_not_write_baseline_until_installed(self):
+        self.write_config(f"repositories:\n  - {REPO}\n")
+        with open(os.path.join(self.home, "bot.json"), "w", encoding="utf-8") as f:
+            json.dump({"agent": "claude"}, f)
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(1, sha=SHA1)]})
+
+        r1 = self.run_script("precheck.py", "--skills-home", self.skills_home.name)
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertEqual(json.loads(r1.stdout)["missing_skills"]["skills"], ["interrogate"])
+        self.assertIsNone(self.read_seen())
+
+        self.assertEqual(self.run_script("state.py", "claim").returncode, 0)
+        self.assertEqual(self.run_script("state.py", "ack-missing-skills").returncode, 0)
+        self.assertEqual(self.run_script("state.py", "finish").returncode, 0)
+        r2 = self.run_script("precheck.py", "--skills-home", self.skills_home.name)
+        self.assertEqual(r2.returncode, 1)
+        self.assertIsNone(self.read_seen())
+
+        # Installing the skill lets the first baseline run proceed cleanly
+        self.install_skill(".claude/skills/interrogate/SKILL.md")
+        r3 = self.run_script("precheck.py", "--skills-home", self.skills_home.name)
+        self.assertEqual(r3.returncode, 1, r3.stderr)
+        self.assertIn("baseline: recorded 1 PRs", r3.stdout)
+        self.assertEqual(self.read_seen()["prs"], {f"{REPO}#1": SHA1})
+
+    def test_subsequent_run_skips_same_sha_even_when_filters_change(self):
+        prs = [
+            pr_node(1, sha=SHA1, labels=["skip"], contexts=[check_run("ci", "FAILURE")], rollup_state="FAILURE"),
+            pr_node(2, sha=SHA1, files=["other/a.txt"]),
+        ]
+        self.write_config(
+            f"repositories:\n  - {REPO}\n"
+            "exclude:\n"
+            "  labels:\n    - skip\n"
+            "path_globs:\n"
+            '  - "src/**"\n'
+            "require_ci_green: true\n"
+        )
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": prs})
+        self.assertEqual(self.run_script("precheck.py").returncode, 1)
+
+        # Remove exclude/path_globs and turn require_ci_green off; same SHA must still be skipped
+        self.write_config(f"repositories:\n  - {REPO}\nrequire_ci_green: false\n")
+        prs_now = [
+            pr_node(1, sha=SHA1, labels=[], contexts=[check_run("ci", "SUCCESS")]),
+            pr_node(2, sha=SHA1, files=["src/a.txt"]),
+        ]
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": prs_now})
+        r2 = self.run_script("precheck.py")
+        self.assertEqual(r2.returncode, 1, r2.stderr)
+        self.assertIn("nothing to do", r2.stdout)
+
+    def test_subsequent_run_detects_new_sha_and_new_pr_and_prunes_seen(self):
+        self.write_fixture(
+            {
+                "viewer": "alice",
+                "repos": [REPO],
+                "prs": [pr_node(1, sha=SHA1), pr_node(2, sha=SHA1), pr_node(3, sha=SHA1)],
+            }
+        )
+        self.assertEqual(self.run_script("precheck.py").returncode, 1)
+        baseline_at = self.read_seen()["baseline_at"]
+
+        # PR 1 unchanged (skipped), PR 2 pushed SHA2 (detected & pruned), PR 3 closed (pruned), PR 4 new (detected)
+        self.write_fixture(
+            {
+                "viewer": "alice",
+                "repos": [REPO],
+                "prs": [pr_node(1, sha=SHA1), pr_node(2, sha=SHA2), pr_node(4, sha=SHA1)],
+            }
+        )
+        r2 = self.run_script("precheck.py")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        payload = json.loads(r2.stdout)
+        self.assertEqual([p["number"] for p in payload["prs"]], [2, 4])
+
+        seen_after = self.read_seen()
+        self.assertEqual(seen_after["baseline_at"], baseline_at)
+        self.assertEqual(seen_after["prs"], {f"{REPO}#1": SHA1})
+
+        # Closing PR 1 leaves prs empty while keeping seen.json so it does not re-baseline on PR 5
+        os.remove(os.path.join(self.home, "state", "moody-blues", "pending.json"))
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": []})
+        self.assertEqual(self.run_script("precheck.py").returncode, 1)
+        seen_empty = self.read_seen()
+        self.assertEqual(seen_empty["baseline_at"], baseline_at)
+        self.assertEqual(seen_empty["prs"], {})
+
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(5, sha=SHA1)]})
+        r3 = self.run_script("precheck.py")
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        self.assertEqual([p["number"] for p in json.loads(r3.stdout)["prs"]], [5])
+
+    def test_first_run_with_zero_prs_still_writes_baseline(self):
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": []})
+        r1 = self.run_script("precheck.py")
+        self.assertEqual(r1.returncode, 1, r1.stderr)
+        self.assertIn("baseline: recorded 0 PRs", r1.stdout)
+        self.assertEqual(self.read_seen()["prs"], {})
+
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(1, sha=SHA1)]})
+        r2 = self.run_script("precheck.py")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertEqual([p["number"] for p in json.loads(r2.stdout)["prs"]], [1])
+
+    def test_prune_keeps_missing_prs_when_search_truncated(self):
+        extra_key = f"{REPO}#99"
+        self.seed_seen({f"{REPO}#1": SHA1, extra_key: SHA1})
+        self.write_fixture(
+            {
+                "viewer": "alice",
+                "repos": [REPO],
+                "issue_count": moody_blues.MAX_PRS + 5,
+                "prs": [pr_node(1, sha=SHA1)],
+            }
+        )
+        r1 = self.run_script("precheck.py")
+        self.assertEqual(r1.returncode, 1, r1.stderr)
+        self.assertIn(f"warning: {moody_blues.MAX_PRS + 5} open PRs", r1.stderr)
+        self.assertEqual(self.read_seen()["prs"], {f"{REPO}#1": SHA1, extra_key: SHA1})
+
+        # Once the search returns all open PRs, the missing PR is pruned
+        self.write_fixture(
+            {
+                "viewer": "alice",
+                "repos": [REPO],
+                "issue_count": 1,
+                "prs": [pr_node(1, sha=SHA1)],
+            }
+        )
+        r2 = self.run_script("precheck.py")
+        self.assertEqual(r2.returncode, 1, r2.stderr)
+        self.assertEqual(self.read_seen()["prs"], {f"{REPO}#1": SHA1})
+
+    def test_corrupt_seen_json_stops_with_exit_10(self):
+        os.makedirs(os.path.dirname(self.seen_path()), exist_ok=True)
+        with open(self.seen_path(), "w", encoding="utf-8") as f:
+            f.write("{not valid json")
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(1, sha=SHA1)]})
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 10)
+        self.assertIn("invalid JSON", r.stderr)
+
+        # Literal JSON null must fail with exit 10 instead of silently re-baselining
+        with open(self.seen_path(), "w", encoding="utf-8") as f:
+            f.write("null\n")
+        r_null = self.run_script("precheck.py")
+        self.assertEqual(r_null.returncode, 10)
+        self.assertIn("seen.json must be an object", r_null.stderr)
+        with open(self.seen_path(), encoding="utf-8") as f:
+            self.assertEqual(f.read().strip(), "null")
+
+    def test_missing_issue_count_does_not_prune_seen(self):
+        extra_key = f"{REPO}#99"
+        self.seed_seen({f"{REPO}#1": SHA1, extra_key: SHA1})
+        self.write_fixture(
+            {
+                "viewer": "alice",
+                "repos": [REPO],
+                "issue_count": None,
+                "prs": [pr_node(1, sha=SHA1)],
+            }
+        )
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(self.read_seen()["prs"], {f"{REPO}#1": SHA1, extra_key: SHA1})
+
+    def test_automation_precheck_wrapper_does_not_wake_on_first_baseline(self):
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(1, sha=SHA1)]})
+        w = self.run_script("automation-precheck.sh")
+        self.assertEqual(w.returncode, 1, w.stderr)
+        self.assertIn("baseline: recorded 1 PRs", w.stdout)
+        self.assertEqual(self.read_seen()["prs"], {f"{REPO}#1": SHA1})
+        self.assertFalse(os.path.exists(os.path.join(self.home, "state", "moody-blues", "pending.json")))
 
 
 if __name__ == "__main__":
