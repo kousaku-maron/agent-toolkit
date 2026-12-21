@@ -21,7 +21,7 @@ Each kind of change has an action, set under `actions` in the config.
 | Kind | Default action | What happens |
 |---|---|---|
 | `conflict` | `merge_base` | A worker merges the base branch into the PR (merge, not rebase), runs the checks, and pushes. It then propagates the merge bottom-up into any open stacked PRs you authored, checking CI after each push. It aborts and reports when it hits a branch, a cycle, a hold, concurrent work, or a conflict that needs new code or a design decision |
-| `ci_failed` | `fix_ci` | A worker reads the failed logs, fixes PR-caused issues, pushes, and propagates to open stacked PRs when it pushes a commit. For a failure the PR did not cause (an outage, a network or infrastructure issue, or a flaky test), it reruns only the failed GitHub Actions jobs once when `attempt` is `1`, and reports the rerun result. If `attempt` is `2` or more, the rerun fails again, or the check cannot be rerun, it only reports the cause and logs |
+| `ci_failed` | `fix_ci` | A worker reads the failed logs, fixes the cause, pushes, and propagates to open stacked PRs when it pushes a commit. A failure the PR did not cause (an outage or a flaky test) is only reported |
 | `comment` | `triage_comments` | A worker fixes the small, clear requests, answers each comment as [Replies](#replies) sets (by default a draft in your pending review, and a thumbs-up for a comment that only agrees), and propagates to open stacked PRs when it pushes a commit |
 
 Any of `merge_base`, `fix_ci`, and `triage_comments` works for any kind. Two more values:
@@ -29,7 +29,7 @@ Any of `merge_base`, `fix_ci`, and `triage_comments` works for any kind. Two mor
 - `notify`: the agent puts the change on the PR's Orca item as Needs you and starts no worker.
 - `ignore`: the precheck records the change and wakes nobody.
 
-For behavior specific to your project, such as handling an AI reviewer's comments, running project-specific CI checks, or assigning reviewers, write a project skill and set the action to `skill:<name>`. The worker then runs that skill on the change, under the same rules, [Replies](#replies) included. Nothing project-specific is built in.
+For behavior specific to your project, such as handling an AI reviewer's comments, rerunning CI, or assigning reviewers, write a project skill and set the action to `skill:<name>`. The worker then runs that skill on the change, under the same rules, [Replies](#replies) included. Nothing project-specific is built in.
 
 ## Replies
 
