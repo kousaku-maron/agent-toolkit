@@ -93,7 +93,7 @@ function makeFakeOrcaScript(options: {
     '}',
     'if (args[0] === "terminal" && args[1] === "read") {',
     readOk
-      ? `  const termIdx = args.indexOf("--terminal"); const handle = termIdx >= 0 ? args[termIdx + 1] : ""; const tail = handle === "t-preview" ? ${JSON.stringify(previewLines)} : handle === "t-save" ? ${JSON.stringify(saveLines)} : ${JSON.stringify(snapshotLines)}; writeOk({ terminal: { handle, status: "running", tail, truncated: false } })`
+      ? `  const termIdx = args.indexOf("--terminal"); const handle = termIdx >= 0 ? args[termIdx + 1] : ""; const fullTail = handle === "t-preview" ? ${JSON.stringify(previewLines)} : handle === "t-save" ? ${JSON.stringify(saveLines)} : ${JSON.stringify(snapshotLines)}; const cursorIdx = args.indexOf("--cursor"); if (handle === "t-snap" && cursorIdx === -1) { writeOk({ terminal: { handle, status: "running", tail: fullTail.slice(-1), truncated: false, limited: true, oldestCursor: "0", nextCursor: String(fullTail.length), latestCursor: String(fullTail.length) } }) } else if (handle === "t-snap" && args[cursorIdx + 1] === "0") { writeOk({ terminal: { handle, status: "running", tail: fullTail, truncated: false, limited: false, oldestCursor: "0", nextCursor: String(fullTail.length), latestCursor: String(fullTail.length) } }) } else { writeOk({ terminal: { handle, status: "running", tail: fullTail, truncated: false, limited: false, oldestCursor: "0", nextCursor: String(fullTail.length), latestCursor: String(fullTail.length) } }) }`
       : '  writeErr("read_failed", "terminal read boom")',
     '}',
     'if (args[0] === "terminal" && args[1] === "close") {',
@@ -379,6 +379,16 @@ describe('bot-config worker', () => {
         assert.equal(createCalls.length, 3)
         assert.equal(closeCalls.length, 3)
         assert.ok(closeCalls.every((c) => c.includes('--tab') && c.includes('env-1')))
+        assert.ok(
+          calls.some(
+            (c) =>
+              c[0] === 'terminal' &&
+              c[1] === 'read' &&
+              c.includes('t-snap') &&
+              c.includes('--cursor') &&
+              c[c.indexOf('--cursor') + 1] === '0',
+          ),
+        )
         assert.deepEqual(w.refusals, [])
         await w.deactivate()
       },
