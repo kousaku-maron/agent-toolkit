@@ -82,6 +82,38 @@ replies:
 
 投稿する返信の末尾には見えない `<!-- crazy-diamond reply:<comment id> -->` の目印を付け、worker は同じ目印が PR にすでにある投稿を飛ばす。やり直した worker が二重に投稿することはない。自分のコメントは worker を起こさないので、worker の投稿も起こさない。PR の Orca item には投稿した返信のリンクを並べ、Needs you にするのは下書きと `needs_owner` のコメントがあるときだけ。
 
+## ラウンド上限
+
+設定の `round_limits` で、1 つの PR に対してコミットを push する worker の実行回数に上限を設ける。上限に達すると、そのバケットの worker 起動を止め、PR の Orca item でオーナーに知らせる（GitHub の PR には投稿しない）。
+
+```yaml
+round_limits:
+  conflict: 10
+  ci_failed: 10
+  comment:
+    machine: 5
+    human: 10
+    overrides:
+      alice: 2
+      review-bot: 3
+  total: 20
+```
+
+省いた項目は `conflict: 10`、`ci_failed: 10`、`comment.machine: 5`、`comment.human: 10`、`total: 20`、上書きなしになる。各値は 1 以上の整数。`overrides` のキーは GitHub のログイン名（小文字化し末尾の `[bot]` を外す）で、正規化後に重複するキーはエラーにする。
+
+- **数え方:** PR の head コミットが動いた worker 実行（`end_head_sha != start_head_sha`）だけを数える。push せずに終わった実行はどのバケットも増やさず、`last_worker_head_sha` だけを更新する。1 つの worker が複数種類のイベントをまとめて処理した場合、重複を除いた各バケットを +1 し、`total` を +1 する。`state.py done` に `--head-sha` を渡さなかった場合は `pending_round` として保存し、次の precheck で確定する。
+- **独立した author 別の上限:** `comment.overrides` に書いた書き手のコメントは `comment.override:<login>` だけに数え、`comment.human` や `comment.machine` には数えない。同じ実行で、上限に達した書き手のコメントと別の書き手のコメント（や CI 失敗）が重なると、上限に達した書き手のコメントだけを保留して `limit_reached` で知らせ、残りのイベントはそのまま worker を起動する。
+- **上限到達時の動き:** 止められたイベントは `seen.json` に記録しないまま残し、リセットされるまでバケットごとに 1 回だけ `limit_reached` イベント（`action: "notify"`、`worker_model` と `worker_start_args` なし）を出す。`total` に達するとその PR の worker を起動する全イベントを止め、`state.py next` でもスキップする。`notify` と `ignore` のアクションには上限をかけず、除外・hold・`quiet_minutes` 中の PR には `limit_reached` を出さない。
+- **外部 push による自動リセット:** その PR で worker が実行中でないときに、precheck が `last_worker_head_sha` と違う `head_sha` を見つけたら、`quiet_minutes` 中であっても全カウント・`limit_notified`・`last_worker_head_sha` を自動でリセットする。コメントだけではリセットしない。
+- **手動リセット:**
+
+```bash
+python3 scripts/crazy-diamond/state.py --home . reset-rounds example-org/example-app#42
+python3 scripts/crazy-diamond/state.py --home . reset-rounds example-org/example-app#42 --bucket comment.override:alice
+```
+
+全体リセットは全カウント、`limit_notified`、`last_worker_head_sha` を消す。`--bucket <bucket>`（`conflict`、`ci_failed`、`comment.machine`、`comment.human`、`comment.override:<login>`、`total`）を付けると、そのバケットのカウントと `limit_notified` だけを消し、ほかのバケットと `last_worker_head_sha` を残す。何度実行しても安全（冪等）。
+
 ## worker のモデル設定
 
 設定の `worker_models` で、各 worker に渡すモデルと推論の強さ（`effort`）を上書きできる。セクション全体を省くと、ボット、全体設定、またはエージェントの既定を引き継ぐ。
@@ -154,6 +186,7 @@ orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot> --bot "<ボット�
 | `comment_authors` | 自分以外の全員 | このログインのコメントだけを数える。`name[bot]` は `name` と同じで、大文字小文字は区別しない。自分のコメントは数えない |
 | `replies` | 下書きだけ | どのコメントを数え、worker がどう答えるか。[返信](#返信) を見る |
 | `actions` | [アクション](#アクション)のとおり | 変化の種類ごとのアクション |
+| `round_limits` | `10 / 10 / 5 / 10 / 20` | PR ごとの worker の push 回数上限。達すると item で知らせる。[ラウンド上限](#ラウンド上限) を見る |
 | `worker_models` | 引き継ぎ | worker に渡すモデルと `effort` の上書き（全体またはイベント種類ごと）。[worker のモデル設定](#worker-のモデル設定) を見る |
 | `max_parallel_workers` | 2 | 同時に動かす worker の数 |
 | `quiet_minutes` | 15 | PR の head と base がこの分数だけ動かなかったあとで、はじめてその PR の変化でエージェントを起こす。`0` ならすぐに起こす |
@@ -253,7 +286,7 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 }
 ```
 
-期限が切れた hold は、`"kind": "hold_expired"`、`"action": "notify"` で、`pr` がなく、`"hold": {"repo", "target", "until", "held_at"}` を持つイベントになる。
+期限が切れた hold は、`"kind": "hold_expired"`、`"action": "notify"` で、`pr` がなく、`"hold": {"repo", "target", "until", "held_at"}` を持つイベントになる。ラウンド上限に達した通知は、`"kind": "limit_reached"`、`"action": "notify"`、`pr`、`"detail": {"bucket", "count", "limit", "head_sha", "blocked_kinds", "blocked_comments"?}` を持つイベントになる。
 
 `<bot home>/bot.json` があるか `--agent` を渡したとき、worker を起こす各イベント（`pr` があり `action` が `notify` 以外のもの）には、`worker_model`（`{"agent", "model", "effort", "source"}`）と `worker_start_args`（`["--agent", "claude", "--model", "...", "--effort", "..."]` のようなリスト）も入る。`hold_expired` と `notify` のイベントには入らない。`state.py next` も同じ2つの項目を出力するが、`workers.json` には保存しない。
 
@@ -268,13 +301,14 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 | `seen.json` | precheck だけ | open な PR ごとの、最後の mergeable の状態、head コミットで伝えた CI 失敗、見たコメント |
 | `heads.json` | precheck だけ | open な PR ごとの head コミット、ベースブランチ、ベースのコミットと、precheck がそれらの変化を最後に見た時刻。precheck は `pending.json` より先に書く |
 | `holds.json` | `state.py hold` と `release`。期限が切れた hold は `route` が外す | hold と、それぞれの終わりの時刻 |
-| `workers.json` | `state.py` だけ | worker のある PR ごとに1件。`queued` か `running`、そのイベント、item、dispatch |
+| `workers.json` | `state.py` だけ | worker のある PR ごとに1件。`queued` か `running`、そのイベント、item、dispatch、`start_head_sha` |
+| `rounds.json` | `state.py` と precheck | PR ごとのバケット別 push 回数、`total`、`last_worker_head_sha`、`limit_notified`、未確定の `pending_round` |
 | `pending.json` | precheck | 1回分のイベント。エージェントを待つ |
 | `processing.json` | `state.py claim` | エージェントが扱っているイベント |
 | `stop.json` | precheck | 止まった理由と、エージェントが伝えたかどうか |
-| `state.lock` | `state.py` | `workers.json` や `holds.json` を変える `state.py` のコマンドを1つずつ動かすためのロック |
+| `state.lock` | `state.py` と precheck | `workers.json`、`holds.json`、`rounds.json` の更新を直列化するロック |
 
-worker が終わらずに止まったときは、`python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N>` で枠を空ける。
+worker が終わったら、`python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N> --head-sha <ending head sha>` で結果を記録して枠を空ける（`--head-sha` は worker が SHA を報告せず異常終了したときだけ省く）。
 
 ## テスト
 

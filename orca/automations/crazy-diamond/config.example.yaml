@@ -46,6 +46,17 @@ max_parallel_workers: 2         # Workers running at once, one per PR
 quiet_minutes: 15               # Wake a PR's worker only after its head and base have not moved for this long. 0: at once
 state_dir: "state/crazy-diamond"  # Relative to the bot's home
 
+# round_limits:                   # Optional. Max worker pushes per PR before Needs you on the PR's item.
+#   conflict: 10                  # Default: 10
+#   ci_failed: 10                 # Default: 10
+#   comment:
+#     machine: 5                  # GitHub Bot accounts (default: 5)
+#     human: 10                   # Everyone else (default: 10)
+#     overrides:                  # Independent per-author quotas (normalized login, [bot] stripped)
+#       alice: 2
+#       review-bot: 3
+#   total: 20                     # Default: 20 (stops all worker-starting events for the PR)
+
 # worker_models:                  # Optional. Omit to inherit bot, _orca, or agent defaults.
 #   default:                      # Optional. Automation-wide override (<agent>: { model, effort }).
 #     claude:

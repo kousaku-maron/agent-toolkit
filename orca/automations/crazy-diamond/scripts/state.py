@@ -7,7 +7,9 @@
     state.py [--home DIR] next [--agent ID]                        starts the oldest queued PR that is not held
                                                                   or moving, if a slot is free
     state.py [--home DIR] started <pr key> --item N --dispatch D  records a running worker's item and dispatch
-    state.py [--home DIR] done <pr key>                           deletes the PR's worker record, frees its slot
+    state.py [--home DIR] done <pr key> [--head-sha <sha>]      records worker outcome, deletes record, frees slot
+    state.py [--home DIR] reset-rounds <pr key> [--bucket <bucket>]
+                                                                  resets all round counts or one bucket for the PR
     state.py [--home DIR] hold <OWNER/REPO> <target> --for <n>m|h|d
                                                                   no worker starts on matching PRs until then;
                                                                   target is a PR number or a head branch glob;
@@ -51,6 +53,10 @@ def emit(data):
 
 def read_holds(state):
     return (crazy_diamond.read_json(state.holds) or {}).get("holds") or {}
+
+
+def read_rounds(state):
+    return (crazy_diamond.read_json(state.rounds) or {}).get("prs") or {}
 
 
 def route(state, key):
@@ -105,12 +111,24 @@ def next_worker(cfg, state, home, agent=None):
         print(f"all {cfg.max_parallel_workers} worker slots are busy; {len(queued)} queued", file=sys.stderr)
         return 1
     heads = (crazy_diamond.read_json(state.heads) or {}).get("prs") or {}
-    holds, now = read_holds(state), crazy_diamond.utcnow()
-    reasons = {k: crazy_diamond.blocked(cfg, k, workers[k]["head_ref"], heads.get(k), holds, now) for k in queued}
+    holds, rounds_prs, now = read_holds(state), read_rounds(state), crazy_diamond.utcnow()
+    reasons = {}
+    for k in queued:
+        reason = crazy_diamond.blocked(cfg, k, workers[k]["head_ref"], heads.get(k), holds, now)
+        if reason is None:
+            total = crazy_diamond.bucket_count((rounds_prs.get(k) or {}).get("rounds") or {}, "total")
+            if total >= cfg.round_limits.total:
+                reason = f"limited: total {total}/{cfg.round_limits.total}"
+        reasons[k] = reason
     ready = [k for k in queued if reasons[k] is None]
     if not ready:
         held = sum(1 for r in reasons.values() if r.startswith("held:"))
-        print(f"{len(queued)} queued, none can start: {held} held, {len(queued) - held} moving", file=sys.stderr)
+        limited = sum(1 for r in reasons.values() if r.startswith("limited:"))
+        moving = len(queued) - held - limited
+        msg = f"{len(queued)} queued, none can start: {held} held, {moving} moving"
+        if limited:
+            msg += f", {limited} limited"
+        print(msg, file=sys.stderr)
         return 1
     key = ready[0]
     event_kinds = tuple(e["kind"] for e in workers[key]["events"])
@@ -119,9 +137,11 @@ def next_worker(cfg, state, home, agent=None):
     except crazy_diamond.ConfigError as e:
         print(e, file=sys.stderr)
         raise SystemExit(10) from None
-    workers[key].update(state=crazy_diamond.RUNNING, started_at=now.isoformat())
-    crazy_diamond.write_json(state.workers, workers)
     head = heads.get(key) or {}
+    first_ev_sha = ((workers[key].get("events") or [{}])[0].get("pr") or {}).get("head_sha")
+    start_head_sha = head.get("head_sha") or first_ev_sha
+    workers[key].update(state=crazy_diamond.RUNNING, started_at=now.isoformat(), start_head_sha=start_head_sha)
+    crazy_diamond.write_json(state.workers, workers)
     return emit(dict(workers[key], key=key,
                      **{k: head[k] for k in ("head_sha", "base_ref", "base_sha") if k in head},
                      **worker_launch))
@@ -138,14 +158,33 @@ def started(state, args):
     return emit({"key": args[0], "item": record["item"], "dispatch": record["dispatch"]})
 
 
-def done(state, key):
+def done(cfg, state, key, end_head_sha=None):
     workers = crazy_diamond.read_json(state.workers, {}) or {}
     record = workers.pop(key, None)
     if record is None:
         print(f"{key} has no worker record", file=sys.stderr)
         return 1
+    buckets = set()
+    for ev in record.get("events") or []:
+        buckets |= crazy_diamond.event_buckets(cfg.round_limits, ev)
+    start_head_sha = record.get("start_head_sha") or (
+        ((record.get("events") or [{}])[0].get("pr") or {}).get("head_sha")
+    )
+    rounds_prs = read_rounds(state)
+    rounds_prs[key] = crazy_diamond.record_worker_completion(
+        rounds_prs.get(key), start_head_sha, end_head_sha, buckets
+    )
+    crazy_diamond.write_json(state.rounds, {"prs": rounds_prs})
     crazy_diamond.write_json(state.workers, workers)
     return emit({"key": key, "item": record.get("item")})
+
+
+def reset_rounds(state, pr_key, bucket=None):
+    rounds_prs = read_rounds(state)
+    updated = crazy_diamond.reset_round_entry(rounds_prs.get(pr_key), bucket)
+    rounds_prs[pr_key] = updated
+    crazy_diamond.write_json(state.rounds, {"prs": rounds_prs})
+    return emit({"key": pr_key, "bucket": bucket or "all", "rounds": updated["rounds"]})
 
 
 def hold_args(args):
@@ -253,9 +292,33 @@ def main(argv):
             return crazy_diamond.usage_exit(USAGE)
         with crazy_diamond.locked(state):
             return started(state, args)
-    if cmd == "done" and len(args) == 1:
+    if cmd == "done":
+        if len(args) == 1:
+            pr_key, head_sha = args[0], None
+        elif len(args) == 3 and args[1] == "--head-sha" and args[2].strip():
+            pr_key, head_sha = args[0], args[2].strip()
+        else:
+            return crazy_diamond.usage_exit("usage: state.py done <pr key> [--head-sha <sha>]")
+        cfg = load_config(home)
+        state = crazy_diamond.State(cfg.state_dir)
         with crazy_diamond.locked(state):
-            return done(state, args[0])
+            return done(cfg, state, pr_key, end_head_sha=head_sha)
+    if cmd == "reset-rounds":
+        if len(args) == 1:
+            pr_key, bucket = args[0], None
+        elif len(args) == 3 and args[1] == "--bucket":
+            pr_key = args[0]
+            bucket = crazy_diamond.parse_bucket(args[2])
+            if bucket is None:
+                return crazy_diamond.usage_exit(
+                    "usage: state.py reset-rounds <OWNER/REPO#N> [--bucket <bucket>]; invalid bucket"
+                )
+        else:
+            return crazy_diamond.usage_exit("usage: state.py reset-rounds <OWNER/REPO#N> [--bucket <bucket>]")
+        if not re.fullmatch(rf"{crazy_diamond.REPO_RE}#[0-9]+", pr_key):
+            return crazy_diamond.usage_exit("usage: state.py reset-rounds <OWNER/REPO#N> [--bucket <bucket>]")
+        with crazy_diamond.locked(state):
+            return reset_rounds(state, pr_key, bucket=bucket)
     if cmd == "release" and len(args) == 2:
         target = hold_args(args)
         if not target:

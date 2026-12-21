@@ -91,11 +91,13 @@ def expired_holds(holds, now):
             for hid, hold in sorted(holds.items()) if crazy_diamond.parse_iso(hold["until"]) <= now]
 
 
-def plan(cfg, viewer, seen_prs, prs, blocked=frozenset()):
-    """(events, new seen prs) from the last seen state and the PRs the search returned. A PR key in blocked
-    fires nothing and leaves what would have fired unrecorded. Pure: no I/O."""
+def plan(cfg, viewer, seen_prs, prs, blocked=frozenset(), round_limits=None, rounds_prs=None):
+    """(events, new seen prs, new limit notifications) from the last seen state and the PRs the search returned.
+    A PR key in blocked fires nothing and leaves what would have fired unrecorded. Pure: no I/O."""
+    round_limits = round_limits if round_limits is not None else cfg.round_limits
+    rounds_prs = rounds_prs or {}
     me = crazy_diamond.norm_login(viewer)
-    events, new_seen = [], {}
+    events, new_seen, new_notified = [], {}, {}
     for pr in prs:
         prev = seen_prs.get(pr.key) or {}
         found = []
@@ -137,12 +139,147 @@ def plan(cfg, viewer, seen_prs, prs, blocked=frozenset()):
                 mergeable = prev.get("mergeable", "UNKNOWN")
             failing, comments = [], prev_comments
         elif not excluded:
-            events += [event(pr, kind, cfg.actions[kind], disc, detail) for kind, disc, detail in found
-                       if cfg.actions[kind] != crazy_diamond.IGNORE]
+            round_entry = rounds_prs.get(pr.key) or {}
+            rounds = round_entry.get("rounds") or crazy_diamond.empty_round_counts()
+            notified = round_entry.get("limit_notified") or {}
+            pr_new_notified = {}
+            worker_found = [item for item in found
+                            if cfg.actions[item[0]] not in (crazy_diamond.IGNORE, crazy_diamond.NOTIFY)]
+            total_count = crazy_diamond.bucket_count(rounds, "total")
+            if worker_found and total_count >= round_limits.total:
+                blocked_kinds = []
+                for kind, disc, detail in found:
+                    action = cfg.actions[kind]
+                    if action == crazy_diamond.IGNORE:
+                        continue
+                    if action == crazy_diamond.NOTIFY:
+                        events.append(event(pr, kind, action, disc, detail))
+                        continue
+                    blocked_kinds.append(kind)
+                    if kind == "conflict":
+                        mergeable = prev.get("mergeable", "UNKNOWN")
+                    elif kind == "ci_failed":
+                        failing = []
+                    elif kind == "comment":
+                        for t in detail["comments"]:
+                            if t["id"] in prev_comments:
+                                comments[t["id"]] = prev_comments[t["id"]]
+                            else:
+                                comments.pop(t["id"], None)
+                if "total" not in notified:
+                    events.append(event(
+                        pr,
+                        "limit_reached",
+                        crazy_diamond.NOTIFY,
+                        f"total:{pr.head_sha}",
+                        {
+                            "bucket": "total",
+                            "count": total_count,
+                            "limit": round_limits.total,
+                            "head_sha": pr.head_sha,
+                            "blocked_kinds": sorted(blocked_kinds),
+                        },
+                    ))
+                    pr_new_notified["total"] = pr.head_sha
+            else:
+                for kind, disc, detail in found:
+                    action = cfg.actions[kind]
+                    if action == crazy_diamond.IGNORE:
+                        continue
+                    if action == crazy_diamond.NOTIFY:
+                        events.append(event(pr, kind, action, disc, detail))
+                        continue
+                    if kind == "conflict":
+                        count = crazy_diamond.bucket_count(rounds, "conflict")
+                        limit = round_limits.limit_for("conflict")
+                        if limit is not None and count >= limit:
+                            mergeable = prev.get("mergeable", "UNKNOWN")
+                            if "conflict" not in notified and "conflict" not in pr_new_notified:
+                                events.append(event(
+                                    pr,
+                                    "limit_reached",
+                                    crazy_diamond.NOTIFY,
+                                    f"conflict:{pr.head_sha}",
+                                    {
+                                        "bucket": "conflict",
+                                        "count": count,
+                                        "limit": limit,
+                                        "head_sha": pr.head_sha,
+                                        "blocked_kinds": ["conflict"],
+                                    },
+                                ))
+                                pr_new_notified["conflict"] = pr.head_sha
+                        else:
+                            events.append(event(pr, kind, action, disc, detail))
+                    elif kind == "ci_failed":
+                        count = crazy_diamond.bucket_count(rounds, "ci_failed")
+                        limit = round_limits.limit_for("ci_failed")
+                        if limit is not None and count >= limit:
+                            failing = []
+                            if "ci_failed" not in notified and "ci_failed" not in pr_new_notified:
+                                events.append(event(
+                                    pr,
+                                    "limit_reached",
+                                    crazy_diamond.NOTIFY,
+                                    f"ci_failed:{pr.head_sha}",
+                                    {
+                                        "bucket": "ci_failed",
+                                        "count": count,
+                                        "limit": limit,
+                                        "head_sha": pr.head_sha,
+                                        "blocked_kinds": ["ci_failed"],
+                                    },
+                                ))
+                                pr_new_notified["ci_failed"] = pr.head_sha
+                        else:
+                            events.append(event(pr, kind, action, disc, detail))
+                    elif kind == "comment":
+                        allowed_targets, blocked_by_bucket = [], {}
+                        for t in detail["comments"]:
+                            bucket = crazy_diamond.comment_bucket(round_limits, t["author"], t["class"])
+                            count = crazy_diamond.bucket_count(rounds, bucket)
+                            limit = round_limits.limit_for(bucket)
+                            if limit is not None and count >= limit:
+                                blocked_by_bucket.setdefault(bucket, []).append(t)
+                                if t["id"] in prev_comments:
+                                    comments[t["id"]] = prev_comments[t["id"]]
+                                else:
+                                    comments.pop(t["id"], None)
+                            else:
+                                allowed_targets.append(t)
+                        if allowed_targets:
+                            digest = hashlib.sha1(
+                                ",".join(f"{t['id']}@{t['updated_at']}" for t in allowed_targets).encode()
+                            ).hexdigest()
+                            events.append(event(pr, "comment", action, digest[:12], {"comments": allowed_targets}))
+                        for bucket, b_targets in sorted(blocked_by_bucket.items()):
+                            if bucket not in notified and bucket not in pr_new_notified:
+                                count = crazy_diamond.bucket_count(rounds, bucket)
+                                limit = round_limits.limit_for(bucket)
+                                events.append(event(
+                                    pr,
+                                    "limit_reached",
+                                    crazy_diamond.NOTIFY,
+                                    f"{bucket}:{pr.head_sha}",
+                                    {
+                                        "bucket": bucket,
+                                        "count": count,
+                                        "limit": limit,
+                                        "head_sha": pr.head_sha,
+                                        "blocked_kinds": ["comment"],
+                                        "blocked_comments": [
+                                            {"id": t["id"], "author": t["author"], "class": t["class"], "url": t["url"]}
+                                            for t in b_targets
+                                        ],
+                                    },
+                                ))
+                                pr_new_notified[bucket] = pr.head_sha
+            if pr_new_notified:
+                new_notified[pr.key] = pr_new_notified
         new_seen[pr.key] = {"url": pr.url, "title": pr.title, "head_sha": pr.head_sha, "mergeable": mergeable,
                             "ci": {"sha": pr.head_sha, "reported": sorted(reported | set(failing))},
                             "comments": comments}
-    return events, new_seen
+    return events, new_seen, new_notified
 
 
 def add_replies(replies, events):
@@ -240,13 +377,32 @@ def run(cfg, state, home, agent=None):
         heads = track_heads(prev_heads, prs, now)
         holds = (crazy_diamond.read_json(state.holds) or {}).get("holds") or {}
         if seen is None:
-            _, new_seen = plan(cfg, data["viewer"]["login"], {}, prs)
+            _, new_seen, _ = plan(cfg, data["viewer"]["login"], {}, prs)
             write_heads(state, heads, new_seen)
             crazy_diamond.write_json(state.seen, {"baseline_at": now.isoformat(), "prs": new_seen})
             print(f"baseline: recorded {len(new_seen)} PRs; only changes from now on wake the agent")
             return 1
+        with crazy_diamond.locked(state):
+            workers_now = crazy_diamond.read_json(state.workers, {}) or {}
+            rounds_now = (crazy_diamond.read_json(state.rounds) or {}).get("prs") or {}
+            reconciled_snapshot = {
+                pr.key: crazy_diamond.reconcile_rounds_for_pr(
+                    rounds_now.get(pr.key),
+                    pr.head_sha,
+                    (workers_now.get(pr.key) or {}).get("state") == crazy_diamond.RUNNING,
+                )[0]
+                for pr in prs
+            }
         blocked = {pr.key for pr in prs if crazy_diamond.blocked(cfg, pr.key, pr.head_ref, heads[pr.key], holds, now)}
-        events, new_seen = plan(cfg, data["viewer"]["login"], seen.get("prs") or {}, prs, blocked)
+        events, new_seen, new_notified = plan(
+            cfg,
+            data["viewer"]["login"],
+            seen.get("prs") or {},
+            prs,
+            blocked,
+            round_limits=cfg.round_limits,
+            rounds_prs=reconciled_snapshot,
+        )
         add_replies(cfg.replies, events)
         confirm_missing(cfg, seen.get("prs") or {}, new_seen)
     except crazy_diamond.GhError as e:
@@ -254,15 +410,67 @@ def run(cfg, state, home, agent=None):
     heads = {**prev_heads, **heads}  # a PR the search missed that is still open keeps its entry
     events += expired_holds(holds, now)
 
+    with crazy_diamond.locked(state):
+        raw_workers = crazy_diamond.read_json(state.workers, {}) or {}
+        rounds_prs = (crazy_diamond.read_json(state.rounds) or {}).get("prs") or {}
+        reconciled_prs = dict(rounds_prs)
+        reconcile_actions = {}
+        for pr in prs:
+            is_running = (raw_workers.get(pr.key) or {}).get("state") == crazy_diamond.RUNNING
+            updated, reason = crazy_diamond.reconcile_rounds_for_pr(rounds_prs.get(pr.key), pr.head_sha, is_running)
+            reconciled_prs[pr.key] = updated
+            reconcile_actions[pr.key] = reason
+        dropped_limit_events = set()
+        for pr_key, bucket_map in new_notified.items():
+            entry = reconciled_prs.get(pr_key)
+            if not entry or reconcile_actions.get(pr_key) == "auto_reset":
+                dropped_limit_events.update((pr_key, bucket) for bucket in bucket_map)
+                continue
+            rounds = entry.get("rounds") or {}
+            notified = entry.setdefault("limit_notified", {})
+            for bucket, head_sha in bucket_map.items():
+                limit = cfg.round_limits.limit_for(bucket)
+                count = crazy_diamond.bucket_count(rounds, bucket)
+                if limit is not None and count >= limit:
+                    notified[bucket] = head_sha
+                else:
+                    dropped_limit_events.add((pr_key, bucket))
+        reconciled_prs = {k: v for k, v in reconciled_prs.items() if k in new_seen}
+        crazy_diamond.write_json(state.rounds, {"prs": reconciled_prs})
+        workers = crazy_diamond.live_workers(raw_workers, new_seen)
+
+    if dropped_limit_events:
+        events = [
+            ev for ev in events
+            if not (
+                ev.get("kind") == "limit_reached"
+                and ((ev.get("pr") or {}).get("key"), (ev.get("detail") or {}).get("bucket")) in dropped_limit_events
+            )
+        ]
+
     stale = (crazy_diamond.read_json(state.pending) or {}).get("events", [])
     keys = {e["key"] for e in events}
-    events = [e for e in stale if e["key"] not in keys] + events
 
-    workers = crazy_diamond.live_workers(crazy_diamond.read_json(state.workers, {}) or {}, new_seen)
+    def keep_stale(ev):
+        if ev["key"] in keys:
+            return False
+        if ev.get("kind") == "limit_reached":
+            pr_key = (ev.get("pr") or {}).get("key")
+            bucket = (ev.get("detail") or {}).get("bucket")
+            notified = (reconciled_prs.get(pr_key) or {}).get("limit_notified") or {}
+            return bool(pr_key and bucket and bucket in notified)
+        return True
+
+    events = [e for e in stale if keep_stale(e)] + events
+
     running = sum(1 for r in workers.values() if r.get("state") == crazy_diamond.RUNNING)
     queued = {k: r for k, r in workers.items() if r.get("state") == crazy_diamond.QUEUED}
-    ready = [k for k, r in queued.items()
-             if not crazy_diamond.blocked(cfg, k, r["head_ref"], heads.get(k), holds, now)]
+    ready = [
+        k for k, r in queued.items()
+        if not crazy_diamond.blocked(cfg, k, r["head_ref"], heads.get(k), holds, now)
+        and crazy_diamond.bucket_count((reconciled_prs.get(k) or {}).get("rounds") or {}, "total")
+        < cfg.round_limits.total
+    ]
     startable = min(len(ready), max(0, cfg.max_parallel_workers - running))
     seen = dict(seen, prs=new_seen)
     # heads.json first: a crash before seen.json must not leave state.py next gating on an older moved_at

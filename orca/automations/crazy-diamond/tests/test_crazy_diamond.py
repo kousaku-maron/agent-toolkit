@@ -850,6 +850,28 @@ class ExampleConfig(unittest.TestCase):
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 1, block + r.stderr)
 
+    def test_the_round_limits_examples_in_the_docs_parse(self):
+        with open(os.path.join(AUTOMATION, "config.example.yaml")) as f:
+            example = f.read()
+        commented = example.split("\n# round_limits:", 1)[1].split("\n\n", 1)[0]
+        uncommented = "round_limits:" + "\n".join(line[2:] for line in commented.splitlines())
+        blocks = [uncommented]
+        for readme in ("README.md", "README.ja.md"):
+            with open(os.path.join(AUTOMATION, readme)) as f:
+                text = f.read()
+            blocks.append(text.split("```yaml\nround_limits:", 1)[1].split("```", 1)[0].join(["round_limits:", ""]))
+        for block in blocks:
+            bot = tempfile.mkdtemp(prefix="crazy-diamond-bot.")
+            self.addCleanup(shutil.rmtree, bot)
+            os.makedirs(os.path.join(bot, "config", "automations"))
+            with open(os.path.join(bot, "config", "automations", "crazy-diamond.yaml"), "w") as f:
+                f.write(f"repositories:\n  - {REPO}\n{block}\n")
+            self.assertIn("overrides:", block)
+            self.assertIn("total:", block)
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "state.py"), "--home", bot, "next"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1, block + r.stderr)
+
 
 class WorkerModelsTests(unittest.TestCase):
 
@@ -1277,6 +1299,433 @@ class WorkerModelsTests(unittest.TestCase):
                 {"repositories": [REPO], "worker_models": {"default": {"": {"model": "m"}}}},
                 self.home,
             )
+
+
+class RoundLimitsTests(BotHome):
+    def setUp(self):
+        super().setUp()
+        shutil.rmtree(self.state)
+        self.write_fixture({"viewer": "owner", "repos": [REPO, OTHER_REPO], "prs": [pr_node(1), pr_node(2)]})
+        r = self.precheck()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("baseline: recorded 2 PRs", r.stdout)
+
+    def write_raw_config(self, text):
+        os.makedirs(os.path.join(self.home, "config", "automations"), exist_ok=True)
+        with open(os.path.join(self.home, "config", "automations", "crazy-diamond.yaml"), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def start_one(self):
+        r = self.run_script("state.py", "next")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rec = json.loads(r.stdout)
+        ok = self.run_script("state.py", "started", rec["key"], "--item", "1", "--dispatch", "ctx_1")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        return rec
+
+    def test_defaults_custom_values_and_bot_normalization(self):
+        sys.path.insert(0, SCRIPTS)
+        import crazy_diamond
+        cfg = crazy_diamond.parse_config({"repositories": [REPO]}, self.home)
+        self.assertEqual(
+            (cfg.round_limits.conflict, cfg.round_limits.ci_failed, cfg.round_limits.comment_machine,
+             cfg.round_limits.comment_human, cfg.round_limits.comment_overrides, cfg.round_limits.total),
+            (10, 10, 5, 10, {}, 20),
+        )
+        custom = crazy_diamond.parse_config({
+            "repositories": [REPO],
+            "round_limits": {
+                "conflict": "3",
+                "ci_failed": 4,
+                "comment": {
+                    "machine": "2",
+                    "human": 6,
+                    "overrides": {"Alice": "1", "review-bot[bot]": 3},
+                },
+                "total": "9",
+            },
+        }, self.home)
+        self.assertEqual(custom.round_limits.conflict, 3)
+        self.assertEqual(custom.round_limits.ci_failed, 4)
+        self.assertEqual(custom.round_limits.comment_machine, 2)
+        self.assertEqual(custom.round_limits.comment_human, 6)
+        self.assertEqual(custom.round_limits.comment_overrides, {"alice": 1, "review-bot": 3})
+        self.assertEqual(custom.round_limits.total, 9)
+
+        empty_overrides = crazy_diamond.parse_config({
+            "repositories": [REPO],
+            "round_limits": {"comment": {"overrides": None}},
+        }, self.home)
+        self.assertEqual(empty_overrides.round_limits.comment_overrides, {})
+
+    def test_validation_errors_exit_10(self):
+        bad_yaml = [
+            f"repositories:\n  - {REPO}\nround_limits: nope\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  unknown: 1\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  conflict: 0\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  conflict: -2\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  conflict: 1.5\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  conflict: true\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  conflict: false\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  conflict: abc\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  conflict:\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  conflict: \"\"\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  conflict: \" 2 \"\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  total: 0\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  comment: nope\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  comment:\n    extra: 1\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  comment:\n    machine: 0\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  comment:\n    human:\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  comment:\n    overrides: nope\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  comment:\n    overrides:\n      \"bad user\": 2\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  comment:\n    overrides:\n      alice: 0\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  comment:\n    overrides:\n      foo: 1\n      foo[bot]: 2\n",
+            f"repositories:\n  - {REPO}\nround_limits:\n  comment:\n    overrides:\n      Alice: 1\n      alice: 2\n",
+        ]
+        for text in bad_yaml:
+            with self.subTest(text):
+                self.write_raw_config(text)
+                r = self.precheck()
+                self.assertEqual(r.returncode, 10, (text, r.stdout, r.stderr))
+                self.assertIn("stopped (10 config)", r.stdout)
+
+        sys.path.insert(0, SCRIPTS)
+        import crazy_diamond
+        for bad_data in (
+            {"repositories": [REPO], "round_limits": {"conflict": True}},
+            {"repositories": [REPO], "round_limits": {"conflict": False}},
+            {"repositories": [REPO], "round_limits": {"conflict": 1.5}},
+            {"repositories": [REPO], "round_limits": {"conflict": 0}},
+            {"repositories": [REPO], "round_limits": {"conflict": -1}},
+            {"repositories": [REPO], "round_limits": {"conflict": None}},
+            {"repositories": [REPO], "round_limits": {"comment": {"overrides": {"": 2}}}},
+        ):
+            with self.subTest(bad_data), self.assertRaises(crazy_diamond.ConfigError):
+                crazy_diamond.parse_config(bad_data, self.home)
+
+    def test_push_vs_no_push_bundled_and_duplicate_bucket_counting(self):
+        self.set_prs(pr_node(1, sha="sha1", checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        rec = self.start_one()
+        self.assertEqual(rec["start_head_sha"], "sha1")
+
+        # No push: count stays 0, last_worker_head_sha recorded
+        done = self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), {"key": f"{REPO}#1", "item": 1})
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertEqual(entry["rounds"]["ci_failed"], 0)
+        self.assertEqual(entry["rounds"]["total"], 0)
+        self.assertEqual(entry["last_worker_head_sha"], "sha1")
+
+        # Bundled multi-event + two comments of the same human bucket -> each unique bucket +1 and total +1
+        self.set_prs(pr_node(1, sha="sha1", checks=[check("lint"), check("test")],
+                             comments=[comment("C1", author="bob"), comment("C2", author="carol")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        done = self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha2")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertEqual(entry["rounds"], {
+            "conflict": 0, "ci_failed": 1, "comment_machine": 0,
+            "comment_human": 1, "comment_authors": {}, "total": 1,
+        })
+        self.assertEqual(entry["last_worker_head_sha"], "sha2")
+
+        # Duplicate ci_failed events in one worker record still increment ci_failed by +1 only
+        self.set_prs(pr_node(1, sha="sha2", checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        self.set_prs(pr_node(1, sha="sha2", checks=[check("lint"), check("build")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha3")
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertEqual(entry["rounds"]["ci_failed"], 2)
+        self.assertEqual(entry["rounds"]["total"], 2)
+
+        # Bad --head-sha usage exits 2
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1", "--head-sha").returncode, 2)
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "").returncode, 2)
+
+    def test_done_without_head_sha_resolves_pending_round_on_next_precheck(self):
+        # Push case
+        self.set_prs(pr_node(1, sha="sha1", checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1").returncode, 0)
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertIn("pending_round", entry)
+        self.assertEqual(entry["rounds"]["total"], 0)
+
+        self.set_prs(pr_node(1, sha="sha2"), pr_node(2))
+        self.assert_quiet()
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertNotIn("pending_round", entry)
+        self.assertEqual(entry["rounds"]["ci_failed"], 1)
+        self.assertEqual(entry["rounds"]["total"], 1)
+        self.assertEqual(entry["last_worker_head_sha"], "sha2")
+
+        # No-push case
+        self.set_prs(pr_node(1, sha="sha2", mergeable="CONFLICTING"), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1").returncode, 0)
+        self.set_prs(pr_node(1, sha="sha2", mergeable="CONFLICTING"), pr_node(2))
+        self.assert_quiet()
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertNotIn("pending_round", entry)
+        self.assertEqual(entry["rounds"]["conflict"], 0)
+        self.assertEqual(entry["rounds"]["total"], 1)
+        self.assertEqual(entry["last_worker_head_sha"], "sha2")
+
+    def test_independent_override_quotas_and_partial_comment_blocking(self):
+        with open(os.path.join(self.home, "bot.json"), "w", encoding="utf-8") as f:
+            json.dump({"agent": "claude"}, f)
+        self.write_config(dict(base_config(), round_limits={
+            "comment": {"machine": "5", "human": "10", "overrides": {"alice": "2", "review-bot": "1"}},
+            "total": "20",
+        }))
+
+        # Push 1 for alice
+        self.set_prs(pr_node(1, sha="sha1", comments=[comment("C1", author="alice")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha2").returncode, 0)
+
+        # Push 2 for alice (hits 2/2)
+        self.set_prs(pr_node(1, sha="sha2", comments=[comment("C1", author="alice"), comment("C2", author="alice")]),
+                     pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha3").returncode, 0)
+
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertEqual(entry["rounds"]["comment_authors"], {"alice": 2})
+        self.assertEqual(entry["rounds"]["comment_human"], 0)
+        self.assertEqual(entry["rounds"]["comment_machine"], 0)
+        self.assertEqual(entry["rounds"]["total"], 2)
+
+        # review-bot[bot] counts only against comment_authors["review-bot"]
+        self.set_prs(pr_node(1, sha="sha3", comments=[
+            comment("C1", author="alice"),
+            comment("C2", author="alice"),
+            comment("RB1", author="review-bot[bot]", bot=True),
+        ]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha4").returncode, 0)
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertEqual(entry["rounds"]["comment_authors"], {"alice": 2, "review-bot": 1})
+        self.assertEqual(entry["rounds"]["comment_machine"], 0)
+        self.assertEqual(entry["rounds"]["total"], 3)
+
+        # Now alice comments + bob comments + ci_failed in one tick:
+        # alice is blocked & emitted as limit_reached (without worker_model/worker_start_args),
+        # bob & ci_failed still emit as worker events.
+        calls_before = len(self.calls())
+        self.set_prs(pr_node(1, sha="sha4", checks=[check("lint")], comments=[
+            comment("C1", author="alice"),
+            comment("C2", author="alice"),
+            comment("RB1", author="review-bot[bot]", bot=True),
+            comment("C3", author="alice"),
+            comment("C4", author="bob"),
+        ]), pr_node(2))
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        claimed = json.loads(self.run_script("state.py", "claim").stdout)["events"]
+        by_kind = {e["kind"]: e for e in claimed}
+        self.assertEqual(sorted(by_kind), ["ci_failed", "comment", "limit_reached"])
+        self.assertEqual([c["id"] for c in by_kind["comment"]["detail"]["comments"]], ["C4"])
+        lr = by_kind["limit_reached"]
+        self.assertEqual(lr["action"], "notify")
+        self.assertNotIn("worker_model", lr)
+        self.assertNotIn("worker_start_args", lr)
+        self.assertEqual(lr["detail"]["bucket"], "comment.override:alice")
+        self.assertEqual(lr["detail"]["count"], 2)
+        self.assertEqual(lr["detail"]["limit"], 2)
+        self.assertEqual(lr["detail"]["blocked_kinds"], ["comment"])
+        self.assertEqual([c["id"] for c in lr["detail"]["blocked_comments"]], ["C3"])
+        route = json.loads(self.run_script("state.py", "route", lr["key"]).stdout)
+        self.assertEqual(route["to"], "owner")
+        self.run_script("state.py", "finish")
+        # Never calls gh to post comments (only the GraphQL search call happened)
+        self.assertEqual(len(self.calls()), calls_before + 1)
+        self.assertTrue(self.calls()[-1]["search"])
+
+        # Blocked comment stays unrecorded and is NOT re-notified on the next tick
+        self.assertNotIn("C3", self.state_file("seen.json")["prs"][f"{REPO}#1"]["comments"])
+        self.assert_quiet()
+
+        # Resetting alice lets C3 fire automatically
+        res = self.run_script("state.py", "reset-rounds", f"{REPO}#1", "--bucket", "comment.override:Alice")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout)["bucket"], "comment.override:alice")
+        [ev] = self.events()
+        self.assertEqual(ev["kind"], "comment")
+        self.assertEqual([c["id"] for c in ev["detail"]["comments"]], ["C3"])
+
+    def test_total_limit_blocks_worker_events_and_queued_next_but_allows_notify(self):
+        self.write_config(dict(base_config(), actions={"conflict": "notify"}, round_limits={"total": "1"}))
+        self.set_prs(pr_node(1, sha="sha1", checks=[check("lint")]), pr_node(2, sha="sha1", checks=[check("lint")]))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha2").returncode, 0)
+
+        # Now PR 1 is at total 1/1: conflict (notify) still emits, ci_failed & comment blocked with one total limit_reached
+        self.set_prs(pr_node(1, sha="sha2", mergeable="CONFLICTING", checks=[check("lint")],
+                             comments=[comment("C1", author="bob")]),
+                     pr_node(2, sha="sha1", checks=[check("lint")]))
+        evs = self.events()
+        by_kind = {e["kind"]: e for e in evs}
+        self.assertEqual(sorted(by_kind), ["conflict", "limit_reached"])
+        self.assertEqual(by_kind["conflict"]["action"], "notify")
+        self.assertEqual(by_kind["limit_reached"]["detail"]["bucket"], "total")
+        self.assertEqual(by_kind["limit_reached"]["detail"]["blocked_kinds"], ["ci_failed", "comment"])
+
+        # Queued PR hitting total limit is skipped by state.py next and excluded from startable
+        self.edit_state("rounds.json", lambda d: d["prs"].update({f"{REPO}#2": {
+            "rounds": {"conflict": 0, "ci_failed": 1, "comment_machine": 0, "comment_human": 0,
+                       "comment_authors": {}, "total": 1},
+            "last_worker_head_sha": "sha1",
+            "limit_notified": {},
+        }}))
+        r = self.run_script("state.py", "next")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("1 queued, none can start: 0 held, 0 moving, 1 limited", r.stderr)
+        self.assert_quiet()
+
+    def test_external_push_auto_resets_even_in_quiet_minutes_but_not_while_running(self):
+        self.write_config(dict(base_config(), quiet_minutes="15", round_limits={"ci_failed": "1", "total": "5"}))
+        self.edit_state("heads.json", lambda h: [e.update(moved_at=minutes_ago(20)) for e in h["prs"].values()])
+
+        self.set_prs(pr_node(1, sha="sha1", checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha2").returncode, 0)
+
+        # Comments alone do not reset (settle PR 1 on sha2 first so it is past quiet_minutes)
+        self.set_prs(pr_node(1, sha="sha2"), pr_node(2))
+        self.assert_quiet()
+        self.edit_state("heads.json", lambda h: [e.update(moved_at=minutes_ago(20)) for e in h["prs"].values()])
+        self.set_prs(pr_node(1, sha="sha2", comments=[comment("C1", author="bob")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertEqual(entry["rounds"]["ci_failed"], 1)
+        self.assertEqual(entry["last_worker_head_sha"], "sha2")
+
+        # While a worker is running on PR 1, external push does NOT reset
+        self.start_one()
+        self.set_prs(pr_node(1, sha="sha3", checks=[check("lint")]), pr_node(2))
+        self.assert_quiet()
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertEqual(entry["rounds"]["ci_failed"], 1)
+        self.assertEqual(entry["last_worker_head_sha"], "sha2")
+
+        # Once worker finishes with no push, external push (sha3 != sha2) auto-resets even during quiet_minutes
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha2").returncode, 0)
+        self.set_prs(pr_node(1, sha="sha3", checks=[check("lint")]), pr_node(2))
+        self.assert_quiet()
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertEqual(entry["rounds"]["total"], 0)
+        self.assertEqual(entry["rounds"]["ci_failed"], 0)
+        self.assertEqual(entry["limit_notified"], {})
+        self.assertIsNone(entry["last_worker_head_sha"])
+
+    def test_reset_rounds_full_bucket_idempotent_and_validation(self):
+        # Idempotent on PR with no entry yet
+        r = self.run_script("state.py", "reset-rounds", f"{REPO}#99")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["bucket"], "all")
+
+        # Invalid arguments exit 2
+        for args in (
+            ("not-a-pr",),
+            (f"{REPO}#abc",),
+            (f"{REPO}#1", "--bucket"),
+            (f"{REPO}#1", "--bucket", "nope"),
+            (f"{REPO}#1", "--bucket", "comment.override:"),
+            (f"{REPO}#1", "--bucket", "comment.override:bad user"),
+            (f"{REPO}#1", "--extra"),
+        ):
+            self.assertEqual(self.run_script("state.py", "reset-rounds", *args).returncode, 2, args)
+
+        # Single-bucket reset preserves other buckets and last_worker_head_sha
+        seed = {
+            "rounds": {"conflict": 2, "ci_failed": 3, "comment_machine": 1, "comment_human": 4,
+                       "comment_authors": {"review-bot": 2}, "total": 12},
+            "last_worker_head_sha": "sha9",
+            "limit_notified": {"conflict": "sha9", "comment.override:review-bot": "sha9"},
+        }
+        self.edit_state("rounds.json", lambda d: d["prs"].update({f"{REPO}#1": seed}))
+
+        r = self.run_script("state.py", "reset-rounds", f"{REPO}#1", "--bucket", "comment.override:review-bot[bot]")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertEqual(entry["rounds"]["comment_authors"], {})
+        self.assertEqual(entry["rounds"]["conflict"], 2)
+        self.assertEqual(entry["rounds"]["total"], 12)
+        self.assertEqual(entry["last_worker_head_sha"], "sha9")
+        self.assertEqual(entry["limit_notified"], {"conflict": "sha9"})
+
+        # Full reset clears everything including last_worker_head_sha
+        r = self.run_script("state.py", "reset-rounds", f"{REPO}#1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertEqual(entry["rounds"]["total"], 0)
+        self.assertEqual(entry["limit_notified"], {})
+        self.assertIsNone(entry["last_worker_head_sha"])
+
+        # state.py show exposes rounds
+        shown = json.loads(self.run_script("state.py", "show").stdout)
+        self.assertIn("rounds", shown)
+        self.assertIn(f"{REPO}#1", shown["rounds"]["prs"])
+
+    def test_abnormal_exit_without_push_does_not_increment_or_loop(self):
+        self.set_prs(pr_node(1, sha="sha1", checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        done = self.run_script("state.py", "done", f"{REPO}#1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # Next precheck sees same sha1 and same failing check: no increment, no re-emit
+        self.assert_quiet()
+        entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
+        self.assertEqual(entry["rounds"]["ci_failed"], 0)
+        self.assertEqual(entry["rounds"]["total"], 0)
+        self.assertEqual(entry["last_worker_head_sha"], "sha1")
+
+    def test_stale_limit_reached_event_dropped_after_reset(self):
+        self.write_config(dict(base_config(), round_limits={"conflict": "1"}))
+        self.set_prs(pr_node(1, sha="sha1", mergeable="CONFLICTING"), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_one()
+        self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha2").returncode, 0)
+
+        self.set_prs(pr_node(1, sha="sha2", mergeable="MERGEABLE"), pr_node(2))
+        self.assert_quiet()
+        self.set_prs(pr_node(1, sha="sha2", mergeable="CONFLICTING"), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([e["kind"] for e in self.state_file("pending.json")["events"]], ["limit_reached"])
+
+        # Backdate pending.json so it's merged as stale, then reset conflict before next precheck
+        old = time.time() - 20 * 60
+        os.utime(os.path.join(self.state, "pending.json"), (old, old))
+        self.assertEqual(self.run_script("state.py", "reset-rounds", f"{REPO}#1", "--bucket", "conflict").returncode, 0)
+        evs = self.events()
+        self.assertEqual([e["kind"] for e in evs], ["conflict"])
 
 
 if __name__ == "__main__":
