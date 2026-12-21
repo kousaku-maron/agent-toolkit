@@ -82,6 +82,38 @@ replies:
 
 A posted reply ends with a hidden `<!-- crazy-diamond reply:<comment id> -->` mark, and the worker skips a post whose mark is already on the PR, so a retried worker does not post twice. Your own comments never wake a worker, so its posts do not either. The PR's Orca item lists the links of posted replies, and turns Needs you only for drafts and `needs_owner` comments.
 
+## Round limits
+
+`round_limits` in the config caps how many worker rounds that push a commit may run on one PR before crazy-diamond stops starting workers for that bucket and notifies you on the PR's Orca item (never on GitHub).
+
+```yaml
+round_limits:
+  conflict: 10
+  ci_failed: 10
+  comment:
+    machine: 5
+    human: 10
+    overrides:
+      alice: 2
+      review-bot: 3
+  total: 20
+```
+
+Omitted keys default to `10` (`conflict`), `10` (`ci_failed`), `5` (`comment.machine`), `10` (`comment.human`), and `20` (`total`), with no overrides. Every limit must be a whole number of 1 or more. Override keys are GitHub logins, lowercased with a trailing `[bot]` stripped; duplicates after normalization are rejected.
+
+- **Counting:** Only a worker run that moves the PR's head commit (`end_head_sha != start_head_sha`) counts. When a worker reports without pushing, no bucket increments and `last_worker_head_sha` is updated. When one worker handles several event kinds together, each unique bucket increments by 1 and `total` increments by 1. When `state.py done` is called without `--head-sha`, the run is stored as `pending_round` and resolved on the next precheck.
+- **Independent override quotas:** Comments from an author listed in `comment.overrides` count only against `comment.override:<login>`, not `comment.human` or `comment.machine`. If one author reaches their override limit while another author comments (or CI fails) on the same tick, only the limited author's comments are held back and reported as `limit_reached`; the remaining events still start a worker.
+- **What happens at the limit:** Blocked events stay unrecorded in `seen.json`, and the precheck emits one `limit_reached` event (`action: "notify"`, omitting `worker_model` and `worker_start_args`) per bucket until the bucket is reset. `total` stops all worker-starting events for the PR and also skips the PR in `state.py next`. Round limits do not apply to `notify` or `ignore` actions, and `limit_reached` is never emitted while a PR is excluded, held, or in `quiet_minutes`.
+- **Auto-reset on external push:** When the precheck sees a new `head_sha` that differs from `last_worker_head_sha` and no worker is running on the PR, all counts, `limit_notified`, and `last_worker_head_sha` reset automatically, even during `quiet_minutes`. Comments alone do not reset counts.
+- **Manual reset:**
+
+```bash
+python3 scripts/crazy-diamond/state.py --home . reset-rounds example-org/example-app#42
+python3 scripts/crazy-diamond/state.py --home . reset-rounds example-org/example-app#42 --bucket comment.override:alice
+```
+
+Resetting all buckets clears every count, `limit_notified`, and `last_worker_head_sha`. Passing `--bucket <bucket>` (`conflict`, `ci_failed`, `comment.machine`, `comment.human`, `comment.override:<login>`, or `total`) clears only that bucket and its `limit_notified` entry while preserving other buckets and `last_worker_head_sha`. The command is idempotent.
+
 ## Worker models
 
 `worker_models` in the config overrides the model and reasoning effort passed to each worker. Omit the whole section to inherit the bot, global, or agent default.
@@ -154,6 +186,7 @@ Edit `<bot home>/config/automations/crazy-diamond.yaml`. The comments in `config
 | `comment_authors` | everyone but you | Only comments from these logins count. `name[bot]` matches `name`, case does not matter, and your own comments never count |
 | `replies` | drafts only | Which comments count, and how a worker answers them. See [Replies](#replies) |
 | `actions` | as in [Actions](#actions) | The action for each kind of change |
+| `round_limits` | `10 / 10 / 5 / 10 / 20` | Max worker pushes per PR before notifying you on the PR's item. See [Round limits](#round-limits) |
 | `worker_models` | inherit | Optional model and effort overrides for workers, automation-wide or per event kind. See [Worker models](#worker-models) |
 | `max_parallel_workers` | 2 | Workers running at once |
 | `quiet_minutes` | 15 | A PR's changes wake the agent only after its head and base have not moved for this many minutes. `0` wakes it at once |
@@ -253,7 +286,7 @@ The precheck writes one event per change. `workers` tells the agent how many wor
 }
 ```
 
-A hold that ran out is an event with `"kind": "hold_expired"`, `"action": "notify"`, no `pr`, and `"hold": {"repo", "target", "until", "held_at"}`.
+A hold that ran out is an event with `"kind": "hold_expired"`, `"action": "notify"`, no `pr`, and `"hold": {"repo", "target", "until", "held_at"}`. A round limit reached is an event with `"kind": "limit_reached"`, `"action": "notify"`, `pr`, and `"detail": {"bucket", "count", "limit", "head_sha", "blocked_kinds", "blocked_comments"?}`.
 
 When `<bot home>/bot.json` exists or `--agent` is passed, each event that starts a worker (one with `pr` and an `action` other than `notify`) also carries `worker_model` (`{"agent", "model", "effort", "source"}`) and `worker_start_args` (a list such as `["--agent", "claude", "--model", "...", "--effort", "..."]`). `hold_expired` and `notify` events omit them. `state.py next` emits the same two fields for the worker it starts without storing them in `workers.json`.
 
@@ -268,13 +301,14 @@ All in `state/crazy-diamond/`.
 | `seen.json` | the precheck only | Each open PR's last mergeable state, reported CI failures for its head commit, and the comments seen |
 | `heads.json` | the precheck only | Each open PR's head commit, base branch, and base commit, and when the precheck saw them change last. The precheck writes it before `pending.json` |
 | `holds.json` | `state.py hold` and `release`; `route` removes a hold that ran out | The holds and their end times |
-| `workers.json` | `state.py` only | One record per PR with a worker: `queued` or `running`, its events, its item, and its dispatch |
+| `workers.json` | `state.py` only | One record per PR with a worker: `queued` or `running`, its events, its item, its dispatch, and its `start_head_sha` |
+| `rounds.json` | `state.py` and the precheck | Per-PR worker push counts by bucket, `total`, `last_worker_head_sha`, `limit_notified`, and any unresolved `pending_round` |
 | `pending.json` | the precheck | The events of one run, waiting for the agent |
 | `processing.json` | `state.py claim` | The events the agent is working on |
 | `stop.json` | the precheck | Why it stopped, and whether the agent told you |
-| `state.lock` | `state.py` | A lock that lets one `state.py` command at a time change `workers.json` or `holds.json` |
+| `state.lock` | `state.py` and the precheck | A lock that serializes updates to `workers.json`, `holds.json`, and `rounds.json` |
 
-When a worker stops without finishing, run `python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N>` to free its slot.
+When a worker finishes, run `python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N> --head-sha <ending head sha>` to record the outcome and free its slot (omit `--head-sha` only if the worker exited abnormally without reporting one).
 
 ## Tests
 

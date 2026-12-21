@@ -36,6 +36,15 @@ CONFIG_REL = os.path.join("config", "automations", "crazy-diamond.yaml")
 DEFAULT_STATE_DIR = os.path.join("state", "crazy-diamond")
 DEFAULT_MAX_PARALLEL_WORKERS = 2
 DEFAULT_QUIET_MINUTES = 15
+DEFAULT_ROUND_LIMITS = {
+    "conflict": 10,
+    "ci_failed": 10,
+    "comment_machine": 5,
+    "comment_human": 10,
+    "total": 20,
+}
+FIXED_BUCKETS = ("conflict", "ci_failed", "comment.machine", "comment.human", "total")
+OVERRIDE_BUCKET_PREFIX = "comment.override:"
 QUEUED, RUNNING = "queued", "running"  # workers.json record["state"]
 
 KINDS = ("conflict", "ci_failed", "comment")
@@ -88,6 +97,32 @@ class Config:
     state_dir: str
     replies: "Replies"
     worker_models: "WorkerModels"
+    round_limits: "RoundLimits"
+
+
+@dataclasses.dataclass(frozen=True)
+class RoundLimits:
+    conflict: int = DEFAULT_ROUND_LIMITS["conflict"]
+    ci_failed: int = DEFAULT_ROUND_LIMITS["ci_failed"]
+    comment_machine: int = DEFAULT_ROUND_LIMITS["comment_machine"]
+    comment_human: int = DEFAULT_ROUND_LIMITS["comment_human"]
+    comment_overrides: dict = dataclasses.field(default_factory=dict)
+    total: int = DEFAULT_ROUND_LIMITS["total"]
+
+    def limit_for(self, bucket):
+        if bucket == "conflict":
+            return self.conflict
+        if bucket == "ci_failed":
+            return self.ci_failed
+        if bucket == "comment.machine":
+            return self.comment_machine
+        if bucket == "comment.human":
+            return self.comment_human
+        if bucket == "total":
+            return self.total
+        if isinstance(bucket, str) and bucket.startswith(OVERRIDE_BUCKET_PREFIX):
+            return self.comment_overrides.get(bucket[len(OVERRIDE_BUCKET_PREFIX):])
+        return None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -140,7 +175,7 @@ class Replies:
 
 
 _KNOWN = {"repositories", "exclude", "comment_authors", "actions", "max_parallel_workers", "quiet_minutes",
-          "state_dir", "replies", "worker_models"}
+          "state_dir", "replies", "worker_models", "round_limits"}
 REPO_RE = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 
 
@@ -207,6 +242,7 @@ def parse_config(data, home):
 
     replies = parse_replies(data.get("replies"), problems)
     worker_models = parse_worker_models(data.get("worker_models"), problems)
+    round_limits = parse_round_limits(data.get("round_limits"), problems)
 
     if problems:
         raise ConfigError("; ".join(problems))
@@ -222,6 +258,89 @@ def parse_config(data, home):
         state_dir=os.path.join(home, state_dir),
         replies=replies,
         worker_models=worker_models,
+        round_limits=round_limits,
+    )
+
+
+def parse_round_limits(value, problems):
+    """The round_limits section; appends to problems what is wrong with it."""
+    if value is None:
+        return RoundLimits()
+    if not isinstance(value, dict):
+        problems.append("round_limits: must be a mapping")
+        return RoundLimits()
+    allowed = ("conflict", "ci_failed", "comment", "total")
+    problems.extend(f"round_limits.{key}: unknown key" for key in value if key not in allowed)
+
+    def positive_int(raw, name, default):
+        if isinstance(raw, bool):
+            problems.append(f"{name}: must be a whole number of 1 or more, not {raw}")
+            return default
+        if isinstance(raw, int):
+            if raw >= 1:
+                return raw
+            problems.append(f"{name}: must be a whole number of 1 or more, not {raw}")
+            return default
+        if isinstance(raw, str) and re.fullmatch(r"[0-9]+", raw) and int(raw) >= 1:
+            return int(raw)
+        problems.append(f"{name}: must be a whole number of 1 or more, not {raw!r}")
+        return default
+
+    conflict = (positive_int(value["conflict"], "round_limits.conflict", DEFAULT_ROUND_LIMITS["conflict"])
+                if "conflict" in value else DEFAULT_ROUND_LIMITS["conflict"])
+    ci_failed = (positive_int(value["ci_failed"], "round_limits.ci_failed", DEFAULT_ROUND_LIMITS["ci_failed"])
+                 if "ci_failed" in value else DEFAULT_ROUND_LIMITS["ci_failed"])
+    total = (positive_int(value["total"], "round_limits.total", DEFAULT_ROUND_LIMITS["total"])
+             if "total" in value else DEFAULT_ROUND_LIMITS["total"])
+
+    raw_comment = value.get("comment")
+    comment_sec = {}
+    if raw_comment is not None:
+        if not isinstance(raw_comment, dict):
+            problems.append("round_limits.comment: must be a mapping")
+        else:
+            problems.extend(
+                f"round_limits.comment.{key}: unknown key"
+                for key in raw_comment
+                if key not in ("machine", "human", "overrides")
+            )
+            comment_sec = raw_comment
+
+    comment_machine = (
+        positive_int(comment_sec["machine"], "round_limits.comment.machine", DEFAULT_ROUND_LIMITS["comment_machine"])
+        if "machine" in comment_sec else DEFAULT_ROUND_LIMITS["comment_machine"]
+    )
+    comment_human = (
+        positive_int(comment_sec["human"], "round_limits.comment.human", DEFAULT_ROUND_LIMITS["comment_human"])
+        if "human" in comment_sec else DEFAULT_ROUND_LIMITS["comment_human"]
+    )
+
+    comment_overrides = {}
+    raw_overrides = comment_sec.get("overrides")
+    if raw_overrides is not None:
+        if not isinstance(raw_overrides, dict):
+            problems.append("round_limits.comment.overrides: must be a mapping")
+        else:
+            seen_logins = {}
+            for raw_login, raw_limit in raw_overrides.items():
+                where = f"round_limits.comment.overrides.{raw_login}"
+                if not isinstance(raw_login, str) or not re.fullmatch(LOGIN_RE, raw_login):
+                    problems.append(f"{where}: not a valid GitHub login")
+                    continue
+                login = norm_login(raw_login)
+                if login in seen_logins:
+                    problems.append(f"{where}: duplicate override for {login} (conflicts with {seen_logins[login]})")
+                    continue
+                seen_logins[login] = raw_login
+                comment_overrides[login] = positive_int(raw_limit, where, 1)
+
+    return RoundLimits(
+        conflict=conflict,
+        ci_failed=ci_failed,
+        comment_machine=comment_machine,
+        comment_human=comment_human,
+        comment_overrides=comment_overrides,
+        total=total,
     )
 
 
@@ -621,12 +740,188 @@ class State:
         self.lock = os.path.join(state_dir, "state.lock")
 
 
-FILES = ("seen", "heads", "holds", "workers", "pending", "processing", "stop")
+FILES = ("seen", "heads", "holds", "workers", "rounds", "pending", "processing", "stop")
+
+
+def empty_round_counts():
+    return {
+        "conflict": 0,
+        "ci_failed": 0,
+        "comment_machine": 0,
+        "comment_human": 0,
+        "comment_authors": {},
+        "total": 0,
+    }
+
+
+def empty_round_entry():
+    return {
+        "rounds": empty_round_counts(),
+        "last_worker_head_sha": None,
+        "limit_notified": {},
+    }
+
+
+def _copy_round_entry(entry):
+    if not isinstance(entry, dict):
+        return empty_round_entry()
+    raw_rounds = entry.get("rounds") or {}
+    rounds = empty_round_counts()
+    for key in ("conflict", "ci_failed", "comment_machine", "comment_human", "total"):
+        rounds[key] = int(raw_rounds.get(key, 0))
+    rounds["comment_authors"] = {
+        str(k): int(v) for k, v in (raw_rounds.get("comment_authors") or {}).items()
+    }
+    out = {
+        "rounds": rounds,
+        "last_worker_head_sha": entry.get("last_worker_head_sha"),
+        "limit_notified": dict(entry.get("limit_notified") or {}),
+    }
+    pending = entry.get("pending_round")
+    if isinstance(pending, dict):
+        out["pending_round"] = {
+            "start_head_sha": pending.get("start_head_sha"),
+            "buckets": list(pending.get("buckets") or []),
+            "finished_at": pending.get("finished_at"),
+        }
+    return out
+
+
+def comment_bucket(round_limits, author, author_class):
+    login = norm_login(author)
+    if login in round_limits.comment_overrides:
+        return f"{OVERRIDE_BUCKET_PREFIX}{login}"
+    return "comment.machine" if author_class == MACHINE else "comment.human"
+
+
+def event_buckets(round_limits, event):
+    kind = event.get("kind")
+    if kind == "conflict":
+        return {"conflict"}
+    if kind == "ci_failed":
+        return {"ci_failed"}
+    if kind == "comment":
+        detail = event.get("detail") or {}
+        return {
+            comment_bucket(round_limits, c.get("author"), c.get("class"))
+            for c in detail.get("comments") or []
+        }
+    return set()
+
+
+def bucket_count(rounds, bucket):
+    if bucket == "conflict":
+        return int(rounds.get("conflict", 0))
+    if bucket == "ci_failed":
+        return int(rounds.get("ci_failed", 0))
+    if bucket == "comment.machine":
+        return int(rounds.get("comment_machine", 0))
+    if bucket == "comment.human":
+        return int(rounds.get("comment_human", 0))
+    if bucket == "total":
+        return int(rounds.get("total", 0))
+    if isinstance(bucket, str) and bucket.startswith(OVERRIDE_BUCKET_PREFIX):
+        return int((rounds.get("comment_authors") or {}).get(bucket[len(OVERRIDE_BUCKET_PREFIX):], 0))
+    return 0
+
+
+def increment_rounds(entry, buckets):
+    unique = set(buckets)
+    if not unique:
+        return entry
+    rounds = entry.setdefault("rounds", empty_round_counts())
+    authors = rounds.setdefault("comment_authors", {})
+    for bucket in unique:
+        if bucket == "conflict":
+            rounds["conflict"] = int(rounds.get("conflict", 0)) + 1
+        elif bucket == "ci_failed":
+            rounds["ci_failed"] = int(rounds.get("ci_failed", 0)) + 1
+        elif bucket == "comment.machine":
+            rounds["comment_machine"] = int(rounds.get("comment_machine", 0)) + 1
+        elif bucket == "comment.human":
+            rounds["comment_human"] = int(rounds.get("comment_human", 0)) + 1
+        elif bucket.startswith(OVERRIDE_BUCKET_PREFIX):
+            login = bucket[len(OVERRIDE_BUCKET_PREFIX):]
+            authors[login] = int(authors.get(login, 0)) + 1
+    rounds["total"] = int(rounds.get("total", 0)) + 1
+    return entry
+
+
+def parse_bucket(text):
+    if not isinstance(text, str) or not text:
+        return None
+    if text in FIXED_BUCKETS:
+        return text
+    if text.startswith(OVERRIDE_BUCKET_PREFIX):
+        raw_login = text[len(OVERRIDE_BUCKET_PREFIX):]
+        if not re.fullmatch(LOGIN_RE, raw_login):
+            return None
+        return f"{OVERRIDE_BUCKET_PREFIX}{norm_login(raw_login)}"
+    return None
+
+
+def reset_round_entry(entry, bucket=None):
+    if bucket is None:
+        return empty_round_entry()
+    updated = _copy_round_entry(entry)
+    rounds = updated["rounds"]
+    if bucket == "conflict":
+        rounds["conflict"] = 0
+    elif bucket == "ci_failed":
+        rounds["ci_failed"] = 0
+    elif bucket == "comment.machine":
+        rounds["comment_machine"] = 0
+    elif bucket == "comment.human":
+        rounds["comment_human"] = 0
+    elif bucket == "total":
+        rounds["total"] = 0
+    elif bucket.startswith(OVERRIDE_BUCKET_PREFIX):
+        rounds["comment_authors"].pop(bucket[len(OVERRIDE_BUCKET_PREFIX):], None)
+    updated["limit_notified"].pop(bucket, None)
+    return updated
+
+
+def record_worker_completion(entry, start_head_sha, end_head_sha, buckets):
+    updated = _copy_round_entry(entry)
+    if end_head_sha:
+        updated.pop("pending_round", None)
+        if start_head_sha and end_head_sha != start_head_sha:
+            increment_rounds(updated, buckets)
+        updated["last_worker_head_sha"] = end_head_sha
+    elif start_head_sha:
+        updated["pending_round"] = {
+            "start_head_sha": start_head_sha,
+            "buckets": sorted(set(buckets)),
+            "finished_at": now_iso(),
+        }
+    return updated
+
+
+def reconcile_rounds_for_pr(entry, head_sha, is_running):
+    current = _copy_round_entry(entry)
+    if is_running:
+        return current, "running"
+    pending = current.get("pending_round")
+    if pending:
+        start_sha = pending.get("start_head_sha")
+        buckets = pending.get("buckets") or []
+        current.pop("pending_round", None)
+        if start_sha and head_sha != start_sha:
+            increment_rounds(current, buckets)
+            action = "resolved_pending_push"
+        else:
+            action = "resolved_pending_no_push"
+        current["last_worker_head_sha"] = head_sha
+        return current, action
+    last_sha = current.get("last_worker_head_sha")
+    if last_sha and head_sha != last_sha:
+        return empty_round_entry(), "auto_reset"
+    return current, "none"
 
 
 @contextlib.contextmanager
 def locked(state):
-    """Holds <state>/state.lock exclusively: state.py's read-modify-write of workers.json and holds.json."""
+    """Holds <state>/state.lock exclusively: read-modify-write of workers.json, holds.json, and rounds.json."""
     os.makedirs(state.dir, exist_ok=True)
     with open(state.lock, "a", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
