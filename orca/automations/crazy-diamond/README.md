@@ -23,7 +23,7 @@ Each kind of change has an action, set under `actions` in the config.
 | `conflict` | `merge_base` | A worker merges the base branch into the PR (merge, not rebase), runs the checks, and pushes. It then propagates the merge bottom-up into any open stacked PRs you authored, checking CI after each push. It aborts and reports when it hits a branch, a cycle, a hold, concurrent work, or a conflict that needs new code or a design decision |
 | `ci_failed` | `fix_ci` | A worker reads the failed logs, fixes the cause, pushes, and propagates to open stacked PRs when it pushes a commit. A failure the PR did not cause (an outage or a flaky test) is only reported |
 | `comment` | `triage_comments` | A worker fixes the small, clear requests, answers each comment as [Replies](#replies) sets (by default a draft in your pending review, and a thumbs-up for a comment that only agrees), and propagates to open stacked PRs when it pushes a commit |
-| `verifier` | `fix_verifier` | When `verifier_artifacts_dir` is configured and `<owner>__<repo>__<number>__<head_sha>.json` reports `schema_version: 1`, matching `repo`/`pr_number`/`target_sha`, `verdict: "fail"`, and at least one `severity: "blocking"` finding with a non-empty `failure_path`, a worker fixes the blocking findings, runs checks, pushes without force-push or PR comments, and propagates to open stacked PRs when it pushes a commit. Findings that need a design or spec decision are reported on Needs you |
+| `verifier` | `fix_verifier` | When `verifier_artifacts_dir` is configured and `<owner>__<repo>__<number>__<head_sha>.json` reports `schema_version: 1`, matching `repo`/`pr_number`/`target_sha`, `verdict: "fail"`, and at least one unsuppressed `severity: "blocking"` finding with a non-empty `failure_path`, a worker fixes the blocking findings, records each disposition in `verifier-triage.jsonl`, runs checks, pushes without force-push or PR comments, and propagates to open stacked PRs when it pushes a commit. Findings that need a design or spec decision are recorded as `needs_human` and reported on Needs you |
 
 Any of `merge_base`, `fix_ci`, `triage_comments`, and `fix_verifier` works for any kind. Two more values:
 
@@ -115,6 +115,27 @@ python3 scripts/crazy-diamond/state.py --home . reset-rounds example-org/example
 ```
 
 Resetting all buckets clears every count, `limit_notified`, and `last_worker_head_sha`. Passing `--bucket <bucket>` (`conflict`, `ci_failed`, `comment.machine`, `comment.human`, `comment.override:<login>`, `verifier`, or `total`) clears only that bucket and its `limit_notified` entry while preserving other buckets and `last_worker_head_sha`. The command is idempotent.
+
+## Verifier triage
+
+Verifier artifacts stay immutable. Per-finding dispositions go in the append-only log `state/crazy-diamond/verifier-triage.jsonl`, keyed by `(repo, pr_number, fingerprint)`.
+
+Each entry records `disposition` (`fixed`, `needs_human`, `wontfix`, or `false_positive`), `actor` (`worker` or `owner`), `reason`, `artifact` (basename only), `target_sha`, and optional `commit_sha` (required for `fixed`). The `fingerprint` hashes the normalized `skill`, `file`, and `summary`, excluding `line`, `target_sha`, `id`, and `failure_path`.
+
+Only entries with `actor: "owner"` and `disposition` of `wontfix` or `false_positive` suppress a `blocking` finding in `precheck.py`. Workers cannot record `wontfix` or `false_positive`; they record `needs_human` and ask the owner on Needs you. Invalid or forged lines are warned and skipped so they never suppress findings.
+
+```bash
+python3 scripts/crazy-diamond/state.py --home . record-triage \
+  --repo example-org/example-app --pr 42 --target-sha abc123 \
+  --artifact example-org__example-app__42__abc123.json \
+  --fingerprint 0123456789abcdef01234567 \
+  --disposition wontfix --actor owner --reason "Deferred to follow-up PR"
+
+python3 scripts/crazy-diamond/state.py --home . list-triage \
+  --repo example-org/example-app --pr 42
+```
+
+You can pass `--file <path> --summary <text>` (with optional `--skill <name>`) instead of `--fingerprint` to compute the fingerprint from the finding fields.
 
 ## Worker models
 
@@ -293,7 +314,7 @@ A hold that ran out is an event with `"kind": "hold_expired"`, `"action": "notif
 
 When `<bot home>/bot.json` exists or `--agent` is passed, each event that starts a worker (one with `pr` and an `action` other than `notify`) also carries `worker_model` (`{"agent", "model", "effort", "source"}`) and `worker_start_args` (a list such as `["--agent", "claude", "--model", "...", "--effort", "..."]`). `hold_expired` and `notify` events omit them. `state.py next` emits the same two fields for the worker it starts without storing them in `workers.json`.
 
-`detail` is `{}` for `conflict`, `{"sha", "artifact", "verdict", "blocking": [{"file", "line", "summary", "failure_path"}]}` for `verifier` (`artifact` is relative to the bot's home), and for `comment` it is `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`. `type` is `issue_comment`, `review`, or `review_comment`. `class` is `machine` or `human`, and `replies` is `{"needs_owner", "wont_fix", "fixed", "agree"}`, each `post`, `draft`, `react`, or `none`, with `overrides` applied. Comment bodies are not copied; the worker reads them with `gh`.
+`detail` is `{}` for `conflict`, `{"sha", "artifact", "verdict", "blocking": [{"fingerprint", "file", "line", "summary", "failure_path"}]}` for `verifier` (`artifact` is relative to the bot's home), and for `comment` it is `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`. `type` is `issue_comment`, `review`, or `review_comment`. `class` is `machine` or `human`, and `replies` is `{"needs_owner", "wont_fix", "fixed", "agree"}`, each `post`, `draft`, `react`, or `none`, with `overrides` applied. Comment bodies are not copied; the worker reads them with `gh`.
 
 ## State files
 
@@ -309,7 +330,8 @@ All in `state/crazy-diamond/`.
 | `pending.json` | the precheck | The events of one run, waiting for the agent |
 | `processing.json` | `state.py claim` | The events the agent is working on |
 | `stop.json` | the precheck | Why it stopped, and whether the agent told you |
-| `state.lock` | `state.py` and the precheck | A lock that serializes updates to `workers.json`, `holds.json`, and `rounds.json` |
+| `verifier-triage.jsonl` | `state.py record-triage` | Append-only verifier finding dispositions; owner-approved `wontfix` and `false_positive` entries suppress matching blocking findings in `precheck.py` |
+| `state.lock` | `state.py` and the precheck | A lock that serializes updates to `workers.json`, `holds.json`, `rounds.json`, and `verifier-triage.jsonl` |
 
 When a worker finishes, run `python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N> --head-sha <ending head sha>` to record the outcome and free its slot (omit `--head-sha` only if the worker exited abnormally without reporting one).
 

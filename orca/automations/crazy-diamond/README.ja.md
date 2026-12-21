@@ -23,7 +23,7 @@
 | `conflict` | `merge_base` | worker がベースブランチを PR にマージし（rebase ではなく merge）、チェックを走らせて push する。そのあと、上に積み上がった自分の open なスタック PR へ下から 1 本ずつ連鎖取り込みし、push ごとに CI を確認する。分岐、循環、hold、ほかの作業との重なり、新しい実装コードや設計の判断が要る衝突に当たったら止めて報告する |
 | `ci_failed` | `fix_ci` | worker が失敗したログを読み、原因を直して push する（コミットを積んだ場合は上のスタック PR にも連鎖取り込みする）。PR が原因でない失敗（障害や不安定なテスト）は報告だけする |
 | `comment` | `triage_comments` | worker が小さくはっきりした指摘を直し、各コメントに [返信](#返信) の設定どおりに答える（既定では pending レビューへの下書きで、同意だけのコメントには thumbs-up のリアクションを付ける）。コミットを積んだ場合は上のスタック PR にも連鎖取り込みする |
-| `verifier` | `fix_verifier` | `verifier_artifacts_dir` が設定され、`<owner>__<repo>__<number>__<head_sha>.json` が `schema_version: 1`、`repo`/`pr_number`/`target_sha` 一致、`verdict: "fail"`、非空 `failure_path` の `severity: "blocking"` 指摘 1 件以上を満たすとき、worker が `blocking` 指摘を修正・検証し、force-push や PR コメント投稿をせずに push する（コミットを積んだ場合は上のスタック PR にも連鎖取り込みする）。設計・仕様判断が要る指摘は Needs you で報告する |
+| `verifier` | `fix_verifier` | `verifier_artifacts_dir` が設定され、`<owner>__<repo>__<number>__<head_sha>.json` が `schema_version: 1`、`repo`/`pr_number`/`target_sha` 一致、`verdict: "fail"`、抑制されていない非空 `failure_path` の `severity: "blocking"` 指摘 1 件以上を満たすとき、worker が `blocking` 指摘を修正・検証し、`verifier-triage.jsonl` に結果を記録して force-push や PR コメント投稿をせずに push する（コミットを積んだ場合は上のスタック PR にも連鎖取り込みする）。設計・仕様判断が要る指摘は `needs_human` として記録し Needs you で報告する |
 
 `merge_base`、`fix_ci`、`triage_comments`、`fix_verifier` はどの種類にも使える。ほかに2つの値がある。
 
@@ -115,6 +115,27 @@ python3 scripts/crazy-diamond/state.py --home . reset-rounds example-org/example
 ```
 
 全体リセットは全カウント、`limit_notified`、`last_worker_head_sha` を消す。`--bucket <bucket>`（`conflict`、`ci_failed`、`comment.machine`、`comment.human`、`comment.override:<login>`、`verifier`、`total`）を付けると、そのバケットのカウントと `limit_notified` だけを消し、ほかのバケットと `last_worker_head_sha` を残す。何度実行しても安全（冪等）。
+
+## verifier のトリアージ
+
+verifier の証跡 Artifact は書き換えない。指摘ごとの判断結果は追記専用ログ `state/crazy-diamond/verifier-triage.jsonl` に `(repo, pr_number, fingerprint)` をキーとして記録する。
+
+各行には `disposition`（`fixed`、`needs_human`、`wontfix`、`false_positive`）、`actor`（`worker` または `owner`）、`reason`、`artifact`（ベースネームのみ）、`target_sha`、任意の `commit_sha`（`fixed` では必須）を記録する。`fingerprint` は正規化した `skill`、`file`、`summary` のハッシュで、`line`、`target_sha`、`id`、`failure_path` は含めない。
+
+`precheck.py` で `blocking` 指摘を抑制するのは、`actor: "owner"` かつ `disposition` が `wontfix` または `false_positive` の行だけ。worker は `wontfix` や `false_positive` を記録できず、`needs_human` を記録して Needs you でオーナーに確認する。不正・偽造された行は警告を出して飛ばすため、指摘を誤って抑制しない。
+
+```bash
+python3 scripts/crazy-diamond/state.py --home . record-triage \
+  --repo example-org/example-app --pr 42 --target-sha abc123 \
+  --artifact example-org__example-app__42__abc123.json \
+  --fingerprint 0123456789abcdef01234567 \
+  --disposition wontfix --actor owner --reason "Deferred to follow-up PR"
+
+python3 scripts/crazy-diamond/state.py --home . list-triage \
+  --repo example-org/example-app --pr 42
+```
+
+`--fingerprint` の代わりに `--file <path> --summary <text>`（任意で `--skill <name>`）を渡すと、指摘のフィールドから fingerprint を計算する。
 
 ## worker のモデル設定
 
@@ -293,7 +314,7 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 
 `<bot home>/bot.json` があるか `--agent` を渡したとき、worker を起こす各イベント（`pr` があり `action` が `notify` 以外のもの）には、`worker_model`（`{"agent", "model", "effort", "source"}`）と `worker_start_args`（`["--agent", "claude", "--model", "...", "--effort", "..."]` のようなリスト）も入る。`hold_expired` と `notify` のイベントには入らない。`state.py next` も同じ2つの項目を出力するが、`workers.json` には保存しない。
 
-`detail` は `conflict` では `{}`、`verifier` では `{"sha", "artifact", "verdict", "blocking": [{"file", "line", "summary", "failure_path"}]}`（`artifact` はボットのホームからの相対パス）、`comment` では `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`。`type` は `issue_comment`、`review`、`review_comment` のどれか。`class` は `machine` か `human`。`replies` は `{"needs_owner", "wont_fix", "fixed", "agree"}` で、それぞれ `post`、`draft`、`react`、`none` のどれか。`overrides` を当てた後の値。コメントの本文は写さない。worker が `gh` で読む。
+`detail` は `conflict` では `{}`、`verifier` では `{"sha", "artifact", "verdict", "blocking": [{"fingerprint", "file", "line", "summary", "failure_path"}]}`（`artifact` はボットのホームからの相対パス）、`comment` では `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`。`type` は `issue_comment`、`review`、`review_comment` のどれか。`class` は `machine` か `human`。`replies` は `{"needs_owner", "wont_fix", "fixed", "agree"}` で、それぞれ `post`、`draft`、`react`、`none` のどれか。`overrides` を当てた後の値。コメントの本文は写さない。worker が `gh` で読む。
 
 ## 状態ファイル
 
@@ -309,7 +330,8 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 | `pending.json` | precheck | 1回分のイベント。エージェントを待つ |
 | `processing.json` | `state.py claim` | エージェントが扱っているイベント |
 | `stop.json` | precheck | 止まった理由と、エージェントが伝えたかどうか |
-| `state.lock` | `state.py` と precheck | `workers.json`、`holds.json`、`rounds.json` の更新を直列化するロック |
+| `verifier-triage.jsonl` | `state.py record-triage` | verifier 指摘の判断結果（追記専用）。オーナー承認済みの `wontfix` と `false_positive` が `precheck.py` で該当する `blocking` 指摘を抑制する |
+| `state.lock` | `state.py` と precheck | `workers.json`、`holds.json`、`rounds.json`、`verifier-triage.jsonl` の更新を直列化するロック |
 
 worker が終わったら、`python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N> --head-sha <ending head sha>` で結果を記録して枠を空ける（`--head-sha` は worker が SHA を報告せず異常終了したときだけ省く）。
 

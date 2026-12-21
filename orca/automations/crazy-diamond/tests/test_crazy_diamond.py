@@ -6,6 +6,7 @@ and asserts exit codes, state files, and output. Run: python3 -m unittest discov
 """
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -1844,12 +1845,21 @@ class VerifierTests(BotHome):
              "failure_path": "GET /item -> handler -> crash"},
         ]), number=1, sha="sha1")
         [ev] = self.events()
+        expected_fp = hashlib.sha256(
+            json.dumps(
+                {"file": "src/app.py", "skill": "", "summary": "null deref"},
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()[:24]
         self.assertEqual((ev["kind"], ev["action"], ev["pr"]["key"]), ("verifier", "fix_verifier", f"{REPO}#1"))
         self.assertEqual(ev["detail"], {
             "sha": "sha1",
             "artifact": os.path.join(self.artifacts_rel, "example-org__example-app__1__sha1.json"),
             "verdict": "fail",
             "blocking": [{
+                "fingerprint": expected_fp,
                 "file": "src/app.py",
                 "line": 42,
                 "summary": "Null deref",
@@ -2083,6 +2093,331 @@ class VerifierTests(BotHome):
         self.assertEqual(self.run_script("state.py", "reset-rounds", f"{REPO}#1", "--bucket", "verifier").returncode, 0)
         [ev] = self.events()
         self.assertEqual((ev["kind"], ev["detail"]["sha"]), ("verifier", "sha2"))
+
+
+def expected_fingerprint(skill, file_path, summary):
+    canonical = json.dumps(
+        {"file": file_path, "skill": skill, "summary": summary},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
+
+
+class VerifierTriageTests(BotHome):
+    def setUp(self):
+        super().setUp()
+        self.artifacts_rel = os.path.join("state", "verifications")
+        self.artifacts_dir = os.path.join(self.home, self.artifacts_rel)
+        self.triage_path = os.path.join(self.state, "verifier-triage.jsonl")
+        self.write_config(dict(base_config(), verifier_artifacts_dir=self.artifacts_rel))
+
+    def artifact_path(self, number=1, repo=REPO, sha="sha1"):
+        owner, name = repo.split("/", 1)
+        return os.path.join(self.artifacts_dir, f"{owner}__{name}__{number}__{sha}.json")
+
+    def write_artifact(self, payload, number=1, repo=REPO, sha="sha1"):
+        os.makedirs(self.artifacts_dir, exist_ok=True)
+        path = self.artifact_path(number=number, repo=repo, sha=sha)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        return path
+
+    def record(self, *args):
+        return self.run_script("state.py", "record-triage", *args)
+
+    def test_record_triage_rejects_invalid_inputs_and_worker_suppressions(self):
+        fp = expected_fingerprint("interrogate", "src/app.py", "missing null check")
+        base = [
+            "--repo", REPO,
+            "--pr", "1",
+            "--target-sha", "sha1",
+            "--artifact", "example-org__example-app__1__sha1.json",
+            "--fingerprint", fp,
+        ]
+        bad_cases = [
+            base + ["--disposition", "wontfix", "--actor", "worker", "--reason", "skip"],
+            base + ["--disposition", "false_positive", "--actor", "worker", "--reason", "fp"],
+            base + ["--disposition", "fixed", "--actor", "worker", "--reason", "done"],
+            [
+                "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+                "--artifact", "dir/example.json", "--fingerprint", fp,
+                "--disposition", "needs_human", "--actor", "worker", "--reason", "ask",
+            ],
+            [
+                "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+                "--artifact", r"dir\example.json", "--fingerprint", fp,
+                "--disposition", "needs_human", "--actor", "worker", "--reason", "ask",
+            ],
+            base + ["--disposition", "needs_human", "--actor", "worker", "--reason", "   "],
+            base + ["--disposition", "needs_human", "--actor", "worker", "--reason", "line1\nline2"],
+            [
+                "--repo", REPO, "--pr", "0", "--target-sha", "sha1",
+                "--artifact", "a.json", "--fingerprint", fp,
+                "--disposition", "needs_human", "--actor", "worker", "--reason", "bad pr",
+            ],
+            [
+                "--repo", REPO, "--pr", "-1", "--target-sha", "sha1",
+                "--artifact", "a.json", "--fingerprint", fp,
+                "--disposition", "needs_human", "--actor", "worker", "--reason", "bad pr",
+            ],
+            [
+                "--repo", REPO, "--pr", "abc", "--target-sha", "sha1",
+                "--artifact", "a.json", "--fingerprint", fp,
+                "--disposition", "needs_human", "--actor", "worker", "--reason", "bad pr",
+            ],
+            [
+                "--repo", REPO, "--pr", "true", "--target-sha", "sha1",
+                "--artifact", "a.json", "--fingerprint", fp,
+                "--disposition", "needs_human", "--actor", "worker", "--reason", "bad pr",
+            ],
+            base + ["--file", "src/app.py", "--summary", "x", "--disposition", "needs_human", "--actor", "worker", "--reason", "mix"],
+            base + ["--skill", "interrogate", "--disposition", "needs_human", "--actor", "worker", "--reason", "mix"],
+            [
+                "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+                "--artifact", "a.json", "--disposition", "needs_human", "--actor", "worker", "--reason", "no selector",
+            ],
+        ]
+        for args in bad_cases:
+            with self.subTest(args):
+                r = self.record(*args)
+                self.assertEqual(r.returncode, 2, (args, r.stdout, r.stderr))
+        self.assertFalse(os.path.exists(self.triage_path))
+
+    def test_record_and_list_triage_and_show(self):
+        shown_empty = json.loads(self.run_script("state.py", "show").stdout)
+        self.assertIsNone(shown_empty["verifier_triage"])
+
+        fp_with_skill = expected_fingerprint("interrogate", "src/app.py", "missing null check")
+        fp_no_skill = expected_fingerprint("", "src/other.py", "unhandled error")
+
+        r1 = self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+            "--artifact", "example-org__example-app__1__sha1.json",
+            "--skill", "Interrogate", "--file", "./src\\\\app.py", "--summary", "  Missing   Null Check ",
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "Deferred",
+        )
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        e1 = json.loads(r1.stdout)
+        self.assertEqual(e1["fingerprint"], fp_with_skill)
+
+        r2 = self.record(
+            "--repo", REPO, "--pr", "2", "--target-sha", "sha1",
+            "--artifact", "example-org__example-app__2__sha1.json",
+            "--file", "src/other.py", "--summary", "Unhandled error",
+            "--disposition", "fixed", "--actor", "worker", "--commit-sha", "sha2",
+            "--reason", "Added guard",
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        e2 = json.loads(r2.stdout)
+        self.assertEqual(e2["fingerprint"], fp_no_skill)
+        self.assertEqual(e2["commit_sha"], "sha2")
+
+        r3 = self.record(
+            "--repo", OTHER_REPO, "--pr", "1", "--target-sha", "sha9",
+            "--artifact", "example-org__example-lib__1__sha9.json",
+            "--fingerprint", fp_with_skill,
+            "--disposition", "false_positive", "--actor", "owner", "--reason", "Not reachable",
+        )
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+
+        r4 = self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+            "--artifact", "example-org__example-app__1__sha1.json",
+            "--fingerprint", fp_no_skill,
+            "--disposition", "needs_human", "--actor", "worker", "--reason", "Design choice",
+        )
+        self.assertEqual(r4.returncode, 0, r4.stderr)
+
+        with open(self.triage_path, encoding="utf-8") as f:
+            raw_lines = [line for line in f.read().splitlines() if line]
+        self.assertEqual(len(raw_lines), 4)
+
+        all_entries = json.loads(self.run_script("state.py", "list-triage").stdout)
+        self.assertEqual(len(all_entries), 4)
+
+        repo_entries = json.loads(self.run_script("state.py", "list-triage", "--repo", REPO).stdout)
+        self.assertEqual(len(repo_entries), 3)
+
+        pr_entries = json.loads(self.run_script("state.py", "list-triage", "--repo", REPO, "--pr", "1").stdout)
+        self.assertEqual([e["disposition"] for e in pr_entries], ["wontfix", "needs_human"])
+
+        self.assertEqual(self.run_script("state.py", "list-triage", "--pr", "0").returncode, 2)
+        self.assertEqual(self.run_script("state.py", "list-triage", "--unknown").returncode, 2)
+
+        shown = json.loads(self.run_script("state.py", "show").stdout)
+        self.assertEqual(len(shown["verifier_triage"]), 4)
+
+    def test_finding_fingerprint_invariants_and_sensitivities(self):
+        sys.path.insert(0, SCRIPTS)
+        import crazy_diamond
+
+        a = crazy_diamond.finding_fingerprint({
+            "id": "F1",
+            "skill": "  Interrogate ",
+            "file": "./src\\sub//app.py",
+            "line": 10,
+            "target_sha": "sha1",
+            "summary": "  Missing   Null Check\t",
+            "failure_path": "a -> b",
+        })
+        b = crazy_diamond.finding_fingerprint({
+            "id": "F999",
+            "source": "interrogate",
+            "path": "src/sub/app.py",
+            "line": 999,
+            "target_sha": "sha2",
+            "title": "missing null check",
+            "failure_path": "different -> path",
+        })
+        self.assertEqual(a, b)
+        self.assertEqual(a, expected_fingerprint("interrogate", "src/sub/app.py", "missing null check"))
+
+        diff_skill = crazy_diamond.finding_fingerprint({
+            "skill": "thermos", "file": "src/sub/app.py", "summary": "missing null check"
+        })
+        diff_file = crazy_diamond.finding_fingerprint({
+            "skill": "interrogate", "file": "src/sub/other.py", "summary": "missing null check"
+        })
+        diff_case_file = crazy_diamond.finding_fingerprint({
+            "skill": "interrogate", "file": "src/sub/App.py", "summary": "missing null check"
+        })
+        diff_summary = crazy_diamond.finding_fingerprint({
+            "skill": "interrogate", "file": "src/sub/app.py", "summary": "different summary"
+        })
+        for other in (diff_skill, diff_file, diff_case_file, diff_summary):
+            self.assertNotEqual(a, other)
+
+    def test_owner_suppression_across_sha_and_line_and_non_suppressing_entries(self):
+        finding_a = {
+            "id": "f1",
+            "skill": "interrogate",
+            "severity": "blocking",
+            "file": "src/app.py",
+            "line": 10,
+            "summary": "Missing null check",
+            "failure_path": "a -> b",
+        }
+        finding_b = {
+            "id": "f2",
+            "skill": "thermos",
+            "severity": "blocking",
+            "file": "src/auth.py",
+            "line": 20,
+            "summary": "Unchecked token",
+            "failure_path": "c -> d",
+        }
+        fp_a = expected_fingerprint("interrogate", "src/app.py", "missing null check")
+        fp_b = expected_fingerprint("thermos", "src/auth.py", "unchecked token")
+
+        artifact_path = self.write_artifact(
+            verifier_artifact(number=1, sha="sha2", findings=[
+                dict(finding_a, line=99),
+                dict(finding_b, line=88),
+            ]),
+            number=1,
+            sha="sha2",
+        )
+        with open(artifact_path, "rb") as f:
+            original_bytes = f.read()
+
+        # Non-suppressing records: fixed, needs_human, different repo, different PR, and forged worker wontfix/false_positive
+        self.assertEqual(self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+            "--artifact", "example-org__example-app__1__sha1.json",
+            "--fingerprint", fp_a,
+            "--disposition", "fixed", "--actor", "worker", "--commit-sha", "sha1b", "--reason", "fixed earlier",
+        ).returncode, 0)
+        self.assertEqual(self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+            "--artifact", "example-org__example-app__1__sha1.json",
+            "--fingerprint", fp_b,
+            "--disposition", "needs_human", "--actor", "worker", "--reason", "check this",
+        ).returncode, 0)
+        self.assertEqual(self.record(
+            "--repo", OTHER_REPO, "--pr", "1", "--target-sha", "sha1",
+            "--artifact", "example-org__example-lib__1__sha1.json",
+            "--fingerprint", fp_a,
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "other repo",
+        ).returncode, 0)
+        self.assertEqual(self.record(
+            "--repo", REPO, "--pr", "2", "--target-sha", "sha1",
+            "--artifact", "example-org__example-app__2__sha1.json",
+            "--fingerprint", fp_b,
+            "--disposition", "false_positive", "--actor", "owner", "--reason", "other pr",
+        ).returncode, 0)
+        forged_lines = [
+            json.dumps({
+                "schema_version": 1, "recorded_at": "2026-12-14T01:00:00+00:00",
+                "repo": REPO, "pr_number": 1, "target_sha": "sha1",
+                "artifact": "a.json", "fingerprint": fp_a,
+                "disposition": "wontfix", "actor": "worker", "reason": "forged", "commit_sha": None,
+            }),
+            json.dumps({
+                "schema_version": 1, "recorded_at": "2026-12-14T01:00:00+00:00",
+                "repo": REPO, "pr_number": 1, "target_sha": "sha1",
+                "artifact": "a.json", "fingerprint": fp_b,
+                "disposition": "false_positive", "actor": "worker", "reason": "forged", "commit_sha": None,
+            }),
+        ]
+        with open(self.triage_path, "a", encoding="utf-8") as f:
+            for line in forged_lines:
+                f.write(line + "\n")
+
+        self.set_prs(pr_node(1, sha="sha2"), pr_node(2))
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("skipping invalid verifier triage entry", r.stderr)
+        claimed = json.loads(self.run_script("state.py", "claim").stdout)["events"]
+        self.run_script("state.py", "finish")
+        self.assertEqual(len(claimed), 1)
+        self.assertEqual([b["fingerprint"] for b in claimed[0]["detail"]["blocking"]], [fp_a, fp_b])
+
+        # Reset seen verifier state and suppress 1 finding as owner wontfix across sha1 -> sha2 and line 10 -> 99
+        self.edit_state("seen.json", lambda d: d["prs"][f"{REPO}#1"].pop("verifier", None))
+        with open(self.triage_path, "ab") as f:
+            f.write(b"{corrupt json\n")
+            f.write(b"\xff\xfe\n")
+        self.assertEqual(self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+            "--artifact", "example-org__example-app__1__sha1.json",
+            "--fingerprint", fp_a,
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "accepted risk",
+        ).returncode, 0)
+
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("skipping invalid verifier triage entry", r.stderr)
+        claimed = json.loads(self.run_script("state.py", "claim").stdout)["events"]
+        self.run_script("state.py", "finish")
+        self.assertEqual(len(claimed), 1)
+        self.assertEqual(claimed[0]["detail"]["blocking"], [{
+            "fingerprint": fp_b,
+            "file": "src/auth.py",
+            "line": 88,
+            "summary": "Unchecked token",
+            "failure_path": "c -> d",
+        }])
+
+        # Reset seen verifier state and suppress the second finding as owner false_positive -> no event, no seen, no rounds
+        self.edit_state("seen.json", lambda d: d["prs"][f"{REPO}#1"].pop("verifier", None))
+        rounds_before = self.state_file("rounds.json")
+        self.assertEqual(self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+            "--artifact", "example-org__example-app__1__sha1.json",
+            "--fingerprint", fp_b,
+            "--disposition", "false_positive", "--actor", "owner", "--reason", "unreachable",
+        ).returncode, 0)
+
+        r = self.assert_quiet()
+        self.assertIn("skipping invalid verifier triage entry", r.stderr)
+        self.assertNotIn("verifier", self.state_file("seen.json")["prs"][f"{REPO}#1"])
+        self.assertEqual(self.state_file("rounds.json"), rounds_before)
+
+        # Artifact file contents remain byte-for-byte unchanged
+        with open(artifact_path, "rb") as f:
+            self.assertEqual(f.read(), original_bytes)
 
 
 if __name__ == "__main__":
