@@ -9,7 +9,8 @@
 スタンドのムーディー・ブルースが現場を再生して真実を暴くように、PR の変更を別コンテキストで検証し、見落とした破綻を証跡として残す。
 
 - precheck（LLM を使わない）が、解決された Coding Agent の環境に有効な `pstack` スキルが実在することを確認したうえで、定期的に GitHub の GraphQL を 1 回呼び、設定したリポジトリにある自分の open な PR を取得する。
-- `exclude`、`require_ci_green`、任意の `path_globs`、および現在の `head_sha` の証跡ファイルがすでにあるかどうかで対象を絞る。
+- 初回実行時（`seen.json` がないとき）は、現在 open な全 PR の `head_sha` を baseline として記録し、誰も起こさない。以降は新規 PR と新しいコミット（`head_sha` の変化）だけが検証対象になる。
+- baseline の `seen.json`、`exclude`、`require_ci_green`、任意の `path_globs`、および現在の `head_sha` の証跡ファイルがすでにあるかどうかで対象を絞る。
 - 対象になった PR を、有効にした `pstack` の検証スキル（`interrogate`、`blast-radius`、`thermos`）を使って別コンテキストの読み取り専用ワーカーで検証する。
 - ワーカーはファイル編集、コミット、push、PR コメント、レビュー送信、ラベル変更、close/merge を一切しない。
 - 結果は `artifacts_dir`（既定 `state/verifications/`）に不変な `1 PR x 1 SHA = 1 JSON` ファイルとして残る。新しいコミット（`head_sha`）が積まれると、自動で再検証の対象になる。
@@ -152,15 +153,25 @@ Coding Agent が判明している場合（`claude`、`antigravity`、`codex`）
 
 ```bash
 cd ~/.orca/bots/<bot>
-python3 scripts/moody-blues/precheck.py --home . [--agent ID] [--skills-home DIR]
+python3 scripts/moody-blues/precheck.py --home . [--agent ID] [--skills-home DIR] [--dry-run]
 ```
+
+#### 初回自動 baseline
+
+`state/moody-blues/seen.json` が存在しない初回実行では、除外対象・CI 未完了・`path_globs` 不一致も含むすべての open PR の現在の `head_sha` を ISO8601 UTC の `baseline_at` とともに `seen.json` に記録し、`baseline: recorded <N> PRs; only new PRs or new commits from now on wake the agent` を出力してエージェントを起こさずに終了コード `1` で終わる。
+
+- `pstack` スキルの事前実在チェックは baseline 記録より先に走る。スキルが欠けている間は `missing_skills` を報告するだけで `seen.json` は書かないため、スキル導入後の初回実行で正しく baseline が刻まれる。
+- `--dry-run` を付けると `seen.json`・`pending.json`・`missing_skills.json`・`stop.json` の書き込みや削除を行わない。
+- 2 回目以降の実行では、`head_sha` が `seen.json` と一致する PR は `exclude`・`require_ci_green`・`path_globs` の設定が変わってもスキップされる。新規 PR と `head_sha` が進んだ既存 PR は通常どおり検証候補として扱われる。
+- `head_sha` が進んだエントリは `seen.json` から整理され、全 open PR が取得できたとき（`issueCount <= 20`）はクローズ済み PR も整理される。`seen.json` ファイルと `baseline_at` は常に残るため、2 回目以降に初回 baseline へ逆戻りすることはない。
+- `crazy-diamond` と同じく、GraphQL 1 回の取得対象は初回 baseline・2 回目以降ともに更新順の上位 20 件（`MAX_PRS = 20`）まで。
 
 | 終了コード | 意味 |
 |---|---|
-| 0 | 対象 PR を見つけ、`state/moody-blues/pending.json` を書いた |
-| 1 | 対象なし、または実行中 |
+| 0 | 対象 PR を見つけ、`state/moody-blues/pending.json` を書いた（`--dry-run` 時は対象 PR あり） |
+| 1 | 対象なし、実行中、または初回 baseline を記録した |
 | 2 | 使い方の誤り |
-| 10 | 設定エラー、またはリポジトリが見つからない／読めない |
+| 10 | 設定エラー、`seen.json` の形式不正、またはリポジトリが見つからない／読めない |
 | 11 | `gh` がログインしていない |
 | 12 | `gh` 不在・失敗、または GitHub API エラー |
 

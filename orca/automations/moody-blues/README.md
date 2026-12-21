@@ -9,7 +9,8 @@ An Automation in which an Orca Bot verifies your open PRs in a separate read-onl
 Like Moody Blues replaying a scene to uncover what went wrong, it verifies a PR's changes in a separate read-only context and records proven failures as artifacts.
 
 - A precheck (no LLM) checks that enabled `pstack` skills exist for the resolved Coding Agent, then runs one GitHub GraphQL call on a schedule to inspect open PRs you authored in the configured repositories.
-- PRs are filtered by `exclude`, `require_ci_green`, optional `path_globs`, and whether an artifact already exists for the PR's current `head_sha`.
+- On its first run (when `seen.json` does not exist), the precheck records every open PR's current `head_sha` as a baseline and wakes no one. Only new PRs or new commits (`head_sha` changes) start verification after that.
+- PRs are filtered by baseline `seen.json`, `exclude`, `require_ci_green`, optional `path_globs`, and whether an artifact already exists for the PR's current `head_sha`.
 - Each matching PR is verified in a separate read-only worker context using the enabled `pstack` verification skills (`interrogate`, `blast-radius`, `thermos`).
 - Workers never edit files, commit, push, comment on PRs, submit reviews, change labels, or close/merge PRs.
 - Results are stored as immutable `1 PR x 1 SHA = 1 JSON` files under `artifacts_dir` (default `state/verifications/`). A new commit (`head_sha`) triggers a fresh verification automatically.
@@ -152,15 +153,25 @@ When no `bot.json` exists and `--agent` is omitted, or for an agent outside thos
 
 ```bash
 cd ~/.orca/bots/<bot>
-python3 scripts/moody-blues/precheck.py --home . [--agent ID] [--skills-home DIR]
+python3 scripts/moody-blues/precheck.py --home . [--agent ID] [--skills-home DIR] [--dry-run]
 ```
+
+#### First-run automatic baseline
+
+When `state/moody-blues/seen.json` does not exist, the first run records every open PR's current `head_sha` (including excluded PRs, non-green CI, and PRs that do not match `path_globs`) into `seen.json` with an ISO8601 UTC `baseline_at` timestamp, prints `baseline: recorded <N> PRs; only new PRs or new commits from now on wake the agent`, and exits `1` without waking the agent.
+
+- The `pstack` skill availability check runs before baseline recording. If a required skill is missing, `missing_skills` is reported and `seen.json` is not written until the skill is installed.
+- `--dry-run` skips writing or removing state files (`seen.json`, `pending.json`, `missing_skills.json`, and `stop.json`).
+- On subsequent runs, PRs whose `head_sha` matches `seen.json` are skipped even if `exclude`, `require_ci_green`, or `path_globs` changes. New PRs and existing PRs whose `head_sha` moved are evaluated normally.
+- Entries whose `head_sha` moved are pruned from `seen.json`, and closed PRs are pruned when the search returns all open PRs (`issueCount <= 20`). `seen.json` and `baseline_at` are always kept so subsequent runs never re-baseline.
+- Like `crazy-diamond`, the single GraphQL call reads at most the 20 most recently updated open PRs (`MAX_PRS = 20`) during both the initial baseline and subsequent runs.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Found PRs to verify and wrote `state/moody-blues/pending.json` |
-| 1 | Nothing to do or busy |
+| 0 | Found PRs to verify and wrote `state/moody-blues/pending.json` (with `--dry-run`, PRs would be selected) |
+| 1 | Nothing to do, busy, or baseline recorded |
 | 2 | Usage error |
-| 10 | Config error or repository not found / inaccessible |
+| 10 | Config error, invalid `seen.json`, or repository not found / inaccessible |
 | 11 | `gh` is not logged in |
 | 12 | `gh` missing, failed, or returned a GitHub API error |
 

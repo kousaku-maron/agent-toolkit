@@ -1,22 +1,29 @@
 #!/usr/bin/env python3
 """Finds your open PRs that need read-only verification and writes <state>/pending.json.
 
-    precheck.py [--home DIR] [--agent ID] [--skills-home DIR]
+    precheck.py [--home DIR] [--agent ID] [--skills-home DIR] [--dry-run]
 
 One `gh api graphql` call reads the newest open PRs you authored in the configured repositories.
-PRs are filtered by exclude rules, require_ci_green, path_globs (fetching paginated PR files only
-when a PR has more than 100 changed files), and whether an immutable artifact already exists for
-the PR's current head_sha.
+PRs are filtered by baseline recorded head_sha (<state>/seen.json), exclude rules, require_ci_green,
+path_globs (fetching paginated PR files only when a PR has more than 100 changed files), and whether
+an immutable artifact already exists for the PR's current head_sha.
 
 Before querying PRs, when the Coding Agent is known (claude, antigravity, or codex), precheck
 verifies that each enabled pstack skill exists under the agent's skill/plugin directories
 (--skills-home, MOODY_BLUES_SKILLS_HOME, or HOME). When any skill is missing, it records
 <state>/missing_skills.json and writes pending.json with `prs: []` and `missing_skills` once
-until `state.py ack-missing-skills` marks it reported or the missing set changes.
+until `state.py ack-missing-skills` marks it reported or the missing set changes. This runs before
+baseline recording so a missing skill never writes <state>/seen.json.
 
-Exit codes: 0 wrote pending.json; 1 nothing to do or busy; 2 usage; 10 config;
-11 gh auth; 12 GitHub API or gh failure. A stop (10 and up) is printed as
-`stopped (<code> <kind>): <message>` and written to <state>/stop.json.
+When <state>/seen.json does not exist, the first run records every open PR's current head_sha
+(including excluded, non-green, and path_globs-unmatched PRs) into <state>/seen.json and wakes
+nobody (exit 1). On subsequent runs, PRs whose head_sha matches <state>/seen.json are skipped,
+while new PRs and PRs whose head_sha moved are evaluated normally. --dry-run skips writing or
+removing state files.
+
+Exit codes: 0 wrote pending.json (with --dry-run: PRs would be selected); 1 nothing to do, busy, or
+baseline recorded; 2 usage; 10 config; 11 gh auth; 12 GitHub API or gh failure. A stop (10 and up) is
+printed as `stopped (<code> <kind>): <message>` and written to <state>/stop.json.
 """
 import json
 import os
@@ -28,6 +35,7 @@ import moody_blues
 BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
 STOP_CODES = {"config": 10, "auth": 11, "api": 12}
+_MISSING = object()
 
 PR_FIELDS = f"""
       number url title isDraft headRefName headRefOid baseRefName baseRef {{ target {{ oid }} }}
@@ -78,21 +86,47 @@ def age(path):
         return None
 
 
-def busy(state):
+def busy(state, clear_stale=True):
     """True while a run holds processing.json or is about to claim pending.json."""
     processing = age(state.processing)
     if processing is not None:
         if processing < BUSY_PROCESSING_SECONDS:
             return True
-        moody_blues.remove(state.processing)
+        if clear_stale:
+            moody_blues.remove(state.processing)
     pending = age(state.pending)
     return pending is not None and pending < BUSY_PENDING_SECONDS
 
 
-def select_prs(cfg, prs, fetch_files_fn=moody_blues.fetch_pr_files):
-    """Filters PRs by exclude, require_ci_green, path_globs, and existing immutable artifacts."""
+def parse_seen(data, path):
+    """Validates seen.json shape and returns (baseline_at, {pr_key: head_sha})."""
+    if not isinstance(data, dict):
+        raise Stop("config", f"{path}: seen.json must be an object")
+    baseline_at = data.get("baseline_at")
+    prs = data.get("prs")
+    if not isinstance(baseline_at, str) or not baseline_at.strip():
+        raise Stop("config", f"{path}: seen.json missing valid baseline_at")
+    if not isinstance(prs, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in prs.items()):
+        raise Stop("config", f"{path}: seen.json prs must be a mapping of PR key to head_sha")
+    return baseline_at, dict(prs)
+
+
+def prune_seen(seen_prs, prs, *, complete):
+    """Drops PRs whose head_sha moved, and (when all open PRs were returned) closed PRs."""
+    by_key = {pr.key: pr.head_sha for pr in prs}
+    return {
+        key: sha
+        for key, sha in seen_prs.items()
+        if (key in by_key and by_key[key] == sha) or (not complete and key not in by_key)
+    }
+
+
+def select_prs(cfg, prs, seen_prs=None, fetch_files_fn=moody_blues.fetch_pr_files):
+    """Filters PRs by baseline seen SHAs, exclude, require_ci_green, path_globs, and existing artifacts."""
     selected = []
     for pr in prs:
+        if seen_prs is not None and seen_prs.get(pr.key) == pr.head_sha:
+            continue
         if moody_blues.is_excluded(cfg, pr):
             continue
         if cfg.require_ci_green and pr.ci != "green":
@@ -110,7 +144,7 @@ def select_prs(cfg, prs, fetch_files_fn=moody_blues.fetch_pr_files):
     return selected
 
 
-def check_missing_skills(cfg, state, worker_launch, skills_home):
+def check_missing_skills(cfg, state, worker_launch, skills_home, dry_run=False):
     """Returns None to proceed, 0 if pending.json was written with missing_skills, or 1 if already reported."""
     agent = (worker_launch.get("worker_model") or {}).get("agent")
     if not agent:
@@ -118,25 +152,28 @@ def check_missing_skills(cfg, state, worker_launch, skills_home):
     effective_home = moody_blues.resolve_skills_home(skills_home)
     missing, searched = moody_blues.find_missing_skills(agent, cfg.enabled_skills(), effective_home)
     if not missing:
-        moody_blues.remove(state.missing_skills)
+        if not dry_run:
+            moody_blues.remove(state.missing_skills)
         return None
     sorted_missing = sorted(missing)
     prev = moody_blues.read_json(state.missing_skills) or {}
     same = prev.get("agent") == agent and sorted(prev.get("skills") or []) == sorted_missing
     if same and prev.get("reported"):
-        moody_blues.remove(state.pending)
+        if not dry_run:
+            moody_blues.remove(state.pending)
         print(f"missing skills already reported for {agent}: {', '.join(missing)}")
         return 1
-    moody_blues.write_json(
-        state.missing_skills,
-        {
-            "agent": agent,
-            "skills": sorted_missing,
-            "searched": searched,
-            "since": prev["since"] if same and prev.get("since") else moody_blues.now_iso(),
-            "reported": False,
-        },
-    )
+    if not dry_run:
+        moody_blues.write_json(
+            state.missing_skills,
+            {
+                "agent": agent,
+                "skills": sorted_missing,
+                "searched": searched,
+                "since": prev["since"] if same and prev.get("since") else moody_blues.now_iso(),
+                "reported": False,
+            },
+        )
     payload = {
         "generated_at": moody_blues.now_iso(),
         "prs": [],
@@ -151,14 +188,15 @@ def check_missing_skills(cfg, state, worker_launch, skills_home):
         },
         **worker_launch,
     }
-    moody_blues.write_json(state.pending, payload)
+    if not dry_run:
+        moody_blues.write_json(state.pending, payload)
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 
 
-def run(cfg, state, home, agent=None, skills_home=None):
+def run(cfg, state, home, agent=None, skills_home=None, dry_run=False):
     """Returns 0 or 1, or raises Stop."""
-    if busy(state):
+    if busy(state, clear_stale=not dry_run):
         print("busy: a run is in progress or about to start")
         return 1
     try:
@@ -166,28 +204,65 @@ def run(cfg, state, home, agent=None, skills_home=None):
     except moody_blues.ConfigError as e:
         raise Stop("config", str(e)) from None
 
-    skill_rc = check_missing_skills(cfg, state, worker_launch, skills_home)
+    skill_rc = check_missing_skills(cfg, state, worker_launch, skills_home, dry_run=dry_run)
     if skill_rc is not None:
         return skill_rc
+
+    try:
+        seen_raw = moody_blues.read_json(state.seen, default=_MISSING)
+    except ValueError as e:
+        raise Stop("config", f"{state.seen}: invalid JSON: {e}") from None
+    except OSError as e:
+        raise Stop("config", f"{state.seen}: cannot read: {e}") from None
+    if seen_raw is not _MISSING:
+        baseline_at, seen_prs = parse_seen(seen_raw, state.seen)
+    else:
+        baseline_at, seen_prs = None, None
 
     query, q, aliases = search_query(cfg)
     try:
         data = moody_blues.graphql(query, {"q": q}, repo_aliases=aliases)
-        search = data.get("search") or {}
+        search = data.get("search")
+        if not isinstance(search, dict):
+            raise Stop("api", "GitHub GraphQL response missing search object")
         prs = [moody_blues.parse_pr(n) for n in search.get("nodes") or [] if n and "number" in n]
-        if (search.get("issueCount") or 0) > moody_blues.MAX_PRS:
+        raw_count = search.get("issueCount")
+        has_count = isinstance(raw_count, int) and not isinstance(raw_count, bool)
+        if has_count and raw_count > moody_blues.MAX_PRS:
             print(
-                f"warning: {search['issueCount']} open PRs; checking the {moody_blues.MAX_PRS} most recently updated",
+                f"warning: {raw_count} open PRs; checking the {moody_blues.MAX_PRS} most recently updated",
                 file=sys.stderr,
             )
-        selected = select_prs(cfg, prs)
+        if seen_raw is _MISSING:
+            baseline_prs = {pr.key: pr.head_sha for pr in prs}
+            if not dry_run:
+                moody_blues.write_json(state.seen, {"baseline_at": moody_blues.now_iso(), "prs": baseline_prs})
+                moody_blues.remove(state.pending)
+                print(
+                    f"baseline: recorded {len(baseline_prs)} PRs; "
+                    "only new PRs or new commits from now on wake the agent"
+                )
+            else:
+                print(
+                    f"baseline (dry-run): would record {len(baseline_prs)} PRs; "
+                    "only new PRs or new commits from now on wake the agent"
+                )
+            return 1
+        selected = select_prs(cfg, prs, seen_prs=seen_prs)
     except moody_blues.GhError as e:
         raise Stop(e.kind, e.message) from None
     except moody_blues.ArtifactError as e:
         raise Stop("api", str(e)) from None
 
+    complete = has_count and raw_count <= moody_blues.MAX_PRS
+    pruned_seen = prune_seen(seen_prs, prs, complete=complete)
+    seen_changed = pruned_seen != seen_prs
+
     if not selected:
-        moody_blues.remove(state.pending)
+        if not dry_run:
+            if seen_changed:
+                moody_blues.write_json(state.seen, {"baseline_at": baseline_at, "prs": pruned_seen})
+            moody_blues.remove(state.pending)
         print("nothing to do")
         return 1
 
@@ -200,7 +275,10 @@ def run(cfg, state, home, agent=None, skills_home=None):
         "max_parallel_workers": cfg.max_parallel_workers,
         **worker_launch,
     }
-    moody_blues.write_json(state.pending, payload)
+    if not dry_run:
+        moody_blues.write_json(state.pending, payload)
+        if seen_changed:
+            moody_blues.write_json(state.seen, {"baseline_at": baseline_at, "prs": pruned_seen})
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 
@@ -224,8 +302,11 @@ def main(argv):
     home, rest = moody_blues.home_arg(argv)
     agent, rest = moody_blues.agent_arg(rest)
     skills_home, rest = moody_blues.skills_home_arg(rest)
+    dry_run, rest = moody_blues.dry_run_arg(rest)
     if rest:
-        return moody_blues.usage_exit("usage: precheck.py [--home DIR] [--agent ID] [--skills-home DIR]")
+        return moody_blues.usage_exit(
+            "usage: precheck.py [--home DIR] [--agent ID] [--skills-home DIR] [--dry-run]"
+        )
     state = moody_blues.State.from_dir(os.path.join(home, moody_blues.DEFAULT_STATE_DIR))
     try:
         try:
@@ -233,14 +314,16 @@ def main(argv):
         except moody_blues.ConfigError as e:
             raise Stop("config", str(e)) from None
         state = moody_blues.State.from_dir(cfg.state_dir)
-        code = run(cfg, state, home, agent=agent, skills_home=skills_home)
+        code = run(cfg, state, home, agent=agent, skills_home=skills_home, dry_run=dry_run)
     except Stop as e:
-        record_stop(state, e)
+        if not dry_run:
+            record_stop(state, e)
         line = f"stopped ({e.code} {e.kind}): {e.message}"
         print(line)
         print(line, file=sys.stderr)
         return e.code
-    moody_blues.remove(state.stop)
+    if not dry_run:
+        moody_blues.remove(state.stop)
     return code
 
 

@@ -62,7 +62,7 @@ AUTH_MARKS = ("gh auth login", "HTTP 401", "Bad credentials")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 
-FILES = ("pending", "processing", "stop", "missing_skills")
+FILES = ("seen", "pending", "processing", "stop", "missing_skills")
 
 SKILL_AGENTS = ("claude", "antigravity", "codex")
 
@@ -175,6 +175,7 @@ class PR:
 @dataclasses.dataclass(frozen=True)
 class State:
     dir: str
+    seen: str
     pending: str
     processing: str
     stop: str
@@ -185,6 +186,7 @@ class State:
     def from_dir(cls, state_dir):
         return cls(
             dir=state_dir,
+            seen=os.path.join(state_dir, "seen.json"),
             pending=os.path.join(state_dir, "pending.json"),
             processing=os.path.join(state_dir, "processing.json"),
             stop=os.path.join(state_dir, "stop.json"),
@@ -944,13 +946,29 @@ def read_json(path, default=None):
 
 
 def write_json(path, data):
-    """Writes atomically: a temp file in the same folder, then os.replace."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
+    """Writes atomically: temp file in the same folder with fsync, os.replace, and directory fsync."""
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=parent,
+            prefix=".tmp-",
+            delete=False,
+        ) as f:
+            tmp = f.name
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        tmp = None
+        _fsync_dir(parent)
+    finally:
+        if tmp is not None:
+            remove(tmp)
 
 
 def remove(path):
@@ -1007,6 +1025,17 @@ def skills_home_arg(argv):
         else:
             rest.append(a)
     return skills_home, rest
+
+
+def dry_run_arg(argv):
+    """Splits --dry-run out of argv; returns (dry_run, rest)."""
+    dry_run, rest = False, []
+    for a in argv:
+        if a == "--dry-run":
+            dry_run = True
+        else:
+            rest.append(a)
+    return dry_run, rest
 
 
 def usage_exit(message):
