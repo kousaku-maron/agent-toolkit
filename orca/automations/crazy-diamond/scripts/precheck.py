@@ -4,8 +4,9 @@
     precheck.py [--home DIR] [--agent ID]
 
 One `gh api graphql` call reads the newest open PRs you authored in the configured repositories. A conflict,
-a CI failure not reported yet for the head commit, and a new or edited comment each become an event with the
-action the config names. Only comments that replies' include and exclude let through count, and each carries the
+a CI failure not reported yet for the head commit, a new or edited comment, and (when `verifier_artifacts_dir`
+is configured) a failing verifier artifact with blocking findings for the head commit each become an event
+with the action the config names. Only comments that replies' include and exclude let through count, and each carries the
 replies its worker may make; a second call checks team membership only when an org/team override needs it. The
 first run records what is there now and wakes nobody.
 
@@ -91,11 +92,13 @@ def expired_holds(holds, now):
             for hid, hold in sorted(holds.items()) if crazy_diamond.parse_iso(hold["until"]) <= now]
 
 
-def plan(cfg, viewer, seen_prs, prs, blocked=frozenset(), round_limits=None, rounds_prs=None):
+def plan(cfg, viewer, seen_prs, prs, blocked=frozenset(), round_limits=None, rounds_prs=None,
+         verifier_artifacts=None):
     """(events, new seen prs, new limit notifications) from the last seen state and the PRs the search returned.
     A PR key in blocked fires nothing and leaves what would have fired unrecorded. Pure: no I/O."""
     round_limits = round_limits if round_limits is not None else cfg.round_limits
     rounds_prs = rounds_prs or {}
+    verifier_artifacts = verifier_artifacts or {}
     me = crazy_diamond.norm_login(viewer)
     events, new_seen, new_notified = [], {}, {}
     for pr in prs:
@@ -133,11 +136,18 @@ def plan(cfg, viewer, seen_prs, prs, blocked=frozenset(), round_limits=None, rou
             digest = hashlib.sha1(",".join(f"{t['id']}@{t['updated_at']}" for t in targets).encode()).hexdigest()
             found.append(("comment", digest[:12], {"comments": targets}))
 
+        prev_verifier_sha = (prev.get("verifier") or {}).get("sha")
+        verifier_sha = prev_verifier_sha
+        artifact = verifier_artifacts.get(pr.key)
+        if artifact and prev_verifier_sha != pr.head_sha:
+            found.append(("verifier", pr.head_sha, artifact))
+            verifier_sha = pr.head_sha
+
         excluded = crazy_diamond.is_excluded(cfg, pr)
         if not excluded and pr.key in blocked:
             if mergeable == "CONFLICTING":
                 mergeable = prev.get("mergeable", "UNKNOWN")
-            failing, comments = [], prev_comments
+            failing, comments, verifier_sha = [], prev_comments, prev_verifier_sha
         elif not excluded:
             round_entry = rounds_prs.get(pr.key) or {}
             rounds = round_entry.get("rounds") or crazy_diamond.empty_round_counts()
@@ -160,6 +170,8 @@ def plan(cfg, viewer, seen_prs, prs, blocked=frozenset(), round_limits=None, rou
                         mergeable = prev.get("mergeable", "UNKNOWN")
                     elif kind == "ci_failed":
                         failing = []
+                    elif kind == "verifier":
+                        verifier_sha = prev_verifier_sha
                     elif kind == "comment":
                         for t in detail["comments"]:
                             if t["id"] in prev_comments:
@@ -233,6 +245,28 @@ def plan(cfg, viewer, seen_prs, prs, blocked=frozenset(), round_limits=None, rou
                                 pr_new_notified["ci_failed"] = pr.head_sha
                         else:
                             events.append(event(pr, kind, action, disc, detail))
+                    elif kind == "verifier":
+                        count = crazy_diamond.bucket_count(rounds, "verifier")
+                        limit = round_limits.limit_for("verifier")
+                        if limit is not None and count >= limit:
+                            verifier_sha = prev_verifier_sha
+                            if "verifier" not in notified and "verifier" not in pr_new_notified:
+                                events.append(event(
+                                    pr,
+                                    "limit_reached",
+                                    crazy_diamond.NOTIFY,
+                                    f"verifier:{pr.head_sha}",
+                                    {
+                                        "bucket": "verifier",
+                                        "count": count,
+                                        "limit": limit,
+                                        "head_sha": pr.head_sha,
+                                        "blocked_kinds": ["verifier"],
+                                    },
+                                ))
+                                pr_new_notified["verifier"] = pr.head_sha
+                        else:
+                            events.append(event(pr, kind, action, disc, detail))
                     elif kind == "comment":
                         allowed_targets, blocked_by_bucket = [], {}
                         for t in detail["comments"]:
@@ -276,9 +310,12 @@ def plan(cfg, viewer, seen_prs, prs, blocked=frozenset(), round_limits=None, rou
                                 pr_new_notified[bucket] = pr.head_sha
             if pr_new_notified:
                 new_notified[pr.key] = pr_new_notified
-        new_seen[pr.key] = {"url": pr.url, "title": pr.title, "head_sha": pr.head_sha, "mergeable": mergeable,
-                            "ci": {"sha": pr.head_sha, "reported": sorted(reported | set(failing))},
-                            "comments": comments}
+        seen_entry = {"url": pr.url, "title": pr.title, "head_sha": pr.head_sha, "mergeable": mergeable,
+                      "ci": {"sha": pr.head_sha, "reported": sorted(reported | set(failing))},
+                      "comments": comments}
+        if verifier_sha is not None:
+            seen_entry["verifier"] = {"sha": verifier_sha}
+        new_seen[pr.key] = seen_entry
     return events, new_seen, new_notified
 
 
@@ -376,8 +413,9 @@ def run(cfg, state, home, agent=None):
         prev_heads = (crazy_diamond.read_json(state.heads) or {}).get("prs") or {}
         heads = track_heads(prev_heads, prs, now)
         holds = (crazy_diamond.read_json(state.holds) or {}).get("holds") or {}
+        verifier_artifacts = crazy_diamond.load_verifier_artifacts(cfg, prs)
         if seen is None:
-            _, new_seen, _ = plan(cfg, data["viewer"]["login"], {}, prs)
+            _, new_seen, _ = plan(cfg, data["viewer"]["login"], {}, prs, verifier_artifacts=verifier_artifacts)
             write_heads(state, heads, new_seen)
             crazy_diamond.write_json(state.seen, {"baseline_at": now.isoformat(), "prs": new_seen})
             print(f"baseline: recorded {len(new_seen)} PRs; only changes from now on wake the agent")
@@ -402,6 +440,7 @@ def run(cfg, state, home, agent=None):
             blocked,
             round_limits=cfg.round_limits,
             rounds_prs=reconciled_snapshot,
+            verifier_artifacts=verifier_artifacts,
         )
         add_replies(cfg.replies, events)
         confirm_missing(cfg, seen.get("prs") or {}, new_seen)

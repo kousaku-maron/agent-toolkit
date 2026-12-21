@@ -41,16 +41,24 @@ DEFAULT_ROUND_LIMITS = {
     "ci_failed": 10,
     "comment_machine": 5,
     "comment_human": 10,
+    "verifier": 2,
     "total": 20,
 }
-FIXED_BUCKETS = ("conflict", "ci_failed", "comment.machine", "comment.human", "total")
+FIXED_BUCKETS = ("conflict", "ci_failed", "comment.machine", "comment.human", "verifier", "total")
 OVERRIDE_BUCKET_PREFIX = "comment.override:"
 QUEUED, RUNNING = "queued", "running"  # workers.json record["state"]
 
-KINDS = ("conflict", "ci_failed", "comment")
-DEFAULT_ACTIONS = {"conflict": "merge_base", "ci_failed": "fix_ci", "comment": "triage_comments"}
+KINDS = ("conflict", "ci_failed", "comment", "verifier")
+DEFAULT_ACTIONS = {
+    "conflict": "merge_base",
+    "ci_failed": "fix_ci",
+    "comment": "triage_comments",
+    "verifier": "fix_verifier",
+}
 NOTIFY, IGNORE = "notify", "ignore"
-ACTIONS = ("merge_base", "fix_ci", "triage_comments", NOTIFY, IGNORE)  # or skill:<name>
+ACTIONS = ("merge_base", "fix_ci", "triage_comments", "fix_verifier", NOTIFY, IGNORE)  # or skill:<name>
+VERIFIER_SCHEMA_VERSION = 1
+SAFE_PATH_PART_RE = r"[A-Za-z0-9._-]+"
 
 # How a worker answers a comment, by author class (machine: a GitHub Bot account; human: anyone else).
 # Most cautious first: a reply that covers several findings follows the first kind among them.
@@ -98,6 +106,8 @@ class Config:
     replies: "Replies"
     worker_models: "WorkerModels"
     round_limits: "RoundLimits"
+    verifier_artifacts_dir: str | None = None
+    verifier_artifacts_dir_rel: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -107,6 +117,7 @@ class RoundLimits:
     comment_machine: int = DEFAULT_ROUND_LIMITS["comment_machine"]
     comment_human: int = DEFAULT_ROUND_LIMITS["comment_human"]
     comment_overrides: dict = dataclasses.field(default_factory=dict)
+    verifier: int = DEFAULT_ROUND_LIMITS["verifier"]
     total: int = DEFAULT_ROUND_LIMITS["total"]
 
     def limit_for(self, bucket):
@@ -118,6 +129,8 @@ class RoundLimits:
             return self.comment_machine
         if bucket == "comment.human":
             return self.comment_human
+        if bucket == "verifier":
+            return self.verifier
         if bucket == "total":
             return self.total
         if isinstance(bucket, str) and bucket.startswith(OVERRIDE_BUCKET_PREFIX):
@@ -175,7 +188,7 @@ class Replies:
 
 
 _KNOWN = {"repositories", "exclude", "comment_authors", "actions", "max_parallel_workers", "quiet_minutes",
-          "state_dir", "replies", "worker_models", "round_limits"}
+          "state_dir", "replies", "worker_models", "round_limits", "verifier_artifacts_dir"}
 REPO_RE = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 
 
@@ -243,6 +256,7 @@ def parse_config(data, home):
     replies = parse_replies(data.get("replies"), problems)
     worker_models = parse_worker_models(data.get("worker_models"), problems)
     round_limits = parse_round_limits(data.get("round_limits"), problems)
+    verifier_dir, verifier_dir_rel = parse_verifier_artifacts_dir(data.get("verifier_artifacts_dir"), home, problems)
 
     if problems:
         raise ConfigError("; ".join(problems))
@@ -259,7 +273,40 @@ def parse_config(data, home):
         replies=replies,
         worker_models=worker_models,
         round_limits=round_limits,
+        verifier_artifacts_dir=verifier_dir,
+        verifier_artifacts_dir_rel=verifier_dir_rel,
     )
+
+
+def parse_verifier_artifacts_dir(raw, home, problems):
+    """Validates optional verifier_artifacts_dir relative to bot home."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, str) or not raw.strip():
+        problems.append(f"verifier_artifacts_dir: must be a non-empty path relative to bot home, not {raw!r}")
+        return None, None
+    text = raw.strip()
+    if "\x00" in text:
+        problems.append(f"verifier_artifacts_dir: must not contain NUL bytes, not {raw!r}")
+        return None, None
+    if os.path.isabs(text):
+        problems.append(f"verifier_artifacts_dir: must be relative to bot home, not {raw}")
+        return None, None
+    parts = [p for p in re.split(r"[/\\]+", text) if p]
+    if ".." in parts:
+        problems.append(f"verifier_artifacts_dir: must stay inside bot home, not {raw}")
+        return None, None
+    norm_rel = os.path.normpath(text)
+    if norm_rel in (".", "..") or norm_rel.startswith(f"..{os.sep}"):
+        problems.append(f"verifier_artifacts_dir: must stay inside bot home, not {raw}")
+        return None, None
+    joined = os.path.join(home, norm_rel)
+    home_real = os.path.realpath(home)
+    joined_real = os.path.realpath(joined)
+    if os.path.commonpath([home_real, joined_real]) != home_real or joined_real == home_real:
+        problems.append(f"verifier_artifacts_dir: must stay inside bot home, not {raw}")
+        return None, None
+    return joined, norm_rel
 
 
 def parse_round_limits(value, problems):
@@ -269,7 +316,7 @@ def parse_round_limits(value, problems):
     if not isinstance(value, dict):
         problems.append("round_limits: must be a mapping")
         return RoundLimits()
-    allowed = ("conflict", "ci_failed", "comment", "total")
+    allowed = ("conflict", "ci_failed", "comment", "verifier", "total")
     problems.extend(f"round_limits.{key}: unknown key" for key in value if key not in allowed)
 
     def positive_int(raw, name, default):
@@ -290,6 +337,8 @@ def parse_round_limits(value, problems):
                 if "conflict" in value else DEFAULT_ROUND_LIMITS["conflict"])
     ci_failed = (positive_int(value["ci_failed"], "round_limits.ci_failed", DEFAULT_ROUND_LIMITS["ci_failed"])
                  if "ci_failed" in value else DEFAULT_ROUND_LIMITS["ci_failed"])
+    verifier = (positive_int(value["verifier"], "round_limits.verifier", DEFAULT_ROUND_LIMITS["verifier"])
+                if "verifier" in value else DEFAULT_ROUND_LIMITS["verifier"])
     total = (positive_int(value["total"], "round_limits.total", DEFAULT_ROUND_LIMITS["total"])
              if "total" in value else DEFAULT_ROUND_LIMITS["total"])
 
@@ -340,6 +389,7 @@ def parse_round_limits(value, problems):
         comment_machine=comment_machine,
         comment_human=comment_human,
         comment_overrides=comment_overrides,
+        verifier=verifier,
         total=total,
     )
 
@@ -652,6 +702,107 @@ def is_excluded(cfg, pr):
             or (cfg.exclude_drafts and pr.is_draft))
 
 
+def _safe_path_part(value):
+    return isinstance(value, str) and value not in ("", ".", "..") and bool(re.fullmatch(SAFE_PATH_PART_RE, value))
+
+
+def load_verifier_artifact(artifacts_dir, artifacts_dir_rel, pr):
+    """Loads and validates the verifier artifact for pr's current head_sha, or returns None."""
+    if "/" not in pr.repo:
+        return None
+    owner, repo_name = pr.repo.split("/", 1)
+    if (not _safe_path_part(owner) or not _safe_path_part(repo_name)
+            or not _safe_path_part(pr.head_sha)
+            or isinstance(pr.number, bool) or not isinstance(pr.number, int) or pr.number < 1):
+        print(f"warning: skipping verifier artifact lookup with unsafe PR identifier: {pr.key}@{pr.head_sha}",
+              file=sys.stderr)
+        return None
+    filename = f"{owner}__{repo_name}__{pr.number}__{pr.head_sha}.json"
+    candidate = os.path.join(artifacts_dir, filename)
+    if not os.path.lexists(candidate):
+        return None
+    base_real = os.path.realpath(artifacts_dir)
+    cand_real = os.path.realpath(candidate)
+    if os.path.commonpath([base_real, cand_real]) != base_real or os.path.dirname(cand_real) != base_real:
+        print(f"warning: ignoring verifier artifact outside artifacts dir: {filename}", file=sys.stderr)
+        return None
+    if not os.path.isfile(cand_real):
+        print(f"warning: ignoring non-file verifier artifact: {filename}", file=sys.stderr)
+        return None
+    try:
+        with open(cand_real, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        print(f"warning: ignoring invalid verifier artifact {filename}: {e}", file=sys.stderr)
+        return None
+    if not isinstance(data, dict):
+        print(f"warning: ignoring verifier artifact {filename}: root must be an object", file=sys.stderr)
+        return None
+    schema_version = data.get("schema_version")
+    if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != VERIFIER_SCHEMA_VERSION:
+        print(f"warning: ignoring verifier artifact {filename}: unsupported schema_version {schema_version!r}",
+              file=sys.stderr)
+        return None
+    pr_number = data.get("pr_number")
+    if (data.get("repo") != pr.repo
+            or isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number != pr.number
+            or data.get("target_sha") != pr.head_sha):
+        print(f"warning: ignoring verifier artifact {filename}: repo/pr_number/target_sha mismatch",
+              file=sys.stderr)
+        return None
+    verdict = data.get("verdict")
+    if verdict == "pass":
+        return None
+    if verdict != "fail":
+        print(f"warning: ignoring verifier artifact {filename}: unknown verdict {verdict!r}", file=sys.stderr)
+        return None
+    findings = data.get("findings")
+    if not isinstance(findings, list):
+        print(f"warning: ignoring verifier artifact {filename}: findings must be a list", file=sys.stderr)
+        return None
+    blocking = [
+        {
+            "file": item.get("file") if isinstance(item.get("file"), str) else "",
+            "line": (item.get("line")
+                     if isinstance(item.get("line"), int) and not isinstance(item.get("line"), bool)
+                     else None),
+            "summary": item.get("summary") if isinstance(item.get("summary"), str) else "",
+            "failure_path": item["failure_path"].strip(),
+        }
+        for item in findings
+        if isinstance(item, dict)
+        and item.get("severity") == "blocking"
+        and isinstance(item.get("failure_path"), str)
+        and item["failure_path"].strip()
+    ]
+    if not blocking:
+        return None
+    return {
+        "sha": pr.head_sha,
+        "artifact": os.path.join(artifacts_dir_rel, filename),
+        "verdict": "fail",
+        "blocking": blocking,
+    }
+
+
+def load_verifier_artifacts(cfg, prs):
+    """Returns {pr.key: artifact_detail} for PRs with actionable verifier artifacts."""
+    if not cfg.verifier_artifacts_dir:
+        return {}
+    if not os.path.lexists(cfg.verifier_artifacts_dir):
+        return {}
+    if not os.path.isdir(cfg.verifier_artifacts_dir):
+        print(f"warning: verifier_artifacts_dir is not a directory: {cfg.verifier_artifacts_dir_rel}",
+              file=sys.stderr)
+        return {}
+    found = {}
+    for pr in prs:
+        detail = load_verifier_artifact(cfg.verifier_artifacts_dir, cfg.verifier_artifacts_dir_rel, pr)
+        if detail is not None:
+            found[pr.key] = detail
+    return found
+
+
 # ---------------------------------------------------------------- holds and the quiet window
 
 def hold_id(repo, target):
@@ -750,6 +901,7 @@ def empty_round_counts():
         "comment_machine": 0,
         "comment_human": 0,
         "comment_authors": {},
+        "verifier": 0,
         "total": 0,
     }
 
@@ -767,7 +919,7 @@ def _copy_round_entry(entry):
         return empty_round_entry()
     raw_rounds = entry.get("rounds") or {}
     rounds = empty_round_counts()
-    for key in ("conflict", "ci_failed", "comment_machine", "comment_human", "total"):
+    for key in ("conflict", "ci_failed", "comment_machine", "comment_human", "verifier", "total"):
         rounds[key] = int(raw_rounds.get(key, 0))
     rounds["comment_authors"] = {
         str(k): int(v) for k, v in (raw_rounds.get("comment_authors") or {}).items()
@@ -800,6 +952,8 @@ def event_buckets(round_limits, event):
         return {"conflict"}
     if kind == "ci_failed":
         return {"ci_failed"}
+    if kind == "verifier":
+        return {"verifier"}
     if kind == "comment":
         detail = event.get("detail") or {}
         return {
@@ -818,6 +972,8 @@ def bucket_count(rounds, bucket):
         return int(rounds.get("comment_machine", 0))
     if bucket == "comment.human":
         return int(rounds.get("comment_human", 0))
+    if bucket == "verifier":
+        return int(rounds.get("verifier", 0))
     if bucket == "total":
         return int(rounds.get("total", 0))
     if isinstance(bucket, str) and bucket.startswith(OVERRIDE_BUCKET_PREFIX):
@@ -840,6 +996,8 @@ def increment_rounds(entry, buckets):
             rounds["comment_machine"] = int(rounds.get("comment_machine", 0)) + 1
         elif bucket == "comment.human":
             rounds["comment_human"] = int(rounds.get("comment_human", 0)) + 1
+        elif bucket == "verifier":
+            rounds["verifier"] = int(rounds.get("verifier", 0)) + 1
         elif bucket.startswith(OVERRIDE_BUCKET_PREFIX):
             login = bucket[len(OVERRIDE_BUCKET_PREFIX):]
             authors[login] = int(authors.get(login, 0)) + 1
@@ -873,6 +1031,8 @@ def reset_round_entry(entry, bucket=None):
         rounds["comment_machine"] = 0
     elif bucket == "comment.human":
         rounds["comment_human"] = 0
+    elif bucket == "verifier":
+        rounds["verifier"] = 0
     elif bucket == "total":
         rounds["total"] = 0
     elif bucket.startswith(OVERRIDE_BUCKET_PREFIX):

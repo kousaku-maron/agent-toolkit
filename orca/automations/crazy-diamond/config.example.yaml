@@ -37,11 +37,12 @@ repositories:                   # Required. Watch your open PRs in these reposit
 #       agree: none
 
 actions:                        # What each kind of change makes the bot do. These are the defaults.
-  conflict: merge_base          # merge_base, fix_ci, triage_comments: a worker does that job
+  conflict: merge_base          # merge_base, fix_ci, triage_comments, fix_verifier: a worker does that job
   ci_failed: fix_ci             # notify: Needs you on the PR's item, no worker
   comment: triage_comments      # ignore: record it and wake nobody
-                                # skill:<name>: a worker runs that project skill on the event
+  verifier: fix_verifier        # skill:<name>: a worker runs that project skill on the event
 
+# verifier_artifacts_dir: "state/verifications"  # Optional. Relative to bot home; omitted disables verifier events
 max_parallel_workers: 2         # Workers running at once, one per PR
 quiet_minutes: 15               # Wake a PR's worker only after its head and base have not moved for this long. 0: at once
 state_dir: "state/crazy-diamond"  # Relative to the bot's home
@@ -55,6 +56,7 @@ state_dir: "state/crazy-diamond"  # Relative to the bot's home
 #     overrides:                  # Independent per-author quotas (normalized login, [bot] stripped)
 #       alice: 2
 #       review-bot: 3
+#   verifier: 2                   # Default: 2
 #   total: 20                     # Default: 20 (stops all worker-starting events for the PR)
 
 # worker_models:                  # Optional. Omit to inherit bot, _orca, or agent defaults.
@@ -64,7 +66,7 @@ state_dir: "state/crazy-diamond"  # Relative to the bot's home
 #       effort: high
 #     antigravity:
 #       model: gemini-helium-xhigh
-#   by_event:                     # Optional. Override per event kind (conflict, ci_failed, comment).
+#   by_event:                     # Optional. Override per event kind (conflict, ci_failed, comment, verifier).
 #     ci_failed:
 #       claude:
 #         model: claude-sonnet-5-5

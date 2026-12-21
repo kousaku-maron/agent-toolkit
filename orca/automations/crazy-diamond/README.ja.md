@@ -8,7 +8,7 @@
 
 スタンドのクレイジー・ダイヤモンドが壊れたものを直すように、壊れた PR を直す。
 
-- precheck（LLM を使わない）が定期的に GitHub の GraphQL を1回だけ呼ぶ。設定したリポジトリにある自分の open な PR について、3種類の変化を探す。新しいコンフリクト、head コミットでまだ伝えていない CI 失敗、新しいコメントか編集されたコメント。
+- precheck（LLM を使わない）が定期的に GitHub の GraphQL を1回だけ呼ぶ。設定したリポジトリにある自分の open な PR について、4種類の変化を探す。新しいコンフリクト、head コミットでまだ伝えていない CI 失敗、新しいコメントか編集されたコメント、および（`verifier_artifacts_dir` 設定時）head コミットに対する `blocking` 指摘付きの failing verifier artifact。
 - 変化があるときだけ Automation のエージェントが起き、`skills/crazy-diamond/SKILL.md` に従って、変化をその PR の worker に渡す。worker は PR ごとに1つ。
 - worker は同時に `max_parallel_workers` 個（既定 2）まで動かす。あふれた PR は待ち、worker が空いたら古い順に始める。worker が動いている PR の変化は、その worker に渡す。
 - worker は PR 自身の head ブランチ（または変更を連鎖取り込みする自分の open なスタック PR の head ブランチ）にだけ push し、force-push はしない。返信は既定では自分の pending レビューに下書きとして書き、送るのは自分。config の `replies` で、一部の返信を普通のコメントとして投稿させられる。レビューの Submit、承認、変更依頼はせず、PR を開く、マージする、閉じることもしない。
@@ -23,8 +23,9 @@
 | `conflict` | `merge_base` | worker がベースブランチを PR にマージし（rebase ではなく merge）、チェックを走らせて push する。そのあと、上に積み上がった自分の open なスタック PR へ下から 1 本ずつ連鎖取り込みし、push ごとに CI を確認する。分岐、循環、hold、ほかの作業との重なり、新しい実装コードや設計の判断が要る衝突に当たったら止めて報告する |
 | `ci_failed` | `fix_ci` | worker が失敗したログを読み、原因を直して push する（コミットを積んだ場合は上のスタック PR にも連鎖取り込みする）。PR が原因でない失敗（障害や不安定なテスト）は報告だけする |
 | `comment` | `triage_comments` | worker が小さくはっきりした指摘を直し、各コメントに [返信](#返信) の設定どおりに答える（既定では pending レビューへの下書きで、同意だけのコメントには thumbs-up のリアクションを付ける）。コミットを積んだ場合は上のスタック PR にも連鎖取り込みする |
+| `verifier` | `fix_verifier` | `verifier_artifacts_dir` が設定され、`<owner>__<repo>__<number>__<head_sha>.json` が `schema_version: 1`、`repo`/`pr_number`/`target_sha` 一致、`verdict: "fail"`、非空 `failure_path` の `severity: "blocking"` 指摘 1 件以上を満たすとき、worker が `blocking` 指摘を修正・検証し、force-push や PR コメント投稿をせずに push する（コミットを積んだ場合は上のスタック PR にも連鎖取り込みする）。設計・仕様判断が要る指摘は Needs you で報告する |
 
-`merge_base`、`fix_ci`、`triage_comments` はどの種類にも使える。ほかに2つの値がある。
+`merge_base`、`fix_ci`、`triage_comments`、`fix_verifier` はどの種類にも使える。ほかに2つの値がある。
 
 - `notify`: エージェントが変化を PR の Orca item に Needs you として書くだけで、worker は始めない。
 - `ignore`: precheck が変化を記録するだけで、誰も起こさない。
@@ -96,10 +97,11 @@ round_limits:
     overrides:
       alice: 2
       review-bot: 3
+  verifier: 2
   total: 20
 ```
 
-省いた項目は `conflict: 10`、`ci_failed: 10`、`comment.machine: 5`、`comment.human: 10`、`total: 20`、上書きなしになる。各値は 1 以上の整数。`overrides` のキーは GitHub のログイン名（小文字化し末尾の `[bot]` を外す）で、正規化後に重複するキーはエラーにする。
+省いた項目は `conflict: 10`、`ci_failed: 10`、`comment.machine: 5`、`comment.human: 10`、`verifier: 2`、`total: 20`、上書きなしになる。各値は 1 以上の整数。`overrides` のキーは GitHub のログイン名（小文字化し末尾の `[bot]` を外す）で、正規化後に重複するキーはエラーにする。
 
 - **数え方:** PR の head コミットが動いた worker 実行（`end_head_sha != start_head_sha`）だけを数える。push せずに終わった実行はどのバケットも増やさず、`last_worker_head_sha` だけを更新する。1 つの worker が複数種類のイベントをまとめて処理した場合、重複を除いた各バケットを +1 し、`total` を +1 する。`state.py done` に `--head-sha` を渡さなかった場合は `pending_round` として保存し、次の precheck で確定する。
 - **独立した author 別の上限:** `comment.overrides` に書いた書き手のコメントは `comment.override:<login>` だけに数え、`comment.human` や `comment.machine` には数えない。同じ実行で、上限に達した書き手のコメントと別の書き手のコメント（や CI 失敗）が重なると、上限に達した書き手のコメントだけを保留して `limit_reached` で知らせ、残りのイベントはそのまま worker を起動する。
@@ -112,14 +114,14 @@ python3 scripts/crazy-diamond/state.py --home . reset-rounds example-org/example
 python3 scripts/crazy-diamond/state.py --home . reset-rounds example-org/example-app#42 --bucket comment.override:alice
 ```
 
-全体リセットは全カウント、`limit_notified`、`last_worker_head_sha` を消す。`--bucket <bucket>`（`conflict`、`ci_failed`、`comment.machine`、`comment.human`、`comment.override:<login>`、`total`）を付けると、そのバケットのカウントと `limit_notified` だけを消し、ほかのバケットと `last_worker_head_sha` を残す。何度実行しても安全（冪等）。
+全体リセットは全カウント、`limit_notified`、`last_worker_head_sha` を消す。`--bucket <bucket>`（`conflict`、`ci_failed`、`comment.machine`、`comment.human`、`comment.override:<login>`、`verifier`、`total`）を付けると、そのバケットのカウントと `limit_notified` だけを消し、ほかのバケットと `last_worker_head_sha` を残す。何度実行しても安全（冪等）。
 
 ## worker のモデル設定
 
 設定の `worker_models` で、各 worker に渡すモデルと推論の強さ（`effort`）を上書きできる。セクション全体を省くと、ボット、全体設定、またはエージェントの既定を引き継ぐ。
 
 - `default` はエージェント ID（`claude` や `antigravity` など）から `{ model, effort }` への対応。`effort` は省ける。
-- `by_event` はイベントの種類（`conflict`、`ci_failed`、`comment`）から同じ `<agent>: { model, effort }` への対応。
+- `by_event` はイベントの種類（`conflict`、`ci_failed`、`comment`、`verifier`）から同じ `<agent>: { model, effort }` への対応。
 - 1つの PR で複数の種類のイベントが重なるとき（すでに queued のイベントも含む）、すべての種類が同じ選択になるときだけ `by_event` を使う。違う選択が混ざるときは `default`（`default` にそのエージェントがなければ下の階層）に戻る。
 
 解決の順はセット単位の置き換え（下の階層から `effort` を引き継がない）。
@@ -186,7 +188,8 @@ orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot> --bot "<ボット�
 | `comment_authors` | 自分以外の全員 | このログインのコメントだけを数える。`name[bot]` は `name` と同じで、大文字小文字は区別しない。自分のコメントは数えない |
 | `replies` | 下書きだけ | どのコメントを数え、worker がどう答えるか。[返信](#返信) を見る |
 | `actions` | [アクション](#アクション)のとおり | 変化の種類ごとのアクション |
-| `round_limits` | `10 / 10 / 5 / 10 / 20` | PR ごとの worker の push 回数上限。達すると item で知らせる。[ラウンド上限](#ラウンド上限) を見る |
+| `verifier_artifacts_dir` | 未設定（無効） | verifier の証跡 Artifact JSON（`<owner>__<repo>__<number>__<head_sha>.json`）を読むディレクトリ（ボットのホームからの相対パス。例: `state/verifications`） |
+| `round_limits` | `10 / 10 / 5 / 10 / 2 / 20` | PR ごとの worker の push 回数上限。達すると item で知らせる。[ラウンド上限](#ラウンド上限) を見る |
 | `worker_models` | 引き継ぎ | worker に渡すモデルと `effort` の上書き（全体またはイベント種類ごと）。[worker のモデル設定](#worker-のモデル設定) を見る |
 | `max_parallel_workers` | 2 | 同時に動かす worker の数 |
 | `quiet_minutes` | 15 | PR の head と base がこの分数だけ動かなかったあとで、はじめてその PR の変化でエージェントを起こす。`0` ならすぐに起こす |
@@ -290,7 +293,7 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 
 `<bot home>/bot.json` があるか `--agent` を渡したとき、worker を起こす各イベント（`pr` があり `action` が `notify` 以外のもの）には、`worker_model`（`{"agent", "model", "effort", "source"}`）と `worker_start_args`（`["--agent", "claude", "--model", "...", "--effort", "..."]` のようなリスト）も入る。`hold_expired` と `notify` のイベントには入らない。`state.py next` も同じ2つの項目を出力するが、`workers.json` には保存しない。
 
-`detail` は `conflict` では `{}`、`comment` では `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`。`type` は `issue_comment`、`review`、`review_comment` のどれか。`class` は `machine` か `human`。`replies` は `{"needs_owner", "wont_fix", "fixed", "agree"}` で、それぞれ `post`、`draft`、`react`、`none` のどれか。`overrides` を当てた後の値。コメントの本文は写さない。worker が `gh` で読む。
+`detail` は `conflict` では `{}`、`verifier` では `{"sha", "artifact", "verdict", "blocking": [{"file", "line", "summary", "failure_path"}]}`（`artifact` はボットのホームからの相対パス）、`comment` では `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`。`type` は `issue_comment`、`review`、`review_comment` のどれか。`class` は `machine` か `human`。`replies` は `{"needs_owner", "wont_fix", "fixed", "agree"}` で、それぞれ `post`、`draft`、`react`、`none` のどれか。`overrides` を当てた後の値。コメントの本文は写さない。worker が `gh` で読む。
 
 ## 状態ファイル
 
@@ -298,7 +301,7 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 
 | ファイル | 書くもの | 中身 |
 |---|---|---|
-| `seen.json` | precheck だけ | open な PR ごとの、最後の mergeable の状態、head コミットで伝えた CI 失敗、見たコメント |
+| `seen.json` | precheck だけ | open な PR ごとの、最後の mergeable の状態、head コミットで伝えた CI 失敗、見たコメント、処理済みの verifier artifact SHA |
 | `heads.json` | precheck だけ | open な PR ごとの head コミット、ベースブランチ、ベースのコミットと、precheck がそれらの変化を最後に見た時刻。precheck は `pending.json` より先に書く |
 | `holds.json` | `state.py hold` と `release`。期限が切れた hold は `route` が外す | hold と、それぞれの終わりの時刻 |
 | `workers.json` | `state.py` だけ | worker のある PR ごとに1件。`queued` か `running`、そのイベント、item、dispatch、`start_head_sha` |
