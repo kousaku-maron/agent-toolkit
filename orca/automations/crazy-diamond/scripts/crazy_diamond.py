@@ -940,27 +940,120 @@ def select_triage_commit_oid(entry):
     return None
 
 
+def _parse_optional_iso(value):
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = parse_iso(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc)
+
+
 def _triage_sort_key(item):
     index, entry = item
-    raw_ts = entry.get("recorded_at")
-    dt = None
-    if isinstance(raw_ts, str) and raw_ts.strip():
-        text = raw_ts.strip()
-        if text.endswith(("Z", "z")):
-            text = text[:-1] + "+00:00"
-        try:
-            dt = parse_iso(text)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=datetime.timezone.utc)
-            else:
-                dt = dt.astimezone(datetime.timezone.utc)
-        except ValueError:
-            dt = None
+    dt = _parse_optional_iso(entry.get("recorded_at"))
     ts = dt.timestamp() if dt is not None else float("-inf")
     return (ts, index)
 
 
-def render_verification_triage_markdown(repo, pr_number, entries):
+def _format_finding_label(fingerprint, label):
+    if isinstance(label, dict):
+        file_path = label.get("file").strip() if isinstance(label.get("file"), str) else ""
+        raw_line = label.get("line")
+        line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line >= 1 else None
+        summary = label.get("summary").strip() if isinstance(label.get("summary"), str) else ""
+        location = f"{file_path}:{line}" if file_path and line is not None else file_path
+        if location and summary:
+            return f"`{escape_md_cell(location)}` — {escape_md_cell(summary)}"
+        if location:
+            return f"`{escape_md_cell(location)}`"
+        if summary:
+            return escape_md_cell(summary)
+    return f"`{escape_md_cell(fingerprint)}`"
+
+
+def index_verifier_finding_labels(artifacts_dir, repo, pr_number):
+    """Indexes finding file/line/summary labels from valid verifier artifacts for (repo, pr_number)."""
+    if (
+        not artifacts_dir
+        or not isinstance(repo, str)
+        or not re.fullmatch(REPO_RE, repo)
+        or isinstance(pr_number, bool)
+        or not isinstance(pr_number, int)
+        or pr_number < 1
+        or not os.path.isdir(artifacts_dir)
+    ):
+        return {}
+    try:
+        entries = sorted(os.listdir(artifacts_dir))
+    except OSError:
+        return {}
+    base_real = os.path.realpath(artifacts_dir)
+    artifacts = []
+    for entry in entries:
+        if not entry.endswith(".json") or entry.startswith(".tmp-"):
+            continue
+        full = os.path.join(artifacts_dir, entry)
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue
+        target_real = os.path.realpath(full)
+        if os.path.commonpath([base_real, target_real]) != base_real or os.path.dirname(target_real) != base_real:
+            continue
+        try:
+            with open(target_real, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, UnicodeDecodeError, ValueError) as e:
+            print(f"warning: ignoring verifier artifact {entry}: {e}", file=sys.stderr)
+            continue
+        if not isinstance(data, dict):
+            continue
+        schema_version = data.get("schema_version")
+        if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != VERIFIER_SCHEMA_VERSION:
+            continue
+        art_pr = data.get("pr_number")
+        if data.get("repo") != repo or isinstance(art_pr, bool) or not isinstance(art_pr, int) or art_pr != pr_number:
+            continue
+        target_sha = data.get("target_sha")
+        if not isinstance(target_sha, str) or not _safe_path_part(target_sha):
+            continue
+        findings = data.get("findings")
+        if not isinstance(findings, list):
+            continue
+        dt = _parse_optional_iso(data.get("created_at"))
+        sort_ts = dt.timestamp() if dt is not None else float("-inf")
+        artifacts.append(((sort_ts, entry), target_sha, findings))
+
+    # Oldest first so newer artifacts overwrite the fallback fingerprint key.
+    artifacts.sort(key=lambda item: item[0])
+    labels = {}
+    for _, target_sha, findings in artifacts:
+        sha_lower = target_sha.lower()
+        for finding in findings:
+            if not isinstance(finding, dict):
+                continue
+            fp = finding_fingerprint(finding)
+            file_path = _first_non_empty(finding, ("file", "path")).strip()
+            raw_line = finding.get("line")
+            line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line >= 1 else None
+            summary = _first_non_empty(finding, ("summary", "title")).strip()
+            if not file_path and not summary:
+                continue
+            label = {"file": file_path, "line": line, "summary": summary}
+            labels[(target_sha, fp)] = label
+            labels[(sha_lower, fp)] = label
+            labels[fp] = label
+    return labels
+
+
+def render_verification_triage_markdown(repo, pr_number, entries, finding_labels=None):
     """Renders valid triage entries for one PR as a GitHub Pull Request Artifact Markdown report."""
     matching = [
         (idx, entry)
@@ -981,21 +1074,30 @@ def render_verification_triage_markdown(repo, pr_number, entries):
         return "\n".join(lines)
 
     lines.extend([
-        "| Recorded At | Disposition | Actor | Target SHA | Fingerprint | Commit SHA | Reason |",
+        "| Recorded At | Finding | Disposition | Actor | Commit | Reason | Target SHA |",
         "| --- | --- | --- | --- | --- | --- | --- |",
     ])
     for _, entry in matching:
+        fingerprint = entry.get("fingerprint", "")
+        target_sha = entry.get("target_sha", "")
+        label = None
+        if isinstance(finding_labels, dict):
+            label = (
+                finding_labels.get((target_sha, fingerprint))
+                or finding_labels.get((str(target_sha).lower(), fingerprint))
+                or finding_labels.get(fingerprint)
+            )
         commit_sha = entry.get("commit_sha")
         lines.append(
             "| "
             + " | ".join((
                 escape_md_cell(entry.get("recorded_at", "")),
+                _format_finding_label(fingerprint, label),
                 escape_md_cell(entry.get("disposition", "")),
                 escape_md_cell(entry.get("actor", "")),
-                escape_md_cell(entry.get("target_sha", "")),
-                escape_md_cell(entry.get("fingerprint", "")),
                 escape_md_cell(commit_sha if commit_sha is not None else "-"),
                 escape_md_cell(entry.get("reason", "")),
+                escape_md_cell(target_sha),
             ))
             + " |"
         )

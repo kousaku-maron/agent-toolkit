@@ -2461,8 +2461,19 @@ class VerifierTriageTests(BotHome):
         ]
         md = crazy_diamond.render_verification_triage_markdown(REPO, 1, entries)
         self.assertIn(f"PR: `{REPO}#1` (2 entries)", md)
+        self.assertIn("| Recorded At | Finding | Disposition | Actor | Commit | Reason | Target SHA |", md)
+        self.assertIn(f"| `{'2' * 24}` |", md)
+        self.assertIn(f"| `{'0' * 24}` |", md)
         self.assertNotIn("other repo", md)
         self.assertLess(md.index(r"newer \| pipe<br>line2"), md.index("older"))
+
+        labels = {
+            ("sha1", "2" * 24): {"file": "src/a|b.py", "line": 42, "summary": "Bad | check\nline"},
+            "0" * 24: {"file": "src/c.py", "line": None, "summary": "Fallback summary"},
+        }
+        md_labeled = crazy_diamond.render_verification_triage_markdown(REPO, 1, entries, finding_labels=labels)
+        self.assertIn(r"| `src/a\|b.py:42` — Bad \| check<br>line |", md_labeled)
+        self.assertIn("| `src/c.py` — Fallback summary |", md_labeled)
 
     def test_record_triage_publish_pr_artifact_disabled_never_calls_gh(self):
         calls_before = len(self.read_call_entries())
@@ -2542,7 +2553,7 @@ class VerifierTriageTests(BotHome):
         self.assertEqual(payload3["commit_oid"], sha40_commit.lower())
         body3 = payload3["body"]
         self.assertIn(f"PR: `{REPO}#1` (3 entries)", body3)
-        self.assertIn("| Recorded At | Disposition | Actor | Target SHA | Fingerprint | Commit SHA | Reason |", body3)
+        self.assertIn("| Recorded At | Finding | Disposition | Actor | Commit | Reason | Target SHA |", body3)
         self.assertIn("Fixed it", body3)
         self.assertIn("Skip", body3)
         self.assertIn(r"Reason \| with pipe", body3)
@@ -2566,6 +2577,188 @@ class VerifierTriageTests(BotHome):
         entries = json.loads(self.run_script("state.py", "list-triage", "--repo", REPO, "--pr", "1").stdout)
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["reason"], "Keep local")
+
+    def test_record_triage_publish_resolves_finding_labels_from_verifier_artifacts(self):
+        self.write_config(dict(base_config(), verifier_artifacts_dir=self.artifacts_rel, publish_pr_artifact="true"))
+        f1 = {
+            "id": "F1",
+            "skill": "interrogate",
+            "severity": "blocking",
+            "file": "src/app.py",
+            "line": 42,
+            "summary": "Missing | guard",
+            "failure_path": "POST /x crashes",
+        }
+        f1_sha2 = {
+            "id": "F1",
+            "skill": "interrogate",
+            "severity": "blocking",
+            "file": "src/app.py",
+            "line": 99,
+            "summary": "Missing | guard",
+            "failure_path": "POST /x crashes",
+        }
+        f2 = {
+            "id": "F2",
+            "skill": "thermos",
+            "severity": "suggestion",
+            "file": "src/lib.py",
+            "line": None,
+            "summary": "No line finding",
+            "failure_path": "",
+        }
+        self.write_artifact(
+            {
+                "schema_version": 1,
+                "repo": REPO,
+                "pr_number": 1,
+                "target_sha": "sha1",
+                "created_at": "2026-12-20T10:00:00Z",
+                "verdict": "fail",
+                "findings": [f1],
+            },
+            number=1,
+            sha="sha1",
+        )
+        self.write_artifact(
+            {
+                "schema_version": 1,
+                "repo": REPO,
+                "pr_number": 1,
+                "target_sha": "sha2",
+                "created_at": "2026-12-21T10:00:00Z",
+                "verdict": "fail",
+                "findings": [f1_sha2, f2],
+            },
+            number=1,
+            sha="sha2",
+        )
+
+        # 1. Exact (sha1, fp1) resolves line 42 rather than sha2's line 99
+        r1 = self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+            "--artifact", "example-org__example-app__1__sha1.json",
+            "--skill", "interrogate", "--file", "src/app.py", "--summary", "Missing | guard",
+            "--disposition", "fixed", "--actor", "worker", "--commit-sha", "sha2",
+            "--reason", "Fixed sha1",
+        )
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+
+        # 2. Non-blocking finding without line resolves to `src/lib.py` — No line finding
+        r2 = self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha2",
+            "--artifact", "example-org__example-app__1__sha2.json",
+            "--skill", "thermos", "--file", "src/lib.py", "--summary", "No line finding",
+            "--disposition", "needs_human", "--actor", "worker", "--reason", "Check nit",
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+
+        # 3. Unknown SHA falls back to newest artifact label for matching fingerprint (line 99)
+        r3 = self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha3",
+            "--artifact", "example-org__example-app__1__sha3.json",
+            "--skill", "interrogate", "--file", "src/app.py", "--summary", "Missing | guard",
+            "--disposition", "needs_human", "--actor", "worker", "--reason", "Still seen",
+        )
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+
+        # 4. Unknown fingerprint falls back to `fingerprint`
+        unknown_fp = expected_fingerprint("interrogate", "src/gone.py", "deleted artifact")
+        r4 = self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha4",
+            "--artifact", "example-org__example-app__1__sha4.json",
+            "--fingerprint", unknown_fp,
+            "--disposition", "needs_human", "--actor", "worker", "--reason", "No source artifact",
+        )
+        self.assertEqual(r4.returncode, 0, r4.stderr)
+
+        body = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
+        self.assertIn(r"| `src/app.py:42` — Missing \| guard | fixed | worker | sha2 | Fixed sha1 | sha1 |", body)
+        self.assertIn("| `src/lib.py` — No line finding | needs_human | worker | - | Check nit | sha2 |", body)
+        self.assertIn(r"| `src/app.py:99` — Missing \| guard | needs_human | worker | - | Still seen | sha3 |", body)
+        self.assertIn(f"| `{unknown_fp}` | needs_human | worker | - | No source artifact | sha4 |", body)
+
+    def test_record_triage_finding_labels_ignores_bad_artifacts_and_falls_back(self):
+        self.write_config(dict(base_config(), verifier_artifacts_dir=self.artifacts_rel, publish_pr_artifact="true"))
+        os.makedirs(self.artifacts_dir, exist_ok=True)
+        fp = expected_fingerprint("interrogate", "src/secret.py", "must not leak")
+
+        # Corrupt JSON
+        with open(os.path.join(self.artifacts_dir, "corrupt.json"), "w", encoding="utf-8") as f:
+            f.write("{broken")
+        # Wrong schema_version
+        self.write_artifact(
+            {
+                "schema_version": 2,
+                "repo": REPO,
+                "pr_number": 1,
+                "target_sha": "sha1",
+                "findings": [{"skill": "interrogate", "file": "src/secret.py", "line": 1, "summary": "must not leak"}],
+            },
+            number=1,
+            sha="sha1",
+        )
+        # Other repo and other PR
+        self.write_artifact(
+            {
+                "schema_version": 1,
+                "repo": OTHER_REPO,
+                "pr_number": 1,
+                "target_sha": "sha1",
+                "findings": [{"skill": "interrogate", "file": "src/secret.py", "line": 2, "summary": "must not leak"}],
+            },
+            number=1,
+            repo=OTHER_REPO,
+            sha="sha1",
+        )
+        self.write_artifact(
+            {
+                "schema_version": 1,
+                "repo": REPO,
+                "pr_number": 99,
+                "target_sha": "sha1",
+                "findings": [{"skill": "interrogate", "file": "src/secret.py", "line": 3, "summary": "must not leak"}],
+            },
+            number=99,
+            sha="sha1",
+        )
+        # Symlink escaping artifacts_dir
+        outside = os.path.join(self.home, "outside.json")
+        with open(outside, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "schema_version": 1,
+                    "repo": REPO,
+                    "pr_number": 1,
+                    "target_sha": "sha1",
+                    "findings": [{"skill": "interrogate", "file": "src/secret.py", "line": 4, "summary": "must not leak"}],
+                },
+                f,
+            )
+        os.symlink(outside, os.path.join(self.artifacts_dir, "escape.json"))
+
+        r1 = self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+            "--artifact", "a1.json", "--fingerprint", fp,
+            "--disposition", "needs_human", "--actor", "worker", "--reason", "Fallback check",
+        )
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertTrue(json.loads(r1.stdout)["pr_artifact_published"])
+        body1 = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
+        self.assertIn(f"| `{fp}` | needs_human | worker | - | Fallback check | sha1 |", body1)
+        self.assertNotIn("must not leak", body1)
+
+        # Unset verifier_artifacts_dir also falls back cleanly
+        self.write_config(dict(base_config(), publish_pr_artifact="true"))
+        r2 = self.record(
+            "--repo", REPO, "--pr", "2", "--target-sha", "sha1",
+            "--artifact", "a2.json", "--fingerprint", fp,
+            "--disposition", "needs_human", "--actor", "worker", "--reason", "No dir",
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertTrue(json.loads(r2.stdout)["pr_artifact_published"])
+        body2 = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
+        self.assertIn(f"| `{fp}` | needs_human | worker | - | No dir | sha1 |", body2)
 
 
 if __name__ == "__main__":
