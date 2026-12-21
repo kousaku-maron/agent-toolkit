@@ -2419,6 +2419,154 @@ class VerifierTriageTests(BotHome):
         with open(artifact_path, "rb") as f:
             self.assertEqual(f.read(), original_bytes)
 
+    def read_call_entries(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log, encoding="utf-8") as f:
+            return [json.loads(line) for line in f]
+
+    def test_publish_pr_artifact_config_validation(self):
+        sys.path.insert(0, SCRIPTS)
+        import crazy_diamond
+
+        self.assertFalse(crazy_diamond.parse_config({"repositories": [REPO]}, self.home).publish_pr_artifact)
+        self.assertTrue(crazy_diamond.parse_config({"repositories": [REPO], "publish_pr_artifact": True}, self.home).publish_pr_artifact)
+        self.assertTrue(crazy_diamond.parse_config({"repositories": [REPO], "publish_pr_artifact": "true"}, self.home).publish_pr_artifact)
+        self.assertFalse(crazy_diamond.parse_config({"repositories": [REPO], "publish_pr_artifact": "false"}, self.home).publish_pr_artifact)
+        for bad in ("yes", "", None, 1, 0, []):
+            with self.subTest(publish_pr_artifact=bad):
+                with self.assertRaises(crazy_diamond.ConfigError):
+                    crazy_diamond.parse_config({"repositories": [REPO], "publish_pr_artifact": bad}, self.home)
+
+    def test_render_verification_triage_markdown_newest_first_and_filters_pr(self):
+        sys.path.insert(0, SCRIPTS)
+        import crazy_diamond
+
+        entries = [
+            {
+                "repo": REPO, "pr_number": 1, "recorded_at": "2026-12-21T01:00:00Z",
+                "disposition": "needs_human", "actor": "worker", "target_sha": "sha1",
+                "fingerprint": "0" * 24, "commit_sha": None, "reason": "older",
+            },
+            {
+                "repo": OTHER_REPO, "pr_number": 1, "recorded_at": "2026-12-21T03:00:00Z",
+                "disposition": "wontfix", "actor": "owner", "target_sha": "sha9",
+                "fingerprint": "1" * 24, "commit_sha": None, "reason": "other repo",
+            },
+            {
+                "repo": REPO, "pr_number": 1, "recorded_at": "2026-12-21T02:00:00+00:00",
+                "disposition": "fixed", "actor": "worker", "target_sha": "sha1",
+                "fingerprint": "2" * 24, "commit_sha": "sha2", "reason": "newer | pipe\nline2",
+            },
+        ]
+        md = crazy_diamond.render_verification_triage_markdown(REPO, 1, entries)
+        self.assertIn(f"PR: `{REPO}#1` (2 entries)", md)
+        self.assertNotIn("other repo", md)
+        self.assertLess(md.index(r"newer \| pipe<br>line2"), md.index("older"))
+
+    def test_record_triage_publish_pr_artifact_disabled_never_calls_gh(self):
+        calls_before = len(self.read_call_entries())
+        r = self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+            "--artifact", "example-org__example-app__1__sha1.json",
+            "--file", "src/app.py", "--summary", "check",
+            "--disposition", "needs_human", "--actor", "worker", "--reason", "ask",
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertNotIn("pr_artifact_published", out)
+        self.assertEqual(len(self.read_call_entries()), calls_before)
+
+    def test_record_triage_warns_on_invalid_config(self):
+        calls_before = len(self.read_call_entries())
+        self.write_config(dict(base_config(), verifier_artifacts_dir=self.artifacts_rel, publish_pr_artifact="yes"))
+        r = self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+            "--artifact", "a.json", "--file", "src/app.py", "--summary", "check",
+            "--disposition", "needs_human", "--actor", "worker", "--reason", "ask",
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("warning: disabling PR artifact publish due to config error:", r.stderr)
+        self.assertNotIn("pr_artifact_published", json.loads(r.stdout))
+        self.assertEqual(len(self.read_call_entries()), calls_before)
+
+    def test_record_triage_publish_pr_artifact_commit_oid_and_escape(self):
+        self.write_config(dict(base_config(), verifier_artifacts_dir=self.artifacts_rel, publish_pr_artifact="true"))
+        sha40_target = "a" * 40
+        sha40_commit = "B" * 40
+
+        # 1. Non-40-char target_sha without commit_sha -> commit_oid omitted
+        calls_before = len(self.read_call_entries())
+        r1 = self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "short1",
+            "--artifact", "a1.json", "--file", "src/a.py", "--summary", "s1",
+            "--disposition", "needs_human", "--actor", "worker", "--reason", "Reason | with pipe",
+        )
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        out1 = json.loads(r1.stdout)
+        self.assertTrue(out1["pr_artifact_published"])
+        call1 = self.read_call_entries()[calls_before]
+        self.assertEqual(
+            call1["full_argv"],
+            ["api", "--method", "PUT", f"/repos/{REPO}/pulls/1/artifacts/verification-triage", "--input", "-"],
+        )
+        payload1 = json.loads(call1["stdin"])
+        self.assertEqual(payload1["type"], "generic")
+        self.assertNotIn("commit_oid", payload1)
+        self.assertIn(r"Reason \| with pipe", payload1["body"])
+
+        # 2. 40-char target_sha without commit_sha -> commit_oid = target_sha
+        r2 = self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", sha40_target,
+            "--artifact", "a2.json", "--file", "src/b.py", "--summary", "s2",
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "Skip",
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        payload2 = json.loads(self.read_call_entries()[calls_before + 1]["stdin"])
+        self.assertEqual(payload2["commit_oid"], sha40_target)
+
+        # 3. 40-char commit_sha overrides target_sha; unrelated PR entry is excluded
+        self.assertEqual(self.record(
+            "--repo", OTHER_REPO, "--pr", "1", "--target-sha", sha40_target,
+            "--artifact", "other.json", "--file", "src/other.py", "--summary", "other",
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "Other repo row",
+        ).returncode, 0)
+        r3 = self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", sha40_target,
+            "--artifact", "a3.json", "--file", "src/c.py", "--summary", "s3",
+            "--disposition", "fixed", "--actor", "worker", "--commit-sha", sha40_commit,
+            "--reason", "Fixed it",
+        )
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        payload3 = json.loads(self.read_call_entries()[calls_before + 3]["stdin"])
+        self.assertEqual(payload3["commit_oid"], sha40_commit.lower())
+        body3 = payload3["body"]
+        self.assertIn(f"PR: `{REPO}#1` (3 entries)", body3)
+        self.assertIn("| Recorded At | Disposition | Actor | Target SHA | Fingerprint | Commit SHA | Reason |", body3)
+        self.assertIn("Fixed it", body3)
+        self.assertIn("Skip", body3)
+        self.assertIn(r"Reason \| with pipe", body3)
+        self.assertNotIn("Other repo row", body3)
+
+    def test_record_triage_publish_pr_artifact_failure_keeps_jsonl(self):
+        self.write_config(dict(base_config(), verifier_artifacts_dir=self.artifacts_rel, publish_pr_artifact="true"))
+        self.write_fixture(dict(self.fx, fail={"exit": 1, "stderr": "HTTP 503"}))
+        r = self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+            "--artifact", "a1.json", "--file", "src/a.py", "--summary", "s1",
+            "--disposition", "needs_human", "--actor", "worker", "--reason", "Keep local",
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("warning: failed to publish PR artifact:", r.stderr)
+        self.assertIn("HTTP 503", r.stderr)
+        out = json.loads(r.stdout)
+        self.assertFalse(out["pr_artifact_published"])
+        self.assertIn("HTTP 503", out["pr_artifact_error"])
+
+        entries = json.loads(self.run_script("state.py", "list-triage", "--repo", REPO, "--pr", "1").stdout)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["reason"], "Keep local")
+
 
 if __name__ == "__main__":
     unittest.main()
