@@ -998,6 +998,18 @@ select:focus-visible {
   border-top: 1px solid color-mix(in srgb, var(--bc-divider) 55%, transparent);
 }
 
+.setting-row-map-item {
+  min-height: 34px;
+  padding: 5px 10px 5px 22px;
+  border-top: 1px solid color-mix(in srgb, var(--bc-divider) 55%, transparent);
+}
+
+.setting-row-default-badge {
+  opacity: 0.8;
+  font-size: 9.5px;
+  padding: 0 5px;
+}
+
 .setting-list-item-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -1007,6 +1019,11 @@ select:focus-visible {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.setting-row-map-item .setting-list-item-text {
+  flex: 0 1 auto;
+  color: var(--orca-card-foreground);
 }
 
 .setting-row-delete-list {
@@ -1032,6 +1049,31 @@ select:focus-visible {
 .modal-controls-plain {
   border-bottom: 0;
   padding: 12px;
+}
+
+.field-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.field-stack .field-label {
+  flex: none;
+}
+
+.field-hint {
+  font-size: 11px;
+  color: var(--orca-muted-foreground);
+}
+
+.field-readonly {
+  padding: 6px 10px;
+  border-radius: var(--bc-radius-sm);
+  border: 1px solid var(--bc-divider);
+  background: var(--orca-muted);
+  color: var(--orca-foreground);
+  font-family: var(--bc-font-mono);
+  font-size: 12px;
 }
 
 .setting-text-input {

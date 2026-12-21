@@ -87,12 +87,14 @@ _hierophant = _load_automation_module("hierophant", "hierophant-green")
 class SettingFieldSpec:
     key: str
     group: str
-    field_type: str  # bool | enum | number | string | string_list
+    field_type: str  # bool | enum | number | string | string_list | int_map
     default: Any
     options: tuple[str, ...] = ()
     extra_pattern: Optional[str] = None
     pattern: Optional[str] = None
     item_pattern: Optional[str] = None
+    key_pattern: Optional[str] = None
+    normalize_key: Optional[Callable[[str], str]] = None
     required: bool = False
     min_value: Optional[int] = None
     quote_bool: bool = True
@@ -104,11 +106,18 @@ class SettingFieldSpec:
         return tuple(self.key.split("."))
 
     def to_schema_dict(self) -> dict[str, Any]:
+        default_val: Any
+        if isinstance(self.default, (list, tuple)):
+            default_val = list(self.default)
+        elif isinstance(self.default, dict):
+            default_val = dict(self.default)
+        else:
+            default_val = self.default
         out: dict[str, Any] = {
             "key": self.key,
             "group": self.group,
             "type": self.field_type,
-            "default": list(self.default) if isinstance(self.default, (list, tuple)) else self.default,
+            "default": default_val,
             "required": self.required,
         }
         if self.options:
@@ -119,6 +128,8 @@ class SettingFieldSpec:
             out["pattern"] = self.pattern
         if self.item_pattern:
             out["itemPattern"] = self.item_pattern
+        if self.key_pattern:
+            out["keyPattern"] = self.key_pattern
         if self.min_value is not None:
             out["min"] = self.min_value
         return out
@@ -258,6 +269,50 @@ _CRAZY_DIAMOND_FIELDS: tuple[SettingFieldSpec, ...] = (
     SettingFieldSpec(key="exclude.labels", group="exclude", field_type="string_list", default=(), quote_string=False),
     SettingFieldSpec(key="exclude.branches", group="exclude", field_type="string_list", default=(), quote_string=False),
     SettingFieldSpec(key="comment_authors", group="general", field_type="string_list", default=(), quote_string=False),
+    SettingFieldSpec(
+        key="round_limits.conflict",
+        group="round_limits",
+        field_type="number",
+        default=_crazy_diamond.DEFAULT_ROUND_LIMITS["conflict"],
+        min_value=1,
+    ),
+    SettingFieldSpec(
+        key="round_limits.ci_failed",
+        group="round_limits",
+        field_type="number",
+        default=_crazy_diamond.DEFAULT_ROUND_LIMITS["ci_failed"],
+        min_value=1,
+    ),
+    SettingFieldSpec(
+        key="round_limits.comment.machine",
+        group="round_limits",
+        field_type="number",
+        default=_crazy_diamond.DEFAULT_ROUND_LIMITS["comment_machine"],
+        min_value=1,
+    ),
+    SettingFieldSpec(
+        key="round_limits.comment.human",
+        group="round_limits",
+        field_type="number",
+        default=_crazy_diamond.DEFAULT_ROUND_LIMITS["comment_human"],
+        min_value=1,
+    ),
+    SettingFieldSpec(
+        key="round_limits.total",
+        group="round_limits",
+        field_type="number",
+        default=_crazy_diamond.DEFAULT_ROUND_LIMITS["total"],
+        min_value=1,
+    ),
+    SettingFieldSpec(
+        key="round_limits.comment.overrides",
+        group="round_limits",
+        field_type="int_map",
+        default={},
+        key_pattern=f"^{_crazy_diamond.LOGIN_RE}$",
+        min_value=1,
+        normalize_key=_crazy_diamond.norm_login,
+    ),
     SettingFieldSpec(
         key="state_dir",
         group="general",
@@ -742,6 +797,20 @@ def _build_entry_lines(
     return out
 
 
+def _build_map_entry_lines(
+    key: str,
+    indent: int,
+    map_items: list[tuple[str, int]],
+    trailing: str,
+    newline: str,
+) -> list[str]:
+    pad = " " * indent
+    out = [f"{pad}{key}:{trailing}{newline}"]
+    for item_key, item_val in map_items:
+        out.append(f"{pad}  {item_key}: {item_val}{newline}")
+    return out
+
+
 def _ensure_trailing_newline(lines: list[str], idx: int, newline: str) -> None:
     if 0 < idx <= len(lines) and not lines[idx - 1].endswith(("\n", "\r\n")):
         lines[idx - 1] = lines[idx - 1] + newline
@@ -755,7 +824,14 @@ def _set_yaml_path(
     newline = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines(keepends=True)
     path = field.path()
-    inline_val, list_items = _render_setting_value(field, value)
+    is_int_map = field.field_type == "int_map"
+    map_items: list[tuple[str, int]] = (
+        [(k, value[k]) for k in sorted(value)] if is_int_map else []
+    )
+    inline_val: Optional[str] = None
+    list_items: Optional[list[str]] = None
+    if not is_int_map:
+        inline_val, list_items = _render_setting_value(field, value)
 
     start, end, parent_indent = 0, len(lines), -1
     depth = 0
@@ -764,12 +840,17 @@ def _set_yaml_path(
         found, child_indent, content_end = _find_block_children(lines, start, end, parent_indent, segment)
         is_leaf = depth == len(path) - 1
         if found is None:
+            if is_int_map and not map_items:
+                return text
             new_lines: list[str] = []
             cur_indent = child_indent
             for missing_key in path[depth:-1]:
                 new_lines.append(f"{' ' * cur_indent}{missing_key}:{newline}")
                 cur_indent += 2
-            new_lines.extend(_build_entry_lines(path[-1], cur_indent, inline_val, list_items, "", newline))
+            if is_int_map:
+                new_lines.extend(_build_map_entry_lines(path[-1], cur_indent, map_items, "", newline))
+            else:
+                new_lines.extend(_build_entry_lines(path[-1], cur_indent, inline_val, list_items, "", newline))
 
             if depth == 0:
                 wm_block = _find_worker_models_block(lines)
@@ -790,7 +871,16 @@ def _set_yaml_path(
 
         key_idx, val_end, key_indent, rest, trailing = found
         if is_leaf:
-            replacement = _build_entry_lines(segment, key_indent, inline_val, list_items, trailing, newline)
+            if is_int_map:
+                if not map_items:
+                    if trailing:
+                        replacement = [f"{' ' * key_indent}{segment}:{trailing}{newline}"]
+                    else:
+                        replacement = []
+                else:
+                    replacement = _build_map_entry_lines(segment, key_indent, map_items, trailing, newline)
+            else:
+                replacement = _build_entry_lines(segment, key_indent, inline_val, list_items, trailing, newline)
             return "".join(lines[:key_idx] + replacement + lines[val_end:])
 
         if rest:
@@ -859,14 +949,34 @@ def _coerce_setting_from_yaml(field: SettingFieldSpec, raw: Any) -> Any:
                 return list(field.default)
             return items
         return list(field.default)
+    if field.field_type == "int_map":
+        if not isinstance(raw, dict):
+            return dict(field.default)
+        out: dict[str, Any] = {}
+        for raw_key, raw_val in raw.items():
+            key_str = str(raw_key)
+            if field.normalize_key is not None and (not field.key_pattern or re.fullmatch(field.key_pattern, key_str)):
+                norm_key = field.normalize_key(key_str)
+            else:
+                norm_key = key_str
+            dest_key = norm_key if norm_key not in out else key_str
+            if isinstance(raw_val, str) and raw_val.isdigit():
+                out[dest_key] = int(raw_val)
+            else:
+                out[dest_key] = raw_val
+        return out
     return raw
 
 
-def _extract_automation_settings(data: dict[str, Any], spec: AutomationSettingsSpec) -> dict[str, Any]:
-    return {
-        field.key: _coerce_setting_from_yaml(field, _read_yaml_path(data, field.path()))
-        for field in spec.fields
-    }
+def _extract_automation_settings(data: dict[str, Any], spec: AutomationSettingsSpec) -> tuple[dict[str, Any], list[str]]:
+    settings: dict[str, Any] = {}
+    explicit_keys: list[str] = []
+    for field in spec.fields:
+        raw = _read_yaml_path(data, field.path())
+        if raw is not None and raw != "":
+            explicit_keys.append(field.key)
+        settings[field.key] = _coerce_setting_from_yaml(field, raw)
+    return settings, explicit_keys
 
 
 def _validate_settings_patch(spec: AutomationSettingsSpec, raw_patch: Any) -> dict[str, Any]:
@@ -914,6 +1024,30 @@ def _validate_settings_patch(spec: AutomationSettingsSpec, raw_patch: Any) -> di
                     if not re.fullmatch(field.item_pattern, item):
                         raise ApiError("validation_error", f"patch.{key}: {item!r} does not match {field.item_pattern}")
             validated[key] = list(value)
+        elif field.field_type == "int_map":
+            if not isinstance(value, dict):
+                raise ApiError("validation_error", f"patch.{key}: must be an object mapping keys to integers")
+            normalized_map: dict[str, int] = {}
+            seen_keys: dict[str, str] = {}
+            for raw_item_key, raw_item_val in value.items():
+                where = f"patch.{key}.{raw_item_key}"
+                if not isinstance(raw_item_key, str) or not raw_item_key:
+                    raise ApiError("validation_error", f"{where}: key must be a non-empty string")
+                if field.key_pattern and not re.fullmatch(field.key_pattern, raw_item_key):
+                    raise ApiError("validation_error", f"{where}: {raw_item_key!r} does not match {field.key_pattern}")
+                norm_key = field.normalize_key(raw_item_key) if field.normalize_key else raw_item_key
+                if norm_key in seen_keys:
+                    raise ApiError(
+                        "validation_error",
+                        f"{where}: duplicate key {norm_key!r} (conflicts with {seen_keys[norm_key]!r})",
+                    )
+                if not isinstance(raw_item_val, int) or isinstance(raw_item_val, bool):
+                    raise ApiError("validation_error", f"{where}: must be an integer")
+                if field.min_value is not None and raw_item_val < field.min_value:
+                    raise ApiError("validation_error", f"{where}: must be >= {field.min_value}")
+                seen_keys[norm_key] = raw_item_key
+                normalized_map[norm_key] = raw_item_val
+            validated[key] = normalized_map
     return validated
 
 
@@ -1170,6 +1304,7 @@ def _read_automation_entry(real_root: str, file_path: str, bot_home: str) -> tup
         "workerModels": None,
         "supportsSettings": settings_spec is not None,
         "settings": None,
+        "settingsExplicitKeys": None,
         "settingsSchema": [f.to_schema_dict() for f in settings_spec.fields] if settings_spec else None,
         "settingsError": None,
         "error": None,
@@ -1191,7 +1326,9 @@ def _read_automation_entry(real_root: str, file_path: str, bot_home: str) -> tup
         entry["error"] = f"{file_path}: {e}"
         return entry, None
     if settings_spec is not None:
-        entry["settings"] = _extract_automation_settings(data, settings_spec)
+        settings, explicit_keys = _extract_automation_settings(data, settings_spec)
+        entry["settings"] = settings
+        entry["settingsExplicitKeys"] = explicit_keys
         try:
             settings_spec.validate_full(text, bot_home, file_path)
         except ApiError as e:

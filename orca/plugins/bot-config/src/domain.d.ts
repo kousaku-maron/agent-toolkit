@@ -181,6 +181,8 @@ export function buildAutomationSettingsPayload(
   expectedSha256: string | null,
   patch: AutomationSettingsPatch,
 ): EditPayload
+export function normalizeLogin(login: string): string
+export function isPlainObject(value: unknown): value is Record<string, unknown>
 export function validateSettingValue(
   field: AutomationSettingField,
   value: AutomationSettingValue,
