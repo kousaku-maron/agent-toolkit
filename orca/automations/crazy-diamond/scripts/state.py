@@ -272,7 +272,7 @@ def parse_pr_flag(raw):
     return int(raw)
 
 
-def record_triage(state, args):
+def record_triage(state, args, publish_enabled=False):
     allowed = (
         "--repo",
         "--pr",
@@ -330,9 +330,37 @@ def record_triage(state, args):
     try:
         with crazy_diamond.locked(state):
             recorded = crazy_diamond.append_verifier_triage(state.verifier_triage, entry)
+            pr_entries = (
+                [
+                    e for e in crazy_diamond.read_verifier_triage(state.verifier_triage)
+                    if e["repo"] == recorded["repo"] and e["pr_number"] == recorded["pr_number"]
+                ]
+                if publish_enabled else None
+            )
     except crazy_diamond.TriageError as e:
         return crazy_diamond.usage_exit(f"invalid triage entry: {e}")
-    return emit(recorded)
+
+    output = dict(recorded)
+    if publish_enabled:
+        markdown = crazy_diamond.render_verification_triage_markdown(
+            recorded["repo"], recorded["pr_number"], pr_entries
+        )
+        commit_oid = crazy_diamond.select_triage_commit_oid(recorded)
+        try:
+            crazy_diamond.publish_pr_artifact(
+                recorded["repo"],
+                recorded["pr_number"],
+                crazy_diamond.PR_ARTIFACT_IDENTIFIER,
+                markdown,
+                commit_oid=commit_oid,
+            )
+        except crazy_diamond.PrArtifactError as e:
+            print(f"warning: failed to publish PR artifact: {e}", file=sys.stderr)
+            output["pr_artifact_published"] = False
+            output["pr_artifact_error"] = str(e)
+        else:
+            output["pr_artifact_published"] = True
+    return emit(output)
 
 
 def list_triage(state, args):
@@ -451,7 +479,11 @@ def main(argv):
     if cmd == "ack-stop" and not args:
         return ack_stop(state)
     if cmd == "record-triage":
-        return record_triage(state, args)
+        return record_triage(
+            state,
+            args,
+            publish_enabled=crazy_diamond.resolve_publish_pr_artifact(home),
+        )
     if cmd == "list-triage":
         return list_triage(state, args)
     if cmd == "unreported-stop" and not args:

@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""A fake `gh` for the tests: answers `gh api graphql -f query=... [-f q=...]` from a JSON fixture.
+"""A fake `gh` for the tests.
+
+Supports:
+  - `gh api graphql -f query=... [-f q=...]`
+  - `gh api --method PUT /repos/<owner>/<repo>/pulls/<number>/artifacts/<identifier> --input -`
 
     FAKE_GH_FIXTURE=fixture.json FAKE_GH_LOG=calls.jsonl gh api graphql -f query=... -f q=...
 
@@ -16,19 +20,46 @@ import sys
 def main(argv):
     with open(os.environ["FAKE_GH_FIXTURE"], encoding="utf-8") as f:
         fx = json.load(f)
+    raw_stdin = None
+    if "--input" in argv:
+        idx = argv.index("--input")
+        if idx + 1 < len(argv) and argv[idx + 1] == "-":
+            raw_stdin = sys.stdin.read()
+
     fields = dict(argv[i + 1].split("=", 1) for i in range(len(argv) - 1) if argv[i] == "-f")
     query = fields.get("query", "")
+    log_entry = {"argv": argv[:2], "search": "search(" in query, "q": fields.get("q"),
+                 "teams": "team(slug" in query}
+    if raw_stdin is not None:
+        log_entry["full_argv"] = argv
+        log_entry["stdin"] = raw_stdin
     with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as f:
-        f.write(json.dumps({"argv": argv[:2], "search": "search(" in query, "q": fields.get("q"),
-                            "teams": "team(slug" in query}) + "\n")
-    if argv[:2] != ["api", "graphql"]:
-        print(f"fake gh: unsupported {argv}", file=sys.stderr)
-        return 1
+        f.write(json.dumps(log_entry) + "\n")
+
     fail = fx.get("fail")
     if fail:
         sys.stdout.write(fail.get("stdout", ""))
         sys.stderr.write(fail.get("stderr", ""))
         return fail["exit"]
+
+    if argv[:1] == ["api"] and "--method" in argv:
+        m_idx = argv.index("--method")
+        if m_idx + 1 < len(argv) and argv[m_idx + 1] == "PUT" and raw_stdin is not None:
+            endpoint_arg = next((a for a in argv[1:] if a.startswith("/repos/")), "")
+            m_art = re.fullmatch(r"/repos/([^/]+/[^/]+)/pulls/(\d+)/artifacts/([^/]+)", endpoint_arg)
+            if m_art:
+                payload = json.loads(raw_stdin)
+                print(json.dumps({
+                    "repo": m_art.group(1),
+                    "pr_number": int(m_art.group(2)),
+                    "identifier": m_art.group(3),
+                    "type": payload.get("type"),
+                }))
+                return 0
+
+    if argv[:2] != ["api", "graphql"]:
+        print(f"fake gh: unsupported {argv}", file=sys.stderr)
+        return 1
 
     data, errors = {}, []
     for alias, owner, name, rest in re.findall(r'(\w+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ (\w+)', query):

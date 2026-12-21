@@ -57,7 +57,7 @@ def ack_missing_skills(state):
     return 0
 
 
-def write_artifact(artifacts_dir, args):
+def write_artifact(artifacts_dir, args, publish_enabled=False):
     usage = "usage: state.py write-artifact [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]"
     input_file = None
     review_mode = None
@@ -115,7 +115,25 @@ def write_artifact(artifacts_dir, args):
         print(str(e), file=sys.stderr)
         return 1
 
-    return emit(artifact)
+    output = dict(artifact)
+    if publish_enabled:
+        markdown = moody_blues.render_verification_report_markdown(artifact)
+        try:
+            moody_blues.publish_pr_artifact(
+                artifact["repo"],
+                artifact["pr_number"],
+                moody_blues.PR_ARTIFACT_IDENTIFIER,
+                markdown,
+                commit_oid=artifact["target_sha"],
+            )
+        except moody_blues.PrArtifactError as e:
+            print(f"warning: failed to publish PR artifact: {e}", file=sys.stderr)
+            output["pr_artifact_published"] = False
+            output["pr_artifact_error"] = str(e)
+        else:
+            output["pr_artifact_published"] = True
+
+    return emit(output)
 
 
 def list_artifacts(artifacts_dir, args):
@@ -210,7 +228,11 @@ def main(argv):
             }
         )
     if cmd == "write-artifact":
-        return write_artifact(artifacts_dir, args)
+        return write_artifact(
+            artifacts_dir,
+            args,
+            publish_enabled=moody_blues.resolve_publish_pr_artifact(home),
+        )
     if cmd == "list-artifacts":
         return list_artifacts(artifacts_dir, args)
     if cmd == "show-artifact":

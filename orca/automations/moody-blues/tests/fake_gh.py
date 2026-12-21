@@ -4,6 +4,7 @@
 Supports:
   - `gh api graphql -f query=... [-f q=...]`
   - `gh api --paginate --slurp repos/<owner>/<repo>/pulls/<number>/files`
+  - `gh api --method PUT /repos/<owner>/<repo>/pulls/<number>/artifacts/<identifier> --input -`
 
 The JSON fixture (FAKE_GH_FIXTURE) holds:
   - "viewer": login string
@@ -22,10 +23,19 @@ import sys
 def main(argv):
     with open(os.environ["FAKE_GH_FIXTURE"], encoding="utf-8") as f:
         fx = json.load(f)
+    raw_stdin = None
+    if "--input" in argv:
+        idx = argv.index("--input")
+        if idx + 1 < len(argv) and argv[idx + 1] == "-":
+            raw_stdin = sys.stdin.read()
+
     log_path = os.environ.get("FAKE_GH_LOG")
     if log_path:
+        entry = {"argv": argv}
+        if raw_stdin is not None:
+            entry["stdin"] = raw_stdin
         with open(log_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"argv": argv}) + "\n")
+            f.write(json.dumps(entry) + "\n")
 
     fail = fx.get("fail")
     if fail:
@@ -61,6 +71,23 @@ def main(argv):
         return 0
 
     if argv[:1] == ["api"] and len(argv) >= 2:
+        method = None
+        if "--method" in argv:
+            m_idx = argv.index("--method")
+            if m_idx + 1 < len(argv):
+                method = argv[m_idx + 1]
+        if method == "PUT" and raw_stdin is not None:
+            endpoint_arg = next((a for a in argv[1:] if a.startswith("/repos/")), "")
+            m_art = re.fullmatch(r"/repos/([^/]+/[^/]+)/pulls/(\d+)/artifacts/([^/]+)", endpoint_arg)
+            if m_art:
+                payload = json.loads(raw_stdin)
+                print(json.dumps({
+                    "repo": m_art.group(1),
+                    "pr_number": int(m_art.group(2)),
+                    "identifier": m_art.group(3),
+                    "type": payload.get("type"),
+                }))
+                return 0
         endpoint = argv[-1]
         m = re.fullmatch(r"repos/([^/]+/[^/]+)/pulls/(\d+)/files", endpoint)
         if m:

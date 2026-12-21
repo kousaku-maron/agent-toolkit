@@ -18,6 +18,12 @@ import tempfile
 
 SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib")))
+from pr_artifact import (  # noqa: E402
+    PrArtifactError,
+    escape_md_cell,
+    markdown_code_fence,
+    publish_pr_artifact,
+)
 from worker_model import (  # noqa: E402
     ALLOWED_ENTRY_KEYS,
     BOT_JSON_REL,
@@ -46,6 +52,8 @@ DEFAULT_REQUIRE_CI_GREEN = True
 DEFAULT_MAX_PARALLEL_WORKERS = 1
 DEFAULT_STATE_DIR = "state/moody-blues"
 DEFAULT_ARTIFACTS_DIR = "state/verifications"
+DEFAULT_PUBLISH_PR_ARTIFACT = False
+PR_ARTIFACT_IDENTIFIER = "verification-report"
 ARTIFACT_SCHEMA_VERSION = 1
 REVIEW_MODES = ("full", "incremental")
 SEVERITIES = ("blocking", "suggestion")
@@ -77,6 +85,7 @@ _KNOWN = {
     "max_parallel_workers",
     "state_dir",
     "artifacts_dir",
+    "publish_pr_artifact",
     "worker_models",
 }
 _ARTIFACT_KEYS = {
@@ -138,6 +147,7 @@ class Config:
     state_dir: str
     artifacts_dir: str
     worker_models: dict[str, ModelSpec]
+    publish_pr_artifact: bool = DEFAULT_PUBLISH_PR_ARTIFACT
 
     def enabled_skills(self):
         return tuple(CHECK_TO_SKILL[k] for k in CHECKS if self.checks.get(k))
@@ -419,6 +429,11 @@ def parse_config(data, home):
         else:
             artifacts_dir = raw_artifacts
 
+    if "publish_pr_artifact" not in data:
+        publish_pr_artifact = DEFAULT_PUBLISH_PR_ARTIFACT
+    else:
+        publish_pr_artifact = _parse_bool(data["publish_pr_artifact"], "publish_pr_artifact", problems)
+
     worker_models = parse_worker_models(data.get("worker_models"), problems)
 
     if problems:
@@ -435,6 +450,7 @@ def parse_config(data, home):
         state_dir=os.path.join(home, state_dir),
         artifacts_dir=os.path.join(home, artifacts_dir),
         worker_models=worker_models,
+        publish_pr_artifact=publish_pr_artifact,
     )
 
 
@@ -488,6 +504,16 @@ def resolve_artifacts_dir(home):
         return load_config(home).artifacts_dir
     except ConfigError:
         return os.path.join(home, DEFAULT_ARTIFACTS_DIR)
+
+
+def resolve_publish_pr_artifact(home):
+    """Whether PR Artifact publishing is enabled, or False when the config cannot be read."""
+    try:
+        return load_config(home).publish_pr_artifact
+    except ConfigError as e:
+        if os.path.exists(os.path.join(home, CONFIG_REL)):
+            print(f"warning: disabling PR artifact publish due to config error: {e}", file=sys.stderr)
+        return DEFAULT_PUBLISH_PR_ARTIFACT
 
 
 # ---------------------------------------------------------------- skill availability
@@ -1055,6 +1081,83 @@ def write_artifact_atomic(artifacts_dir, artifact):
         if tmp is not None:
             remove(tmp)
     return dest
+
+
+def render_verification_report_markdown(artifact):
+    """Renders a normalized verification artifact dict as a GitHub Pull Request Artifact Markdown report."""
+    verdict = str(artifact.get("verdict", "")).upper()
+    target_sha = artifact.get("target_sha", "")
+    created_at = artifact.get("created_at", "")
+    review_mode = artifact.get("review_mode")
+    previous_sha = artifact.get("previous_sha")
+    if review_mode == "incremental" and previous_sha:
+        mode_text = f"`incremental` (previous: `{previous_sha}`)"
+    elif review_mode:
+        mode_text = f"`{review_mode}`"
+    else:
+        mode_text = "not specified"
+
+    skills = artifact.get("skills_run") or []
+    skills_text = ", ".join(f"`{s}`" for s in skills) if skills else "none"
+
+    findings = artifact.get("findings") or []
+    blocking_count = sum(1 for f in findings if f.get("severity") == "blocking")
+    suggestion_count = sum(1 for f in findings if f.get("severity") == "suggestion")
+
+    lines = [
+        "# Verification Report",
+        "",
+        "| Field | Value |",
+        "| --- | --- |",
+        f"| Verdict | {escape_md_cell(verdict)} |",
+        f"| Target SHA | `{escape_md_cell(target_sha)}` |",
+        f"| Review Mode | {escape_md_cell(mode_text)} |",
+        f"| Skills Run | {escape_md_cell(skills_text)} |",
+        f"| Created At | {escape_md_cell(created_at)} |",
+        f"| Blocking | {blocking_count} |",
+        f"| Suggestion | {suggestion_count} |",
+        "",
+        "## Findings",
+        "",
+    ]
+    if not findings:
+        lines.append("No findings.")
+    else:
+        lines.append("| ID | Severity | Skill | Location | Summary | Failure Path |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        for finding in findings:
+            file_path = finding.get("file", "")
+            line = finding.get("line")
+            location = f"{file_path}:{line}" if line is not None else file_path
+            lines.append(
+                "| "
+                + " | ".join(
+                    (
+                        escape_md_cell(finding.get("id", "")),
+                        escape_md_cell(finding.get("severity", "")),
+                        escape_md_cell(finding.get("skill", "")),
+                        escape_md_cell(location),
+                        escape_md_cell(finding.get("summary", "")),
+                        escape_md_cell(finding.get("failure_path", "")),
+                    )
+                )
+                + " |"
+            )
+
+    raw_json = json.dumps(artifact, ensure_ascii=False, indent=2)
+    lines.extend(
+        [
+            "",
+            "<details>",
+            "<summary>Raw JSON</summary>",
+            "",
+            markdown_code_fence(raw_json, "json"),
+            "",
+            "</details>",
+            "",
+        ]
+    )
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------- state files

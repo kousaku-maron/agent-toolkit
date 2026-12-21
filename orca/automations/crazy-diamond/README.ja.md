@@ -137,6 +137,8 @@ python3 scripts/crazy-diamond/state.py --home . list-triage \
 
 `--fingerprint` の代わりに `--file <path> --summary <text>`（任意で `--skill <name>`）を渡すと、指摘のフィールドから fingerprint を計算する。
 
+`publish_pr_artifact: true` のとき、`record-triage` は先に `state.lock` 下で `verifier-triage.jsonl` へ追記して該当 `(repo, pr_number)` の全有効エントリを読み、ロックを外してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-triage` を `gh api` で呼び出し、新しい順の Markdown 表を公開する。`commit_oid` は `commit_sha` が 40 桁 hex ならそれ、なければ `target_sha` が 40 桁 hex ならそれを使い、どちらも違えば省略する。公開に失敗しても JSONL は壊さず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。
+
 ## worker のモデル設定
 
 設定の `worker_models` で、各 worker に渡すモデルと推論の強さ（`effort`）を上書きできる。セクション全体を省くと、ボット、全体設定、またはエージェントの既定を引き継ぐ。
@@ -210,6 +212,7 @@ orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot> --bot "<ボット�
 | `replies` | 下書きだけ | どのコメントを数え、worker がどう答えるか。[返信](#返信) を見る |
 | `actions` | [アクション](#アクション)のとおり | 変化の種類ごとのアクション |
 | `verifier_artifacts_dir` | 未設定（無効） | verifier の証跡 Artifact JSON（`<owner>__<repo>__<number>__<head_sha>.json`）を読むディレクトリ（ボットのホームからの相対パス。例: `state/verifications`） |
+| `publish_pr_artifact` | `false` | `true` にすると、`state.py record-triage` が Markdown の `verification-triage` 表を `gh api` で GitHub Pull Request Artifacts に公開する |
 | `round_limits` | `10 / 10 / 5 / 10 / 2 / 20` | PR ごとの worker の push 回数上限。達すると item で知らせる。[ラウンド上限](#ラウンド上限) を見る |
 | `worker_models` | 引き継ぎ | worker に渡すモデルと `effort` の上書き（全体またはイベント種類ごと）。[worker のモデル設定](#worker-のモデル設定) を見る |
 | `max_parallel_workers` | 2 | 同時に動かす worker の数 |

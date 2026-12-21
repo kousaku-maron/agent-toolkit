@@ -137,6 +137,8 @@ python3 scripts/crazy-diamond/state.py --home . list-triage \
 
 You can pass `--file <path> --summary <text>` (with optional `--skill <name>`) instead of `--fingerprint` to compute the fingerprint from the finding fields.
 
+When `publish_pr_artifact: true`, `record-triage` appends to `verifier-triage.jsonl` under `state.lock` first, reads all valid entries for that `(repo, pr_number)`, releases the lock, and then publishes a newest-first Markdown table to `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-triage` via `orca/lib/pr_artifact.py` and `gh api`. `commit_oid` uses `commit_sha` if it is 40 hex characters, otherwise `target_sha` if it is 40 hex characters, and is omitted otherwise. Publishing never alters the JSONL log. On success the output JSON adds `"pr_artifact_published": true`. On failure it warns on stderr, adds `"pr_artifact_published": false` and `"pr_artifact_error"`, and still exits `0`. When `false`, `gh` is not called.
+
 ## Worker models
 
 `worker_models` in the config overrides the model and reasoning effort passed to each worker. Omit the whole section to inherit the bot, global, or agent default.
@@ -210,6 +212,7 @@ Edit `<bot home>/config/automations/crazy-diamond.yaml`. The comments in `config
 | `replies` | drafts only | Which comments count, and how a worker answers them. See [Replies](#replies) |
 | `actions` | as in [Actions](#actions) | The action for each kind of change |
 | `verifier_artifacts_dir` | unset (disabled) | Optional directory relative to the bot's home (for example `state/verifications`) holding verifier artifact JSON files (`<owner>__<repo>__<number>__<head_sha>.json`) |
+| `publish_pr_artifact` | `false` | When `true`, `state.py record-triage` publishes a Markdown `verification-triage` table to GitHub Pull Request Artifacts via `gh api` |
 | `round_limits` | `10 / 10 / 5 / 10 / 2 / 20` | Max worker pushes per PR before notifying you on the PR's item. See [Round limits](#round-limits) |
 | `worker_models` | inherit | Optional model and effort overrides for workers, automation-wide or per event kind. See [Worker models](#worker-models) |
 | `max_parallel_workers` | 2 | Workers running at once |

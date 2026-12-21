@@ -43,6 +43,7 @@ actions:                        # What each kind of change makes the bot do. The
   verifier: fix_verifier        # skill:<name>: a worker runs that project skill on the event
 
 # verifier_artifacts_dir: "state/verifications"  # Optional. Relative to bot home; omitted disables verifier events
+publish_pr_artifact: false      # Default false. true publishes verification-triage to GitHub PR Artifacts via gh api
 max_parallel_workers: 2         # Workers running at once, one per PR
 quiet_minutes: 15               # Wake a PR's worker only after its head and base have not moved for this long. 0: at once
 state_dir: "state/crazy-diamond"  # Relative to the bot's home

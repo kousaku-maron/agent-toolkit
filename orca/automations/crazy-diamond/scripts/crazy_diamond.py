@@ -20,6 +20,11 @@ import sys
 
 SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib")))
+from pr_artifact import (  # noqa: E402
+    PrArtifactError,
+    escape_md_cell,
+    publish_pr_artifact,
+)
 from worker_model import (  # noqa: E402
     ALLOWED_ENTRY_KEYS,
     BOT_JSON_REL,
@@ -61,6 +66,9 @@ NOTIFY, IGNORE = "notify", "ignore"
 ACTIONS = ("merge_base", "fix_ci", "triage_comments", "fix_verifier", NOTIFY, IGNORE)  # or skill:<name>
 VERIFIER_SCHEMA_VERSION = 1
 SAFE_PATH_PART_RE = r"[A-Za-z0-9._-]+"
+DEFAULT_PUBLISH_PR_ARTIFACT = False
+PR_ARTIFACT_IDENTIFIER = "verification-triage"
+FULL_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 TRIAGE_SCHEMA_VERSION = 1
 TRIAGE_DISPOSITIONS = ("fixed", "needs_human", "wontfix", "false_positive")
 SUPPRESSING_DISPOSITIONS = frozenset(("wontfix", "false_positive"))
@@ -128,6 +136,7 @@ class Config:
     round_limits: "RoundLimits"
     verifier_artifacts_dir: str | None = None
     verifier_artifacts_dir_rel: str | None = None
+    publish_pr_artifact: bool = DEFAULT_PUBLISH_PR_ARTIFACT
 
 
 @dataclasses.dataclass(frozen=True)
@@ -208,7 +217,7 @@ class Replies:
 
 
 _KNOWN = {"repositories", "exclude", "comment_authors", "actions", "max_parallel_workers", "quiet_minutes",
-          "state_dir", "replies", "worker_models", "round_limits", "verifier_artifacts_dir"}
+          "state_dir", "replies", "worker_models", "round_limits", "verifier_artifacts_dir", "publish_pr_artifact"}
 REPO_RE = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 
 
@@ -278,6 +287,18 @@ def parse_config(data, home):
     round_limits = parse_round_limits(data.get("round_limits"), problems)
     verifier_dir, verifier_dir_rel = parse_verifier_artifacts_dir(data.get("verifier_artifacts_dir"), home, problems)
 
+    if "publish_pr_artifact" not in data:
+        publish_pr_artifact = DEFAULT_PUBLISH_PR_ARTIFACT
+    else:
+        raw_publish = data["publish_pr_artifact"]
+        if isinstance(raw_publish, bool):
+            publish_pr_artifact = raw_publish
+        elif raw_publish in ("true", "false"):
+            publish_pr_artifact = raw_publish == "true"
+        else:
+            problems.append(f"publish_pr_artifact: must be true or false, not {raw_publish!r}")
+            publish_pr_artifact = DEFAULT_PUBLISH_PR_ARTIFACT
+
     if problems:
         raise ConfigError("; ".join(problems))
     return Config(
@@ -295,6 +316,7 @@ def parse_config(data, home):
         round_limits=round_limits,
         verifier_artifacts_dir=verifier_dir,
         verifier_artifacts_dir_rel=verifier_dir_rel,
+        publish_pr_artifact=publish_pr_artifact,
     )
 
 
@@ -620,6 +642,16 @@ def resolve_state_dir(home):
         return os.path.join(home, DEFAULT_STATE_DIR)
 
 
+def resolve_publish_pr_artifact(home):
+    """Whether PR Artifact publishing is enabled, or False when the config cannot be read."""
+    try:
+        return load_config(home).publish_pr_artifact
+    except ConfigError as e:
+        if os.path.exists(os.path.join(home, CONFIG_REL)):
+            print(f"warning: disabling PR artifact publish due to config error: {e}", file=sys.stderr)
+        return DEFAULT_PUBLISH_PR_ARTIFACT
+
+
 # ---------------------------------------------------------------- PR model
 
 @dataclasses.dataclass(frozen=True)
@@ -897,6 +929,78 @@ def append_verifier_triage(path, entry):
         f.flush()
         os.fsync(f.fileno())
     return validated
+
+
+def select_triage_commit_oid(entry):
+    """Returns commit_sha if 40-char hex, else target_sha if 40-char hex, else None."""
+    for key in ("commit_sha", "target_sha"):
+        value = entry.get(key)
+        if isinstance(value, str) and FULL_SHA_RE.fullmatch(value):
+            return value.lower()
+    return None
+
+
+def _triage_sort_key(item):
+    index, entry = item
+    raw_ts = entry.get("recorded_at")
+    dt = None
+    if isinstance(raw_ts, str) and raw_ts.strip():
+        text = raw_ts.strip()
+        if text.endswith(("Z", "z")):
+            text = text[:-1] + "+00:00"
+        try:
+            dt = parse_iso(text)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            else:
+                dt = dt.astimezone(datetime.timezone.utc)
+        except ValueError:
+            dt = None
+    ts = dt.timestamp() if dt is not None else float("-inf")
+    return (ts, index)
+
+
+def render_verification_triage_markdown(repo, pr_number, entries):
+    """Renders valid triage entries for one PR as a GitHub Pull Request Artifact Markdown report."""
+    matching = [
+        (idx, entry)
+        for idx, entry in enumerate(entries)
+        if entry.get("repo") == repo and entry.get("pr_number") == pr_number
+    ]
+    matching.sort(key=_triage_sort_key, reverse=True)
+
+    lines = [
+        "# Verification Triage",
+        "",
+        f"PR: `{repo}#{pr_number}` ({len(matching)} {'entry' if len(matching) == 1 else 'entries'})",
+        "",
+    ]
+    if not matching:
+        lines.append("No triage entries recorded.")
+        lines.append("")
+        return "\n".join(lines)
+
+    lines.extend([
+        "| Recorded At | Disposition | Actor | Target SHA | Fingerprint | Commit SHA | Reason |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ])
+    for _, entry in matching:
+        commit_sha = entry.get("commit_sha")
+        lines.append(
+            "| "
+            + " | ".join((
+                escape_md_cell(entry.get("recorded_at", "")),
+                escape_md_cell(entry.get("disposition", "")),
+                escape_md_cell(entry.get("actor", "")),
+                escape_md_cell(entry.get("target_sha", "")),
+                escape_md_cell(entry.get("fingerprint", "")),
+                escape_md_cell(commit_sha if commit_sha is not None else "-"),
+                escape_md_cell(entry.get("reason", "")),
+            ))
+            + " |"
+        )
+    lines.append("")
+    return "\n".join(lines)
 
 
 def suppressed_verifier_fingerprints(entries):
