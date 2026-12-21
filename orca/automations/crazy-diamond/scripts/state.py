@@ -272,7 +272,7 @@ def parse_pr_flag(raw):
     return int(raw)
 
 
-def record_triage(state, args, publish_enabled=False):
+def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=None):
     allowed = (
         "--repo",
         "--pr",
@@ -342,8 +342,20 @@ def record_triage(state, args, publish_enabled=False):
 
     output = dict(recorded)
     if publish_enabled:
+        finding_labels = (
+            crazy_diamond.index_verifier_finding_labels(
+                verifier_artifacts_dir,
+                recorded["repo"],
+                recorded["pr_number"],
+            )
+            if verifier_artifacts_dir
+            else None
+        )
         markdown = crazy_diamond.render_verification_triage_markdown(
-            recorded["repo"], recorded["pr_number"], pr_entries
+            recorded["repo"],
+            recorded["pr_number"],
+            pr_entries,
+            finding_labels=finding_labels,
         )
         commit_oid = crazy_diamond.select_triage_commit_oid(recorded)
         try:
@@ -479,10 +491,20 @@ def main(argv):
     if cmd == "ack-stop" and not args:
         return ack_stop(state)
     if cmd == "record-triage":
+        try:
+            cfg = crazy_diamond.load_config(home)
+            publish_enabled = cfg.publish_pr_artifact
+            verifier_artifacts_dir = cfg.verifier_artifacts_dir
+        except crazy_diamond.ConfigError as e:
+            if os.path.exists(os.path.join(home, crazy_diamond.CONFIG_REL)):
+                print(f"warning: disabling PR artifact publish due to config error: {e}", file=sys.stderr)
+            publish_enabled = crazy_diamond.DEFAULT_PUBLISH_PR_ARTIFACT
+            verifier_artifacts_dir = None
         return record_triage(
             state,
             args,
-            publish_enabled=crazy_diamond.resolve_publish_pr_artifact(home),
+            publish_enabled=publish_enabled,
+            verifier_artifacts_dir=verifier_artifacts_dir,
         )
     if cmd == "list-triage":
         return list_triage(state, args)

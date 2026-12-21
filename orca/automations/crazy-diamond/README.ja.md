@@ -137,7 +137,7 @@ python3 scripts/crazy-diamond/state.py --home . list-triage \
 
 `--fingerprint` の代わりに `--file <path> --summary <text>`（任意で `--skill <name>`）を渡すと、指摘のフィールドから fingerprint を計算する。
 
-`publish_pr_artifact: true` のとき、`record-triage` は先に `state.lock` 下で `verifier-triage.jsonl` へ追記して該当 `(repo, pr_number)` の全有効エントリを読み、ロックを外してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-triage` を `gh api` で呼び出し、新しい順の Markdown 表を公開する。`commit_oid` は `commit_sha` が 40 桁 hex ならそれ、なければ `target_sha` が 40 桁 hex ならそれを使い、どちらも違えば省略する。公開に失敗しても JSONL は壊さず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。
+`publish_pr_artifact: true` のとき、`record-triage` は先に `state.lock` 下で `verifier-triage.jsonl` へ追記して該当 `(repo, pr_number)` の全有効エントリを読み、ロックを外してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-triage` を `gh api` で呼び出し、新しい順の Markdown 表（`Recorded At | Finding | Disposition | Actor | Commit | Reason | Target SHA`）を公開する。`verifier_artifacts_dir` が設定されている場合、`Finding` 列は同じ `(repo, pr_number)` の有効な `schema_version: 1` 証跡 JSON から `` `file:line` — summary ``（`line` なしは `` `file` — summary ``）を自動解決し、`(target_sha, fingerprint)` 一致を優先して見つからない場合（未設定・削除済み・破損・シンボリックリンク逸脱等）は `` `fingerprint` `` にフォールバックする。`commit_oid` は `commit_sha` が 40 桁 hex ならそれ、なければ `target_sha` が 40 桁 hex ならそれを使い、どちらも違えば省略する。公開に失敗しても JSONL は壊さず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。
 
 ## worker のモデル設定
 
