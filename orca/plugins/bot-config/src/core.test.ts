@@ -451,7 +451,10 @@ describe('runFramedCommand', () => {
     assert.ok(allLines.length >= 6, `expected >= 6 lines, got ${allLines.length}`)
     const split1 = 2
     const split2 = 4
-    const seenCursors: Array<number | undefined> = []
+    const total = String(allLines.length)
+    const s1 = String(split1)
+    const s2 = String(split2)
+    const seenCursors: Array<string | undefined> = []
     const closed: string[] = []
 
     const result = await runFramedCommand(
@@ -464,38 +467,38 @@ describe('runFramedCommand', () => {
               lines: allLines.slice(split2),
               truncated: false,
               limited: true,
-              oldestCursor: 0,
-              nextCursor: allLines.length,
-              latestCursor: allLines.length,
+              oldestCursor: '0',
+              nextCursor: total,
+              latestCursor: total,
             }
           }
-          if (cursor === 0) {
+          if (cursor === '0') {
             return {
               lines: allLines.slice(0, split1),
               truncated: false,
               limited: true,
-              oldestCursor: 0,
-              nextCursor: split1,
-              latestCursor: allLines.length,
+              oldestCursor: '0',
+              nextCursor: s1,
+              latestCursor: total,
             }
           }
-          if (cursor === split1) {
+          if (cursor === s1) {
             return {
               lines: allLines.slice(split1, split2),
               truncated: false,
               limited: true,
-              oldestCursor: 0,
-              nextCursor: split2,
-              latestCursor: allLines.length,
+              oldestCursor: '0',
+              nextCursor: s2,
+              latestCursor: total,
             }
           }
           return {
             lines: allLines.slice(split2),
             truncated: false,
             limited: false,
-            oldestCursor: 0,
-            nextCursor: allLines.length,
-            latestCursor: allLines.length,
+            oldestCursor: '0',
+            nextCursor: total,
+            latestCursor: total,
           }
         },
         closeTerminal: async ({ terminalId }) => {
@@ -509,13 +512,13 @@ describe('runFramedCommand', () => {
       { timeoutMs: 5000, pollIntervalMs: 1 },
     )
     assert.deepEqual(result, payload)
-    assert.deepEqual(seenCursors, [undefined, 0, split1, split2])
+    assert.deepEqual(seenCursors, [undefined, '0', s1, s2])
     assert.deepEqual(closed, ['term-page'])
   })
 
   test('fails fast after draining pages when BEGIN was evicted from scrollback', async () => {
     const closed: string[] = []
-    const seenCursors: Array<number | undefined> = []
+    const seenCursors: Array<string | undefined> = []
     await assert.rejects(
       runFramedCommand(
         {
@@ -527,18 +530,18 @@ describe('runFramedCommand', () => {
                 lines: ['partial...', FRAME_END],
                 truncated: true,
                 limited: true,
-                oldestCursor: 5,
-                nextCursor: 10,
-                latestCursor: 10,
+                oldestCursor: '5',
+                nextCursor: '10',
+                latestCursor: '10',
               }
             }
             return {
               lines: ['still-missing-begin', FRAME_END],
               truncated: true,
               limited: false,
-              oldestCursor: 5,
-              nextCursor: 10,
-              latestCursor: 10,
+              oldestCursor: '5',
+              nextCursor: '10',
+              latestCursor: '10',
             }
           },
           closeTerminal: async ({ terminalId }) => {
@@ -553,7 +556,7 @@ describe('runFramedCommand', () => {
       ),
       /BEGIN/,
     )
-    assert.deepEqual(seenCursors, [undefined, 5])
+    assert.deepEqual(seenCursors, [undefined, '5'])
     assert.deepEqual(closed, ['term-evicted'])
   })
 
@@ -905,18 +908,18 @@ describe('paired Orca CLI helpers and parsers', () => {
           tail: ['a', 'b'],
           truncated: true,
           limited: true,
-          oldestCursor: 0,
-          nextCursor: 2,
-          latestCursor: 10,
+          oldestCursor: '0',
+          nextCursor: '2',
+          latestCursor: '10',
         },
       }),
       {
         lines: ['a', 'b'],
         truncated: true,
         limited: true,
-        oldestCursor: 0,
-        nextCursor: 2,
-        latestCursor: 10,
+        oldestCursor: '0',
+        nextCursor: '2',
+        latestCursor: '10',
       },
     )
     assert.deepEqual(
@@ -927,7 +930,8 @@ describe('paired Orca CLI helpers and parsers', () => {
     assert.throws(() => parseCliTerminalRead({ terminal: { tail: ['ok', 42] } }), /non-string line/)
     assert.throws(() => parseCliTerminalRead({ terminal: { tail: [], truncated: 'no' } }), /non-boolean/)
     assert.throws(() => parseCliTerminalRead({ terminal: { tail: [], limited: 'yes' } }), /non-boolean/)
-    assert.throws(() => parseCliTerminalRead({ terminal: { tail: [], nextCursor: '2' } }), /nextCursor/)
+    assert.throws(() => parseCliTerminalRead({ terminal: { tail: [], oldestCursor: 0 } }), /oldestCursor/)
+    assert.throws(() => parseCliTerminalRead({ terminal: { tail: [], nextCursor: '' } }), /nextCursor/)
   })
 
   test('resolvePairedEnvironmentHost handles hidden repos, botHome, fallback paths, and empty worktrees', () => {
@@ -1103,14 +1107,14 @@ describe('paired Orca CLI helpers and parsers', () => {
                 tail: [FRAME_END],
                 truncated: false,
                 limited: true,
-                oldestCursor: 0,
-                nextCursor: 3,
-                latestCursor: 3,
+                oldestCursor: '0',
+                nextCursor: '3',
+                latestCursor: '3',
               },
             }
           }
-          const cursor = Number(args[cursorIdx + 1])
-          if (cursor === 0) {
+          const cursor = args[cursorIdx + 1]
+          if (cursor === '0') {
             return {
               terminal: {
                 handle: 'term-cli-1',
@@ -1118,9 +1122,9 @@ describe('paired Orca CLI helpers and parsers', () => {
                 tail: [FRAME_BEGIN, ...b64Lines],
                 truncated: false,
                 limited: true,
-                oldestCursor: 0,
-                nextCursor: 2,
-                latestCursor: 3,
+                oldestCursor: '0',
+                nextCursor: '2',
+                latestCursor: '3',
               },
             }
           }
@@ -1131,9 +1135,9 @@ describe('paired Orca CLI helpers and parsers', () => {
               tail: [FRAME_END],
               truncated: false,
               limited: false,
-              oldestCursor: 0,
-              nextCursor: 3,
-              latestCursor: 3,
+              oldestCursor: '0',
+              nextCursor: '3',
+              latestCursor: '3',
             },
           }
         }

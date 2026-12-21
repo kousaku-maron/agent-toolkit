@@ -340,19 +340,19 @@ export interface TerminalReadPage {
   lines: string[]
   truncated: boolean
   limited?: boolean
-  oldestCursor?: number | null
-  nextCursor?: number | null
-  latestCursor?: number | null
+  oldestCursor?: string | null
+  nextCursor?: string | null
+  latestCursor?: string | null
 }
 
-function parseOptionalCursor(value: unknown, fieldName: string): number | null | undefined {
+function parseOptionalCursor(value: unknown, fieldName: string): string | null | undefined {
   if (value === undefined) {
     return undefined
   }
   if (value === null) {
     return null
   }
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
+  if (typeof value !== 'string' || value.trim() === '') {
     throw new Error(`Orca CLI terminal read result has invalid terminal.${fieldName}.`)
   }
   return value
@@ -701,7 +701,7 @@ export function parseApiResult<T extends { ok: true }>(raw: unknown): T | ApiErr
 
 export interface FramedCommandDeps {
   createTerminal: (params: { workspaceId: string; title: string; command: string }) => Promise<{ terminalId: string }>
-  readTerminal: (params: { terminalId: string; maxLines: number; cursor?: number }) => Promise<TerminalReadPage>
+  readTerminal: (params: { terminalId: string; maxLines: number; cursor?: string }) => Promise<TerminalReadPage>
   closeTerminal: (params: { terminalId: string }) => Promise<unknown>
   sleep: (ms: number) => Promise<void>
   now: () => number
@@ -747,7 +747,7 @@ export function createCliEnvTerminalDeps(params: CreateCliEnvTerminalDepsParams)
         terminalId,
       ]
       if (cursor !== undefined) {
-        args.push('--cursor', String(cursor))
+        args.push('--cursor', cursor)
       }
       args.push('--limit', String(maxLines), '--json')
       const result = await params.runOrcaJson(args, timeoutOptions)
@@ -806,7 +806,7 @@ export async function runFramedCommand(
 
   const { terminalId } = await deps.createTerminal({ workspaceId, title, command })
   let lastOutput = ''
-  let cursor: number | null = null
+  let cursor: string | null = null
   let bufferedLines: string[] = []
   let restartedFromOldest = false
   const deadline = deps.now() + timeoutMs
@@ -827,7 +827,7 @@ export async function runFramedCommand(
         prevCursor === null &&
         !restartedFromOldest &&
         page.limited === true &&
-        typeof page.oldestCursor === 'number'
+        typeof page.oldestCursor === 'string'
       ) {
         const quick = extractFramedPayload(page.lines.join('\n'))
         if (quick.status === 'ok') {
@@ -843,7 +843,7 @@ export async function runFramedCommand(
       }
 
       bufferedLines = prevCursor === null ? page.lines : bufferedLines.concat(page.lines)
-      if (typeof page.nextCursor === 'number') {
+      if (typeof page.nextCursor === 'string') {
         cursor = page.nextCursor
       }
 
@@ -855,9 +855,9 @@ export async function runFramedCommand(
 
       const morePagesAvailable =
         page.limited === true &&
-        typeof page.nextCursor === 'number' &&
+        typeof page.nextCursor === 'string' &&
         page.nextCursor !== prevCursor &&
-        (typeof page.latestCursor !== 'number' || page.nextCursor !== page.latestCursor) &&
+        (typeof page.latestCursor !== 'string' || page.nextCursor !== page.latestCursor) &&
         page.lines.length > 0
 
       if (!morePagesAvailable && parsed.status === 'error') {
