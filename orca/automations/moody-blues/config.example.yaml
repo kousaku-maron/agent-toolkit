@@ -1,0 +1,34 @@
+# moody-blues config. install.sh copies it to <bot home>/config/automations/moody-blues.yaml.
+# Every value is an example. Replace each with your own.
+
+repositories:                   # Required: OWNER/REPO list
+  - example-org/example-app
+
+# path_globs:                   # Optional. Omitted: all PRs match. Set: match if any changed file matches a glob
+#   - "**/migrations/**"
+#   - "**/webhooks/**"
+
+# exclude:                      # Optional
+#   labels:
+#     - no-moody-blues
+#   branches:
+#     - release/*
+#   drafts: "false"             # Default false (draft PRs are verified too)
+
+checks:                         # Individual skill toggles (at least one true required)
+  interrogate: true
+  blast_radius: false
+  thermos: false
+
+require_ci_green: true          # Default true: verify only PRs whose latest commit checks all passed
+max_parallel_workers: 1         # Default 1
+state_dir: "state/moody-blues"
+artifacts_dir: "state/verifications"
+
+# worker_models:                # Optional: default only (same as aerosmith)
+#   default:
+#     claude:
+#       model: claude-opus-5-5
+#       effort: high
+#     antigravity:
+#       model: gemini-helium-high

@@ -16,6 +16,7 @@ Orca のボットの部品。Automation は、ボットが時刻やイベント�
 | [`crazy-diamond`](./automations/crazy-diamond/README.ja.md) | 自分の open な PR を見張り、新しいコンフリクト、CI の失敗、コメントを worker に片付けさせる |
 | [`harvest`](./automations/harvest/README.ja.md) | トラッカーのチケットと GitHub の issue・PR の食い違いを見つけ、許した場合はチケットのステータスを直す |
 | [`hierophant-green`](./automations/hierophant-green/README.ja.md) | コマンドで登録した Slack のスレッドの新しい書き込みに、期限まで代わりに答える |
+| [`moody-blues`](./automations/moody-blues/README.ja.md) | 自分の open な PR を別コンテキストの読み取り専用環境で検証し、証明できた破綻を不変な証跡として残す |
 
 ## Automation を入れる
 

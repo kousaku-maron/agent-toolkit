@@ -1,0 +1,198 @@
+# moody-blues
+
+> [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
+
+自分の open な PR を Orca Bot が別コンテキストの読み取り専用環境で検証し、証明できた指摘を不変な JSON 証跡として保存する Automation。
+
+スタンドのムーディー・ブルースが現場を再生して真実を暴くように、PR の変更を別コンテキストで検証し、見落とした破綻を証跡として残す。
+
+- precheck（LLM を使わない）が、解決された Coding Agent の環境に有効な `pstack` スキルが実在することを確認したうえで、定期的に GitHub の GraphQL を 1 回呼び、設定したリポジトリにある自分の open な PR を取得する。
+- `exclude`、`require_ci_green`、任意の `path_globs`、および現在の `head_sha` の証跡ファイルがすでにあるかどうかで対象を絞る。
+- 対象になった PR を、有効にした `pstack` の検証スキル（`interrogate`、`blast-radius`、`thermos`）を使って別コンテキストの読み取り専用ワーカーで検証する。
+- ワーカーはファイル編集、コミット、push、PR コメント、レビュー送信、ラベル変更、close/merge を一切しない。
+- 結果は `artifacts_dir`（既定 `state/verifications/`）に不変な `1 PR x 1 SHA = 1 JSON` ファイルとして残る。新しいコミット（`head_sha`）が積まれると、自動で再検証の対象になる。
+
+## 必要なもの
+
+- Python 3（標準ライブラリのみ）
+- GitHub の CLI（`gh`）。`gh auth login` で自分としてログインしておく。
+- Orca の CLI（`orca`）
+
+## インストール
+
+先に Orca でボットを作り、`orca bot list` に出るボットの名前とホームディレクトリを渡す。
+
+```bash
+orca/automations/moody-blues/install.sh ~/.orca/bots/<bot> --bot "<ボットの名前>" --set timezone=Asia/Tokyo
+```
+
+- このフォルダの `skills/moody-blues/SKILL.md` を参照する `<bot home>/skills/moody-blues/SKILL.md` を書き、`<bot home>/scripts/moody-blues` をこのフォルダの `scripts/` にリンクする。
+- `<bot home>/config/automations/moody-blues.yaml` がなければ `config.example.yaml` をコピーする。
+- `automation.json` と `prompt.md` から Automation「Moody Blues」を無効状態で登録する。`--set schedule=<cron>` でスケジュールを変えられる。
+- 何度実行しても同じ結果になる。オプション一覧は[インストーラー](../../README.ja.md#automation-を入れる)を参照。
+
+## 設定
+
+`<bot home>/config/automations/moody-blues.yaml` を編集する。
+
+| 設定 | 既定 | 意味 |
+|---|---|---|
+| `repositories` | なし（必須） | 検証対象にする `OWNER/REPO` の非空リスト |
+| `path_globs` | 省略（全 PR が対象） | 任意の glob リスト。変更ファイルのどれかが 1 つでも一致した PR だけを対象にする |
+| `exclude.labels` | なし | 指定したラベルを持つ PR を除外する |
+| `exclude.branches` | なし | head ブランチが指定した glob に一致する PR を除外する |
+| `exclude.drafts` | `"false"` | `"true"` にすると draft PR を除外する |
+| `checks` | `interrogate: true`、ほか `false` | 有効にするスキル（`interrogate`、`blast_radius`、`thermos`）。最低 1 つは `true` が必須。`checks` を書いた場合は省略したキーを `false` とみなす |
+| `require_ci_green` | `true` | 最新コミットのチェックがすべて通った PR だけを検証する |
+| `max_parallel_workers` | `1` | 同時に動かす検証ワーカー数（`1` 以上） |
+| `state_dir` | `state/moody-blues` | ボットホームからの相対パスでの状態ディレクトリ |
+| `artifacts_dir` | `state/verifications` | ボットホームからの相対パスでの不変証跡 JSON 保存先 |
+| `worker_models` | 引き継ぎ | 任意の `default` 専用モデル上書き（`aerosmith` と同じ形式） |
+
+### CI green 判定ルール
+
+`require_ci_green` が `true` のとき、`ci == "green"` の PR だけが選ばれる。
+
+- **チェック 0 件は green ではない:** コミットなし、`statusCheckRollup` なし、または context が `0` 件の PR は `ci_status` が `"none"` を返すため、`require_ci_green: true` ではスキップされる。
+- `CheckRun`: `status != "COMPLETED"` は `"pending"`。`conclusion` が `{"SUCCESS", "NEUTRAL", "SKIPPED"}` なら green、それ以外（`CANCELLED` や `FAILURE` を含む）は失敗。
+- `StatusContext`: `state == "SUCCESS"` は green、`{"PENDING", "EXPECTED"}` は `"pending"`、それ以外は失敗。
+- `rollup.state`: どれかが pending か `rollup.state` が `PENDING`/`EXPECTED` なら `"pending"`。どれかが失敗か `rollup.state` が `FAILURE`/`ERROR`（または値があり `SUCCESS` 以外）なら `"failed"`。それ以外は `"green"`。
+
+`require_ci_green: false` にすると `"none"`・`"pending"`・`"failed"` の PR も対象になる。
+
+### `path_globs` の動き
+
+`**/`、`/**`、`**`、`*`、`?`、`[...]` をサポートする。
+
+- `**/migrations/**` は `migrations/001.sql` と `apps/api/migrations/sub/001.sql` の両方に一致する。
+- `apps/api/notmigrations/001.sql` や `apps/api/migrations.sql` には一致しない。
+- 変更ファイルが 100 件を超える PR（`files.totalCount > len(files.nodes)`）では、`precheck.py` が `gh api --paginate --slurp repos/<repo>/pulls/<number>/files` で全件を取得して判定する。
+
+### worker のモデル設定
+
+`worker_models` は `aerosmith` と同じく `default` のみを受け付ける（`by_event` は不可）。
+
+```yaml
+worker_models:
+  default:
+    claude:
+      model: claude-opus-5-5
+      effort: high
+    antigravity:
+      model: gemini-helium-high
+```
+
+解決順は `orca/lib/worker_model.py` に従う（`config/automations/moody-blues.yaml` → `<bot home>/config/worker-models.yaml` → `<bots_root>/_orca/worker-models.yaml` → agent 既定）。`<bot home>/bot.json` がなく `--agent` も渡さないときは `worker_model` と `worker_start_args` を省く。
+
+## 検証証跡（Artifacts）
+
+完了した検証ごとに、次の不変ファイルを 1 つ書く。
+
+```text
+<artifacts_dir>/<owner>__<repo>__<pr_number>__<sha>.json
+```
+
+`repo` は `.` や `..` を含まない `OWNER/REPO`、`pr_number` は正の整数、`target_sha` は `^[0-9a-fA-F]{7,64}$`（保存時は小文字に正規化）でなければならない。`artifact_path` は実パスを解決し、パストラバーサルとシンボリックリンクを拒否する。
+
+```json
+{
+  "schema_version": 1,
+  "repo": "example-org/example-app",
+  "pr_number": 42,
+  "target_sha": "abc1234",
+  "created_at": "2026-12-21T10:00:00Z",
+  "skills_run": ["interrogate"],
+  "verdict": "fail",
+  "findings": [
+    {
+      "id": "F1",
+      "skill": "interrogate",
+      "severity": "blocking",
+      "file": "src/auth.py",
+      "line": 88,
+      "summary": "Unverified token allows replay",
+      "failure_path": "POST /callback with a reused nonce bypasses expiry check on line 88"
+    }
+  ]
+}
+```
+
+### ノイズ抑止ルール
+
+`normalize_artifact` は保存前に 2 つの機械的なルールを適用する。
+
+1. **自動降格:** `severity: "blocking"` でも `failure_path` が未指定・`null`・空文字・空白のみの場合は `"suggestion"` に自動降格する。
+2. **`verdict` の再計算:** `verdict` は最終的な `findings` から毎回機械的に再計算する。`"blocking"` が 1 件以上残れば `"fail"`、そうでなければ `"pass"`。
+
+書き込みは `artifacts_dir` 内の一時ファイルへ `flush()`・`os.fsync()`・`os.replace()`・ディレクトリ fsync で行う。同じ `(repo, pr_number, target_sha)` のファイルがすでにある場合は上書きせず終了コード `3` で拒否する。
+
+## コマンド
+
+### `pstack` スキルの事前実在チェック
+
+Coding Agent が判明している場合（`claude`、`antigravity`、`codex`）、`precheck.py` は PR 照会前に `checks` で有効な各スキルが環境に実在するか確認する。
+
+| Agent | 探索パス（`--skills-home`、`MOODY_BLUES_SKILLS_HOME`、または `HOME` 配下） |
+|---|---|
+| `claude` | `.claude/plugins/**/pstack*/skills/<skill>/SKILL.md`、`.claude/skills/<skill>/SKILL.md` |
+| `antigravity` | `.gemini/config/plugins/pstack/skills/<skill>/SKILL.md`、`.gemini/skills/<skill>/SKILL.md` |
+| `codex` | `.codex/skills/<skill>/SKILL.md`、`.agents/skills/<skill>/SKILL.md` |
+
+有効なスキルが 1 つでも欠けている場合:
+
+- `precheck.py` は worker 起動対象の PR を選ばず、`state/moody-blues/missing_skills.json` を記録し、`"prs": []` と `"missing_skills": {"agent": ..., "skills": [...], "searched": [...]}` を含む `pending.json` を書いて終了コード `0` で終わる。
+- エージェントは worker を起動せず、`state/moody-blues/missing_skills.json` に紐づく Orca item を Needs you にして「pstack（pstack-claude / open-pstack）の `<スキル名>` が見つからないため検証できません。インストール後に再実行してください」と案内し、`state.py ack-missing-skills` を実行する。
+- 同じ `(agent, skills)` の組が `reported: true` の間は `precheck.py` が終了コード `1` を返して二重通知を抑止する。スキルが導入されると `missing_skills.json` は自動で削除され、通常の PR 検証に戻る。
+
+`bot.json` がなく `--agent` も未指定の場合や、上記 3 種以外の Agent の場合はスキル実在チェックをスキップする。
+
+### `precheck.py`
+
+```bash
+cd ~/.orca/bots/<bot>
+python3 scripts/moody-blues/precheck.py --home . [--agent ID] [--skills-home DIR]
+```
+
+| 終了コード | 意味 |
+|---|---|
+| 0 | 対象 PR を見つけ、`state/moody-blues/pending.json` を書いた |
+| 1 | 対象なし、または実行中 |
+| 2 | 使い方の誤り |
+| 10 | 設定エラー、またはリポジトリが見つからない／読めない |
+| 11 | `gh` がログインしていない |
+| 12 | `gh` 不在・失敗、または GitHub API エラー |
+
+終了コード `10` 以上のときは理由を `state/moody-blues/stop.json` に記録する。`automation-precheck.sh` は `state.py ack-stop` が実行されるまで、新しい停止ごとに 1 回だけエージェントを起こす。
+
+### `state.py`
+
+```bash
+cd ~/.orca/bots/<bot>
+python3 scripts/moody-blues/state.py --home . claim
+python3 scripts/moody-blues/state.py --home . finish
+python3 scripts/moody-blues/state.py --home . ack-stop
+python3 scripts/moody-blues/state.py --home . unreported-stop
+python3 scripts/moody-blues/state.py --home . ack-missing-skills
+python3 scripts/moody-blues/state.py --home . show
+python3 scripts/moody-blues/state.py --home . write-artifact [--input-file PATH]
+python3 scripts/moody-blues/state.py --home . list-artifacts [--repo OWNER/REPO] [--pr NUMBER]
+python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUMBER> <SHA>
+```
+
+`write-artifact` は `--input-file` または stdin から JSON を読み、正規化して原子的に保存し、最終 JSON を出力する。成功は `0`、既存ファイルありは `3`、検証・パス・IO エラーは `1`、使い方エラーは `2`。
+
+## Automation を有効にする
+
+```bash
+orca automations edit <id> --enabled
+```
+
+`--results-to none` で動かすため、エージェントの最終メッセージは誰にも届かず、各実行は `NO_REPLY` で終わる。結果は各ケースの Orca item（`orca bot item list --link <link>` で検索）にだけ書く。`verdict: "fail"` のときは質問と選択肢つきの Needs you にし、`verdict: "pass"` のときはコメントを残して Waiting にする。検証対象がない実行は何も書かない。
+
+## テスト
+
+```bash
+./orca/automations/moody-blues/tests/test-moody-blues.sh
+```
+
+隔離された一時ディレクトリ内で `tests/fake_gh.py` に対して実行し、GitHub にはアクセスしない。

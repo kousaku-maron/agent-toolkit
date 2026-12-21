@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""A fake `gh` for moody-blues tests.
+
+Supports:
+  - `gh api graphql -f query=... [-f q=...]`
+  - `gh api --paginate --slurp repos/<owner>/<repo>/pulls/<number>/files`
+
+The JSON fixture (FAKE_GH_FIXTURE) holds:
+  - "viewer": login string
+  - "repos": list of existing OWNER/REPO strings
+  - "prs": list of GraphQL PullRequest nodes
+  - "pr_files": {"OWNER/REPO#N": ["path1", ...]} for paginated REST file calls
+  - "issue_count": optional override for search.issueCount
+  - "fail": optional {"exit", "stdout"?, "stderr"?} returned for every call
+"""
+import json
+import os
+import re
+import sys
+
+
+def main(argv):
+    with open(os.environ["FAKE_GH_FIXTURE"], encoding="utf-8") as f:
+        fx = json.load(f)
+    log_path = os.environ.get("FAKE_GH_LOG")
+    if log_path:
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"argv": argv}) + "\n")
+
+    fail = fx.get("fail")
+    if fail:
+        sys.stdout.write(fail.get("stdout", ""))
+        sys.stderr.write(fail.get("stderr", ""))
+        return fail["exit"]
+
+    if argv[:2] == ["api", "graphql"]:
+        fields = dict(argv[i + 1].split("=", 1) for i in range(len(argv) - 1) if argv[i] == "-f")
+        query = fields.get("query", "")
+        data, errors = {}, []
+        for alias, owner, name, rest in re.findall(
+            r'(\w+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ (\w+)', query
+        ):
+            repo = f"{owner}/{name}"
+            if repo not in fx.get("repos", []):
+                data[alias] = None
+                errors.append(
+                    {"type": "NOT_FOUND", "path": [alias], "message": f"Could not resolve to a Repository {repo}"}
+                )
+            elif rest == "nameWithOwner":
+                data[alias] = {"nameWithOwner": repo}
+        if "viewer" in query:
+            data["viewer"] = {"login": fx.get("viewer", "alice")}
+        if "search(" in query:
+            repos = re.findall(r"repo:(\S+)", fields.get("q", ""))
+            nodes = [n for n in fx.get("prs", []) if n["repository"]["nameWithOwner"] in repos]
+            data["search"] = {"issueCount": fx.get("issue_count", len(nodes)), "nodes": nodes}
+        print(json.dumps({"data": data, **({"errors": errors} if errors else {})}))
+        if errors:
+            print("gh: GraphQL error", file=sys.stderr)
+            return 1
+        return 0
+
+    if argv[:1] == ["api"] and len(argv) >= 2:
+        endpoint = argv[-1]
+        m = re.fullmatch(r"repos/([^/]+/[^/]+)/pulls/(\d+)/files", endpoint)
+        if m:
+            key = f"{m.group(1)}#{m.group(2)}"
+            paths = fx.get("pr_files", {}).get(key, [])
+            page_size = 100
+            items = [{"filename": p} for p in paths]
+            pages = [items[i:i + page_size] for i in range(0, len(items), page_size)] or [[]]
+            if "--slurp" in argv:
+                print(json.dumps(pages))
+            else:
+                print(json.dumps(items))
+            return 0
+
+    print(f"fake gh: unsupported {argv}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

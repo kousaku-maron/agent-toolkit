@@ -1,0 +1,13 @@
+{
+  "name": "moody-blues",
+  "displayName": "Moody Blues",
+  "trigger": {"schedule": "{schedule}"},
+  "timezone": "{timezone}",
+  "precheck": {"command": "{home}/scripts/moody-blues/automation-precheck.sh {home}", "timeoutSeconds": 60},
+  "runsIn": "new",
+  "resultsTo": "none",
+  "inputs": {
+    "schedule": {"description": "when the precheck checks your open PRs for verification: a 5-field cron expression or an RRULE", "default": "* * * * *"},
+    "timezone": {"description": "the IANA timezone the schedule is in, such as Asia/Tokyo"}
+  }
+}

@@ -1,0 +1,669 @@
+"""Behavior tests for moody-blues against tests/fake_gh.py, never the real GitHub.
+
+Every test runs in an isolated TemporaryDirectory.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+AUTOMATION = os.path.dirname(HERE)
+SCRIPTS = os.path.join(AUTOMATION, "scripts")
+sys.path.insert(0, SCRIPTS)
+
+import moody_blues  # noqa: E402
+
+REPO = "example-org/example-app"
+OTHER_REPO = "example-org/example-lib"
+SHA1 = "1111111aaaaaaa"
+SHA2 = "2222222bbbbbbb"
+
+
+def check_run(name, conclusion="SUCCESS", status="COMPLETED"):
+    return {
+        "__typename": "CheckRun",
+        "name": name,
+        "status": status,
+        "conclusion": conclusion,
+        "detailsUrl": f"https://example.com/runs/{name}",
+    }
+
+
+def status_ctx(context, state="SUCCESS"):
+    return {
+        "__typename": "StatusContext",
+        "context": context,
+        "state": state,
+        "targetUrl": f"https://example.com/status/{context}",
+    }
+
+
+def pr_node(
+    number,
+    repo=REPO,
+    sha=SHA1,
+    draft=False,
+    head=None,
+    labels=(),
+    contexts=None,
+    rollup_state=None,
+    has_commits=True,
+    has_rollup=True,
+    files=(),
+    files_total=None,
+):
+    if contexts is None:
+        contexts = [check_run("ci", "SUCCESS")]
+    if rollup_state is None and has_rollup and contexts:
+        rollup_state = "SUCCESS"
+    if not has_commits:
+        commits = {"nodes": []}
+    elif not has_rollup:
+        commits = {"nodes": [{"commit": {"oid": sha, "statusCheckRollup": None}}]}
+    else:
+        commits = {
+            "nodes": [
+                {
+                    "commit": {
+                        "oid": sha,
+                        "statusCheckRollup": {
+                            "state": rollup_state,
+                            "contexts": {"totalCount": len(contexts), "nodes": list(contexts)},
+                        },
+                    }
+                }
+            ]
+        }
+    return {
+        "number": number,
+        "url": f"https://github.com/{repo}/pull/{number}",
+        "title": f"PR {number}",
+        "isDraft": draft,
+        "headRefName": head or f"feature/{number}",
+        "headRefOid": sha,
+        "baseRefName": "main",
+        "baseRef": {"target": {"oid": "base1111111"}},
+        "repository": {"nameWithOwner": repo},
+        "labels": {"nodes": [{"name": lab} for lab in labels]},
+        "commits": commits,
+        "files": {
+            "totalCount": len(files) if files_total is None else files_total,
+            "nodes": [{"path": p} for p in files],
+        },
+    }
+
+
+def make_artifact(**overrides):
+    base = {
+        "schema_version": 1,
+        "repo": REPO,
+        "pr_number": 12,
+        "target_sha": SHA1,
+        "skills_run": ["interrogate"],
+        "verdict": "pass",
+        "findings": [],
+    }
+    base.update(overrides)
+    return base
+
+
+def make_finding(**overrides):
+    base = {
+        "id": "F1",
+        "skill": "interrogate",
+        "severity": "blocking",
+        "file": "src/app.py",
+        "line": 42,
+        "summary": "Unhandled empty input",
+        "failure_path": "Passing '' raises ValueError in parse_item()",
+    }
+    base.update(overrides)
+    return base
+
+
+class ConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="mb-cfg.")
+        self.addCleanup(self.tmp.cleanup)
+
+    def parse(self, data):
+        return moody_blues.parse_config(data, self.tmp.name)
+
+    def test_defaults(self):
+        cfg = self.parse({"repositories": [REPO]})
+        self.assertEqual(cfg.repositories, (REPO,))
+        self.assertEqual(cfg.path_globs, ())
+        self.assertEqual(cfg.exclude_labels, ())
+        self.assertEqual(cfg.exclude_branches, ())
+        self.assertFalse(cfg.exclude_drafts)
+        self.assertEqual(cfg.checks, {"interrogate": True, "blast_radius": False, "thermos": False})
+        self.assertEqual(cfg.enabled_skills(), ("interrogate",))
+        self.assertTrue(cfg.require_ci_green)
+        self.assertEqual(cfg.max_parallel_workers, 1)
+        self.assertEqual(cfg.state_dir, os.path.join(self.tmp.name, "state/moody-blues"))
+        self.assertEqual(cfg.artifacts_dir, os.path.join(self.tmp.name, "state/verifications"))
+        self.assertEqual(cfg.worker_models, {})
+
+    def test_repositories_required_and_validated(self):
+        for bad in ({}, {"repositories": []}, {"repositories": ["invalid"]}, {"repositories": ["../app"]}, {"repositories": ["org/.."]}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(moody_blues.ConfigError):
+                    self.parse(bad)
+
+    def test_unknown_top_level_key_rejected(self):
+        with self.assertRaises(moody_blues.ConfigError) as ctx:
+            self.parse({"repositories": [REPO], "bogus": "1"})
+        self.assertIn("bogus: unknown key", str(ctx.exception))
+
+    def test_checks_validation(self):
+        # Partial checks fills omitted keys with False
+        cfg = self.parse({"repositories": [REPO], "checks": {"thermos": "true"}})
+        self.assertEqual(cfg.checks, {"interrogate": False, "blast_radius": False, "thermos": True})
+        self.assertEqual(cfg.enabled_skills(), ("thermos",))
+
+        # Invalid forms
+        bad_cases = [
+            None,
+            {},
+            "interrogate",
+            {"interrogate": "false"},
+            {"interrogate": False, "blast_radius": False, "thermos": False},
+            {"interrogate": "true", "unknown": "true"},
+            {"interrogate": "yes"},
+            {"interrogate": 1},
+        ]
+        for bad in bad_cases:
+            with self.subTest(checks=bad):
+                with self.assertRaises(moody_blues.ConfigError):
+                    self.parse({"repositories": [REPO], "checks": bad})
+
+    def test_require_ci_green_and_max_parallel_workers(self):
+        cfg = self.parse({"repositories": [REPO], "require_ci_green": "false", "max_parallel_workers": "3"})
+        self.assertFalse(cfg.require_ci_green)
+        self.assertEqual(cfg.max_parallel_workers, 3)
+
+        cfg2 = self.parse({"repositories": [REPO], "require_ci_green": False, "max_parallel_workers": 2})
+        self.assertFalse(cfg2.require_ci_green)
+        self.assertEqual(cfg2.max_parallel_workers, 2)
+
+        for bad in ("yes", "", None, 1):
+            with self.subTest(require_ci_green=bad):
+                with self.assertRaises(moody_blues.ConfigError):
+                    self.parse({"repositories": [REPO], "require_ci_green": bad})
+
+        for bad in (0, -1, True, "0", "abc", ""):
+            with self.subTest(max_parallel_workers=bad):
+                with self.assertRaises(moody_blues.ConfigError):
+                    self.parse({"repositories": [REPO], "max_parallel_workers": bad})
+
+    def test_path_globs_and_dirs(self):
+        cfg = self.parse({"repositories": [REPO], "path_globs": None})
+        self.assertEqual(cfg.path_globs, ())
+        with self.assertRaises(moody_blues.ConfigError):
+            self.parse({"repositories": [REPO], "path_globs": []})
+        with self.assertRaises(moody_blues.ConfigError):
+            self.parse({"repositories": [REPO], "path_globs": [""]})
+        with self.assertRaises(moody_blues.ConfigError):
+            self.parse({"repositories": [REPO], "state_dir": "   "})
+        with self.assertRaises(moody_blues.ConfigError):
+            self.parse({"repositories": [REPO], "artifacts_dir": ""})
+
+    def test_exclude_validation(self):
+        cfg = self.parse(
+            {
+                "repositories": [REPO],
+                "exclude": {"labels": ["skip"], "branches": ["release/*"], "drafts": "true"},
+            }
+        )
+        self.assertEqual(cfg.exclude_labels, ("skip",))
+        self.assertEqual(cfg.exclude_branches, ("release/*",))
+        self.assertTrue(cfg.exclude_drafts)
+        with self.assertRaises(moody_blues.ConfigError):
+            self.parse({"repositories": [REPO], "exclude": {"drafts": "maybe"}})
+
+    def test_worker_models_default_only_and_fallbacks(self):
+        cfg = self.parse(
+            {
+                "repositories": [REPO],
+                "worker_models": {
+                    "default": {
+                        "claude": {"model": "claude-opus-5-5", "effort": "high"},
+                        "antigravity": {
+                            "model": "gemini-helium-high",
+                            "fallbacks": ["claude-opus-5-5-high"],
+                            "min_remaining_percent": "10",
+                        },
+                    }
+                },
+            }
+        )
+        self.assertEqual(cfg.worker_models["claude"].model, "claude-opus-5-5")
+        self.assertEqual(cfg.worker_models["claude"].effort, "high")
+        self.assertEqual(cfg.worker_models["antigravity"].fallbacks, ("claude-opus-5-5-high",))
+        self.assertEqual(cfg.worker_models["antigravity"].min_remaining_percent, 10)
+
+        with self.assertRaises(moody_blues.ConfigError) as ctx:
+            self.parse(
+                {
+                    "repositories": [REPO],
+                    "worker_models": {"by_event": {"interrogate": {"claude": {"model": "m"}}}},
+                }
+            )
+        self.assertIn("worker_models.by_event", str(ctx.exception))
+
+
+class GlobTests(unittest.TestCase):
+    def test_migrations_glob(self):
+        pat = "**/migrations/**"
+        self.assertTrue(moody_blues.path_matches_glob("migrations/001.sql", pat))
+        self.assertTrue(moody_blues.path_matches_glob("migrations/sub/001.sql", pat))
+        self.assertTrue(moody_blues.path_matches_glob("apps/api/migrations/sub/001.sql", pat))
+        self.assertFalse(moody_blues.path_matches_glob("apps/api/notmigrations/001.sql", pat))
+        self.assertFalse(moody_blues.path_matches_glob("apps/api/migrations.sql", pat))
+        self.assertFalse(moody_blues.path_matches_glob("apps/api/migrations_v2/001.sql", pat))
+
+    def test_other_glob_features(self):
+        self.assertTrue(moody_blues.path_matches_glob("apps/api/foo.ts", "apps/api/**"))
+        self.assertTrue(moody_blues.path_matches_glob("apps/api/sub/foo.ts", "apps/api/**"))
+        self.assertFalse(moody_blues.path_matches_glob("apps/api2/foo.ts", "apps/api/**"))
+        self.assertTrue(moody_blues.path_matches_glob("a/b/c.py", "a/**/c.py"))
+        self.assertTrue(moody_blues.path_matches_glob("a/c.py", "a/**/c.py"))
+        self.assertTrue(moody_blues.path_matches_glob("src/a1.py", "src/a[0-9].py"))
+        self.assertFalse(moody_blues.path_matches_glob("src/ab.py", "src/a[0-9].py"))
+        self.assertTrue(moody_blues.path_matches_glob("src/ab.py", "src/a[!0-9].py"))
+        self.assertTrue(moody_blues.path_matches_glob("src/ax.py", "src/a?.py"))
+        self.assertFalse(moody_blues.path_matches_glob("src/a/x.py", "src/a?.py"))
+
+
+class PrecheckAndStateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="mb-home.")
+        self.addCleanup(self.tmp.cleanup)
+        self.home = self.tmp.name
+        self.skills_home = tempfile.TemporaryDirectory(prefix="mb-skills.")
+        self.addCleanup(self.skills_home.cleanup)
+        self.bots_root = tempfile.TemporaryDirectory(prefix="mb-bots.")
+        self.addCleanup(self.bots_root.cleanup)
+        self.bin = os.path.join(self.home, "bin")
+        os.makedirs(self.bin)
+        os.symlink(os.path.join(HERE, "fake_gh.py"), os.path.join(self.bin, "gh"))
+        self.fixture = os.path.join(self.home, "fixture.json")
+        self.log = os.path.join(self.home, "calls.jsonl")
+        self.write_config(f"repositories:\n  - {REPO}\n")
+
+    def install_skill(self, rel_path):
+        full = os.path.join(self.skills_home.name, rel_path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write("---\nname: test\ndescription: test\n---\n")
+        return full
+
+    def write_config(self, text):
+        path = os.path.join(self.home, "config", "automations", "moody-blues.yaml")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def write_fixture(self, fx):
+        with open(self.fixture, "w", encoding="utf-8") as f:
+            json.dump(fx, f)
+
+    def read_calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log, encoding="utf-8") as f:
+            return [json.loads(line)["argv"] for line in f]
+
+    def run_script(self, name, *args, stdin_text=None, extra_env=None):
+        env = dict(
+            os.environ,
+            PATH=self.bin + os.pathsep + os.environ["PATH"],
+            FAKE_GH_FIXTURE=self.fixture,
+            FAKE_GH_LOG=self.log,
+            ORCA_BOTS_ROOT=self.bots_root.name,
+        )
+        if extra_env:
+            env.update(extra_env)
+        if name.endswith(".sh"):
+            cmd = [os.path.join(SCRIPTS, name), self.home, *args]
+        else:
+            cmd = [sys.executable, os.path.join(SCRIPTS, name), "--home", self.home, *args]
+        return subprocess.run(cmd, input=stdin_text, capture_output=True, text=True, env=env, timeout=60)
+
+    def test_filters_exclude_and_ci_green(self):
+        prs = [
+            pr_node(1, contexts=[check_run("ci", "SUCCESS"), check_run("lint", "NEUTRAL"), check_run("opt", "SKIPPED")]),
+            pr_node(2, labels=["no-moody-blues"]),
+            pr_node(3, head="release/1.0"),
+            pr_node(4, draft=True),
+            pr_node(5, contexts=[check_run("ci", "CANCELLED")]),
+            pr_node(6, contexts=[check_run("ci", None, status="IN_PROGRESS")], rollup_state="PENDING"),
+            pr_node(7, contexts=[], has_rollup=False),
+            pr_node(8, has_commits=False),
+            pr_node(9, contexts=[status_ctx("build", "SUCCESS")]),
+            pr_node(10, contexts=[status_ctx("build", "EXPECTED")], rollup_state="EXPECTED"),
+            pr_node(11, contexts=[status_ctx("build", "FAILURE")], rollup_state="FAILURE"),
+        ]
+        self.write_config(
+            f"repositories:\n  - {REPO}\n"
+            "exclude:\n"
+            "  labels:\n    - no-moody-blues\n"
+            "  branches:\n    - release/*\n"
+            '  drafts: "true"\n'
+            "require_ci_green: true\n"
+        )
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": prs})
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        payload = json.loads(r.stdout)
+        self.assertEqual([p["number"] for p in payload["prs"]], [1, 9])
+        self.assertEqual(payload["skills"], ["interrogate"])
+        self.assertNotIn("worker_model", payload)
+        self.assertNotIn("worker_start_args", payload)
+
+        # With require_ci_green: false, pending/failed/none PRs are included too
+        os.remove(os.path.join(self.home, "state", "moody-blues", "pending.json"))
+        self.write_config(
+            f"repositories:\n  - {REPO}\n"
+            "exclude:\n"
+            "  labels:\n    - no-moody-blues\n"
+            "  branches:\n    - release/*\n"
+            '  drafts: "true"\n'
+            "require_ci_green: false\n"
+        )
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        payload = json.loads(r.stdout)
+        self.assertEqual([p["number"] for p in payload["prs"]], [1, 5, 6, 7, 8, 9, 10, 11])
+
+    def test_path_globs_and_pagination(self):
+        small_match = pr_node(1, files=["apps/api/migrations/001.sql"])
+        small_miss = pr_node(2, files=["apps/api/notmigrations/001.sql"])
+        big_files = [f"docs/page-{i}.md" for i in range(105)] + ["migrations/999.sql"]
+        big_match = pr_node(3, files=big_files[:100], files_total=len(big_files))
+        self.write_config(
+            f"repositories:\n  - {REPO}\n"
+            "path_globs:\n"
+            '  - "**/migrations/**"\n'
+        )
+        self.write_fixture(
+            {
+                "viewer": "alice",
+                "repos": [REPO],
+                "prs": [small_match, small_miss, big_match],
+                "pr_files": {f"{REPO}#3": big_files},
+            }
+        )
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        payload = json.loads(r.stdout)
+        self.assertEqual([p["number"] for p in payload["prs"]], [1, 3])
+        rest_calls = [c for c in self.read_calls() if c[:1] == ["api"] and c[1] != "graphql"]
+        self.assertEqual(len(rest_calls), 1)
+        self.assertIn("--paginate", rest_calls[0])
+        self.assertIn("--slurp", rest_calls[0])
+        self.assertEqual(rest_calls[0][-1], f"repos/{REPO}/pulls/3/files")
+
+    def test_skips_existing_artifact_and_refires_on_new_sha(self):
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(12, sha=SHA1)]})
+        art = make_artifact(pr_number=12, target_sha=SHA1)
+        wr = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(art))
+        self.assertEqual(wr.returncode, 0, wr.stderr)
+
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("nothing to do", r.stdout)
+
+        # New head_sha fires again
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(12, sha=SHA2)]})
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["prs"][0]["head_sha"], SHA2)
+
+    def test_worker_model_resolution(self):
+        self.write_config(
+            f"repositories:\n  - {REPO}\n"
+            "worker_models:\n"
+            "  default:\n"
+            "    claude:\n"
+            "      model: claude-opus-5-5\n"
+            "      effort: high\n"
+        )
+        with open(os.path.join(self.home, "bot.json"), "w", encoding="utf-8") as f:
+            json.dump({"agent": "claude"}, f)
+        self.install_skill(".claude/skills/interrogate/SKILL.md")
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(1)]})
+        r = self.run_script("precheck.py", "--skills-home", self.skills_home.name)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        payload = json.loads(r.stdout)
+        self.assertEqual(payload["worker_model"]["agent"], "claude")
+        self.assertEqual(payload["worker_model"]["model"], "claude-opus-5-5")
+        self.assertEqual(payload["worker_model"]["effort"], "high")
+        self.assertEqual(payload["worker_model"]["source"], "override")
+        self.assertEqual(
+            payload["worker_start_args"],
+            ["--agent", "claude", "--model", "claude-opus-5-5", "--effort", "high"],
+        )
+
+    def test_missing_skills_precheck_dedupe_and_recovery(self):
+        self.write_config(
+            f"repositories:\n  - {REPO}\n"
+            "checks:\n"
+            "  interrogate: true\n"
+            "  blast_radius: true\n"
+            "  thermos: false\n"
+        )
+        with open(os.path.join(self.home, "bot.json"), "w", encoding="utf-8") as f:
+            json.dump({"agent": "claude"}, f)
+        # A non-pstack plugin directory must not satisfy the Claude pstack check.
+        self.install_skill(".claude/plugins/other-plugin/skills/interrogate/SKILL.md")
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(1)]})
+
+        # First run: missing both skills -> exit 0, prs empty, no gh call.
+        r = self.run_script("precheck.py", "--skills-home", self.skills_home.name)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        payload = json.loads(r.stdout)
+        self.assertEqual(payload["prs"], [])
+        self.assertEqual(payload["missing_skills"]["agent"], "claude")
+        self.assertEqual(payload["missing_skills"]["skills"], ["interrogate", "blast-radius"])
+        self.assertEqual(self.read_calls(), [])
+
+        # Claim, acknowledge, finish -> next run suppresses duplicate notification.
+        self.assertEqual(self.run_script("state.py", "claim").returncode, 0)
+        self.assertEqual(self.run_script("state.py", "ack-missing-skills").returncode, 0)
+        self.assertEqual(self.run_script("state.py", "finish").returncode, 0)
+        r2 = self.run_script("precheck.py", "--skills-home", self.skills_home.name)
+        self.assertEqual(r2.returncode, 1)
+        self.assertIn("missing skills already reported", r2.stdout)
+
+        # Installing one skill changes the missing set -> wakes once with updated list.
+        self.install_skill(".claude/plugins/cache/mkt/pstack-claude/1.0.0/skills/interrogate/SKILL.md")
+        r3 = self.run_script("precheck.py", "--skills-home", self.skills_home.name)
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        self.assertEqual(json.loads(r3.stdout)["missing_skills"]["skills"], ["blast-radius"])
+        self.assertEqual(self.run_script("state.py", "claim").returncode, 0)
+        self.assertEqual(self.run_script("state.py", "finish").returncode, 0)
+
+        # Installing the remaining skill clears missing_skills.json and proceeds via env override.
+        self.install_skill(".claude/skills/blast-radius/SKILL.md")
+        r4 = self.run_script("precheck.py", extra_env={"MOODY_BLUES_SKILLS_HOME": self.skills_home.name})
+        self.assertEqual(r4.returncode, 0, r4.stderr)
+        payload4 = json.loads(r4.stdout)
+        self.assertNotIn("missing_skills", payload4)
+        self.assertEqual([p["number"] for p in payload4["prs"]], [1])
+        self.assertIsNone(json.loads(self.run_script("state.py", "show").stdout)["missing_skills"])
+
+    def test_skill_paths_for_antigravity_and_codex(self):
+        # antigravity: plugin path and direct skills path
+        self.assertEqual(
+            moody_blues.find_missing_skills("antigravity", ("interrogate", "thermos"), self.skills_home.name)[0],
+            ["interrogate", "thermos"],
+        )
+        self.install_skill(".gemini/config/plugins/pstack/skills/interrogate/SKILL.md")
+        self.install_skill(".gemini/skills/thermos/SKILL.md")
+        self.assertEqual(
+            moody_blues.find_missing_skills("antigravity", ("interrogate", "thermos"), self.skills_home.name)[0],
+            [],
+        )
+
+        # codex: .codex/skills and .agents/skills
+        self.assertEqual(
+            moody_blues.find_missing_skills("codex", ("interrogate", "blast-radius"), self.skills_home.name)[0],
+            ["interrogate", "blast-radius"],
+        )
+        self.install_skill(".codex/skills/interrogate/SKILL.md")
+        self.install_skill(".agents/skills/blast-radius/SKILL.md")
+        self.assertEqual(
+            moody_blues.find_missing_skills("codex", ("interrogate", "blast-radius"), self.skills_home.name)[0],
+            [],
+        )
+
+        # Unsupported agent skips the check
+        self.assertEqual(
+            moody_blues.find_missing_skills("custom-agent", ("interrogate",), self.skills_home.name),
+            ([], []),
+        )
+
+    def test_busy_processing_and_pending_timeouts(self):
+        state_dir = os.path.join(self.home, "state", "moody-blues")
+        os.makedirs(state_dir, exist_ok=True)
+        proc_path = os.path.join(state_dir, "processing.json")
+        with open(proc_path, "w", encoding="utf-8") as f:
+            json.dump({"prs": []}, f)
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(1)]})
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("busy", r.stdout)
+
+        # Stale processing.json (> 60m) is cleared
+        old = time.time() - (61 * 60)
+        os.utime(proc_path, (old, old))
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(proc_path))
+
+    def test_exit_codes_and_stop_wrapper(self):
+        # 10: repo not found
+        self.write_fixture({"viewer": "alice", "repos": [OTHER_REPO], "prs": []})
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 10)
+        w = self.run_script("automation-precheck.sh")
+        self.assertEqual(w.returncode, 0)  # wakes once for unreported stop
+        self.assertEqual(self.run_script("state.py", "unreported-stop").returncode, 0)
+        self.assertEqual(self.run_script("state.py", "ack-stop").returncode, 0)
+        self.assertEqual(self.run_script("state.py", "unreported-stop").returncode, 1)
+        w2 = self.run_script("automation-precheck.sh")
+        self.assertEqual(w2.returncode, 1)  # already reported
+
+        # 11: auth error
+        self.write_fixture({"fail": {"exit": 4, "stderr": "gh auth login"}})
+        self.assertEqual(self.run_script("precheck.py").returncode, 11)
+
+        # 12: api error
+        self.write_fixture({"fail": {"exit": 1, "stderr": "server boom"}})
+        self.assertEqual(self.run_script("precheck.py").returncode, 12)
+
+        # 2: usage error
+        self.assertEqual(self.run_script("precheck.py", "--bad-flag").returncode, 2)
+
+    def test_write_list_show_artifact_and_demotion(self):
+        # Blocking without failure_path is demoted to suggestion; verdict recomputed to pass
+        raw = make_artifact(
+            verdict="fail",
+            target_sha=SHA1.upper(),
+            findings=[
+                make_finding(id="F1", failure_path="   "),
+                make_finding(id="F2", failure_path=None),
+            ],
+        )
+        r = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(raw))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        written = json.loads(r.stdout)
+        self.assertEqual(written["target_sha"], SHA1.lower())
+        self.assertEqual(written["verdict"], "pass")
+        self.assertEqual([f["severity"] for f in written["findings"]], ["suggestion", "suggestion"])
+
+        # Writing again for the same (repo, pr_number, target_sha) exits 3
+        dup = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(raw))
+        self.assertEqual(dup.returncode, 3)
+
+        # --input-file with a proven blocking finding produces verdict=fail even if input claimed pass
+        in_file = os.path.join(self.home, "input.json")
+        raw2 = make_artifact(pr_number=12, target_sha=SHA2, verdict="pass", findings=[make_finding()])
+        with open(in_file, "w", encoding="utf-8") as f:
+            json.dump(raw2, f)
+        r2 = self.run_script("state.py", "write-artifact", "--input-file", in_file)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertEqual(json.loads(r2.stdout)["verdict"], "fail")
+
+        # list-artifacts with filters
+        all_items = json.loads(self.run_script("state.py", "list-artifacts").stdout)
+        self.assertEqual(len(all_items), 2)
+        filtered = json.loads(self.run_script("state.py", "list-artifacts", "--repo", REPO, "--pr", "12").stdout)
+        self.assertEqual(len(filtered), 2)
+        empty = json.loads(self.run_script("state.py", "list-artifacts", "--repo", OTHER_REPO).stdout)
+        self.assertEqual(empty, [])
+
+        # show-artifact
+        shown = self.run_script("state.py", "show-artifact", REPO, "12", SHA2.upper())
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertEqual(json.loads(shown.stdout)["verdict"], "fail")
+        self.assertEqual(self.run_script("state.py", "show-artifact", REPO, "99", SHA2).returncode, 1)
+
+    def test_artifact_security_and_validation(self):
+        # Traversal / invalid repo / bad sha
+        for bad in (
+            make_artifact(repo="../escape"),
+            make_artifact(repo="a/.."),
+            make_artifact(target_sha="not-a-sha"),
+            make_artifact(target_sha="abc12"),
+            make_artifact(pr_number=0),
+            make_artifact(schema_version=2),
+            make_artifact(skills_run=[]),
+            make_artifact(skills_run=["interrogate", "interrogate"]),
+            make_artifact(skills_run=["unknown"]),
+            make_artifact(extra="nope"),
+            make_artifact(findings=[make_finding(line=0)]),
+            make_artifact(findings=[make_finding(line=True)]),
+            make_artifact(findings=[make_finding(severity="critical")]),
+        ):
+            with self.subTest(bad=bad):
+                r = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(bad))
+                self.assertEqual(r.returncode, 1, r.stdout)
+
+        # Symlink escape rejected for write and show
+        art_dir = os.path.join(self.home, "state", "verifications")
+        os.makedirs(art_dir, exist_ok=True)
+        outside = os.path.join(self.home, "outside.json")
+        with open(outside, "w", encoding="utf-8") as f:
+            f.write("{}")
+        link_name = moody_blues.artifact_filename(REPO, 77, SHA1)
+        os.symlink(outside, os.path.join(art_dir, link_name))
+        self.assertEqual(
+            self.run_script("state.py", "write-artifact", stdin_text=json.dumps(make_artifact(pr_number=77))).returncode,
+            1,
+        )
+        self.assertEqual(self.run_script("state.py", "show-artifact", REPO, "77", SHA1).returncode, 1)
+        self.assertEqual(json.loads(self.run_script("state.py", "list-artifacts").stdout), [])
+
+    def test_claim_finish_show(self):
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(1)]})
+        self.assertEqual(self.run_script("precheck.py").returncode, 0)
+        claimed = self.run_script("state.py", "claim")
+        self.assertEqual(claimed.returncode, 0)
+        self.assertEqual(json.loads(claimed.stdout)["prs"][0]["number"], 1)
+        shown = json.loads(self.run_script("state.py", "show").stdout)
+        self.assertIsNone(shown["pending"])
+        self.assertIsNotNone(shown["processing"])
+        self.assertEqual(shown["artifacts"], [])
+        self.assertEqual(self.run_script("state.py", "finish").returncode, 0)
+        self.assertIsNone(json.loads(self.run_script("state.py", "show").stdout)["processing"])
+
+
+if __name__ == "__main__":
+    unittest.main()

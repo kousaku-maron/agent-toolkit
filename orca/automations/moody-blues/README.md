@@ -1,0 +1,198 @@
+# moody-blues
+
+> **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
+
+An Automation in which an Orca Bot verifies your open PRs in a separate read-only context and stores proven findings as immutable JSON artifacts.
+
+Like Moody Blues replaying a scene to uncover what went wrong, it verifies a PR's changes in a separate read-only context and records proven failures as artifacts.
+
+- A precheck (no LLM) checks that enabled `pstack` skills exist for the resolved Coding Agent, then runs one GitHub GraphQL call on a schedule to inspect open PRs you authored in the configured repositories.
+- PRs are filtered by `exclude`, `require_ci_green`, optional `path_globs`, and whether an artifact already exists for the PR's current `head_sha`.
+- Each matching PR is verified in a separate read-only worker context using the enabled `pstack` verification skills (`interrogate`, `blast-radius`, `thermos`).
+- Workers never edit files, commit, push, comment on PRs, submit reviews, change labels, or close/merge PRs.
+- Results are stored as immutable `1 PR x 1 SHA = 1 JSON` files under `artifacts_dir` (default `state/verifications/`). A new commit (`head_sha`) triggers a fresh verification automatically.
+
+## Requirements
+
+- Python 3 (standard library only)
+- The GitHub CLI (`gh`), logged in with `gh auth login` as you
+- The Orca CLI (`orca`)
+
+## Install
+
+Create the bot in Orca first. Then run this with the bot's home and name as `orca bot list` shows it.
+
+```bash
+orca/automations/moody-blues/install.sh ~/.orca/bots/<bot> --bot "<bot name>" --set timezone=Asia/Tokyo
+```
+
+- Writes `<bot home>/skills/moody-blues/SKILL.md`, pointing to this folder's `skills/moody-blues/SKILL.md`, and links `<bot home>/scripts/moody-blues` to this folder's `scripts/`.
+- Copies `config.example.yaml` to `<bot home>/config/automations/moody-blues.yaml` if it does not exist.
+- Registers the Automation "Moody Blues" on the bot, disabled, from `automation.json` and `prompt.md`. `--set schedule=<cron>` changes the schedule.
+- Rerunning is idempotent. See [the installer](../../README.md#install-an-automation) for options.
+
+## Configuration
+
+Edit `<bot home>/config/automations/moody-blues.yaml`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `repositories` | none (required) | Non-empty list of `OWNER/REPO` repositories to inspect |
+| `path_globs` | omitted (all PRs match) | Optional non-empty list of globs. A PR matches when any changed file matches at least one glob |
+| `exclude.labels` | none | PRs with any of these labels are skipped |
+| `exclude.branches` | none | PRs whose head branch matches any of these globs are skipped |
+| `exclude.drafts` | `"false"` | `"true"` skips draft PRs |
+| `checks` | `interrogate: true`, others `false` | Skill toggles (`interrogate`, `blast_radius`, `thermos`). At least one must be `true`. If `checks` is present in the YAML, omitted keys default to `false` |
+| `require_ci_green` | `true` | Verify only PRs whose latest commit checks all passed |
+| `max_parallel_workers` | `1` | Maximum concurrent verification workers (`>= 1`) |
+| `state_dir` | `state/moody-blues` | State directory relative to the bot home |
+| `artifacts_dir` | `state/verifications` | Directory for immutable verification JSON files, relative to the bot home |
+| `worker_models` | inherit | Optional `default`-only worker model overrides (same structure as `aerosmith`) |
+
+### CI green rule
+
+When `require_ci_green` is `true`, only PRs with `ci == "green"` are selected:
+
+- **Zero checks is not green:** if a PR has no commits, no `statusCheckRollup`, or `0` check contexts, `ci_status` returns `"none"`, so the PR is skipped when `require_ci_green: true`.
+- `CheckRun`: `status != "COMPLETED"` is `"pending"`. `conclusion` in `{"SUCCESS", "NEUTRAL", "SKIPPED"}` is green; every other conclusion (including `CANCELLED` and `FAILURE`) fails.
+- `StatusContext`: `state == "SUCCESS"` is green; `state` in `{"PENDING", "EXPECTED"}` is `"pending"`; every other state fails.
+- `rollup.state`: if any check is pending or `rollup.state` is `PENDING`/`EXPECTED`, status is `"pending"`. If any check failed or `rollup.state` is `FAILURE`/`ERROR` (or present and not `SUCCESS`), status is `"failed"`. Otherwise status is `"green"`.
+
+Set `require_ci_green: false` to include `"none"`, `"pending"`, and `"failed"` PRs.
+
+### `path_globs` behavior
+
+Patterns support `**/`, `/**`, `**`, `*`, `?`, and character classes `[...]`.
+
+- `**/migrations/**` matches both `migrations/001.sql` and `apps/api/migrations/sub/001.sql`.
+- It does not match `apps/api/notmigrations/001.sql` or `apps/api/migrations.sql`.
+- When a PR has more than 100 changed files (`files.totalCount > len(files.nodes)`), `precheck.py` fetches the complete file list with `gh api --paginate --slurp repos/<repo>/pulls/<number>/files`.
+
+### Worker models
+
+`worker_models` supports only `default` (no `by_event`), matching `aerosmith`:
+
+```yaml
+worker_models:
+  default:
+    claude:
+      model: claude-opus-5-5
+      effort: high
+    antigravity:
+      model: gemini-helium-high
+```
+
+Resolution follows `orca/lib/worker_model.py` (`config/automations/moody-blues.yaml` -> `<bot home>/config/worker-models.yaml` -> `<bots_root>/_orca/worker-models.yaml` -> agent default). When `<bot home>/bot.json` is missing and `--agent` is not passed, `worker_model` and `worker_start_args` are omitted.
+
+## Verification artifacts
+
+Each completed verification writes one immutable file:
+
+```text
+<artifacts_dir>/<owner>__<repo>__<pr_number>__<sha>.json
+```
+
+`repo` must be a valid `OWNER/REPO` with no `.` or `..` segments, `pr_number` must be a positive integer, and `target_sha` must match `^[0-9a-fA-F]{7,64}$` (normalized to lowercase). `artifact_path` resolves real paths and rejects path traversal and symlinks.
+
+```json
+{
+  "schema_version": 1,
+  "repo": "example-org/example-app",
+  "pr_number": 42,
+  "target_sha": "abc1234",
+  "created_at": "2026-12-21T10:00:00Z",
+  "skills_run": ["interrogate"],
+  "verdict": "fail",
+  "findings": [
+    {
+      "id": "F1",
+      "skill": "interrogate",
+      "severity": "blocking",
+      "file": "src/auth.py",
+      "line": 88,
+      "summary": "Unverified token allows replay",
+      "failure_path": "POST /callback with a reused nonce bypasses expiry check on line 88"
+    }
+  ]
+}
+```
+
+### Noise prevention
+
+`normalize_artifact` enforces two mechanical rules before writing:
+
+1. **Demotion:** any finding with `severity: "blocking"` whose `failure_path` is missing, `null`, empty, or whitespace-only is automatically demoted to `"suggestion"`.
+2. **Verdict recomputation:** `verdict` is always recomputed from the final findings: `"fail"` if at least one finding remains `"blocking"`, otherwise `"pass"`.
+
+Writes use a temp file in `artifacts_dir` with `flush()`, `os.fsync()`, `os.replace()`, and directory fsync. If the file for `(repo, pr_number, target_sha)` already exists, writing fails with exit code `3`.
+
+## Commands
+
+### `pstack` skill availability precheck
+
+When the Coding Agent is known (`claude`, `antigravity`, or `codex`), `precheck.py` verifies before querying PRs that every skill enabled under `checks` exists in that agent's environment:
+
+| Agent | Paths checked (under `--skills-home`, `MOODY_BLUES_SKILLS_HOME`, or `HOME`) |
+|---|---|
+| `claude` | `.claude/plugins/**/pstack*/skills/<skill>/SKILL.md`, `.claude/skills/<skill>/SKILL.md` |
+| `antigravity` | `.gemini/config/plugins/pstack/skills/<skill>/SKILL.md`, `.gemini/skills/<skill>/SKILL.md` |
+| `codex` | `.codex/skills/<skill>/SKILL.md`, `.agents/skills/<skill>/SKILL.md` |
+
+If any enabled skill is missing:
+
+- `precheck.py` does not select PRs for workers, records `state/moody-blues/missing_skills.json`, writes `pending.json` with `"prs": []` and `"missing_skills": {"agent": ..., "skills": [...], "searched": [...]}`, and exits `0`.
+- The agent puts a Needs you item on `state/moody-blues/missing_skills.json` asking to install the missing `pstack` skill (`pstack-claude` / `open-pstack`) and rerun, then runs `state.py ack-missing-skills`.
+- While the same `(agent, skills)` pair remains marked `reported: true`, `precheck.py` exits `1` so it does not trigger duplicate wakeups. Once the skills are installed, `missing_skills.json` is cleared automatically and normal PR checks resume.
+
+When no `bot.json` exists and `--agent` is omitted, or for an agent outside those three IDs, the skill precheck is skipped.
+
+### `precheck.py`
+
+```bash
+cd ~/.orca/bots/<bot>
+python3 scripts/moody-blues/precheck.py --home . [--agent ID] [--skills-home DIR]
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Found PRs to verify and wrote `state/moody-blues/pending.json` |
+| 1 | Nothing to do or busy |
+| 2 | Usage error |
+| 10 | Config error or repository not found / inaccessible |
+| 11 | `gh` is not logged in |
+| 12 | `gh` missing, failed, or returned a GitHub API error |
+
+When `precheck.py` exits `10` or above, the reason is recorded in `state/moody-blues/stop.json`. `automation-precheck.sh` wakes the agent once for each new stop until `state.py ack-stop` marks it reported.
+
+### `state.py`
+
+```bash
+cd ~/.orca/bots/<bot>
+python3 scripts/moody-blues/state.py --home . claim
+python3 scripts/moody-blues/state.py --home . finish
+python3 scripts/moody-blues/state.py --home . ack-stop
+python3 scripts/moody-blues/state.py --home . unreported-stop
+python3 scripts/moody-blues/state.py --home . ack-missing-skills
+python3 scripts/moody-blues/state.py --home . show
+python3 scripts/moody-blues/state.py --home . write-artifact [--input-file PATH]
+python3 scripts/moody-blues/state.py --home . list-artifacts [--repo OWNER/REPO] [--pr NUMBER]
+python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUMBER> <SHA>
+```
+
+`write-artifact` reads JSON from `--input-file` or stdin, normalizes and writes it atomically, and prints the final artifact JSON. It exits `0` on success, `3` if the artifact already exists, `1` on validation/path/IO error, and `2` on usage error.
+
+## Enable the Automation
+
+```bash
+orca automations edit <id> --enabled
+```
+
+The Automation runs with `--results-to none`, so the agent's final message reaches no one and every run ends with `NO_REPLY`. Updates are written only to each case's Orca item (looked up via `orca bot item list --link <link>`): a `fail` verdict sets the item to Needs you with a question and options, a `pass` verdict adds a comment and parks the item as Waiting, and a run with nothing to verify writes nothing.
+
+## Tests
+
+```bash
+./orca/automations/moody-blues/tests/test-moody-blues.sh
+```
+
+Tests run against `tests/fake_gh.py` inside isolated temporary directories and never call GitHub.
