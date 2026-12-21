@@ -143,7 +143,7 @@ python3 orca/lib/bot_config_api.py save --bots-root <bots_root> [--orca-cmd <cmd
 | `preview` | 入力ペイロードを検証し、ファイルを書き換えずに unified diff を返す。 |
 | `save` | 入力ペイロードを検証し、同一ディレクトリ内の一時ファイルへ `fsync` してから `os.replace` で保存する（削除時は `unlink`）。保存後に最新の snapshot を返す。 |
 
-`--framed` を付けると、UTF-8 の JSON を Base64 エンコードして `<<<ORCA_BOT_CONFIG_BEGIN>>>` と `<<<ORCA_BOT_CONFIG_END>>>` の行で囲んで出力する。`preview` と `save` のペイロードは `--payload-file`、`--payload-b64`、または stdin で渡す。
+`--framed` を付けると、コンパクトな UTF-8 JSON を `gzip`（`compresslevel=6, mtime=0`）で圧縮し、76 文字ごとに改行した Base64 にして `<<<ORCA_BOT_CONFIG_BEGIN>>>` と `<<<ORCA_BOT_CONFIG_END>>>` の行で囲んで出力する。`preview` と `save` のペイロードは `--payload-file`、`--payload-b64`、または stdin で渡す。
 
 | `target.kind` | 対象パス | ペイロード項目 |
 |---|---|---|

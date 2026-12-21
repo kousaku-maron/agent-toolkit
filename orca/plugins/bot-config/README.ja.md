@@ -62,7 +62,7 @@ Settings → Plugins → Bot Config から設定できる。
 
 ## 使い方
 
-すべてのバックエンド呼び出しはキューで 1 本に直列化され、一時的なバックグラウンドターミナル経由で実行される（`terminal.create` → `terminal.read` → `finally` で必ず `terminal.close`）。`cli-env` ホストでは `orca terminal create --environment <id>` → `orca terminal read --environment <id> --limit 2000` → `finally` で `orca terminal close --environment <id> --tab` を実行する。ペイロードは UTF-8 Base64（`--payload-b64`）で渡し、応答は `--framed` 出力から ANSI エスケープと PTY の折り返しを除去してデコードする。
+すべてのバックエンド呼び出しはキューで 1 本に直列化され、一時的なバックグラウンドターミナル経由で実行される（`terminal.create` → `terminal.read` → `finally` で必ず `terminal.close`）。`cli-env` ホストでは `orca terminal create --environment <id>` → `orca terminal read --environment <id> --limit 2000`（`limited` 時は `oldestCursor` / `nextCursor` から `--cursor` でページング） → `finally` で `orca terminal close --environment <id> --tab` を実行する。ペイロードは UTF-8 Base64（`--payload-b64`）で渡し、応答は `--framed` の `gzip` 圧縮・76 文字折り返し Base64 出力から ANSI エスケープと PTY の折り返しを除去して展開・デコードする。`<<<ORCA_BOT_CONFIG_BEGIN>>>` 欠落のまま `<<<ORCA_BOT_CONFIG_END>>>` だけが届いた場合は 75 秒タイムアウトを待たずに即座にエラーで終了する。
 
 パネルは Orca 本体の Bot 設定画面と同じグループ行デザインで、3 セクション構成となっている。
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -64,7 +65,8 @@ def _decode_framed(stdout: str) -> dict:
     start = stdout.index(FRAME_BEGIN) + len(FRAME_BEGIN)
     end = stdout.index(FRAME_END, start)
     raw = "".join(stdout[start:end].split())
-    return json.loads(base64.b64decode(raw.encode("ascii")).decode("utf-8"))
+    compressed = base64.b64decode(raw.encode("ascii"), validate=True)
+    return json.loads(gzip.decompress(compressed).decode("utf-8"))
 
 
 class BotConfigApiFixtureTest(unittest.TestCase):
@@ -341,6 +343,38 @@ class SnapshotTest(BotConfigApiFixtureTest):
         code, snap = self.run_json("snapshot", "--bots-root", self.bots_root, "--skip-catalog", framed=True)
         self.assertEqual(code, 0)
         self.assertEqual(snap["bots"][0]["name"], "設定テスト")
+
+    def test_framed_uses_gzip_and_76_char_wrapped_base64(self) -> None:
+        alpha = self.make_bot("jp", agent="claude", name="設定テスト")
+        _write(
+            os.path.join(alpha, "config", "automations", "harvest.yaml"),
+            'tracker:\n  scope:\n    view_url: "https://www.notion.so/00000000000000000000000000000000"\n',
+        )
+        res_plain = self.run_cli("snapshot", "--bots-root", self.bots_root, "--skip-catalog")
+        res_framed = self.run_cli("snapshot", "--bots-root", self.bots_root, "--skip-catalog", "--framed")
+        self.assertEqual(res_plain.returncode, 0, res_plain.stderr)
+        self.assertEqual(res_framed.returncode, 0, res_framed.stderr)
+        plain = json.loads(res_plain.stdout)
+
+        lines = res_framed.stdout.splitlines()
+        begin_idx = lines.index(FRAME_BEGIN)
+        end_idx = lines.index(FRAME_END)
+        body_lines = lines[begin_idx + 1:end_idx]
+        self.assertGreater(len(body_lines), 1)
+        for line in body_lines:
+            self.assertGreater(len(line), 0)
+            self.assertLessEqual(len(line), 76)
+        self.assertEqual(len(body_lines[0]), 76)
+
+        compressed = base64.b64decode("".join(body_lines).encode("ascii"), validate=True)
+        self.assertEqual(compressed[:2], b"\x1f\x8b")
+        self.assertEqual(compressed[4:8], b"\x00\x00\x00\x00")
+        raw_bytes = gzip.decompress(compressed)
+        self.assertEqual(
+            raw_bytes,
+            json.dumps(plain, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+        )
+        self.assertEqual(json.loads(raw_bytes.decode("utf-8")), plain)
 
 
 class PreviewAndSaveTest(BotConfigApiFixtureTest):

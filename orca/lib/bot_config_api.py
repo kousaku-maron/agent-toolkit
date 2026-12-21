@@ -14,6 +14,7 @@ import argparse
 import base64
 import dataclasses
 import difflib
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -420,9 +421,11 @@ AUTOMATION_SPECS: dict[str, AutomationSpec] = {
 
 def _emit(payload: dict[str, Any], *, framed: bool) -> None:
     if framed:
-        encoded = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        compressed = gzip.compress(raw, compresslevel=6, mtime=0)
+        encoded = base64.encodebytes(compressed).decode("ascii")
         print(FRAME_BEGIN)
-        print(encoded)
+        print(encoded, end="")
         print(FRAME_END)
     else:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
