@@ -147,6 +147,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.max_parallel_workers, 1)
         self.assertEqual(cfg.state_dir, os.path.join(self.tmp.name, "state/moody-blues"))
         self.assertEqual(cfg.artifacts_dir, os.path.join(self.tmp.name, "state/verifications"))
+        self.assertFalse(cfg.publish_pr_artifact)
         self.assertEqual(cfg.worker_models, {})
 
     def test_repositories_required_and_validated(self):
@@ -200,6 +201,18 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(max_parallel_workers=bad):
                 with self.assertRaises(moody_blues.ConfigError):
                     self.parse({"repositories": [REPO], "max_parallel_workers": bad})
+
+    def test_publish_pr_artifact_validation(self):
+        cfg_str = self.parse({"repositories": [REPO], "publish_pr_artifact": "true"})
+        self.assertTrue(cfg_str.publish_pr_artifact)
+        cfg_bool = self.parse({"repositories": [REPO], "publish_pr_artifact": True})
+        self.assertTrue(cfg_bool.publish_pr_artifact)
+        cfg_false = self.parse({"repositories": [REPO], "publish_pr_artifact": "false"})
+        self.assertFalse(cfg_false.publish_pr_artifact)
+        for bad in ("yes", "", None, 1, 0, []):
+            with self.subTest(publish_pr_artifact=bad):
+                with self.assertRaises(moody_blues.ConfigError):
+                    self.parse({"repositories": [REPO], "publish_pr_artifact": bad})
 
     def test_path_globs_and_dirs(self):
         cfg = self.parse({"repositories": [REPO], "path_globs": None})
@@ -1127,6 +1140,102 @@ class PrecheckAndStateTests(unittest.TestCase):
             with self.subTest(bad_args=bad_args):
                 r = self.run_script("state.py", "write-artifact", *bad_args, stdin_text=json.dumps(make_artifact()))
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def read_call_entries(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log, encoding="utf-8") as f:
+            return [json.loads(line) for line in f]
+
+    def test_write_artifact_publish_pr_artifact_disabled_never_calls_gh(self):
+        self.write_config(f"repositories:\n  - {REPO}\npublish_pr_artifact: false\n")
+        r = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(make_artifact(pr_number=51)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertNotIn("pr_artifact_published", out)
+        self.assertEqual(self.read_call_entries(), [])
+
+    def test_write_artifact_warns_on_invalid_config(self):
+        self.write_config(f"repositories:\n  - {REPO}\npublish_pr_artifact: yes\n")
+        r = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(make_artifact(pr_number=54)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("warning: disabling PR artifact publish due to config error:", r.stderr)
+        self.assertNotIn("pr_artifact_published", json.loads(r.stdout))
+        self.assertEqual(self.read_call_entries(), [])
+
+    def test_write_artifact_publish_pr_artifact_success_and_escape(self):
+        self.write_config(f"repositories:\n  - {REPO}\npublish_pr_artifact: true\n")
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": []})
+        art = make_artifact(
+            pr_number=52,
+            target_sha=SHA2.upper(),
+            review_mode="incremental",
+            previous_sha=SHA1,
+            skills_run=["interrogate", "thermos"],
+            findings=[
+                make_finding(
+                    id="F1",
+                    skill="interrogate",
+                    severity="blocking",
+                    file="src/a|b.py",
+                    line=12,
+                    summary="Bad | summary\nline two",
+                    failure_path="POST /x -> 500\nboom",
+                ),
+                make_finding(
+                    id="F2",
+                    skill="thermos",
+                    severity="suggestion",
+                    file="src/c.py",
+                    line=None,
+                    summary="Minor note",
+                    failure_path="",
+                ),
+            ],
+        )
+        r = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(art))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertTrue(out["pr_artifact_published"])
+        self.assertNotIn("pr_artifact_error", out)
+
+        entries = self.read_call_entries()
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(
+            entries[0]["argv"],
+            ["api", "--method", "PUT", f"/repos/{REPO}/pulls/52/artifacts/verification-report", "--input", "-"],
+        )
+        payload = json.loads(entries[0]["stdin"])
+        self.assertEqual(payload["type"], "generic")
+        self.assertEqual(payload["commit_oid"], SHA2.lower())
+        body = payload["body"]
+        self.assertIn("| Verdict | FAIL |", body)
+        self.assertIn(f"| Target SHA | `{SHA2.lower()}` |", body)
+        self.assertIn(f"| Review Mode | `incremental` (previous: `{SHA1.lower()}`) |", body)
+        self.assertIn("| Skills Run | `interrogate`, `thermos` |", body)
+        self.assertIn("| Blocking | 1 |", body)
+        self.assertIn("| Suggestion | 1 |", body)
+        self.assertIn(r"src/a\|b.py:12", body)
+        self.assertIn(r"Bad \| summary<br>line two", body)
+        self.assertIn("POST /x -> 500<br>boom", body)
+        self.assertIn("| src/c.py |", body)
+        self.assertIn("<details>\n<summary>Raw JSON</summary>", body)
+        self.assertIn('"id": "F1"', body)
+
+    def test_write_artifact_publish_pr_artifact_failure_keeps_local_file(self):
+        self.write_config(f"repositories:\n  - {REPO}\npublish_pr_artifact: true\n")
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [], "fail": {"exit": 1, "stderr": "HTTP 502"}})
+        r = self.run_script("state.py", "write-artifact", stdin_text=json.dumps(make_artifact(pr_number=53)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("warning: failed to publish PR artifact:", r.stderr)
+        self.assertIn("HTTP 502", r.stderr)
+        out = json.loads(r.stdout)
+        self.assertFalse(out["pr_artifact_published"])
+        self.assertIn("HTTP 502", out["pr_artifact_error"])
+
+        shown = self.run_script("state.py", "show-artifact", REPO, "53", SHA1)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertEqual(json.loads(shown.stdout)["pr_number"], 53)
 
 
 if __name__ == "__main__":
