@@ -7,7 +7,7 @@
     state.py [--home DIR] unreported-stop
     state.py [--home DIR] ack-missing-skills
     state.py [--home DIR] show
-    state.py [--home DIR] write-artifact [--input-file PATH]
+    state.py [--home DIR] write-artifact [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
     state.py [--home DIR] list-artifacts [--repo OWNER/REPO] [--pr NUMBER]
     state.py [--home DIR] show-artifact <OWNER/REPO> <PR_NUMBER> <SHA>
 """
@@ -57,37 +57,31 @@ def ack_missing_skills(state):
     return 0
 
 
-def _list_artifact_files(artifacts_dir):
-    if not os.path.isdir(artifacts_dir):
-        return []
-    base_real = os.path.realpath(artifacts_dir)
-    names = []
-    for entry in sorted(os.listdir(artifacts_dir)):
-        if not entry.endswith(".json") or entry.startswith(".tmp-"):
-            continue
-        full = os.path.join(artifacts_dir, entry)
-        if os.path.islink(full) or not os.path.isfile(full):
-            continue
-        target_real = os.path.realpath(full)
-        if os.path.commonpath([base_real, target_real]) != base_real or os.path.dirname(target_real) != base_real:
-            continue
-        names.append(entry)
-    return names
-
-
 def write_artifact(artifacts_dir, args):
+    usage = "usage: state.py write-artifact [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]"
     input_file = None
+    review_mode = None
+    previous_sha = None
     i = 0
     while i < len(args):
-        if args[i] == "--input-file":
-            if i + 1 >= len(args) or not args[i + 1]:
-                return moody_blues.usage_exit("usage: state.py write-artifact [--input-file PATH]")
-            if input_file is not None:
-                return moody_blues.usage_exit("usage: state.py write-artifact [--input-file PATH]")
+        flag = args[i]
+        if flag == "--input-file":
+            if i + 1 >= len(args) or not args[i + 1] or input_file is not None:
+                return moody_blues.usage_exit(usage)
             input_file = args[i + 1]
             i += 2
+        elif flag == "--review-mode":
+            if i + 1 >= len(args) or review_mode is not None:
+                return moody_blues.usage_exit(usage)
+            review_mode = args[i + 1]
+            i += 2
+        elif flag == "--previous-sha":
+            if i + 1 >= len(args) or previous_sha is not None:
+                return moody_blues.usage_exit(usage)
+            previous_sha = args[i + 1]
+            i += 2
         else:
-            return moody_blues.usage_exit("usage: state.py write-artifact [--input-file PATH]")
+            return moody_blues.usage_exit(usage)
 
     try:
         if input_file is not None:
@@ -104,6 +98,12 @@ def write_artifact(artifacts_dir, args):
     except ValueError as e:
         print(f"invalid artifact JSON: {e}", file=sys.stderr)
         return 1
+
+    if isinstance(raw, dict):
+        if review_mode is not None:
+            raw["review_mode"] = review_mode
+        if previous_sha is not None:
+            raw["previous_sha"] = previous_sha
 
     try:
         artifact = moody_blues.normalize_artifact(raw)
@@ -139,7 +139,7 @@ def list_artifacts(artifacts_dir, args):
             return moody_blues.usage_exit("usage: state.py list-artifacts [--repo OWNER/REPO] [--pr NUMBER]")
 
     items = []
-    for name in _list_artifact_files(artifacts_dir):
+    for name in moody_blues.list_artifact_files(artifacts_dir):
         path = os.path.join(artifacts_dir, name)
         try:
             with open(path, encoding="utf-8") as f:
@@ -206,7 +206,7 @@ def main(argv):
         return emit(
             {
                 **{name: moody_blues.read_json(getattr(state, name)) for name in moody_blues.FILES},
-                "artifacts": _list_artifact_files(artifacts_dir),
+                "artifacts": moody_blues.list_artifact_files(artifacts_dir),
             }
         )
     if cmd == "write-artifact":

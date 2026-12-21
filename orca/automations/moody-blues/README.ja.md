@@ -13,7 +13,7 @@
 - baseline の `seen.json`、`exclude`、`require_ci_green`、任意の `path_globs`、および現在の `head_sha` の証跡ファイルがすでにあるかどうかで対象を絞る。
 - 対象になった PR を、有効にした `pstack` の検証スキル（`interrogate`、`blast-radius`、`thermos`）を使って別コンテキストの読み取り専用ワーカーで検証する。
 - ワーカーはファイル編集、コミット、push、PR コメント、レビュー送信、ラベル変更、close/merge を一切しない。
-- 結果は `artifacts_dir`（既定 `state/verifications/`）に不変な `1 PR x 1 SHA = 1 JSON` ファイルとして残る。新しいコミット（`head_sha`）が積まれると、自動で再検証の対象になる。
+- 結果は `artifacts_dir`（既定 `state/verifications/`）に不変な `1 PR x 1 SHA = 1 JSON` ファイルとして残る。新しいコミット（`head_sha`）が積まれると、自動で再検証の対象になる。初回は `full` モードで全体検証し、2 回目以降のコミットは直近の検証済み証跡 SHA が祖先であれば `incremental` モードで差分検証する。
 
 ## 必要なもの
 
@@ -104,6 +104,8 @@ worker_models:
   "pr_number": 42,
   "target_sha": "abc1234",
   "created_at": "2026-12-21T10:00:00Z",
+  "review_mode": "incremental",
+  "previous_sha": "0123456",
   "skills_run": ["interrogate"],
   "verdict": "fail",
   "findings": [
@@ -120,12 +122,27 @@ worker_models:
 }
 ```
 
+### 初回 full と 2 回目以降の incremental 検証
+
+`precheck.py` は対象 PR を選ぶとき、`artifacts_dir` から同じ `repo`・`pr_number` で `target_sha` が異なる最新の有効な `schema_version: 1` 証跡を探す。
+
+- 候補は UTC に正規化した `created_at` の降順で選び、同一時刻の場合はファイル名の降順で決定的に決める。
+- 壊れた JSON、オブジェクト以外のルート、未対応の `schema_version`、不正な `target_sha`、欠落または不正な `created_at` は stderr に警告を出してスキップする。別リポジトリ・別 PR の証跡とシンボリックリンクは静かに無視する。
+- 過去の証跡がない場合、`pending.json` に `"review_mode": "full"` と `"previous_sha": null` を出力し、ワーカーは PR 全体の差分（`base_sha...head_sha`）を検証する。
+- 過去の証跡がある場合、`pending.json` に `"review_mode": "incremental"` と `"previous_sha": "<prev_target_sha>"` を出力する。
+  - rebase・force-push・shallow clone などで `previous_sha` がローカルにない、または `head_sha` の祖先ではない場合、ワーカーは `full` 検証へ安全にフォールバックし、`"review_mode": "full"` と `"previous_sha": null` で保存する。
+  - `previous_sha` が `head_sha` の祖先である場合、ベースブランチのマージで混入した無関係な上流変更を除外するため、`<previous_sha>..<head_sha>` と PR 自身の変更ファイル（`git diff --name-only <base_sha>...<head_sha>`）の積集合を取り、非マージコミットの差分（例: `git log --no-merges -p <previous_sha>..<head_sha> -- <pr_files>`）を確認する。
+  - 更新がクリーンなベースブランチマージのみで新しい PR 側の差分が実質ない場合、スキルの実行をスキップして `"skills_run": []`・`"verdict": "pass"`・`"findings": []`・`"review_mode": "incremental"`・`"previous_sha": "<previous_sha>"` で保存する。
+
+`review_mode` と `previous_sha` は `schema_version: 1` 証跡の任意フィールドである。入力 JSON と CLI フラグの両方で省略すると保存 JSON からも両キーを省略し、`crazy-diamond` との互換性を保つ。
+
 ### ノイズ抑止ルール
 
-`normalize_artifact` は保存前に 2 つの機械的なルールを適用する。
+`normalize_artifact` は保存前に 3 つの機械的なルールを適用する。
 
 1. **自動降格:** `severity: "blocking"` でも `failure_path` が未指定・`null`・空文字・空白のみの場合は `"suggestion"` に自動降格する。
 2. **`verdict` の再計算:** `verdict` は最終的な `findings` から毎回機械的に再計算する。`"blocking"` が 1 件以上残れば `"fail"`、そうでなければ `"pass"`。
+3. **検証メタデータの検査:** `review_mode: "full"` では `previous_sha` は未指定または `null` のみ許可する。`review_mode: "incremental"` では `target_sha` と異なる有効な `previous_sha` が必須。`skills_run: []` は `review_mode` が `"incremental"` かつ `findings` が空のときだけ許可する。
 
 書き込みは `artifacts_dir` 内の一時ファイルへ `flush()`・`os.fsync()`・`os.replace()`・ディレクトリ fsync で行う。同じ `(repo, pr_number, target_sha)` のファイルがすでにある場合は上書きせず終了コード `3` で拒否する。
 
@@ -187,7 +204,7 @@ python3 scripts/moody-blues/state.py --home . ack-stop
 python3 scripts/moody-blues/state.py --home . unreported-stop
 python3 scripts/moody-blues/state.py --home . ack-missing-skills
 python3 scripts/moody-blues/state.py --home . show
-python3 scripts/moody-blues/state.py --home . write-artifact [--input-file PATH]
+python3 scripts/moody-blues/state.py --home . write-artifact [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
 python3 scripts/moody-blues/state.py --home . list-artifacts [--repo OWNER/REPO] [--pr NUMBER]
 python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUMBER> <SHA>
 ```
