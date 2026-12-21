@@ -297,7 +297,25 @@ expect pass "rule 12: x-read, which the allowlist names, without the key" put pl
 expect fail "rule 12: a skill named like x-read that the allowlist does not name" put plugins/mstack/skills/x-read-all/SKILL.md '---' 'name: x-read-all' '---'
 expect_output "plugins/mstack/skills/x-read-all/SKILL.md does not set disable-model-invocation"
 expect pass "rule 12: an automation skill an agent loads" put orca/automations/aerosmith/skills/probe/SKILL.md '---' 'name: probe' '---'
-expect pass "rule 12: a project skill an agent loads" put .claude/skills/probe/SKILL.md '---' 'name: probe' '---'
+expect pass "rule 12: a project skill an agent loads" sh -c 'mkdir -p .agents/skills/probe .claude/skills && printf "%s\n" "---" "name: probe" "---" > .agents/skills/probe/SKILL.md && ln -s ../../.agents/skills/probe .claude/skills/probe'
+
+# Rule 13: repo-local skills live in .agents/skills/<name>/ and .claude/skills/<name>
+# is a relative symlink to ../../.agents/skills/<name>.
+expect pass "rule 13: a repo-local skill with its relative symlink" sh -c 'mkdir -p .agents/skills/probe .claude/skills && printf "%s\n" "---" "name: probe" "---" > .agents/skills/probe/SKILL.md && ln -s ../../.agents/skills/probe .claude/skills/probe'
+expect pass "rule 13: an .agents/skills folder without SKILL.md needs no symlink" put .agents/skills/notes/notes.md "notes"
+expect fail "rule 13: a real skill directory in .claude/skills" put .claude/skills/probe/SKILL.md '---' 'name: probe' '---'
+expect_output ".claude/skills/probe is not a symlink"
+expect_output "Keep the canonical skill under .agents/skills/<name>/ and make .claude/skills/<name> a relative symlink to ../../.agents/skills/<name>"
+expect fail "rule 13: a regular file in .claude/skills" put .claude/skills/probe "not a symlink"
+expect fail "rule 13: .claude/skills itself is a symlink" sh -c 'rm -rf .claude/skills && ln -s ../.agents/skills .claude/skills'
+expect fail "rule 13: an absolute symlink in .claude/skills" sh -c 'mkdir -p .agents/skills/probe .claude/skills && printf "%s\n" "---" "name: probe" "---" > .agents/skills/probe/SKILL.md && ln -s "$PWD/.agents/skills/probe" .claude/skills/probe'
+expect_output "not '../../.agents/skills/probe'"
+expect fail "rule 13: a wrong relative symlink in .claude/skills" sh -c 'mkdir -p .agents/skills/probe .claude/skills && printf "%s\n" "---" "name: probe" "---" > .agents/skills/probe/SKILL.md && ln -s ../.agents/skills/probe .claude/skills/probe'
+expect fail "rule 13: a symlink pointing to another skill" sh -c 'mkdir -p .claude/skills && ln -s ../../.agents/skills/jojo-stand-image .claude/skills/probe'
+expect fail "rule 13: a broken symlink in .claude/skills" sh -c 'mkdir -p .claude/skills && ln -s ../../.agents/skills/ghost .claude/skills/ghost'
+expect_output ".claude/skills/ghost is a broken symlink"
+expect fail "rule 13: a skill in .agents/skills missing its .claude/skills symlink" put .agents/skills/probe/SKILL.md '---' 'name: probe' '---'
+expect_output ".agents/skills/probe/ has no symlink at .claude/skills/probe"
 
 # Run the cases, as many at once as there are CPUs, then report them in order.
 if [[ -d "$SANDBOX/cases" ]]; then

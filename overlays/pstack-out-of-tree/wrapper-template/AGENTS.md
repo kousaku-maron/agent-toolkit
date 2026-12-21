@@ -9,6 +9,7 @@ This directory is a pstack-out-of-tree wrapper. The team-owned product repositor
 4. **Guardrails stay in the wrapper.** Lints, checks, CI jobs, hooks, exception markers and agent instructions written to stop a repeated mistake (from `/correct`, `/no-comments`, or any principle skill) go to `./guardrails/`, exceptions to `./guardrails/exceptions.yaml`, and each rule with what enforces it to the rule table in Project Notes below. A judgment rule that no script can check goes in that table too, so every agent reads it. Never edit the team's lint or CI config, or its own AGENTS.md or CLAUDE.md, for this. A check that cannot run on this machine (no Docker, database, or toolchain) exits 75, so the runner reports it as not checked instead of passed. Search the diff with `guardrail_diff_matches`, never `git diff | grep -q`. Before you write or fix a check on Go code (an overlay test, or a structural rule that needs types or the AST), read `~/.config/pstack-out-of-tree/docs/wrapper-checks-go.md`.
 5. **Before every commit**, run `./scripts/guardrail-runner.sh --target <repo-or-worktree>` from this root and fix what it reports. For a branch whose pull request targets another branch than main, add `--base origin/<that branch>`.
 6. **Ask a human first** before changing auth, billing, DB migrations, public APIs, or `./guardrails/exceptions.yaml`.
+7. **Repo-local skills.** Keep the canonical skill in `.agents/skills/<name>/` and make `.claude/skills/<name>` a relative symlink to `../../.agents/skills/<name>`.
 
 | Rule | Enforced by |
 |------|-------------|
@@ -18,6 +19,7 @@ This directory is a pstack-out-of-tree wrapper. The team-owned product repositor
 | 4. Guardrails stay in the wrapper | Text only (an edit to a team file cannot be told apart from product work) |
 | 5. Run the runner | PreToolUse gate\*: runs the runner on the repository before every `git push` and `gh pr create`, and denies the command if it fails. Before a commit: text only |
 | 6. Ask a human first | PreToolUse gate\*: asks before `gh pr merge`, an MCP merge tool, and a force push (`--force`, `-f`, `--force-with-lease`, `+<ref>`); Codex cannot ask, so there it denies. The other changes: text only |
+| 7. Repo-local skills in `.agents/skills/` with `.claude/skills/` symlinks | Text only |
 
 \* `scripts/agent-hooks/pre-tool-use` in pstack-out-of-tree, registered in `.claude/settings.json`, `.codex/hooks.json` (trust it once in Codex's `/hooks`), `.agents/hooks.json` and `.opencode/plugins/pstack-out-of-tree.js` by `install.sh --wrapper`. It reads shell commands as text, so a script or alias that runs `git push` or `gh` gets past it.
 <!-- pstack-out-of-tree:end -->

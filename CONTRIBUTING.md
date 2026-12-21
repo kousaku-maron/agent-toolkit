@@ -21,13 +21,13 @@ It runs the checks in `dev/`, the tests that span the repository in `dev/test-*.
 | `orca/automations/<bot>/` | that bot's tests and `orca/automations/tests/` | skipped |
 | `orca/lib/` | its tests and every test under `orca/automations/` | skipped |
 | anything else under `orca/` | every test under `orca/` | skipped |
-| a project skill in `.claude/skills/` | the tests of the bot its name starts with, as `harvest-status-writes` does, and `plugins/mstack/tests/test-add-formal-verification-oracle.sh` | skipped |
+| a project skill in `.agents/skills/` or `.claude/skills/` | the tests of the bot its name starts with, as `harvest-status-writes` does, and `plugins/mstack/tests/test-add-formal-verification-oracle.sh` | skipped |
 | `overlays/pstack-out-of-tree/` | its tests | runs, except for Markdown |
 | `plugins/mstack/` | its tests and `dev/test-marketplace.sh` | runs, except for Markdown |
 | `plugins/README.md`, `plugins/README.ja.md`, `.claude-plugin/marketplace.json` | `dev/test-marketplace.sh` | skipped |
 | `vscode-extensions/orca-build/` | `dev/check-repo.sh` only | skipped |
 | `dev/japanese-allowlist.txt` | `dev/test-check-repo.sh` | skipped |
-| any other Markdown file, `.agents/skills/`, `.agents/capture/` | `dev/check-repo.sh` only | skipped |
+| any other Markdown file, `.agents/capture/` | `dev/check-repo.sh` only | skipped |
 | any other file, such as `dev/`, `.github/`, or a file at the root | every entry point | runs |
 
 The Bash 3.2 jobs also run when the pull request changes a shell script outside `orca/`, a `.sh` file or one with a bash or sh shebang, wherever it is. They check Bash 3.2, not the BSD tools of macOS: a difference only those tools show fails on `main`. When the macOS tests fail on `main`, the `macos-alert` job opens the issue "macOS tests fail on main" (`.github/scripts/macos-alert.sh`), comments on it while they keep failing, and closes it when they pass.

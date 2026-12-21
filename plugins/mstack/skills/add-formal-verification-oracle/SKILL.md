@@ -1,7 +1,7 @@
 ---
 name: add-formal-verification-oracle
 description: pstack の /create-formal-verification-skill が作った TLA+ のモデルを判定役（テストオラクル）にして、実際のコードを動かした記録がモデルでも起こりうるかを TLC に判定させるテストを書き、コードとモデルの差分を分類し、反例を回帰テストに落とす。
-argument-hint: "[.claude/skills/<name>/]"
+argument-hint: "[.agents/skills/<name>/]"
 disable-model-invocation: true
 ---
 
@@ -13,7 +13,7 @@ User request: $ARGUMENTS
 
 A formal verification skill that `/create-formal-verification-skill` writes proves its properties for the model. Nothing runs the code against that model: a person or an agent compares them by reading. This skill closes that gap. It runs the real code, records what the code did in the model's words, and lets TLC decide whether the model can do the same. Then it turns the model's counterexamples into tests of the real code.
 
-The input is one such skill: a folder such as `.claude/skills/<name>/` with a `.tla` model, its `configs/`, `expected.tsv`, the command that runs TLC, and the record of which code each action stands for. When the request names none, list the skills that run TLC and ask which.
+The input is one such skill: a folder such as `.agents/skills/<name>/` with a `.tla` model, its `configs/`, `expected.tsv`, the command that runs TLC, and the record of which code each action stands for. When the request names none, list the skills that run TLC and ask which.
 
 Everything you add lives in the repository's own tests, next to the code the model covers, and runs with them. This skill gives the steps. It ships no code the tests call.
 
@@ -67,4 +67,4 @@ Everything you add lives in the repository's own tests, next to the code the mod
 
 ## Example
 
-The harvest bot in this repository: the model is `.claude/skills/harvest-status-writes/HarvestStatus.tla`, the trace module is `orca/automations/harvest/tests/oracle/HarvestStatusTrace.tla`, and the recorder, the scenarios, and the broken copies are in `orca/automations/harvest/tests/test_oracle.py`. Read [`references/method.md`](references/method.md) for how it maps each step.
+The harvest bot in this repository: the model is `.agents/skills/harvest-status-writes/HarvestStatus.tla`, the trace module is `orca/automations/harvest/tests/oracle/HarvestStatusTrace.tla`, and the recorder, the scenarios, and the broken copies are in `orca/automations/harvest/tests/test_oracle.py`. Read [`references/method.md`](references/method.md) for how it maps each step.

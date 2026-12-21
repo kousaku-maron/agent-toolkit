@@ -38,7 +38,7 @@ for doc in "$SKILL/SKILL.md" "$SKILL"/references/*.md; do
 done
 
 # the harvest example: every repository path in backquotes that names a file
-paths="$(cat "$SKILL/SKILL.md" "$SKILL"/references/*.md | grep -oE '`(\.claude|orca)/[^`]*\.(tla|py)`' | tr -d '`' | sort -u || true)"
+paths="$(cat "$SKILL/SKILL.md" "$SKILL"/references/*.md | grep -oE '`(\.agents|orca)/[^`]*\.(tla|py)`' | tr -d '`' | sort -u || true)"
 check "the skill names the files of its example" test -n "$paths"
 for path in $paths; do
   check "the example file $path exists" test -f "$ROOT/$path"

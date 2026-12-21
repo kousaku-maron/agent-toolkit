@@ -5,7 +5,7 @@ set the status or edit another property, the PR lands, the owner answers an ask 
 ledger.py must refuse), the owner switches status drifts to ignore and back, and precheck runs, now and then
 dying at a step, failing its write, finding the version history unreadable, or losing a race with a person's edit.
 After each step the recorder writes what the code did and left in the model's words, and TLC decides whether the
-model (.claude/skills/harvest-status-writes/HarvestStatus.tla) can take the same steps and end each run in the same
+model (.agents/skills/harvest-status-writes/HarvestStatus.tla) can take the same steps and end each run in the same
 state (oracle/HarvestStatusTrace.tla). A trace the model rejects is a difference between the code and the model,
 printed with the step where the model could not follow.
 
@@ -30,7 +30,7 @@ import unittest
 from test_harvest import HERE, REPO, SCRIPTS, STATUSES, T1, base_config, gh_url, pr, ticket, to_yaml
 
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
-SKILL = os.path.join(ROOT, ".claude", "skills", "harvest-status-writes")
+SKILL = os.path.join(ROOT, ".agents", "skills", "harvest-status-writes")
 TRACE_SPEC = os.path.join(HERE, "oracle", "HarvestStatusTrace.tla")
 
 # the model's names for the real ones

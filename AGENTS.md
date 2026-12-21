@@ -15,7 +15,8 @@ This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework 
 9. **English files, Japanese only in `*.ja.md`.** Every `README.md` and `CONTRIBUTING.md` has its Japanese `.ja.md` beside it, and the reverse. Other files hold no Japanese, except tests, a `SKILL.md` frontmatter `description:` line (write it in Japanese), and the paths `dev/japanese-allowlist.txt` names with a reason.
 10. **Tests live with what they test.** A test of one component, such as `overlays/pstack-out-of-tree/`, `plugins/mstack/`, `orca/lib/`, or one bot under `orca/automations/`, has its entry point at `<component>/tests/test-*.sh`. The root `dev/` holds only the development tools and the tests that span the repository, and no other folder is named `dev/`. `./dev/run-all.sh` finds every entry point, so a new test needs no list edit.
 11. **No compatibility code for past layouts, names, or versions.** A rename, move, or format change updates every caller and doc in the same PR. Fix existing installs by hand.
-12. **Every `plugins/mstack` skill runs only when a person calls it.** Its `SKILL.md` frontmatter sets `disable-model-invocation: true`. The exceptions are the skills an agent may start on its own, listed with a reason in the rule 12 allowlist in `dev/check-repo.sh` (today only `x-read`); each one's `SKILL.md` says when to use it and when not to. Skills under `orca/automations/` and `.claude/skills/` are exempt, because agents load them on their own.
+12. **Every `plugins/mstack` skill runs only when a person calls it.** Its `SKILL.md` frontmatter sets `disable-model-invocation: true`. The exceptions are the skills an agent may start on its own, listed with a reason in the rule 12 allowlist in `dev/check-repo.sh` (today only `x-read`); each one's `SKILL.md` says when to use it and when not to. Skills under `orca/automations/`, `.agents/skills/`, and `.claude/skills/` are exempt, because agents load them on their own.
+13. **Repo-local skills live in `.agents/skills/<name>/`; `.claude/skills/<name>` is a relative symlink to `../../.agents/skills/<name>`.** Do not put real directories, regular files, absolute symlinks, or broken symlinks under `.claude/skills/`. Every `.agents/skills/<name>/` directory with a `SKILL.md` has its matching relative symlink at `.claude/skills/<name>`.
 
 ## Rule Enforcement
 
@@ -33,5 +34,6 @@ This repository is `agent-toolkit`. It holds the `pstack-out-of-tree` framework 
 | 10. Tests live with what they test | `dev/check-repo.sh` (a `dev/` folder outside the root; a root `dev/` test whose every `$ROOT` or `$REPO_ROOT` path opens one top-level folder) |
 | 11. No compatibility code | Text only |
 | 12. mstack skills run only when called | `dev/check-repo.sh` (allowlist of the skills an agent may start in the script) |
+| 13. Repo-local skills in `.agents/skills/` with `.claude/skills/` symlinks | `dev/check-repo.sh` |
 
 `dev/test-check-repo.sh` proves each `dev/check-repo.sh` row fails on a real violation. When a correction repeats a Text only rule, add a check in the same change and update its row.

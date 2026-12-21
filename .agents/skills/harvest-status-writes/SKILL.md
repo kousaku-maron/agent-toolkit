@@ -14,8 +14,8 @@ Run it when a change touches a function in the coverage record below, or the ord
 ## Run
 
 ```bash
-.claude/skills/harvest-status-writes/check.sh            # every config, 5 to 15 minutes
-.claude/skills/harvest-status-writes/check.sh Gap NoGap  # some configs
+.agents/skills/harvest-status-writes/check.sh            # every config, 5 to 15 minutes
+.agents/skills/harvest-status-writes/check.sh Gap NoGap  # some configs
 ```
 
 `check.sh` downloads `tla2tools.jar` 1.7.4 once into `.cache/tla/` (gitignored), checks its SHA-256, and runs TLC with one worker. One worker makes TLC search breadth first, so each broken rule shows its shortest path. When a rule breaks, `check.sh` prints the path as TLC action names, drops the rule, and reruns until every rule left holds. It then compares every verdict with `expected.tsv`. It exits 0 only when every verdict is the expected one. It needs `java` (JDK 11 or later) and, on the first run, network access.

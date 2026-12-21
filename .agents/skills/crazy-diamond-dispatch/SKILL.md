@@ -14,9 +14,9 @@ Run it when a change touches a function in the coverage record below, the order 
 ## Run
 
 ```bash
-.claude/skills/crazy-diamond-dispatch/check.sh             # every config, about 5 minutes
-.claude/skills/crazy-diamond-dispatch/check.sh Base NoLock # some configs
-TLC_WORKERS=1 .claude/skills/crazy-diamond-dispatch/check.sh NoRefuse   # shortest paths, slower
+.agents/skills/crazy-diamond-dispatch/check.sh             # every config, about 5 minutes
+.agents/skills/crazy-diamond-dispatch/check.sh Base NoLock # some configs
+TLC_WORKERS=1 .agents/skills/crazy-diamond-dispatch/check.sh NoRefuse   # shortest paths, slower
 ```
 
 `check.sh` downloads `tla2tools.jar` 1.7.4 once into `.cache/tla/` (gitignored), checks its SHA-256, and runs TLC. When a rule breaks, `check.sh` prints the path as TLC action names, drops the rule, and reruns until every rule left holds. It then compares every verdict with `expected.tsv`, and exits 0 only when every verdict is the expected one. It needs `java` (JDK 11 or later) and, on the first run, network access. With more than one TLC worker a path is short but not always the shortest; `TLC_WORKERS=1` gives the shortest.

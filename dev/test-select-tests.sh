@@ -114,7 +114,7 @@ changed "orca-build: dev/check-repo.sh, ubuntu only" dev/check-repo.sh "" \
 changed "orca/ and plugins/mstack together: both sets, and Bash 3.2 without orca/'s" \
   "dev/check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh" \
   "$MSTACK" orca/automations/bot-a/x plugins/mstack/y
-for path in README.md README.ja.md AGENTS.md CLAUDE.md docs/guide.md .agents/skills/s/SKILL.md \
+for path in README.md README.ja.md AGENTS.md CLAUDE.md docs/guide.md \
   .agents/capture/page.mjs; do
   changed "$path: dev/check-repo.sh, ubuntu only" dev/check-repo.sh "" "$path"
 done
@@ -129,14 +129,18 @@ for path in plugins/README.md plugins/README.ja.md .claude-plugin/marketplace.js
 done
 SKILL_A="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh"
 changed "a project skill named after a bot: that bot's tests and the oracle skill's, ubuntu only" \
-  "$SKILL_A" "" .claude/skills/bot-a-model/Model.tla
+  "$SKILL_A" "" .agents/skills/bot-a-model/Model.tla
+changed "a project skill symlink under .claude/skills: that bot's tests and the oracle skill's, ubuntu only" \
+  "$SKILL_A" "" .claude/skills/bot-a-model
 changed "a project skill named as a bot: that bot's tests and the oracle skill's, ubuntu only" \
-  "$SKILL_A" "" .claude/skills/bot-a/SKILL.md
+  "$SKILL_A" "" .agents/skills/bot-a/SKILL.md
 changed "a project skill whose name only starts like a bot's: the oracle skill's tests, ubuntu only" \
-  "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" "" .claude/skills/bot-ab-model/SKILL.md
+  "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" "" .agents/skills/bot-ab-model/SKILL.md
 changed "a shell script in a bot's project skill: those tests, and Bash 3.2 with the oracle skill's" \
-  "$SKILL_A" "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" .claude/skills/bot-a-model/check.sh
-changed "a shell script known by its shebang: Bash 3.2 too" dev/check-repo.sh dev/check-repo.sh .agents/skills/s/run
+  "$SKILL_A" "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" .agents/skills/bot-a-model/check.sh
+changed "a shell script known by its shebang: Bash 3.2 too" \
+  "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" \
+  "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" .agents/skills/s/run
 UBUNTU_SHARDS=4 BASH32_SHARDS=3 MACOS_SHARDS=2
 for path in dev/run-all.sh .github/workflows/check.yml vscode-extensions/other/a newfolder/a; do
   changed "$path: everything, and Bash 3.2 without orca/'s tests" "$ALL" "$MAC_ALL" orca/lib/install.py "$path"

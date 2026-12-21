@@ -21,13 +21,13 @@
 | `orca/automations/<Bot>/` | その Bot のテストと `orca/automations/tests/` | 飛ばす |
 | `orca/lib/` | そのテストと `orca/automations/` の下のすべてのテスト | 飛ばす |
 | `orca/` の下のそれ以外 | `orca/` の下のすべてのテスト | 飛ばす |
-| `.claude/skills/` のプロジェクトのスキル | 名前の先頭が Bot の名前なら（`harvest-status-writes` など）その Bot のテストと、`plugins/mstack/tests/test-add-formal-verification-oracle.sh` | 飛ばす |
+| `.agents/skills/` または `.claude/skills/` のプロジェクトのスキル | 名前の先頭が Bot の名前なら（`harvest-status-writes` など）その Bot のテストと、`plugins/mstack/tests/test-add-formal-verification-oracle.sh` | 飛ばす |
 | `overlays/pstack-out-of-tree/` | そのテスト | Markdown 以外なら実行する |
 | `plugins/mstack/` | そのテストと `dev/test-marketplace.sh` | Markdown 以外なら実行する |
 | `plugins/README.md`、`plugins/README.ja.md`、`.claude-plugin/marketplace.json` | `dev/test-marketplace.sh` | 飛ばす |
 | `vscode-extensions/orca-build/` | `dev/check-repo.sh` だけ | 飛ばす |
 | `dev/japanese-allowlist.txt` | `dev/test-check-repo.sh` | 飛ばす |
-| それ以外の Markdown、`.agents/skills/`、`.agents/capture/` | `dev/check-repo.sh` だけ | 飛ばす |
+| それ以外の Markdown、`.agents/capture/` | `dev/check-repo.sh` だけ | 飛ばす |
 | それ以外のファイル（`dev/`、`.github/`、リポジトリ直下のファイルなど） | すべてのテスト | 実行する |
 
 `orca/` の外のシェルスクリプト（`.sh` のファイルか、bash か sh のシバンを持つファイル）を変えた PR では、場所にかかわらず Bash 3.2 のジョブも実行します。このジョブが確かめるのは Bash 3.2 で、macOS の BSD のツールではありません。そのツールでだけ出る違いは `main` で落ちます。`main` で macOS のテストが落ちると、`macos-alert` のジョブが issue「macOS tests fail on main」を開き（`.github/scripts/macos-alert.sh`）、落ち続ける間はコメントし、通ったら閉じます。
