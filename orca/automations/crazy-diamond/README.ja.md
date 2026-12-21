@@ -11,7 +11,7 @@
 - precheck（LLM を使わない）が定期的に GitHub の GraphQL を1回だけ呼ぶ。設定したリポジトリにある自分の open な PR について、3種類の変化を探す。新しいコンフリクト、head コミットでまだ伝えていない CI 失敗、新しいコメントか編集されたコメント。
 - 変化があるときだけ Automation のエージェントが起き、`skills/crazy-diamond/SKILL.md` に従って、変化をその PR の worker に渡す。worker は PR ごとに1つ。
 - worker は同時に `max_parallel_workers` 個（既定 2）まで動かす。あふれた PR は待ち、worker が空いたら古い順に始める。worker が動いている PR の変化は、その worker に渡す。
-- worker は PR 自身の head ブランチにだけ push し、force-push はしない。返信は既定では自分の pending レビューに下書きとして書き、送るのは自分。config の `replies` で、一部の返信を普通のコメントとして投稿させられる。レビューの Submit、承認、変更依頼はせず、PR を開く、マージする、閉じることもしない。
+- worker は PR 自身の head ブランチ（または変更を連鎖取り込みする自分の open なスタック PR の head ブランチ）にだけ push し、force-push はしない。返信は既定では自分の pending レビューに下書きとして書き、送るのは自分。config の `replies` で、一部の返信を普通のコメントとして投稿させられる。レビューの Submit、承認、変更依頼はせず、PR を開く、マージする、閉じることもしない。
 - worker を始めるのは、head と base が `quiet_minutes`（既定 15 分）動いておらず、誰も hold していない PR だけ。precheck が見たあとでブランチが動いていたり、push が拒まれたりした worker は、人の作業の上に重ねずに止まって報告する。[crazy-diamond を PR から遠ざける](#crazy-diamond-を-pr-から遠ざける)を見る。
 
 ## アクション
@@ -20,9 +20,9 @@
 
 | 種類 | 既定のアクション | 動き |
 |---|---|---|
-| `conflict` | `merge_base` | worker がベースブランチを PR にマージし（rebase ではなく merge）、チェックを走らせて push する。設計の判断が要るときはマージをやめて報告する |
-| `ci_failed` | `fix_ci` | worker が失敗したログを読み、原因を直して push する。PR が原因でない失敗（障害や不安定なテスト）は報告だけする |
-| `comment` | `triage_comments` | worker が小さくはっきりした指摘を直し、各コメントに [返信](#返信) の設定どおりに答える。既定では pending レビューへの下書きで、同意だけのコメントには thumbs-up のリアクションを付ける |
+| `conflict` | `merge_base` | worker がベースブランチを PR にマージし（rebase ではなく merge）、チェックを走らせて push する。そのあと、上に積み上がった自分の open なスタック PR へ下から 1 本ずつ連鎖取り込みし、push ごとに CI を確認する。分岐、循環、hold、ほかの作業との重なり、新しい実装コードや設計の判断が要る衝突に当たったら止めて報告する |
+| `ci_failed` | `fix_ci` | worker が失敗したログを読み、原因を直して push する（コミットを積んだ場合は上のスタック PR にも連鎖取り込みする）。PR が原因でない失敗（障害や不安定なテスト）は報告だけする |
+| `comment` | `triage_comments` | worker が小さくはっきりした指摘を直し、各コメントに [返信](#返信) の設定どおりに答える（既定では pending レビューへの下書きで、同意だけのコメントには thumbs-up のリアクションを付ける）。コミットを積んだ場合は上のスタック PR にも連鎖取り込みする |
 
 `merge_base`、`fix_ci`、`triage_comments` はどの種類にも使える。ほかに2つの値がある。
 
