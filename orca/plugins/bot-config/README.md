@@ -2,7 +2,7 @@
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-An Orca desktop sidebar inspector that displays and edits the selected bot's `worker-models.yaml`, automation `worker_models` (`crazy-diamond` and `aerosmith`), and server global defaults (`_orca/worker-models.yaml`) through [`orca/lib/bot_config_api.py`](../../lib/bot_config_api.py).
+An Orca desktop sidebar HTML panel that displays and edits the selected bot's `worker-models.yaml`, automation `worker_models` (`crazy-diamond` and `aerosmith`), and server global defaults (`_orca/worker-models.yaml`) through [`orca/lib/bot_config_api.py`](../../lib/bot_config_api.py). The panel requires no build step, loads zero external network assets, and follows Orca's active `--orca-*` theme variables in both light and dark modes.
 
 ## Install and approve
 
@@ -48,10 +48,10 @@ The plugin discovers hosts from two sources without adding any new capability to
 1. **Host API (`host-api`)**: Groups open workspaces from `workspace.list()` by host (treating empty or `null` `hostId` as `local`) and combines them with `project.list()`. Hosts that only appear in `project.list()` with no open workspace are skipped because `terminal.create` needs a `workspaceId`.
 2. **Paired remote Orca servers (`cli-env`)**: Runs `orca environment list --json` and, for each environment, queries `orca repo list --environment <id> --json` and `orca worktree ps --environment <id> --limit 50 --json` in parallel. Each environment is exposed as `env:<id>` with its display name. If `environment list` fails, discovery logs a warning and falls back to `host-api` hosts. If one environment query fails, healthy environments are still returned.
 
-Each host records its detected bot workspaces (`workspaceId`, `displayName`, and directory basename). The panel subscribes to `workspace.changed` and reads `workspace.readContext` on open:
+Each host records its detected bot workspaces (`workspaceId`, `displayName`, and directory basename). The panel subscribes to `workspace.changed` via `orca.on` and reads `workspace.readContext` on open:
 
 - When the selected left-sidebar workspace matches a bot workspace on any host (by `workspaceId`, `displayName`, or cached snapshot), the panel focuses that host and bot. Switching between bots on the same host reuses the cached snapshot without re-running backend commands.
-- When a non-bot workspace (or no workspace) is focused, the panel auto-selects a host with bots (skipping hosts whose cached snapshot has zero bots) and shows a compact bot switcher `Select` below the header.
+- When a non-bot workspace (or no workspace) is focused, the panel auto-selects a host with bots (skipping hosts whose cached snapshot has zero bots) and shows a compact bot switcher inside the header card.
 
 The worker resolves the `orca` CLI binary on `ENOENT` in this order: `ORCA_CLI_COMMAND` (if set), `orca` on `PATH`, `/opt/homebrew/bin/orca`, `/usr/local/bin/orca`, `$HOME/.local/bin/orca` (if `HOME` is set), and `/Applications/Orca.app/Contents/Resources/bin/orca`.
 
@@ -64,26 +64,24 @@ On each host:
 
 All backend calls run one at a time through a temporary background terminal (`terminal.create` -> `terminal.read` -> `terminal.close` in `finally`). For `cli-env` hosts, the worker runs `orca terminal create --environment <id>`, `orca terminal read --environment <id> --limit 2000`, and `orca terminal close --environment <id> --tab` in `finally`. Payloads are passed as UTF-8 Base64 via `--payload-b64`, and responses are decoded from `--framed` Base64 output after stripping ANSI escapes and PTY line wraps.
 
-The panel uses a single vertical inspector layout separated by horizontal rules:
+The panel uses Orca's native grouped-row settings layout with three sections:
 
-- **Header**: Selected bot name, agent badge, host label, and refresh button (a small spinner replaces the button while refreshing). When a non-bot workspace is active, a bot switcher `Select` appears directly below the header.
-- **Default worker**: Shows the effective model, source badge (`Bot override`, `Global default`, or `Agent default`), and a subtle fallback chain summary when configured. Toggle the override switch to edit the bot's model (and effort for agents with `supportsEffort: true`). For `antigravity`, you can also manage an ordered list of quota-based `fallbacks` and the `minRemainingPercent` threshold (`5%` default, or presets `10%`, `15%`, `20%`, `30%`, `50%`). Empty fallback lists and their threshold are omitted from payloads, and changing the primary model removes any matching fallback automatically. Out-of-catalog values remain selectable with a warning badge. Turning the switch off previews and saves with `deleteWhenEmpty: true`.
-- **Automations** (hidden when the bot has none): Lists each `config/automations/*.yaml`. Supported automations (`crazy-diamond`, `aerosmith`) provide an inherit-capable `default` model selector, and `crazy-diamond` lists configured `by_event` rows with delete and add controls. For `antigravity`, both `default` (when not inherited) and `by_event` rows support editing `fallbacks` and `minRemainingPercent`, and the header shows a fallback summary when effective defaults include fallbacks. Other automations appear as single quiet rows.
-- **Server global defaults** (collapsed by default): Displays a one-line summary (including fallback chains and thresholds) in the header of the collapsible section. Expand it to add, edit, or remove `_orca/worker-models.yaml` entries across agents, including `antigravity` fallback settings.
-- **Diff review and save**: Reset and preview buttons appear only on targets with unsaved edits. Pressing preview runs `preview` and shows a unified diff inside a compact `CodeView`. Pressing save runs `save` with optimistic SHA-256 locking and updates from the returned snapshot. Conflicts appear in a danger callout with a reload action.
+- **Header card**: Selected bot name, agent badge, server label, and refresh button (spins while loading). When a non-bot workspace is active, a bot switcher appears inside the header card.
+- **Server (`_orca/worker-models.yaml`)**: Displays only configured agents as grouped rows (`Claude`, `Codex`, `Antigravity`, or custom agent ids). Click `+` in the section header to add an unconfigured agent through the selector modal, click any row to edit it, or hover a row and click `×` to remove and save immediately. When nothing is configured, no empty card or placeholder row is shown.
+- **Bot (`<bot>/config/worker-models.yaml`)**: Uses the exact same grouped-row UI and `+` / hover `×` actions as Server. Adding an agent creates the YAML file when absent, and removing the last remaining agent saves with `deleteWhenEmpty: true` to delete the file.
+- **Automations (`<bot>/config/automations/*.yaml`)**: Hidden when the bot has no automations. Supported automations (`crazy-diamond`, `aerosmith`) use the same grouped rows for `default` and (`crazy-diamond` only) `by_event` entries, with `+` to add unconfigured scopes/agents and hover `×` to remove them (stripping the `worker_models` block when empty). Other automations appear as quiet static rows.
+- **In-place selector modal**: Clicking any row or `+` button opens an overlay modal with search filtering by model name or ID, a checkmark on the selected model, out-of-catalog existing values pinned at the top with a warning badge, a segmented Effort selector when `supportsEffort: true` and the model exposes efforts, and (for `antigravity` only) ordered quota `fallbacks` management plus a `minRemainingPercent` threshold selector (`5%` default, or `10%`, `15%`, `20%`, `30%`, `50%`). Saving executes `save` with optimistic SHA-256 locking directly from the modal; conflicts and validation errors stay inline inside the modal without closing it. Escape and backdrop clicks close the modal except while saving.
 
 ## Tests
 
-Run the pure logic suite directly with Node:
+Run the pure logic suite directly with Node (covers `core.ts`, `domain.js`, `panel-state.js`, and `worker` transport helpers):
 
 ```bash
 ./orca/plugins/bot-config/tests/test-bot-config-plugin.sh
 ```
 
-Run Orca's plugin checks on a host that ships the declarative plugin test runtime:
+Validate the plugin manifest and static files with the Orca CLI:
 
 ```bash
 orca plugin validate orca/plugins/bot-config --json
-orca plugin test orca/plugins/bot-config --json
-orca plugin check orca/plugins/bot-config --json
 ```

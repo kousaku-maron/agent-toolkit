@@ -1,23 +1,71 @@
 import type {
-  AgentModelsMap,
   ApiErrorResult,
-  AutomationWorkerModels,
-  BotRecord,
   BotWorkspaceRef,
-  CatalogEntry,
   CliRepoEntry,
   CliWorktreeEntry,
-  EditPayload,
   HostOption,
   ListHostsOutput,
-  ModelSpec,
   PairedEnvironment,
   PairedHostOption,
   ProjectEntry,
-  Snapshot,
-  WorkspaceContextSummary,
   WorkspaceOption,
 } from './protocol.ts'
+import {
+  LOCAL_HOST_ID,
+  formatUnknownError,
+  hostSelectionRank,
+} from './domain.js'
+
+export {
+  ANTIGRAVITY_AGENT,
+  DEFAULT_AGENTS,
+  DEFAULT_MIN_REMAINING_PERCENT,
+  EFFORT_UNSET_VALUE,
+  INHERIT_MODEL_VALUE,
+  LOCAL_HOST_ID,
+  MIN_REMAINING_PERCENT_PRESETS,
+  addFallbackModel,
+  applyPrimaryModelChange,
+  areAgentMapsEqual,
+  buildAddFallbackOptions,
+  buildAutomationPayload,
+  buildBotPayload,
+  buildCatalogModelOptions,
+  buildEffortOptions,
+  buildFallbackRowOptions,
+  buildGlobalPayload,
+  buildMinRemainingPercentOptions,
+  cloneAgentMap,
+  cloneModelSpec,
+  defaultSpecForAgent,
+  findBotInSnapshot,
+  formatAgentDisplayName,
+  formatFallbackSummary,
+  formatGlobalSummary,
+  formatModelSpec,
+  formatUnknownError,
+  hostSelectionRank,
+  matchHostAndBotForContext,
+  moveFallbackModel,
+  nextSpecForModelChange,
+  normalizeAgentMap,
+  normalizeModelSpec,
+  pickDefaultHostForNonBot,
+  removeFallbackModel,
+  replaceFallbackModel,
+  setMinRemainingPercent,
+  supportsFallbacks,
+} from './domain.js'
+
+export type {
+  ContextMatchResult,
+  EffortSelectState,
+  LabelFormatters,
+  MinRemainingPercentLabels,
+  MinRemainingPercentSelectState,
+  ModelSelectState,
+  SelectOption,
+} from './domain.js'
 
 export const FRAME_BEGIN = '<<<ORCA_BOT_CONFIG_BEGIN>>>'
 export const FRAME_END = '<<<ORCA_BOT_CONFIG_END>>>'
@@ -26,12 +74,6 @@ export const COMMAND_TIMEOUT_MS = 75_000
 export const CLI_QUERY_TIMEOUT_MS = 15_000
 export const CLI_TERMINAL_TIMEOUT_MS = 20_000
 export const API_SCRIPT_REL = 'orca/lib/bot_config_api.py'
-export const EFFORT_UNSET_VALUE = '__orca_effort_none__'
-export const INHERIT_MODEL_VALUE = '__orca_model_inherit__'
-export const ANTIGRAVITY_AGENT = 'antigravity'
-export const DEFAULT_MIN_REMAINING_PERCENT = 5
-export const MIN_REMAINING_PERCENT_PRESETS = [5, 10, 15, 20, 30, 50] as const
-export const LOCAL_HOST_ID = 'local'
 export const ENV_HOST_PREFIX = 'env:'
 export const AGENT_TOOLKIT_NAME = 'agent-toolkit'
 export const DEFAULT_ORCA_CLI_PATHS = [
@@ -62,11 +104,6 @@ const ANSI_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g
 const ANSI_SINGLE_RE = /\x1b[@-Z\\-_]/g
 const CONTROL_OR_SPACE_RE = /[\x00-\x20\x7f]+/g
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/
-
-export interface SelectOption {
-  value: string
-  label: string
-}
 
 export type FramedParseResult =
   | { status: 'pending' }
@@ -499,15 +536,6 @@ export interface ResolveHostTargetsInput {
   configuredApiScriptPath?: string
 }
 
-function hostSelectionRank(host: HostOption): number {
-  if (host.hasBotFolder && host.apiScriptPath !== null && !host.isLocal) return 0
-  if (host.hasBotFolder && host.apiScriptPath !== null && host.isLocal) return 1
-  if (host.hasBotFolder) return 2
-  if (host.hasAgentToolkit && !host.isLocal) return 3
-  if (host.hasAgentToolkit && host.isLocal) return 4
-  return 5
-}
-
 export function resolveHostTargets(input: ResolveHostTargetsInput): ListHostsOutput {
   const workspacesByHost = new Map<string, WorkspaceOption[]>()
   for (const ws of input.workspaces) {
@@ -599,824 +627,6 @@ export function resolveHostTargets(input: ResolveHostTargetsInput): ListHostsOut
   }
 
   return { hosts, selectedHostId }
-}
-
-export type ContextMatchResult =
-  | {
-      kind: 'bot'
-      hostId: string
-      dirName: string
-      displayName: string
-      matchedBy: 'workspaceId' | 'displayName' | 'snapshot'
-    }
-  | {
-      kind: 'non-bot'
-    }
-
-export function matchHostAndBotForContext(
-  hosts: readonly HostOption[],
-  context: WorkspaceContextSummary | null,
-  cachedSnapshots: Readonly<Record<string, Snapshot>> = {},
-): ContextMatchResult {
-  if (!context) {
-    return { kind: 'non-bot' }
-  }
-  const workspaceId = context.workspaceId?.trim() ?? ''
-  const displayName = context.displayName.trim()
-  const displayNameLower = displayName.toLowerCase()
-
-  if (workspaceId) {
-    for (const host of hosts) {
-      const ref = host.botWorkspaces.find((bw) => bw.workspaceId === workspaceId)
-      if (ref) {
-        return {
-          kind: 'bot',
-          hostId: host.hostId,
-          dirName: ref.dirName,
-          displayName: ref.displayName,
-          matchedBy: 'workspaceId',
-        }
-      }
-    }
-  }
-
-  if (displayName) {
-    for (const host of hosts) {
-      const ref = host.botWorkspaces.find(
-        (bw) => bw.displayName === displayName || bw.dirName === displayName,
-      )
-      if (ref) {
-        return {
-          kind: 'bot',
-          hostId: host.hostId,
-          dirName: ref.dirName,
-          displayName: ref.displayName,
-          matchedBy: 'displayName',
-        }
-      }
-    }
-    for (const host of hosts) {
-      const ref = host.botWorkspaces.find(
-        (bw) =>
-          bw.displayName.toLowerCase() === displayNameLower ||
-          bw.dirName.toLowerCase() === displayNameLower,
-      )
-      if (ref) {
-        return {
-          kind: 'bot',
-          hostId: host.hostId,
-          dirName: ref.dirName,
-          displayName: ref.displayName,
-          matchedBy: 'displayName',
-        }
-      }
-    }
-    for (const host of hosts) {
-      const snap = cachedSnapshots[host.hostId]
-      if (!snap) continue
-      const bot = snap.bots.find((b) => b.dirName === displayName || b.name === displayName)
-      if (bot) {
-        return {
-          kind: 'bot',
-          hostId: host.hostId,
-          dirName: bot.dirName,
-          displayName: bot.name,
-          matchedBy: 'snapshot',
-        }
-      }
-    }
-    for (const host of hosts) {
-      const snap = cachedSnapshots[host.hostId]
-      if (!snap) continue
-      const bot = snap.bots.find(
-        (b) => b.dirName.toLowerCase() === displayNameLower || b.name.toLowerCase() === displayNameLower,
-      )
-      if (bot) {
-        return {
-          kind: 'bot',
-          hostId: host.hostId,
-          dirName: bot.dirName,
-          displayName: bot.name,
-          matchedBy: 'snapshot',
-        }
-      }
-    }
-  }
-
-  return { kind: 'non-bot' }
-}
-
-export function findBotInSnapshot(
-  snapshot: Snapshot,
-  hint: { dirName: string; displayName: string },
-): BotRecord | undefined {
-  const dir = hint.dirName.trim()
-  const name = hint.displayName.trim()
-  const dirLower = dir.toLowerCase()
-  const nameLower = name.toLowerCase()
-
-  if (dir) {
-    const exactDir = snapshot.bots.find((b) => b.dirName === dir)
-    if (exactDir) return exactDir
-  }
-  if (name) {
-    const exactName = snapshot.bots.find((b) => b.name === name)
-    if (exactName) return exactName
-  }
-  if (dirLower) {
-    const ciDir = snapshot.bots.find(
-      (b) => b.dirName.toLowerCase() === dirLower || b.name.toLowerCase() === dirLower,
-    )
-    if (ciDir) return ciDir
-  }
-  if (nameLower) {
-    const ciName = snapshot.bots.find(
-      (b) => b.name.toLowerCase() === nameLower || b.dirName.toLowerCase() === nameLower,
-    )
-    if (ciName) return ciName
-  }
-  return undefined
-}
-
-export function pickDefaultHostForNonBot(
-  hosts: readonly HostOption[],
-  cachedSnapshots: Readonly<Record<string, Snapshot>> = {},
-): string | null {
-  const candidates = hosts.filter((host) => {
-    const cached = cachedSnapshots[host.hostId]
-    return !(cached && cached.bots.length === 0)
-  })
-  if (candidates.length === 0) {
-    return null
-  }
-  const withKnownBots = candidates.filter((host) => {
-    const cached = cachedSnapshots[host.hostId]
-    return cached !== undefined && cached.bots.length > 0
-  })
-  const withBotFolder = candidates.filter((host) => host.hasBotFolder)
-  const pool =
-    withKnownBots.length > 0
-      ? withKnownBots
-      : withBotFolder.length > 0
-        ? withBotFolder
-        : candidates
-
-  let selectedHostId: string | null = null
-  let bestRank = Number.POSITIVE_INFINITY
-  for (const host of pool) {
-    const rank = hostSelectionRank(host)
-    if (rank < bestRank) {
-      bestRank = rank
-      selectedHostId = host.hostId
-    }
-  }
-  return selectedHostId
-}
-
-export function supportsFallbacks(agent: string): boolean {
-  return agent === ANTIGRAVITY_AGENT
-}
-
-function isValidMinRemainingPercent(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100
-}
-
-export function cloneModelSpec(spec: ModelSpec): ModelSpec {
-  const out: ModelSpec = {
-    model: spec.model,
-    effort: spec.effort,
-  }
-  if (spec.fallbacks && spec.fallbacks.length > 0) {
-    out.fallbacks = [...spec.fallbacks]
-  }
-  if (spec.minRemainingPercent !== null && spec.minRemainingPercent !== undefined) {
-    out.minRemainingPercent = spec.minRemainingPercent
-  }
-  return out
-}
-
-export function normalizeModelSpec(agent: string, spec: ModelSpec): ModelSpec {
-  const out: ModelSpec = {
-    model: spec.model,
-    effort: spec.effort ? spec.effort : null,
-  }
-  if (!supportsFallbacks(agent)) {
-    return out
-  }
-  const seen = new Set<string>()
-  const fallbacks: string[] = []
-  for (const raw of spec.fallbacks ?? []) {
-    if (typeof raw !== 'string') {
-      continue
-    }
-    const trimmed = raw.trim()
-    if (!trimmed || trimmed === spec.model || seen.has(trimmed)) {
-      continue
-    }
-    seen.add(trimmed)
-    fallbacks.push(trimmed)
-  }
-  if (fallbacks.length === 0) {
-    return out
-  }
-  out.fallbacks = fallbacks
-  if (isValidMinRemainingPercent(spec.minRemainingPercent)) {
-    out.minRemainingPercent = spec.minRemainingPercent
-  }
-  return out
-}
-
-export function applyPrimaryModelChange(
-  agent: string,
-  currentSpec: ModelSpec,
-  nextBase: { model: string; effort: string | null },
-): ModelSpec {
-  return normalizeModelSpec(agent, {
-    ...currentSpec,
-    model: nextBase.model,
-    effort: nextBase.effort,
-  })
-}
-
-export function addFallbackModel(agent: string, spec: ModelSpec, modelId: string): ModelSpec {
-  const base = normalizeModelSpec(agent, spec)
-  if (!supportsFallbacks(agent)) {
-    return base
-  }
-  const trimmed = modelId.trim()
-  const current = base.fallbacks ?? []
-  if (!trimmed || trimmed === base.model || current.includes(trimmed)) {
-    return base
-  }
-  return normalizeModelSpec(agent, {
-    ...base,
-    fallbacks: [...current, trimmed],
-  })
-}
-
-export function replaceFallbackModel(
-  agent: string,
-  spec: ModelSpec,
-  index: number,
-  modelId: string,
-): ModelSpec {
-  const base = normalizeModelSpec(agent, spec)
-  if (!supportsFallbacks(agent)) {
-    return base
-  }
-  const current = base.fallbacks ?? []
-  const trimmed = modelId.trim()
-  if (
-    !Number.isInteger(index) ||
-    index < 0 ||
-    index >= current.length ||
-    !trimmed ||
-    trimmed === base.model ||
-    current.some((existing, i) => i !== index && existing === trimmed)
-  ) {
-    return base
-  }
-  const next = [...current]
-  next[index] = trimmed
-  return normalizeModelSpec(agent, {
-    ...base,
-    fallbacks: next,
-  })
-}
-
-export function removeFallbackModel(agent: string, spec: ModelSpec, index: number): ModelSpec {
-  const base = normalizeModelSpec(agent, spec)
-  if (!supportsFallbacks(agent)) {
-    return base
-  }
-  const current = base.fallbacks ?? []
-  if (!Number.isInteger(index) || index < 0 || index >= current.length) {
-    return base
-  }
-  return normalizeModelSpec(agent, {
-    ...base,
-    fallbacks: current.filter((_, i) => i !== index),
-  })
-}
-
-export function moveFallbackModel(
-  agent: string,
-  spec: ModelSpec,
-  index: number,
-  delta: -1 | 1,
-): ModelSpec {
-  const base = normalizeModelSpec(agent, spec)
-  if (!supportsFallbacks(agent)) {
-    return base
-  }
-  const current = base.fallbacks ?? []
-  const target = index + delta
-  if (
-    !Number.isInteger(index) ||
-    index < 0 ||
-    index >= current.length ||
-    target < 0 ||
-    target >= current.length
-  ) {
-    return base
-  }
-  const next = [...current]
-  const tmp = next[index]
-  next[index] = next[target]
-  next[target] = tmp
-  return normalizeModelSpec(agent, {
-    ...base,
-    fallbacks: next,
-  })
-}
-
-export function setMinRemainingPercent(
-  agent: string,
-  spec: ModelSpec,
-  percent: number | null,
-): ModelSpec {
-  const base = normalizeModelSpec(agent, spec)
-  if (!supportsFallbacks(agent) || !base.fallbacks || base.fallbacks.length === 0) {
-    return base
-  }
-  if (percent === null) {
-    return normalizeModelSpec(agent, {
-      ...base,
-      minRemainingPercent: null,
-    })
-  }
-  if (!isValidMinRemainingPercent(percent)) {
-    return base
-  }
-  return normalizeModelSpec(agent, {
-    ...base,
-    minRemainingPercent: percent,
-  })
-}
-
-function areStringArraysEqual(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
-  const listA = a ?? []
-  const listB = b ?? []
-  if (listA.length !== listB.length) {
-    return false
-  }
-  for (let i = 0; i < listA.length; i++) {
-    if (listA[i] !== listB[i]) {
-      return false
-    }
-  }
-  return true
-}
-
-export function areAgentMapsEqual(a: AgentModelsMap, b: AgentModelsMap): boolean {
-  const na = normalizeAgentMap(a)
-  const nb = normalizeAgentMap(b)
-  const keysA = Object.keys(na)
-  const keysB = Object.keys(nb)
-  if (keysA.length !== keysB.length) {
-    return false
-  }
-  for (const key of keysA) {
-    const sa = na[key]
-    const sb = nb[key]
-    if (
-      !sb ||
-      sa.model !== sb.model ||
-      sa.effort !== sb.effort ||
-      !areStringArraysEqual(sa.fallbacks, sb.fallbacks) ||
-      (sa.minRemainingPercent ?? null) !== (sb.minRemainingPercent ?? null)
-    ) {
-      return false
-    }
-  }
-  return true
-}
-
-export function isBotOverrideDirty(
-  bot: BotRecord,
-  draftEnabled: boolean,
-  draftAgents: AgentModelsMap,
-): boolean {
-  const savedAgents = bot.workerModels.agents
-  const savedEnabled = bot.workerModels.exists && Object.keys(savedAgents).length > 0
-  if (draftEnabled !== savedEnabled) {
-    return true
-  }
-  if (!draftEnabled) {
-    return false
-  }
-  return !areAgentMapsEqual(savedAgents, draftAgents)
-}
-
-export function isAutomationDraftDirty(
-  saved: AutomationWorkerModels | null,
-  draft: AutomationWorkerModels,
-  supportsByEvent: boolean,
-): boolean {
-  const savedDefault = saved?.default ?? {}
-  if (!areAgentMapsEqual(savedDefault, draft.default)) {
-    return true
-  }
-  if (!supportsByEvent) {
-    return false
-  }
-  const savedEvents = saved?.by_event ?? {}
-  const draftEvents = draft.by_event ?? {}
-  const activeSavedKeys = Object.keys(savedEvents).filter(
-    (ev) => Object.keys(normalizeAgentMap(savedEvents[ev])).length > 0,
-  )
-  const activeDraftKeys = Object.keys(draftEvents).filter(
-    (ev) => Object.keys(normalizeAgentMap(draftEvents[ev])).length > 0,
-  )
-  if (activeSavedKeys.length !== activeDraftKeys.length) {
-    return true
-  }
-  for (const ev of activeSavedKeys) {
-    if (!(ev in draftEvents) || !areAgentMapsEqual(savedEvents[ev], draftEvents[ev])) {
-      return true
-    }
-  }
-  return false
-}
-
-export function formatModelSpec(
-  model: string | null,
-  effort: string | null,
-  emptyText: string,
-): string {
-  if (!model) {
-    return emptyText
-  }
-  return effort ? `${model} / ${effort}` : model
-}
-
-export function formatFallbackSummary(
-  spec: Pick<ModelSpec, 'fallbacks' | 'minRemainingPercent'>,
-  catalogEntry?: CatalogEntry,
-): string | null {
-  const fallbacks = spec.fallbacks
-  if (!fallbacks || fallbacks.length === 0) {
-    return null
-  }
-  const labelsById = new Map<string, string>()
-  if (catalogEntry && catalogEntry.ok) {
-    for (const model of catalogEntry.models) {
-      labelsById.set(model.id, model.label)
-    }
-  }
-  const chain = fallbacks.map((id) => `→ ${labelsById.get(id) ?? id}`).join(' ')
-  const percent = isValidMinRemainingPercent(spec.minRemainingPercent)
-    ? spec.minRemainingPercent
-    : DEFAULT_MIN_REMAINING_PERCENT
-  return `${chain} (<${percent}%)`
-}
-
-export function formatGlobalSummary(
-  agents: AgentModelsMap,
-  emptyText: string,
-  catalog?: Readonly<Record<string, CatalogEntry>>,
-): string {
-  const normalized = normalizeAgentMap(agents)
-  const keys = Object.keys(normalized)
-  if (keys.length === 0) {
-    return emptyText
-  }
-  return keys
-    .map((agent) => {
-      const spec = normalized[agent]
-      const base = `${agent}: ${formatModelSpec(spec.model, spec.effort, emptyText)}`
-      const fallbackSummary = formatFallbackSummary(spec, catalog?.[agent])
-      return fallbackSummary ? `${base} ${fallbackSummary}` : base
-    })
-    .join(' · ')
-}
-
-export interface ModelSelectState {
-  options: SelectOption[]
-  hasUnknownCurrent: boolean
-  catalogUnavailable: boolean
-}
-
-export interface LabelFormatters {
-  formatCurrentValue: (value: string) => string
-  defaultModelSuffix: string
-  effortUnsetLabel: string
-}
-
-const DEFAULT_LABELS: LabelFormatters = {
-  formatCurrentValue: (value) => `(current: ${value})`,
-  defaultModelSuffix: ' (default)',
-  effortUnsetLabel: '(none)',
-}
-
-export function buildCatalogModelOptions(
-  entry: CatalogEntry | undefined,
-  currentModel: string | null,
-  labels: Pick<LabelFormatters, 'formatCurrentValue' | 'defaultModelSuffix'> = DEFAULT_LABELS,
-): ModelSelectState {
-  if (!entry || !entry.ok) {
-    if (currentModel) {
-      return {
-        options: [{ value: currentModel, label: labels.formatCurrentValue(currentModel) }],
-        hasUnknownCurrent: true,
-        catalogUnavailable: true,
-      }
-    }
-    return {
-      options: [],
-      hasUnknownCurrent: false,
-      catalogUnavailable: true,
-    }
-  }
-
-  const options: SelectOption[] = entry.models.map((m) => ({
-    value: m.id,
-    label: m.isDefault ? `${m.label}${labels.defaultModelSuffix}` : m.label,
-  }))
-  let hasUnknownCurrent = false
-  if (currentModel && !options.some((opt) => opt.value === currentModel)) {
-    options.unshift({ value: currentModel, label: labels.formatCurrentValue(currentModel) })
-    hasUnknownCurrent = true
-  }
-  return {
-    options,
-    hasUnknownCurrent,
-    catalogUnavailable: false,
-  }
-}
-
-export interface EffortSelectState {
-  visible: boolean
-  options: SelectOption[]
-  hasUnknownCurrent: boolean
-  defaultEffort: string | null
-}
-
-export function buildEffortOptions(
-  entry: CatalogEntry | undefined,
-  modelId: string,
-  currentEffort: string | null,
-  labels: Pick<LabelFormatters, 'formatCurrentValue' | 'effortUnsetLabel'> = DEFAULT_LABELS,
-): EffortSelectState {
-  if (!entry || !entry.ok) {
-    if (!currentEffort) {
-      return { visible: false, options: [], hasUnknownCurrent: false, defaultEffort: null }
-    }
-    return {
-      visible: true,
-      options: [
-        { value: EFFORT_UNSET_VALUE, label: labels.effortUnsetLabel },
-        { value: currentEffort, label: labels.formatCurrentValue(currentEffort) },
-      ],
-      hasUnknownCurrent: true,
-      defaultEffort: null,
-    }
-  }
-
-  if (!entry.supportsEffort) {
-    if (!currentEffort) {
-      return { visible: false, options: [], hasUnknownCurrent: false, defaultEffort: null }
-    }
-    return {
-      visible: true,
-      options: [
-        { value: EFFORT_UNSET_VALUE, label: labels.effortUnsetLabel },
-        { value: currentEffort, label: labels.formatCurrentValue(currentEffort) },
-      ],
-      hasUnknownCurrent: true,
-      defaultEffort: null,
-    }
-  }
-
-  const model = entry.models.find((m) => m.id === modelId)
-  const catalogEfforts = model?.efforts ?? []
-  if (catalogEfforts.length === 0 && !currentEffort) {
-    return { visible: false, options: [], hasUnknownCurrent: false, defaultEffort: null }
-  }
-
-  const options: SelectOption[] = [{ value: EFFORT_UNSET_VALUE, label: labels.effortUnsetLabel }]
-  for (const eff of catalogEfforts) {
-    options.push({ value: eff.value, label: eff.label })
-  }
-  let hasUnknownCurrent = false
-  if (currentEffort && !catalogEfforts.some((eff) => eff.value === currentEffort)) {
-    options.push({ value: currentEffort, label: labels.formatCurrentValue(currentEffort) })
-    hasUnknownCurrent = true
-  }
-  return {
-    visible: true,
-    options,
-    hasUnknownCurrent,
-    defaultEffort: model?.defaultEffort ?? null,
-  }
-}
-
-export interface MinRemainingPercentLabels {
-  formatCurrentValue: (value: string) => string
-  defaultPercentLabel: (percent: number) => string
-  percentLabel: (percent: number) => string
-}
-
-export interface MinRemainingPercentSelectState {
-  options: SelectOption[]
-  value: string
-  hasUnknownCurrent: boolean
-}
-
-const DEFAULT_MIN_REMAINING_PERCENT_LABELS: MinRemainingPercentLabels = {
-  formatCurrentValue: DEFAULT_LABELS.formatCurrentValue,
-  defaultPercentLabel: (percent) => `${percent}% (default)`,
-  percentLabel: (percent) => `${percent}%`,
-}
-
-export function buildAddFallbackOptions(
-  entry: CatalogEntry | undefined,
-  spec: ModelSpec,
-  labels: Pick<LabelFormatters, 'formatCurrentValue' | 'defaultModelSuffix'> = DEFAULT_LABELS,
-): SelectOption[] {
-  if (!entry || !entry.ok) {
-    return []
-  }
-  const excluded = new Set<string>()
-  if (spec.model) {
-    excluded.add(spec.model)
-  }
-  for (const fb of spec.fallbacks ?? []) {
-    const trimmed = fb.trim()
-    if (trimmed) {
-      excluded.add(trimmed)
-    }
-  }
-  return entry.models
-    .filter((m) => !excluded.has(m.id))
-    .map((m) => ({
-      value: m.id,
-      label: m.isDefault ? `${m.label}${labels.defaultModelSuffix}` : m.label,
-    }))
-}
-
-export function buildFallbackRowOptions(
-  entry: CatalogEntry | undefined,
-  spec: ModelSpec,
-  index: number,
-  labels: Pick<LabelFormatters, 'formatCurrentValue' | 'defaultModelSuffix'> = DEFAULT_LABELS,
-): ModelSelectState {
-  const fallbacks = spec.fallbacks ?? []
-  const currentValue = index >= 0 && index < fallbacks.length ? fallbacks[index] : null
-  const excluded = new Set<string>()
-  if (spec.model) {
-    excluded.add(spec.model)
-  }
-  for (let i = 0; i < fallbacks.length; i++) {
-    if (i !== index) {
-      const trimmed = fallbacks[i].trim()
-      if (trimmed) {
-        excluded.add(trimmed)
-      }
-    }
-  }
-  const base = buildCatalogModelOptions(entry, currentValue, labels)
-  return {
-    ...base,
-    options: base.options.filter((opt) => opt.value === currentValue || !excluded.has(opt.value)),
-  }
-}
-
-export function buildMinRemainingPercentOptions(
-  current: number | null | undefined,
-  labels: MinRemainingPercentLabels = DEFAULT_MIN_REMAINING_PERCENT_LABELS,
-): MinRemainingPercentSelectState {
-  const options: SelectOption[] = MIN_REMAINING_PERCENT_PRESETS.map((percent) => ({
-    value: String(percent),
-    label:
-      percent === DEFAULT_MIN_REMAINING_PERCENT
-        ? labels.defaultPercentLabel(percent)
-        : labels.percentLabel(percent),
-  }))
-  const isPreset = (val: number): boolean =>
-    MIN_REMAINING_PERCENT_PRESETS.some((preset) => preset === val)
-  if (isValidMinRemainingPercent(current)) {
-    const hasUnknownCurrent = !isPreset(current)
-    if (hasUnknownCurrent) {
-      options.unshift({
-        value: String(current),
-        label: labels.formatCurrentValue(`${current}%`),
-      })
-    }
-    return {
-      options,
-      value: String(current),
-      hasUnknownCurrent,
-    }
-  }
-  return {
-    options,
-    value: String(DEFAULT_MIN_REMAINING_PERCENT),
-    hasUnknownCurrent: false,
-  }
-}
-
-export function defaultSpecForAgent(entry: CatalogEntry | undefined, fallbackModel = ''): ModelSpec | null {
-  if (!entry || !entry.ok || entry.models.length === 0) {
-    return fallbackModel ? { model: fallbackModel, effort: null } : null
-  }
-  const chosen = entry.models.find((m) => m.isDefault) ?? entry.models[0]
-  return {
-    model: chosen.id,
-    effort: entry.supportsEffort ? chosen.defaultEffort : null,
-  }
-}
-
-export function normalizeAgentMap(agents: AgentModelsMap): AgentModelsMap {
-  const out: AgentModelsMap = {}
-  for (const agent of Object.keys(agents).sort()) {
-    const spec = agents[agent]
-    if (!spec || !spec.model) {
-      continue
-    }
-    out[agent] = normalizeModelSpec(agent, spec)
-  }
-  return out
-}
-
-export function buildGlobalPayload(expectedSha256: string | null, agents: AgentModelsMap): EditPayload {
-  return {
-    target: { kind: 'global_worker_models' },
-    expectedSha256,
-    agents: normalizeAgentMap(agents),
-  }
-}
-
-export function buildBotOverridePayload(
-  botDir: string,
-  expectedSha256: string | null,
-  overrideEnabled: boolean,
-  agents: AgentModelsMap,
-): EditPayload {
-  if (!overrideEnabled) {
-    return {
-      target: { kind: 'bot_worker_models', botDir },
-      expectedSha256,
-      agents: {},
-      deleteWhenEmpty: true,
-    }
-  }
-  return {
-    target: { kind: 'bot_worker_models', botDir },
-    expectedSha256,
-    agents: normalizeAgentMap(agents),
-    deleteWhenEmpty: false,
-  }
-}
-
-export function buildAutomationPayload(
-  botDir: string,
-  automation: string,
-  expectedSha256: string | null,
-  supportsByEvent: boolean,
-  draft: AutomationWorkerModels,
-): EditPayload {
-  const defaultMap = normalizeAgentMap(draft.default)
-  const hasDefault = Object.keys(defaultMap).length > 0
-  const byEventOut: Record<string, AgentModelsMap> = {}
-  if (supportsByEvent && draft.by_event) {
-    for (const ev of Object.keys(draft.by_event).sort()) {
-      const normalized = normalizeAgentMap(draft.by_event[ev])
-      if (Object.keys(normalized).length > 0) {
-        byEventOut[ev] = normalized
-      }
-    }
-  }
-  const hasByEvent = Object.keys(byEventOut).length > 0
-  if (!hasDefault && !hasByEvent) {
-    return {
-      target: { kind: 'automation_worker_models', botDir, automation },
-      expectedSha256,
-      workerModels: null,
-    }
-  }
-  const workerModels: AutomationWorkerModels = supportsByEvent && hasByEvent
-    ? { default: defaultMap, by_event: byEventOut }
-    : { default: defaultMap }
-  return {
-    target: { kind: 'automation_worker_models', botDir, automation },
-    expectedSha256,
-    workerModels,
-  }
-}
-
-export function formatUnknownError(err: unknown): string {
-  if (err instanceof Error) {
-    return err.message
-  }
-  if (typeof err === 'string') {
-    return err
-  }
-  try {
-    return JSON.stringify(err)
-  } catch {
-    return String(err)
-  }
 }
 
 export function parseApiResult<T extends { ok: true }>(raw: unknown): T | ApiErrorResult {
