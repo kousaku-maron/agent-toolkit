@@ -11,7 +11,7 @@ Like the stand Crazy Diamond, which restores what is broken, it fixes your broke
 - A precheck (no LLM) makes one GitHub GraphQL call on a schedule. It looks at the open PRs you authored in the configured repositories for three kinds of change: a new merge conflict, a CI failure not reported yet for the head commit, and a new or edited comment.
 - The Automation's agent wakes only when there is a change. It follows `skills/crazy-diamond/SKILL.md` and gives each change to the PR's worker, one worker per PR.
 - At most `max_parallel_workers` workers (default 2) run at once. PRs over the limit wait and start oldest first when a worker frees up. A change on a PR whose worker is running goes to that worker.
-- Workers push only to the PR's own head branch and never force-push. By default they write replies as drafts in your pending review, and you submit it. `replies` in the config lets them post some replies as ordinary comments. They never submit, approve, or request changes on a review, and never open, merge, or close a PR.
+- Workers push only to the PR's own head branch, or to your own open stacked PR's head branch when propagating a change upward, and never force-push. By default they write replies as drafts in your pending review, and you submit it. `replies` in the config lets them post some replies as ordinary comments. They never submit, approve, or request changes on a review, and never open, merge, or close a PR.
 - A worker starts only on a PR whose head and base have not moved for `quiet_minutes` (default 15), and only while no one holds the PR. A worker that finds the branch moved since the precheck looked, or whose push is rejected, stops and reports instead of working on top of someone else. See [Keeping crazy-diamond off a PR](#keeping-crazy-diamond-off-a-pr).
 
 ## Actions
@@ -20,16 +20,16 @@ Each kind of change has an action, set under `actions` in the config.
 
 | Kind | Default action | What happens |
 |---|---|---|
-| `conflict` | `merge_base` | A worker merges the base branch into the PR (merge, not rebase), runs the checks, and pushes. If resolving needs a design decision, it aborts the merge and reports |
-| `ci_failed` | `fix_ci` | A worker reads the failed logs, fixes the cause, and pushes. A failure the PR did not cause (an outage or a flaky test) is only reported |
-| `comment` | `triage_comments` | A worker fixes the small, clear requests, and answers each comment as [Replies](#replies) sets: by default a draft in your pending review, and a thumbs-up for a comment that only agrees |
+| `conflict` | `merge_base` | A worker merges the base branch into the PR (merge, not rebase), runs the checks, and pushes. It then propagates the merge bottom-up into any open stacked PRs you authored, checking CI after each push. It aborts and reports when it hits a branch, a cycle, a hold, concurrent work, or a conflict that needs new code or a design decision |
+| `ci_failed` | `fix_ci` | A worker reads the failed logs, fixes PR-caused issues, pushes, and propagates to open stacked PRs when it pushes a commit. For a failure the PR did not cause (an outage, a network or infrastructure issue, or a flaky test), it reruns only the failed GitHub Actions jobs once when `attempt` is `1`, and reports the rerun result. If `attempt` is `2` or more, the rerun fails again, or the check cannot be rerun, it only reports the cause and logs |
+| `comment` | `triage_comments` | A worker fixes the small, clear requests, answers each comment as [Replies](#replies) sets (by default a draft in your pending review, and a thumbs-up for a comment that only agrees), and propagates to open stacked PRs when it pushes a commit |
 
 Any of `merge_base`, `fix_ci`, and `triage_comments` works for any kind. Two more values:
 
 - `notify`: the agent puts the change on the PR's Orca item as Needs you and starts no worker.
 - `ignore`: the precheck records the change and wakes nobody.
 
-For behavior specific to your project, such as handling an AI reviewer's comments, rerunning CI, or assigning reviewers, write a project skill and set the action to `skill:<name>`. The worker then runs that skill on the change, under the same rules, [Replies](#replies) included. Nothing project-specific is built in.
+For behavior specific to your project, such as handling an AI reviewer's comments, running project-specific CI checks, or assigning reviewers, write a project skill and set the action to `skill:<name>`. The worker then runs that skill on the change, under the same rules, [Replies](#replies) included. Nothing project-specific is built in.
 
 ## Replies
 
