@@ -22,7 +22,7 @@ import {
   buildApiCommand,
   buildApiScriptPath,
   buildAutomationPayload,
-  buildBotOverridePayload,
+  buildBotPayload,
   buildCatalogModelOptions,
   buildEffortOptions,
   buildFallbackRowOptions,
@@ -41,9 +41,7 @@ import {
   formatGlobalSummary,
   formatModelSpec,
   getOrcaCliCandidates,
-  isAutomationDraftDirty,
   isBotFolderPath,
-  isBotOverrideDirty,
   matchHostAndBotForContext,
   moveFallbackModel,
   normalizeAgentMap,
@@ -1064,7 +1062,7 @@ describe('payload builders and parseApiResult', () => {
     )
 
     assert.deepEqual(
-      buildBotOverridePayload('alpha', sha, false, { claude: { model: 'x', effort: null } }),
+      buildBotPayload('alpha', sha, {}),
       {
         target: { kind: 'bot_worker_models', botDir: 'alpha' },
         expectedSha256: sha,
@@ -1297,38 +1295,6 @@ describe('workspace context matching and inspector helpers', () => {
         { claude: { model: 'm1', effort: 'medium' } },
       ),
       false,
-    )
-
-    const bot = makeBot('bot-alpha', 'bot-alpha')
-    assert.equal(isBotOverrideDirty(bot, false, {}), false)
-    assert.equal(isBotOverrideDirty(bot, true, {}), true)
-
-    const botWithOverride = makeBot('bot-beta', 'bot-beta', {
-      claude: { model: 'claude-opus-4', effort: 'high' },
-    })
-    assert.equal(
-      isBotOverrideDirty(botWithOverride, true, {
-        claude: { model: 'claude-opus-4', effort: 'high' },
-      }),
-      false,
-    )
-    assert.equal(isBotOverrideDirty(botWithOverride, false, {}), true)
-
-    assert.equal(
-      isAutomationDraftDirty(
-        { default: {}, by_event: {} },
-        { default: {}, by_event: { conflict: {} } },
-        true,
-      ),
-      false,
-    )
-    assert.equal(
-      isAutomationDraftDirty(
-        { default: {}, by_event: {} },
-        { default: {}, by_event: { conflict: { claude: { model: 'm1', effort: null } } } },
-        true,
-      ),
-      true,
     )
 
     assert.equal(formatModelSpec('claude-opus-4', 'high', 'unset'), 'claude-opus-4 / high')
@@ -1650,7 +1616,7 @@ describe('antigravity quota fallback helpers', () => {
       agents: map,
     })
     assert.deepEqual(
-      buildBotOverridePayload('bot-beta', sha, true, {
+      buildBotPayload('bot-beta', sha, {
         claude: {
           model: 'claude-opus-4',
           effort: 'high',
