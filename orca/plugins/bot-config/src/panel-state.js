@@ -17,9 +17,11 @@ import {
   findBotInSnapshot,
   formatAgentDisplayName,
   formatFallbackSummary,
+  isPlainObject,
   matchHostAndBotForContext,
   moveFallbackModel,
   nextSpecForModelChange,
+  normalizeLogin,
   normalizeModelSpec,
   pickDefaultHostForNonBot,
   removeFallbackModel,
@@ -316,12 +318,41 @@ function buildAutomationRows(bot, automation, catalog) {
   return rows
 }
 
+function normalizeMapKey(field, rawKey) {
+  return field.key === 'round_limits.comment.overrides' ? normalizeLogin(rawKey) : rawKey
+}
+
+function matchesFullPattern(pattern, value) {
+  if (!pattern) return true
+  const anchored = pattern.startsWith('^') && pattern.endsWith('$') ? pattern : `^(?:${pattern})$`
+  return new RegExp(anchored).test(value)
+}
+
+function parseNumberInput(rawInput, min) {
+  const trimmed = rawInput.trim()
+  if (!trimmed || !/^-?\d+$/.test(trimmed)) {
+    return { error: UI.settingInvalidNumberError }
+  }
+  const num = Number(trimmed)
+  if (!Number.isInteger(num)) {
+    return { error: UI.settingInvalidNumberError }
+  }
+  if (min !== undefined && min !== null && num < min) {
+    return { error: UI.settingMinNumberError(min) }
+  }
+  return { value: num }
+}
+
 function buildSettingRow(bot, automation, field, rawValue) {
-  const value = rawValue !== undefined ? rawValue : field.default
+  const isDefault =
+    Array.isArray(automation.settingsExplicitKeys) &&
+    !automation.settingsExplicitKeys.includes(field.key)
+  let value = rawValue !== undefined ? rawValue : field.default
   const label = UI.settingFieldLabel(automation.name, field.key)
   let valueText = ''
   let options = []
   let hasCustomValue = false
+  let mapEntries = []
 
   if (field.type === 'bool') {
     valueText = ''
@@ -349,6 +380,16 @@ function buildSettingRow(bot, automation, field, rawValue) {
   } else if (field.type === 'string_list') {
     const items = Array.isArray(value) ? value : []
     valueText = items.length > 0 ? items.join(', ') : UI.settingEmptyList
+  } else if (field.type === 'int_map') {
+    const mapObj = isPlainObject(value) ? { ...value } : {}
+    value = mapObj
+    mapEntries = Object.entries(mapObj)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, count]) => ({ key, value: count }))
+    valueText =
+      mapEntries.length > 0
+        ? mapEntries.map((entry) => `${entry.key}: ${entry.value}`).join(', ')
+        : UI.settingEmptyList
   }
 
   return {
@@ -361,12 +402,15 @@ function buildSettingRow(bot, automation, field, rawValue) {
     label,
     value,
     valueText,
+    isDefault,
     defaultValue: field.default,
     required: Boolean(field.required),
     options,
     hasCustomValue,
+    mapEntries,
     pattern: field.pattern ?? null,
     itemPattern: field.itemPattern ?? null,
+    keyPattern: field.keyPattern ?? null,
     extraPattern: field.extraPattern ?? null,
     min: field.min ?? null,
   }
@@ -487,17 +531,42 @@ export function buildRemoveListItemPayload(snapshot, bot, automationName, fieldK
   })
 }
 
-export function openSettingModal(automationName, row, mode) {
-  const initialValue =
-    mode === 'add_list_item'
-      ? ''
-      : row.value === null || row.value === undefined
-        ? ''
-        : String(row.value)
+export function buildRemoveMapEntryPayload(snapshot, bot, automationName, fieldKey, entryKey) {
+  if (!bot) return null
+  const auto = bot.automations.find((a) => a.name === automationName)
+  if (!auto || !auto.supportsSettings) return null
+  const field = (auto.settingsSchema ?? []).find((f) => f.key === fieldKey)
+  if (!field || field.type !== 'int_map') return null
+  const current = isPlainObject(auto.settings?.[fieldKey]) ? { ...auto.settings[fieldKey] } : {}
+  if (!Object.prototype.hasOwnProperty.call(current, entryKey)) return null
+  delete current[entryKey]
+  return buildAutomationSettingsPayload(bot.dirName, auto.name, auto.sha256, {
+    [fieldKey]: current,
+  })
+}
+
+export function openSettingModal(automationName, row, mode, mapEntry) {
+  let title = `${automationName}: ${row.label}`
+  let mapKey = ''
+  let initialValue = ''
+  if (mode === 'add_list_item') {
+    initialValue = ''
+  } else if (mode === 'add_map_entry') {
+    title = `${automationName}: ${UI.settingAddMapEntryTitle(row.label)}`
+    mapKey = ''
+    initialValue = ''
+  } else if (mode === 'edit_map_entry') {
+    mapKey = mapEntry?.key ?? ''
+    title = `${automationName}: ${row.label} (${mapKey})`
+    initialValue =
+      mapEntry?.value === null || mapEntry?.value === undefined ? '' : String(mapEntry.value)
+  } else {
+    initialValue = row.value === null || row.value === undefined ? '' : String(row.value)
+  }
   return {
     modalKind: 'setting',
     mode,
-    title: `${automationName}: ${row.label}`,
+    title,
     botDir: row.botDir,
     automationName,
     fieldKey: row.fieldKey,
@@ -506,10 +575,23 @@ export function openSettingModal(automationName, row, mode) {
     options: row.options ?? [],
     pattern: row.pattern ?? null,
     itemPattern: row.itemPattern ?? null,
+    keyPattern: row.keyPattern ?? null,
     extraPattern: row.extraPattern ?? null,
     min: row.min ?? null,
+    mapKey,
     value: initialValue,
     saving: false,
+    error: null,
+  }
+}
+
+export function setSettingModalMapKey(modal, mapKey) {
+  if (!modal || modal.saving || modal.modalKind !== 'setting') {
+    return modal
+  }
+  return {
+    ...modal,
+    mapKey: String(mapKey),
     error: null,
   }
 }
@@ -574,21 +656,68 @@ export function buildSettingModalSavePayload(modal, snapshot, bot, overrideValue
     }
   }
 
-  if (field.type === 'number') {
-    const trimmed = rawInput.trim()
-    if (!trimmed || !/^-?\d+$/.test(trimmed)) {
-      return { error: UI.settingInvalidNumberError }
+  if (modal.mode === 'add_map_entry') {
+    const trimmedKey = (modal.mapKey ?? '').trim()
+    if (!trimmedKey) {
+      return { error: UI.settingRequiredError }
     }
-    const num = Number(trimmed)
-    if (!Number.isInteger(num)) {
-      return { error: UI.settingInvalidNumberError }
+    if (field.keyPattern && !matchesFullPattern(field.keyPattern, trimmedKey)) {
+      return { error: UI.settingPatternError(field.keyPattern) }
     }
-    if (field.min !== undefined && num < field.min) {
-      return { error: UI.settingMinNumberError(field.min) }
+    const normalizedKey = normalizeMapKey(field, trimmedKey)
+    const current = isPlainObject(auto.settings?.[field.key]) ? { ...auto.settings[field.key] } : {}
+    const existingNormalized = new Set(
+      Object.keys(current).map((existing) => normalizeMapKey(field, existing)),
+    )
+    if (existingNormalized.has(normalizedKey)) {
+      return { error: UI.settingDuplicateError }
+    }
+    const parsedNum = parseNumberInput(rawInput, field.min)
+    if (parsedNum.error) {
+      return { error: parsedNum.error }
+    }
+    const next = { ...current, [normalizedKey]: parsedNum.value }
+    const err = validateSettingValue(field, next)
+    if (err) {
+      return { error: err }
     }
     return {
       payload: buildAutomationSettingsPayload(bot.dirName, auto.name, auto.sha256, {
-        [field.key]: num,
+        [field.key]: next,
+      }),
+    }
+  }
+
+  if (modal.mode === 'edit_map_entry') {
+    const key = modal.mapKey
+    if (!key) {
+      return { error: UI.settingRequiredError }
+    }
+    const parsedNum = parseNumberInput(rawInput, field.min)
+    if (parsedNum.error) {
+      return { error: parsedNum.error }
+    }
+    const current = isPlainObject(auto.settings?.[field.key]) ? { ...auto.settings[field.key] } : {}
+    const next = { ...current, [key]: parsedNum.value }
+    const err = validateSettingValue(field, next)
+    if (err) {
+      return { error: err }
+    }
+    return {
+      payload: buildAutomationSettingsPayload(bot.dirName, auto.name, auto.sha256, {
+        [field.key]: next,
+      }),
+    }
+  }
+
+  if (field.type === 'number') {
+    const parsedNum = parseNumberInput(rawInput, field.min)
+    if (parsedNum.error) {
+      return { error: parsedNum.error }
+    }
+    return {
+      payload: buildAutomationSettingsPayload(bot.dirName, auto.name, auto.sha256, {
+        [field.key]: parsedNum.value,
       }),
     }
   }

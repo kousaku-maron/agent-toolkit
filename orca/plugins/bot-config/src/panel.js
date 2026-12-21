@@ -10,6 +10,7 @@ import {
   buildDeleteRowPayload,
   buildModalSavePayload,
   buildRemoveListItemPayload,
+  buildRemoveMapEntryPayload,
   buildSettingModalSavePayload,
   buildToggleSettingPayload,
   buildViewSections,
@@ -36,6 +37,7 @@ import {
   setModalMinRemainingPercent,
   setModalScope,
   setModalSearch,
+  setSettingModalMapKey,
   setSettingModalValue,
 } from './panel-state.js'
 import { UI } from './ui-text.js'
@@ -971,6 +973,97 @@ function renderAutomationSettingRow(autoName, row, snapshot, bot) {
     ]
   }
 
+  if (row.type === 'int_map') {
+    const entries = Array.isArray(row.mapEntries) ? row.mapEntries : []
+    return [
+      el(
+        'div',
+        { className: 'setting-row setting-row-list-header' },
+        el('span', { className: 'setting-row-label' }, row.label),
+        el(
+          'span',
+          { className: 'setting-row-right' },
+          entries.length === 0 ? el('span', { className: 'setting-row-value' }, UI.settingEmptyList) : null,
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'icon-btn icon-btn-xs',
+              title: UI.settingAddMapEntryLabel(row.label),
+              'aria-label': UI.settingAddMapEntryLabel(row.label),
+              disabled,
+              onClick: () => {
+                if (isBusy()) return
+                state.modal = openSettingModal(autoName, row, 'add_map_entry')
+                render()
+              },
+            },
+            svgIcon('plus', 13),
+          ),
+        ),
+      ),
+      ...entries.map((entry) => {
+        const entryKey = `${row.key}:${entry.key}`
+        const entryBusy = state.deletingKey === entryKey
+        return el(
+          'div',
+          { className: `setting-row setting-row-map-item${entryBusy ? ' setting-row-busy' : ''}` },
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'setting-row-main',
+              'aria-label': UI.settingEditMapEntryLabel(row.label, entry.key),
+              disabled,
+              onClick: () => {
+                if (isBusy()) return
+                state.modal = openSettingModal(autoName, row, 'edit_map_entry', entry)
+                render()
+              },
+            },
+            el('span', { className: 'setting-list-item-text', title: entry.key }, entry.key),
+            el(
+              'span',
+              { className: 'setting-row-right' },
+              el('span', { className: 'setting-row-value' }, String(entry.value)),
+            ),
+          ),
+          el(
+            'span',
+            { className: 'setting-row-tail' },
+            entryBusy
+              ? spinnerEl(true)
+              : [
+                  el('span', { className: 'setting-row-chevron' }, svgIcon('chevronRight', 13)),
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'setting-row-delete',
+                      title: UI.settingRemoveMapEntryLabel(row.label, entry.key),
+                      'aria-label': UI.settingRemoveMapEntryLabel(row.label, entry.key),
+                      disabled,
+                      onClick: (event) => {
+                        event.stopPropagation()
+                        const payload = buildRemoveMapEntryPayload(
+                          snapshot,
+                          bot,
+                          autoName,
+                          row.fieldKey,
+                          entry.key,
+                        )
+                        void saveAutomationPatch(entryKey, payload)
+                      },
+                    },
+                    svgIcon('close', 13),
+                  ),
+                ],
+          ),
+        )
+      }),
+    ]
+  }
+
   const mode = row.type === 'enum' ? 'enum' : 'scalar'
   return el(
     'div',
@@ -991,6 +1084,9 @@ function renderAutomationSettingRow(autoName, row, snapshot, bot) {
       el(
         'span',
         { className: 'setting-row-right' },
+        row.isDefault
+          ? el('span', { className: 'badge setting-row-default-badge' }, UI.settingDefaultHint)
+          : null,
         el(
           'span',
           {
@@ -1091,7 +1187,12 @@ function renderAutomationsSection(automations, snapshot, bot) {
 function renderSettingModal(modal) {
   const isEnum = modal.mode === 'enum'
   const isAddItem = modal.mode === 'add_list_item'
-  const isNumber = !isAddItem && modal.fieldType === 'number'
+  const isAddMapEntry = modal.mode === 'add_map_entry'
+  const isEditMapEntry = modal.mode === 'edit_map_entry'
+  const isMapModal = isAddMapEntry || isEditMapEntry
+  const isNumber = isMapModal || (!isAddItem && modal.fieldType === 'number')
+  const submitLabel =
+    isAddItem || isAddMapEntry ? UI.settingAddItemButton : UI.saveButton
 
   return el(
     'div',
@@ -1182,19 +1283,65 @@ function renderSettingModal(modal) {
             el(
               'div',
               { className: 'modal-controls modal-controls-plain' },
-              el('input', {
-                id: 'setting-modal-input',
-                type: isNumber ? 'number' : 'text',
-                className: 'setting-text-input',
-                min: isNumber && modal.min !== null ? String(modal.min) : undefined,
-                step: isNumber ? '1' : undefined,
-                placeholder: isAddItem ? UI.settingListItemPlaceholder : UI.settingValuePlaceholder,
-                disabled: modal.saving,
-                value: modal.value,
-                onInput: (event) => {
-                  state.modal = setSettingModalValue(state.modal, event.target.value)
-                },
-              }),
+              isAddMapEntry
+                ? el(
+                    'div',
+                    { className: 'field-stack' },
+                    el('label', { className: 'field-label', for: 'setting-modal-key-input' }, UI.settingMapKeyLabel),
+                    el('input', {
+                      id: 'setting-modal-key-input',
+                      type: 'text',
+                      className: 'setting-text-input',
+                      placeholder: UI.settingMapKeyPlaceholder,
+                      disabled: modal.saving,
+                      value: modal.mapKey,
+                      onInput: (event) => {
+                        state.modal = setSettingModalMapKey(state.modal, event.target.value)
+                      },
+                    }),
+                    el('div', { className: 'field-hint' }, UI.settingMapKeyHint),
+                  )
+                : null,
+              isEditMapEntry
+                ? el(
+                    'div',
+                    { className: 'field-stack' },
+                    el('span', { className: 'field-label' }, UI.settingMapKeyLabel),
+                    el('div', { className: 'field-readonly' }, modal.mapKey),
+                  )
+                : null,
+              isMapModal
+                ? el(
+                    'div',
+                    { className: 'field-stack' },
+                    el('label', { className: 'field-label', for: 'setting-modal-input' }, UI.settingMapValueLabel),
+                    el('input', {
+                      id: 'setting-modal-input',
+                      type: 'number',
+                      className: 'setting-text-input',
+                      min: modal.min !== null ? String(modal.min) : undefined,
+                      step: '1',
+                      placeholder: UI.settingMapValuePlaceholder,
+                      disabled: modal.saving,
+                      value: modal.value,
+                      onInput: (event) => {
+                        state.modal = setSettingModalValue(state.modal, event.target.value)
+                      },
+                    }),
+                  )
+                : el('input', {
+                    id: 'setting-modal-input',
+                    type: isNumber ? 'number' : 'text',
+                    className: 'setting-text-input',
+                    min: isNumber && modal.min !== null ? String(modal.min) : undefined,
+                    step: isNumber ? '1' : undefined,
+                    placeholder: isAddItem ? UI.settingListItemPlaceholder : UI.settingValuePlaceholder,
+                    disabled: modal.saving,
+                    value: modal.value,
+                    onInput: (event) => {
+                      state.modal = setSettingModalValue(state.modal, event.target.value)
+                    },
+                  }),
             ),
             modal.error
               ? el('div', { className: 'modal-error' }, renderAlert(modal.error, modal.error.kind, null))
@@ -1219,11 +1366,7 @@ function renderSettingModal(modal) {
                   className: 'btn btn-primary',
                   disabled: modal.saving,
                 },
-                modal.saving
-                  ? [spinnerEl(true), UI.saving]
-                  : isAddItem
-                    ? UI.settingAddItemButton
-                    : UI.saveButton,
+                modal.saving ? [spinnerEl(true), UI.saving] : submitLabel,
               ),
             ),
           ),

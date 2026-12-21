@@ -1332,6 +1332,237 @@ class AutomationSettingsApiTest(BotConfigApiFixtureTest):
         self.assertEqual(code, 1)
         self.assertEqual(err["code"], "validation_error")
 
+    def test_crazy_diamond_round_limits_defaults_and_explicit_keys(self) -> None:
+        code, snap = self.run_json("snapshot", "--bots-root", self.bots_root, "--skip-catalog")
+        self.assertEqual(code, 0, snap)
+        cd = {a["name"]: a for a in snap["bots"][0]["automations"]}["crazy-diamond"]
+        self.assertEqual(cd["settings"]["round_limits.conflict"], 10)
+        self.assertEqual(cd["settings"]["round_limits.ci_failed"], 10)
+        self.assertEqual(cd["settings"]["round_limits.comment.machine"], 5)
+        self.assertEqual(cd["settings"]["round_limits.comment.human"], 10)
+        self.assertEqual(cd["settings"]["round_limits.total"], 20)
+        self.assertEqual(cd["settings"]["round_limits.comment.overrides"], {})
+        for key in (
+            "round_limits.conflict",
+            "round_limits.ci_failed",
+            "round_limits.comment.machine",
+            "round_limits.comment.human",
+            "round_limits.total",
+            "round_limits.comment.overrides",
+        ):
+            self.assertNotIn(key, cd["settingsExplicitKeys"])
+        overrides_schema = next(f for f in cd["settingsSchema"] if f["key"] == "round_limits.comment.overrides")
+        self.assertEqual(overrides_schema["type"], "int_map")
+        self.assertEqual(overrides_schema["default"], {})
+        self.assertEqual(overrides_schema["min"], 1)
+        self.assertEqual(overrides_schema["keyPattern"], r"^[A-Za-z0-9-]+(\[bot\])?$")
+
+        # Partial explicit YAML marks only written keys as explicit and normalizes override keys.
+        partial_yaml = (
+            "repositories:\n"
+            "  - example-org/example-app\n"
+            "round_limits:\n"
+            "  conflict: 4\n"
+            "  comment:\n"
+            "    overrides:\n"
+            "      Review-Bot[bot]: 3\n"
+            "      Alice: 2\n"
+        )
+        _write(self.cd_path, partial_yaml)
+        code, snap2 = self.run_json("snapshot", "--bots-root", self.bots_root, "--skip-catalog")
+        self.assertEqual(code, 0, snap2)
+        cd2 = {a["name"]: a for a in snap2["bots"][0]["automations"]}["crazy-diamond"]
+        self.assertIsNone(cd2["settingsError"])
+        self.assertEqual(cd2["settings"]["round_limits.conflict"], 4)
+        self.assertEqual(cd2["settings"]["round_limits.ci_failed"], 10)
+        self.assertEqual(cd2["settings"]["round_limits.comment.overrides"], {"review-bot": 3, "alice": 2})
+        self.assertIn("round_limits.conflict", cd2["settingsExplicitKeys"])
+        self.assertIn("round_limits.comment.overrides", cd2["settingsExplicitKeys"])
+        self.assertNotIn("round_limits.ci_failed", cd2["settingsExplicitKeys"])
+
+    def test_crazy_diamond_round_limits_crud_preserves_comments_and_worker_models(self) -> None:
+        wm_tail = CRAZY_DIAMOND_WITH_WM[CRAZY_DIAMOND_WITH_WM.index("worker_models:"):]
+
+        # Saving empty overrides when absent is a noop and does not insert round_limits.
+        code, noop = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_settings", "botDir": "alpha", "automation": "crazy-diamond"},
+                "expectedSha256": _sha256_file(self.cd_path),
+                "patch": {"round_limits.comment.overrides": {}},
+            },
+        )
+        self.assertEqual(code, 0, noop)
+        self.assertEqual(noop["action"], "noop")
+        self.assertEqual(_read(self.cd_path), CRAZY_DIAMOND_WITH_WM)
+
+        # Insert numeric limits and overrides before worker_models:.
+        code, saved1 = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_settings", "botDir": "alpha", "automation": "crazy-diamond"},
+                "expectedSha256": _sha256_file(self.cd_path),
+                "patch": {
+                    "round_limits.conflict": 8,
+                    "round_limits.ci_failed": 6,
+                    "round_limits.comment.machine": 3,
+                    "round_limits.comment.human": 7,
+                    "round_limits.total": 15,
+                    "round_limits.comment.overrides": {
+                        "Review-Bot[bot]": 2,
+                        "carol": 4,
+                    },
+                },
+            },
+        )
+        self.assertEqual(code, 0, saved1)
+        text1 = _read(self.cd_path)
+        self.assertIn("# cd top comment\n", text1)
+        self.assertIn('# exclude:\n#   drafts: "true"\n', text1)
+        self.assertTrue(text1.endswith(wm_tail))
+        self.assertIn("round_limits:\n", text1)
+        self.assertIn("  conflict: 8\n", text1)
+        self.assertIn("  ci_failed: 6\n", text1)
+        self.assertIn("  total: 15\n", text1)
+        self.assertIn("    machine: 3\n", text1)
+        self.assertIn("    human: 7\n", text1)
+        self.assertIn("    overrides:\n      carol: 4\n      review-bot: 2\n", text1)
+        cd1 = {a["name"]: a for a in saved1["snapshot"]["bots"][0]["automations"]}["crazy-diamond"]
+        self.assertIsNone(cd1["settingsError"])
+        self.assertEqual(cd1["settings"]["round_limits.comment.overrides"], {"carol": 4, "review-bot": 2})
+
+        # Update one override and remove another.
+        code, saved2 = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_settings", "botDir": "alpha", "automation": "crazy-diamond"},
+                "expectedSha256": saved1["sha256"],
+                "patch": {"round_limits.comment.overrides": {"review-bot": 5}},
+            },
+        )
+        self.assertEqual(code, 0, saved2)
+        text2 = _read(self.cd_path)
+        self.assertIn("    overrides:\n      review-bot: 5\n", text2)
+        self.assertNotIn("carol:", text2)
+
+        # Remove the last override -> removes overrides: key cleanly.
+        code, saved3 = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_settings", "botDir": "alpha", "automation": "crazy-diamond"},
+                "expectedSha256": saved2["sha256"],
+                "patch": {"round_limits.comment.overrides": {}},
+            },
+        )
+        self.assertEqual(code, 0, saved3)
+        text3 = _read(self.cd_path)
+        self.assertNotIn("overrides:", text3)
+        self.assertIn("    machine: 3\n", text3)
+        self.assertIn("    human: 7\n", text3)
+        self.assertTrue(text3.endswith(wm_tail))
+
+        # Trailing inline comment on overrides: is preserved when cleared to {}.
+        with_comment = (
+            "repositories:\n  - example-org/example-app\n"
+            "round_limits:\n"
+            "  conflict: 5 # keep conflict comment\n"
+            "  comment:\n"
+            "    overrides: # keep overrides comment\n"
+            "      alice: 2\n"
+            "    # keep inner comment\n"
+        )
+        _write(self.cd_path, with_comment)
+        code, saved4 = self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_settings", "botDir": "alpha", "automation": "crazy-diamond"},
+                "expectedSha256": _sha256_file(self.cd_path),
+                "patch": {
+                    "round_limits.conflict": 9,
+                    "round_limits.comment.overrides": {},
+                },
+            },
+        )
+        self.assertEqual(code, 0, saved4)
+        text4 = _read(self.cd_path)
+        self.assertIn("  conflict: 9 # keep conflict comment\n", text4)
+        self.assertIn("    overrides: # keep overrides comment\n", text4)
+        self.assertIn("    # keep inner comment\n", text4)
+        self.assertNotIn("alice:", text4)
+
+    def test_crazy_diamond_round_limits_rejects_invalid_values_and_surfaces_existing_error(self) -> None:
+        sha = _sha256_file(self.cd_path)
+        invalid_patches = [
+            {"round_limits.conflict": 0},
+            {"round_limits.conflict": -1},
+            {"round_limits.conflict": True},
+            {"round_limits.conflict": "5"},
+            {"round_limits.ci_failed": 0},
+            {"round_limits.comment.machine": 0},
+            {"round_limits.comment.human": 0},
+            {"round_limits.total": 0},
+            {"round_limits.comment.overrides": []},
+            {"round_limits.comment.overrides": "alice:2"},
+            {"round_limits.comment.overrides": None},
+            {"round_limits.comment.overrides": {"org/team": 2}},
+            {"round_limits.comment.overrides": {"bad_user": 2}},
+            {"round_limits.comment.overrides": {"": 2}},
+            {"round_limits.comment.overrides": {"Alice": 2, "alice": 3}},
+            {"round_limits.comment.overrides": {"review-bot": 2, "review-bot[bot]": 3}},
+            {"round_limits.comment.overrides": {"alice": 0}},
+            {"round_limits.comment.overrides": {"alice": -2}},
+            {"round_limits.comment.overrides": {"alice": True}},
+            {"round_limits.comment.overrides": {"alice": "2"}},
+            {"round_limits.comment.overrides": {"alice": 1.5}},
+        ]
+        for patch in invalid_patches:
+            with self.subTest(patch=patch):
+                code, err = self.run_json(
+                    "save",
+                    "--bots-root",
+                    self.bots_root,
+                    "--skip-catalog",
+                    payload={
+                        "target": {"kind": "automation_settings", "botDir": "alpha", "automation": "crazy-diamond"},
+                        "expectedSha256": sha,
+                        "patch": patch,
+                    },
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(err["code"], "validation_error")
+        self.assertEqual(_read(self.cd_path), CRAZY_DIAMOND_WITH_WM)
+
+        # Duplicate normalized override already on disk surfaces in settingsError without failing snapshot.
+        dup_yaml = (
+            "repositories:\n  - example-org/example-app\n"
+            "round_limits:\n"
+            "  comment:\n"
+            "    overrides:\n"
+            "      Alice: 2\n"
+            "      alice: 3\n"
+        )
+        _write(self.cd_path, dup_yaml)
+        code, snap = self.run_json("snapshot", "--bots-root", self.bots_root, "--skip-catalog")
+        self.assertEqual(code, 0, snap)
+        cd = {a["name"]: a for a in snap["bots"][0]["automations"]}["crazy-diamond"]
+        self.assertIsNotNone(cd["settingsError"])
+        self.assertIn("duplicate override", cd["settingsError"])
+
 
 if __name__ == "__main__":
     unittest.main()

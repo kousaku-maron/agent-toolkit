@@ -12,6 +12,7 @@ import {
   buildDeleteRowPayload,
   buildModalSavePayload,
   buildRemoveListItemPayload,
+  buildRemoveMapEntryPayload,
   buildSettingModalSavePayload,
   buildToggleSettingPayload,
   buildViewSections,
@@ -38,6 +39,7 @@ import {
   setModalMinRemainingPercent,
   setModalScope,
   setModalSearch,
+  setSettingModalMapKey,
   setSettingModalValue,
 } from './panel-state.js'
 import { UI } from './ui-text.js'
@@ -970,5 +972,186 @@ describe('automation settings sections and controls', () => {
       expectedSha256: SHA_HARVEST,
       patch: { untracked_statuses: [] },
     })
+  })
+
+  test('handles crazy-diamond round_limits defaults and comment.overrides CRUD', () => {
+    const bot = {
+      dirName: 'bot-alpha',
+      name: 'bot-alpha',
+      agent: 'claude',
+      workerModels: {
+        exists: false,
+        path: '/srv/bots/bot-alpha/config/worker-models.yaml',
+        sha256: null,
+        raw: '',
+        agents: {},
+        error: null,
+      },
+      automations: [
+        {
+          name: 'crazy-diamond',
+          fileName: 'crazy-diamond.yaml',
+          path: '/srv/bots/bot-alpha/config/automations/crazy-diamond.yaml',
+          sha256: SHA_CD,
+          supportsWorkerModels: true,
+          supportsByEvent: true,
+          supportedEvents: ['conflict', 'ci_failed', 'comment'],
+          workerModels: null,
+          supportsSettings: true,
+          settings: {
+            'round_limits.conflict': 4,
+            'round_limits.ci_failed': 10,
+            'round_limits.comment.machine': 5,
+            'round_limits.comment.human': 10,
+            'round_limits.total': 20,
+            'round_limits.comment.overrides': {
+              'review-bot': 3,
+              alice: 2,
+            },
+          },
+          settingsExplicitKeys: ['round_limits.conflict', 'round_limits.comment.overrides'],
+          settingsSchema: [
+            { key: 'round_limits.conflict', group: 'round_limits', type: 'number', default: 10, required: false, min: 1 },
+            { key: 'round_limits.ci_failed', group: 'round_limits', type: 'number', default: 10, required: false, min: 1 },
+            { key: 'round_limits.comment.machine', group: 'round_limits', type: 'number', default: 5, required: false, min: 1 },
+            { key: 'round_limits.comment.human', group: 'round_limits', type: 'number', default: 10, required: false, min: 1 },
+            { key: 'round_limits.total', group: 'round_limits', type: 'number', default: 20, required: false, min: 1 },
+            {
+              key: 'round_limits.comment.overrides',
+              group: 'round_limits',
+              type: 'int_map',
+              default: {},
+              required: false,
+              keyPattern: '^[A-Za-z0-9-]+(\\[bot\\])?$',
+              min: 1,
+            },
+          ],
+          settingsError: null,
+          error: null,
+        },
+      ],
+      effective: { default: { agent: 'claude', model: null, effort: null, source: 'default', worker_start_args: [] }, automations: {} },
+    }
+    const snap = makeSnapshot({ bots: [bot] })
+    const sections = buildViewSections(snap, bot)
+    const cd = sections.automations.supported[0]
+
+    const conflictRow = cd.settingRows.find((r) => r.fieldKey === 'round_limits.conflict')
+    const ciRow = cd.settingRows.find((r) => r.fieldKey === 'round_limits.ci_failed')
+    const overridesRow = cd.settingRows.find((r) => r.fieldKey === 'round_limits.comment.overrides')
+
+    assert.equal(conflictRow.isDefault, false)
+    assert.equal(conflictRow.valueText, '4')
+    assert.equal(ciRow.isDefault, true)
+    assert.equal(ciRow.valueText, '10')
+    assert.deepEqual(overridesRow.mapEntries, [
+      { key: 'alice', value: 2 },
+      { key: 'review-bot', value: 3 },
+    ])
+
+    // Numeric limit modal validates >= 1.
+    let limitModal = openSettingModal('crazy-diamond', ciRow, 'scalar')
+    limitModal = setSettingModalValue(limitModal, '0')
+    assert.equal(buildSettingModalSavePayload(limitModal, snap, bot).error, UI.settingMinNumberError(1))
+    limitModal = setSettingModalValue(limitModal, '12')
+    assert.deepEqual(buildSettingModalSavePayload(limitModal, snap, bot).payload, {
+      target: { kind: 'automation_settings', botDir: 'bot-alpha', automation: 'crazy-diamond' },
+      expectedSha256: SHA_CD,
+      patch: { 'round_limits.ci_failed': 12 },
+    })
+
+    // Add override validates login, duplicates (after normalization), and count >= 1.
+    let addModal = openSettingModal('crazy-diamond', overridesRow, 'add_map_entry')
+    addModal = setSettingModalValue(addModal, '2')
+    assert.equal(buildSettingModalSavePayload(addModal, snap, bot).error, UI.settingRequiredError)
+
+    addModal = setSettingModalMapKey(addModal, 'bad_user')
+    assert.ok(buildSettingModalSavePayload(addModal, snap, bot).error)
+
+    addModal = setSettingModalMapKey(addModal, 'org/team')
+    assert.ok(buildSettingModalSavePayload(addModal, snap, bot).error)
+
+    addModal = setSettingModalMapKey(addModal, 'Review-Bot[bot]')
+    assert.equal(buildSettingModalSavePayload(addModal, snap, bot).error, UI.settingDuplicateError)
+
+    addModal = setSettingModalMapKey(addModal, 'Alice')
+    assert.equal(buildSettingModalSavePayload(addModal, snap, bot).error, UI.settingDuplicateError)
+
+    addModal = setSettingModalMapKey(addModal, 'Carol[bot]')
+    addModal = setSettingModalValue(addModal, '0')
+    assert.equal(buildSettingModalSavePayload(addModal, snap, bot).error, UI.settingMinNumberError(1))
+
+    addModal = setSettingModalValue(addModal, '5')
+    assert.deepEqual(buildSettingModalSavePayload(addModal, snap, bot).payload, {
+      target: { kind: 'automation_settings', botDir: 'bot-alpha', automation: 'crazy-diamond' },
+      expectedSha256: SHA_CD,
+      patch: {
+        'round_limits.comment.overrides': {
+          'review-bot': 3,
+          alice: 2,
+          carol: 5,
+        },
+      },
+    })
+
+    // Edit existing override updates only that entry.
+    let editModal = openSettingModal('crazy-diamond', overridesRow, 'edit_map_entry', { key: 'alice', value: 2 })
+    assert.equal(editModal.mapKey, 'alice')
+    assert.equal(editModal.value, '2')
+    editModal = setSettingModalValue(editModal, '0')
+    assert.equal(buildSettingModalSavePayload(editModal, snap, bot).error, UI.settingMinNumberError(1))
+    editModal = setSettingModalValue(editModal, '6')
+    assert.deepEqual(buildSettingModalSavePayload(editModal, snap, bot).payload, {
+      target: { kind: 'automation_settings', botDir: 'bot-alpha', automation: 'crazy-diamond' },
+      expectedSha256: SHA_CD,
+      patch: {
+        'round_limits.comment.overrides': {
+          'review-bot': 3,
+          alice: 6,
+        },
+      },
+    })
+
+    // Remove override deletes target key and keeps the other; missing key returns null.
+    assert.equal(
+      buildRemoveMapEntryPayload(snap, bot, 'crazy-diamond', 'round_limits.comment.overrides', 'missing'),
+      null,
+    )
+    assert.deepEqual(
+      buildRemoveMapEntryPayload(snap, bot, 'crazy-diamond', 'round_limits.comment.overrides', 'alice'),
+      {
+        target: { kind: 'automation_settings', botDir: 'bot-alpha', automation: 'crazy-diamond' },
+        expectedSha256: SHA_CD,
+        patch: {
+          'round_limits.comment.overrides': {
+            'review-bot': 3,
+          },
+        },
+      },
+    )
+
+    // Removing the last entry sends {}.
+    const oneEntryBot = {
+      ...bot,
+      automations: [
+        {
+          ...bot.automations[0],
+          settings: {
+            ...bot.automations[0].settings,
+            'round_limits.comment.overrides': { alice: 2 },
+          },
+        },
+      ],
+    }
+    assert.deepEqual(
+      buildRemoveMapEntryPayload(makeSnapshot({ bots: [oneEntryBot] }), oneEntryBot, 'crazy-diamond', 'round_limits.comment.overrides', 'alice'),
+      {
+        target: { kind: 'automation_settings', botDir: 'bot-alpha', automation: 'crazy-diamond' },
+        expectedSha256: SHA_CD,
+        patch: {
+          'round_limits.comment.overrides': {},
+        },
+      },
+    )
   })
 })

@@ -40,9 +40,9 @@ export interface AutomationWorkerModels {
   by_event?: Record<string, AgentModelsMap>
 }
 
-export type SettingFieldType = 'bool' | 'enum' | 'number' | 'string' | 'string_list'
+export type SettingFieldType = 'bool' | 'enum' | 'number' | 'string' | 'string_list' | 'int_map'
 
-export type AutomationSettingValue = boolean | number | string | string[]
+export type AutomationSettingValue = boolean | number | string | string[] | Record<string, number>
 
 export interface AutomationSettingField {
   key: string
@@ -54,6 +54,7 @@ export interface AutomationSettingField {
   extraPattern?: string
   pattern?: string
   itemPattern?: string
+  keyPattern?: string
   min?: number
 }
 
@@ -70,6 +71,7 @@ export interface AutomationEntry {
   workerModels: AutomationWorkerModels | null
   supportsSettings?: boolean
   settings?: Record<string, AutomationSettingValue> | null
+  settingsExplicitKeys?: string[] | null
   settingsSchema?: AutomationSettingField[] | null
   settingsError?: string | null
   error: string | null

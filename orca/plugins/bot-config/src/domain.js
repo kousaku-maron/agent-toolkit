@@ -682,6 +682,15 @@ export function buildAutomationSettingsPayload(botDir, automation, expectedSha25
   }
 }
 
+export function normalizeLogin(login) {
+  const lower = (login || 'ghost').toLowerCase()
+  return lower.endsWith('[bot]') ? lower.slice(0, -5) : lower
+}
+
+export function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 function matchesFullPattern(pattern, value) {
   if (!pattern) return true
   const anchored = pattern.startsWith('^') && pattern.endsWith('$') ? pattern : `^(?:${pattern})$`
@@ -737,6 +746,26 @@ export function validateSettingValue(field, value) {
         if (!matchesFullPattern(field.itemPattern, item)) {
           return `${field.key}: invalid item "${item}"`
         }
+      }
+    }
+    return null
+  }
+  if (field.type === 'int_map') {
+    if (!isPlainObject(value)) {
+      return `${field.key}: must be an object mapping keys to integers`
+    }
+    for (const [key, itemValue] of Object.entries(value)) {
+      if (!key) {
+        return `${field.key}: key cannot be empty`
+      }
+      if (field.keyPattern && !matchesFullPattern(field.keyPattern, key)) {
+        return `${field.key}: invalid key "${key}"`
+      }
+      if (typeof itemValue !== 'number' || !Number.isInteger(itemValue)) {
+        return `${field.key}.${key}: must be an integer`
+      }
+      if (field.min !== undefined && itemValue < field.min) {
+        return `${field.key}.${key}: must be >= ${field.min}`
       }
     }
     return null
