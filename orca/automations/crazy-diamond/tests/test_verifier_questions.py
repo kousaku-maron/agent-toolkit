@@ -228,6 +228,16 @@ class QuestionTests(base.BotHome):
         self.round([{**good, "ask": "あ" * 138 + "?", "background": ["あ" * 2000], "decision_ids": ["D1"],
                      **options(label="あ" * 147)}], [record(RENAME)])
 
+    def test_the_visible_limit_counts_the_question_and_not_what_the_artifact_says(self):
+        self.verify(SHA1, (CRASH, "blocking"), spec={**SPEC, "purpose": "あ" * 2000}, production_impact="い" * 2000)
+        r = self.round([question(CRASH, premise=["<details>" + "あ" * 2000 + "</details>"])], code=2)
+        self.assertIn("limit is 2000", r.stderr)
+        self.round([question(CRASH, common_spec="</details> の後")])
+        body = self.reports()[-1]["body"]
+        self.assertIn("あ" * 2000, body)
+        self.assertIn("い" * 2000, body)
+        self.assertEqual(body.count("<details>"), body.count("</details>"))
+
     def test_every_finding_left_is_in_the_input_exactly_once(self):
         self.verify(SHA1, (CRASH, "blocking"), (RENAME, "suggestion"), (SPLIT, "suggestion"))
         for questions, records, fields, message in (
@@ -344,7 +354,7 @@ class QuestionTests(base.BotHome):
         self.assertEqual(report["commit_oid"], PUSHED)
         body = report["body"]
         self.assertIn("決めてほしいことが 1 件", body)
-        self.assertLess(body.index("### Q1. 空のカートの注文は"), body.index("## 対処済み・見送り"))
+        self.assertLess(body.index("### Q1. 空のカートの注文は"), body.index("## ほかの指摘の扱い"))
         self.assertNotIn("## 決まったこと", body)
 
         out = json.loads(self.answer("Q1", "--option", "B", "--answer", "文言は\n短く").stdout)
@@ -433,7 +443,23 @@ class QuestionTests(base.BotHome):
         self.round([question(SPLIT)], sha=SHA3)
         self.assertEqual(self.states(), {"Q1": "settled", "Q2": "open", "Q3": "open"})
         self.assertEqual(self.needs_you()[0]["questions"], ["Q2", "Q3"])
-        self.assertNotIn("Q1. ", self.reports()[-1]["body"].split("## 対処済み・見送り")[0])
+        self.assertNotIn("Q1. ", self.reports()[-1]["body"].split("## ほかの指摘の扱い")[0])
+
+    def test_an_answered_question_says_what_became_of_its_findings(self):
+        self.verify(SHA1, (CRASH, "blocking"))
+        self.round([question(CRASH)])
+        self.answer("Q1", "--option", "B")
+        answered = "| Q1. 空のカートの注文は、どう断りますか？ | **B. 理由を画面に出す**<br>押すと理由が出る |"
+
+        def row():
+            return next(line for line in self.reports()[-1]["body"].splitlines() if line.startswith(answered))
+
+        self.assertTrue(row().endswith("| 対応中 |"), row())
+        self.verify(SHA2, (CRASH, "blocking"))
+        self.round([question(CRASH, ask="もう一度聞きます。どう断りますか？")], sha=SHA2)
+        self.assertTrue(row().endswith("| 聞き直し中 |"), row())
+        self.record_as_owner(CRASH, "fixed", sha=SHA2)
+        self.assertTrue(row().endswith("| 直した |"), row())
 
     def test_a_later_record_of_every_finding_closes_the_question(self):
         self.verify(SHA1, (CRASH, "blocking"), (SPLIT, "suggestion"))

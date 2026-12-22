@@ -314,8 +314,9 @@ def plan_round(raw, artifacts_dir, repo, pr_number, target_sha, lines, entries):
         if unknown:
             raise TriageError(f"questions[{i}].decision_ids: not in spec.decisions of the artifact: {', '.join(unknown)}")
         line = {**head, "type": ASKED, "id": f"Q{last_id + 1 + i}", **question}
-        length = verification_text.visible_length(
-            verification_text.render_needs_you(repo, pr_number, [(line, context)]))
+        # The purpose and the impact come from the artifact, so the worker cannot shorten them.
+        own = {**context, "purpose": "", "production_impact": ""}
+        length = verification_text.visible_length(verification_text.render_needs_you(repo, pr_number, [(line, own)]))
         if length > MAX_QUESTION_VISIBLE:
             raise TriageError(f"questions[{i}]: the owner would read {length} characters before unfolding anything, and "
                               f"the limit is {MAX_QUESTION_VISIBLE}; move text to background or details")

@@ -136,11 +136,11 @@ def _result_line(artifact, has_past):
     text = f"**結果: {result}**（提案 {suggestions} 件）。"
     if has_past:
         text += "前回までの指摘は、下の「過去のコミットの検証」にある。"
-    return text + artifact["production_impact"]
+    return text + _line(artifact["production_impact"])
 
 
 def _spec_lines(spec):
-    lines = ["## この PR の仕様", "", spec["purpose"], ""]
+    lines = ["## この PR の仕様", "", _block(spec["purpose"]), ""]
     if spec["flow"]:
         lines += ["### 全体の流れ", "", *_step_table(spec["flow"])]
     undecided = [d for d in spec["decisions"] if d["source"]["kind"] in UNDECIDED_KINDS]
@@ -263,6 +263,10 @@ def option_label(question, index):
     return f"{chr(ord('A') + index)}. {question['options'][index]['label']}"
 
 
+def _question_findings(question):
+    return [fingerprint for example in question["examples"] for fingerprint in example["findings"]]
+
+
 def recommended_index(question):
     return next(i for i, option in enumerate(question["options"]) if option["recommended"])
 
@@ -270,12 +274,11 @@ def recommended_index(question):
 def _question_background(question, context):
     normal, *_ = question["examples"]
     rules = [context["decisions"][i] for i in question["decision_ids"] if i in context["decisions"]]
-    findings = [context["findings"][fp] for example in question["examples"] for fp in example["findings"]
-                if fp in context["findings"]]
+    findings = [context["findings"][fp] for fp in _question_findings(question) if fp in context["findings"]]
     lines = [f"**ふだんの動き: {_line(normal['title'])}**", "", *_step_table(normal["steps"])]
     if question["background"]:
         lines += ["**背景**", "", *_bullets(question["background"])]
-    lines += ["**関係するルールと、変えられるか**", "", question["changeable"], ""]
+    lines += ["**関係するルールと、変えられるか**", "", _block(question["changeable"]), ""]
     if rules:
         lines += _decision_table(rules)
     lines += ["**技術の細部**", ""]
@@ -290,25 +293,25 @@ def _question_lines(question, context, level, intro=()):
     for example in question["examples"][1:]:
         lines += [_line(example["title"]), "", *_bullets([f"{s['when']}: {s['what']}" for s in example["steps"]])]
     if context["production_impact"]:
-        lines += [f"**今の影響**: {context['production_impact']}", ""]
+        lines += [f"**今の影響**: {_line(context['production_impact'])}", ""]
     lines += ["**選択肢**", ""]
     if question["common_spec"]:
-        lines += [question["common_spec"], ""]
+        lines += [_block(question["common_spec"]), ""]
     best = recommended_index(question)
     lines += _table(
         ["選択肢", "選んだ後の仕様", "失うもの"],
         [(f"**{option_label(question, i)}**" + ("（おすすめ）" if i == best else ""), o["spec_after"], o["loses"])
          for i, o in enumerate(question["options"])],
     )
-    lines += [f"**おすすめは {chr(ord('A') + best)}**: {question['recommend_reason']}", ""]
-    return lines + _details("前提、関係するルール、技術の細部", _question_background(question, context))
+    lines += [f"**おすすめは {chr(ord('A') + best)}**: {_line(question['recommend_reason'])}", ""]
+    return lines + _details("ふだんの動き、関係するルール、技術の細部", _question_background(question, context))
 
 
 def render_needs_you(repo, pr_number, questions):
     """The comment of the Needs you item. questions is [(question, context)], the open ones of one PR."""
     lines = []
     for index, (question, context) in enumerate(questions):
-        intro = [f"対象: {_pr_link(repo, pr_number)}。{context['purpose']}", ""] if index == 0 else []
+        intro = [f"対象: {_pr_link(repo, pr_number)}。{_line(context['purpose'])}", ""] if index == 0 else []
         lines += _question_lines(question, context, 2, intro)
     return "\n".join(lines).rstrip("\n") + "\n"
 
@@ -348,7 +351,7 @@ def render_verification_triage(repo, pr_number, entries, questions, label_of):
         latest.setdefault(entry["fingerprint"], entry)
     opened = [(q, c) for q, c in questions if q["state"] == "open"]
     answered = [q for q, _ in questions if q["state"] == "answered"]
-    asked = {fp for q, _ in questions for example in q["examples"] for fp in example["findings"]}
+    asked = {fp for q, _ in questions for fp in _question_findings(q)}
     waiting = [e for e in latest.values() if e["disposition"] == "needs_human" and e["fingerprint"] not in asked]
     decided = [e for e in latest.values() if e["disposition"] != "needs_human"]
 
@@ -356,24 +359,25 @@ def render_verification_triage(repo, pr_number, entries, questions, label_of):
         "# 指摘の仕分け",
         "",
         f"対象: {_pr_link(repo, pr_number)}。決めてほしいことが {len(opened) + len(waiting)} 件、"
-        f"対処済み・見送りなどが {len(decided)} 件。",
+        f"ほかの指摘が {len(decided)} 件。",
         "",
     ]
     if opened or waiting:
         lines += ["## 決めてほしいこと", ""]
     for index, (question, context) in enumerate(opened):
-        intro = [context["purpose"], ""] if index == 0 and context["purpose"] else []
+        intro = [_line(context["purpose"]), ""] if index == 0 and context["purpose"] else []
         lines += _question_lines(question, context, 3, intro)
     if waiting:
         lines += _table(["指摘", "決めてほしい理由"],
                         [(_finding_label(e["fingerprint"], label_of(e)), e["reason"]) for e in waiting])
     if answered:
+        asking = {fp for q, _ in opened for fp in _question_findings(q)}
         lines += ["## 決まったこと", "", *_table(
             ["質問", "答え", "答えた日時", "指摘の今"],
-            [(f"{q['id']}. {q['ask']}", _answer_text(q), q["answer"]["recorded_at"], _progress(q, latest))
+            [(f"{q['id']}. {q['ask']}", _answer_text(q), q["answer"]["recorded_at"], _progress(q, latest, asking))
              for q in answered],
         )]
-    lines += ["## 対処済み・見送り", ""]
+    lines += ["## ほかの指摘の扱い", ""]
     if decided:
         lines += _table(["指摘", "重さ", "扱い", "決めた人", "理由"], [_record_row(e, label_of(e)) for e in decided])
     else:
@@ -386,12 +390,17 @@ def render_verification_triage(repo, pr_number, entries, questions, label_of):
     return "\n".join(lines)
 
 
-def _progress(question, latest):
+def _progress(question, latest, asking):
+    """What became of the findings of an answered question. asking are the findings of the open questions."""
     states = []
-    for example in question["examples"]:
-        for fingerprint in example["findings"]:
-            entry = latest.get(fingerprint)
-            state = _DISPOSITION[entry["disposition"]] if entry and entry["disposition"] != "needs_human" else "対応中"
-            if state not in states:
-                states.append(state)
+    for fingerprint in _question_findings(question):
+        entry = latest.get(fingerprint)
+        if fingerprint in asking:
+            state = "聞き直し中"
+        elif entry is None or entry["disposition"] == "needs_human":
+            state = "対応中"
+        else:
+            state = _DISPOSITION[entry["disposition"]]
+        if state not in states:
+            states.append(state)
     return "、".join(states)

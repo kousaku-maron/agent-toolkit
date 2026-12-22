@@ -2604,7 +2604,7 @@ class VerifierTriageTests(BotHome):
         payload3 = json.loads(self.read_call_entries()[calls_before + 3]["stdin"])
         self.assertEqual(payload3["commit_oid"], sha40_commit.lower())
         body3 = payload3["body"]
-        self.assertIn("対処済み・見送りなどが 3 件", body3)
+        self.assertIn("ほかの指摘が 3 件", body3)
         self.assertIn("Fixed it", body3)
         self.assertIn("Skip", body3)
         self.assertIn(r"Reason \| with pipe", body3)
