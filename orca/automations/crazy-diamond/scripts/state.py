@@ -14,7 +14,8 @@
                                         --artifact <filename> --disposition <d> --actor <a>
                                         --reason <text> [--commit-sha <sha>]
                                         (--fingerprint <hex> | --file <path> --summary <text> [--skill <name>])
-                                                                  appends one verifier triage entry
+                                                                  appends one verifier triage entry, with the
+                                                                  severity the artifact gives the finding
     state.py [--home DIR] list-triage [--repo <OWNER/REPO>] [--pr <N>]
                                                                   lists valid verifier triage entries
     state.py [--home DIR] hold <OWNER/REPO> <target> --for <n>m|h|d
@@ -328,6 +329,8 @@ def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=Non
         "target_sha": opts["--target-sha"],
         "artifact": opts["--artifact"],
         "fingerprint": fingerprint,
+        "severity": crazy_diamond.finding_severity(
+            verifier_artifacts_dir, opts["--repo"], pr_number, opts["--target-sha"], fingerprint),
         "disposition": opts["--disposition"],
         "actor": opts["--actor"],
         "reason": opts["--reason"],

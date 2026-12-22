@@ -73,6 +73,7 @@ TRIAGE_SCHEMA_VERSION = 1
 TRIAGE_DISPOSITIONS = ("fixed", "needs_human", "wontfix", "false_positive")
 SUPPRESSING_DISPOSITIONS = frozenset(("wontfix", "false_positive"))
 TRIAGE_ACTORS = ("worker", "owner")
+BLOCKING, SUGGESTION = "blocking", "suggestion"
 FINGERPRINT_RE = re.compile(r"^[0-9a-f]{16,64}$")
 TRIAGE_REQUIRED_KEYS = (
     "schema_version",
@@ -858,8 +859,13 @@ def validate_triage_entry(raw):
     if not isinstance(actor, str) or actor not in TRIAGE_ACTORS:
         raise TriageError(f"actor must be one of {', '.join(TRIAGE_ACTORS)}, got {actor!r}")
 
-    if disposition in SUPPRESSING_DISPOSITIONS and actor != "owner":
-        raise TriageError(f"disposition {disposition!r} requires actor 'owner', got {actor!r}")
+    severity = raw.get("severity")
+    if severity not in (BLOCKING, SUGGESTION, None):
+        raise TriageError(f"severity must be {BLOCKING}, {SUGGESTION}, or null, got {severity!r}")
+
+    if disposition in SUPPRESSING_DISPOSITIONS and actor != "owner" and severity != SUGGESTION:
+        raise TriageError(f"disposition {disposition!r} requires actor 'owner' unless the verifier artifact of "
+                          f"target_sha has the finding as a suggestion, got {actor!r}")
 
     reason = raw["reason"]
     if not isinstance(reason, str) or not reason.strip():
@@ -882,6 +888,7 @@ def validate_triage_entry(raw):
         "target_sha": target_sha,
         "artifact": artifact,
         "fingerprint": fingerprint,
+        "severity": severity,
         "disposition": disposition,
         "actor": actor,
         "reason": reason.strip(),
@@ -890,7 +897,9 @@ def validate_triage_entry(raw):
 
 
 def is_suppressing_triage_entry(entry):
-    return entry.get("actor") == "owner" and entry.get("disposition") in SUPPRESSING_DISPOSITIONS
+    """True when the owner declined the finding as a blocking one, or before its severity was known."""
+    return (entry.get("actor") == "owner" and entry.get("disposition") in SUPPRESSING_DISPOSITIONS
+            and entry.get("severity") != SUGGESTION)
 
 
 def read_verifier_triage(path):
@@ -1075,8 +1084,8 @@ def render_verification_triage_markdown(repo, pr_number, entries, finding_labels
         return "\n".join(lines)
 
     lines.extend([
-        "| Recorded At | Finding | Disposition | Actor | Commit | Reason | Target SHA |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| Recorded At | Finding | Severity | Disposition | Actor | Commit | Reason | Target SHA |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ])
     for _, entry in matching:
         fingerprint = entry.get("fingerprint", "")
@@ -1094,6 +1103,7 @@ def render_verification_triage_markdown(repo, pr_number, entries, finding_labels
             + " | ".join((
                 escape_md_cell(entry.get("recorded_at", "")),
                 _format_finding_label(fingerprint, label),
+                escape_md_cell(entry.get("severity") or "-"),
                 escape_md_cell(entry.get("disposition", "")),
                 escape_md_cell(entry.get("actor", "")),
                 escape_md_cell(commit_sha if commit_sha is not None else "-"),
@@ -1151,8 +1161,21 @@ def filter_suppressed_blocking(pr, detail, suppressed):
     return dict(detail, blocking=remaining)
 
 
+def finding_detail(item):
+    """One finding of a verifier artifact as a verifier event carries it."""
+    line, failure_path = item.get("line"), item.get("failure_path")
+    return {
+        "fingerprint": finding_fingerprint(item),
+        "file": item.get("file") if isinstance(item.get("file"), str) else "",
+        "line": line if isinstance(line, int) and not isinstance(line, bool) else None,
+        "summary": item.get("summary") if isinstance(item.get("summary"), str) else "",
+        "failure_path": failure_path.strip() if isinstance(failure_path, str) else "",
+    }
+
+
 def read_verifier_artifact(artifacts_dir, repo, number, sha):
-    """Reads the verifier artifact of that commit. Returns its file name, verdict, and blocking findings, or None."""
+    """Reads the verifier artifact of that commit. Returns its (file name, verdict, blocking findings,
+    suggestions), or None. A finding in it as both is only in blocking."""
     if "/" not in repo:
         return None
     owner, repo_name = repo.split("/", 1)
@@ -1196,34 +1219,31 @@ def read_verifier_artifact(artifacts_dir, repo, number, sha):
               file=sys.stderr)
         return None
     verdict = data.get("verdict")
-    if verdict == "pass":
-        return None
-    if verdict != "fail":
+    if verdict not in ("pass", "fail"):
         print(f"warning: ignoring verifier artifact {filename}: unknown verdict {verdict!r}", file=sys.stderr)
         return None
     findings = data.get("findings")
     if not isinstance(findings, list):
         print(f"warning: ignoring verifier artifact {filename}: findings must be a list", file=sys.stderr)
         return None
-    blocking = [
-        {
-            "fingerprint": finding_fingerprint(item),
-            "file": item.get("file") if isinstance(item.get("file"), str) else "",
-            "line": (item.get("line")
-                     if isinstance(item.get("line"), int) and not isinstance(item.get("line"), bool)
-                     else None),
-            "summary": item.get("summary") if isinstance(item.get("summary"), str) else "",
-            "failure_path": item["failure_path"].strip(),
-        }
-        for item in findings
-        if isinstance(item, dict)
-        and item.get("severity") == "blocking"
-        and isinstance(item.get("failure_path"), str)
-        and item["failure_path"].strip()
-    ]
-    if not blocking:
+    details = [(item.get("severity"), finding_detail(item)) for item in findings if isinstance(item, dict)]
+    blocking = [d for severity, d in details if verdict == "fail" and severity == BLOCKING and d["failure_path"]]
+    proven = {d["fingerprint"] for d in blocking}
+    suggestions = [d for severity, d in details if severity == SUGGESTION and d["fingerprint"] not in proven]
+    return filename, verdict, blocking, suggestions
+
+
+def finding_severity(artifacts_dir, repo, number, sha, fingerprint):
+    """The severity the verifier artifact of that commit gives the finding, or None when it cannot tell."""
+    found = read_verifier_artifact(artifacts_dir, repo, number, sha) if artifacts_dir else None
+    if found is None:
         return None
-    return filename, verdict, blocking
+    _, _, blocking, suggestions = found
+    wanted = fingerprint.strip().lower()
+    for severity, findings in ((BLOCKING, blocking), (SUGGESTION, suggestions)):
+        if any(f["fingerprint"] == wanted for f in findings):
+            return severity
+    return None
 
 
 def load_verifier_artifact(artifacts_dir, artifacts_dir_rel, pr):
@@ -1231,7 +1251,9 @@ def load_verifier_artifact(artifacts_dir, artifacts_dir_rel, pr):
     found = read_verifier_artifact(artifacts_dir, pr.repo, pr.number, pr.head_sha)
     if found is None:
         return None
-    filename, verdict, blocking = found
+    filename, verdict, blocking, _ = found
+    if not blocking:
+        return None
     return {
         "sha": pr.head_sha,
         "artifact": os.path.join(artifacts_dir_rel, filename),
