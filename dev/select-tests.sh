@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Decides what the test jobs in .github/workflows/check.yml run, and prints
-# it as GitHub step outputs: the entry points each kind of job runs, and the
-# shards its jobs split them into, as run-all.sh --shard takes them:
+# Decides which entry points a change needs, for the test jobs in
+# .github/workflows/check.yml and for run-all.sh --changed. It prints GitHub
+# step outputs: the entry points each kind of job runs, and the shards its jobs
+# split them into, as run-all.sh --shard takes them:
 #
 #   ubuntu_tests=<entry points>
 #   ubuntu_shards=["1/<n>",...]
@@ -14,8 +15,16 @@ set -euo pipefail
 #
 #   ./dev/select-tests.sh --event <event>  # CI: pull_request reads the diff
 #   ./dev/select-tests.sh --changed        # reads changed paths on stdin
+#   ./dev/select-tests.sh --branch         # local: this branch against origin/main
 #
-# With --ubuntu-shard <k> after either, it prints what the k-th of the
+# --branch reads what the branch changes since it left origin/main, with
+# uncommitted and untracked files. It does not fetch. Without a commit shared
+# with origin/main it picks every entry point.
+#
+# With --why after any of these, it prints one "<entry point><TAB><reason>"
+# line for each entry point ubuntu runs.
+#
+# With --ubuntu-shard <k> after any of these, it prints what the k-th of the
 # UBUNTU_MAX ubuntu jobs runs, so those jobs start without waiting for a
 # select job:
 #
@@ -30,7 +39,8 @@ set -euo pipefail
 # runs every entry point on ubuntu and in the Bash 3.2 jobs.
 #
 # A pull request runs dev/check-repo.sh and the tests of the components its
-# files belong to (scope_of), and never runs macOS. When a file needs a check
+# files belong to (scope_of, and dev/lib/orca-users.awk for a file under
+# orca/), and never runs macOS. When a file needs a check
 # under the Bash 3.2 that macOS ships, the Bash 3.2 jobs run the same tests
 # in a bash:3.2 container on ubuntu: for a shell script outside orca/, a file
 # of a component users run on macOS, or a file scope_of does not place.
@@ -46,16 +56,11 @@ UBUNTU_BUDGET=60 UBUNTU_MAX=10
 MACOS_BUDGET=60 MACOS_MAX=2
 BASH32_BUDGET=60 BASH32_MAX=3
 
-# scope_of <path>: prints "linux", or "bash32" for a change the Bash 3.2 jobs
+# scope_of <path>, for a path outside orca/: prints "linux", or "bash32" for a change the Bash 3.2 jobs
 # check too, then the prefixes of the entry points it runs, or "all" for a file
 # this table does not place. dev/check-repo.sh always runs.
 scope_of() {
   case "$1" in
-    # The bots import orca/lib.
-    orca/lib/*) echo linux orca/lib/tests/ orca/automations/ ;;
-    # orca/automations/tests/ checks every bot's automation.json and skill.
-    orca/automations/*/*) echo linux "orca/automations/$(echo "$1" | cut -d/ -f3)/tests/" orca/automations/tests/ ;;
-    orca/*) echo linux orca/ ;;
     # A project skill named <bot>-<what> models that bot, and its tests read it.
     # The add-formal-verification-oracle test checks the skill files it cites.
     .agents/skills/* | .claude/skills/*)
@@ -90,62 +95,114 @@ bot_tests_of_skill() {
 }
 
 usage() {
-  echo "usage: $0 (--event <event> | --changed) [--ubuntu-shard <k>]" >&2
+  echo "usage: $0 (--event <event> | --changed | --branch) [--ubuntu-shard <k> | --why]" >&2
   exit 2
 }
 
-ubuntu_shard=""
+ubuntu_shard="" why=""
 if [[ $# -ge 2 && "${*: -2:1}" == --ubuntu-shard ]]; then
   ubuntu_shard="${*: -1}"
   [[ "$ubuntu_shard" =~ ^[1-9][0-9]*$ ]] || usage
   set -- "${@:1:$(($# - 2))}"
+elif [[ $# -ge 2 && "${*: -1}" == --why ]]; then
+  why=1
+  set -- "${@:1:$(($# - 1))}"
 fi
 
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 . dev/lib/repo-files.sh
 
+# PICKS: one line "<prefix><TAB><reason>" per prefix of the entry points to
+# run, where "all" is a prefix of every entry point.
+PICKS=""
+
+# pick <reason> <prefix>...: adds the prefixes PICKS does not have yet.
+pick() {
+  local reason="$1" prefix
+  shift
+  for prefix in "$@"; do
+    [[ $'\n'"$PICKS" == *$'\n'"$prefix"$'\t'* ]] || PICKS="$PICKS$prefix"$'\t'"$reason"$'\n'
+  done
+}
+
 # macos: every entry point but orca/'s runs on macOS. bash32: the selection
-# runs in the Bash 3.2 jobs too.
-changed="" prefixes="" macos="" bash32=""
+# runs in the Bash 3.2 jobs too. --no-renames lists both names of a rename.
+changed="" macos="" bash32=""
 case "${1:-}" in
   --event)
     [[ $# -eq 2 ]] || usage
     if [[ "$2" != pull_request ]]; then
-      prefixes=all macos=1
-    elif ! changed=$(git -c core.quotePath=false diff --name-only HEAD^1 HEAD); then
-      prefixes=all bash32=1
+      macos=1
+      pick "a $2 run takes every entry point" all
+    elif ! changed=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD); then
+      bash32=1
+      pick "the pull request's diff cannot be read" all
     fi
     ;;
   --changed)
     [[ $# -eq 1 ]] || usage
     changed=$(cat)
     ;;
+  --branch)
+    [[ $# -eq 1 ]] || usage
+    if base=$(git merge-base origin/main HEAD 2>/dev/null); then
+      changed=$(
+        set -e
+        git -c core.quotePath=false diff --name-only --no-renames "$base"
+        git -c core.quotePath=false ls-files --others --exclude-standard
+      )
+    else
+      bash32=1
+      echo "select-tests: no commit shared with origin/main, so every entry point runs. Run git fetch origin main." >&2
+      pick "no commit shared with origin/main" all
+    fi
+    ;;
   *) usage ;;
 esac
 
+orca_changed=""
 while IFS= read -r path; do
   [[ -n "$path" ]] || continue
+  if [[ "$path" == orca/* ]]; then
+    orca_changed="$orca_changed$path"$'\n'
+    continue
+  fi
   scope="$(scope_of "$path") "
-  prefixes="$prefixes ${scope#* }"
-  if [[ "$scope" == bash32* ]]; then bash32=1; fi
-  if [[ "$path" != orca/* ]] && is_shell_file "$path"; then bash32=1; fi
+  # shellcheck disable=SC2086 # prefixes hold no spaces
+  pick "changed $path" ${scope#* }
+  if [[ "$scope" == bash32* ]] || is_shell_file "$path"; then bash32=1; fi
 done <<EOF
 $changed
 EOF
 
-tests="" unix_tests=""
+if [[ -n "$orca_changed" ]]; then
+  orca_picks="$({ printf '%s\n' "$orca_changed"; repo_files; } | LC_ALL=C awk -f dev/lib/orca-users.awk)"
+  while IFS=$'\t' read -r prefix reason; do
+    [[ -z "$prefix" ]] || pick "$reason" "$prefix"
+  done <<EOF
+$orca_picks
+EOF
+fi
+
+tests="" unix_tests="" reasons=""
 while IFS= read -r t; do
-  keep=""
-  if [[ "$t" == dev/check-repo.sh || " $prefixes " == *" all "* ]]; then keep=1; fi
-  for p in $prefixes; do
-    if [[ "$t" == "$p"* ]]; then keep=1; fi
-  done
-  [[ -n "$keep" ]] || continue
+  picked=""
+  if [[ "$t" == dev/check-repo.sh ]]; then picked="it always runs"; fi
+  while [[ -z "$picked" ]] && IFS=$'\t' read -r prefix reason; do
+    if [[ -n "$prefix" ]] && [[ "$prefix" == all || "$t" == "$prefix"* ]]; then picked="$reason"; fi
+  done <<<"$PICKS"
+  [[ -n "$picked" ]] || continue
+  reasons="$reasons$t"$'\t'"$picked"$'\n'
   tests="${tests:+$tests }$t"
   if [[ "$t" != orca/* ]]; then unix_tests="${unix_tests:+$unix_tests }$t"; fi
 done <<EOF
 $(./dev/run-all.sh --list)
 EOF
+
+if [[ -n "$why" ]]; then
+  printf '%s' "$reasons"
+  exit 0
+fi
 
 # shards <budget> <max> [<entry point>...]: prints the JSON list of shards.
 shards() {
