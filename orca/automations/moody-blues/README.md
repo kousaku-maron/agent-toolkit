@@ -220,7 +220,7 @@ When `publish_pr_artifact: true`, `write-artifact` saves the local JSON first an
 orca automations edit <id> --enabled
 ```
 
-The Automation runs with `--results-to none`, so the agent's final message reaches no one and every run ends with `NO_REPLY`. Updates are written only to each case's Orca item (looked up via `orca bot item list --link <link>`): a `fail` verdict sets the item to Needs you with a question and options, a `pass` verdict adds a comment and parks the item as Waiting, and a run with nothing to verify writes nothing.
+The Automation runs with `--results-to none`, so the agent's final message reaches no one and every run ends with `NO_REPLY`. Updates are written only to each case's Orca item (looked up via `orca bot item list --link <link>`): a `fail` verdict sets the item to Needs you with a question and options, a `pass` verdict adds a comment and parks the item as Waiting (unless another question to you on the item, such as one from crazy-diamond, is still unanswered; it then stays Needs you), and a run with nothing to verify writes nothing.
 
 ## Tests
 
