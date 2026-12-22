@@ -74,19 +74,18 @@ _DETAILS_RE = re.compile(r"<details>.*?</details>", re.S)
 _LINK_URL_RE = re.compile(r"\]\(https?://[^)\s]*\)")
 _BLOCK_START_RE = re.compile(r"(?:#{1,6}|[-+*]|[0-9]+[.)])(?=\s|$)|>|~~~|```(?!.*`)|([-*_=])(?:\s*\1)*$")
 _SENTENCE_END_RE = re.compile(r"。|\.(?=\s|$)")
-# A fenced block or a code span, in which Markdown reads no HTML.
-_CODE_RE = re.compile(r"(^```[^`\n]*\n.*?^```[ \t]*$|(?<![`\\])`[^`\n]+`(?!`))", re.S | re.M)
-_HTML_RE = re.compile(r"<(?!https?://[^\s<>]*>)")
+# A "<" that can start HTML. One before a URL in <> is a link.
+_HTML_RE = re.compile(r"<(?=[A-Za-z/!?])(?!https?://[^\s<>]*>)")
+# A zero-width space after "<" keeps it from starting HTML and looks the same. "&lt;" would show as it is in code, and
+# text that may be broken does not say for sure where its code is.
+_NO_HTML = "<\u200b"
 
 
 # ---------------------------------------------------------------- Markdown parts
 
 def _safe(text):
     """Text that cannot open or close HTML in the report, such as a fold."""
-    parts = _CODE_RE.split(str(text))
-    if any("`" in part for part in parts[::2]):  # a lone backtick can pair up in a way _CODE_RE does not see
-        return _HTML_RE.sub("&lt;", str(text))
-    return "".join(part if i % 2 else _HTML_RE.sub("&lt;", part) for i, part in enumerate(parts))
+    return _HTML_RE.sub(_NO_HTML, str(text))
 
 
 def _line(text):
@@ -121,7 +120,7 @@ def _table(head, rows):
     return [
         "| " + " | ".join(head) + " |",
         "| " + " | ".join("---" for _ in head) + " |",
-        *("| " + " | ".join(escape_md_cell(_safe(cell).replace("&lt;br>", "<br>")) for cell in row) + " |" for row in rows),
+        *("| " + " | ".join(escape_md_cell(_safe(cell).replace(f"{_NO_HTML}br>", "<br>")) for cell in row) + " |" for row in rows),
         "",
     ]
 
@@ -140,7 +139,7 @@ def _pr_link(repo, pr_number, title=""):
 
 
 def _location(finding):
-    path, line = " ".join((finding.get("file") or "").split()), finding.get("line")
+    path, line = " ".join(_safe(finding.get("file") or "").split()), finding.get("line")
     return f"`{path}:{line}`" if line is not None else f"`{path}`"
 
 
@@ -417,7 +416,7 @@ def _question_background(question, context):
 
 def _question_lines(question, context, level, intro=(), background=True):
     """One question: what the owner needs to choose, then the background, folded."""
-    lines = [f"{'#' * level} {ask_line(question)}", "", *intro, *_bullets(question["premise"]),
+    lines = [f"{'#' * level} {_safe(ask_line(question))}", "", *intro, *_bullets(question["premise"]),
              "**起きること**", ""]
     for example in question["examples"][1:]:
         lines += [_line(example["title"]), "", *_bullets([f"{s['when']}: {s['what']}" for s in example["steps"]])]

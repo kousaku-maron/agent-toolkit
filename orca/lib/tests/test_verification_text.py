@@ -229,30 +229,41 @@ class VerificationReportTests(unittest.TestCase):
         self.assertIn("### 指摘2. stops halfway\n", report)
         self.assertIn("- **いつ起きるか**: an empty line\n", report)
         self.assertIn("> ```python\n> boom()\n\n</details>", report)
-        self.assertIn(r"| a \| b<br>c | &lt;/details> |", report)
+        self.assertIn("| a \\| b<br>c | <\u200b/details> |", report)
         self.assertIn("\n\\``` を書いても続く\n", report)
         self.assertIn("\n- \\# 見出しでない\n", report)
-        self.assertIn("  - 指摘1. &lt;/summary> gone # x（`src/b.py:1`）\n", report)
-        self.assertIn("\n\n    > &lt;/details>\n    > ```python\n", report)
+        self.assertIn("  - 指摘1. <\u200b/summary> gone # x（`src/b.py:1`）\n", report)
+        self.assertIn("\n\n    > <\u200b/details>\n    > ```python\n", report)
         self.assertEqual(report.count("<details>"), report.count("</details>"))
         self.assertEqual(report.count("<summary>"), report.count("</summary>"))
 
     def test_html_in_text_is_shown_and_code_is_left_as_it_is(self):
         cases = {
-            "<?php の設定": "&lt;?php の設定",
-            "<s> と <table> と <![CDATA[": "&lt;s> と &lt;table> と &lt;![CDATA[",
-            "`<details>` と <s>": "`<details>` と &lt;s>",
-            "`` <details> `": "`` &lt;details> `",
+            "<?php の設定": "<_?php の設定",
+            "<s> と <table> と <![CDATA[": "<_s> と <_table> と <_![CDATA[",
+            "`<details>` と a < b と x<=1": "`<_details>` と a < b と x<=1",
             "<https://example.com/a>": "<https://example.com/a>",
             "2026. の予定": "2026\\. の予定",
             "---": "\\---",
         }
         for text, shown in cases.items():
             with self.subTest(text=text):
-                self.assertIn(f"\n{shown}\n", render_verification_report(artifact(spec=spec(purpose=text)), []))
-        path = "```c\nif (a < b)\n\n<s>\n```\n<s>"
-        self.assertIn("> ```c\n> if (a < b)\n>\n> <s>\n> ```\n> &lt;s>\n",
-                      render_verification_report(artifact(findings=[finding("a", failure_path=path)]), []))
+                self.assertIn(f"\n{shown}\n", self.shown(artifact(spec=spec(purpose=text))))
+        report = self.shown(artifact(findings=[finding("a", failure_path="  ```\n<b>\n  ```\n</details>",
+                                                       file="src/`</details>`\n.py")]))
+        self.assertIn(">   ```\n> <_b>\n>   ```\n> <_/details>\n", report)
+        self.assertIn("src/`<_/details>` .py:1`", report)
+        row = [{"when": "a\nb", "what": "<br>"}]
+        self.assertIn("| a<br>b | <br> |", self.shown(artifact(spec=spec(exceptions=row))))
+
+    def shown(self, current, history=()):
+        """The report with the zero-width space that stops HTML as _."""
+        return render_verification_report(current, history).replace("\u200b", "_")
+
+    def test_findings_come_by_number(self):
+        old = artifact(target_sha=SHA1, created_at="2026-12-20T10:00:00Z", findings=[finding("a")])
+        report = render_verification_report(artifact(findings=[finding("b"), finding("a")]), [old])
+        self.assertLess(report.index("### 指摘1. a\n"), report.index("### 指摘2. b\n"))
 
 
 class VerificationTriageTests(unittest.TestCase):
@@ -266,8 +277,8 @@ class VerificationTriageTests(unittest.TestCase):
 
     def test_findings_come_by_number_and_a_reason_starts_no_block(self):
         triage = self.render([{"fingerprint": "b", "reason": "# x </details>"}, {"fingerprint": "a", "reason": "<?php"}])
-        self.assertIn("## 指摘1. 要約 a\n\n**見送り**（AI の判断）\n\n&lt;?php\n\n## 指摘2. 要約 b\n\n"
-                      "**見送り**（AI の判断）\n\n\\# x &lt;/details>\n", triage)
+        self.assertIn("## 指摘1. 要約 a\n\n**見送り**（AI の判断）\n\n<\u200b?php\n\n## 指摘2. 要約 b\n\n"
+                      "**見送り**（AI の判断）\n\n\\# x <\u200b/details>\n", triage)
 
     def test_a_record_follows_the_newest_answer_given_until_its_second(self):
         def answered(qid, at):

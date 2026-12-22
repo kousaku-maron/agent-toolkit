@@ -436,9 +436,8 @@ def record_round(state, args, publish_enabled, verifier_artifacts_dir):
         else:
             print("the round is valid and asks nothing", file=sys.stderr)
         return 0
-    numbers = crazy_diamond.read_verified_pr(verifier_artifacts_dir, repo, pr_number).numbers
     output = {"questions": [q["id"] for q in asked], "records": recorded,
-              "numbers": {e["fingerprint"]: numbers.get(e["fingerprint"]) for e in recorded}}
+              "numbers": crazy_diamond.read_verified_pr(verifier_artifacts_dir, repo, pr_number).numbers}
     if not recorded:
         return emit(output)
     written = next((e for e in reversed(recorded) if e["disposition"] == "fixed"), recorded[-1])

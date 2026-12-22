@@ -2328,7 +2328,7 @@ class VerifierTriageTests(BotHome):
         self.assertEqual(json.loads(r.stdout)["detail"], "長い説明\n</details>")
         body = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
         self.assertNotIn("長い説明", body.split("<details>")[0])
-        self.assertIn("\n\n  > 長い説明\n  > &lt;/details>\n", body)
+        self.assertIn("\n\n  > 長い説明\n  > <\u200b/details>\n", body)
         self.assertNotIn("detail", json.loads(self.record(*args, "--reason", "a").stdout))
 
     def test_a_long_reason_in_the_log_is_read(self):
