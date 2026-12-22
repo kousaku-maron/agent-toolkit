@@ -48,7 +48,7 @@ _COMMENTED_OPTION_RE = re.compile(
     r"""
     ^([ ]{0,8})\#[ ]?                 # further right, the comment only continues the one on the line above
     ([ ]*(?:[A-Za-z0-9_./-]+:|-)      # a key or a list item
-     (?:[ ]+(?:"[^"]*"|[^\s"#]+))?    # with at most one scalar: more words are prose
+     (?:[ ]+(?:"[^"]*"|'[^']*'|\[[^\]]*\]|[^\s"'\[#]+))?  # with at most one value: more words are prose
      [ ]*(?:\#.*)?)$
     """,
     re.VERBOSE,
@@ -56,8 +56,15 @@ _COMMENTED_OPTION_RE = re.compile(
 
 
 def _example_with_options_on(text: str) -> str:
-    """The example with its commented-out keys and list items uncommented; comments in prose stay."""
-    return "".join(_COMMENTED_OPTION_RE.sub(r"\1\2", line) + "\n" for line in text.splitlines())
+    """The example with its commented-out keys and list items uncommented.
+
+    Comments in prose stay, and so does another value for a top-level key that is already set."""
+    set_keys = {line.split(":")[0] for line in text.splitlines() if re.match(r"[a-z]", line)}
+    lines = []
+    for line in text.splitlines():
+        uncommented = _COMMENTED_OPTION_RE.sub(r"\1\2", line)
+        lines.append(line if uncommented.split(":")[0] in set_keys else uncommented)
+    return "\n".join(lines) + "\n"
 
 
 def _keys_without_field(data: dict, fields: set[str], prefix: str = "") -> set[str]:

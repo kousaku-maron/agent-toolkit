@@ -1589,7 +1589,7 @@ publish_pr_artifact: false
 worker_models:
   default:
     claude:
-      model: claude-opus-5-5
+      model: claude-opus-5-6
       effort: high
 """
 
@@ -1716,10 +1716,18 @@ class VerificationSettingsApiTest(BotConfigApiFixtureTest):
                 self.assertEqual(res["code"], "validation_error")
                 self.assertEqual(_read(self.mb_path), MOODY_BLUES_SAMPLE)
 
+    def test_moody_blues_reports_a_blank_exclude_item_instead_of_ignoring_the_list(self) -> None:
+        text = MOODY_BLUES_SAMPLE + "exclude:\n  labels:\n    - no-moody-blues\n    - \"\"\n"
+        _write(self.mb_path, text)
+        self.assertIn("exclude.labels", self.entry("moody-blues")["settingsError"] or "")
+        code, res = self.save("moody-blues", {"exclude.branches": ["  "]})
+        self.assertEqual(code, 1, res)
+        self.assertEqual(_read(self.mb_path), text)
+
     def test_moody_blues_worker_models_round_trip(self) -> None:
         self.assertEqual(
             self.entry("moody-blues")["workerModels"],
-            {"default": {"claude": {"model": "claude-opus-5-5", "effort": "high"}}},
+            {"default": {"claude": {"model": "claude-opus-5-6", "effort": "high"}}},
         )
 
         def save_models(worker_models: dict) -> tuple[int, dict]:
