@@ -56,7 +56,7 @@ class FindingNumbersOfBothBotsTests(unittest.TestCase):
                            timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(self.gh_log, encoding="utf-8") as f:
-            body = json.loads(json.loads(f.read().splitlines()[-1])["stdin"])["body"]
+            self.body = body = json.loads(json.loads(f.read().splitlines()[-1])["stdin"])["body"]
         return {summary: int(number) for number, summary in re.findall(r"#+ 指摘(\d+)\. (\w+)", body)}
 
     def test_the_numbers_are_equal_when_the_saved_ids_collide(self):
@@ -84,6 +84,7 @@ class FindingNumbersOfBothBotsTests(unittest.TestCase):
                     "--artifact", "a.json", "--skill", "thermos", "--file", "src/app.py", "--summary", summary,
                     "--disposition", "wontfix", "--actor", "owner", "--reason", "later")
         self.assertEqual(triage, report)
+        self.assertIn("もとの要約: gamma\n", self.body)
 
 
 if __name__ == "__main__":

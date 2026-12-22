@@ -181,6 +181,7 @@ The owner reads the published report, often without having read the PR. Everythi
 | `findings[].summary` | 50 | `failure_path` |
 | `findings[].situation` | 90 | `failure_path` |
 | `findings[].impact`, `findings[].proposed_fix` | 70 | `failure_path` |
+| `findings[].title`, only for an earlier finding | 50 | `failure_path` |
 | `past_findings[].title` | 50 | nowhere: the report folds the earlier `summary` |
 | `past_findings[].situation` | 90 | nowhere: the report folds the earlier `failure_path` |
 | `past_findings[].impact`, `past_findings[].proposed_fix` | 70 | the same |
@@ -233,7 +234,8 @@ Before you write `findings`, read the earlier ones, in a full run too: `python3 
 - **`checked_by`** is `verifier`, `pr_test`, or `code_read`, as in `checked`, and `null` for `not_checked`. Reproduce a finding whose code the new commits touched, starting with the `blocking` ones. For the others, reading the code is enough.
 - **`status_note`** is one sentence: what you did and saw ("Two declines in a row now send one mail."), or why you did not look. Write it new in every run.
 - **`title`, `situation`, `impact`, `proposed_fix`** are what the owner reads, by the rules of "Writing the report". Leave out each one that `earlier-findings` prints, and `write-artifact` copies it. Write each one it prints as `null`: an older artifact had none, or one too long to show. Take it from the saved `summary` and `failure_path`, in the words of someone who uses the product, as the problem was when it was found. The `summary` itself never changes.
-- **`decision_ids`** may be left out. Write it when a decision of today's `spec` explains the finding and `earlier-findings` prints none.
+- **`decision_ids`** may be left out: `write-artifact` copies each saved id whose decision has the same `topic` in today's `spec`. Write it when `decisions`, which `earlier-findings` prints as `{id: topic}`, is empty or has other ids or topics today, and a decision of today's `spec` explains the finding.
+- Leave out `fingerprint` when you start from a saved entry: `write-artifact` adds it.
 
 ### Starting from the previous artifact
 

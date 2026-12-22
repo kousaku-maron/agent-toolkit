@@ -17,6 +17,8 @@ import sys
 
 SCHEMA_VERSION = 1
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+CHECKED_BY = ("verifier", "pr_test", "code_read")
+PAST_STATUSES = ("resolved", "remains", "not_checked")
 
 
 def parse_iso_timestamp(value):
@@ -169,7 +171,8 @@ class EarlierFinding:
     number: int
     fingerprint: str
     finding: dict   # as the newest artifact that raised it has it
-    found_in: dict  # the oldest artifact that raised it
+    first: dict     # as the oldest artifact that raised it has it
+    found_in: dict  # that oldest artifact
 
 
 def _oldest_first(artifacts):
@@ -182,32 +185,37 @@ def earlier_findings(artifacts):
     for artifact in _oldest_first(artifacts):
         for finding in artifact_findings(artifact):
             fingerprint = finding_fingerprint(finding)
-            first = found.get(fingerprint)
-            found[fingerprint] = EarlierFinding(first.number if first else len(found) + 1, fingerprint, finding,
-                                                first.found_in if first else artifact)
+            known = found.get(fingerprint)
+            found[fingerprint] = (dataclasses.replace(known, finding=finding) if known else
+                                  EarlierFinding(len(found) + 1, fingerprint, finding, finding, artifact))
     return list(found.values())
 
 
-def said_about(fingerprint, artifacts):
-    """[(artifact, entry)], newest first: each time an artifact raised the finding or had it in past_findings."""
-    return [(artifact, entry) for artifact in reversed(_oldest_first(artifacts))
-            for entries, key in ((artifact_findings(artifact), finding_fingerprint),
-                                 (past_findings(artifact), lambda e: e.get("fingerprint")))
-            for entry in entries if key(entry) == fingerprint]
+def said_about(artifacts):
+    """{fingerprint: [(artifact, entry)]}, newest first: each time an artifact raised the finding or had it in
+    past_findings."""
+    said = {}
+    for artifact in reversed(_oldest_first(artifacts)):
+        for finding in artifact_findings(artifact):
+            said.setdefault(finding_fingerprint(finding), []).append((artifact, finding))
+        for entry in past_findings(artifact):
+            if isinstance(entry.get("fingerprint"), str):
+                said.setdefault(entry["fingerprint"], []).append((artifact, entry))
+    return said
 
 
-def last_status(fingerprint, artifacts):
-    """(artifact, entry) of the newest time a run checked the finding after it was last raised, or None."""
-    for artifact, entry in said_about(fingerprint, artifacts):
+def last_status(said):
+    """(artifact, entry) of the newest time a run checked the finding after it was last raised, or None. said is what
+    said_about has for the finding, here and below."""
+    for artifact, entry in said:
         if "status" not in entry:
             return None
-        if entry["status"] != "not_checked":
+        if entry["status"] in ("resolved", "remains") and entry.get("checked_by") in CHECKED_BY:
             return artifact, entry
     return None
 
 
-def finding_title(fingerprint, artifacts):
+def finding_title(said):
     """The heading the newest artifact with one gives the finding, or "": its summary is its identity, so it may be
     long, and an artifact can add a title."""
-    return next((e["title"] for _, e in said_about(fingerprint, artifacts)
-                 if isinstance(e.get("title"), str) and e["title"].strip()), "")
+    return next((e["title"] for _, e in said if isinstance(e.get("title"), str) and e["title"].strip()), "")

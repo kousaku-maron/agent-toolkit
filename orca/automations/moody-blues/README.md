@@ -190,7 +190,7 @@ Each completed verification writes one immutable file:
 | `status_note` | What was done and seen, or why nobody looked | 70 characters |
 | `title` | The heading. The identity stays the `summary`, which the reports fold when the two differ | 50 |
 | `situation`, `impact`, `proposed_fix` | As in `findings` | 90, 70, 70 |
-| `decision_ids` | As in `findings` | |
+| `decision_ids` | As in `findings`. When left out, each saved id whose decision still has the same `topic` | |
 
 - `status`, `checked_by`, and `status_note` are written new in every run. The other texts may be left out: `write-artifact` copies the newest saved one that is within the limit, and names each one it does not find. A finding saved before these fields existed needs them once.
 - With `"skills_run": []` nothing was checked, so `write-artifact` lists the earlier findings itself as `not_checked` and refuses a status.

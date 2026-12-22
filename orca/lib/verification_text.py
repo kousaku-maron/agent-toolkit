@@ -12,18 +12,19 @@ import re
 
 from pr_artifact import escape_md_cell
 from verification_artifacts import (
+    PAST_STATUSES,
     EarlierFinding,
     artifact_findings,
     earlier_findings,
     finding_fingerprint,
+    finding_label,
     finding_numbers,
     last_status,
     parse_iso_timestamp,
+    said_about,
 )
 
 SOURCE_KINDS = ("owner", "design", "external", "ai", "unknown")
-CHECKED_BY = ("verifier", "pr_test", "code_read")
-PAST_STATUSES = ("resolved", "remains", "not_checked")
 
 _SOURCE = {
     "owner": "オーナーの決定",
@@ -220,13 +221,12 @@ def _open_blocking(past):
 
 
 def _past_counts(past):
-    by_status = {status: [p.name for p in past if p.entry["status"] == status] for status in PAST_STATUSES}
-    by_status = {status: names for status, names in by_status.items() if names}
+    by_status = {status: sum(p.entry["status"] == status for p in past) for status in PAST_STATUSES}
+    by_status = {status: n for status, n in by_status.items() if n}
     if len(by_status) == 1:
         [status] = by_status
         return f"過去の指摘 {len(past)} 件は、{'どれも' if len(past) > 1 else ''}{_STATUS[status]}。"
-    counts = [f"{_STATUS[status]}もの {f'{len(names)} 件' if status == 'resolved' else _count_and_names(names)}"
-              for status, names in by_status.items()]
+    counts = [f"{_STATUS[status]}もの {n} 件" for status, n in by_status.items()]
     return f"過去の指摘 {len(past)} 件のうち、{'、'.join(counts)}。"
 
 
@@ -235,7 +235,7 @@ def _result_line(artifact, findings, past):
     unsolved = _open_blocking(past)
     also = ("また、" if blocking else "ただし、") if unsolved else ""
     text = _bold(f"結果: {'不合格' if blocking else '合格'}。{also}{unsolved}")
-    text += f" マージを止める指摘は {_count_and_names(blocking)}、止めない指摘は {len(findings) - len(blocking)} 件。"
+    text += f" 今回の指摘は、マージを止めるもの {_count_and_names(blocking)}、止めないもの {len(findings) - len(blocking)} 件。"
     if not artifact["skills_run"]:
         text += "今回のコミットは base ブランチの取り込みだけなので、検証は何も流していない。"
     elif artifact.get("review_mode") == "incremental":
@@ -276,14 +276,15 @@ def _own_summary(label):
     return [f"もとの要約: {_line(summary)}"] if title and title != summary else []
 
 
-def _finding_lines(name, finding, decisions, status=(), found=()):
+def _finding_lines(name, finding, decisions, status=(), found=(), solved=False):
+    happens = "起きていたか" if solved else "起きるか"
     first, *others = [decisions[i] for i in finding["decision_ids"]] or [None]
     lines = [
         f"### {name}. {_line(finding['title'])}",
         "",
         *status,
-        f"- **いつ起きるか**: {_line(finding['situation'])}",
-        f"- **何が起きるか**: {_line(finding['impact'])}",
+        f"- **いつ{happens}**: {_line(finding['situation'])}",
+        f"- **何が{happens}**: {_line(finding['impact'])}",
     ]
     if first:
         lines.append(f"- **もとの決めごと**: {_decision_and_who(first)}")
@@ -328,8 +329,8 @@ class _Past:
 
 def _past_of(artifact, past):
     """The past_findings of artifact by number. past are the earlier artifacts of the PR."""
-    found = {e.fingerprint: e for e in earlier_findings(past)}
-    return [_Past(f"指摘{found[e['fingerprint']].number}", e, found[e["fingerprint"]], last_status(e["fingerprint"], past))
+    found, said = {e.fingerprint: e for e in earlier_findings(past)}, said_about(past)
+    return [_Past(f"指摘{found[e['fingerprint']].number}", e, found[e["fingerprint"]], last_status(said[e["fingerprint"]]))
             for e in artifact["past_findings"]]
 
 
@@ -344,11 +345,15 @@ def _status_line(past, skills_run):
     if not skills_run:
         text += "base ブランチの取り込みだけなので、検証を流していない。"
     elif note:
-        text += _line(note)
+        text += f"{_line(note).rstrip('。')}。"
     if entry["status"] == "not_checked" and past.last:
         run, last = past.last
         text += f"{_run(run)}では、{_LAST_STATUS[last['status']]}（{_STATUS_BY[last['checked_by']]}）。"
     return f"- **今の状態**: {text}"
+
+
+def _effect(finding):
+    return "マージを止める指摘" if finding.get("severity") == "blocking" else "マージを止めない指摘"
 
 
 def _past_lines(past, decisions, skills_run):
@@ -357,10 +362,11 @@ def _past_lines(past, decisions, skills_run):
     lines = [f"## 過去の指摘（{len(past)}件）", "",
              "前の検証で見つけて、今回の指摘には載っていないもの。どう扱ったかと誰の判断かは「指摘の仕分け」にある。", ""]
     for p in past:
-        effect = "マージを止める指摘" if p.found.finding.get("severity") == "blocking" else "マージを止めない指摘"
-        lines += _finding_lines(p.name, {**p.found.finding, **p.entry}, decisions,
-                                status=[_status_line(p, skills_run)],
-                                found=[f"- **見つけた検証**: {_run(p.found.found_in)}。{effect}だった。"])
+        first, newest = _effect(p.found.first), _effect(p.found.finding)
+        later = f"その後の検証では、{newest}になった。" if newest != first else ""
+        lines += _finding_lines(p.name, {**p.found.finding, **finding_label(p.found.finding), **p.entry}, decisions,
+                                status=[_status_line(p, skills_run)], solved=p.entry["status"] == "resolved",
+                                found=[f"- **見つけた検証**: {_run(p.found.found_in)}。{first}だった。{later}"])
     return lines
 
 
@@ -411,8 +417,9 @@ def _run_lines(artifacts):
 
 def render_verification_report(artifact, history=()):
     """The verification-report of a normalized artifact. history is every artifact of the PR, newest first."""
-    current = artifact["target_sha"].lower()
-    earlier = [a for a in history if a["target_sha"].lower() != current]
+    # write-artifact dates each artifact after every saved one. A copy of the same commit can be among those.
+    earlier = [a for a in history if (a["target_sha"].lower(), a["created_at"]) !=
+               (artifact["target_sha"].lower(), artifact["created_at"])]
     findings = _numbered(artifact, finding_numbers([*earlier, artifact]))
     past = _past_of(artifact, earlier)
     decisions = artifact["spec"]["decisions"]

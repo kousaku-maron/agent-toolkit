@@ -190,7 +190,7 @@ worker_models:
 | `status_note` | 何をして何を見たか。確かめていないなら、その理由 | 70 文字 |
 | `title` | 見出し。同じ指摘かどうかは今までどおり `summary` で決める。2 つが違えば、レポートは `summary` を折りたたむ | 50 |
 | `situation`、`impact`、`proposed_fix` | `findings` と同じ | 90、70、70 |
-| `decision_ids` | `findings` と同じ | |
+| `decision_ids` | `findings` と同じ。省いたときは、保存してある id のうち、決めごとの `topic` が今も同じもの | |
 
 - `status`、`checked_by`、`status_note` は毎回書き直す。ほかの文は省ける。`write-artifact` が、保存済みで上限に収まる最新の文を写し、なければ欄の名前を示す。これらの欄ができる前に保存された指摘には、1 回だけ書く。
 - `"skills_run": []` のときは何も確かめていないので、`write-artifact` が過去の指摘をすべて `not_checked` として載せ、状態を書いた入力は拒否する。

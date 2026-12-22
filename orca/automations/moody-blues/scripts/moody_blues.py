@@ -23,6 +23,8 @@ from pr_artifact import (  # noqa: E402
     publish_pr_artifact,
 )
 from verification_artifacts import (  # noqa: E402
+    CHECKED_BY,
+    PAST_STATUSES,
     SCHEMA_VERSION,
     SHA_RE,
     earlier_findings,
@@ -33,7 +35,7 @@ from verification_artifacts import (  # noqa: E402
     parse_iso_timestamp,
     said_about,
 )
-from verification_text import CHECKED_BY, PAST_STATUSES, SOURCE_KINDS, render_verification_report  # noqa: E402
+from verification_text import SOURCE_KINDS, render_verification_report  # noqa: E402
 from worker_model import (  # noqa: E402
     ALLOWED_ENTRY_KEYS,
     BOT_JSON_REL,
@@ -1108,19 +1110,22 @@ def _refuse_repeated_findings(findings):
                                 "are one finding; merge them, or say in each summary what differs")
 
 
-def known_texts(fingerprint, saved):
+def known_texts(said):
     """What the saved artifacts say about a finding, as past_findings may leave it out: each text the newest one that
-    is within today's limit, or None."""
-    said = [entry for _, entry in said_about(fingerprint, saved)]
-
+    is within today's limit, or None. said is what said_about has for the finding."""
     def newest(key, *others):
         limit = TEXT_LIMITS[f"past_findings[].{key}"][0]
-        texts = [e[k].strip() for k in (key, *others) for e in said if isinstance(e.get(k), str)]
+        texts = [e[k].strip() for k in (key, *others) for _, e in said if isinstance(e.get(k), str)]
         return next((t for t in texts if t and _is_one_line(t) and len(t) <= limit), None)
 
-    decision_ids = next((e["decision_ids"] for e in said if isinstance(e.get("decision_ids"), list)), [])
-    return {"title": newest("title", "summary"), **{key: newest(key) for key in ("situation", "impact", "proposed_fix")},
-            "decision_ids": decision_ids}
+    return {"title": newest("title", "summary"), **{key: newest(key) for key in ("situation", "impact", "proposed_fix")}}
+
+
+def known_decisions_of(said):
+    """{id: topic} of the decisions the newest artifact with decision_ids for a finding names."""
+    artifact, entry = next(((a, e) for a, e in said if isinstance(e.get("decision_ids"), list)), ({}, {}))
+    topics = {d["id"]: d["topic"] for d in (artifact.get("spec") or {}).get("decisions") or []}
+    return {i: topics[i] for i in entry.get("decision_ids", []) if isinstance(i, str) and i in topics}
 
 
 def _normalize_decision_ids(raw, where, known_decisions):
@@ -1147,7 +1152,7 @@ def _normalize_status(item, where, skills_run, problems):
             "status_note": _short_line(item.get("status_note"), f"{where}.status_note", problems)}
 
 
-def _normalize_past_findings(raw, saved, findings, known_decisions, skills_run, problems):
+def _normalize_past_findings(raw, saved, said, findings, known_decisions, skills_run, problems):
     """An entry for every finding of saved that findings does not raise again, by number."""
     raised = {finding_fingerprint(f) for f in findings}
     earlier = {f"F{e.number}": e for e in earlier_findings(saved)}
@@ -1175,7 +1180,7 @@ def _normalize_past_findings(raw, saved, findings, known_decisions, skills_run, 
     entries = []
     for finding_id, found in past.items():
         where, item = given.get(finding_id, (f"past_findings ({finding_id})", {}))
-        known = known_texts(found.fingerprint, saved)
+        known = known_texts(said[found.fingerprint])
         texts = {}
         for key in ("title", "situation", "impact", "proposed_fix"):
             if key in item:
@@ -1187,7 +1192,9 @@ def _normalize_past_findings(raw, saved, findings, known_decisions, skills_run, 
         if "decision_ids" in item:
             decision_ids = _normalize_decision_ids(item["decision_ids"], f"{where}.decision_ids", known_decisions)
         else:
-            decision_ids = [i for i in known["decision_ids"] if i in known_decisions]
+            # A run may number its decisions anew, so the same id can be another decision.
+            decision_ids = [i for i, topic in known_decisions_of(said[found.fingerprint]).items()
+                            if known_decisions.get(i) == topic]
         entries.append({"id": finding_id, "fingerprint": found.fingerprint,
                         **_normalize_status(item, where, skills_run, problems), **texts, "decision_ids": decision_ids})
     return entries
@@ -1265,8 +1272,8 @@ def normalize_artifact(raw, artifacts_dir):
     report = _report_fields(raw, review_meta, normalized_skills, saved, problems)
     if normalized_skills and not report["checked"]:
         raise ArtifactError("checked: must be a non-empty list when skills_run is not empty")
-    known_decisions = {decision["id"] for decision in report["spec"]["decisions"]}
-    known_findings = finding_numbers(saved)
+    known_decisions = {decision["id"]: decision["topic"] for decision in report["spec"]["decisions"]}
+    said = said_about(saved)
 
     normalized_findings = []
     for idx, finding in enumerate(_require_list(raw.get("findings"), "findings")):
@@ -1292,15 +1299,16 @@ def normalize_artifact(raw, artifacts_dir):
         # A finding an older artifact already has keeps its summary at any length: new words would make it a new finding.
         # The title is what the reports show instead.
         summary, title = finding.get("summary"), None
-        if finding_fingerprint(finding) in known_findings:
+        if finding_fingerprint(finding) in said:
             summary = " ".join(_require_text(summary, f"{where}.summary").split())
-            title = known_texts(finding_fingerprint(finding), saved)["title"]
+            title = known_texts(said[finding_fingerprint(finding)])["title"]
         else:
             summary = title = _short_line(summary, f"{where}.summary", problems)
         if "title" in finding:
             title = _short_line(finding["title"], f"{where}.title", problems)
         elif title is None:
-            problems.append(f"{where}.title: required, because the summary of the earlier finding is over its limit")
+            problems.append(f"{where}.title: required, because the summary of the earlier finding is over its limit or not "
+                            "one line")
         situation = _short_line(finding.get("situation"), f"{where}.situation", problems)
         impact = _short_line(finding.get("impact"), f"{where}.impact", problems)
         proposed_fix = _short_line(finding.get("proposed_fix"), f"{where}.proposed_fix", problems)
@@ -1332,7 +1340,7 @@ def normalize_artifact(raw, artifacts_dir):
             "decision_ids": decision_ids,
         })
 
-    past = _normalize_past_findings(raw.get("past_findings", []), saved, normalized_findings, known_decisions,
+    past = _normalize_past_findings(raw.get("past_findings", []), saved, said, normalized_findings, known_decisions,
                                     normalized_skills, problems)
     if problems:
         raise ArtifactError("\n".join(problems))
