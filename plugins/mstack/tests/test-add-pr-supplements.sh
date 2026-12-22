@@ -254,6 +254,56 @@ check "a session that never names the PR keeps what the user wrote" grep -q 'QUI
 check "and leaves out the assistant" test -z "$(grep 'QUIET-ASSISTANT' "$quiet_md")"
 check "Codex messages are kept" grep -q 'Capped at three.' "$SANDBOX/out1/sessions/codex-rollout-2026-12-02-x1.md"
 
+# A session file can hold NUL bytes, on a line of their own or next to a record.
+nuls() { head -c "$1" /dev/zero; }
+said() {
+  # said <role> <text>: one Claude Code message on the PR's branch, with no newline.
+  printf '{"type":"%s","cwd":"%s","gitBranch":"feature/retry-uploads","timestamp":"2026-12-02T09:00:00Z","message":{"role":"%s","content":"%s"}}' \
+    "$1" "$SANDBOX/work/app" "$1" "$2"
+}
+collect_from() {
+  # collect_from <Claude config folder> <out>: collects from that folder's sessions only.
+  (export CLAUDE_CONFIG_DIR="$1" CODEX_HOME="$SANDBOX/no-codex" && supplements collect --out "$2")
+}
+nul_log="$SANDBOX/nul/projects/-work-app/s-nul.jsonl"
+broken_log="$SANDBOX/broken/projects/-work-app/s-broken.jsonl"
+mkdir -p "$(dirname "$nul_log")" "$(dirname "$broken_log")"
+{
+  said user "NUL-BEFORE: retry in src/upload.js." && echo
+  nuls 1769 && echo
+  said assistant "NUL-AFTER: src/upload.js retries." && echo
+  printf ' ' && nuls 2 && printf '\t\r\n'
+  echo
+  nuls 64 && said user "NUL-JOINED: cap src/upload.js." && echo
+  said assistant "NUL-TAIL: src/upload.js is capped." && nuls 64
+} >"$nul_log"
+{
+  said user "Retry in src/upload.js." && echo
+  echo
+  nuls 8 && echo
+  nuls 8 && echo '{"type":"user","message":"CUT-OFF'
+  said assistant "AFTER-CUT: src/upload.js retries." && echo
+} >"$broken_log"
+
+collect_from "$SANDBOX/nul" "$SANDBOX/out-nul" >"$SANDBOX/log" 2>&1 && rc=0 || { rc=$?; cat "$SANDBOX/log"; }
+check "collect reads past a line of NUL bytes" test "$rc" -eq 0
+nul_md="$SANDBOX/out-nul/sessions/claude-code-s-nul.md"
+for word in NUL-BEFORE NUL-AFTER NUL-JOINED NUL-TAIL; do
+  check "collect keeps the $word record" grep -qs "^$word" "$nul_md"
+done
+for want in 3:NUL-AFTER 6:NUL-JOINED 7:NUL-TAIL; do
+  supplements around "$nul_log" "${want#*:}" >"$SANDBOX/around" 2>&1 || true
+  check "around finds ${want#*:} on line ${want%%:*} of the file" grep -q "^## line ${want%%:*} " "$SANDBOX/around"
+done
+collect_from "$SANDBOX/broken" "$SANDBOX/out-broken" >"$SANDBOX/log" 2>&1 && rc=0 || rc=$?
+check "collect still refuses a broken line that holds text" test "$rc" -ne 0
+check "and names its line in the file" grep -q "s-broken.jsonl:4: " "$SANDBOX/log"
+supplements around "$broken_log" CUT-OFF >"$SANDBOX/around" 2>&1 && rc=0 || rc=$?
+check "around refuses a broken line that names the text" test "$rc" -ne 0
+check "and names its line in the file" grep -q "s-broken.jsonl:4: " "$SANDBOX/around"
+supplements around "$broken_log" AFTER-CUT >"$SANDBOX/around" 2>&1 || true
+check "around finds a record past a broken line that does not name the text" grep -q '^## line 5 ' "$SANDBOX/around"
+
 cat >"$FAKE_GH/issue-comments" <<EOF
 {"user":{"login":"me"},"body":"https://github.com/acme/app/blob/$C1/src/upload.js#L1-L5\nOlder supplement.","created_at":"2026-12-01T10:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-1"}
 {"user":{"login":"me"},"body":"\nhttps://github.com/acme/app/blob/$C2/src/upload.js#L10-L20\nCapped retries.","created_at":"2026-12-02T10:00:00Z","html_url":"https://github.com/acme/app/pull/7#issuecomment-2"}
