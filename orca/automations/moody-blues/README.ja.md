@@ -119,7 +119,7 @@ worker_models:
       "steps": ["They choose the other service and agree there.", "The app opens, and they are signed in."]
     },
     "note": null,
-    "exceptions": [{"when": "The link is older than 10 minutes", "what": "The app asks them to start again"}],
+    "exceptions": [{"when": "The link is older than 10 minutes", "what": "The app asks them to start again", "money_loss": null}],
     "decisions": [
       {
         "id": "S1",
@@ -162,7 +162,8 @@ worker_models:
 | `spec.purpose` | この PR で、誰が何をできるようになるか | 60 | `spec.exceptions`、`spec.decisions` |
 | `spec.example` | 典型的な例 1 つ。`situation` と、1〜5 個の `steps`。なければ `null` | それぞれ 60 | `spec.exceptions` |
 | `spec.note` | 例に出てこない補足を 1 つ。なければ `null` | 80 | `spec.exceptions` |
-| `spec.exceptions` | 例外の動きの `{"when", "what"}`。`[]` でもよい | | |
+| `spec.exceptions` | 例外の動きの `{"when", "what", "money_loss"}`。`[]` でもよい | | |
+| `spec.exceptions[].money_loss` | 設計どおりに動いても、利用者のお金に損が出るとき、いつ、誰に、いくら（何が）起き、どう戻すか。なければ `null` | 90 | `what` |
 | `spec.decisions` | 動きを決める選択。それぞれ `id`、`summary`、`topic`、`value`、`reason`、`source` を持つ。`[]` でもよい | `summary` は 60 | `value`、`reason` |
 | `source` | `kind`（`owner`、`design`、`external`、`ai`、`unknown` のどれか）と `ref`。`url` と `date`（`YYYY-MM-DD`）は任意 | | |
 | `checked` | `{"by", "text"}` の一覧。`by` は `verifier`（動かした）、`pr_test`、`code_read` のどれか。スキルを流したら空にできない | | |
@@ -291,7 +292,7 @@ python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUM
 
 `publish_pr_artifact: true` のとき、`write-artifact` は先にローカル JSON を保存してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` を `gh api` で呼び出し、下に書くレポートを公開する。公開に失敗してもローカル証跡は削除せず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。
 
-レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、結果、今の本番への影響、リリース前に確かめること、この PR でできるようになること（例 1 つ）、指摘（マージを止めるものが先）、過去の指摘（番号順にすべて、今回見た状態つき）を載せる。最初の行で過去の指摘を状態ごとに数え、マージを止めるものが残っているか確かめていなければ、そのことも書く。例外の動き、再現、決めごと（誰が決めたかで分ける）、確かめたことと確かめていないこと、今回と過去の検証の記録は、折りたたむ。
+レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、結果、今の本番への影響、リリース前に確かめること、設計どおりでも利用者のお金に損が出る動き（最大 2 行）、この PR でできるようになること（例 1 つ）、指摘（マージを止めるものが先）、過去の指摘（番号順にすべて、今回見た状態つき）を載せる。最初の行で過去の指摘を状態ごとに数え、マージを止めるものが残っているか確かめていなければ、そのことも書く。お金の行は、`spec.exceptions` のうち `money_loss` がある行の先頭 2 つで、ほかにもあれば表に何件あるかを書く。指摘ではないので、判定にも件数にも入れない。`verification-triage` を指す文は、残っている指摘があるときだけ書く。crazy-diamond が仕分けを公開するのは、そのときだけのため。crazy-diamond も入っていれば、エージェントは `write-artifact` の後に [`publish-triage`](../crazy-diamond/README.ja.md#公開するレポート) を動かし、同じコミットに仕分けも出す。例外の動き、再現、決めごと（誰が決めたかで分ける）、確かめたことと確かめていないこと、今回と過去の検証の記録は、折りたたむ。
 
 ## Automation を有効にする
 

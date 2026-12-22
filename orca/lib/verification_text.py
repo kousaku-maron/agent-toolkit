@@ -22,8 +22,11 @@ from verification_artifacts import (
     last_status,
     parse_iso_timestamp,
     said_about,
+    standing_findings,
 )
 
+MAX_MONEY_LINES = 2
+HAPPENS_BASES = ("fact", "guess", "not_checked")
 SOURCE_KINDS = ("owner", "design", "external", "ai", "unknown")
 
 _SOURCE = {
@@ -65,6 +68,8 @@ _SKILL = {
     "blast-radius": "blast-radius（ほかへの影響を探す検証）",
     "thermos": "thermos（コード全体の厳しいレビュー）",
 }
+_EXCEPTIONS = "うまくいかないときの動き"
+_HAPPENS_BASIS = {"fact": "確かめた事実", "guess": "推測", "not_checked": "確かめていない"}
 _REVIEW_MODE = {"full": "PR 全体", "incremental": "前回からの差分"}
 _DISPOSITION = {
     "fixed": "直した",
@@ -76,10 +81,11 @@ _DISPOSITION = {
 _WAITING = "オーナーの判断待ち"
 _UNRECORDED = "答えた後の記録がまだない"
 _MOOT = "聞く必要がなくなった"
+_NO_RECORD = "扱いの記録がない"
 _DECIDED = tuple(_DISPOSITION[key] for key in ("fixed", "wontfix", "false_positive"))
 _NOT_TRIAGED = _DISPOSITION["not_triaged"]
 # In the order the triage counts them.
-_STATES = (*_DECIDED, _WAITING, _UNRECORDED, _MOOT, _NOT_TRIAGED)
+_STATES = (*_DECIDED, _WAITING, _UNRECORDED, _MOOT, _NOT_TRIAGED, _NO_RECORD)
 _AI, _OWNER = "AI の判断", "オーナーの判断"
 
 _DETAILS_RE = re.compile(r"<details>.*?</details>", re.S)
@@ -258,8 +264,19 @@ def _behavior_lines(spec):
     if spec["note"]:
         lines += [_line(spec["note"]), ""]
     if spec["exceptions"]:
-        lines += _details(f"うまくいかないときの動き（{len(spec['exceptions'])}件）", _step_table(spec["exceptions"]))
+        rows = [{**row, "what": f"{row['what']}<br>（利用者のお金に損が出る）"} if row.get("money_loss") else row
+                for row in spec["exceptions"]]
+        lines += _details(f"{_EXCEPTIONS}（{len(rows)}件）", _step_table(rows))
     return lines
+
+
+def _money_lines(spec):
+    """What costs users money by design, so no finding says it: the first rows of the table that do."""
+    losses = [row["money_loss"] for row in spec["exceptions"] if row.get("money_loss")]
+    shown = [f"- **利用者のお金に損が出る動き（設計どおり）**: {_line(loss)}" for loss in losses[:MAX_MONEY_LINES]]
+    if len(losses) > MAX_MONEY_LINES:
+        shown[-1] += f"（ほか {len(losses) - MAX_MONEY_LINES} 件は、下の「{_EXCEPTIONS}」の表にある）"
+    return [*shown, ""] if shown else []
 
 
 def _with_note(text, note):
@@ -356,11 +373,11 @@ def _effect(finding):
     return "マージを止める指摘" if finding.get("severity") == "blocking" else "マージを止めない指摘"
 
 
-def _past_lines(past, decisions, skills_run):
+def _past_lines(past, decisions, skills_run, triaged):
     if not past:
         return []
-    lines = [f"## 過去の指摘（{len(past)}件）", "",
-             "前の検証で見つけて、今回の指摘には載っていないもの。どう扱ったかと誰の判断かは「指摘の仕分け」にある。", ""]
+    where = "どう扱ったかと誰の判断かは「指摘の仕分け」にある。" if triaged else ""
+    lines = [f"## 過去の指摘（{len(past)}件）", "", f"前の検証で見つけて、今回の指摘には載っていないもの。{where}", ""]
     for p in past:
         first, newest = _effect(p.found.first), _effect(p.found.finding)
         later = f"その後の検証では、{newest}になった。" if newest != first else ""
@@ -437,9 +454,10 @@ def render_verification_report(artifact, history=()):
     ]
     if artifact["before_release"]:
         lines += [f"**リリース前に人が確かめること**: {_line(artifact['before_release'])}", ""]
+    lines += _money_lines(artifact["spec"])
     lines += _behavior_lines(artifact["spec"])
     lines += _findings_lines(findings, by_id)
-    lines += _past_lines(past, by_id, artifact["skills_run"])
+    lines += _past_lines(past, by_id, artifact["skills_run"], bool(standing_findings(artifact, earlier)))
     by_number = sorted([*((p.name, p.entry) for p in past), *findings], key=lambda named: (len(named[0]), named[0]))
     lines += _decisions_lines(decisions, by_number)
     lines += _checked_lines(artifact)
@@ -500,8 +518,11 @@ def _question_background(question, context):
 
 def _question_lines(question, context, level, intro=(), background=True):
     """One question: what the owner needs to choose, then the background, folded."""
-    lines = [f"{'#' * level} {_safe(ask_line(question))}", "", *intro, *_bullets(question["premise"]),
-             "**起きること**", ""]
+    lines = [f"{'#' * level} {_safe(ask_line(question))}", "", *intro, *_bullets(question["premise"])]
+    happens = question.get("happens")
+    if happens:
+        lines += [f"**実際に起きるか（{_HAPPENS_BASIS[happens['basis']]}）**: {_line(happens['text'])}", ""]
+    lines += ["**起きること**", ""]
     for example in question["examples"][1:]:
         lines += [_line(example["title"]), "", *_bullets([f"{s['when']}: {s['what']}" for s in example["steps"]])]
     if context["production_impact"]:
@@ -647,12 +668,13 @@ def _earlier_lines(entries, latest, questions, name):
     return lines
 
 
-def render_verification_triage(repo, pr_number, title, entries, questions, label_of):
+def render_verification_triage(repo, pr_number, title, entries, questions, label_of, past=()):
     """The verification-triage of one PR.
 
     entries are its triage records, newest first. questions is [(question, context)], newest first, each question as
     verifier_questions.fold returns it. label_of(fingerprint, target_sha) gives {"number", "file", "line", "summary", "title"}
     of the finding, as the artifact of target_sha has it if that is saved, or None when no artifact has the finding.
+    past are the fingerprints of the past findings of the newest artifact, which may have no record.
     """
     latest = {}
     for entry in entries:
@@ -662,9 +684,9 @@ def render_verification_triage(repo, pr_number, title, entries, questions, label
 
     def label_now(fingerprint):
         return label_of(fingerprint, latest[fingerprint]["target_sha"] if fingerprint in latest
-                        else asked_sha[fingerprint])
+                        else asked_sha.get(fingerprint, ""))
 
-    states = _finding_states(latest, questions)
+    states = {**dict.fromkeys(past, _NO_RECORD), **_finding_states(latest, questions)}
     labels = {fp: label_now(fp) for fp in states}
     order = sorted(states, key=lambda fp: (labels[fp] is None, labels[fp]["number"] if labels[fp] else 0))
     states = {fp: states[fp] for fp in order}
@@ -708,6 +730,9 @@ def render_verification_triage(repo, pr_number, title, entries, questions, label
         elif state == _NOT_TRIAGED:
             lines += [f"## {headings[fingerprint]}", "", f"**{state}**", "",
                       "AI が指摘に対応できる回数の上限に先に達したので、AI はこの指摘をまだ見ていない。", ""]
+        elif state == _NO_RECORD:
+            lines += [f"## {headings[fingerprint]}", "", f"**{state}**", "",
+                      "直すか見送るかを、誰かが決めた記録がない。今どうなっているかは、検証レポートにある。", ""]
     places = _place_lines(names, latest, labels)
     if places:
         lines += _details("場所", places)

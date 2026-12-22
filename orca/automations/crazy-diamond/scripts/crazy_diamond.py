@@ -29,6 +29,7 @@ from verification_artifacts import (  # noqa: E402
     finding_title,
     list_pr_artifacts,
     parse_iso_timestamp,
+    past_findings,
     said_about,
 )
 from worker_model import (  # noqa: E402
@@ -946,6 +947,7 @@ class VerifiedPr:
     title: str = ""
     numbers: dict = dataclasses.field(default_factory=dict)  # fingerprint -> number, as the verification-report has it
     labels: dict = dataclasses.field(default_factory=dict)   # (target_sha, fingerprint) and fingerprint -> label
+    past: tuple = ()                                         # the past findings of the newest artifact, as fingerprints
 
     def label_of(self, fingerprint, target_sha):
         return self.labels.get((target_sha.lower(), fingerprint)) or self.labels.get(fingerprint)
@@ -969,7 +971,8 @@ def read_verified_pr(artifacts_dir, repo, pr_number):
                      "title": finding_title(said[fingerprint])}
             if label["file"] or label["summary"]:
                 labels[artifact["target_sha"].lower(), fingerprint] = labels[fingerprint] = label
-    return VerifiedPr(titles[0] if titles else "", numbers, labels)
+    past = tuple(e["fingerprint"] for a in artifacts[:1] for e in past_findings(a) if isinstance(e.get("fingerprint"), str))
+    return VerifiedPr(titles[0] if titles else "", numbers, labels, past)
 
 
 def question_context(artifacts_dir, question, numbers):
@@ -988,21 +991,25 @@ def question_context(artifacts_dir, question, numbers):
     }
 
 
-def publish_verification_triage(entries, questions, written, artifacts_dir, timeout=30):
-    """Publishes the report of the PR of written, the triage entry or question that changed it, out of every entry
-    and question. Returns None, or the error it warned about."""
-    repo, pr_number = written["repo"], written["pr_number"]
-
+def render_verification_triage(entries, questions, artifacts_dir, repo, pr_number):
+    """The report of the PR out of every entry and question."""
     def of_pr(items):
         return [item for item in items if item["repo"] == repo and item["pr_number"] == pr_number]
 
     verified = read_verified_pr(artifacts_dir, repo, pr_number)
     newest_first = [e for _, e in sorted(enumerate(of_pr(entries)), key=_triage_sort_key, reverse=True)]
-    markdown = verification_text.render_verification_triage(
+    return verification_text.render_verification_triage(
         repo, pr_number, verified.title, newest_first,
         [(q, question_context(artifacts_dir, q, verified.numbers)) for q in reversed(of_pr(questions))],
-        verified.label_of,
+        verified.label_of, verified.past,
     )
+
+
+def publish_verification_triage(entries, questions, written, artifacts_dir):
+    """Publishes the report of the PR of written, the triage entry or question that changed it, out of every entry
+    and question. Returns None, or the error it warned about."""
+    repo, pr_number = written["repo"], written["pr_number"]
+    markdown = render_verification_triage(entries, questions, artifacts_dir, repo, pr_number)
     try:
         publish_pr_artifact(
             repo,
@@ -1010,7 +1017,6 @@ def publish_verification_triage(entries, questions, written, artifacts_dir, time
             PR_ARTIFACT_IDENTIFIER,
             markdown,
             commit_oid=select_triage_commit_oid(written),
-            timeout=timeout,
         )
     except PrArtifactError as e:
         print(f"warning: failed to publish PR artifact: {e}", file=sys.stderr)
@@ -1255,6 +1261,7 @@ FILE_NAMES = {
     "stop": "stop.json",
     "verifier_triage": "verifier-triage.jsonl",
     "verifier_questions": "verifier-questions.jsonl",
+    "triage_reports": "triage-reports.json",
 }
 FILES = tuple(FILE_NAMES)
 

@@ -121,7 +121,7 @@ _ARTIFACT_KEYS = {
 }
 _SPEC_KEYS = {"purpose", "example", "note", "exceptions", "decisions"}
 _EXAMPLE_KEYS = {"situation", "steps"}
-_EXCEPTION_KEYS = {"when", "what"}
+_EXCEPTION_KEYS = {"when", "what", "money_loss"}
 _DECISION_KEYS = {"id", "topic", "summary", "value", "reason", "source"}
 _SOURCE_KEYS = {"kind", "ref", "url", "date"}
 _CHECKED_KEYS = {"by", "text"}
@@ -150,6 +150,7 @@ TEXT_LIMITS = {
     "spec.example.situation": (60, "spec.exceptions"),
     "spec.example.steps[]": (60, "spec.exceptions"),
     "spec.note": (80, "spec.exceptions"),
+    "spec.exceptions[].money_loss": (90, "what"),
     "spec.decisions[].summary": (60, "value and reason"),
     "findings[].summary": (50, "failure_path"),
     "findings[].title": (50, "failure_path"),
@@ -1008,7 +1009,11 @@ def _normalize_spec(raw, where, problems):
     for idx, item in enumerate(_require_list(raw.get("exceptions"), f"{where}.exceptions")):
         at = f"{where}.exceptions[{idx}]"
         _require_object(item, at, _EXCEPTION_KEYS)
-        exceptions.append({key: _require_text(item.get(key), f"{at}.{key}") for key in ("when", "what")})
+        money_loss = _require_key(item, "money_loss", f"{at}.money_loss")
+        exceptions.append({
+            **{key: _require_text(item.get(key), f"{at}.{key}") for key in ("when", "what")},
+            "money_loss": _short_line_or_null(money_loss, f"{at}.money_loss", problems),
+        })
 
     decisions, seen_ids = [], set()
     for idx, decision in enumerate(_require_list(raw.get("decisions"), f"{where}.decisions")):

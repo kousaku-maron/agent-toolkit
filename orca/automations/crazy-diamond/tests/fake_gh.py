@@ -4,6 +4,8 @@
 Supports:
   - `gh api graphql -f query=... [-f q=...]`
   - `gh api --method PUT /repos/<owner>/<repo>/pulls/<number>/artifacts/<identifier> --input -`
+  - `gh api "/repos/<owner>/<repo>/pulls/<number>/artifacts?commit_oid=<sha>&per_page=100"`, which lists the artifacts
+    the PUT calls in the log published and did not fail
 
     FAKE_GH_FIXTURE=fixture.json FAKE_GH_LOG=calls.jsonl gh api graphql -f query=... -f q=...
 
@@ -31,13 +33,14 @@ def main(argv):
     query = fields.get("query", "")
     log_entry = {"argv": argv[:2], "search": "search(" in query, "q": fields.get("q"),
                  "teams": "team(slug" in query}
+    fail = fx.get("fail") or (fx.get("fail_put") if "PUT" in argv else None)
     if raw_stdin is not None:
         log_entry["full_argv"] = argv
+        log_entry["failed"] = bool(fail)
         log_entry["stdin"] = raw_stdin
     with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as f:
         f.write(json.dumps(log_entry) + "\n")
 
-    fail = fx.get("fail") or (fx.get("fail_put") if "PUT" in argv else None)
     if fail:
         sys.stdout.write(fail.get("stdout", ""))
         sys.stderr.write(fail.get("stderr", ""))
@@ -57,6 +60,18 @@ def main(argv):
                     "type": payload.get("type"),
                 }))
                 return 0
+
+    listed = re.fullmatch(r"(/repos/[^/]+/[^/]+/pulls/\d+/artifacts)\?commit_oid=([0-9a-f]+)&per_page=100", argv[-1])
+    if argv[:1] == ["api"] and listed:
+        there = {}
+        with open(os.environ["FAKE_GH_LOG"], encoding="utf-8") as f:
+            for call in map(json.loads, f):
+                endpoint, _, name = next((a for a in call.get("full_argv", []) if a.startswith("/repos/")), "").rpartition("/")
+                if endpoint == listed[1] and not call["failed"]:
+                    there[name, json.loads(call["stdin"]).get("commit_oid")] = json.loads(call["stdin"])["body"]
+        print(json.dumps([{"name": name, "commit_oid": oid, "body": body} for (name, oid), body in there.items()
+                          if oid == listed[2]]))
+        return 0
 
     if argv[:2] != ["api", "graphql"]:
         print(f"fake gh: unsupported {argv}", file=sys.stderr)

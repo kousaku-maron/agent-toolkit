@@ -3,9 +3,14 @@ answer-question, and list-questions, and what they put in the verification-triag
 """
 import json
 import os
+import sys
+from unittest import mock
 
 import test_crazy_diamond as base
 from test_crazy_diamond import OTHER_REPO, REPO, pr_node
+
+sys.path.insert(0, base.SCRIPTS)
+import standing_triage  # noqa: E402
 
 SHA1, SHA2, SHA3 = "1" * 40, "2" * 40, "3" * 40
 PUSHED = "c" * 40
@@ -28,6 +33,7 @@ def question(*summaries, **changes):
     """A question about these findings that passes every check."""
     return {
         "ask": "空のカートの注文は、どう断りますか？",
+        "happens": {"basis": "fact", "text": "起きます。空のまま注文を押すと、毎回エラー画面になりました。"},
         "premise": ["空のカートでは注文できないと決まっている。"],
         "decision_ids": [],
         "changeable": "断り方はまだ決まっていないので、選べる。",
@@ -193,6 +199,14 @@ class QuestionTests(base.BotHome):
             ({"ask": "どうする\nか？"}, "one line"),
             ({"ask": "決めてください。"}, "question mark"),
             ({"ask": "あ" * 132 + "？"}, "under 133 characters, got 133"),
+            ({"happens": "起きます。"}, "questions[0].happens: must be an object"),
+            ({"happens": {"text": "起きます。"}}, "questions[0].happens: missing key(s): basis"),
+            ({"happens": {"basis": "fact"}}, "questions[0].happens: missing key(s): text"),
+            ({"happens": {"basis": "maybe", "text": "a"}}, "happens.basis: must be one of fact, guess, not_checked"),
+            ({"happens": {"basis": ["fact"], "text": "a"}}, "questions[0].happens.basis"),
+            ({"happens": {"basis": "guess", "text": " "}}, "questions[0].happens.text"),
+            ({"happens": {"basis": "guess", "text": "a\nb"}}, "questions[0].happens.text: must be one line"),
+            ({"happens": {"basis": "guess", "text": "あ" * 133}}, "happens.text: must be under 133 characters, got 133"),
             ({"premise": []}, "questions[0].premise"),
             ({"premise": ["a", "b", "c"]}, "questions[0].premise"),
             ({"premise": [" "]}, "questions[0].premise[0]"),
@@ -224,8 +238,9 @@ class QuestionTests(base.BotHome):
             with self.subTest(changes):
                 r = self.round([{**good, **changes}], [record(RENAME)], code=2)
                 self.assertIn(message, r.stderr)
-        without_premise = {k: v for k, v in good.items() if k != "premise"}
-        self.assertIn("missing key(s): premise", self.round([without_premise], [record(RENAME)], code=2).stderr)
+        for key in ("premise", "happens"):
+            without = {k: v for k, v in good.items() if k != key}
+            self.assertIn(f"missing key(s): {key}", self.round([without], [record(RENAME)], code=2).stderr)
         r = self.round([{**good, "premise": ["あ" * 2000]}], [record(RENAME)], code=2)
         self.assertRegex(r.stderr, r"would read \d{4} characters .* limit is 2000; move text to background or details")
         self.assertEqual(self.logs(), [None, None])
@@ -375,10 +390,215 @@ class QuestionTests(base.BotHome):
             "--ask", "Q1. 空のカートの注文は、どう断りますか？", *labels,
             "--ask", "Q2. 計算を 1 か所にまとめますか?", *labels,
         ]})
-        parts = ["Q1. 空のカートの注文は", "[#1 注文を \\[作る\\]](https://github.com/", SPEC["purpose"], "空のカートでは注文できない", "エラー画面になる", "まだ公開していない。",
+        parts = ["Q1. 空のカートの注文は", "[#1 注文を \\[作る\\]](https://github.com/", SPEC["purpose"], "空のカートでは注文できない",
+                 "**実際に起きるか（確かめた事実）**: 起きます。空のまま", "**起きること**", "まだ公開していない。",
                  "A. ボタンを押せなくする", "おすすめは B", "<details>", "商品が 1 つあるカート", "折りたたむ背景",
                  "[注文の仕様](https://example.com/spec)", f"指摘1. {CRASH}（`src/cart.py:1`）", "</details>", "Q2. 計算を"]
         self.assertEqual(sorted(parts, key=comment.index), parts)
+
+    def test_a_question_asked_before_happens_existed_stays_open_and_readable(self):
+        self.verify(SHA1, (SPLIT, "suggestion"))
+        self.round([question(SPLIT)])
+        self.edit_log("verifier-questions.jsonl", lambda line: line.pop("happens"))
+        r = self.state_py("list-questions")
+        self.assertEqual((r.stderr, self.states()), ("", {"Q1": "open"}))
+        comment = self.needs_you()[1]
+        self.assertIn("**起きること**", comment)
+        self.assertNotIn("実際に起きるか", comment)
+        self.assert_quiet()
+
+    # ------------------------------------------------------------ the report on a commit without new findings
+
+    def past(self, summary, status, **fields):
+        return {"fingerprint": fp(summary), "status": status, "title": summary,
+                "checked_by": None if status == "not_checked" else "verifier", **fields}
+
+    def verify_later(self, sha, day, *past, findings=(), **fields):
+        self.verify(sha, *findings, past_findings=list(past), created_at=f"2026-12-{day}T10:00:00Z", **fields)
+
+    def publish_triage(self, code=0):
+        return json.loads(self.state_py("publish-triage", "--repo", REPO, "--pr", "1", code=code).stdout)
+
+    def on(self, sha):
+        return [r["body"] for r in self.reports() if r["commit_oid"] == sha]
+
+    def decline(self, *more):
+        """SHA1 has a suggestion a worker declined, and the ones in more, which nobody recorded."""
+        self.verify(SHA1, (SPLIT, "suggestion"), *more)
+        self.round(records=[record(SPLIT, "wontfix", reason="まとめると、別の画面も直すことになる。")],
+                   not_landed=[fp(summary) for summary, _ in more])
+
+    def test_a_standing_finding_gets_the_report_on_a_commit_without_new_ones(self):
+        self.decline((RENAME, "suggestion"))
+        self.verify_later(SHA2, 21, self.past(SPLIT, "remains"), self.past(RENAME, "resolved"))
+        self.assert_quiet()
+        [body] = self.on(SHA2)
+        self.assertIn("**決めてほしいこと: なし。** 指摘 2 件のうち、見送り 1 件（指摘1）、扱いの記録がない 1 件（指摘2）。", body)
+        self.assertIn(f"## 指摘1. {SPLIT}\n\n**見送り**（AI の判断）\n\nまとめると、別の画面も直すことになる。\n", body)
+        self.assertIn(f"## 指摘2. {RENAME}\n\n**扱いの記録がない**\n", body)
+        self.assertEqual(len(self.triage()), 1)
+
+        # Running it again asks GitHub nothing and publishes nothing.
+        before = len(self.calls())
+        self.assert_quiet()
+        self.assertEqual([c["argv"][1] for c in self.calls()[before:]], ["graphql"])
+        self.assertEqual(self.publish_triage()["result"], "current")
+        self.assertEqual(len(self.on(SHA2)), 1)
+
+        # A record made later is published on the commit it is about, and the head gets it too.
+        self.record_as_owner(RENAME, "fixed")
+        self.assert_quiet()
+        self.assertEqual(len(self.on(SHA2)), 2)
+        self.assertIn(f"## 指摘2. {RENAME}\n\n**直した**（オーナーの判断", self.on(SHA2)[-1])
+
+    def test_the_report_github_has_is_not_replaced_by_the_same_one(self):
+        self.decline()
+        self.verify_later(SHA2, 21, self.past(SPLIT, "remains"))
+        self.assertEqual(self.publish_triage(), {"result": "published", "target_sha": SHA2,
+                                                 "why": f"the report on {SHA2} says all the logs do"})
+        os.remove(os.path.join(self.state, "triage-reports.json"))
+        self.assertEqual(self.publish_triage()["result"], "current")
+        self.assertEqual(len(self.on(SHA2)), 1)
+
+    def test_a_record_made_while_the_report_is_on_its_way_is_not_lost(self):
+        self.decline()
+        self.verify_later(SHA2, 21, self.past(SPLIT, "remains"))
+        bodies = []
+
+        def slow_put(repo, pr_number, identifier, body, **kwargs):
+            if not bodies:
+                self.record_as_owner(SPLIT, "false_positive")
+                self.verify_later(SHA3, 22, self.past(SPLIT, "remains"))
+            bodies.append(body)
+
+        state = standing_triage.crazy_diamond.State(self.state)
+        with mock.patch.object(standing_triage, "publish_pr_artifact", slow_put), \
+                mock.patch.object(standing_triage, "read_pr_artifact", lambda *a, **k: bodies[-1] if bodies else None):
+            result, _ = standing_triage.publish(state, os.path.join(self.home, ARTIFACTS), REPO, 1, SHA2, seconds=9)
+        self.assertEqual((result, len(bodies)), ("published", 2))
+        self.assertIn("**誤検知**（オーナーの判断）", bodies[-1])
+
+    def test_a_slow_report_of_a_record_command_does_not_stay_over_a_newer_one(self):
+        self.decline()
+        self.verify_later(SHA2, 21, self.past(SPLIT, "remains"))
+        self.assert_quiet()
+        [newest] = self.on(SHA2)
+        for repair in (self.assert_quiet, self.publish_triage):
+            # The older report lands last, and then its command ends.
+            standing_triage.record_command_published(standing_triage.crazy_diamond.State(self.state), REPO, 1)
+            with open(self.log, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"argv": [], "failed": False, "full_argv": [f"/repos/{REPO}/pulls/1/artifacts/verification-triage"],
+                                    "stdin": json.dumps({"commit_oid": SHA2, "body": "older"})}) + "\n")
+            repair()
+            self.assertEqual(self.on(SHA2)[-2:], ["older", newest])
+
+        # Every record command says that it published.
+        remembered = self.state_file("triage-reports.json")
+        self.record_as_owner(SPLIT, "wontfix")
+        self.assertNotEqual(self.state_file("triage-reports.json"), remembered)
+
+    def test_by_hand_github_is_asked_whatever_is_remembered(self):
+        self.decline()
+        self.verify_later(SHA2, 21, self.past(SPLIT, "remains"))
+        self.assert_quiet()
+        os.remove(self.log)
+        self.assertEqual((self.publish_triage()["result"], len(self.on(SHA2))), ("published", 1))
+
+    def test_all_calls_of_a_run_share_its_seconds(self):
+        self.decline()
+        self.verify_later(SHA2, 21, self.past(SPLIT, "remains"))
+        clock, given = [0.0], []
+
+        def slow(*args, timeout, **kwargs):
+            given.append(timeout)
+            clock[0] += min(timeout, 6)
+
+        state = standing_triage.crazy_diamond.State(self.state)
+        with mock.patch.object(standing_triage, "publish_pr_artifact", slow), \
+                mock.patch.object(standing_triage, "read_pr_artifact", slow), \
+                mock.patch.object(standing_triage.time, "monotonic", lambda: clock[0]):
+            for seconds in (10, 5):
+                result, _ = standing_triage.publish(
+                    state, os.path.join(self.home, ARTIFACTS), REPO, 1, SHA2, seconds, ask_github=True)
+        self.assertEqual((given, result), ([10, 4, 5], "failed"))
+
+    def test_a_run_with_an_event_for_another_pr_publishes_too(self):
+        self.decline()
+        self.assert_quiet()
+        self.verify_later(SHA2, 21, self.past(SPLIT, "remains"))
+        self.set_prs(pr_node(1, sha=SHA2), pr_node(2, mergeable="CONFLICTING"))
+        self.assertEqual([e["pr"]["number"] for e in self.events()], [2])
+        self.assertEqual(len(self.on(SHA2)), 1)
+        self.set_prs(pr_node(2, mergeable="CONFLICTING"))
+        self.assert_quiet()
+        self.assertEqual(self.state_file("triage-reports.json"), {"prs": {}})
+
+    def test_a_commit_the_record_commands_published_is_left_as_it_is(self):
+        self.decline()
+        os.remove(self.log)
+        os.remove(os.path.join(self.state, "triage-reports.json"))  # recorded before the file existed
+        self.assert_quiet()
+        self.assertEqual(self.reports(), [])
+
+    def test_a_question_whose_report_failed_can_be_published_later(self):
+        self.verify(SHA1, (CRASH, "blocking"))
+        self.write_fixture(dict(self.fx, fail_put={"exit": 1, "stderr": "HTTP 503"}))
+        self.round([question(CRASH)])
+        self.write_fixture(dict(self.fx, fail_put=None))
+        self.assertEqual((self.publish_triage()["result"], len(self.on(SHA1))), ("published", 2))
+
+    def test_a_commit_where_nothing_stands_gets_no_report(self):
+        self.decline()
+        self.verify_later(SHA2, 21, self.past(SPLIT, "resolved"))
+        self.assert_quiet()
+        self.assertEqual(self.publish_triage()["why"], "no finding still stands")
+        self.verify_later(SHA3, 22, self.past(SPLIT, "not_checked"))
+        self.assert_quiet()
+        self.assertEqual(self.publish_triage()["why"], "no finding still stands")
+        self.assertEqual((self.on(SHA2), self.on(SHA3)), ([], []))
+
+    def test_a_finding_nobody_checked_or_a_declined_one_raised_again_still_stands(self):
+        self.decline()
+        self.verify_later(SHA2, 21, self.past(SPLIT, "not_checked"))
+        self.assert_quiet()
+        self.verify_later(SHA3, 22, findings=[(SPLIT, "suggestion")])
+        self.assert_quiet()
+        self.assertEqual((len(self.on(SHA2)), len(self.on(SHA3))), (1, 1))
+
+    def test_a_commit_with_a_finding_for_a_worker_waits_for_its_round(self):
+        self.decline()
+        self.verify_later(SHA2, 21, self.past(SPLIT, "remains"), findings=[(CRASH, "blocking")])
+        [ev] = self.events()
+        self.assertEqual(ev["kind"], "verifier")
+        self.assertIn("1 finding(s) wait for a worker", self.publish_triage()["why"])
+        self.assertEqual(self.on(SHA2), [])
+
+    def test_only_the_newest_verified_commit_gets_the_report(self):
+        self.decline()
+        self.verify_later(SHA3, 22, self.past(SPLIT, "remains"))
+        self.verify_later(SHA2, 21, self.past(SPLIT, "remains"))
+        self.assert_quiet()
+        self.assertEqual(self.on(SHA2), [])
+        self.assertEqual(self.publish_triage()["target_sha"], SHA3)
+
+    def test_the_standing_report_follows_the_config_and_a_failure_is_tried_again(self):
+        self.decline()
+        self.verify_later(SHA2, 21, self.past(SPLIT, "remains"))
+        for extra in ({}, {"publish_pr_artifact": "true", "exclude": {"branches": ["*"]}},
+                      {"publish_pr_artifact": "true", "actions": {"verifier": "ignore"}}):
+            self.configure(**extra)
+            self.assert_quiet()
+        self.assertEqual(self.on(SHA2), [])
+        self.configure()
+        self.assertEqual(self.publish_triage(), {
+            "result": "nothing", "why": "the config lacks publish_pr_artifact: true or verifier_artifacts_dir"})
+        self.configure(publish_pr_artifact="true")
+        self.write_fixture(dict(self.fx, fail_put={"exit": 1, "stderr": "HTTP 503"}))
+        self.assertIn("HTTP 503", self.publish_triage(code=1)["why"])
+        self.write_fixture(dict(self.fx, fail_put=None))
+        self.assertEqual(self.publish_triage()["result"], "published")
+        self.assertEqual(json.loads(self.state_py("publish-triage", "--repo", REPO, "--pr", "9").stdout)["result"], "nothing")
+        self.state_py("publish-triage", "--repo", REPO, code=2)
 
     # ------------------------------------------------------------ the report and the answer
 

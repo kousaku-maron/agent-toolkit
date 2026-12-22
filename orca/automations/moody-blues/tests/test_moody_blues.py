@@ -1413,7 +1413,8 @@ class PrecheckAndStateTests(unittest.TestCase):
             spec=make_spec(
                 example={"situation": "A file has 3 lines", "steps": ["Upload it", "See 2 records"]},
                 note="The original file is kept.",
-                exceptions=[{"when": "The file is not text", "what": "The upload is refused"}],
+                exceptions=[{"when": "The file is not text", "what": "The upload is refused", "money_loss": None},
+                            {"when": "A file is sent twice", "what": "Both are billed", "money_loss": "Billed twice."}],
                 decisions=[
                     make_decision(id="D1", source={
                         "kind": "owner", "ref": "Review comment", "url": "https://example.com/c/1", "date": "2026-02-28",
@@ -1457,8 +1458,8 @@ class PrecheckAndStateTests(unittest.TestCase):
             *((f"spec.{key}:", make_artifact(spec=without(make_spec(), key)))
               for key in ("purpose", "example", "note", "exceptions", "decisions")),
             *((f"spec.exceptions[0].{key}:",
-               make_artifact(spec=make_spec(exceptions=[without({"when": "a", "what": "b"}, key)])))
-              for key in ("when", "what")),
+               make_artifact(spec=make_spec(exceptions=[without({"when": "a", "what": "b", "money_loss": None}, key)])))
+              for key in ("when", "what", "money_loss")),
             *((f"spec.example.{key}:",
                make_artifact(spec=make_spec(example=without({"situation": "a", "steps": ["b"]}, key))))
               for key in ("situation", "steps")),
@@ -1519,6 +1520,7 @@ class PrecheckAndStateTests(unittest.TestCase):
             "spec.example.situation": lambda: spec(example={"situation": text, "steps": ["a"]}),
             "spec.example.steps[1]": lambda: spec(example={"situation": "a", "steps": ["a", text]}),
             "spec.note": lambda: spec(note=text),
+            "spec.exceptions[0].money_loss": lambda: spec(exceptions=[{"when": "a", "what": "b", "money_loss": text}]),
             "spec.decisions[0].summary": lambda: spec(decisions=[make_decision(summary=text)]),
         }[field]()
 
@@ -1530,6 +1532,7 @@ class PrecheckAndStateTests(unittest.TestCase):
             ("spec.example.situation", 60, "spec.exceptions"),
             ("spec.example.steps[1]", 60, "spec.exceptions"),
             ("spec.note", 80, "spec.exceptions"),
+            ("spec.exceptions[0].money_loss", 90, "what"),
             ("spec.decisions[0].summary", 60, "value and reason"),
             ("findings[0].summary", 50, "failure_path"),
             ("findings[0].situation", 90, "failure_path"),

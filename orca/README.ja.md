@@ -144,7 +144,7 @@ publish_pr_artifact(
 )
 ```
 
-`repo`（`.`/`..` を含まない `OWNER/REPO`）、`pr_number`（正の `int`、`bool` 不可）、`identifier`（`^[A-Za-z0-9._-]+$`、`.`/`..` 不可、ASCII 数字のみ不可）、非空の `body`、任意の `commit_oid`（7〜64 桁の hex を小文字化し、`None` のときはペイロードから省略）を検証する。`gh api --method PUT /repos/{owner}/{repo}/pulls/{pull_number}/artifacts/{identifier} --input -` に標準入力で `{"type": "generic", "body": ...}` を渡し、検証エラー・非 0 終了・タイムアウト・バイナリ不在時は `PrArtifactError` を送出する。Markdown 表のセルをエスケープする `escape_md_cell` も提供する。2 つのレポートの日本語の文は `orca/lib/verification_text.py` にある。`orca/lib/verification_artifacts.py` は、保存した検証の証跡を読み、指摘に両方で同じ番号を付ける。`moody-blues`（`verification-report`）と `crazy-diamond`（`verification-triage`）は `publish_pr_artifact: true` のときだけこれを呼ぶ。
+`repo`（`.`/`..` を含まない `OWNER/REPO`）、`pr_number`（正の `int`、`bool` 不可）、`identifier`（`^[A-Za-z0-9._-]+$`、`.`/`..` 不可、ASCII 数字のみ不可）、非空の `body`、任意の `commit_oid`（7〜64 桁の hex を小文字化し、`None` のときはペイロードから省略）を検証する。`gh api --method PUT /repos/{owner}/{repo}/pulls/{pull_number}/artifacts/{identifier} --input -` に標準入力で `{"type": "generic", "body": ...}` を渡し、検証エラー・非 0 終了・タイムアウト・バイナリ不在時は `PrArtifactError` を送出する。`read_pr_artifact(repo, pr_number, identifier, commit_oid)` は、そのコミットに公開した本文を返し、なければ `None` を返す。Markdown 表のセルをエスケープする `escape_md_cell` も提供する。2 つのレポートの日本語の文は `orca/lib/verification_text.py` にある。`orca/lib/verification_artifacts.py` は、保存した検証の証跡を読み、指摘に両方で同じ番号を付ける。`moody-blues`（`verification-report`）と `crazy-diamond`（`verification-triage`）は `publish_pr_artifact: true` のときだけこれを呼ぶ。
 
 ## Bot 設定 API
 

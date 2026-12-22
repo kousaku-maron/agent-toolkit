@@ -138,6 +138,7 @@ The owner decides from the question alone, often without having read the PR. Wri
 ```json
 {
   "ask": "When every retry fails, does the order stay open or get canceled?",
+  "happens": {"basis": "guess", "text": "Probably a few times a month: when a card has expired. Nobody has counted it."},
   "premise": ["An order whose payment fails is retried every 6 hours, 4 times."],
   "decision_ids": ["S1", "S3"],
   "changeable": "Both numbers are the team's own choice, not a limit of the payment service. The owner set the 4 tries on 2026-12-01.",
@@ -156,9 +157,15 @@ The owner decides from the question alone, often without having read the PR. Wri
 }
 ```
 
-Write the visible fields as `reason` above: one thing in one sentence, in the words of someone who uses the product. The owner first sees `ask`, `premise`, the examples after the first, the production impact from the artifact, `common_spec`, the options table, and `recommend_reason`. The rest is folded below. `record-round` refuses a question whose visible part is longer than 2,000 characters, so keep the steps short and move what the choice does not need to `background` or `details`.
+Write the visible fields as `reason` above: one thing in one sentence, in the words of someone who uses the product. The owner first sees `ask`, `premise`, `happens`, the examples after the first, the production impact from the artifact, `common_spec`, the options table, and `recommend_reason`. The rest is folded below. `record-round` refuses a question whose visible part is longer than 2,000 characters, so keep the steps short and move what the choice does not need to `background` or `details`.
 
 - **`ask`** is the decision in words the owner uses, at most 132 characters, with no function or column names.
+- **`happens`** answers the owner's first doubt, "does this really happen, and when?". `record-round` refuses a question without it. `text` is one line of at most 132 characters: whether the problem happens, then the situation that makes it happen, and how often when you know. `basis` is what the report prints before it:
+  - `fact`: someone saw the situation arise, in production or by using the product as a user does. Reading the code is not enough, and neither is a test that forces the situation with a fake: it shows what follows, not that the situation arises.
+  - `guess`: it follows from the code, a document, or such a test, and nobody has seen it arise.
+  - `not_checked`: you cannot tell whether it happens. Say what is not known.
+
+  Say it here only. Take the same words out of `premise`, `examples`, and `background`, so that the question does not grow.
 - **`premise`** holds one or two lines without which the options cannot be read.
 - **`examples`** are timelines with real times or dates. The first is the normal behavior, with every number the question uses in it, so that the reader sees how they relate. The others show the problem. Give the condition that separates two examples that look alike. Each fingerprint goes in one example only, the one that shows it best; another example of the same finding takes `[]`.
 - **Numbers** come with how they were derived. Name in `decision_ids` every rule the question touches.
@@ -262,6 +269,16 @@ python3 S/state.py answer-question --repo <OWNER/REPO> --pr <N> --question <Q1> 
 When the owner decides about a finding outside a question (in a comment, or on the item), record what became of it the same way, with `--actor owner`; `list-triage` prints its `target_sha`, `artifact`, and `fingerprint`.
 
 Never record `wontfix` or `false_positive` for a `blocking` finding, here or with `record-triage --actor owner`, without the owner's explicit approval on Needs you.
+
+### The report on a commit without new findings
+
+A commit can have no new finding while an earlier one still stands, such as one a worker declined. No worker starts for it, so nobody records anything there. The precheck then publishes the report on that commit by itself, from what is already recorded. While the Automation is off, or when the owner asks you for one PR, do it by hand:
+
+```bash
+python3 S/state.py publish-triage --repo <OWNER/REPO> --pr <N>
+```
+
+It works on the PR's newest verified commit and prints `result`: `published`, `current` (the report there already says all of it), `nothing` (no finding still stands, a worker has not recorded one of this commit yet, or publishing is off; `why` says which), or `failed` with exit code 1. It records nothing, decides nothing, and starts no worker, so it is safe to run again. A finding nobody recorded anything about is shown as having no record. Do not record a decision only to fill that in.
 
 ## 6. Finish
 

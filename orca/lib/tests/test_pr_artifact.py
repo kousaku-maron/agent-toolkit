@@ -11,6 +11,7 @@ from pr_artifact import (  # noqa: E402
     PrArtifactError,
     escape_md_cell,
     publish_pr_artifact,
+    read_pr_artifact,
 )
 
 REPO = "example-org/example-app"
@@ -165,6 +166,36 @@ class PrArtifactPublishTest(unittest.TestCase):
         self.assertEqual(escape_md_cell(None), "")
         self.assertEqual(escape_md_cell("a|b\r\nc\nd"), r"a\|b<br>c<br>d")
         self.assertEqual(escape_md_cell(r"a\|b"), r"a\\\|b")
+
+
+class PrArtifactReadTest(unittest.TestCase):
+    def read(self, script, commit_oid="A" * 40):
+        with tempfile.TemporaryDirectory(prefix="pr-art.") as tmp:
+            gh = os.path.join(tmp, "gh")
+            with open(gh, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\n" + script)
+            os.chmod(gh, 0o755)
+            return read_pr_artifact(REPO, 7, "report", commit_oid, gh_bin=gh)
+
+    def listing(self, *artifacts):
+        return "cat <<'END'\n" + json.dumps(list(artifacts)) + "\nEND\n"
+
+    def test_the_body_of_that_name_on_that_commit(self):
+        other = {"name": "other", "commit_oid": "a" * 40, "body": "no"}
+        older = {"name": "report", "commit_oid": "b" * 40, "body": "no"}
+        this = {"name": "report", "commit_oid": "a" * 40, "body": "yes"}
+        endpoint = f"/repos/{REPO}/pulls/7/artifacts?commit_oid={'a' * 40}&per_page=100"
+        check = f'[ "$1 $2" = "api {endpoint}" ] || exit 3\n'
+        self.assertEqual(self.read(check + self.listing(other, older, this)), "yes")
+        self.assertIsNone(self.read(self.listing(other, older)))
+        self.assertIsNone(self.read(self.listing()))
+
+    def test_what_is_no_list_is_an_error_and_not_a_missing_report(self):
+        for script in ("exit 1\n", "echo not json\n", "echo '{\"message\": \"x\"}'\n", self.listing({"id": 1})):
+            with self.subTest(script=script), self.assertRaises(PrArtifactError):
+                self.read(script)
+        with self.assertRaises(PrArtifactError):
+            self.read(self.listing(), commit_oid="abc")
 
 
 if __name__ == "__main__":

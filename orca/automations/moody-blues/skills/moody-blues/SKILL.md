@@ -111,7 +111,14 @@ Every verification worker must obey all of these rules:
         ]
       },
       "note": "The shopper can also pay with another card.",
-      "exceptions": [{"when": "All 4 tries fail", "what": "The order is canceled and the shopper gets a mail"}],
+      "exceptions": [
+        {
+          "when": "The shopper cancels an order while its last try is running",
+          "what": "The payment goes through for the canceled order. Staff refund it by hand from the daily list",
+          "money_loss": "A shopper who cancels during the last try pays the whole order. Staff refund it by hand."
+        },
+        {"when": "All 4 tries fail", "what": "The order is canceled and the shopper gets a mail", "money_loss": null}
+      ],
       "decisions": [
         {
           "id": "S1",
@@ -163,6 +170,7 @@ After `write-artifact` succeeds (or exits `3` because an artifact for that `head
 
 - If the final normalized artifact has `"verdict": "fail"`: set the PR's item to Needs you with the PR URL, `production_impact`, and each proven blocking finding's number (`F2` in the JSON is "Finding 2" of the report), `title`, `situation`, `impact`, and `proposed_fix`, asking how to proceed with the proven defects (`--status needs-you --ask '<one question>?' --option 'Fix them' --option 'Accept as-is'`).
 - If the final normalized artifact has `"verdict": "pass"`: comment on the PR's item with the skills run, any `suggestion` findings, and the saved artifact path (`orca bot item comment <n> --text '...'`), then park it as Waiting, unless a question to the owner on it is still unanswered (see "Telling the owner").
+- When `<bot home>/scripts/crazy-diamond/state.py` exists, run `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> publish-triage --repo <OWNER/REPO> --pr <number>`. It publishes crazy-diamond's report on this commit from what is already recorded, so that the findings that still stand can be read there. Do this also when a person asked you for this one verification and the Automations are off. It starts no worker, and is safe to run again. Only when its `result` is `failed`, put its `why` in your comment on the item, and go on.
 
 ### Writing the report
 
@@ -177,6 +185,7 @@ The owner reads the published report, often without having read the PR. Everythi
 | `spec.purpose` | 60 | `spec.exceptions`, `spec.decisions` |
 | `spec.example.situation`, each of its 1 to 5 `steps` | 60 | `spec.exceptions` |
 | `spec.note` | 80 | `spec.exceptions` |
+| `spec.exceptions[].money_loss` | 90 | `what` of the same row |
 | `spec.decisions[].summary` | 60 | `value`, `reason` |
 | `findings[].summary` | 50 | `failure_path` |
 | `findings[].situation` | 90 | `failure_path` |
@@ -202,6 +211,10 @@ The fields:
 - **`spec.example`** explains the behavior through one typical case that works, with a real date or amount: who is in which situation, then 2 to 5 steps in order. Do not cover the variants. `null` for a PR with no behavior to show (a rename, a doc fix).
 - **`spec.note`** is one more thing the PR does that the example does not show, or `null`.
 - **`spec.exceptions`** is folded. It has a row for each way it can go differently or fail, and what happens then. It may be `[]`.
+- **`spec.exceptions[].money_loss`** is `null`, or the row in one line when the PR works as designed and a user of the product still loses money by it: charged for something they should not pay for, not refunded, or unable to use what they paid for. Say when, who, how much or what, and how it is put right ("Nobody puts it right" when that is so). The report shows the first two such rows at its top, right after the impact on production, so put the heaviest first in the table.
+  - Give every such case a row, also when the PR's description calls it accepted. Copy the facts from what you checked; do not guess an amount.
+  - Nothing else counts: not the company's own cost or lost sales, not a delay, not a wrong text, and not a loss somebody only fears. When the design does not intend the loss, it is a finding, and it goes in `findings` instead.
+  - It changes neither the verdict nor the number of findings, and wakes no worker.
 - **`spec.decisions`** is folded. It lists the choices that shape the behavior: a value, a limit, what happens on an error. A small PR may have none; write `[]` and do not hunt for some to fill it. `summary` is the decision itself as a sentence that can be read alone ("A payment is tried again at most 4 times."), not its topic. `topic`, `value`, and `reason` hold the exact version. For each number, `reason` says how it was derived ("14 days split into 8").
 - **`source.kind`** says who decided:
   - `owner`: only with a record of the owner deciding it (an item, a comment, a message). `ref` names the record and `date` is its date.
@@ -246,6 +259,7 @@ An incremental run that ran skills starts from `python3 <bot home>/scripts/moody
 - `write-artifact` refuses to copy a value saved in an older shape, and says which keys to write. Do this for a clean base merge too. Rewrite the old value; read the PR only for what it does not say:
   - `purpose`: keep who can do what, in one sentence. What it said about how or why goes to `exceptions` or to a decision's `reason`.
   - `flow`: turn the rows of the usual case into `example`, with a date, and move the other rows to `exceptions` as they are.
+  - `exceptions`: keep the rows, and add `money_loss` to each, which is `null` for most.
   - `decisions`: keep every one with its `id`, `topic`, `value`, `reason`, and `source`, and add `summary`.
   - `production_impact`: keep the conclusion and one reason, and move how it was checked to `checked`.
   - An artifact with no `spec` at all: read the whole PR and its description for this, not only the new commits, and write `spec`, `production_impact`, `checked`, `unchecked`, and `before_release` as for a first run. What you verify stays the new commits. The earlier findings keep their numbers without any step from you; write their texts as "Findings of earlier runs" says.
