@@ -18,6 +18,21 @@
                                                                   severity the artifact gives the finding
     state.py [--home DIR] list-triage [--repo <OWNER/REPO>] [--pr <N>]
                                                                   lists valid verifier triage entries
+    state.py [--home DIR] record-round --repo <OWNER/REPO> --pr <N> --target-sha <sha> --input-file <json>
+                                       [--dry-run]                records all a fix_verifier worker decided about one
+                                                                  verifier artifact: {"questions": [...],
+                                                                  "records": [...], "not_landed": [...]}; --dry-run
+                                                                  only checks it and prints the questions
+    state.py [--home DIR] needs-you --repo <OWNER/REPO> --pr <N> --comment-file <path>
+                                                                  writes the open questions of the PR to the path and
+                                                                  prints the arguments of their orca bot item set;
+                                                                  exit 1 when none is open
+    state.py [--home DIR] answer-question --repo <OWNER/REPO> --pr <N> --question <id> [--option <letter>]
+                                          [--answer <text>] [--disposition <wontfix|false_positive>]
+                                                                  records the owner's answer, and with --disposition
+                                                                  the owner declining every finding of the question
+    state.py [--home DIR] list-questions [--repo <OWNER/REPO>] [--pr <N>]
+                                                                  lists the questions with their answer and state
     state.py [--home DIR] hold <OWNER/REPO> <target> --for <n>m|h|d
                                                                   no worker starts on matching PRs until then;
                                                                   target is a PR number or a head branch glob;
@@ -37,6 +52,8 @@ import re
 import sys
 
 import crazy_diamond
+import verification_text
+import verifier_questions
 
 USAGE = __doc__.split("\n\n", 1)[1]
 DURATION_UNITS = {"m": "minutes", "h": "hours", "d": "days"}
@@ -249,11 +266,16 @@ def ack_stop(state):
 
 RECORD_TRIAGE_USAGE = (
     "usage: state.py record-triage --repo <OWNER/REPO> --pr <N> --target-sha <sha> "
-    "--artifact <filename> --disposition <fixed|needs_human|wontfix|false_positive> "
+    "--artifact <filename> --disposition <fixed|wontfix|false_positive> "
     "--actor <worker|owner> --reason <text> [--commit-sha <sha>] "
     "(--fingerprint <hex> | --file <path> --summary <text> [--skill <name>])"
 )
-LIST_TRIAGE_USAGE = "usage: state.py list-triage [--repo <OWNER/REPO>] [--pr <N>]"
+RECORD_ROUND_USAGE = ("usage: state.py record-round --repo <OWNER/REPO> --pr <N> --target-sha <sha> "
+                      "--input-file <json> [--dry-run]")
+NEEDS_YOU_USAGE = "usage: state.py needs-you --repo <OWNER/REPO> --pr <N> --comment-file <path>"
+ANSWER_QUESTION_USAGE = ("usage: state.py answer-question --repo <OWNER/REPO> --pr <N> --question <id> "
+                         "[--option <letter>] [--answer <text>] [--disposition <wontfix|false_positive>]; "
+                         "at least one of --option and --answer")
 
 
 def parse_flag_values(args, allowed_flags, usage):
@@ -273,33 +295,63 @@ def parse_flag_values(args, allowed_flags, usage):
     return values
 
 
+def parse_required_flags(args, required, optional, usage):
+    opts = parse_flag_values(args, (*required, *optional), usage)
+    missing = [flag for flag in required if flag not in opts]
+    if missing:
+        raise ValueError(f"missing required flag(s): {', '.join(missing)}\n{usage}")
+    return opts
+
+
+def parse_repo_flag(raw):
+    if not re.fullmatch(crazy_diamond.REPO_RE, raw):
+        raise ValueError(f"--repo must be OWNER/REPO, got {raw!r}")
+    return raw
+
+
 def parse_pr_flag(raw):
     if not isinstance(raw, str) or not re.fullmatch(r"[0-9]+", raw) or int(raw) < 1:
         raise ValueError(f"--pr must be a positive integer, got {raw!r}")
     return int(raw)
 
 
-def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=None):
-    allowed = (
-        "--repo",
-        "--pr",
-        "--target-sha",
-        "--artifact",
-        "--disposition",
-        "--actor",
-        "--reason",
-        "--commit-sha",
-        "--fingerprint",
-        "--skill",
-        "--file",
-        "--summary",
-    )
-    required = ("--repo", "--pr", "--target-sha", "--artifact", "--disposition", "--actor", "--reason")
+def verifier_config(home):
+    """(publish_pr_artifact, verifier_artifacts_dir), or the defaults with a warning when the config is broken."""
     try:
-        opts = parse_flag_values(args, allowed, RECORD_TRIAGE_USAGE)
-        missing = [flag for flag in required if flag not in opts]
-        if missing:
-            raise ValueError(f"missing required flag(s): {', '.join(missing)}\n{RECORD_TRIAGE_USAGE}")
+        cfg = crazy_diamond.load_config(home)
+        return cfg.publish_pr_artifact, cfg.verifier_artifacts_dir
+    except crazy_diamond.ConfigError as e:
+        if os.path.exists(os.path.join(home, crazy_diamond.CONFIG_REL)):
+            print(f"warning: disabling PR artifact publish due to config error: {e}", file=sys.stderr)
+        return crazy_diamond.DEFAULT_PUBLISH_PR_ARTIFACT, None
+
+
+def read_logs(state):
+    """(the lines of verifier-questions.jsonl, the triage entries)."""
+    return (verifier_questions.read_log(state.verifier_questions),
+            crazy_diamond.read_verifier_triage(state.verifier_triage))
+
+
+def emit_published(output, publish_enabled, logs, written, verifier_artifacts_dir):
+    """Publishes the report of the PR of written and prints output with the result. Call it outside state.lock."""
+    if publish_enabled:
+        lines, entries = logs
+        error = crazy_diamond.publish_verification_triage(
+            entries, verifier_questions.fold(lines, entries), written, verifier_artifacts_dir)
+        output["pr_artifact_published"] = error is None
+        if error is not None:
+            output["pr_artifact_error"] = error
+    return emit(output)
+
+
+def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=None):
+    required = ("--repo", "--pr", "--target-sha", "--artifact", "--disposition", "--actor", "--reason")
+    optional = ("--commit-sha", "--fingerprint", "--skill", "--file", "--summary")
+    try:
+        opts = parse_required_flags(args, required, optional, RECORD_TRIAGE_USAGE)
+        if opts["--disposition"] == crazy_diamond.NEEDS_HUMAN:
+            raise ValueError(f"--disposition {crazy_diamond.NEEDS_HUMAN} needs a question the owner can answer: "
+                             f"use record-round with the finding in a question\n{RECORD_ROUND_USAGE}")
         pr_number = parse_pr_flag(opts["--pr"])
         has_fp = "--fingerprint" in opts
         has_parts = any(flag in opts for flag in ("--skill", "--file", "--summary"))
@@ -339,34 +391,154 @@ def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=Non
     try:
         with crazy_diamond.locked(state):
             recorded = crazy_diamond.append_verifier_triage(state.verifier_triage, entry)
-            entries = crazy_diamond.read_verifier_triage(state.verifier_triage) if publish_enabled else None
+            logs = read_logs(state) if publish_enabled else None
     except crazy_diamond.TriageError as e:
         return crazy_diamond.usage_exit(f"invalid triage entry: {e}")
 
-    output = dict(recorded)
-    if publish_enabled:
-        error = crazy_diamond.publish_verification_triage(entries, recorded, verifier_artifacts_dir)
-        output["pr_artifact_published"] = error is None
-        if error is not None:
-            output["pr_artifact_error"] = error
-    return emit(output)
+    return emit_published(recorded, publish_enabled, logs, recorded, verifier_artifacts_dir)
 
 
-def list_triage(state, args):
+def record_round(state, args, publish_enabled, verifier_artifacts_dir):
+    dry_run = "--dry-run" in args
     try:
-        opts = parse_flag_values(args, ("--repo", "--pr"), LIST_TRIAGE_USAGE)
-        repo = opts.get("--repo")
-        if repo is not None and not re.fullmatch(crazy_diamond.REPO_RE, repo):
-            raise ValueError(f"--repo must be OWNER/REPO, got {repo!r}\n{LIST_TRIAGE_USAGE}")
+        opts = parse_required_flags([a for a in args if a != "--dry-run"],
+                                    ("--repo", "--pr", "--target-sha", "--input-file"), (), RECORD_ROUND_USAGE)
+        repo, pr_number = parse_repo_flag(opts["--repo"]), parse_pr_flag(opts["--pr"])
+        with open(opts["--input-file"], encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError) as e:
+        return crazy_diamond.usage_exit(str(e))
+    try:
+        with crazy_diamond.locked(state):
+            lines, entries = read_logs(state)
+            asked, recorded = verifier_questions.plan_round(
+                raw, verifier_artifacts_dir, repo, pr_number, opts["--target-sha"], lines, entries)
+            if not dry_run:
+                # A run that dies in between leaves questions without records, which the next round asks again.
+                if asked:
+                    crazy_diamond.append_jsonl(state.verifier_questions, asked)
+                if recorded:
+                    crazy_diamond.append_jsonl(state.verifier_triage, recorded)
+    except crazy_diamond.TriageError as e:
+        return crazy_diamond.usage_exit(f"invalid round, nothing was recorded: {e}")
+
+    if dry_run:
+        if asked:
+            sys.stdout.write(verifier_questions.render_needs_you(verifier_artifacts_dir, repo, pr_number, asked))
+        else:
+            print("the round is valid and asks nothing", file=sys.stderr)
+        return 0
+    output = {"questions": [q["id"] for q in asked], "records": recorded}
+    if not recorded:
+        return emit(output)
+    written = next((e for e in reversed(recorded) if e["disposition"] == "fixed"), recorded[-1])
+    return emit_published(output, publish_enabled, (lines + asked, entries + recorded), written,
+                          verifier_artifacts_dir)
+
+
+def needs_you(state, args, verifier_artifacts_dir):
+    try:
+        opts = parse_required_flags(args, ("--repo", "--pr", "--comment-file"), (), NEEDS_YOU_USAGE)
+        repo, pr_number = parse_repo_flag(opts["--repo"]), parse_pr_flag(opts["--pr"])
+    except ValueError as e:
+        return crazy_diamond.usage_exit(str(e))
+    questions = verifier_questions.open_questions(verifier_questions.fold(*read_logs(state)), repo, pr_number)
+    if not questions:
+        print(f"no question is open on {repo}#{pr_number}", file=sys.stderr)
+        return 1
+    comment = verifier_questions.render_needs_you(verifier_artifacts_dir, repo, pr_number, questions)
+    path = opts["--comment-file"]
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(comment)
+    except OSError as e:
+        return crazy_diamond.usage_exit(f"cannot write --comment-file: {e}")
+    orca_args = ["--comment-file", path]
+    for question in questions:
+        orca_args += ["--ask", question["ask"]]
+        for index in range(len(question["options"])):
+            orca_args += ["--option", verification_text.option_label(question, index)]
+        orca_args += ["--recommended", str(verification_text.recommended_index(question) + 1)]
+    return emit({"questions": [q["id"] for q in questions], "orca_args": orca_args})
+
+
+def answer_question(state, args, publish_enabled, verifier_artifacts_dir):
+    try:
+        opts = parse_required_flags(args, ("--repo", "--pr", "--question"), ("--option", "--answer", "--disposition"),
+                                    ANSWER_QUESTION_USAGE)
+        repo, pr_number = parse_repo_flag(opts["--repo"]), parse_pr_flag(opts["--pr"])
+        letter, text = opts.get("--option"), opts.get("--answer")
+        if letter is None and text is None:
+            raise ValueError(ANSWER_QUESTION_USAGE)
+        if text is not None and not text.strip():
+            raise ValueError("--answer must not be empty")
+        disposition = opts.get("--disposition")
+        if disposition is not None and disposition not in crazy_diamond.SUPPRESSING_DISPOSITIONS:
+            raise ValueError(f"--disposition must be wontfix or false_positive, got {disposition!r}")
+    except ValueError as e:
+        return crazy_diamond.usage_exit(str(e))
+    try:
+        with crazy_diamond.locked(state):
+            lines, entries = read_logs(state)
+            question = next((q for q in verifier_questions.fold(lines, entries)
+                             if (q["repo"], q["pr_number"], q["id"]) == (repo, pr_number, opts["--question"])), None)
+            if question is None:
+                raise crazy_diamond.TriageError(f"{repo}#{pr_number} has no question {opts['--question']}")
+            labels = [verification_text.option_label(question, i) for i in range(len(question["options"]))]
+            letters = [label[0] for label in labels]
+            option = letters.index(letter) if letter in letters else None
+            if letter is not None and option is None:
+                raise crazy_diamond.TriageError(f"{question['id']} has no option {letter!r}: {'; '.join(labels)}")
+            head = {"schema_version": crazy_diamond.TRIAGE_SCHEMA_VERSION, "recorded_at": crazy_diamond.now_iso(),
+                    "repo": repo, "pr_number": pr_number}
+            answered = {**head, "type": verifier_questions.ANSWERED_LINE, "id": question["id"], "option": option,
+                        "text": text.strip() if text else None}
+            answer = "; ".join(([labels[option]] if option is not None else []) + ([text] if text else []))
+            recorded = [crazy_diamond.validate_triage_entry({
+                **head,
+                "target_sha": question["target_sha"],
+                "artifact": question["artifact"],
+                "fingerprint": fingerprint,
+                "severity": crazy_diamond.finding_severity(verifier_artifacts_dir, repo, pr_number,
+                                                           question["target_sha"], fingerprint),
+                "disposition": disposition,
+                "actor": "owner",
+                "reason": " ".join(f"{question['id']}: {answer}".split()),
+                "commit_sha": None,
+            }) for fingerprint in (verifier_questions.question_findings(question) if disposition else [])]
+            crazy_diamond.append_jsonl(state.verifier_questions, [answered])
+            if recorded:
+                crazy_diamond.append_jsonl(state.verifier_triage, recorded)
+    except crazy_diamond.TriageError as e:
+        return crazy_diamond.usage_exit(f"invalid answer, nothing was recorded: {e}")
+    return emit_published(
+        {"question": question["id"], "option": option, "text": answered["text"], "records": recorded},
+        publish_enabled, (lines + [answered], entries + recorded), question, verifier_artifacts_dir)
+
+
+def list_log(cmd, args, read):
+    """Prints what read() returns as JSON, only for --repo and --pr when given."""
+    try:
+        opts = parse_flag_values(args, ("--repo", "--pr"), f"usage: state.py {cmd} [--repo <OWNER/REPO>] [--pr <N>]")
+        repo = parse_repo_flag(opts["--repo"]) if "--repo" in opts else None
         pr_number = parse_pr_flag(opts["--pr"]) if "--pr" in opts else None
     except ValueError as e:
         return crazy_diamond.usage_exit(str(e))
-    entries = crazy_diamond.read_verifier_triage(state.verifier_triage)
-    if repo is not None:
-        entries = [e for e in entries if e["repo"] == repo]
-    if pr_number is not None:
-        entries = [e for e in entries if e["pr_number"] == pr_number]
-    print(json.dumps(entries, ensure_ascii=False, indent=2))
+    items = [item for item in read() if repo in (None, item["repo"]) and pr_number in (None, item["pr_number"])]
+    print(json.dumps(items, ensure_ascii=False, indent=2))
+    return 0
+
+
+def show(state):
+    readers = {
+        "verifier_triage": crazy_diamond.read_verifier_triage,
+        "verifier_questions": lambda _: verifier_questions.fold(*read_logs(state)),
+    }
+    data = {}
+    for name in crazy_diamond.FILES:
+        path = getattr(state, name)
+        data[name] = readers.get(name, crazy_diamond.read_json)(path) if os.path.exists(path) else None
+    print(json.dumps(data, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -469,38 +641,22 @@ def main(argv):
     if cmd == "ack-stop" and not args:
         return ack_stop(state)
     if cmd == "record-triage":
-        try:
-            cfg = crazy_diamond.load_config(home)
-            publish_enabled = cfg.publish_pr_artifact
-            verifier_artifacts_dir = cfg.verifier_artifacts_dir
-        except crazy_diamond.ConfigError as e:
-            if os.path.exists(os.path.join(home, crazy_diamond.CONFIG_REL)):
-                print(f"warning: disabling PR artifact publish due to config error: {e}", file=sys.stderr)
-            publish_enabled = crazy_diamond.DEFAULT_PUBLISH_PR_ARTIFACT
-            verifier_artifacts_dir = None
-        return record_triage(
-            state,
-            args,
-            publish_enabled=publish_enabled,
-            verifier_artifacts_dir=verifier_artifacts_dir,
-        )
+        return record_triage(state, args, *verifier_config(home))
+    if cmd == "record-round":
+        return record_round(state, args, *verifier_config(home))
+    if cmd == "needs-you":
+        return needs_you(state, args, verifier_config(home)[1])
+    if cmd == "answer-question":
+        return answer_question(state, args, *verifier_config(home))
     if cmd == "list-triage":
-        return list_triage(state, args)
+        return list_log(cmd, args, lambda: crazy_diamond.read_verifier_triage(state.verifier_triage))
+    if cmd == "list-questions":
+        return list_log(cmd, args, lambda: verifier_questions.fold(*read_logs(state)))
     if cmd == "unreported-stop" and not args:
         stop = crazy_diamond.read_json(state.stop)
         return 0 if stop and not stop.get("reported") else 1
     if cmd == "show" and not args:
-        data = {
-            name: (
-                (crazy_diamond.read_verifier_triage(state.verifier_triage)
-                 if os.path.exists(state.verifier_triage) else None)
-                if name == "verifier_triage"
-                else crazy_diamond.read_json(getattr(state, name))
-            )
-            for name in crazy_diamond.FILES
-        }
-        print(json.dumps(data, ensure_ascii=False, indent=2))
-        return 0
+        return show(state)
     return crazy_diamond.usage_exit(USAGE)
 
 
