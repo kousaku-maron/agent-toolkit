@@ -98,6 +98,24 @@ def pr_node(
     }
 
 
+def make_decision(**overrides):
+    base = {
+        "id": "D1",
+        "topic": "Retry count",
+        "value": "3 times",
+        "reason": "The upstream recovers within seconds",
+        "source": {"kind": "owner", "ref": "Review comment"},
+    }
+    base.update(overrides)
+    return base
+
+
+def make_spec(**overrides):
+    base = {"purpose": "Imports no longer stop at an empty line.", "flow": [], "decisions": []}
+    base.update(overrides)
+    return base
+
+
 def make_artifact(**overrides):
     base = {
         "schema_version": 1,
@@ -106,10 +124,25 @@ def make_artifact(**overrides):
         "target_sha": SHA1,
         "skills_run": ["interrogate"],
         "verdict": "pass",
+        "spec": make_spec(),
+        "production_impact": "No customer uses the import yet.",
+        "checked": [{"by": "verifier", "text": "Imported a file with an empty line"}],
+        "unchecked": [],
         "findings": [],
     }
     base.update(overrides)
     return base
+
+
+def without(data, *keys):
+    return {key: value for key, value in data.items() if key not in keys}
+
+
+def make_old_artifact(**overrides):
+    """An artifact saved before the report fields existed."""
+    old = without(make_artifact(**overrides), "spec", "production_impact", "checked", "unchecked")
+    old["findings"] = [without(f, "situation", "impact", "decision_ids") for f in old["findings"]]
+    return old
 
 
 def make_finding(**overrides):
@@ -120,7 +153,10 @@ def make_finding(**overrides):
         "file": "src/app.py",
         "line": 42,
         "summary": "Unhandled empty input",
+        "situation": "The imported file has an empty line",
+        "impact": "The import stops halfway",
         "failure_path": "Passing '' raises ValueError in parse_item()",
+        "decision_ids": [],
     }
     base.update(overrides)
     return base
@@ -1207,6 +1243,9 @@ class PrecheckAndStateTests(unittest.TestCase):
             review_mode="incremental",
             previous_sha=SHA1,
             skills_run=["interrogate", "thermos"],
+            spec=make_spec(decisions=[
+                make_decision(topic="Retries | backoff\nper call", value="3 | 5", reason="Upstream\nlimit"),
+            ]),
             findings=[
                 make_finding(
                     id="F1",
@@ -1214,8 +1253,9 @@ class PrecheckAndStateTests(unittest.TestCase):
                     severity="blocking",
                     file="src/a|b.py",
                     line=12,
-                    summary="Bad | summary\nline two",
+                    summary="Bad | summary",
                     failure_path="POST /x -> 500\nboom",
+                    decision_ids=["D1"],
                 ),
                 make_finding(
                     id="F2",
@@ -1244,18 +1284,19 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertEqual(payload["type"], "generic")
         self.assertEqual(payload["commit_oid"], SHA2.lower())
         body = payload["body"]
-        self.assertIn("| Verdict | FAIL |", body)
-        self.assertIn(f"| Target SHA | `{SHA2.lower()}` |", body)
-        self.assertIn(f"| Review Mode | `incremental` (previous: `{SHA1.lower()}`) |", body)
-        self.assertIn("| Skills Run | `interrogate`, `thermos` |", body)
-        self.assertIn("| Blocking | 1 |", body)
-        self.assertIn("| Suggestion | 1 |", body)
-        self.assertIn(r"src/a\|b.py:12", body)
-        self.assertIn(r"Bad \| summary<br>line two", body)
-        self.assertIn("POST /x -> 500<br>boom", body)
-        self.assertIn("| src/c.py |", body)
-        self.assertIn("<details>\n<summary>Raw JSON</summary>", body)
-        self.assertIn('"id": "F1"', body)
+        self.assertIn("**結果: マージ前に対応を決める指摘が 1 件**（提案 1 件）。", body)
+        self.assertIn("No customer uses the import yet.", body)
+        self.assertIn(f"- 対象のコミット: `{SHA2.lower()}`", body)
+        self.assertIn(f"- 範囲: 前回からの差分（前回: `{SHA1.lower()}`）", body)
+        self.assertIn("- 使った検証: interrogate（壊れる条件を探す検証）、thermos（コード全体の厳しいレビュー）", body)
+        self.assertIn(r"| Retries \| backoff<br>per call | 3 \| 5 | Upstream<br>limit |", body)
+        self.assertIn("場所: `src/a|b.py:12`", body)
+        self.assertIn("POST /x -> 500\nboom", body)
+        self.assertIn("場所: `src/c.py`\n", body)
+        self.assertIn("### F1. Bad | summary", body)
+        self.assertIn("- **関係する決めごと**: Retries | backoff", body)
+        self.assertNotIn("Raw JSON", body)
+        self.assertNotIn('"id": "F1"', body)
 
     def test_write_artifact_publish_pr_artifact_failure_keeps_local_file(self):
         self.write_config(f"repositories:\n  - {REPO}\npublish_pr_artifact: true\n")
@@ -1315,24 +1356,18 @@ class PrecheckAndStateTests(unittest.TestCase):
         )
         body = json.loads(entries[1]["stdin"])["body"]
 
-        findings_idx = body.index("## Findings")
-        history_idx = body.index("## Verification History")
-        details_idx = body.index("<details>\n<summary>Raw JSON</summary>")
-        self.assertLess(findings_idx, history_idx)
-        self.assertLess(history_idx, details_idx)
-
-        history_section = body[history_idx:details_idx]
+        self.assertLess(body.index("## 指摘"), body.index("## 過去のコミットの検証"))
         expected_table = "\n".join(
             [
-                "## Verification History",
+                "## 過去のコミットの検証",
                 "",
-                "| Created At | SHA | Mode | Verdict | Blocking | Suggestion | Skills |",
-                "| --- | --- | --- | --- | --- | --- | --- |",
-                f"| 2026-12-21T12:00:00Z | `{SHA2[:12]}` (current) | `incremental` | FAIL | 1 | 1 | `interrogate`, `thermos` |",
-                f"| 2026-12-20T10:00:00Z | `{SHA1[:12]}` | `full` | PASS | 0 | 0 | `interrogate` |",
+                "| 検証した日時 | コミット | 範囲 | マージ前に対応 | 提案 | 使った検証 |",
+                "| --- | --- | --- | --- | --- | --- |",
+                f"| 2026-12-21T12:00:00Z | `{SHA2[:12]}`（今回） | 前回からの差分 | 1 | 1 | interrogate, thermos |",
+                f"| 2026-12-20T10:00:00Z | `{SHA1[:12]}` | PR 全体 | 0 | 0 | interrogate |",
             ]
         )
-        self.assertIn(expected_table, history_section)
+        self.assertIn(expected_table, body)
 
     def test_write_artifact_history_filters_unrelated_symlink_and_corrupt(self):
         self.write_config(f"repositories:\n  - {REPO}\npublish_pr_artifact: true\n")
@@ -1382,36 +1417,13 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertIn("warning: ignoring artifact corrupt-history.json:", r2.stderr)
 
         body = json.loads(self.read_call_entries()[1]["stdin"])["body"]
-        history_section = body[body.index("## Verification History"):body.index("<details>\n<summary>Raw JSON</summary>")]
+        history_section = body[body.index("## 過去のコミットの検証"):]
         rows = [line for line in history_section.splitlines() if line.startswith("| 20")]
         self.assertEqual(len(rows), 2)
-        self.assertIn(f"`{SHA2[:12]}` (current)", rows[0])
-        self.assertIn("none", rows[0])
+        self.assertIn(f"`{SHA2[:12]}`（今回）", rows[0])
+        self.assertIn("なし", rows[0])
         self.assertIn(f"`{SHA1[:12]}`", rows[1])
         self.assertNotIn("aaaaaaa99999", history_section)
-
-    def test_render_verification_report_history_omitted_and_escaped(self):
-        art = make_artifact(pr_number=70, target_sha=SHA1, created_at="2026-12-20T10:00:00Z")
-        for hist in (None, []):
-            with self.subTest(history=hist):
-                md = moody_blues.render_verification_report_markdown(art, history=hist)
-                self.assertNotIn("## Verification History", md)
-
-        escaped_hist = [
-            {
-                "schema_version": 1,
-                "repo": REPO,
-                "pr_number": 70,
-                "target_sha": "abc|def\n1234567",
-                "created_at": "2026-12-20|10:00\nZ",
-                "review_mode": "full|mode\nline",
-                "skills_run": ["interrogate|s\n1"],
-                "verdict": "pass|ok\nnow",
-                "findings": "not-a-list",
-            }
-        ]
-        md = moody_blues.render_verification_report_markdown(art, history=escaped_hist)
-        self.assertIn(r"| 2026-12-20\|10:00<br>Z | `abc\|def<br>1234` | `full\|mode<br>line` | PASS\|OK<br>NOW | 0 | 0 | `interrogate\|s<br>1` |", md)
 
     def test_list_pr_artifacts_orders_utc_desc_and_filename_desc(self):
         art_dir = os.path.join(self.home, "state", "verifications")
@@ -1517,92 +1529,199 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertEqual(len(entries), 3)
 
         body1 = json.loads(entries[0]["stdin"])["body"]
-        self.assertNotIn("## Previous Findings", body1)
+        self.assertNotIn("過去の指摘", body1)
 
         body3 = json.loads(entries[2]["stdin"])["body"]
-        history_idx = body3.index("## Verification History")
-        prev_idx = body3.index("## Previous Findings")
-        details_idx = body3.index("<details>\n<summary>Raw JSON</summary>")
-        self.assertLess(history_idx, prev_idx)
-        self.assertLess(prev_idx, details_idx)
-
-        prev_section = body3[prev_idx:details_idx]
-        self.assertNotIn("<details>", prev_section)
+        self.assertLess(body3.index("## 過去のコミットの検証"), body3.index("<summary>過去の指摘</summary>"))
         expected_table = "\n".join(
             [
-                "## Previous Findings",
+                "<summary>過去の指摘</summary>",
                 "",
-                "| SHA | ID | Severity | Skill | File | Summary | Failure Path |",
-                "| --- | --- | --- | --- | --- | --- | --- |",
-                f"| `{SHA2[:12]}` | F3 | blocking | interrogate | src/c.py:10 | Second bug | GET /c crashes |",
-                f"| `{SHA1[:12]}` | F1 | blocking | interrogate | src/a.py:42 | First bug | POST /a fails |",
-                f"| `{SHA1[:12]}` | F2 | suggestion | thermos | src/b.py | Minor nit | - |",
+                "| コミット | ID | 重さ | 場所 | 内容 | 再現の細部 |",
+                "| --- | --- | --- | --- | --- | --- |",
+                f"| `{SHA2[:12]}` | F3 | マージ前に対応を決める | `src/c.py:10` | Second bug | GET /c crashes |",
+                f"| `{SHA1[:12]}` | F1 | マージ前に対応を決める | `src/a.py:42` | First bug | POST /a fails |",
+                f"| `{SHA1[:12]}` | F2 | 提案 | `src/b.py` | Minor nit | - |",
             ]
         )
-        self.assertIn(expected_table, prev_section)
+        self.assertIn(expected_table, body3)
 
-    def test_render_verification_report_previous_findings_omitted_and_escaped(self):
-        art = make_artifact(pr_number=91, target_sha=SHA2, created_at="2026-12-21T10:00:00Z")
-        for hist in (
-            None,
-            [],
-            [art],
-            [
-                make_artifact(
-                    pr_number=91,
-                    target_sha=SHA1,
-                    created_at="2026-12-20T10:00:00Z",
-                    findings=[],
-                ),
-                art,
+    def write_ok(self, artifact, *args):
+        r = self.run_script("state.py", "write-artifact", *args, stdin_text=json.dumps(artifact))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def write_rejected(self, artifact, *args):
+        r = self.run_script("state.py", "write-artifact", *args, stdin_text=json.dumps(artifact))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        return r.stderr.strip()
+
+    def test_report_fields_are_saved_as_written(self):
+        spec = make_spec(
+            flow=[{"when": "A file is uploaded", "what": "Each line becomes a record"}],
+            decisions=[
+                make_decision(id="D1", source={
+                    "kind": "owner", "ref": "Review comment", "url": "https://example.com/c/1", "date": "2026-02-28",
+                }),
+                make_decision(id="D2", source={"kind": "unknown", "ref": "No record found"}),
             ],
-        ):
-            with self.subTest(history=hist):
-                md = moody_blues.render_verification_report_markdown(art, history=hist)
-                self.assertNotIn("## Previous Findings", md)
+        )
+        artifact = make_artifact(
+            spec=spec,
+            checked=[{"by": "verifier", "text": "Ran the import"}, {"by": "pr_test", "text": "Empty file"}],
+            unchecked=["Files over 1 GB"],
+            findings=[make_finding(decision_ids=["D2", "D1"])],
+        )
+        self.write_ok(artifact)
+        shown = json.loads(self.run_script("state.py", "show-artifact", REPO, "12", SHA1).stdout)
+        for key in ("spec", "production_impact", "checked", "unchecked", "findings"):
+            self.assertEqual(shown[key], artifact[key])
 
-        escaped_hist = [
-            art,
-            {
-                "schema_version": 1,
-                "repo": REPO,
-                "pr_number": 91,
-                "target_sha": "abc|def\n1234567890",
-                "created_at": "2026-12-20T10:00:00Z",
-                "review_mode": "full",
-                "skills_run": ["interrogate"],
-                "verdict": "fail",
-                "findings": [
-                    {
-                        "id": "F|1\nx",
-                        "skill": "interrogate|a\nb",
-                        "severity": "blocking|s\n1",
-                        "file": "src/a|b.py",
-                        "line": 7,
-                        "summary": "bad | text\nline2",
-                        "failure_path": "boom | path\nline3",
-                    },
-                    {
-                        "id": "F2",
-                        "skill": "thermos",
-                        "severity": "suggestion",
-                        "file": "src/c.py",
-                        "line": None,
-                        "summary": "note",
-                        "failure_path": "   ",
-                    },
-                ],
-            },
+    def test_report_fields_accept_an_empty_flow_decisions_and_unchecked(self):
+        saved = self.write_ok(make_artifact())
+        self.assertEqual((saved["spec"]["flow"], saved["spec"]["decisions"], saved["unchecked"]), ([], [], []))
+
+    def test_report_fields_rejection_names_the_field(self):
+        def decision(**overrides):
+            return make_artifact(spec=make_spec(decisions=[make_decision(**overrides)]))
+
+        def source(**overrides):
+            return decision(source={"kind": "owner", "ref": "Review comment", **overrides})
+
+        def finding(**overrides):
+            return make_artifact(findings=[make_finding(**overrides)])
+
+        source_where = "spec.decisions[0].source"
+        cases = [
+            *((f"{key}:", without(make_artifact(), key)) for key in ("spec", "production_impact", "checked", "unchecked")),
+            *((f"spec.{key}:", make_artifact(spec=without(make_spec(), key))) for key in ("purpose", "flow", "decisions")),
+            *((f"spec.flow[0].{key}:", make_artifact(spec=make_spec(flow=[without({"when": "a", "what": "b"}, key)])))
+              for key in ("when", "what")),
+            *((f"spec.decisions[0].{key}:", make_artifact(spec=make_spec(decisions=[without(make_decision(), key)])))
+              for key in ("id", "topic", "value", "reason", "source")),
+            *((f"checked[0].{key}:", make_artifact(checked=[without({"by": "verifier", "text": "a"}, key)]))
+              for key in ("by", "text")),
+            *((f"findings[0].{key}:", make_artifact(findings=[without(make_finding(), key)]))
+              for key in ("situation", "impact", "decision_ids")),
+            ("production_impact:", make_artifact(production_impact="  ")),
+            ("checked:", make_artifact(checked=[])),
+            ("checked[0].by:", make_artifact(checked=[{"by": "author", "text": "a"}])),
+            ("unchecked[1]:", make_artifact(unchecked=["a", " "])),
+            ("spec.decisions[1].id:", make_artifact(spec=make_spec(decisions=[make_decision(), make_decision()]))),
+            (f"{source_where}.kind: must be one of owner, design, external, ai, unknown", source(kind="guess")),
+            (f"{source_where}.ref:", source(ref="")),
+            (f"{source_where}.url:", source(url="javascript:alert(1)")),
+            (f"{source_where}.url:", source(url="https://example.com/a b")),
+            (f"{source_where}.date:", source(date="2026-02-30")),
+            (f"{source_where}.date:", source(date="20260228")),
+            ("findings[0].situation:", finding(situation="")),
+            ("findings[0].impact:", finding(impact=None)),
+            ("findings[0].decision_ids[0]:", finding(decision_ids=["D9"])),
+            ("spec: unknown keys: extra", make_artifact(spec=make_spec(extra=1))),
+            ("spec.flow[0]: unknown keys: extra",
+             make_artifact(spec=make_spec(flow=[{"when": "a", "what": "b", "extra": 1}]))),
+            ("spec.decisions[0]: unknown keys: extra", decision(extra=1)),
+            (f"{source_where}: unknown keys: extra", source(extra=1)),
+            ("checked[0]: unknown keys: extra", make_artifact(checked=[{"by": "verifier", "text": "a", "extra": 1}])),
+            ("findings[0]: unknown keys: extra", finding(extra=1)),
         ]
-        md = moody_blues.render_verification_report_markdown(art, history=escaped_hist)
-        self.assertIn(
-            r"| `abc\|def<br>1234` | F\|1<br>x | blocking\|s<br>1 | interrogate\|a<br>b | src/a\|b.py:7 | bad \| text<br>line2 | boom \| path<br>line3 |",
-            md,
+        for expected, artifact in cases:
+            with self.subTest(expected=expected):
+                error = self.write_rejected(artifact)
+                self.assertTrue(error.startswith(expected), error)
+
+    def test_clean_merge_inherits_the_report_fields(self):
+        first = make_artifact(
+            spec=make_spec(decisions=[make_decision()]),
+            unchecked=["Files over 1 GB"],
+            findings=[make_finding(decision_ids=["D1"])],
         )
-        self.assertIn(
-            r"| `abc\|def<br>1234` | F2 | suggestion | thermos | src/c.py | note | - |",
-            md,
+        self.write_ok(first)
+        clean_merge = without(
+            make_artifact(target_sha=SHA2, skills_run=[]), "spec", "production_impact", "checked", "unchecked",
         )
+        saved = self.write_ok(clean_merge, "--review-mode", "incremental", "--previous-sha", SHA1.upper())
+        for key in ("spec", "production_impact", "checked", "unchecked"):
+            self.assertEqual(saved[key], first[key])
+        self.assertEqual(saved["findings"], [])
+
+    def test_incremental_run_inherits_only_the_spec_and_the_impact(self):
+        first = make_artifact(spec=make_spec(decisions=[make_decision()]))
+        self.write_ok(first)
+        review = ("--review-mode", "incremental", "--previous-sha", SHA1)
+        second = without(
+            make_artifact(target_sha=SHA2, findings=[make_finding(decision_ids=["D1"])]), "spec", "production_impact",
+        )
+        for key in ("checked", "unchecked"):
+            self.assertTrue(self.write_rejected(without(second, key), *review).startswith(f"{key}:"))
+
+        saved = self.write_ok(second, *review)
+        self.assertEqual(saved["spec"], first["spec"])
+        self.assertEqual(saved["production_impact"], first["production_impact"])
+
+        # What the artifact states wins over the previous one, and the next run inherits from its own previous_sha.
+        third = without(make_artifact(target_sha="3333333ccccccc", production_impact="Changed."), "spec")
+        self.assertEqual(self.write_ok(third, *review)["production_impact"], "Changed.")
+
+    def test_full_run_inherits_nothing(self):
+        self.write_ok(make_artifact())
+        error = self.write_rejected(without(make_artifact(target_sha=SHA2), "spec"), "--review-mode", "full")
+        self.assertTrue(error.startswith("spec:"), error)
+
+    def test_inheritance_error_says_what_the_previous_artifact_lacks(self):
+        review = ("--review-mode", "incremental", "--previous-sha", SHA1)
+        spec_missing = without(make_artifact(target_sha=SHA2), "spec")
+        # Only another PR and another repository have an artifact for previous_sha.
+        self.write_ok(make_artifact(pr_number=13))
+        self.write_ok(make_artifact(repo=OTHER_REPO))
+        self.assertIn(f"spec: required; the previous artifact {SHA1} is not saved",
+                      self.write_rejected(spec_missing, *review))
+
+        self._write_raw_artifact(
+            moody_blues.artifact_filename(REPO, 12, SHA1), make_old_artifact(created_at="2026-12-20T10:00:00Z"),
+        )
+        self.assertIn(f"spec: required; the previous artifact {SHA1} has no spec, so write it",
+                      self.write_rejected(spec_missing, *review))
+        clean_merge = make_old_artifact(target_sha=SHA2, skills_run=[])
+        self.assertIn("has no spec, production_impact, checked, unchecked, so write it",
+                      self.write_rejected(clean_merge, *review))
+        self.write_ok(make_artifact(target_sha=SHA2), *review)
+
+    def test_old_artifacts_keep_their_history_row_and_findings(self):
+        self.write_config(f"repositories:\n  - {REPO}\npublish_pr_artifact: true\n")
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": []})
+        old = make_old_artifact(created_at="2026-12-20T10:00:00Z", findings=[make_finding()], verdict="fail")
+        self._write_raw_artifact(moody_blues.artifact_filename(REPO, 12, SHA1), old)
+        self.write_ok(
+            make_artifact(target_sha=SHA2, created_at="2026-12-21T10:00:00Z"),
+            "--review-mode", "incremental", "--previous-sha", SHA1,
+        )
+        body = json.loads(self.read_call_entries()[0]["stdin"])["body"]
+        self.assertIn(f"| 2026-12-20T10:00:00Z | `{SHA1[:12]}` | - | 1 | 0 | interrogate |", body)
+        self.assertIn(
+            f"| `{SHA1[:12]}` | F1 | マージ前に対応を決める | `src/app.py:42` | Unhandled empty input "
+            "| Passing '' raises ValueError in parse_item() |",
+            body,
+        )
+        self.assertEqual(json.loads(self.run_script("state.py", "show-artifact", REPO, "12", SHA1).stdout), old)
+        self.assertIn(old, json.loads(self.run_script("state.py", "list-artifacts", "--pr", "12").stdout))
+
+    def test_precheck_reads_old_artifacts(self):
+        self.seed_seen()
+        self._write_raw_artifact(
+            moody_blues.artifact_filename(REPO, 12, SHA1), make_old_artifact(created_at="2026-12-20T10:00:00Z"),
+        )
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(12, sha=SHA1)]})
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("nothing to do", r.stdout)
+
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(12, sha=SHA2)]})
+        r = self.run_script("precheck.py")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pr = json.loads(r.stdout)["prs"][0]
+        self.assertEqual((pr["review_mode"], pr["previous_sha"]), ("incremental", SHA1))
 
 
 if __name__ == "__main__":
