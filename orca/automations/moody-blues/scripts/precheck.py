@@ -200,7 +200,7 @@ def run(cfg, state, home, agent=None, skills_home=None, dry_run=False):
         print("busy: a run is in progress or about to start")
         return 1
     try:
-        worker_launch = moody_blues.resolve_worker_launch(cfg, home, agent=agent)
+        worker_launch = moody_blues.resolve_worker_launch(cfg, home, agent=agent, check_quota=False)
     except moody_blues.ConfigError as e:
         raise Stop("config", str(e)) from None
 
@@ -272,6 +272,11 @@ def run(cfg, state, home, agent=None, skills_home=None, dry_run=False):
             cfg.artifacts_dir, pr.repo, pr.number, pr.head_sha
         )
         prs_payload.append(pr.to_dict(review_mode=review_mode, previous_sha=previous_sha))
+
+    try:
+        worker_launch = moody_blues.resolve_worker_launch(cfg, home, agent=agent)
+    except moody_blues.ConfigError as e:
+        raise Stop("config", str(e)) from None
 
     payload = {
         "generated_at": moody_blues.now_iso(),

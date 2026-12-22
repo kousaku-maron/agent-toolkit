@@ -98,14 +98,20 @@ def route(state, key):
     return emit({"to": "queue", "key": pr["key"]})
 
 
-def next_worker(cfg, state, home, agent=None):
-    """Marks the oldest queued PR that is not blocked running and prints its record, with the head and base
-    the quiet window saw; exit 1 when none is queued, no slot is free, or every queued PR is blocked."""
+def read_quota_before_lock(cfg, home, agent):
+    """Resolves the launch of every event kind, so that next_worker's own resolve finds the quota already read:
+    agy takes seconds, and a precheck with a time limit waits for the same lock."""
     try:
-        crazy_diamond.resolve_worker_launch(cfg, home, (), agent=agent)
+        for kinds in ((), *((kind,) for kind in crazy_diamond.KINDS)):
+            crazy_diamond.resolve_worker_launch(cfg, home, kinds, agent=agent)
     except crazy_diamond.ConfigError as e:
         print(e, file=sys.stderr)
         raise SystemExit(10) from None
+
+
+def next_worker(cfg, state, home, agent=None):
+    """Marks the oldest queued PR that is not blocked running and prints its record, with the head and base
+    the quiet window saw; exit 1 when none is queued, no slot is free, or every queued PR is blocked."""
     seen = (crazy_diamond.read_json(state.seen) or {}).get("prs") or {}
     workers = crazy_diamond.live_workers(crazy_diamond.read_json(state.workers, {}) or {}, seen)
     running = [k for k, r in workers.items() if r["state"] == crazy_diamond.RUNNING]
@@ -426,6 +432,7 @@ def main(argv):
         if not args:
             cfg = load_config(home)
             state = crazy_diamond.State(cfg.state_dir)
+            read_quota_before_lock(cfg, home, agent)
             with crazy_diamond.locked(state):
                 return next_worker(cfg, state, home, agent=agent)
     if cmd == "hold":

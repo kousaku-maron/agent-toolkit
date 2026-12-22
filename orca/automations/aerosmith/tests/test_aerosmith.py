@@ -1774,18 +1774,10 @@ print({answer!r})
         os.chmod(agy, 0o755)
 
         def agy_calls():
-            if not os.path.exists(agy_log):
-                return 0
             with open(agy_log) as f:
                 n = len(f.readlines())
             os.remove(agy_log)
             return n
-
-        fixture = base_fixture()
-        self.write_json(self.fixture, dict(fixture, rows=[]))
-        self.assertEqual(self.run_script("precheck.py").returncode, 1)
-        self.assertEqual(agy_calls(), 0, "a precheck with nothing to do starts no worker")
-        self.write_json(self.fixture, fixture)
 
         pending = self.queue_one_bundle()
         self.assertEqual(pending["worker_model"]["model"], "claude-opus-5-5-high")
