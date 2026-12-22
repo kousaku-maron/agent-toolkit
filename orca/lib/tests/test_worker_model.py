@@ -212,13 +212,13 @@ class ResolveTest(WorkerModelFixtureTest):
             "  model: gemini-helium-xhigh\n"
             "\n"
             "claude:\n"
-            "  model: claude-opus-5-5\n"
+            "  model: claude-opus-5-6\n"
             "  effort: high\n"
         )
         antigravity = resolve_worker_model("antigravity", bot_home=self.bot_home)
         claude = resolve_worker_model("claude", bot_home=self.bot_home)
         self.assertEqual(format_worker_start_args(antigravity), ["--agent", "antigravity", "--model", "gemini-helium-xhigh"])
-        self.assertEqual(format_worker_start_args(claude), ["--agent", "claude", "--model", "claude-opus-5-5", "--effort", "high"])
+        self.assertEqual(format_worker_start_args(claude), ["--agent", "claude", "--model", "claude-opus-5-6", "--effort", "high"])
 
     def test_skips_missing_empty_comment_only_and_other_agent_configs(self):
         self.assertEqual(load_worker_models(os.path.join(self.bots_root, "missing.yaml")), {})
@@ -336,9 +336,9 @@ class ResolveTest(WorkerModelFixtureTest):
 
     def test_rejects_invalid_override_shapes(self):
         cases = [
-            "claude-opus-5-5",
+            "claude-opus-5-6",
             123,
-            ["claude-opus-5-5"],
+            ["claude-opus-5-6"],
             {"claude": {"model": "m"}, "effort": "high"},
             {"model": "m", "extra": "x"},
             {"effort": "high"},
@@ -498,9 +498,9 @@ class FallbackValidationTest(WorkerModelFixtureTest):
 
     def test_rejects_invalid_fallback_yaml(self):
         cases = [
-            "claude:\n  model: claude-opus-5-5\n  fallbacks:\n    - claude-sonnet-5-5\n",
+            "claude:\n  model: claude-opus-5-6\n  fallbacks:\n    - claude-sonnet-5-6\n",
             "codex:\n  model: gpt-5\n  fallbacks: [other]\n",
-            "claude:\n  model: claude-opus-5-5\n  min_remaining_percent: 5\n",
+            "claude:\n  model: claude-opus-5-6\n  min_remaining_percent: 5\n",
             "antigravity:\n  model: gemini-helium-high\n  fallback: claude-opus-5-5-high\n",
             "antigravity:\n  fallbacks:\n    - claude-opus-5-5-high\n",
             "antigravity:\n  model: gemini-helium-high\n  fallbacks: claude-opus-5-5-high\n",
@@ -560,9 +560,9 @@ class FallbackValidationTest(WorkerModelFixtureTest):
 
         # Invalid overrides raise WorkerModelError.
         invalid = [
-            ("claude", ModelSpec("claude-opus-5-5", fallbacks=("claude-sonnet-5-5",))),
-            ("claude", {"claude": ModelSpec("claude-opus-5-5", fallbacks=("claude-sonnet-5-5",))}),
-            ("claude", {"model": "claude-opus-5-5", "fallbacks": ["claude-sonnet-5-5"]}),
+            ("claude", ModelSpec("claude-opus-5-6", fallbacks=("claude-sonnet-5-6",))),
+            ("claude", {"claude": ModelSpec("claude-opus-5-6", fallbacks=("claude-sonnet-5-6",))}),
+            ("claude", {"model": "claude-opus-5-6", "fallbacks": ["claude-sonnet-5-6"]}),
             ("antigravity", {"model": "gemini-helium-high", "fallback": "claude-opus-5-5-high"}),
             ("antigravity", {"model": "gemini-helium-high", "fallbacks": []}),
             ("antigravity", {"model": "gemini-helium-high", "fallbacks": ["claude-opus-5-5-high"], "min_remaining_percent": "5"}),

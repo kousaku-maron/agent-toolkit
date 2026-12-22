@@ -969,13 +969,13 @@ class WorkerModelsTests(unittest.TestCase):
     def test_single_event_same_override_unlisted_and_mixed_events(self):
         cfg = dict(base_config(), worker_models={
             "by_event": {
-                "ci_failed": {"claude": {"model": "claude-sonnet-5-5", "effort": "high"}},
-                "conflict": {"claude": {"model": "claude-sonnet-5-5", "effort": "high"}},
+                "ci_failed": {"claude": {"model": "claude-sonnet-5-6", "effort": "high"}},
+                "conflict": {"claude": {"model": "claude-sonnet-5-6", "effort": "high"}},
             }
         })
         self.write_config(cfg)
-        sonnet = {"agent": "claude", "model": "claude-sonnet-5-5", "effort": "high", "source": "override"}
-        sonnet_args = ["--agent", "claude", "--model", "claude-sonnet-5-5", "--effort", "high"]
+        sonnet = {"agent": "claude", "model": "claude-sonnet-5-6", "effort": "high", "source": "override"}
+        sonnet_args = ["--agent", "claude", "--model", "claude-sonnet-5-6", "--effort", "high"]
         default_m = {"agent": "claude", "model": None, "effort": None, "source": "default"}
         default_args = ["--agent", "claude"]
 
@@ -1043,7 +1043,7 @@ class WorkerModelsTests(unittest.TestCase):
 
     def test_default_only_and_default_plus_by_event(self):
         opus = {"agent": "claude", "model": "claude-opus-4-6", "effort": "max", "source": "override"}
-        sonnet = {"agent": "claude", "model": "claude-sonnet-5-5", "effort": "high", "source": "override"}
+        sonnet = {"agent": "claude", "model": "claude-sonnet-5-6", "effort": "high", "source": "override"}
 
         self.write_config(dict(base_config(), worker_models={
             "default": {"claude": {"model": "claude-opus-4-6", "effort": "max"}}
@@ -1056,7 +1056,7 @@ class WorkerModelsTests(unittest.TestCase):
         shutil.rmtree(self.state)
         self.write_config(dict(base_config(), worker_models={
             "default": {"claude": {"model": "claude-opus-4-6", "effort": "max"}},
-            "by_event": {"ci_failed": {"claude": {"model": "claude-sonnet-5-5", "effort": "high"}}},
+            "by_event": {"ci_failed": {"claude": {"model": "claude-sonnet-5-6", "effort": "high"}}},
         }))
         for label, node, expected in (
             ("ci_only", pr_node(1, checks=[check("lint")]), sonnet),
@@ -1076,14 +1076,14 @@ class WorkerModelsTests(unittest.TestCase):
     def test_antigravity_and_claude_switching_omits_effort_for_antigravity(self):
         self.write_config(dict(base_config(), worker_models={
             "default": {
-                "claude": {"model": "claude-sonnet-5-5", "effort": "high"},
+                "claude": {"model": "claude-sonnet-5-6", "effort": "high"},
                 "antigravity": {"model": "gemini-helium-xhigh"},
             }
         }))
         self.set_prs(pr_node(1, checks=[check("lint")]), pr_node(2))
         self.assertEqual(self.precheck().returncode, 0)
         [ev] = self.route_all()
-        self.assertEqual(ev["worker_start_args"], ["--agent", "claude", "--model", "claude-sonnet-5-5", "--effort", "high"])
+        self.assertEqual(ev["worker_start_args"], ["--agent", "claude", "--model", "claude-sonnet-5-6", "--effort", "high"])
         rec = self.next_worker("--agent", "antigravity")
         self.assertEqual(rec["worker_model"], {
             "agent": "antigravity", "model": "gemini-helium-xhigh", "effort": None, "source": "override"
@@ -2011,7 +2011,7 @@ class VerifierTests(BotHome):
         with open(os.path.join(self.home, "bot.json"), "w", encoding="utf-8") as f:
             json.dump({"agent": "claude"}, f)
         self.enable_verifier(worker_models={
-            "default": {"claude": {"model": "claude-sonnet-5-5", "effort": "medium"}},
+            "default": {"claude": {"model": "claude-sonnet-5-6", "effort": "medium"}},
             "by_event": {"verifier": {"claude": {"model": "claude-opus-4-6", "effort": "high"}}},
         })
         self.write_artifact(verifier_artifact(number=1, sha="sha1"))

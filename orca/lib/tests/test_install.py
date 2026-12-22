@@ -115,13 +115,13 @@ class FirstInstall(Sandbox):
         os.makedirs(os.path.join(self.home, "config"))
         worker_models = os.path.join(self.home, "config", "worker-models.yaml")
         with open(worker_models, "w") as f:
-            f.write("claude:\n  model: claude-opus-5-5\n")
+            f.write("claude:\n  model: claude-opus-5-6\n")
         r = self.install("harvest", "--set", "timezone=UTC")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isfile(os.path.join(self.home, "config", "automations", "harvest.yaml")))
         self.assertFalse(os.path.exists(os.path.join(self.home, "config", "harvest.yaml")))
         with open(worker_models) as f:
-            self.assertEqual(f.read(), "claude:\n  model: claude-opus-5-5\n")
+            self.assertEqual(f.read(), "claude:\n  model: claude-opus-5-6\n")
 
     def test_a_missing_input_fails_before_anything_changes(self):
         r = self.install("harvest")

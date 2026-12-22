@@ -63,20 +63,20 @@ state_dir: "state/crazy-diamond"  # Relative to the bot's home
 # worker_models:                  # Optional. Omit to inherit bot, _orca, or agent defaults.
 #   default:                      # Optional. Automation-wide override (<agent>: { model, effort }).
 #     claude:
-#       model: claude-sonnet-5-5
+#       model: claude-sonnet-5-6
 #       effort: high
 #     antigravity:
 #       model: gemini-helium-xhigh
 #   by_event:                     # Optional. Override per event kind (conflict, ci_failed, comment, verifier).
 #     ci_failed:
 #       claude:
-#         model: claude-sonnet-5-5
+#         model: claude-sonnet-5-6
 #         effort: high
 #       antigravity:
 #         model: gemini-helium-xhigh
 #     conflict:
 #       claude:
-#         model: claude-sonnet-5-5
+#         model: claude-sonnet-5-6
 #         effort: high
 #       antigravity:
 #         model: gemini-helium-xhigh
