@@ -263,7 +263,7 @@ class VerificationReportTests(unittest.TestCase):
         report = render_verification_report(current, history)
         self.assertIn("を、今回は確かめていない（前に確かめたときは直っていた）。** ", report)
         self.assertIn("- **今の状態**: **今回は確かめていない**。base ブランチの取り込みだけなので、検証を流していない。"
-                      f" 2026-12-20 の検証（`{SHA1[:12]}`）では、直っている（動かして確かめた）。\n", report)
+                      f"2026-12-20 の検証（`{SHA1[:12]}`）では、直っていた（動かして確かめた）。\n", report)
         # A later run raised it again, so that check no longer counts.
         raised = artifact(target_sha=SHA2, created_at="2026-12-21T10:00:00Z", findings=[finding("a", "blocking")])
         self.assertNotIn("前に確かめたとき", render_verification_report(current, [raised, *history[1:]]))

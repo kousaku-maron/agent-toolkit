@@ -53,6 +53,7 @@ _CHECKED_BY = {
     "code_read": "コードを読んだだけ",
 }
 _STATUS = {"resolved": "直っている", "remains": "まだ残っている", "not_checked": "今回は確かめていない"}
+_LAST_STATUS = {"resolved": "直っていた", "remains": "まだ残っていた"}
 _STATUS_BY = {
     "verifier": "動かして確かめた",
     "pr_test": "PR の自動テストで確かめた",
@@ -346,7 +347,7 @@ def _status_line(past, skills_run):
         text += _line(note)
     if entry["status"] == "not_checked" and past.last:
         run, last = past.last
-        text += f" {_run(run)}では、{_STATUS[last['status']]}（{_STATUS_BY[last['checked_by']]}）。"
+        text += f"{_run(run)}では、{_LAST_STATUS[last['status']]}（{_STATUS_BY[last['checked_by']]}）。"
     return f"- **今の状態**: {text}"
 
 
