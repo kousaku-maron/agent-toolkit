@@ -8,6 +8,9 @@ on:
   # fails within a day.
   schedule:
     - cron: "0 18 * * *"
+  # .github/workflows/main-tests.yml starts it on main after Auto-merge merges a
+  # pull request, because GitHub starts no push run for that merge.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,8 +26,8 @@ jobs:
   # dev/select-tests.sh decides the entry points and the shards each kind of
   # test job splits them into: a pull request runs the tests of the components
   # it changes on ubuntu, and in the Bash 3.2 jobs when a changed file needs
-  # them. A push to main and the daily run run everything on ubuntu and on
-  # macOS. Neither macOS nor the Bash 3.2 jobs run orca/'s tests, whose bots
+  # them. A push to main, the daily run, and a run started by workflow_dispatch
+  # run everything on ubuntu and on macOS. Neither macOS nor the Bash 3.2 jobs run orca/'s tests, whose bots
   # run only on Linux. The macOS and Bash 3.2 jobs wait for this job; the
   # ubuntu jobs each ask dev/select-tests.sh for their own shard instead.
   select:
