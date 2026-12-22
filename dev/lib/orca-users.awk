@@ -125,8 +125,11 @@ END {
       continue
     }
     reach(unit, reason)
-    # These check every bot's automation.json and skill.
-    if (unit ~ /^orca\/automations\//) print "orca/automations/tests/\t" reason
+    # These list orca/automations/ and check every bot they find.
+    if (unit ~ /^orca\/automations\// && unit != "orca/automations/tests") {
+      print "orca/automations/tests/\t" reason
+      print "orca/lib/tests/\t" reason
+    }
   }
   for (i = 1; i <= queued; i++) {
     for (j = 1; j <= unit_count; j++) {

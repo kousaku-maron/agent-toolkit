@@ -26,7 +26,7 @@
 
 | PR が変えるもの | 実行するもの | Bash 3.2 |
 |---|---|---|
-| `orca/automations/<Bot>/` | その Bot のテストと、`orca/automations/tests/` と、その Bot を使うもののテスト | 飛ばす |
+| `orca/automations/<Bot>/` | その Bot のテスト、`orca/automations/tests/`、`orca/lib/tests/`、その Bot を使うもののテスト | 飛ばす |
 | `orca/lib/` のモジュールかパッケージ | `orca/lib/tests/` と、それを使うもののテスト | 飛ばす |
 | `orca/plugins/<プラグイン>/` | そのプラグインのテストと、それを使うもののテスト | 飛ばす |
 | `orca/README.md`、`orca/README.ja.md` | `dev/check-repo.sh` だけ | 飛ばす |

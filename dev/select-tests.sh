@@ -40,10 +40,10 @@ set -euo pipefail
 #
 # A pull request runs dev/check-repo.sh and the tests of the components its
 # files belong to (scope_of, and dev/lib/orca-users.awk for a file under
-# orca/), and never runs macOS. When a file needs a check
-# under the Bash 3.2 that macOS ships, the Bash 3.2 jobs run the same tests
-# in a bash:3.2 container on ubuntu: for a shell script outside orca/, a file
-# of a component users run on macOS, or a file scope_of does not place.
+# orca/), and never runs macOS. When a file needs a check under the Bash 3.2
+# that macOS ships, the Bash 3.2 jobs run the same tests in a bash:3.2
+# container on ubuntu: for a shell script outside orca/, a file of a component
+# users run on macOS, or a file scope_of does not place.
 # Neither macOS nor the Bash 3.2 jobs run the tests under orca/, whose bots
 # run only on Linux.
 #
@@ -56,9 +56,10 @@ UBUNTU_BUDGET=60 UBUNTU_MAX=10
 MACOS_BUDGET=60 MACOS_MAX=2
 BASH32_BUDGET=60 BASH32_MAX=3
 
-# scope_of <path>, for a path outside orca/: prints "linux", or "bash32" for a change the Bash 3.2 jobs
-# check too, then the prefixes of the entry points it runs, or "all" for a file
-# this table does not place. dev/check-repo.sh always runs.
+# scope_of <path>, for a path outside orca/: prints "linux", or "bash32" for a
+# change the Bash 3.2 jobs check too, then the prefixes of the entry points it
+# runs, or "all" for a file this table does not place. dev/check-repo.sh always
+# runs.
 scope_of() {
   case "$1" in
     # A project skill named <bot>-<what> models that bot, and its tests read it.

@@ -26,7 +26,7 @@ This runs the checks in `dev/`, the tests that span the repository in `dev/test-
 
 | A pull request that changes | Runs | Bash 3.2 |
 |---|---|---|
-| `orca/automations/<bot>/` | that bot's tests, `orca/automations/tests/`, and the tests of what uses the bot | skipped |
+| `orca/automations/<bot>/` | that bot's tests, `orca/automations/tests/`, `orca/lib/tests/`, and the tests of what uses the bot | skipped |
 | a module or package in `orca/lib/` | `orca/lib/tests/` and the tests of what uses it | skipped |
 | `orca/plugins/<plugin>/` | that plugin's tests and the tests of what uses it | skipped |
 | `orca/README.md`, `orca/README.ja.md` | `dev/check-repo.sh` only | skipped |

@@ -55,7 +55,7 @@ MAC_ALL="dev/check-repo.sh dev/test-check-repo.sh dev/test-marketplace.sh overla
 mkdir -p "$REPO/.agents/skills/s"
 printf '#!/bin/sh\necho run\n' > "$REPO/.agents/skills/s/run"
 # Who uses whom under orca/: bot-a uses mid, which uses base, and shelled; bot-b
-# uses pkg; orca/lib/tests/ uses bot-b; orca/automations/tests/ uses panel.
+# uses pkg; orca/automations/tests/ uses panel.
 # Nothing uses lone: bot-b has its name only in comments, in Markdown, and in
 # longer words.
 file() {
@@ -71,7 +71,7 @@ file orca/lib/lone.py "X = 2"
 file orca/lib/pkg/__init__.py ""
 file orca/lib/pkg/inner.py "X = 3"
 file orca/lib/data.json "{}"
-file orca/lib/tests/test_lib.py 'MODEL = ".agents/skills/bot-b-model"'
+file orca/lib/tests/test_lib.py "import base"
 file orca/automations/bot-a/scripts/run.py "import mid"
 file orca/automations/bot-a/install.sh '#!/usr/bin/env bash' 'exec python3 "$HERE/../../lib/shelled.py" "$@"'
 file orca/automations/bot-a/README.md "bot-a"
@@ -119,20 +119,17 @@ changed() {
   check "$what" "$(outputs "$ubuntu" "$bash32")" "$(printf '%s\n' "$@" | "$REPO/dev/select-tests.sh" --changed)"
 }
 
-BOT_A="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh"
+BOT_A="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh"
 ORCA="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh orca/plugins/panel/tests/test-panel.sh"
 # Every test under orca/, and the one that checks the orca/ files its skill names.
 ORCA_GONE="$ORCA plugins/mstack/tests/test-add-formal-verification-oracle.sh"
 MSTACK="dev/check-repo.sh dev/test-marketplace.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
 FRAMEWORK="dev/check-repo.sh overlays/pstack-out-of-tree/tests/test-framework.sh"
 
-changed "one bot: its tests and the shared bot test, ubuntu only" "$BOT_A" "" \
+changed "one bot: its tests and those that check every bot, ubuntu only" "$BOT_A" "" \
   orca/automations/bot-a/scripts/run.py orca/automations/bot-a/README.md
 changed "the shared bot test: itself, ubuntu only" "dev/check-repo.sh orca/automations/tests/test-owner-contact.sh" "" \
   orca/automations/tests/test-owner-contact.sh
-changed "a bot that orca/lib/tests/ names: also orca/lib's tests" \
-  "dev/check-repo.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh" "" \
-  orca/automations/bot-b/scripts/run.py
 LIB_A="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh orca/lib/tests/test-lib.sh"
 changed "a module a bot imports: that bot and orca/lib" "$LIB_A" "" orca/lib/mid.py
 changed "a module a bot uses through another module: that bot and orca/lib" "$LIB_A" "" orca/lib/base.py
@@ -156,7 +153,7 @@ changed "a file of no bot, module, or plugin: every orca/ test and, deleted, the
 
 # panel uses lone only when it builds the name of what it loads.
 PANEL=orca/plugins/panel/
-panel_reason() { echo orca/lib/lone.py | "$REPO/dev/select-tests.sh" --changed --why | sed -n "s|^${PANEL}tests/test-panel.sh$(printf '\t')||p"; }
+panel_reason() { echo "${1:-orca/lib/lone.py}" | "$REPO/dev/select-tests.sh" --changed --why | sed -n "s|^${PANEL}tests/test-panel.sh$(printf '\t')||p"; }
 for code in 'import importlib' '__import__(name)' 'runpy.run_path(p)' 'pkgutil.iter_modules()' \
   'open(f"{name}.py")' 'open(name + ".py")' "open(name + '.py')" 'python3 "$1/$name.py"' 'python3 "$dir"/*.py' \
   'open("%s.py" % name)' 'cat lib/$name' 'cat "$ROOT/lib/"$name' 'cat lib/{a,b}' 'cat lib/*'; do
@@ -167,6 +164,12 @@ for code in 'open("state.py")' 'open(name + ".pyc")' '# import importlib' 'cat l
   file orca/plugins/panel/panel.js "$code"
   check "a file with $code does not" "" "$(panel_reason)"
 done
+file orca/plugins/panel/panel.js 'read("automations/bot-b/scripts/run.py")'
+check "a file that names a bot uses that bot" "${PANEL}panel.js names bot-b; changed orca/automations/bot-b/scripts/run.py" \
+  "$(panel_reason orca/automations/bot-b/scripts/run.py)"
+check "and what that bot uses" "${PANEL}panel.js names bot-b; orca/automations/bot-b/scripts/run.py names pkg; changed orca/lib/pkg/inner.py" \
+  "$(panel_reason orca/lib/pkg/inner.py)"
+check "and no other bot" "" "$(panel_reason orca/automations/bot-a/scripts/run.py)"
 git -C "$REPO" checkout -q orca/plugins/panel/panel.js
 
 mkdir "$SANDBOX/no-awk"
@@ -185,7 +188,7 @@ changed "framework Markdown: its tests, ubuntu only" "$FRAMEWORK" "" overlays/ps
 changed "orca-build: dev/check-repo.sh, ubuntu only" dev/check-repo.sh "" \
   vscode-extensions/orca-build/src/extension.ts
 changed "orca/ and plugins/mstack together: both sets, and Bash 3.2 without orca/'s" \
-  "dev/check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh" \
+  "dev/check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh" \
   "$MSTACK" orca/automations/bot-a/README.md plugins/mstack/y
 for path in README.md README.ja.md AGENTS.md CLAUDE.md docs/guide.md \
   .agents/capture/page.mjs; do
