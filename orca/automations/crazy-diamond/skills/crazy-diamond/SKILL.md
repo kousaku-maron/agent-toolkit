@@ -1,6 +1,6 @@
 ---
 name: crazy-diamond
-description: 自分の open な PR のコンフリクト、CI 失敗、新しいコメント、verifier の blocking 指摘を受け取り、PR ごとのワーカーに解消させる。Orca Bot の Automation が起こしたときに使う。
+description: 自分の open な PR のコンフリクト、CI 失敗、新しいコメント、verifier の指摘（blocking と suggestion）を受け取り、PR ごとのワーカーに解消させる。Orca Bot の Automation が起こしたときに使う。
 disable-model-invocation: true
 ---
 
@@ -23,6 +23,7 @@ The Automation runs with `--results-to none`, so your final message reaches no o
 - **One item per case, found by its link.** A PR's item links the PR's URL; a precheck stop's item links `$PWD/state/crazy-diamond/stop.json`; an expired hold's item links `$PWD/state/crazy-diamond/holds.json`. Run `orca bot item list --link <link>` first and reuse the open item it prints. Only when it prints none, run `orca bot item add --title '<title>' --done-means '<what closes it>' --link <link>`.
 - **The owner must check or decide something:** `orca bot item set <n> --status needs-you --comment '<what happened, with URLs>' --ask '<one question>?' --option '<choice>' --option '<choice>'`.
 - **The owner only needs to read it** (a worker's result): `orca bot item comment <n> --text '<text>'`, with no Needs you.
+- **An unanswered question must survive.** Other runs and other automations write to the same item. Before you park an item or ask something new on it, read it with `orca bot item show <n>`. While a question to the owner on it is unanswered, do not park it: only comment, and keep it (or set it back to) Needs you. A new `--ask` replaces every unanswered one, so repeat the open questions, with their options, in the same `set`.
 - Write item text in the language the bot's own rules set. Do not count or report repeated failures; Orca's watch-health covers them.
 - A PR's item stays open while the PR is open (`orca bot item done` refuses an item linking an open PR). When nothing is left for you or a worker, park it with `orca bot item set <n> --status waiting --note 'Next change on <PR key>; the precheck wakes me'`.
 - The owner's answer arrives in your mail as a comment on the item. Do what it says, then park the item as above. Close a stop's item or an expired hold's item with `orca bot item done <n>`.
@@ -39,7 +40,7 @@ The Automation runs with `--results-to none`, so your final message reaches no o
 
 Run `python3 S/state.py claim`. In its JSON output, `events` is the changes to handle, and `workers` is the worker counts (`running`, `queued`, `max`, and `startable`, which can start now). If `startable` is 1 or more, also do step 3.
 
-Each event has a `key`, a `kind` (`conflict`, `ci_failed`, `comment`, `verifier`, `limit_reached`, or `hold_expired`), an `action`, the `pr` (`key`, `url`, `number`, `head_ref`, `base_ref`, `head_sha`, `base_sha`), and a `detail`: `{}` for a conflict, `{"sha", "failed": [{"name", "url"}], "new"}` for a CI failure, `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}` for comments, and `{"sha", "artifact", "verdict", "blocking": [{"fingerprint", "file", "line", "summary", "failure_path"}]}` for a verifier failure (`artifact` is relative to the bot home). `class` is `machine` (a GitHub Bot account) or `human`, and `replies` maps each reply kind to what the worker may do with it (see "Replies" in step 4). A `limit_reached` event always has `action: "notify"`, carries `pr`, and has `detail: {"bucket", "count", "limit", "head_sha", "blocked_kinds", "blocked_comments"?}` (`blocked_comments` lists `{"id", "author", "class", "url"}` when a comment bucket reached its limit). When `<bot home>/bot.json` exists or `--agent` is passed, an event that starts a worker (one with `pr` and an `action` other than `notify`) also carries `worker_model` (`{"agent", "model", "effort", "source"}`) and `worker_start_args` (a list such as `["--agent", "claude", "--model", "...", "--effort", "..."]`). A `hold_expired` event has no `pr`; its `hold` is `{"repo", "target", "until", "held_at"}`, and its action is always `notify`.
+Each event has a `key`, a `kind` (`conflict`, `ci_failed`, `comment`, `verifier`, `limit_reached`, or `hold_expired`), an `action`, the `pr` (`key`, `url`, `number`, `head_ref`, `base_ref`, `head_sha`, `base_sha`), and a `detail`: `{}` for a conflict, `{"sha", "failed": [{"name", "url"}], "new"}` for a CI failure, `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}` for comments, and `{"sha", "artifact", "verdict", "blocking": [{"fingerprint", "file", "line", "summary", "failure_path"}], "suggestions": [<the same keys>]}` for a verifier artifact (`artifact` is relative to the bot home; `blocking` or `suggestions` can be empty, and a suggestion's `failure_path` can be `""`). `suggestions` holds only the ones nobody has triaged yet. `class` is `machine` (a GitHub Bot account) or `human`, and `replies` maps each reply kind to what the worker may do with it (see "Replies" in step 4). A `limit_reached` event always has `action: "notify"`, carries `pr`, and has `detail: {"bucket", "count", "limit", "head_sha", "blocked_kinds", "blocked_comments"?}` (`blocked_comments` lists `{"id", "author", "class", "url"}` when a comment bucket reached its limit). When `<bot home>/bot.json` exists or `--agent` is passed, an event that starts a worker (one with `pr` and an `action` other than `notify`) also carries `worker_model` (`{"agent", "model", "effort", "source"}`) and `worker_start_args` (a list such as `["--agent", "claude", "--model", "...", "--effort", "..."]`). A `hold_expired` event has no `pr`; its `hold` is `{"repo", "target", "until", "held_at"}`, and its action is always `notify`.
 
 One run lasts from the claim to the `finish` in step 6, and the precheck does not start another run in between.
 
@@ -88,7 +89,21 @@ These rules hold for every action:
 
 `triage_comments`: skip a comment that is already resolved or already has a reply after it, and report which you skipped. Sort each finding in each other comment into "act" (bugs, typos, missing tests, rule mismatches: small and easy to revert) or "wait" (direction, design, scope, or anything ambiguous). Fix the "act" findings and push. Then reply as "Replies" says. If you pushed a commit, then follow "Propagating to stacked PRs".
 
-`fix_verifier`: if the event's `detail.sha` is not `head_sha`, change nothing and report that. Otherwise read `<bot home>/<detail.artifact>` and every `blocking` finding (`fingerprint`, `file`, `line`, `summary`, `failure_path`). Fix all blocking findings that do not require a design or spec decision together, run the relevant checks, and push to the PR's head branch (never post a PR comment for verifier findings and never force-push). For each blocking finding you fixed and pushed, record it in the append-only triage log with `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> record-triage --repo <repo> --pr <number> --target-sha <detail.sha> --artifact <basename of detail.artifact> --fingerprint <finding.fingerprint> --disposition fixed --actor worker --commit-sha <pushed sha> --reason '<short summary>'`. Do not change code for any finding that needs a design or spec decision, looks like a false positive, or should be skipped; do NOT pass `wontfix` or `false_positive` as `worker`. Instead record `--disposition needs_human --actor worker` (omit `--commit-sha`) and report the finding for Needs you with 3 options: fix it, defer on this PR as `wontfix`, or dismiss as `false_positive`. If you pushed a commit, follow "Propagating to stacked PRs".
+`fix_verifier`: if the event's `detail.sha` is not `head_sha`, change nothing and report that. Otherwise read `<bot home>/<detail.artifact>` and every finding in `detail.blocking` and `detail.suggestions` (`fingerprint`, `file`, `line`, `summary`, `failure_path`). Ignore the artifact's other findings; they are already triaged. Decide each finding as below, fix all you decided to fix together, run the relevant checks, and push once to the PR's head branch (never post a PR comment for verifier findings and never force-push). Do not wait for the owner's answer to push the fixes. If you pushed a commit, follow "Propagating to stacked PRs".
+
+- **A `blocking` finding** is a proven defect. Fix it when that needs no design or spec decision, and record `fixed`. Do not change code for one that needs a design or spec decision, looks like a false positive, or should be skipped. Only the owner may decline it, so record `needs_human` and report it for Needs you with 3 options: fix it, defer on this PR as `wontfix`, or dismiss as `false_positive`.
+- **A suggestion** is not proven, and you decide it. Check it against the code yourself, then do exactly one of these:
+  - **Fix** it when it is right, inside this PR's scope, and how to fix it is clear. Record `fixed`.
+  - **Decline** it without asking the owner. Record `false_positive` when it is wrong, or `wontfix` when it is out of this PR's scope or the change is bigger than what it gains.
+  - **Ask** when it needs a design, spec, or taste decision, or you cannot tell. Record `needs_human`, and put in the report, in a few lines, what the owner needs to decide it, plus the choices.
+
+Give every finding one record in the append-only triage log, after the push, with the reason for your decision:
+
+```bash
+python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> record-triage --repo <repo> --pr <number> --target-sha <detail.sha> --artifact <basename of detail.artifact> --fingerprint <finding.fingerprint> --disposition <disposition> --actor worker --reason '<short reason>'
+```
+
+Add `--commit-sha <pushed sha>` for `fixed`, and only for `fixed`. If the push did not land, do not record `fixed`; report those findings as not fixed. A suggestion with a record never wakes a worker again, so in your report list each one with what you decided and why.
 
 `skill:<name>`: load that project skill and follow it for the event, under the same rules, "Replies" included.
 
@@ -148,12 +163,17 @@ Write the replies in this order, so a post never lands in a pending review:
 
 Run `python3 S/state.py done <PR key> --head-sha <ending head sha>` using the ending head commit SHA from the worker's report (omit `--head-sha` only if the worker exited abnormally without reporting one). It prints the record's `item`. Put the worker's report on that item:
 
-- The report leaves the owner something to do (drafted replies to send, a `needs_owner` comment, a verifier finding that needs a design or spec decision, a reply that failed its check, a merge aborted for a design call, stacked PR propagation that stopped early, a CI failure the PR did not cause, a branch someone else moved, or a worker that exited abnormally without pushing): set the item to Needs you with the report as the comment, and leave it open. If a worker exited abnormally without pushing, the event stays in `seen.json`, so it will not loop.
-- Otherwise: `orca bot item comment <item> --text '<report, with the links of the posted replies and any stacked PR updates>'`, then park it as Waiting (see "Telling the owner"). Posted replies and completed stacked PR propagation never make it Needs you.
+- The report leaves the owner something to do (drafted replies to send, a `needs_owner` comment, a verifier finding recorded `needs_human`, a reply that failed its check, a merge aborted for a design call, stacked PR propagation that stopped early, a CI failure the PR did not cause, a branch someone else moved, or a worker that exited abnormally without pushing): set the item to Needs you with the report as the comment, and leave it open. If a worker exited abnormally without pushing, the event stays in `seen.json`, so it will not loop.
+- Otherwise: `orca bot item comment <item> --text '<report, with the links of the posted replies and any stacked PR updates>'`, then park it as Waiting (see "Telling the owner"). Posted replies, completed stacked PR propagation, and suggestions the worker fixed or declined never make it Needs you.
 
 A finished worker frees a slot, so do step 3 again.
 
-Only after the owner explicitly approves `wontfix` or `false_positive` on Needs you, run `python3 S/state.py record-triage` with `--disposition wontfix` or `--disposition false_positive` and `--actor owner` (using the finding's `fingerprint` and the basename of `detail.artifact`). Never record `wontfix` or `false_positive` without that explicit approval.
+For a suggestion recorded `needs_human`, ask whether to fix it or decline it. Act on the owner's answer yourself, because a triaged suggestion never wakes a worker again. `python3 S/state.py list-triage --repo <OWNER/REPO> --pr <N>` prints the finding's `fingerprint`, `artifact`, and `target_sha`.
+
+- Decline: run `python3 S/state.py record-triage` with `--disposition wontfix` or `--disposition false_positive` and `--actor owner`.
+- Fix: start a worker on that finding as "Holds" says. Its spec carries the finding, the rules in step 4 that hold for every action, and the `record-triage` command for `fixed` in `fix_verifier`. When it reports, do not run `state.py done`; `next` did not start it.
+
+For a `blocking` finding, run `record-triage` with `--disposition wontfix` or `--disposition false_positive` and `--actor owner` only after the owner explicitly approves it on Needs you. Never record `wontfix` or `false_positive` for a `blocking` finding without that explicit approval.
 
 ## 6. Finish
 
