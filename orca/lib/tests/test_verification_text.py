@@ -225,7 +225,7 @@ class VerificationReportTests(unittest.TestCase):
             f"- **見つけた検証**: 2026-12-18T19:00:00+09:00 の検証（`{SHA1[:12]}`）。マージを止めない指摘だった。\n",
             "場所: `src/a.py:20`\n\n> 二回出た の再現\n",
             "- **今の状態**: **直っている**（動かして確かめた）。長い 長い", "マージを止める指摘だった。\n", "場所: `src/b.py`\n\nもとの要約: 長い 長い",
-            "- **今の状態**: **まだ残っている**（コードを読んで確かめただけ）。", "- **いつ起きるか**: ", "- **何が起きるか**: ",
+            "- **今の状態**: **まだ残っている**（コードを読んで確かめただけ）。二回目を見た。\n- **いつ起きるか**: 空の行があるとき\n- **何が起きるか**: ",
             "- **今の状態**: **今回は確かめていない**。三回目を見た。\n",
             "- **今の状態**: **直っている**（PR の自動テストで確かめた）。",
             "<summary>この PR の決めごと", "- D1 の要約（指摘1、指摘6）\n",
@@ -335,7 +335,7 @@ class VerificationReportTests(unittest.TestCase):
         self.assertIn("| a \\| b<br>c | <\u200b/details> |", report)
         self.assertIn("\n\\``` を書いても続く\n", report)
         self.assertIn("\n- \\# 見出しでない\n", report)
-        self.assertIn("### 指摘1. <\u200btable>\n\n- **今の状態**: **直っている**（動かして確かめた）。<\u200b/details> x\n", report)
+        self.assertIn("### 指摘1. <\u200btable>\n\n- **今の状態**: **直っている**（動かして確かめた）。<\u200b/details> x。\n", report)
         self.assertIn("場所: `src/b.py:1`\n\nもとの要約: <\u200b/summary> gone # x\n\n> <\u200b/details>\n", report)
         self.assertEqual(report.count("<details>"), report.count("</details>"))
         self.assertEqual(report.count("<summary>"), report.count("</summary>"))
