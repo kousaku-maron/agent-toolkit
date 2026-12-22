@@ -48,7 +48,7 @@ class FindingNumbersOfBothBotsTests(unittest.TestCase):
         return path
 
     def published(self, bot, *args):
-        """Runs state.py of the bot and returns {summary: number} of the finding headings and history of its report."""
+        """Runs state.py of the bot and returns {summary: number} of the finding headings of its report."""
         env = dict(os.environ, HOME=self.home, GH_LOG=self.gh_log,
                    PATH=os.path.join(self.home, "bin") + os.pathsep + os.environ["PATH"])
         script = os.path.join(ORCA, "automations", bot, "scripts", "state.py")
@@ -56,8 +56,8 @@ class FindingNumbersOfBothBotsTests(unittest.TestCase):
                            timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(self.gh_log, encoding="utf-8") as f:
-            body = json.loads(json.loads(f.read().splitlines()[-1])["stdin"])["body"]
-        return {summary: int(number) for number, summary in re.findall(r"(?:#+|  -) 指摘(\d+)\. (\w+)", body)}
+            self.body = body = json.loads(json.loads(f.read().splitlines()[-1])["stdin"])["body"]
+        return {summary: int(number) for number, summary in re.findall(r"#+ 指摘(\d+)\. (\w+)", body)}
 
     def test_the_numbers_are_equal_when_the_saved_ids_collide(self):
         for sha, day, summaries in ((SHA1, 19, ("alpha", "beta")), (SHA2, 20, ("gamma", "beta"))):
@@ -70,8 +70,11 @@ class FindingNumbersOfBothBotsTests(unittest.TestCase):
             "spec": {"purpose": "p", "example": None, "note": None, "exceptions": [], "decisions": []},
             "production_impact": "n", "before_release": None, "checked": [{"by": "code_read", "text": "c"}],
             "unchecked": [], "findings": [finding(s, situation="s", impact="i", proposed_fix="f", decision_ids=[])
-                                          for s in ("delta", "alpha")]}))
-        self.assertEqual(report, {"alpha": 1, "beta": 2, "gamma": 3, "delta": 4})
+                                          for s in ("delta", "alpha")],
+            "past_findings": [{"id": i, "status": "not_checked", "status_note": "n", "situation": "s", "impact": "i",
+                               "proposed_fix": "f", **title} for i, title in (("F2", {}), ("F3", {"title": "epsilon"}))]}))
+        # The title a later run gave gamma is its heading in both reports.
+        self.assertEqual(report, {"alpha": 1, "beta": 2, "epsilon": 3, "delta": 4})
 
         triage = {}
         for sha, summaries in ((SHA1, ("alpha", "beta")), (SHA2, ("gamma",)), (SHA3, ("delta",))):
@@ -81,6 +84,7 @@ class FindingNumbersOfBothBotsTests(unittest.TestCase):
                     "--artifact", "a.json", "--skill", "thermos", "--file", "src/app.py", "--summary", summary,
                     "--disposition", "wontfix", "--actor", "owner", "--reason", "later")
         self.assertEqual(triage, report)
+        self.assertIn("もとの要約: gamma\n", self.body)
 
 
 if __name__ == "__main__":

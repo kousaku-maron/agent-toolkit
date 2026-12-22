@@ -26,8 +26,10 @@ from verification_artifacts import (  # noqa: E402
     finding_fingerprint,
     finding_label,
     finding_numbers,
+    finding_title,
     list_pr_artifacts,
     parse_iso_timestamp,
+    said_about,
 )
 from worker_model import (  # noqa: E402
     ALLOWED_ENTRY_KEYS,
@@ -958,12 +960,13 @@ def read_verified_pr(artifacts_dir, repo, pr_number):
         print(f"warning: cannot read the verifier artifacts: {e}", file=sys.stderr)
         return VerifiedPr()
     titles = [a["pr_title"] for a in artifacts if isinstance(a.get("pr_title"), str) and a["pr_title"].strip()]
-    numbers = finding_numbers(artifacts)
+    numbers, said = finding_numbers(artifacts), said_about(artifacts)
     labels = {}
     for artifact in reversed(artifacts):  # the newest artifact gives the label of a bare fingerprint
         for finding in artifact_findings(artifact):
             fingerprint = finding_fingerprint(finding)
-            label = {**finding_label(finding), "number": numbers[fingerprint]}
+            label = {**finding_label(finding), "number": numbers[fingerprint],
+                     "title": finding_title(said[fingerprint])}
             if label["file"] or label["summary"]:
                 labels[artifact["target_sha"].lower(), fingerprint] = labels[fingerprint] = label
     return VerifiedPr(titles[0] if titles else "", numbers, labels)

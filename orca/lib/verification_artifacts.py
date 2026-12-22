@@ -6,6 +6,7 @@ field, so readers touch only the fields they use. Python standard library only.
 """
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import hashlib
 import json
@@ -16,6 +17,8 @@ import sys
 
 SCHEMA_VERSION = 1
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+CHECKED_BY = ("verifier", "pr_test", "code_read")
+PAST_STATUSES = ("resolved", "remains", "not_checked")
 
 
 def parse_iso_timestamp(value):
@@ -97,6 +100,12 @@ def artifact_findings(artifact):
     return [f for f in findings if isinstance(f, dict)] if isinstance(findings, list) else []
 
 
+def past_findings(artifact):
+    """What the artifact says about findings of earlier artifacts that it does not raise again."""
+    entries = artifact.get("past_findings")
+    return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+
+
 def _first_non_empty(mapping, keys):
     for key in keys:
         value = mapping.get(key)
@@ -153,9 +162,60 @@ def finding_numbers(artifacts):
     From the oldest artifact on, each fingerprint not seen before takes the next number from 1, so a later artifact
     never changes a number. The ids inside the artifacts play no part: older runs each started again at F1.
     """
-    numbers = {}
-    oldest_first = sorted(artifacts, key=lambda a: (parse_iso_timestamp(a["created_at"]), a["target_sha"].lower()))
-    for artifact in oldest_first:
+    return {e.fingerprint: e.number for e in earlier_findings(artifacts)}
+
+
+@dataclasses.dataclass(frozen=True)
+class EarlierFinding:
+    """A finding some artifact of a PR raised."""
+    number: int
+    fingerprint: str
+    finding: dict   # as the newest artifact that raised it has it
+    first: dict     # as the oldest artifact that raised it has it
+    found_in: dict  # that oldest artifact
+
+
+def _oldest_first(artifacts):
+    return sorted(artifacts, key=lambda a: (parse_iso_timestamp(a["created_at"]), a["target_sha"].lower()))
+
+
+def earlier_findings(artifacts):
+    """Every finding the artifacts of one PR raised, once each, by number."""
+    found = {}
+    for artifact in _oldest_first(artifacts):
         for finding in artifact_findings(artifact):
-            numbers.setdefault(finding_fingerprint(finding), len(numbers) + 1)
-    return numbers
+            fingerprint = finding_fingerprint(finding)
+            known = found.get(fingerprint)
+            found[fingerprint] = (dataclasses.replace(known, finding=finding) if known else
+                                  EarlierFinding(len(found) + 1, fingerprint, finding, finding, artifact))
+    return list(found.values())
+
+
+def said_about(artifacts):
+    """{fingerprint: [(artifact, entry)]}, newest first: each time an artifact raised the finding or had it in
+    past_findings."""
+    said = {}
+    for artifact in reversed(_oldest_first(artifacts)):
+        for finding in artifact_findings(artifact):
+            said.setdefault(finding_fingerprint(finding), []).append((artifact, finding))
+        for entry in past_findings(artifact):
+            if isinstance(entry.get("fingerprint"), str):
+                said.setdefault(entry["fingerprint"], []).append((artifact, entry))
+    return said
+
+
+def last_status(said):
+    """(artifact, entry) of the newest time a run checked the finding after it was last raised, or None. said is what
+    said_about has for the finding, here and below."""
+    for artifact, entry in said:
+        if "status" not in entry:
+            return None
+        if entry["status"] in ("resolved", "remains") and entry.get("checked_by") in CHECKED_BY:
+            return artifact, entry
+    return None
+
+
+def finding_title(said):
+    """The heading the newest artifact with one gives the finding, or "": its summary is its identity, so it may be
+    long, and an artifact can add a title."""
+    return next((e["title"] for _, e in said if isinstance(e.get("title"), str) and e["title"].strip()), "")

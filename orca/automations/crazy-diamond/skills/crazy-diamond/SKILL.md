@@ -129,7 +129,7 @@ The owner reads `reason` in the published report, as the text under the finding'
 - Say one thing in one sentence, and use one or two sentences. Use the words of someone who uses the product, with no function, table, column, or job names. When several conditions must meet, name the situation in short words instead of listing them.
 - Put names, exact conditions, and what you ruled out in `detail`. It is optional and folded.
 
-Call a finding by its number in what you write to the owner. `record-round` prints it under `numbers`, by fingerprint, and both reports use it. Do not use `id` in the artifact: older artifacts counted from 1 again in every run.
+Call a finding by its number in what you write to the owner. `record-round` prints it under `numbers`, by fingerprint, and both reports use it. When the artifact gives the finding a `title`, name it by that and not by its `summary`, as the reports do. Do not use `id` in the artifact: older artifacts counted from 1 again in every run.
 
 ### Asking the owner
 
