@@ -9,10 +9,8 @@ import dataclasses
 import datetime
 import fcntl
 import fnmatch
-import hashlib
 import json
 import os
-import posixpath
 import re
 import shutil
 import subprocess
@@ -22,6 +20,15 @@ SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib")))
 import verification_text  # noqa: E402
 from pr_artifact import PrArtifactError, publish_pr_artifact  # noqa: E402
+from verification_artifacts import (  # noqa: E402
+    SCHEMA_VERSION as VERIFIER_SCHEMA_VERSION,
+    artifact_findings,
+    finding_fingerprint,
+    finding_label,
+    finding_numbers,
+    list_pr_artifacts,
+    parse_iso_timestamp,
+)
 from worker_model import (  # noqa: E402
     ALLOWED_ENTRY_KEYS,
     BOT_JSON_REL,
@@ -61,7 +68,6 @@ DEFAULT_ACTIONS = {
 }
 NOTIFY, IGNORE = "notify", "ignore"
 ACTIONS = ("merge_base", "fix_ci", "triage_comments", "fix_verifier", NOTIFY, IGNORE)  # or skill:<name>
-VERIFIER_SCHEMA_VERSION = 1
 SAFE_PATH_PART_RE = r"[A-Za-z0-9._-]+"
 DEFAULT_PUBLISH_PR_ARTIFACT = False
 PR_ARTIFACT_IDENTIFIER = "verification-triage"
@@ -74,6 +80,7 @@ SUPPRESSING_DISPOSITIONS = frozenset(("wontfix", "false_positive"))
 PRECHECK = "precheck"
 TRIAGE_ACTORS = ("worker", "owner", PRECHECK)
 BLOCKING, SUGGESTION = "blocking", "suggestion"
+MAX_REASON = 110  # what the owner reads of a decision; longer text goes in its detail
 FINGERPRINT_RE = re.compile(r"^[0-9a-f]{16,64}$")
 TRIAGE_REQUIRED_KEYS = (
     "schema_version",
@@ -754,45 +761,6 @@ class TriageError(Exception):
     pass
 
 
-def _first_non_empty(mapping, keys):
-    for key in keys:
-        value = mapping.get(key)
-        if isinstance(value, str) and value.strip():
-            return value
-    return ""
-
-
-def _normalize_triage_text(text):
-    return re.sub(r"\s+", " ", text.strip().lower())
-
-
-def _normalize_triage_file(text):
-    if not text:
-        return ""
-    value = text.strip().replace("\\", "/")
-    value = re.sub(r"/+", "/", value)
-    while value.startswith("./"):
-        value = value[2:]
-    if not value:
-        return ""
-    norm = posixpath.normpath(value)
-    return "" if norm == "." else norm
-
-
-def finding_fingerprint(finding):
-    """Returns a stable 24-hex SHA-256 fingerprint for a verifier finding."""
-    norm_skill = _normalize_triage_text(_first_non_empty(finding, ("skill", "source", "rule")))
-    norm_file = _normalize_triage_file(_first_non_empty(finding, ("file", "path")))
-    norm_summary = _normalize_triage_text(_first_non_empty(finding, ("summary", "title")))
-    canonical = json.dumps(
-        {"file": norm_file, "skill": norm_skill, "summary": norm_summary},
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
-
-
 def check_log_head(raw):
     """Checks what every line of a verifier log starts with, or raises TriageError."""
     schema_version = raw["schema_version"]
@@ -872,6 +840,10 @@ def validate_triage_entry(raw):
     if any(ch in reason for ch in ("\n", "\r", "\x00")):
         raise TriageError("reason must be a single line without NUL bytes")
 
+    detail = raw.get("detail")
+    if detail is not None and (not isinstance(detail, str) or not detail.strip()):
+        raise TriageError("detail must be a non-empty string when it is given")
+
     commit_sha = raw["commit_sha"]
     if disposition == "fixed":
         if not _safe_path_part(commit_sha):
@@ -887,7 +859,17 @@ def validate_triage_entry(raw):
         "actor": actor,
         "reason": reason.strip(),
         "commit_sha": commit_sha,
+        **({"detail": detail.strip()} if detail is not None else {}),
     }
+
+
+def reason_too_long(reason, where, rest):
+    """The problem with a reason a command got, or None. Only what a command gets has the limit: logs hold older
+    and generated reasons of any length."""
+    length = len(reason.strip()) if isinstance(reason, str) else 0
+    if length <= MAX_REASON:
+        return None
+    return f"{where}: at most {MAX_REASON} characters, got {length}; put the rest in {rest}"
 
 
 def is_suppressing_triage_entry(entry):
@@ -949,111 +931,47 @@ def select_triage_commit_oid(entry):
     return None
 
 
-def parse_utc(value):
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if text.endswith(("Z", "z")):
-        text = text[:-1] + "+00:00"
-    try:
-        dt = parse_iso(text)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=datetime.timezone.utc)
-    return dt.astimezone(datetime.timezone.utc)
-
-
 def _triage_sort_key(item):
     index, entry = item
-    dt = parse_utc(entry.get("recorded_at"))
+    dt = parse_iso_timestamp(entry.get("recorded_at"))
     ts = dt.timestamp() if dt is not None else float("-inf")
     return (ts, index)
 
 
-def finding_label(finding):
-    """The file, line, and summary the reports show for a finding of a verifier artifact."""
-    line = finding.get("line")
-    return {
-        "file": _first_non_empty(finding, ("file", "path")).strip(),
-        "line": line if isinstance(line, int) and not isinstance(line, bool) and line >= 1 else None,
-        "summary": _first_non_empty(finding, ("summary", "title")).strip(),
-    }
+@dataclasses.dataclass(frozen=True)
+class VerifiedPr:
+    """What the saved verifier artifacts say about one PR: its title, and the number and label of each finding."""
+    title: str = ""
+    numbers: dict = dataclasses.field(default_factory=dict)  # fingerprint -> number, as the verification-report has it
+    labels: dict = dataclasses.field(default_factory=dict)   # (target_sha, fingerprint) and fingerprint -> label
+
+    def label_of(self, fingerprint, target_sha):
+        return self.labels.get((target_sha.lower(), fingerprint)) or self.labels.get(fingerprint)
 
 
-def index_verifier_finding_labels(artifacts_dir, repo, pr_number):
-    """Indexes finding file/line/summary labels from valid verifier artifacts for (repo, pr_number)."""
-    if (
-        not artifacts_dir
-        or not isinstance(repo, str)
-        or not re.fullmatch(REPO_RE, repo)
-        or isinstance(pr_number, bool)
-        or not isinstance(pr_number, int)
-        or pr_number < 1
-        or not os.path.isdir(artifacts_dir)
-    ):
-        return {}
+def read_verified_pr(artifacts_dir, repo, pr_number):
+    if not artifacts_dir:
+        return VerifiedPr()
     try:
-        entries = sorted(os.listdir(artifacts_dir))
-    except OSError:
-        return {}
-    base_real = os.path.realpath(artifacts_dir)
-    artifacts = []
-    for entry in entries:
-        if not entry.endswith(".json") or entry.startswith(".tmp-"):
-            continue
-        full = os.path.join(artifacts_dir, entry)
-        if os.path.islink(full) or not os.path.isfile(full):
-            continue
-        target_real = os.path.realpath(full)
-        if os.path.commonpath([base_real, target_real]) != base_real or os.path.dirname(target_real) != base_real:
-            continue
-        try:
-            with open(target_real, encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, UnicodeDecodeError, ValueError) as e:
-            print(f"warning: ignoring verifier artifact {entry}: {e}", file=sys.stderr)
-            continue
-        if not isinstance(data, dict):
-            continue
-        schema_version = data.get("schema_version")
-        if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != VERIFIER_SCHEMA_VERSION:
-            continue
-        art_pr = data.get("pr_number")
-        if data.get("repo") != repo or isinstance(art_pr, bool) or not isinstance(art_pr, int) or art_pr != pr_number:
-            continue
-        target_sha = data.get("target_sha")
-        if not isinstance(target_sha, str) or not _safe_path_part(target_sha):
-            continue
-        findings = data.get("findings")
-        if not isinstance(findings, list):
-            continue
-        dt = parse_utc(data.get("created_at"))
-        sort_ts = dt.timestamp() if dt is not None else float("-inf")
-        artifacts.append(((sort_ts, entry), target_sha, findings))
-
-    # Oldest first so newer artifacts overwrite the fallback fingerprint key.
-    artifacts.sort(key=lambda item: item[0])
+        artifacts = list_pr_artifacts(artifacts_dir, repo, pr_number)
+    except OSError as e:
+        print(f"warning: cannot read the verifier artifacts: {e}", file=sys.stderr)
+        return VerifiedPr()
+    titles = [a["pr_title"] for a in artifacts if isinstance(a.get("pr_title"), str) and a["pr_title"].strip()]
+    numbers = finding_numbers(artifacts)
     labels = {}
-    for _, target_sha, findings in artifacts:
-        sha_lower = target_sha.lower()
-        for finding in findings:
-            if not isinstance(finding, dict):
-                continue
-            fp = finding_fingerprint(finding)
-            label = finding_label(finding)
-            if not label["file"] and not label["summary"]:
-                continue
-            labels[(target_sha, fp)] = label
-            labels[(sha_lower, fp)] = label
-            labels[fp] = label
-    return labels
+    for artifact in reversed(artifacts):  # the newest artifact gives the label of a bare fingerprint
+        for finding in artifact_findings(artifact):
+            fingerprint = finding_fingerprint(finding)
+            label = {**finding_label(finding), "number": numbers[fingerprint]}
+            if label["file"] or label["summary"]:
+                labels[artifact["target_sha"].lower(), fingerprint] = labels[fingerprint] = label
+    return VerifiedPr(titles[0] if titles else "", numbers, labels)
 
 
-def question_context(artifacts_dir, question):
-    """What the reports say about a question from the verifier artifact it is about, as verification_text wants it."""
+def question_context(artifacts_dir, question, numbers):
+    """What the reports say about a question from the verifier artifact it is about, as verification_text wants it.
+    numbers are those of VerifiedPr."""
     found = (load_verifier_artifact(artifacts_dir, question["repo"], question["pr_number"], question["target_sha"])
              if artifacts_dir else None)
     data = found[1] if found else {}
@@ -1062,8 +980,8 @@ def question_context(artifacts_dir, question):
         "decisions": {d["id"]: d for d in spec.get("decisions") or []},
         "purpose": spec.get("purpose") or "",
         "production_impact": data.get("production_impact") or "",
-        "findings": {finding_fingerprint(f): finding_label(f) for f in data.get("findings") or []
-                     if isinstance(f, dict)},
+        "findings": {fp: {**finding_label(f), "number": numbers.get(fp)}
+                     for f in artifact_findings(data) for fp in [finding_fingerprint(f)]},
     }
 
 
@@ -1075,17 +993,12 @@ def publish_verification_triage(entries, questions, written, artifacts_dir, time
     def of_pr(items):
         return [item for item in items if item["repo"] == repo and item["pr_number"] == pr_number]
 
-    labels = index_verifier_finding_labels(artifacts_dir, repo, pr_number)
-
-    def label_of(entry):
-        sha, fingerprint = entry["target_sha"], entry["fingerprint"]
-        return labels.get((sha, fingerprint)) or labels.get((sha.lower(), fingerprint)) or labels.get(fingerprint)
-
+    verified = read_verified_pr(artifacts_dir, repo, pr_number)
     newest_first = [e for _, e in sorted(enumerate(of_pr(entries)), key=_triage_sort_key, reverse=True)]
     markdown = verification_text.render_verification_triage(
-        repo, pr_number, newest_first,
-        [(q, question_context(artifacts_dir, q)) for q in reversed(of_pr(questions))],
-        label_of,
+        repo, pr_number, verified.title, newest_first,
+        [(q, question_context(artifacts_dir, q, verified.numbers)) for q in reversed(of_pr(questions))],
+        verified.label_of,
     )
     try:
         publish_pr_artifact(

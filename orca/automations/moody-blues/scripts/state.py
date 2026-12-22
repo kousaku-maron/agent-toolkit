@@ -16,6 +16,7 @@ import os
 import sys
 
 import moody_blues
+import verification_artifacts
 
 USAGE = __doc__.split("\n\n", 1)[1]
 
@@ -106,9 +107,7 @@ def write_artifact(artifacts_dir, args, publish_enabled=False):
             raw["previous_sha"] = previous_sha
 
     try:
-        if isinstance(raw, dict):
-            raw = moody_blues.inherit_previous_fields(artifacts_dir, raw)
-        artifact = moody_blues.normalize_artifact(raw)
+        artifact = moody_blues.normalize_artifact(raw, artifacts_dir)
         moody_blues.write_artifact_atomic(artifacts_dir, artifact)
     except moody_blues.ArtifactExistsError as e:
         print(str(e), file=sys.stderr)
@@ -119,7 +118,7 @@ def write_artifact(artifacts_dir, args, publish_enabled=False):
 
     output = dict(artifact)
     if publish_enabled:
-        history = moody_blues.list_pr_artifacts(
+        history = verification_artifacts.list_pr_artifacts(
             artifacts_dir,
             artifact["repo"],
             artifact["pr_number"],
@@ -164,14 +163,14 @@ def list_artifacts(artifacts_dir, args):
             return moody_blues.usage_exit("usage: state.py list-artifacts [--repo OWNER/REPO] [--pr NUMBER]")
 
     items = []
-    for name in moody_blues.list_artifact_files(artifacts_dir):
+    for name in verification_artifacts.list_artifact_files(artifacts_dir):
         path = os.path.join(artifacts_dir, name)
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
         except (OSError, ValueError) as e:
-            print(f"cannot read {name}: {e}", file=sys.stderr)
-            return 1
+            print(f"warning: ignoring artifact {name}: {e}", file=sys.stderr)
+            continue
         if not isinstance(data, dict):
             continue
         if repo_filter is not None and data.get("repo") != repo_filter:
@@ -231,7 +230,7 @@ def main(argv):
         return emit(
             {
                 **{name: moody_blues.read_json(getattr(state, name)) for name in moody_blues.FILES},
-                "artifacts": moody_blues.list_artifact_files(artifacts_dir),
+                "artifacts": verification_artifacts.list_artifact_files(artifacts_dir),
             }
         )
     if cmd == "write-artifact":

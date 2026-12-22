@@ -1,124 +1,284 @@
-"""Tests the Japanese text about a verified PR that verification_text renders."""
+"""Tests the Japanese reports about a verified PR and its triage that verification_text renders."""
 import os
 import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from verification_text import render_verification_report  # noqa: E402
+from verification_text import render_verification_report, render_verification_triage  # noqa: E402
 
+REPO = "example-org/example-app"
 SHA1 = "1111111aaaaaaa"
 SHA2 = "2222222bbbbbbb"
+SHA3 = "3333333ccccccc"
+FAILURE = "再現"
 
 
-def decision(decision_id, topic, kind, **source):
+def decision(decision_id, kind, **overrides):
     return {
         "id": decision_id,
-        "topic": topic,
-        "value": f"{topic} value",
-        "reason": f"{topic} reason",
-        "source": {"kind": kind, "ref": f"{topic} record", **source},
+        "topic": f"{decision_id} の話題",
+        "summary": f"{decision_id} の要約",
+        "value": f"{decision_id} の値",
+        "reason": f"{decision_id} の理由",
+        "source": {"kind": kind, "ref": f"{decision_id} の記録"},
+        **overrides,
     }
+
+
+def finding(summary, severity="suggestion", **overrides):
+    return {
+        "id": "F1", "skill": "interrogate", "severity": severity, "file": "src/a.py", "line": 1, "summary": summary,
+        "situation": "空の行があるとき", "impact": "取り込みが止まる", "proposed_fix": "空の行を飛ばす",
+        "failure_path": f"{summary} の{FAILURE}", "decision_ids": [], **overrides,
+    }
+
+
+def spec(**overrides):
+    return {"purpose": "空の行があっても取り込める。", "example": None, "note": None, "exceptions": [], "decisions": [],
+            **overrides}
 
 
 def artifact(**overrides):
     return {
         "schema_version": 1,
-        "repo": "example-org/example-app",
+        "repo": REPO,
         "pr_number": 12,
+        "pr_title": "空の行を飛ばす",
         "target_sha": SHA2,
         "created_at": "2026-12-21T10:00:00Z",
         "skills_run": ["interrogate"],
         "verdict": "pass",
-        "spec": {"purpose": "Imports no longer stop at an empty line.", "flow": [], "decisions": []},
-        "production_impact": "No customer uses the import yet.",
-        "checked": [{"by": "verifier", "text": "Imported a file with an empty line"}],
+        "spec": spec(),
+        "production_impact": "なし。まだ公開していない。",
+        "before_release": None,
+        "checked": [{"by": "verifier", "text": "空の行を取り込んだ"}],
         "unchecked": [],
         "findings": [],
         **overrides,
     }
 
 
+def folds(report):
+    """{title: body} of the folds."""
+    parts = report.split("<details>\n<summary>")[1:]
+    return dict(part.split("</details>")[0].split("</summary>", 1) for part in parts)
+
+
+def visible(report):
+    return "".join(part.split("</details>")[-1] for part in report.split("<details>"))
+
+
 class VerificationReportTests(unittest.TestCase):
-    def test_undecided_decisions_come_before_the_decided_ones(self):
-        report = render_verification_report(artifact(spec={
-            "purpose": "Imports no longer stop at an empty line.",
-            "flow": [],
-            "decisions": [
-                decision("D1", "Retries", "owner", url="https://example.com/c/1", date="2026-12-01"),
-                decision("D2", "Timeout", "ai"),
-                decision("D3", "Encoding", "design"),
-                decision("D4", "Batch size", "unknown"),
-            ],
-        }))
-        order = ["### オーナーがまだ決めていないこと", "| Timeout |", "| Batch size |",
-                 "### 決定済みのこと", "| Retries |", "| Encoding |"]
-        positions = [report.index(text) for text in order]
-        self.assertEqual(positions, sorted(positions))
-        self.assertIn("オーナーの決定（2026-12-01）<br>[Retries record](https://example.com/c/1) |", report)
+    def assert_order(self, text, *parts):
+        self.assertEqual([p for p in parts if p not in text], [])
+        self.assertEqual(sorted(parts, key=text.index), list(parts))
 
-    def test_a_small_pr_has_no_empty_tables(self):
+    def test_everything_the_owner_reads_comes_in_order(self):
+        report = render_verification_report(artifact(
+            before_release="本物のファイルを 1 つ取り込む。",
+            spec=spec(
+                example={"situation": "3 行のファイルを送る。", "steps": ["送る", "2 件できる"]},
+                note="元のファイルは残る。",
+                exceptions=[{"when": "文字でない", "what": "断る"}],
+                decisions=[decision("D1", "ai")],
+            ),
+            unchecked=["1 GB を超えるファイル"],
+            findings=[finding("止まる", decision_ids=["D1"])],
+        ), [artifact(target_sha=SHA1, created_at="2026-12-20T10:00:00Z")])
+        self.assert_order(
+            report,
+            f"# 検証レポート\n\n対象: [#12 空の行を飛ばす](https://github.com/{REPO}/pull/12)\n",
+            "\n**結果: 合格。** マージを止める指摘は 0 件、止めない指摘は 1 件。\n",
+            "\n**今の本番への影響: なし。** まだ公開していない。\n",
+            "\n**リリース前に人が確かめること**: 本物のファイルを 1 つ取り込む。\n",
+            "\n## この PR でできるようになること\n\n空の行があっても取り込める。\n\n例: 3 行のファイルを送る。\n\n"
+            "1. 送る\n2. 2 件できる\n\n元のファイルは残る。\n",
+            "<summary>うまくいかないときの動き（1件）</summary>",
+            "\n## 指摘（1件、マージは止めない）\n",
+            "\n### 指摘1. 止まる\n\n- **いつ起きるか**: 空の行があるとき\n- **何が起きるか**: 取り込みが止まる\n"
+            "- **もとの決めごと**: D1 の要約（AI が決めた）\n- **直し方の案**: 空の行を飛ばす\n",
+            "<summary>場所と再現の細部</summary>",
+            "<summary>この PR の決めごと（AI が決めた 1件）</summary>",
+            "<summary>確かめたこと（1件）と、確かめていないこと（1件）</summary>",
+            "<summary>検証の記録</summary>",
+            "<summary>過去の検証（1回）</summary>",
+        )
+        self.assertNotIn("提案", report)
+        self.assertNotIn(FAILURE, visible(report))
+
+    def test_a_small_pr_has_no_empty_parts(self):
         report = render_verification_report(artifact())
-        self.assertIn("Imports no longer stop at an empty line.", report)
-        self.assertIn("- Imported a file with an empty line（検証で確かめた）", report)
-        for heading in ("### 全体の流れ", "### オーナーがまだ決めていないこと", "### 決定済みのこと"):
-            self.assertNotIn(heading, report)
+        self.assertEqual([line for line in report.splitlines() if line.startswith("## ")],
+                         ["## この PR でできるようになること"])
+        self.assertEqual(list(folds(report)), ["確かめたこと（1件）と、確かめていないこと（0件）", "検証の記録"])
+        for text in ("リリース前", "例:", "None"):
+            self.assertNotIn(text, report)
 
-    def test_history_needs_another_commit_and_past_findings_need_a_finding(self):
-        current = artifact()
-        for history in ((), [current]):
-            with self.subTest(history=history):
-                self.assertNotIn("## 過去のコミットの検証", render_verification_report(current, history))
-        report = render_verification_report(current, [current, artifact(target_sha=SHA1)])
-        self.assertIn("## 過去のコミットの検証", report)
-        self.assertNotIn("過去の指摘", report)
+    def test_the_first_sentence_of_the_impact_is_bold(self):
+        for text, line in (
+            ("なし。まだ公開していない。", "**今の本番への影響: なし。** まだ公開していない。"),
+            ("None. It is not live yet.", "**今の本番への影響: None.** It is not live yet."),
+            ("v1.5 の会員だけ。", "**今の本番への影響: v1.5 の会員だけ。**"),
+            ("ない", "**今の本番への影響: ない**"),
+            ("`a. b` が**止まる**。直す。", "**今の本番への影響: `a. b` が止まる。** 直す。"),
+        ):
+            with self.subTest(text=text):
+                self.assertIn(f"\n{line}\n", render_verification_report(artifact(production_impact=text)))
 
-    def test_a_past_commit_shows_when_the_current_one_is_not_in_the_history(self):
-        report = render_verification_report(artifact(review_mode="incremental", previous_sha=SHA1),
-                                            [artifact(target_sha=SHA1)])
-        self.assertIn("## 過去のコミットの検証", report)
-        self.assertIn("下の「過去のコミットの検証」", report)
-        alone = render_verification_report(artifact(review_mode="incremental", previous_sha=SHA1))
-        self.assertNotIn("過去のコミットの検証", alone)
+    def test_blocking_findings_are_named_and_come_first(self):
+        mixed = render_verification_report(artifact(findings=[
+            finding("名前"), finding("壊れる", "blocking"), finding("重複")]))
+        self.assertIn("**結果: 不合格。** マージを止める指摘は 1 件（指摘2）、止めない指摘は 2 件。", mixed)
+        self.assert_order(mixed, "## マージを止める指摘（1件）", "### 指摘2. 壊れる", "## マージを止めない指摘（2件）",
+                          "### 指摘1. 名前", "### 指摘3. 重複")
+        for severity, heading in (("blocking", "## 指摘（2件、どれもマージを止める）"),
+                                  ("suggestion", "## 指摘（2件、どれもマージは止めない）")):
+            self.assertIn(heading, render_verification_report(
+                artifact(findings=[finding("a", severity), finding("b", severity)])))
 
-    def test_finding_text_cannot_break_the_heading_or_the_fold(self):
-        finding = {
-            "id": "F1", "skill": "interrogate", "severity": "blocking", "file": "src/a.py", "line": 1,
-            "summary": "stops\nhalfway", "situation": "an empty\nline", "impact": "it stops", "decision_ids": [],
-            "failure_path": "</details>\n```python\nboom()",
-        }
-        report = render_verification_report(artifact(findings=[finding]))
-        self.assertIn("### F1. stops halfway\n", report)
-        self.assertIn("- **いつ起きるか**: an empty line\n", report)
-        self.assertEqual(report.count("<details>"), report.count("</details>"))
-        self.assertIn("> ```python\n> boom()\n\n</details>", report)
+    def test_what_a_partial_run_covers_is_said(self):
+        partial = {"review_mode": "incremental", "previous_sha": SHA1}
+        self.assertIn("前回の検証からの変更分だけを検証した", render_verification_report(artifact(**partial)))
+        merge = render_verification_report(artifact(**partial, skills_run=[]))
+        self.assertIn("base ブランチの取り込みだけなので、検証は何も流していない", merge)
+        self.assertNotIn("変更分だけ", merge)
+        self.assertNotIn("だけなので", render_verification_report(artifact(review_mode="full", previous_sha=None)))
 
-    def test_history_cells_are_escaped(self):
-        current = artifact()
+    def test_decisions_are_grouped_by_who_decided_ai_first(self):
+        report = render_verification_report(artifact(
+            spec=spec(decisions=[
+                decision("D1", "owner", source={"kind": "owner", "ref": "[案] の記録", "url": "https://example.com/c/1",
+                                                "date": "2026-12-01"}),
+                decision("D2", "design"), decision("D3", "external"), decision("D4", "unknown"),
+                decision("D5", "ai", summary="3 回までやり直す。"), decision("D6", "ai"),
+            ]),
+            findings=[finding("a", decision_ids=["D5", "D1", "D2"]), finding("b", decision_ids=["D5"])],
+        ))
+        fold = folds(report)["この PR の決めごと（AI が決めた 2件、誰が決めたか不明 1件、オーナーが決めた 1件、"
+                             "設計書で決まっている 1件、外からの制約 1件）"]
+        self.assert_order(
+            fold,
+            "**AI が決めたこと（2件）** 違うと思うものがあれば教えてください。\n\n- 3 回までやり直す（指摘1、指摘2）\n- D6 の要約\n",
+            "**誰が決めたか不明なこと（1件）**\n\n- D4 の要約\n",
+            "**オーナーが決めたこと（1件）**\n\n- D1 の要約（指摘1）\n",
+            "**設計書で決まっていること（1件）**", "**外からの制約（1件）**",
+            "**理由と出どころ**\n\n- **D5 の話題**: D5 の値\n  - 理由: D5 の理由\n  - 出どころ: D5 の記録\n",
+            "- **D1 の話題**: D1 の値\n  - 理由: D1 の理由\n"
+            "  - 出どころ: [\\[案\\] の記録](https://example.com/c/1)（2026-12-01）\n",
+        )
+        # The finding shows the closest decision, and the fold the others.
+        self.assertIn("- **もとの決めごと**: 3 回までやり直す（AI が決めた）\n", visible(report))
+        self.assertNotIn("D1 の要約", visible(report))
+        self.assertIn("場所: `src/a.py:1`\n\nほかに関係する決めごと:\n\n"
+                      "- D1 の要約（オーナーが決めた）\n- D2 の要約（設計書で決まっている）\n", report)
+
+    def test_how_each_thing_was_checked_is_said(self):
+        body = folds(render_verification_report(artifact(
+            checked=[{"by": by, "text": by} for by in ("verifier", "pr_test", "code_read")], unchecked=["同時の取り込み"],
+        )))["確かめたこと（3件）と、確かめていないこと（1件）"]
+        for line in ("- verifier（検証で動かして確かめた）", "- pr_test（PR の自動テスト）", "- code_read（コードを読んだだけ）",
+                     "- 同時の取り込み"):
+            self.assertIn(f"{line}\n", body)
+
+    def test_the_history_shows_each_past_finding_once_and_none_of_the_current_ones(self):
+        current = artifact(target_sha=SHA3, created_at="2026-12-22T10:00:00Z", review_mode="incremental",
+                           previous_sha=SHA2, findings=[finding("今もある")])
         report = render_verification_report(current, [
             current,
-            {
-                "target_sha": "abc|def\n1234567",
-                "created_at": "2026-12-20|10:00\nZ",
-                "review_mode": "full",
-                "skills_run": ["interrogate|s\n1"],
-                "findings": [{
-                    "id": "F|1\nx",
-                    "severity": "blocking",
-                    "file": "src/a|b.py",
-                    "line": 7,
-                    "summary": "bad | text\nline2",
-                    "failure_path": "boom | path\nline3",
-                }],
-            },
-            {"target_sha": SHA1, "created_at": "2026-12-19T10:00:00Z", "findings": "not-a-list"},
+            artifact(findings=[finding("二度出た", "blocking", line=20), finding("今もある")], review_mode="incremental"),
+            # Before the report fields existed; its ids start at F1 again.
+            {"schema_version": 1, "target_sha": SHA1, "created_at": "2026-12-20T19:00:00+09:00", "findings": [
+                {"id": "F1", "skill": "interrogate", "file": "src/a.py", "line": 1, "summary": "二度出た"},
+                {"id": "F2", "skill": "interrogate", "severity": "blocking", "file": "src/b.py", "summary": "一度だけ"}]},
         ])
-        self.assertIn(r"| 2026-12-20\|10:00<br>Z | `abc\|def<br>1234` | PR 全体 | 1 | 0 | interrogate\|s<br>1 |", report)
-        self.assertIn(
-            r"| `abc\|def<br>1234` | F\|1<br>x | マージ前に対応を決める | `src/a\|b.py:7` | bad \| text<br>line2 "
-            r"| boom \| path<br>line3 |",
-            report,
+        self.assertIn("前回までの指摘 2 件（指摘1、指摘2）は、下の「過去の検証」にある。その後の扱いは「指摘の仕分け」にある。", report)
+        self.assertIn("### 指摘3. 今もある\n", report)
+        past = folds(report)["過去の検証（2回）"]
+        self.assert_order(
+            past,
+            f"- 2026-12-21 10:00 UTC、`{SHA2[:12]}`、前回からの差分、マージを止める指摘 1 件、止めない指摘 1 件\n",
+            "  - 指摘1. 二度出た（`src/a.py:20`）\n    - いつ起きるか: 空の行があるとき\n    - 何が起きるか: 取り込みが止まる\n"
+            "    - 直し方の案: 空の行を飛ばす\n\n    > 二度出た の再現\n",
+            f"- 2026-12-20T19:00:00+09:00、`{SHA1[:12]}`、マージを止める指摘 1 件、止めない指摘 0 件\n",
+            "  - 指摘2. 一度だけ（`src/b.py`）",
         )
-        self.assertIn(f"| 2026-12-19T10:00:00Z | `{SHA1[:12]}` | - | 0 | 0 | なし |", report)
+        self.assertEqual(past.count("二度出た（"), 1)
+        self.assertNotIn("今もある", past)
+
+    def test_a_run_of_the_same_commit_is_no_history(self):
+        current = artifact()
+        for history in ((), [current]):
+            self.assertNotIn("過去の検証", render_verification_report(current, history))
+        self.assertNotIn("今回は出ていない", render_verification_report(current, [current, artifact(target_sha=SHA1)]))
+
+    def test_text_cannot_break_what_is_around_it(self):
+        hostile = finding("stops\nhalfway", situation="an empty\nline", impact="</details> it stops",
+                          failure_path="</details>\n```python\nboom()")
+        old = {**hostile, "summary": "</summary> gone\n# x", "file": "src/b.py"}
+        report = render_verification_report(
+            artifact(
+                pr_title="[WIP] `a[0]` を ] 直す <b>",
+                spec=spec(purpose="``` を書いても続く", exceptions=[{"when": "a | b\nc", "what": "</details>"}],
+                          decisions=[decision("D1", "ai", summary="# 見出しでない", reason="a\n\nb")]),
+                checked=[{"by": "verifier", "text": "a\n\nb </details>"}],
+                findings=[hostile],
+            ),
+            [artifact(target_sha=SHA1, created_at="2026-12-20T10:00:00Z", findings=[old])],
+        )
+        self.assertIn(r"[#12 \[WIP\] `a[0]` を \] 直す &lt;b>](https://github.com/", report)
+        self.assertIn("### 指摘2. stops halfway\n", report)
+        self.assertIn("- **いつ起きるか**: an empty line\n", report)
+        self.assertIn("> ```python\n> boom()\n\n</details>", report)
+        self.assertIn(r"| a \| b<br>c | &lt;/details> |", report)
+        self.assertIn("\n\\``` を書いても続く\n", report)
+        self.assertIn("\n- \\# 見出しでない\n", report)
+        self.assertIn("  - 指摘1. &lt;/summary> gone # x（`src/b.py:1`）\n", report)
+        self.assertIn("\n\n    > &lt;/details>\n    > ```python\n", report)
+        self.assertEqual(report.count("<details>"), report.count("</details>"))
+        self.assertEqual(report.count("<summary>"), report.count("</summary>"))
+
+    def test_html_in_text_is_shown_and_code_is_left_as_it_is(self):
+        cases = {
+            "<?php の設定": "&lt;?php の設定",
+            "<s> と <table> と <![CDATA[": "&lt;s> と &lt;table> と &lt;![CDATA[",
+            "`<details>` と <s>": "`<details>` と &lt;s>",
+            "`` <details> `": "`` &lt;details> `",
+            "<https://example.com/a>": "<https://example.com/a>",
+            "2026. の予定": "2026\\. の予定",
+            "---": "\\---",
+        }
+        for text, shown in cases.items():
+            with self.subTest(text=text):
+                self.assertIn(f"\n{shown}\n", render_verification_report(artifact(spec=spec(purpose=text)), []))
+        path = "```c\nif (a < b)\n\n<s>\n```\n<s>"
+        self.assertIn("> ```c\n> if (a < b)\n>\n> <s>\n> ```\n> &lt;s>\n",
+                      render_verification_report(artifact(findings=[finding("a", failure_path=path)]), []))
+
+
+class VerificationTriageTests(unittest.TestCase):
+    def render(self, records, questions=()):
+        """The triage of findings a, b, ..., which have the numbers 1, 2, ..."""
+        entries = [{"recorded_at": "2026-12-21T10:00:00Z", "target_sha": SHA1, "disposition": "wontfix",
+                    "actor": "worker", "reason": "理由", "commit_sha": None, "detail": None, **r} for r in records]
+        return render_verification_triage(
+            REPO, 12, "", entries, [(q, {}) for q in questions],
+            lambda fp, _: {"number": ord(fp) - ord("a") + 1, "file": "src/a.py", "line": 1, "summary": f"要約 {fp}"})
+
+    def test_findings_come_by_number_and_a_reason_starts_no_block(self):
+        triage = self.render([{"fingerprint": "b", "reason": "# x </details>"}, {"fingerprint": "a", "reason": "<?php"}])
+        self.assertIn("## 指摘1. 要約 a\n\n**見送り**（AI の判断）\n\n&lt;?php\n\n## 指摘2. 要約 b\n\n"
+                      "**見送り**（AI の判断）\n\n\\# x &lt;/details>\n", triage)
+
+    def test_a_record_follows_the_newest_answer_given_until_its_second(self):
+        def answered(qid, at):
+            return {"id": qid, "ask": "？", "target_sha": SHA1, "state": "answered", "undecided": [],
+                    "owner_answered_at": at, "examples": [{"findings": ["a"]}],
+                    "answer": {"recorded_at": at, "option": None, "text": "直す", "actor": "owner"}}
+
+        questions = [answered("Q3", "2026-12-21T10:00:01Z"), answered("Q2", "2026-12-21T19:00:00+09:00"),
+                     answered("Q1", "2026-12-21T09:00:00Z")]
+        self.assertIn("**見送り**（オーナーの判断: Q2 の答え）", self.render([{"fingerprint": "a"}], questions))
+        self.assertIn("**見送り**（AI の判断）", self.render([{"fingerprint": "a"}], questions[:1]))
 
 
 if __name__ == "__main__":

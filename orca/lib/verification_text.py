@@ -10,10 +10,16 @@ from __future__ import annotations
 import re
 
 from pr_artifact import escape_md_cell
+from verification_artifacts import (
+    artifact_findings,
+    finding_fingerprint,
+    finding_label,
+    finding_numbers,
+    parse_iso_timestamp,
+)
 
 SOURCE_KINDS = ("owner", "design", "external", "ai", "unknown")
-UNDECIDED_KINDS = ("ai", "unknown")
-CHECKED_BY = ("verifier", "pr_test")
+CHECKED_BY = ("verifier", "pr_test", "code_read")
 
 _SOURCE = {
     "owner": "オーナーの決定",
@@ -22,8 +28,26 @@ _SOURCE = {
     "ai": "⚠️ **AI の判断**",
     "unknown": "❓ **不明**",
 }
-_CHECKED_BY = {"verifier": "検証で確かめた", "pr_test": "PR の自動テスト"}
-_SEVERITY = {"blocking": "マージ前に対応を決める", "suggestion": "提案"}
+# In the order the report lists them: what the owner may want to change comes first.
+_DECIDED_BY = {
+    "ai": "AI が決めた",
+    "unknown": "誰が決めたか不明",
+    "owner": "オーナーが決めた",
+    "design": "設計書で決まっている",
+    "external": "外からの制約",
+}
+_DECIDED_BY_HEADING = {
+    "ai": "AI が決めたこと",
+    "unknown": "誰が決めたか不明なこと",
+    "owner": "オーナーが決めたこと",
+    "design": "設計書で決まっていること",
+    "external": "外からの制約",
+}
+_CHECKED_BY = {
+    "verifier": "検証で動かして確かめた",
+    "pr_test": "PR の自動テスト",
+    "code_read": "コードを読んだだけ",
+}
 _SKILL = {
     "interrogate": "interrogate（壊れる条件を探す検証）",
     "blast-radius": "blast-radius（ほかへの影響を探す検証）",
@@ -32,28 +56,60 @@ _SKILL = {
 _REVIEW_MODE = {"full": "PR 全体", "incremental": "前回からの差分"}
 _DISPOSITION = {
     "fixed": "直した",
-    "needs_human": "オーナーの判断待ち",
     "wontfix": "見送り",
     "false_positive": "誤検知",
     "not_triaged": "未確認",
 }
-_ACTOR = {"worker": "worker", "owner": "オーナー", "precheck": "precheck"}
+# What a finding is now, when its latest record does not say it.
+_WAITING = "オーナーの判断待ち"
+_UNRECORDED = "答えた後の記録がまだない"
+_MOOT = "聞く必要がなくなった"
+_DECIDED = tuple(_DISPOSITION[key] for key in ("fixed", "wontfix", "false_positive"))
+_NOT_TRIAGED = _DISPOSITION["not_triaged"]
+# In the order the triage counts them.
+_STATES = (*_DECIDED, _WAITING, _UNRECORDED, _MOOT, _NOT_TRIAGED)
+_AI, _OWNER = "AI の判断", "オーナーの判断"
 
 _DETAILS_RE = re.compile(r"<details>.*?</details>", re.S)
 _LINK_URL_RE = re.compile(r"\]\(https?://[^)\s]*\)")
-_BLOCK_TAG_RE = re.compile(r"<(?=!--|/?(?:details|summary|pre|script|style|textarea)\b)", re.I)
+_BLOCK_START_RE = re.compile(r"(?:#{1,6}|[-+*]|[0-9]+[.)])(?=\s|$)|>|~~~|```(?!.*`)|([-*_=])(?:\s*\1)*$")
+_SENTENCE_END_RE = re.compile(r"。|\.(?=\s|$)")
+# A fenced block or a code span, in which Markdown reads no HTML.
+_CODE_RE = re.compile(r"(^```[^`\n]*\n.*?^```[ \t]*$|(?<![`\\])`[^`\n]+`(?!`))", re.S | re.M)
+_HTML_RE = re.compile(r"<(?!https?://[^\s<>]*>)")
 
 
 # ---------------------------------------------------------------- Markdown parts
 
 def _safe(text):
-    """Text that cannot open or close an HTML block of the report, such as a fold."""
-    return _BLOCK_TAG_RE.sub("&lt;", str(text))
+    """Text that cannot open or close HTML in the report, such as a fold."""
+    parts = _CODE_RE.split(str(text))
+    if any("`" in part for part in parts[::2]):  # a lone backtick can pair up in a way _CODE_RE does not see
+        return _HTML_RE.sub("&lt;", str(text))
+    return "".join(part if i % 2 else _HTML_RE.sub("&lt;", part) for i, part in enumerate(parts))
 
 
 def _line(text):
-    """Text for a heading or a list item, which a newline would end."""
-    return " ".join(_safe(text).split())
+    """Text for a heading, a paragraph, or a list item, which a newline would end. It cannot start another block."""
+    line = " ".join(_safe(text).split())
+    start = _BLOCK_START_RE.match(line)
+    if not start:
+        return line
+    # A number needs the escape at its period.
+    at = start.end() - 1 if line[0].isdigit() else 0
+    return f"{line[:at]}\\{line[at:]}"
+
+
+def _bold(text):
+    """Bold text. Put a space or the end of the line after it, or Markdown may not close it after a 。."""
+    return f"**{_line(text).replace('**', '')}**"
+
+
+def _link_text(text):
+    """Text for a link. Outside its code spans, a bracket or a lone backtick would break the link."""
+    parts = re.split(r"(`[^`]+`)", " ".join(str(text).split()))
+    return "".join(part if i % 2 else re.sub(r"([\\\[\]`])", r"\\\1", part).replace("<", "&lt;")
+                   for i, part in enumerate(parts))
 
 
 def _quote(text):
@@ -65,7 +121,7 @@ def _table(head, rows):
     return [
         "| " + " | ".join(head) + " |",
         "| " + " | ".join("---" for _ in head) + " |",
-        *("| " + " | ".join(escape_md_cell(_safe(cell)) for cell in row) + " |" for row in rows),
+        *("| " + " | ".join(escape_md_cell(_safe(cell).replace("&lt;br>", "<br>")) for cell in row) + " |" for row in rows),
         "",
     ]
 
@@ -78,20 +134,37 @@ def _bullets(items):
     return [*(f"- {_line(item)}" for item in items), ""] if items else []
 
 
-def _pr_link(repo, pr_number):
-    return f"[#{pr_number}](https://github.com/{repo}/pull/{pr_number})"
+def _pr_link(repo, pr_number, title=""):
+    text = f"#{pr_number} {_link_text(title)}".rstrip()
+    return f"[{text}](https://github.com/{repo}/pull/{pr_number})"
 
 
 def _location(finding):
-    path, line = finding.get("file") or "", finding.get("line")
+    path, line = " ".join((finding.get("file") or "").split()), finding.get("line")
     return f"`{path}:{line}`" if line is not None else f"`{path}`"
+
+
+def _time(value):
+    """A recorded time, short when it is in UTC."""
+    text = str(value).strip()
+    at = parse_iso_timestamp(text)
+    if at is None or not text.endswith(("Z", "z", "+00:00")):
+        return _line(text)
+    return at.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _count_and_names(names):
+    return f"{len(names)} 件" + (f"（{'、'.join(names)}）" if names else "")
+
+
+def _source_ref(source):
+    return f"[{_link_text(source['ref'])}]({source['url']})" if source.get("url") else source["ref"]
 
 
 def _source(decision):
     source = decision["source"]
-    ref = f"[{source['ref']}]({source['url']})" if source.get("url") else source["ref"]
     date = f"（{source['date']}）" if source.get("date") else ""
-    return f"{_SOURCE[source['kind']]}{date}<br>{ref}"
+    return f"{_SOURCE[source['kind']]}{date}<br>{_source_ref(source)}"
 
 
 def _decision_table(decisions):
@@ -113,141 +186,192 @@ def visible_length(markdown):
 # ---------------------------------------------------------------- verification-report
 
 def _severity_counts(artifact):
-    severities = [f.get("severity") for f in artifact.get("findings") or [] if isinstance(f, dict)]
+    severities = [f.get("severity") for f in artifact_findings(artifact)]
     return severities.count("blocking"), severities.count("suggestion")
 
 
-def _result_line(artifact, has_past):
-    blocking, suggestions = _severity_counts(artifact)
-    incremental = artifact.get("review_mode") == "incremental"
-    if blocking:
-        result = f"マージ前に対応を決める指摘が {blocking} 件"
-    elif incremental:
-        result = "前回からの差分に、マージ前に対応を決める指摘はない"
-    else:
-        result = "マージ前に対応を決める指摘はない"
-    text = f"**結果: {result}**（提案 {suggestions} 件）。"
-    if has_past:
-        text += "前回までの指摘は、下の「過去のコミットの検証」にある。"
+def _numbered(artifact, numbers):
+    """[(name, finding)] of the artifact in the order of the numbers."""
+    findings = sorted(artifact_findings(artifact), key=lambda f: numbers[finding_fingerprint(f)])
+    return [(f"指摘{numbers[finding_fingerprint(f)]}", f) for f in findings]
+
+
+def _result_line(artifact, findings, gone):
+    """gone are the names of the findings of earlier artifacts that this one does not have."""
+    blocking = [name for name, f in findings if f["severity"] == "blocking"]
+    text = _bold(f"結果: {'不合格' if blocking else '合格'}。")
+    text += f" マージを止める指摘は {_count_and_names(blocking)}、止めない指摘は {len(findings) - len(blocking)} 件。"
+    if not artifact["skills_run"]:
+        text += "今回のコミットは base ブランチの取り込みだけなので、検証は何も流していない。"
+    elif artifact.get("review_mode") == "incremental":
+        text += "今回は、前回の検証からの変更分だけを検証した。"
+    if gone:
+        text += f"前回までの指摘 {_count_and_names(gone)}は、下の「過去の検証」にある。その後の扱いは「指摘の仕分け」にある。"
     return text
 
 
-def _spec_lines(spec):
-    lines = ["## この PR の仕様", "", _line(spec["purpose"]), ""]
-    if spec["flow"]:
-        lines += ["### 全体の流れ", "", *_step_table(spec["flow"])]
-    undecided = [d for d in spec["decisions"] if d["source"]["kind"] in UNDECIDED_KINDS]
-    decided = [d for d in spec["decisions"] if d["source"]["kind"] not in UNDECIDED_KINDS]
-    if undecided:
-        lines += [
-            "### オーナーがまだ決めていないこと（AI の判断・不明）",
-            "",
-            "オーナーが決めた記録がないもの。問題が見つかったものは下の指摘に載せた。残りは、違うと思ったら言ってほしい。",
-            "",
-            *_decision_table(undecided),
-        ]
-    if decided:
-        lines += ["### 決定済みのこと", "", *_decision_table(decided)]
+def _impact_line(text):
+    """production_impact with its first sentence in bold. A period inside a code span ends no sentence."""
+    text = _line(text)
+    end = next((m.end() for m in _SENTENCE_END_RE.finditer(text) if text.count("`", 0, m.end()) % 2 == 0), len(text))
+    return f"{_bold(f'今の本番への影響: {text[:end]}')} {text[end:].strip()}".rstrip()
+
+
+def _behavior_lines(spec):
+    lines = ["## この PR でできるようになること", "", _line(spec["purpose"]), ""]
+    if spec["example"]:
+        lines += [f"例: {_line(spec['example']['situation'])}", ""]
+        lines += [*(f"{i}. {_line(step)}" for i, step in enumerate(spec["example"]["steps"], 1)), ""]
+    if spec["note"]:
+        lines += [_line(spec["note"]), ""]
+    if spec["exceptions"]:
+        lines += _details(f"うまくいかないときの動き（{len(spec['exceptions'])}件）", _step_table(spec["exceptions"]))
     return lines
 
 
-def _finding_lines(finding, decisions):
+def _with_note(text, note):
+    return f"{_line(text).rstrip('。')}（{note}）" if note else _line(text)
+
+
+def _decision_and_who(decision):
+    return _with_note(decision["summary"], _DECIDED_BY[decision["source"]["kind"]])
+
+
+def _finding_lines(name, finding, decisions):
+    first, *others = [decisions[i] for i in finding["decision_ids"]] or [None]
     lines = [
-        f"### {_line(finding['id'])}. {_line(finding['summary'])}",
-        "",
-        f"**{_SEVERITY[finding['severity']]}**",
+        f"### {name}. {_line(finding['summary'])}",
         "",
         f"- **いつ起きるか**: {_line(finding['situation'])}",
         f"- **何が起きるか**: {_line(finding['impact'])}",
     ]
-    related = [decisions[i] for i in finding["decision_ids"]]
-    if related:
-        lines.append("- **関係する決めごと**: "
-                     + "、".join(f"{_line(d['topic'])}（{_SOURCE[d['source']['kind']]}）" for d in related))
+    if first:
+        lines.append(f"- **もとの決めごと**: {_decision_and_who(first)}")
+    lines.append(f"- **直し方の案**: {_line(finding['proposed_fix'])}")
     body = [f"場所: {_location(finding)}"]
+    if others:
+        body += ["", "ほかに関係する決めごと:", "", *(f"- {_decision_and_who(d)}" for d in others)]
     if finding["failure_path"].strip():
         body += ["", *_quote(finding["failure_path"])]
     return [*lines, "", *_details("場所と再現の細部", body)]
 
 
-def _history_lines(artifact, history):
-    current = artifact["target_sha"].lower()
-    rows, past, has_past = [], [], False
-    for item in history:
-        sha = str(item.get("target_sha", ""))
-        is_current = sha.lower() == current
-        blocking, suggestions = _severity_counts(item)
-        rows.append((
-            item.get("created_at", ""),
-            f"`{sha[:12]}`" + ("（今回）" if is_current else ""),
-            _REVIEW_MODE.get(item.get("review_mode"), "-"),
-            blocking,
-            suggestions,
-            ", ".join(item.get("skills_run") or []) or "なし",
-        ))
-        if is_current:
-            continue
-        has_past = True
-        for finding in item.get("findings") or []:
-            if isinstance(finding, dict):
-                past.append((
-                    f"`{sha[:12]}`",
-                    finding.get("id", ""),
-                    _SEVERITY.get(finding.get("severity"), "-"),
-                    _location(finding),
-                    finding.get("summary", ""),
-                    (finding.get("failure_path") or "").strip() or "-",
-                ))
-    if not has_past:
+def _findings_lines(findings, decisions):
+    blocking = [(name, f) for name, f in findings if f["severity"] == "blocking"]
+    others = [(name, f) for name, f in findings if f["severity"] != "blocking"]
+    if blocking and others:
+        sections = [(f"マージを止める指摘（{len(blocking)}件）", blocking), (f"マージを止めない指摘（{len(others)}件）", others)]
+    elif findings:
+        every = "どれも" if len(findings) > 1 else ""
+        effect = "マージを止める" if blocking else "マージは止めない"
+        sections = [(f"指摘（{len(findings)}件、{every}{effect}）", findings)]
+    else:
+        sections = []
+    lines = []
+    for heading, members in sections:
+        lines += [f"## {heading}", ""]
+        for name, finding in members:
+            lines += _finding_lines(name, finding, decisions)
+    return lines
+
+
+def _decisions_lines(decisions, findings):
+    by_kind = {kind: [d for d in decisions if d["source"]["kind"] == kind] for kind in _DECIDED_BY}
+    by_kind = {kind: members for kind, members in by_kind.items() if members}
+    if not by_kind:
         return []
-    lines = ["## 過去のコミットの検証", "",
-             *_table(["検証した日時", "コミット", "範囲", "マージ前に対応", "提案", "使った検証"], rows)]
-    if past:
-        lines += _details("過去の指摘", _table(["コミット", "ID", "重さ", "場所", "内容", "再現の細部"], past))
+    body = []
+    for kind, members in by_kind.items():
+        asks = " 違うと思うものがあれば教えてください。" if kind == "ai" else ""
+        body += [f"**{_DECIDED_BY_HEADING[kind]}（{len(members)}件）**{asks}", ""]
+        for decision in members:
+            named = "、".join(name for name, f in findings if decision["id"] in f["decision_ids"])
+            body.append(f"- {_with_note(decision['summary'], named)}")
+        body.append("")
+    body += ["**理由と出どころ**", ""]
+    for decision in (d for members in by_kind.values() for d in members):
+        source = decision["source"]
+        date = f"（{source['date']}）" if source.get("date") else ""
+        body += [f"- {_bold(decision['topic'])}: {_line(decision['value'])}",
+                 f"  - 理由: {_line(decision['reason'])}",
+                 f"  - 出どころ: {_line(_source_ref(source))}{date}"]
+    counts = "、".join(f"{_DECIDED_BY[kind]} {len(members)}件" for kind, members in by_kind.items())
+    return _details(f"この PR の決めごと（{counts}）", body)
+
+
+def _checked_lines(artifact):
+    checked, unchecked = artifact["checked"], artifact["unchecked"]
+    body = ["**確かめたこと**", ""]
+    if not artifact["skills_run"]:
+        body += ["今回は検証を流していない。下は、前回までの検証で確かめたこと。", ""]
+    body += _bullets([f"{c['text']}（{_CHECKED_BY[c['by']]}）" for c in checked]) or ["なし。", ""]
+    body += ["**確かめていないこと**", "", *(_bullets(unchecked) or ["なし。", ""])]
+    return _details(f"確かめたこと（{len(checked)}件）と、確かめていないこと（{len(unchecked)}件）", body)
+
+
+_PAST_FIELDS = (("situation", "いつ起きるか"), ("impact", "何が起きるか"), ("proposed_fix", "直し方の案"))
+
+
+def _past_run_lines(past, numbers, shown):
+    """The runs of past, newest first, each with the findings not in shown, the fingerprints named so far."""
+    lines, shown = [], set(shown)
+    for artifact in past:
+        blocking, suggestions = _severity_counts(artifact)
+        scope = _REVIEW_MODE.get(artifact.get("review_mode"))
+        lines.append("- " + "、".join([
+            _time(artifact["created_at"]), f"`{artifact['target_sha'][:12]}`", *([scope] if scope else []),
+            f"マージを止める指摘 {blocking} 件", f"止めない指摘 {suggestions} 件"]))
+        for name, finding in _numbered(artifact, numbers):
+            fingerprint = finding_fingerprint(finding)
+            if fingerprint in shown:
+                continue
+            shown.add(fingerprint)
+            label = finding_label(finding)
+            lines.append(f"  - {name}. {_line(label['summary'])}" + (f"（{_location(label)}）" if label["file"] else ""))
+            lines += [f"    - {title}: {_line(finding[key])}" for key, title in _PAST_FIELDS if finding.get(key)]
+            failure_path = finding.get("failure_path")
+            if isinstance(failure_path, str) and failure_path.strip():
+                lines += ["", *(f"    {line}" for line in _quote(failure_path)), ""]
     return lines
 
 
 def render_verification_report(artifact, history=()):
     """The verification-report of a normalized artifact. history is every artifact of the PR, newest first."""
-    past_lines = _history_lines(artifact, history)
-    checked = [f"{c['text']}（{_CHECKED_BY[c['by']]}）" for c in artifact["checked"]]
+    current = artifact["target_sha"].lower()
+    past = [a for a in history if a["target_sha"].lower() != current]
+    numbers = finding_numbers([*past, artifact])
+    findings = _numbered(artifact, numbers)
+    here = {finding_fingerprint(f) for _, f in findings}
+    seen_before = {finding_fingerprint(f) for a in past for f in artifact_findings(a)}
+    gone = [f"指摘{n}" for n in sorted(numbers[fp] for fp in seen_before - here)]
+
     lines = [
         "# 検証レポート",
         "",
-        f"対象: {_pr_link(artifact['repo'], artifact['pr_number'])}",
+        f"対象: {_pr_link(artifact['repo'], artifact['pr_number'], artifact['pr_title'])}",
         "",
-        _result_line(artifact, bool(past_lines)),
+        _result_line(artifact, findings, gone),
         "",
-        f"**今の本番への影響**: {_line(artifact['production_impact'])}",
-        "",
-        *_spec_lines(artifact["spec"]),
-        "## 確かめたこと",
+        _impact_line(artifact["production_impact"]),
         "",
     ]
-    if not artifact["skills_run"]:
-        lines += ["今回のコミットは base ブランチの取り込みだけなので、検証を流していない。下は、前回までの検証で確かめたこと。", ""]
-    lines += _bullets(checked) or ["なし。", ""]
-    lines += ["## 確かめていないこと", "", *(_bullets(artifact["unchecked"]) or ["なし。", ""]), "## 指摘", ""]
-    if artifact["findings"]:
-        lines += [
-            "「マージ前に対応を決める」は、壊れることを確かめたもの。「提案」は、マージを止めるほどではないか、起きるかがはっきりしないもの。",
-            "",
-        ]
-        decisions = {d["id"]: d for d in artifact["spec"]["decisions"]}
-        for finding in artifact["findings"]:
-            lines += _finding_lines(finding, decisions)
-    else:
-        lines += ["なし。", ""]
-    lines += past_lines
+    if artifact["before_release"]:
+        lines += [f"**リリース前に人が確かめること**: {_line(artifact['before_release'])}", ""]
+    lines += _behavior_lines(artifact["spec"])
+    lines += _findings_lines(findings, {d["id"]: d for d in artifact["spec"]["decisions"]})
+    lines += _decisions_lines(artifact["spec"]["decisions"], findings)
+    lines += _checked_lines(artifact)
     scope = _REVIEW_MODE.get(artifact.get("review_mode"), "-")
     if artifact.get("previous_sha"):
         scope += f"（前回: `{artifact['previous_sha']}`）"
     lines += _details("検証の記録", [
         f"- 対象のコミット: `{artifact['target_sha']}`",
-        f"- 検証した日時: {artifact['created_at']}",
+        f"- 検証した日時: {_time(artifact['created_at'])}",
         f"- 範囲: {scope}",
         f"- 使った検証: {'、'.join(_SKILL[s] for s in artifact['skills_run']) or 'なし'}",
     ])
+    if past:
+        lines += _details(f"過去の検証（{len(past)}回）", _past_run_lines(past, numbers, here))
     return "\n".join(lines)
 
 
@@ -271,6 +395,11 @@ def recommended_index(question):
     return next(i for i, option in enumerate(question["options"]) if option["recommended"])
 
 
+def _question_finding(finding):
+    name = f"指摘{finding['number']}. " if finding["number"] else ""
+    return f"{name}{finding['summary']}（{_location(finding)}）"
+
+
 def _question_background(question, context):
     normal, *_ = question["examples"]
     rules = [context["decisions"][i] for i in question["decision_ids"] if i in context["decisions"]]
@@ -282,7 +411,7 @@ def _question_background(question, context):
     if rules:
         lines += _decision_table(rules)
     lines += ["**技術の細部**", ""]
-    lines += _bullets([*question["details"], *(f"{f['summary']}（{_location(f)}）" for f in findings)])
+    lines += _bullets([*question["details"], *(_question_finding(f) for f in findings)])
     return lines
 
 
@@ -309,101 +438,195 @@ def _question_lines(question, context, level, intro=(), background=True):
     return lines + _details("ふだんの動き、関係するルール、技術の細部", _question_background(question, context))
 
 
-def render_needs_you(repo, pr_number, questions, background=True):
+def render_needs_you(repo, pr_number, questions, title="", background=True):
     """The comment of the Needs you item. questions is [(question, context)], the open ones of one PR. Without
     background, it leaves out the folded parts."""
     lines = []
     for index, (question, context) in enumerate(questions):
-        intro = [f"対象: {_pr_link(repo, pr_number)}。{_line(context['purpose'])}", ""] if index == 0 else []
+        intro = [f"対象: {_pr_link(repo, pr_number, title)}。{_line(context['purpose'])}", ""] if index == 0 else []
         lines += _question_lines(question, context, 2, intro, background)
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
 # ---------------------------------------------------------------- verification-triage
 
-def _finding_label(fingerprint, label):
-    if not label:
-        return f"`{fingerprint}`"
-    return "<br>".join(part for part in (label.get("summary"), _location(label) if label.get("file") else "") if part)
+def _answered_question(entry, questions):
+    """The question the owner answered before entry decided its finding, or None. The newest answer counts.
+
+    Times have one-second resolution. A worker acts on an answer after it has read it, so a tie is after."""
+    at = parse_iso_timestamp(entry["recorded_at"])
+    asked = [q for q in questions if q["owner_answered_at"] and entry["fingerprint"] in _question_findings(q)
+             and parse_iso_timestamp(q["owner_answered_at"]) <= at]
+    return max(asked, key=lambda q: parse_iso_timestamp(q["owner_answered_at"]), default=None)
 
 
-def _answer_text(question):
+def _decider(entry, questions):
+    """(who decided a fixed, wontfix, or false_positive record, the same with the answer it follows)."""
+    if entry["actor"] == "owner":
+        return _OWNER, _OWNER
+    question = _answered_question(entry, questions)
+    return (_OWNER, f"{_OWNER}: {question['id']} の答え") if question else (_AI, _AI)
+
+
+def _commit(entry):
+    return f"、`{entry['commit_sha'][:12]}`" if entry["commit_sha"] else ""
+
+
+def _finding_states(latest, questions):
+    """{fingerprint: one of _STATES} for every finding with a record or a question."""
+    states = {fp: _DISPOSITION.get(entry["disposition"], _WAITING) for fp, entry in latest.items()}
+    for question in questions:
+        if question["state"] == "open":
+            state = _WAITING
+        else:
+            state = _MOOT if question["answer"] and question["answer"]["actor"] == "worker" else _UNRECORDED
+        states.update(dict.fromkeys(question["undecided"], state))
+    return states
+
+
+def _triage_summary(states, deciders, asks, name, numbered):
+    """The line that tells the owner whether to read on. deciders is {fingerprint: _AI or _OWNER} of what is decided."""
+    def names(members):
+        return f"（{'、'.join(map(name, members))}）"
+
+    counts = []
+    for state in _STATES:
+        members = [fp for fp in states if states[fp] == state]
+        if members:
+            counts.append(f"{state} {len(members)} 件" + (names(members) if state != _DISPOSITION["fixed"] else ""))
+    text = _bold(f"決めてほしいこと: {f'{asks} 件' if asks else 'なし'}。") + f" 指摘 {len(states)} 件のうち、{'、'.join(counts)}。"
+    by_owner = [fp for fp in deciders if deciders[fp] == _OWNER]
+    by_ai = [fp for fp in deciders if deciders[fp] == _AI]
+    if len(deciders) == len(states) and not (by_owner and by_ai):
+        every = "どれも" if len(states) > 1 else ""
+        text += f"{every}{_OWNER}。" if by_owner else f"{every} {_AI}。".lstrip()
+    elif deciders:
+        text += "、".join([*([f"{_AI} {len(by_ai)} 件"] if by_ai else []),
+                          *([f"{_OWNER} {len(by_owner)} 件{names(by_owner)}"] if by_owner else [])]) + "。"
+    return text + ("番号は検証レポートと同じ。" if numbered else "")
+
+
+def _answer_lines(question, states, name):
     answer = question["answer"]
-    parts = []
-    if answer["option"] is not None:
-        parts += [f"**{option_label(question, answer['option'])}**", question["options"][answer["option"]]["spec_after"]]
-    if answer["text"]:
-        parts.append(answer["text"])
-    return "<br>".join(parts)
+    at = _time(answer["recorded_at"])
+    if answer["actor"] == "worker":
+        lines = [f"- **{_MOOT}**（{_AI}、{at}）: {_line(answer['text'])}"]
+    else:
+        option = answer["option"]
+        if option is None:
+            lines = [f"- **答え**（{at}）: {_line(answer['text'])}"]
+        else:
+            lines = [f"- **答え**（{at}）: {_bold(option_label(question, option))}",
+                     f"  - 選んだ後の仕様: {_line(question['options'][option]['spec_after'])}"]
+            if answer["text"]:
+                lines.append(f"  - オーナーのことば: {_line(answer['text'])}")
+    now = "、".join(f"{name(fp)} {'聞き直し中' if states[fp] == _WAITING else states[fp]}"
+                   for fp in _question_findings(question))
+    return [f"### {_line(ask_line(question))}", "", *lines, f"- **指摘の今**: {now}", ""]
 
 
-def _record_row(entry, label):
-    commit = f"<br>`{entry['commit_sha'][:12]}`" if entry["commit_sha"] else ""
-    return (_finding_label(entry["fingerprint"], label), _SEVERITY.get(entry["severity"], "-"),
-            _DISPOSITION[entry["disposition"]] + commit, _ACTOR[entry["actor"]], entry["reason"])
+def _detail_lines(entry):
+    """The folded detail of a record, as a quote inside its list item."""
+    return ["", *(f"  {line}" for line in _quote(entry["detail"])), ""] if entry.get("detail") else []
 
 
-def render_verification_triage(repo, pr_number, entries, questions, label_of):
+def _place_lines(names, latest, labels):
+    lines = []
+    for fingerprint, name in names.items():
+        label, entry = labels[fingerprint], latest.get(fingerprint, {})
+        notes = _detail_lines(entry)
+        if entry.get("disposition") == "not_triaged":
+            notes = [f"  - 記録: {_line(entry['reason'])}", *notes]
+        if label or notes:
+            lines += [f"- {name}: {_location(label) if label and label['file'] else '場所の記録がない'}", *notes]
+    return lines
+
+
+def _earlier_lines(entries, latest, questions, name):
+    """The records a later one of the same finding replaced, without those that say the same as the latest."""
+    def says(entry):
+        return tuple(entry[key] for key in ("disposition", "actor", "reason", "commit_sha"))
+
+    lines = []
+    for entry in entries:
+        if says(entry) == says(latest[entry["fingerprint"]]):
+            continue
+        if entry["disposition"] == "needs_human":
+            what = "オーナーに聞いた"
+        elif entry["disposition"] == "not_triaged":
+            what = _NOT_TRIAGED
+        else:
+            what = f"{_DISPOSITION[entry['disposition']]}（{_decider(entry, questions)[1]}{_commit(entry)}）"
+        lines += [f"- {_time(entry['recorded_at'])}、{name(entry['fingerprint'])}: {what}。{_line(entry['reason'])}",
+                  *_detail_lines(entry)]
+    return lines
+
+
+def render_verification_triage(repo, pr_number, title, entries, questions, label_of):
     """The verification-triage of one PR.
 
-    entries are its triage records, newest first. questions is [(question, context)], newest first, each question
-    with its state ("open", "answered" or "settled"). label_of(entry) gives {"file", "line", "summary"} or None.
+    entries are its triage records, newest first. questions is [(question, context)], newest first, each question as
+    verifier_questions.fold returns it. label_of(fingerprint, target_sha) gives {"number", "file", "line", "summary"}
+    of the finding, as the artifact of target_sha has it if that is saved, or None when no artifact has the finding.
     """
     latest = {}
     for entry in entries:
         latest.setdefault(entry["fingerprint"], entry)
-    opened = [(q, c) for q, c in questions if q["state"] == "open"]
-    answered = [q for q, _ in questions if q["state"] == "answered"]
-    asked = {fp for q, _ in questions for fp in _question_findings(q)}
-    waiting = [e for e in latest.values() if e["disposition"] == "needs_human" and e["fingerprint"] not in asked]
-    decided = [e for e in latest.values() if e["disposition"] != "needs_human"]
+    contexts, questions = questions, [q for q, _ in questions]
+    asked_sha = {fp: q["target_sha"] for q in reversed(questions) for fp in _question_findings(q)}
+
+    def label_now(fingerprint):
+        return label_of(fingerprint, latest[fingerprint]["target_sha"] if fingerprint in latest
+                        else asked_sha[fingerprint])
+
+    states = _finding_states(latest, questions)
+    labels = {fp: label_now(fp) for fp in states}
+    order = sorted(states, key=lambda fp: (labels[fp] is None, labels[fp]["number"] if labels[fp] else 0))
+    states = {fp: states[fp] for fp in order}
+    names = {fp: f"指摘{labels[fp]['number']}" if labels[fp] else f"`{fp}`" for fp in order}
+    headings = {fp: f"{names[fp]}. {_line(labels[fp]['summary'])}" if labels[fp] else names[fp] for fp in order}
+    name = names.__getitem__
+
+    opened = [(q, c) for q, c in contexts if q["state"] == "open"]
+    answered = [q for q in questions if q["state"] == "answered"]
+    in_open = {fp for q, _ in opened for fp in _question_findings(q)}
+    unasked = [fp for fp in order if states[fp] == _WAITING and fp not in in_open]
+    decided = [fp for fp in order if states[fp] in _DECIDED]
+    deciders = {fp: _decider(latest[fp], questions)[0] for fp in decided}
+    deciders.update({fp: _AI for fp in order if states[fp] == _MOOT})
 
     lines = [
         "# 指摘の仕分け",
         "",
-        f"対象: {_pr_link(repo, pr_number)}。決めてほしいことが {len(opened) + len(waiting)} 件、"
-        f"ほかの指摘が {len(decided)} 件。",
+        f"対象: {_pr_link(repo, pr_number, title)}",
+        "",
+        _triage_summary(states, deciders, len(opened) + len(unasked), name, any(labels.values())),
         "",
     ]
-    if opened or waiting:
+    if opened or unasked:
         lines += ["## 決めてほしいこと", ""]
     for index, (question, context) in enumerate(opened):
         intro = [_line(context["purpose"]), ""] if index == 0 and context["purpose"] else []
+        intro += [f"対象の指摘: {'、'.join(map(name, _question_findings(question)))}", ""]
         lines += _question_lines(question, context, 3, intro)
-    if waiting:
-        lines += _table(["指摘", "決めてほしい理由"],
-                        [(_finding_label(e["fingerprint"], label_of(e)), e["reason"]) for e in waiting])
+    for fingerprint in unasked:
+        lines += [f"### {headings[fingerprint]}", "", _line(latest[fingerprint]["reason"]), ""]
     if answered:
-        asking = {fp for q, _ in opened for fp in _question_findings(q)}
-        lines += ["## 決まったこと", "", *_table(
-            ["質問", "答え", "答えた日時", "指摘の今"],
-            [(ask_line(q), _answer_text(q), q["answer"]["recorded_at"], _progress(q, latest, asking))
-             for q in answered],
-        )]
-    lines += ["## ほかの指摘の扱い", ""]
-    if decided:
-        lines += _table(["指摘", "重さ", "扱い", "決めた人", "理由"], [_record_row(e, label_of(e)) for e in decided])
-    else:
-        lines += ["なし。", ""]
-    if entries:
-        lines += _details("これまでの記録（新しい順）", _table(
-            ["日時", "指摘", "重さ", "扱い", "決めた人", "理由", "検証したコミット"],
-            [(e["recorded_at"], *_record_row(e, label_of(e)), f"`{e['target_sha'][:12]}`") for e in entries],
-        ))
+        lines += ["## 決まったこと", ""]
+        for question in answered:
+            lines += _answer_lines(question, states, name)
+    for fingerprint in order:
+        entry, state = latest.get(fingerprint), states[fingerprint]
+        if fingerprint in decided:
+            lines += [f"## {headings[fingerprint]}", "",
+                      f"**{state}**（{_decider(entry, questions)[1]}{_commit(entry)}）", "", _line(entry["reason"]), ""]
+        elif state == _NOT_TRIAGED:
+            lines += [f"## {headings[fingerprint]}", "", f"**{state}**", "",
+                      "AI が指摘に対応できる回数の上限に先に達したので、AI はこの指摘をまだ見ていない。", ""]
+    places = _place_lines(names, latest, labels)
+    if places:
+        lines += _details("場所", places)
+    earlier = _earlier_lines(entries, latest, questions, name)
+    if earlier:
+        lines += _details("前の記録", earlier)
     return "\n".join(lines)
-
-
-def _progress(question, latest, asking):
-    """What became of the findings of an answered question. asking are the findings of the open questions."""
-    states = []
-    for fingerprint in _question_findings(question):
-        entry = latest.get(fingerprint)
-        if fingerprint in asking:
-            state = "聞き直し中"
-        elif entry is None or entry["disposition"] == "needs_human":
-            state = "結果の記録はまだない"
-        else:
-            state = _DISPOSITION[entry["disposition"]]
-        if state not in states:
-            states.append(state)
-    return "、".join(states)

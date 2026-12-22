@@ -22,6 +22,14 @@ from pr_artifact import (  # noqa: E402
     PrArtifactError,
     publish_pr_artifact,
 )
+from verification_artifacts import (  # noqa: E402
+    SCHEMA_VERSION,
+    SHA_RE,
+    finding_fingerprint,
+    finding_numbers,
+    list_pr_artifacts,
+    parse_iso_timestamp,
+)
 from verification_text import CHECKED_BY, SOURCE_KINDS, render_verification_report  # noqa: E402
 from worker_model import (  # noqa: E402
     ALLOWED_ENTRY_KEYS,
@@ -53,7 +61,6 @@ DEFAULT_STATE_DIR = "state/moody-blues"
 DEFAULT_ARTIFACTS_DIR = "state/verifications"
 DEFAULT_PUBLISH_PR_ARTIFACT = False
 PR_ARTIFACT_IDENTIFIER = "verification-report"
-ARTIFACT_SCHEMA_VERSION = 1
 REVIEW_MODES = ("full", "incremental")
 SEVERITIES = ("blocking", "suggestion")
 VERDICTS = ("pass", "fail")
@@ -69,7 +76,6 @@ FAILED_STATES = {"FAILURE", "ERROR"}
 AUTH_MARKS = ("gh auth login", "HTTP 401", "Bad credentials")
 
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 HTTP_URL_RE = re.compile(r"https?://\S+")
 
@@ -93,6 +99,7 @@ _ARTIFACT_KEYS = {
     "schema_version",
     "repo",
     "pr_number",
+    "pr_title",
     "target_sha",
     "created_at",
     "review_mode",
@@ -101,17 +108,18 @@ _ARTIFACT_KEYS = {
     "verdict",
     "spec",
     "production_impact",
+    "before_release",
     "checked",
     "unchecked",
     "findings",
 }
-_SPEC_KEYS = {"purpose", "flow", "decisions"}
-_FLOW_KEYS = {"when", "what"}
-_DECISION_KEYS = {"id", "topic", "value", "reason", "source"}
+_SPEC_KEYS = {"purpose", "example", "note", "exceptions", "decisions"}
+_EXAMPLE_KEYS = {"situation", "steps"}
+_EXCEPTION_KEYS = {"when", "what"}
+_DECISION_KEYS = {"id", "topic", "summary", "value", "reason", "source"}
 _SOURCE_KEYS = {"kind", "ref", "url", "date"}
 _CHECKED_KEYS = {"by", "text"}
 _FINDING_KEYS = {
-    "id",
     "skill",
     "severity",
     "file",
@@ -119,8 +127,25 @@ _FINDING_KEYS = {
     "summary",
     "situation",
     "impact",
+    "proposed_fix",
     "failure_path",
     "decision_ids",
+}
+
+MAX_EXAMPLE_STEPS = 5
+# What the owner reads before unfolding anything: field -> (most characters, where longer text goes).
+TEXT_LIMITS = {
+    "production_impact": (80, "checked"),
+    "before_release": (80, "unchecked"),
+    "spec.purpose": (60, "spec.exceptions or spec.decisions"),
+    "spec.example.situation": (60, "spec.exceptions"),
+    "spec.example.steps[]": (60, "spec.exceptions"),
+    "spec.note": (80, "spec.exceptions"),
+    "spec.decisions[].summary": (60, "value and reason"),
+    "findings[].summary": (50, "failure_path"),
+    "findings[].situation": (90, "failure_path"),
+    "findings[].impact": (70, "failure_path"),
+    "findings[].proposed_fix": (70, "failure_path"),
 }
 
 
@@ -832,75 +857,6 @@ def artifact_path(artifacts_dir, repo, pr_number, target_sha):
     return dest
 
 
-def list_artifact_files(artifacts_dir):
-    if not os.path.isdir(artifacts_dir):
-        return []
-    base_real = os.path.realpath(artifacts_dir)
-    names = []
-    for entry in sorted(os.listdir(artifacts_dir)):
-        if not entry.endswith(".json") or entry.startswith(".tmp-"):
-            continue
-        full = os.path.join(artifacts_dir, entry)
-        if os.path.islink(full) or not os.path.isfile(full):
-            continue
-        target_real = os.path.realpath(full)
-        if os.path.commonpath([base_real, target_real]) != base_real or os.path.dirname(target_real) != base_real:
-            continue
-        names.append(entry)
-    return names
-
-
-def parse_iso_timestamp(value):
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if text.endswith(("Z", "z")):
-        text = text[:-1] + "+00:00"
-    try:
-        dt = datetime.datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=datetime.timezone.utc)
-    return dt.astimezone(datetime.timezone.utc)
-
-
-def list_pr_artifacts(artifacts_dir, repo, pr_number):
-    """Returns valid schema_version=1 artifacts for (repo, pr_number), newest UTC first."""
-    entries = []
-    for name in list_artifact_files(artifacts_dir):
-        path = os.path.join(artifacts_dir, name)
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, ValueError, UnicodeDecodeError) as e:
-            print(f"warning: ignoring artifact {name}: {e}", file=sys.stderr)
-            continue
-        if not isinstance(data, dict):
-            print(f"warning: ignoring artifact {name}: root must be a JSON object", file=sys.stderr)
-            continue
-        schema_version = data.get("schema_version")
-        if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != ARTIFACT_SCHEMA_VERSION:
-            print(f"warning: ignoring artifact {name}: unsupported schema_version {schema_version!r}", file=sys.stderr)
-            continue
-        art_pr = data.get("pr_number")
-        if data.get("repo") != repo or isinstance(art_pr, bool) or not isinstance(art_pr, int) or art_pr != pr_number:
-            continue
-        raw_sha = data.get("target_sha")
-        if not isinstance(raw_sha, str) or not SHA_RE.fullmatch(raw_sha):
-            print(f"warning: ignoring artifact {name}: invalid target_sha {raw_sha!r}", file=sys.stderr)
-            continue
-        created_at = parse_iso_timestamp(data.get("created_at"))
-        if created_at is None:
-            print(f"warning: ignoring artifact {name}: invalid created_at {data.get('created_at')!r}", file=sys.stderr)
-            continue
-        entries.append(((created_at, name), data))
-    entries.sort(key=lambda entry: entry[0], reverse=True)
-    return [data for _, data in entries]
-
-
 def resolve_previous_artifact(artifacts_dir, repo, pr_number, current_head_sha):
     current_lower = current_head_sha.lower()
     for data in list_pr_artifacts(artifacts_dir, repo, pr_number):
@@ -939,40 +895,35 @@ def validate_review_metadata(review_mode, previous_sha, target_sha=None):
     raise ArtifactError(f"review_mode: must be one of {', '.join(REVIEW_MODES)}, got {review_mode!r}")
 
 
-def inherit_previous_fields(artifacts_dir, raw):
-    """Fills in what an incremental artifact leaves out with what its previous artifact says.
-
-    checked and unchecked are what a run did itself, so only a run without skills (a clean base merge) takes them over.
-    """
-    if raw.get("review_mode") != "incremental":
-        return raw
-    keys = ["spec", "production_impact"]
-    if raw.get("skills_run") == []:
-        keys += ["checked", "unchecked"]
-    missing = [key for key in keys if key not in raw]
-    if not missing:
-        return raw
-    repo = validate_repo(raw.get("repo"))
-    pr_number = validate_pr_number(raw.get("pr_number"))
-    target_sha = validate_sha(raw.get("target_sha"))
-    previous_sha = validate_review_metadata("incremental", raw.get("previous_sha"), target_sha)["previous_sha"]
-    previous = next(
-        (a for a in list_pr_artifacts(artifacts_dir, repo, pr_number) if a["target_sha"].lower() == previous_sha),
-        None,
-    )
-    absent = [key for key in missing if previous is None or key not in previous]
-    if absent:
-        why = "is not saved" if previous is None else f"has no {', '.join(absent)}"
-        raise ArtifactError(
-            f"{', '.join(absent)}: required; the previous artifact {previous_sha} {why}, so write it in this artifact"
-        )
-    return {**raw, **{key: previous[key] for key in missing}}
-
-
 def _require_text(value, where):
     if not isinstance(value, str) or not value.strip():
         raise ArtifactError(f"{where}: must be a non-empty string")
     return value
+
+
+def _is_one_line(text):
+    return len(text.splitlines()) == 1
+
+
+def _short_line(value, where, problems):
+    """The text of a TEXT_LIMITS field. What makes it too long goes to problems, so that one error names every field."""
+    text = _require_text(value, where).strip()
+    limit, rest = TEXT_LIMITS[re.sub(r"\[[0-9]+\]", "[]", where)]
+    if not _is_one_line(text):
+        problems.append(f"{where}: must be one line; put the rest in {rest}")
+    elif len(text) > limit:
+        problems.append(f"{where}: at most {limit} characters, got {len(text)}; put the rest in {rest}")
+    return text
+
+
+def _short_line_or_null(value, where, problems):
+    return None if value is None else _short_line(value, where, problems)
+
+
+def _require_key(value, key, where):
+    if key not in value:
+        raise ArtifactError(f"{where}: required; null when there is none")
+    return value[key]
 
 
 def _require_list(value, where):
@@ -1017,43 +968,154 @@ def _normalize_source(raw, where):
     return source
 
 
-def _normalize_spec(raw):
-    _require_object(raw, "spec", _SPEC_KEYS)
-    purpose = _require_text(raw.get("purpose"), "spec.purpose")
+def _normalize_example(raw, where, problems):
+    if raw is None:
+        return None
+    _require_object(raw, where, _EXAMPLE_KEYS)
+    steps = _require_list(raw.get("steps"), f"{where}.steps")
+    if not 1 <= len(steps) <= MAX_EXAMPLE_STEPS:
+        raise ArtifactError(f"{where}.steps: must have 1 to {MAX_EXAMPLE_STEPS} items, got {len(steps)}")
+    return {
+        "situation": _short_line(raw.get("situation"), f"{where}.situation", problems),
+        "steps": [_short_line(step, f"{where}.steps[{idx}]", problems) for idx, step in enumerate(steps)],
+    }
 
-    flow = []
-    for idx, step in enumerate(_require_list(raw.get("flow"), "spec.flow")):
-        where = f"spec.flow[{idx}]"
-        _require_object(step, where, _FLOW_KEYS)
-        flow.append({key: _require_text(step.get(key), f"{where}.{key}") for key in ("when", "what")})
+
+def _normalize_spec(raw, where, problems):
+    _require_object(raw, where, _SPEC_KEYS)
+    purpose = _short_line(raw.get("purpose"), f"{where}.purpose", problems)
+    example = _normalize_example(_require_key(raw, "example", f"{where}.example"), f"{where}.example", problems)
+    note = _short_line_or_null(_require_key(raw, "note", f"{where}.note"), f"{where}.note", problems)
+
+    exceptions = []
+    for idx, item in enumerate(_require_list(raw.get("exceptions"), f"{where}.exceptions")):
+        at = f"{where}.exceptions[{idx}]"
+        _require_object(item, at, _EXCEPTION_KEYS)
+        exceptions.append({key: _require_text(item.get(key), f"{at}.{key}") for key in ("when", "what")})
 
     decisions, seen_ids = [], set()
-    for idx, decision in enumerate(_require_list(raw.get("decisions"), "spec.decisions")):
-        where = f"spec.decisions[{idx}]"
-        _require_object(decision, where, _DECISION_KEYS)
-        texts = {
-            key: _require_text(decision.get(key), f"{where}.{key}") for key in ("id", "topic", "value", "reason")
-        }
-        if texts["id"] in seen_ids:
-            raise ArtifactError(f"{where}.id: duplicate id {texts['id']!r}")
-        seen_ids.add(texts["id"])
-        decisions.append({**texts, "source": _normalize_source(decision.get("source"), f"{where}.source")})
-    return {"purpose": purpose, "flow": flow, "decisions": decisions}
+    for idx, decision in enumerate(_require_list(raw.get("decisions"), f"{where}.decisions")):
+        at = f"{where}.decisions[{idx}]"
+        _require_object(decision, at, _DECISION_KEYS)
+        decision_id = _require_text(decision.get("id"), f"{at}.id")
+        if decision_id in seen_ids:
+            raise ArtifactError(f"{at}.id: duplicate id {decision_id!r}")
+        seen_ids.add(decision_id)
+        decisions.append({
+            "id": decision_id,
+            "topic": _require_text(decision.get("topic"), f"{at}.topic"),
+            "summary": _short_line(decision.get("summary"), f"{at}.summary", problems),
+            "value": _require_text(decision.get("value"), f"{at}.value"),
+            "reason": _require_text(decision.get("reason"), f"{at}.reason"),
+            "source": _normalize_source(decision.get("source"), f"{at}.source"),
+        })
+    return {"purpose": purpose, "example": example, "note": note, "exceptions": exceptions, "decisions": decisions}
 
 
-def _normalize_checked(raw):
+def _normalize_checked(raw, where, _problems):
     checked = []
-    for idx, item in enumerate(_require_list(raw, "checked")):
-        where = f"checked[{idx}]"
-        _require_object(item, where, _CHECKED_KEYS)
+    for idx, item in enumerate(_require_list(raw, where)):
+        at = f"{where}[{idx}]"
+        _require_object(item, at, _CHECKED_KEYS)
         by = item.get("by")
         if by not in CHECKED_BY:
-            raise ArtifactError(f"{where}.by: must be one of {', '.join(CHECKED_BY)}, got {by!r}")
-        checked.append({"by": by, "text": _require_text(item.get("text"), f"{where}.text")})
+            raise ArtifactError(f"{at}.by: must be one of {', '.join(CHECKED_BY)}, got {by!r}")
+        checked.append({"by": by, "text": _require_text(item.get("text"), f"{at}.text")})
     return checked
 
 
-def normalize_artifact(raw, *, now=None):
+def _normalize_unchecked(raw, where, _problems):
+    return [_require_text(item, f"{where}[{idx}]") for idx, item in enumerate(_require_list(raw, where))]
+
+
+# The fields an incremental artifact may leave out, for what its previous artifact says, with their normalizers.
+_INHERITED_BY_EVERY_RUN = {"spec": _normalize_spec, "production_impact": _short_line}
+# What a run did itself, so only a run without skills (a clean base merge) takes these over.
+_INHERITED_WITHOUT_SKILLS = {
+    "before_release": _short_line_or_null,
+    "checked": _normalize_checked,
+    "unchecked": _normalize_unchecked,
+}
+_REPORT_FIELDS = {**_INHERITED_BY_EVERY_RUN, **_INHERITED_WITHOUT_SKILLS}
+
+
+def _inherited_fields(keys, previous_sha, saved):
+    """The normalized fields of the previous artifact, or an error naming each one this artifact has to write."""
+    previous = next((a for a in saved if a["target_sha"].lower() == previous_sha), None)
+    absent = [key for key in keys if previous is None or key not in previous]
+    values, refused = {}, {}
+    for key in keys:
+        if key in absent:
+            continue
+        problems = []
+        try:
+            values[key] = _REPORT_FIELDS[key](previous[key], key, problems)
+        except ArtifactError as e:
+            problems.append(str(e))
+        if problems:
+            refused[key] = "; ".join(problems)
+    if not absent and not refused:
+        return values
+    why = []
+    if previous is None:
+        why.append("is not saved")
+    elif absent:
+        why.append(f"has no {', '.join(absent)}")
+    if refused:
+        why.append(f"was saved in an older shape ({'; '.join(refused.values())})")
+    names = ", ".join(key for key in keys if key in absent or key in refused)
+    raise ArtifactError(
+        f"{names}: required; the previous artifact {previous_sha} {' and '.join(why)}, so write {names} in this artifact"
+    )
+
+
+def _report_fields(raw, review_meta, skills_run, saved, problems):
+    inheritable = ()
+    if review_meta.get("review_mode") == "incremental":
+        inheritable = _INHERITED_BY_EVERY_RUN if skills_run else _REPORT_FIELDS
+    missing = [key for key in inheritable if key not in raw]
+    values = _inherited_fields(missing, review_meta["previous_sha"], saved) if missing else {}
+    for key, normalize in _REPORT_FIELDS.items():
+        if key in values:
+            continue
+        if key not in raw:
+            raise ArtifactError(f"{key}: required")
+        values[key] = normalize(raw[key], key, problems)
+    return values
+
+
+def _refuse_repeated_findings(findings):
+    first = {}
+    for idx, finding in enumerate(findings):
+        earlier = first.setdefault(finding_fingerprint(finding), idx)
+        if earlier != idx:
+            raise ArtifactError(f"findings[{earlier}] and findings[{idx}]: the same skill, file, and summary, so they "
+                                "are one finding; merge them, or say in each summary what differs")
+
+
+def _created_at(raw, saved):
+    """The time of the new artifact. It is after every saved one, because findings are numbered in that order."""
+    newest = parse_iso_timestamp(saved[0]["created_at"]) if saved else None
+    if "created_at" not in raw:
+        at = utcnow()
+        if newest:
+            at = max(at, newest + datetime.timedelta(seconds=1))  # a saved time can be ahead of this clock
+        return at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    created_at = raw["created_at"]
+    at = parse_iso_timestamp(created_at)
+    if at is None:
+        raise ArtifactError(f"created_at: must be an ISO 8601 time such as 2026-12-21T10:00:00Z, got {created_at!r}")
+    if newest and at <= newest:
+        raise ArtifactError(f"created_at: must be after the PR's newest artifact ({saved[0]['created_at']}), "
+                            f"got {created_at!r}; leave it out")
+    return created_at
+
+
+def normalize_artifact(raw, artifacts_dir):
+    """Checks the input of write-artifact and returns the artifact to save, or raises ArtifactError.
+
+    The artifacts of the PR in artifacts_dir give what the input inherits, and the numbers of its findings.
+    """
     if not isinstance(raw, dict):
         raise ArtifactError("artifact must be a JSON object")
     unknown = sorted(k for k in raw if k not in _ARTIFACT_KEYS)
@@ -1061,23 +1123,21 @@ def normalize_artifact(raw, *, now=None):
         raise ArtifactError(f"artifact has unknown keys: {', '.join(unknown)}")
 
     if "schema_version" not in raw:
-        schema_version = ARTIFACT_SCHEMA_VERSION
+        schema_version = SCHEMA_VERSION
     else:
         schema_version = raw["schema_version"]
-        if isinstance(schema_version, bool) or schema_version != ARTIFACT_SCHEMA_VERSION:
-            raise ArtifactError(f"schema_version: must be {ARTIFACT_SCHEMA_VERSION}, got {schema_version!r}")
+        if isinstance(schema_version, bool) or schema_version != SCHEMA_VERSION:
+            raise ArtifactError(f"schema_version: must be {SCHEMA_VERSION}, got {schema_version!r}")
 
     repo = validate_repo(raw.get("repo"))
     pr_number = validate_pr_number(raw.get("pr_number"))
     target_sha = validate_sha(raw.get("target_sha"))
+    pr_title = _require_text(raw.get("pr_title"), "pr_title").strip()
+    if not _is_one_line(pr_title):
+        raise ArtifactError("pr_title: must be one line")
 
-    if "created_at" not in raw:
-        ts = now if now is not None else utcnow()
-        created_at = ts.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    else:
-        created_at = raw["created_at"]
-        if not isinstance(created_at, str) or not created_at.strip():
-            raise ArtifactError("created_at: must be a non-empty string")
+    saved = list_pr_artifacts(artifacts_dir, repo, pr_number)
+    created_at = _created_at(raw, saved)
 
     review_meta = validate_review_metadata(
         raw.get("review_mode", _MISSING),
@@ -1101,22 +1161,17 @@ def normalize_artifact(raw, *, now=None):
     if "verdict" in raw and raw["verdict"] not in VERDICTS:
         raise ArtifactError(f"verdict: must be one of {', '.join(VERDICTS)}, got {raw['verdict']!r}")
 
-    spec = _normalize_spec(raw.get("spec"))
-    production_impact = _require_text(raw.get("production_impact"), "production_impact")
-    checked = _normalize_checked(raw.get("checked"))
-    if normalized_skills and not checked:
+    problems = []
+    report = _report_fields(raw, review_meta, normalized_skills, saved, problems)
+    if normalized_skills and not report["checked"]:
         raise ArtifactError("checked: must be a non-empty list when skills_run is not empty")
-    unchecked = [
-        _require_text(item, f"unchecked[{idx}]")
-        for idx, item in enumerate(_require_list(raw.get("unchecked"), "unchecked"))
-    ]
-    known_decisions = {decision["id"] for decision in spec["decisions"]}
+    known_decisions = {decision["id"] for decision in report["spec"]["decisions"]}
+    known_findings = finding_numbers(saved)
 
     normalized_findings = []
     for idx, finding in enumerate(_require_list(raw.get("findings"), "findings")):
         where = f"findings[{idx}]"
         _require_object(finding, where, _FINDING_KEYS)
-        fid = _require_text(finding.get("id"), f"{where}.id")
 
         skill = finding.get("skill")
         if not isinstance(skill, str) or skill not in VALID_SKILLS:
@@ -1127,14 +1182,22 @@ def normalize_artifact(raw, *, now=None):
             raise ArtifactError(f"{where}.severity: must be one of {', '.join(SEVERITIES)}, got {severity!r}")
 
         file_path = _require_text(finding.get("file"), f"{where}.file")
+        if not _is_one_line(file_path):
+            raise ArtifactError(f"{where}.file: must be one line")
 
         line = finding.get("line")
         if line is not None and (isinstance(line, bool) or not isinstance(line, int) or line < 1):
             raise ArtifactError(f"{where}.line: must be a positive integer or null, got {line!r}")
 
-        summary = _require_text(finding.get("summary"), f"{where}.summary")
-        situation = _require_text(finding.get("situation"), f"{where}.situation")
-        impact = _require_text(finding.get("impact"), f"{where}.impact")
+        # A finding an older artifact already has keeps its summary at any length: new words would make it a new finding.
+        summary = finding.get("summary")
+        if finding_fingerprint(finding) in known_findings:
+            summary = " ".join(_require_text(summary, f"{where}.summary").split())
+        else:
+            summary = _short_line(summary, f"{where}.summary", problems)
+        situation = _short_line(finding.get("situation"), f"{where}.situation", problems)
+        impact = _short_line(finding.get("impact"), f"{where}.impact", problems)
+        proposed_fix = _short_line(finding.get("proposed_fix"), f"{where}.proposed_fix", problems)
 
         failure_path_raw = finding.get("failure_path")
         if failure_path_raw is None:
@@ -1153,7 +1216,6 @@ def normalize_artifact(raw, *, now=None):
             severity = "suggestion"
 
         normalized_findings.append({
-            "id": fid,
             "skill": skill,
             "severity": severity,
             "file": file_path,
@@ -1161,9 +1223,14 @@ def normalize_artifact(raw, *, now=None):
             "summary": summary,
             "situation": situation,
             "impact": impact,
+            "proposed_fix": proposed_fix,
             "failure_path": failure_path,
             "decision_ids": decision_ids,
         })
+
+    if problems:
+        raise ArtifactError("\n".join(problems))
+    _refuse_repeated_findings(normalized_findings)
 
     is_clean_merge_skip = review_meta.get("review_mode") == "incremental" and not normalized_findings
     if not normalized_skills and not is_clean_merge_skip:
@@ -1175,17 +1242,17 @@ def normalize_artifact(raw, *, now=None):
         "schema_version": schema_version,
         "repo": repo,
         "pr_number": pr_number,
+        "pr_title": pr_title,
         "target_sha": target_sha,
         "created_at": created_at,
         "skills_run": normalized_skills,
         "verdict": verdict,
-        "spec": spec,
-        "production_impact": production_impact,
-        "checked": checked,
-        "unchecked": unchecked,
+        **report,
         "findings": normalized_findings,
     }
     artifact.update(review_meta)
+    numbers = finding_numbers([*saved, artifact])
+    artifact["findings"] = [{"id": f"F{numbers[finding_fingerprint(f)]}", **f} for f in normalized_findings]
     return artifact
 
 

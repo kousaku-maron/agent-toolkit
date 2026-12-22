@@ -1,8 +1,9 @@
 """The questions a worker asks the owner about verifier findings: their shape, their log, and one worker's round.
 
 verifier-questions.jsonl is append-only and holds two types of line. An "asked" line is a question of a PR, with an
-id the script gives it (Q1, Q2, ...). An "answered" line is the owner's answer to one; the latest counts. fold turns
-the lines into questions. What the owner reads is orca/lib/verification_text.py's. Python standard library only.
+id the script gives it (Q1, Q2, ...). An "answered" line is the owner's answer to one, or a worker saying that its
+subject is gone; the latest counts. fold turns the lines into questions. What the owner reads is
+orca/lib/verification_text.py's. Python standard library only.
 """
 from __future__ import annotations
 
@@ -10,10 +11,12 @@ import re
 
 import crazy_diamond
 import verification_text
+from verification_artifacts import parse_iso_timestamp
 from crazy_diamond import NEEDS_HUMAN, NOT_TRIAGED, TriageError
 
 ASKED, ANSWERED_LINE = "asked", "answered"
 OPEN, ANSWERED, SETTLED = "open", "answered", "settled"
+OWNER, WORKER = "owner", "worker"  # the actor of an answered line; one saved without it is the owner's
 
 MAX_ASK = 132                # orca bot item set --ask: under 140, with the id in front ("Q12. ")
 MAX_OPTION_LABEL = 150       # orca bot item set --option, with the letter
@@ -173,7 +176,12 @@ def _parse_line(raw):
         raise TriageError(f"option must be null or the index of an option, got {option!r}")
     if text is not None:
         _text(text, "text")
-    return line
+    actor = raw.get("actor", OWNER)
+    if actor not in (OWNER, WORKER):
+        raise TriageError(f"actor must be {OWNER} or {WORKER}, got {actor!r}")
+    if actor == WORKER and (option is not None or text is None):
+        raise TriageError("a worker closes a question with a text and no option")
+    return {**line, "actor": actor}
 
 
 def read_log(path):
@@ -207,23 +215,29 @@ def _decided_after(question, entries):
     if own:
         later = entries[own[-1] + 1:]
     else:
-        asked_at = crazy_diamond.parse_utc(question["recorded_at"])
-        later = [e for e in entries if crazy_diamond.parse_utc(e["recorded_at"]) > asked_at]
+        asked_at = parse_iso_timestamp(question["recorded_at"])
+        later = [e for e in entries if parse_iso_timestamp(e["recorded_at"]) > asked_at]
     return any(e["disposition"] not in (NEEDS_HUMAN, NOT_TRIAGED) for e in later)
 
 
 def fold(lines, entries):
-    """Every question of the lines, oldest first, with its answer and its state. entries are the triage records."""
+    """Every question of the lines, oldest first. entries are the triage records.
+
+    Each has its latest answer or None, owner_answered_at (when the owner first answered it, or None), undecided (its
+    findings with no later question or decision), and its state."""
     questions, last_asked, records = {}, {}, {}
     for line in lines:
         repo, pr_number, qid = line["repo"], line["pr_number"], line["id"]
         if line["type"] == ASKED:
             question = {key: value for key, value in line.items() if key not in ("schema_version", "type")}
-            questions[repo, pr_number, qid] = {**question, "answer": None}
+            questions[repo, pr_number, qid] = {**question, "answer": None, "owner_answered_at": None}
             for fingerprint in question_findings(line):
                 last_asked[repo, pr_number, fingerprint] = qid
         else:
-            questions[repo, pr_number, qid]["answer"] = {key: line[key] for key in ("recorded_at", "option", "text")}
+            question = questions[repo, pr_number, qid]
+            question["answer"] = {key: line[key] for key in ("recorded_at", "option", "text", "actor")}
+            if line["actor"] == OWNER and question["owner_answered_at"] is None:
+                question["owner_answered_at"] = line["recorded_at"]
     for entry in entries:
         records.setdefault((entry["repo"], entry["pr_number"], entry["fingerprint"]), []).append(entry)
 
@@ -232,12 +246,11 @@ def fold(lines, entries):
         return last_asked[key] != question["id"] or _decided_after(question, records.get(key, []))
 
     for question in questions.values():
+        question["undecided"] = [fp for fp in question_findings(question) if not closed(question, fp)]
         if question["answer"]:
             question["state"] = ANSWERED
-        elif all(closed(question, fingerprint) for fingerprint in question_findings(question)):
-            question["state"] = SETTLED
         else:
-            question["state"] = OPEN
+            question["state"] = OPEN if question["undecided"] else SETTLED
     return list(questions.values())
 
 
@@ -247,17 +260,18 @@ def open_questions(questions, repo, pr_number):
 
 def render_needs_you(artifacts_dir, repo, pr_number, questions):
     """The comment for these questions. It leaves out the folded background when Orca would refuse the length."""
-    with_context = [(q, crazy_diamond.question_context(artifacts_dir, q)) for q in questions]
-    comment = verification_text.render_needs_you(repo, pr_number, with_context)
+    verified = crazy_diamond.read_verified_pr(artifacts_dir, repo, pr_number)
+    with_context = [(q, crazy_diamond.question_context(artifacts_dir, q, verified.numbers)) for q in questions]
+    comment = verification_text.render_needs_you(repo, pr_number, with_context, verified.title)
     if len(comment) > MAX_COMMENT:
-        comment = verification_text.render_needs_you(repo, pr_number, with_context, background=False)
+        comment = verification_text.render_needs_you(repo, pr_number, with_context, verified.title, background=False)
     return comment
 
 
 # ---------------------------------------------------------------- one worker's round
 
 def _record(raw, where):
-    _object(raw, where, ("fingerprint", "disposition", "reason"), ("commit_sha",))
+    _object(raw, where, ("fingerprint", "disposition", "reason"), ("commit_sha", "detail"))
     disposition = raw["disposition"]
     if disposition not in RECORD_DISPOSITIONS:
         raise TriageError(f"{where}.disposition: must be one of {', '.join(RECORD_DISPOSITIONS)}, got {disposition!r}; "
@@ -265,7 +279,7 @@ def _record(raw, where):
     if disposition != "fixed" and raw.get("commit_sha") is not None:
         raise TriageError(f"{where}.commit_sha: only for fixed")
     return {"fingerprint": _fingerprint(raw["fingerprint"], f"{where}.fingerprint"), "disposition": disposition,
-            "reason": raw["reason"], "commit_sha": raw.get("commit_sha")}
+            "reason": raw["reason"], "commit_sha": raw.get("commit_sha"), "detail": raw.get("detail")}
 
 
 def _check_coverage(used, labels, left):
@@ -292,6 +306,10 @@ def plan_round(raw, artifacts_dir, repo, pr_number, target_sha, lines, entries):
     _object(raw, "input", ("questions", "records"), ("not_landed",))
     questions = [parse_question(q, f"questions[{i}]") for i, q in enumerate(_list(raw["questions"], "questions"))]
     records = [_record(r, f"records[{i}]") for i, r in enumerate(_list(raw["records"], "records"))]
+    too_long = [problem for i, r in enumerate(records)
+                if (problem := crazy_diamond.reason_too_long(r["reason"], f"records[{i}].reason", "detail"))]
+    if too_long:
+        raise TriageError("\n".join(too_long))
     not_landed = [_fingerprint(fp, f"not_landed[{i}]")
                   for i, fp in enumerate(_list(raw.get("not_landed", []), "not_landed"))]
 
@@ -300,7 +318,7 @@ def plan_round(raw, artifacts_dir, repo, pr_number, target_sha, lines, entries):
         raise TriageError(f"no valid verifier artifact for {repo}#{pr_number} at {target_sha}")
     artifact, _, blocking, suggestions = found
     source = {"repo": repo, "pr_number": pr_number, "target_sha": target_sha, "artifact": artifact}
-    context = crazy_diamond.question_context(artifacts_dir, source)
+    context = crazy_diamond.question_context(artifacts_dir, source, {})
 
     recorded = {e["fingerprint"] for e in entries if e["disposition"] != NOT_TRIAGED
                 and (e["repo"], e["pr_number"], e["target_sha"]) == (repo, pr_number, target_sha)}
@@ -319,7 +337,7 @@ def plan_round(raw, artifacts_dir, repo, pr_number, target_sha, lines, entries):
         if unknown:
             raise TriageError(f"questions[{i}].decision_ids: not in spec.decisions of the artifact: {', '.join(unknown)}")
         line = {**head, "type": ASKED, "id": f"Q{last_id + 1 + i}", **question}
-        # The purpose and the impact come from the artifact, so the worker cannot shorten them.
+        # The title, the purpose, and the impact come from the artifact, so the worker cannot shorten them.
         own = {**context, "purpose": "", "production_impact": ""}
         length = verification_text.visible_length(verification_text.render_needs_you(repo, pr_number, [(line, own)]))
         if length > MAX_QUESTION_VISIBLE:
@@ -344,6 +362,6 @@ def plan_round(raw, artifacts_dir, repo, pr_number, target_sha, lines, entries):
     if asked and (len(still_open) > MAX_OPEN_QUESTIONS or length > MAX_COMMENT):
         raise TriageError(f"{repo}#{pr_number} would have {len(still_open)} open questions in {length} characters, and "
                           f"the limits are {MAX_OPEN_QUESTIONS} and {MAX_COMMENT}; close each one whose subject is gone "
-                          "with answer-question --answer, or merge the new ones: "
+                          "with answer-question --actor worker --answer, or merge the new ones: "
                           f"{', '.join(q['id'] for q in still_open)}")
     return asked, new_entries

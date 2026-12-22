@@ -94,7 +94,7 @@ These rules hold for every action:
 - The owner answered a question about the same problem with a change: make that change instead of asking again.
 - The owner declined the same problem, and the verifier now words it differently: decline a suggestion, naming that answer in the reason. Ask again about a `blocking` finding, and name that answer in the question.
 - A question is `open` and its findings are in this event: ask it again in this round, with every one of its findings that is still there, so that the new question replaces it.
-- A question is `open` and its subject is gone, because the code it asks about was fixed or removed: close it with `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> answer-question --repo <repo> --pr <number> --question <id> --answer '<what made it needless>'`.
+- A question is `open` and its subject is gone, because the code it asks about was fixed or removed: close it with `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> answer-question --repo <repo> --pr <number> --question <id> --actor worker --answer '<what made it needless>'`.
 
 Then handle the findings. Decide each finding as below, fix all you decided to fix together, run the relevant checks, and push once to the PR's head branch (never post a PR comment for verifier findings and never force-push). Do not wait for the owner's answer to push the fixes. If you pushed a commit, follow "Propagating to stacked PRs".
 
@@ -114,14 +114,22 @@ python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> record-round
 {
   "questions": [],
   "records": [
-    {"fingerprint": "<finding.fingerprint>", "disposition": "fixed", "reason": "<short reason, one line>", "commit_sha": "<pushed sha>"},
-    {"fingerprint": "<finding.fingerprint>", "disposition": "wontfix", "reason": "<short reason, one line>"}
+    {"fingerprint": "<finding.fingerprint>", "disposition": "fixed", "reason": "Retries now stop as soon as the shopper pays by hand.", "commit_sha": "<pushed sha>"},
+    {"fingerprint": "<finding.fingerprint>", "disposition": "wontfix", "reason": "It needs two failures in the same minute. Preventing it takes a new table.", "detail": "<names, conditions, what the fix would touch>"}
   ],
   "not_landed": []
 }
 ```
 
 Put every finding of the event in exactly one place: in a question ("Asking the owner" below), in `records`, or, when you fixed it but the push did not land, in `not_landed`. Report the `not_landed` ones as not fixed. The command refuses a round that leaves a finding out, and names it. A suggestion with a record or a question never wakes a worker again, so in your report list each one with what you decided and why, and give the id of each question.
+
+The owner reads `reason` in the published report, as the text under the finding's heading. It is at most 110 characters, and the command refuses a longer one:
+
+- For `fixed`, say how it behaves now. When some harm can still happen after the fix, say to whom. For `wontfix`, say when it happens and what preventing it would cost. For `false_positive`, say what happens instead of what the finding claims.
+- Say one thing in one sentence, and use one or two sentences. Use the words of someone who uses the product, with no function, table, column, or job names. When several conditions must meet, name the situation in short words instead of listing them.
+- Put names, exact conditions, and what you ruled out in `detail`. It is optional and folded.
+
+Call a finding by its number in what you write to the owner. `record-round` prints it under `numbers`, by fingerprint, and both reports use it. Do not use `id` in the artifact: older artifacts counted from 1 again in every run.
 
 ### Asking the owner
 
@@ -148,7 +156,7 @@ The owner decides from the question alone, often without having read the PR. Wri
 }
 ```
 
-The owner first sees `ask`, `premise`, the examples after the first, the production impact from the artifact, `common_spec`, the options table, and `recommend_reason`. The rest is folded below. `record-round` refuses a question whose visible part is longer than 2,000 characters, so keep the steps short and move what the choice does not need to `background` or `details`.
+Write the visible fields as `reason` above: one thing in one sentence, in the words of someone who uses the product. The owner first sees `ask`, `premise`, the examples after the first, the production impact from the artifact, `common_spec`, the options table, and `recommend_reason`. The rest is folded below. `record-round` refuses a question whose visible part is longer than 2,000 characters, so keep the steps short and move what the choice does not need to `background` or `details`.
 
 - **`ask`** is the decision in words the owner uses, at most 132 characters, with no function or column names.
 - **`premise`** holds one or two lines without which the options cannot be read.
@@ -243,13 +251,15 @@ It writes the text of all of the PR's open questions to the file and prints `orc
 When the owner answers, record it before you act on it:
 
 ```bash
-python3 S/state.py answer-question --repo <OWNER/REPO> --pr <N> --question <Q1> [--option <letter>] [--answer '<their own words>'] [--disposition <wontfix|false_positive>]
+python3 S/state.py answer-question --repo <OWNER/REPO> --pr <N> --question <Q1> [--option <letter>] [--answer '<their own words>'] [--disposition <wontfix|false_positive>] [--actor worker]
 ```
 
-- **The owner chose to change the behavior:** record the answer without `--disposition`. Then start a worker on the question's findings as "Holds" says, because no event starts it. There is no `worker_start_args`; pass `--agent <agent>` alone. Its spec carries the question, the answer, the findings, the rules in step 4 that hold for every action, "Propagating to stacked PRs", and this command for each finding after its push: `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> record-triage --repo <repo> --pr <number> --target-sha <target_sha> --artifact <artifact> --fingerprint <fingerprint> --disposition fixed --actor worker --reason '<short reason>' --commit-sha <pushed sha>` (`list-questions` prints `target_sha`, `artifact`, and the fingerprints). When it reports, do not run `state.py done`; `next` did not start it.
+- **The owner chose to change the behavior:** record the answer without `--disposition`. Then start a worker on the question's findings as "Holds" says, because no event starts it. There is no `worker_start_args`; pass `--agent <agent>` alone. Its spec carries the question, the answer, the findings, the rules in step 4 that hold for every action, "Propagating to stacked PRs", and this command for each finding after its push: `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> record-triage --repo <repo> --pr <number> --target-sha <target_sha> --artifact <artifact> --fingerprint <fingerprint> --disposition fixed --actor owner --reason '<how it behaves now, at most 110 characters>' [--detail '<names and conditions>'] --commit-sha <pushed sha>` (`list-questions` prints `target_sha`, `artifact`, and the fingerprints; `--actor` is whose decision it was, and here the owner's, although the worker made the fix). When it reports, do not run `state.py done`; `next` did not start it.
 - **The owner chose to leave it:** add `--disposition wontfix`, or `--disposition false_positive` when they say the finding is wrong. It records that for every finding of the question.
 - **The owner split the findings:** record the answer without `--disposition`, run `record-triage` with `--actor owner` for each finding they declined, and start a worker for the rest.
-- **The question no longer needs an answer** because its subject is gone: record why with `--answer`.
+- **The question no longer needs an answer** because its subject is gone: record why with `--answer`, and add `--actor worker`, so that the report does not show it as the owner's answer.
+
+When the owner decides about a finding outside a question (in a comment, or on the item), record what became of it the same way, with `--actor owner`; `list-triage` prints its `target_sha`, `artifact`, and `fingerprint`.
 
 Never record `wontfix` or `false_positive` for a `blocking` finding, here or with `record-triage --actor owner`, without the owner's explicit approval on Needs you.
 

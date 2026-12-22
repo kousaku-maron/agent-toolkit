@@ -82,7 +82,7 @@ Every verification worker must obey all of these rules:
     1. Run `git cat-file -e <previous_sha>^{commit}` and `git merge-base --is-ancestor <previous_sha> <head_sha>` in the worktree.
     2. If either command fails (for example after a rebase, force-push, or shallow clone missing the commit), fall back to full verification (`base_sha...head_sha`) and save the artifact with `"review_mode": "full"` and `"previous_sha": null`.
     3. If `previous_sha` is an ancestor of `head_sha`, exclude unrelated upstream changes brought in by merging the base branch. Intersect `<previous_sha>..<head_sha>` with the PR's own changed files (`git diff --name-only <base_sha>...<head_sha>`) and inspect non-merge commit diffs (for example `git log --no-merges -p <previous_sha>..<head_sha> -- <pr_files>`).
-    4. If the update is only a clean base-branch merge with no meaningful new PR-side diff, skip running skills and record `"skills_run": []`, `"verdict": "pass"`, `"findings": []`, `"review_mode": "incremental"`, and `"previous_sha": "<previous_sha>"`. Leave out `spec`, `production_impact`, `checked`, and `unchecked`: `write-artifact` copies them from the artifact of `previous_sha`.
+    4. If the update is only a clean base-branch merge with no meaningful new PR-side diff, skip running skills and record `"skills_run": []`, `"verdict": "pass"`, `"findings": []`, `"review_mode": "incremental"`, and `"previous_sha": "<previous_sha>"`. Leave out `spec`, `production_impact`, `checked`, `unchecked`, and `before_release`: `write-artifact` copies them from the artifact of `previous_sha`. Write `pr_title` as always.
     5. Otherwise load and run every skill listed in `skills` (`interrogate`, `blast-radius`, `thermos`) focused on that incremental diff. You may read surrounding code for context, but focus on defects introduced by or fixes missed in the new diff instead of re-raising known issues in code unchanged since `previous_sha`.
 - Prove every `blocking` finding with a concrete `failure_path` (the exact code path, input, or execution trace that triggers the defect). Findings without a concrete `failure_path` are automatically demoted to `suggestion` when saved.
 - Say what the PR does before what is wrong with it, as "Writing the report" says.
@@ -92,17 +92,30 @@ Every verification worker must obey all of these rules:
     "schema_version": 1,
     "repo": "<OWNER/REPO>",
     "pr_number": 42,
+    "pr_title": "<the PR's title>",
     "target_sha": "<head_sha>",
     "review_mode": "incremental",
     "previous_sha": "<previous_sha>",
     "skills_run": ["interrogate"],
     "verdict": "fail",
+    "production_impact": "None. No shop has turned the job on yet.",
+    "before_release": "Does the real card service refuse a second charge?",
     "spec": {
-      "purpose": "What this PR adds, and the words a first-time reader needs",
-      "flow": [{"when": "When it starts", "what": "What happens"}, {"when": "How it ends", "what": "Every way it can end"}],
+      "purpose": "A failed payment is tried again by itself.",
+      "example": {
+        "situation": "A card is declined on Monday at 10:00.",
+        "steps": [
+          "The shopper gets a mail with the reason.",
+          "The payment is tried again every 6 hours.",
+          "When one succeeds, the order ships."
+        ]
+      },
+      "note": "The shopper can also pay with another card.",
+      "exceptions": [{"when": "All 4 tries fail", "what": "The order is canceled and the shopper gets a mail"}],
       "decisions": [
         {
           "id": "S1",
+          "summary": "A payment is tried again at most 4 times.",
           "topic": "How often it retries",
           "value": "Every 6 hours, at most 4 times",
           "reason": "One day split into 4",
@@ -110,21 +123,20 @@ Every verification worker must obey all of these rules:
         }
       ]
     },
-    "production_impact": "None yet: the job is off in every environment",
-    "checked": [{"by": "verifier", "text": "One failed call is retried 6 hours later"}],
-    "unchecked": ["A run against the real service"],
+    "checked": [{"by": "verifier", "text": "One declined payment is tried again 6 hours later"}],
+    "unchecked": ["A payment through the real card service"],
     "findings": [
       {
-        "id": "F1",
         "skill": "interrogate",
         "severity": "blocking",
         "file": "path/to/file.py",
         "line": 120,
-        "summary": "The defect in the words of the spec; it is the finding's heading",
-        "situation": "When it happens, in the words of the spec",
-        "impact": "What users or the people who run it see",
+        "summary": "A shopper can be charged twice",
+        "situation": "The shopper pays by hand while a retry is running.",
+        "impact": "Both payments go through, and someone must refund one.",
         "decision_ids": ["S1"],
-        "failure_path": "Concrete trigger and code path that fails"
+        "proposed_fix": "Stop the retries as soon as the shopper pays by hand.",
+        "failure_path": "Concrete trigger and code path that fails, with names and the reproduction"
       }
     ]
   }
@@ -133,32 +145,81 @@ Every verification worker must obey all of these rules:
   ```bash
   python3 <bot home>/scripts/moody-blues/state.py --home <bot home> write-artifact --input-file <file> [--review-mode <mode>] [--previous-sha <sha>]
   ```
-  `state.py write-artifact` exits `1` and names the field when a required one is missing or malformed; fix the JSON and run it again. It demotes any `blocking` finding with an empty `failure_path` to `suggestion`, recomputes `verdict` mechanically (`"fail"` if at least one `blocking` finding remains, else `"pass"`), rejects overwrites for the same `(repo, pr_number, target_sha)` with exit code `3`, and prints the final normalized JSON.
+  `state.py write-artifact` exits `1` and names the field when a required one is missing, malformed, or too long; fix the JSON and run it again. It gives each finding its number (`id`), demotes any `blocking` finding with an empty `failure_path` to `suggestion`, recomputes `verdict` mechanically (`"fail"` if at least one `blocking` finding remains, else `"pass"`), rejects overwrites for the same `(repo, pr_number, target_sha)` with exit code `3`, and prints the final normalized JSON.
 
 After `write-artifact` succeeds (or exits `3` because an artifact for that `head_sha` already exists):
 
-- If the final normalized artifact has `"verdict": "fail"`: set the PR's item to Needs you with the PR URL, `production_impact`, and each proven blocking finding's `summary`, `situation`, and `impact`, asking how to proceed with the proven defects (`--status needs-you --ask '<one question>?' --option 'Fix them' --option 'Accept as-is'`).
+- If the final normalized artifact has `"verdict": "fail"`: set the PR's item to Needs you with the PR URL, `production_impact`, and each proven blocking finding's number (`F2` in the JSON is "Finding 2" of the report), `summary`, `situation`, `impact`, and `proposed_fix`, asking how to proceed with the proven defects (`--status needs-you --ask '<one question>?' --option 'Fix them' --option 'Accept as-is'`).
 - If the final normalized artifact has `"verdict": "pass"`: comment on the PR's item with the skills run, any `suggestion` findings, and the saved artifact path (`orca bot item comment <n> --text '...'`), then park it as Waiting, unless a question to the owner on it is still unanswered (see "Telling the owner").
 
 ### Writing the report
 
-The owner reads the published report, often without having read the PR. Everything in it comes from the JSON above. Put this section in every worker's spec.
+The owner reads the published report, often without having read the PR. Everything in it comes from the JSON above. Put this section and the two after it in every worker's spec.
 
-- **`spec.purpose`** says what the PR adds in one to three sentences. Explain each term at its first use, here or where it appears.
-- **`spec.flow`** follows the behavior from its start to every way it can end, one row per step. A PR with no flow to tell (a rename, a doc fix) takes `[]`.
-- **`spec.decisions`** lists the choices that shape the behavior: a value, a limit, what happens on an error. A small PR may have none; write `[]` and do not hunt for some to fill it. For each number, `reason` says how it was derived ("14 days split into 8"), not only what it is.
+**What the owner sees first** is short, and `write-artifact` refuses a field that is over its limit. When it does, do not squeeze the words: keep the one thing the owner needs, and move the rest to the folded field.
+
+| Field | At most | The rest goes in |
+|---|---|---|
+| `production_impact` | 80 characters | `checked` (how you know it) |
+| `before_release` | 80 | `unchecked` |
+| `spec.purpose` | 60 | `spec.exceptions`, `spec.decisions` |
+| `spec.example.situation`, each of its 1 to 5 `steps` | 60 | `spec.exceptions` |
+| `spec.note` | 80 | `spec.exceptions` |
+| `spec.decisions[].summary` | 60 | `value`, `reason` |
+| `findings[].summary` | 50 | `failure_path` |
+| `findings[].situation` | 90 | `failure_path` |
+| `findings[].impact`, `findings[].proposed_fix` | 70 | `failure_path` |
+
+How to write these fields:
+
+- Say one thing in one sentence. Cut a sentence with "and", "but", or a parenthesis in two, or drop half of it.
+- Use the words of someone who uses the product. No function, table, column, job, or test names, no error codes, and no words this PR invented. Name the person who acts: the shopper, the shop's staff.
+- When several conditions must meet, name the situation they make together in one short sentence, and put the exact conditions in `failure_path`. "The shopper pays by hand while a retry is running" is enough.
+- State it flatly. Leave out hedges, how you found it, and what does not happen, unless the owner would worry about it ("The date of the charge does not move").
+
+The fields:
+
+- **`production_impact`** starts with the conclusion as a sentence of its own ("None.", "Shoppers are charged twice today."), because the report sets that sentence in bold after the label "impact on production today". One more sentence says why.
+- **`before_release`** is the one thing a person must still check before this is switched on for users, such as a run against the real service. `null` when nothing is left; the other open points stay in `unchecked` only.
+- **`spec.purpose`** is one sentence: who can do what after this PR.
+- **`spec.example`** explains the behavior through one typical case that works, with a real date or amount: who is in which situation, then 2 to 5 steps in order. Do not cover the variants. `null` for a PR with no behavior to show (a rename, a doc fix).
+- **`spec.note`** is one more thing the PR does that the example does not show, or `null`.
+- **`spec.exceptions`** is folded. It has a row for each way it can go differently or fail, and what happens then. It may be `[]`.
+- **`spec.decisions`** is folded. It lists the choices that shape the behavior: a value, a limit, what happens on an error. A small PR may have none; write `[]` and do not hunt for some to fill it. `summary` is the decision itself as a sentence that can be read alone ("A payment is tried again at most 4 times."), not its topic. `topic`, `value`, and `reason` hold the exact version. For each number, `reason` says how it was derived ("14 days split into 8").
 - **`source.kind`** says who decided:
   - `owner`: only with a record of the owner deciding it (an item, a comment, a message). `ref` names the record and `date` is its date.
   - `design`: a design document says so.
   - `external`: another service, a law, or a contract imposes it, so the team cannot change it.
   - `ai`: an agent chose it and no record shows that the owner agreed. A PR body or a code comment written by an agent is this, even when it reads like a decision.
   - `unknown`: you looked and found no record. Write this, and in `ref` where you looked. Never guess a source or a reason.
-- **`production_impact`** says in a full sentence what the change and its defects do to production today: nothing yet because it is off, or who is affected.
-- **`checked`** and **`unchecked`** are in the words of the spec, not test names. `by` is `verifier` when you checked it, `pr_test` when only the PR's own tests cover it. When you only read the code, say so in `text`.
-- **Findings:** `summary`, `situation`, and `impact` are in the words of the spec, with no function or column names. Those go in `failure_path`, with the reproduction. When the problem was there before this PR, say so in `situation`. `decision_ids` names the decisions the finding is about.
-- **Incremental runs that ran skills:** start from the previous artifact (`python3 <bot home>/scripts/moody-blues/state.py --home <bot home> show-artifact <repo> <number> <previous_sha>`). When the new commits leave `spec` and `production_impact` as they were, leave those keys out and `write-artifact` copies them. When something changed, copy the whole value and edit only what changed. Always write `checked` and `unchecked` yourself: keep the earlier lines that the new commits do not touch, and drop or redo the rest.
-- When the previous artifact has no `spec`, `write-artifact` says so. Read the PR and write it, for a clean base merge too.
+
+  The report prints the kind, so `ref` is only where the record is. Do not add that no agreement was found. Leave out `url` and `date` when you have none.
+- **`checked`** and **`unchecked`** are folded, in the words of the spec, not test names. `by` is `verifier` when you ran it and saw it, `pr_test` when only the PR's own tests cover it, and `code_read` when you only read the code.
+- **Findings:** `summary` is the harm, in the words of the spec; it is the heading. `situation` says when it happens, `impact` what people see, and `proposed_fix` what you would change, as behavior. `failure_path` holds everything exact: the conditions, the names, the reproduction, whether the problem was there before this PR, and what the fix touches. `decision_ids` names the decision the finding comes from. One is usually enough; with more, put the closest first, because the report folds the others. `[]` when none fits.
 - Write the text in the language the bot's own rules set. Do not paste secrets, tokens, or customer data into it.
+
+### Findings of earlier runs
+
+A finding keeps its number on the PR for good, in this report and in crazy-diamond's. `write-artifact` recognizes it by `skill`, `file`, and `summary` together, and so does crazy-diamond when it checks whether a finding was already decided. The same problem in other words becomes a new finding and wakes a worker again.
+
+Before you write `findings`, read the earlier ones: `python3 <bot home>/scripts/moody-blues/state.py --home <bot home> list-artifacts --repo <repo> --pr <number>` prints the saved artifacts. Then, for each problem you found:
+
+- **An earlier finding describes it, and this run is incremental and its commits do not touch that code:** leave it out. The report still lists it under the past runs, with its number.
+- **An earlier finding describes it otherwise** (a full run, or new commits that touched the code and left the problem): copy its `skill`, `file`, and `summary` character by character, and write the other fields new. A `summary` copied this way may be over the limit or have line breaks. A suggestion someone already declined then stays declined.
+- **A fix of an earlier finding left part of it, or broke something else:** this is a new finding. Its `summary` says what is still wrong, not the old problem again.
+
+### Starting from the previous artifact
+
+An incremental run that ran skills starts from `python3 <bot home>/scripts/moody-blues/state.py --home <bot home> show-artifact <repo> <number> <previous_sha>`.
+
+- When the new commits leave `spec` or `production_impact` as they were, leave that key out and `write-artifact` copies it. When something changed, copy the whole value and edit only what changed.
+- Always write `pr_title`, `checked`, `unchecked`, and `before_release` yourself. Keep the earlier `checked` and `unchecked` lines that the new commits do not touch, and drop or redo the rest.
+- `write-artifact` refuses to copy a value saved in an older shape, and says which keys to write. Do this for a clean base merge too. Rewrite the old value; read the PR only for what it does not say:
+  - `purpose`: keep who can do what, in one sentence. What it said about how or why goes to `exceptions` or to a decision's `reason`.
+  - `flow`: turn the rows of the usual case into `example`, with a date, and move the other rows to `exceptions` as they are.
+  - `decisions`: keep every one with its `id`, `topic`, `value`, `reason`, and `source`, and add `summary`.
+  - `production_impact`: keep the conclusion and one reason, and move how it was checked to `checked`.
+  - An artifact with no `spec` at all: read the whole PR and its description for this, not only the new commits, and write `spec`, `production_impact`, `checked`, `unchecked`, and `before_release` as for a first run. What you verify stays the new commits. The earlier findings keep their numbers without any step from you.
 
 ## 4. Finish
 
