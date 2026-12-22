@@ -253,6 +253,7 @@ class VerificationReportTests(unittest.TestCase):
                                                        file="src/`</details>`\n.py")]))
         self.assertIn(">   ```\n> <_b>\n>   ```\n> <_/details>\n", report)
         self.assertIn("src/`<_/details>` .py:1`", report)
+        self.assertIn("影響: <_table> が出る。**", self.shown(artifact(production_impact="<**table> が出る。")))
         row = [{"when": "a\nb", "what": "<br>"}]
         self.assertIn("| a<br>b | <br> |", self.shown(artifact(spec=spec(exceptions=row))))
 

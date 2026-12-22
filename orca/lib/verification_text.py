@@ -101,7 +101,7 @@ def _line(text):
 
 def _bold(text):
     """Bold text. Put a space or the end of the line after it, or Markdown may not close it after a 。."""
-    return f"**{_line(text).replace('**', '')}**"
+    return f"**{_line(str(text).replace('**', ''))}**"
 
 
 def _link_text(text):
