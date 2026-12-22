@@ -59,7 +59,7 @@ class VerificationReportTests(unittest.TestCase):
     def test_a_small_pr_has_no_empty_tables(self):
         report = render_verification_report(artifact())
         self.assertIn("Imports no longer stop at an empty line.", report)
-        self.assertIn("- Imported a file with an empty line（検証で動かした）", report)
+        self.assertIn("- Imported a file with an empty line（検証で確かめた）", report)
         for heading in ("### 全体の流れ", "### オーナーがまだ決めていないこと", "### 決定済みのこと"):
             self.assertNotIn(heading, report)
 

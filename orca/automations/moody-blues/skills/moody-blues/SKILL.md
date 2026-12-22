@@ -153,9 +153,9 @@ The owner reads the published report, often without having read the PR. Everythi
   - `external`: another service, a law, or a contract imposes it, so the team cannot change it.
   - `ai`: an agent chose it and no record shows that the owner agreed. A PR body or a code comment written by an agent is this, even when it reads like a decision.
   - `unknown`: you looked and found no record. Write this, and in `ref` where you looked. Never guess a source or a reason.
-- **`production_impact`** says what the defect or the change does to production today: nothing yet because it is off, or who is affected.
-- **`checked`** and **`unchecked`** are in the words of the spec, not test names. `by` is `verifier` when you ran it, `pr_test` when only the PR's own tests cover it.
-- **Findings:** `summary`, `situation`, and `impact` are in the words of the spec, with no function or column names. Those go in `failure_path`, with the reproduction. `decision_ids` names the decisions the finding is about.
+- **`production_impact`** says in a full sentence what the change and its defects do to production today: nothing yet because it is off, or who is affected.
+- **`checked`** and **`unchecked`** are in the words of the spec, not test names. `by` is `verifier` when you checked it, `pr_test` when only the PR's own tests cover it. When you only read the code, say so in `text`.
+- **Findings:** `summary`, `situation`, and `impact` are in the words of the spec, with no function or column names. Those go in `failure_path`, with the reproduction. When the problem was there before this PR, say so in `situation`. `decision_ids` names the decisions the finding is about.
 - **Incremental runs that ran skills:** start from the previous artifact (`python3 <bot home>/scripts/moody-blues/state.py --home <bot home> show-artifact <repo> <number> <previous_sha>`). When the new commits leave `spec` and `production_impact` as they were, leave those keys out and `write-artifact` copies them. When something changed, copy the whole value and edit only what changed. Always write `checked` and `unchecked` yourself: keep the earlier lines that the new commits do not touch, and drop or redo the rest.
 - When the previous artifact has no `spec`, `write-artifact` says so. Read the PR and write it, for a clean base merge too.
 - Write the text in the language the bot's own rules set. Do not paste secrets, tokens, or customer data into it.

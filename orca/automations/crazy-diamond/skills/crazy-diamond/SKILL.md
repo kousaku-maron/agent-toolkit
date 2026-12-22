@@ -118,7 +118,7 @@ Put every finding of the event in exactly one place: in a question ("Asking the 
 
 ### Asking the owner
 
-The owner decides from the question alone, often without having read the PR. Write one question per decision, and put every finding that the same decision settles in it. Each question in `questions` is:
+The owner decides from the question alone, often without having read the PR. Write one question per decision, and put every finding that the same decision settles in it. The owner may answer one question before another, so each must be readable alone; name another question by its subject, because the ids are given when you record. Each question in `questions` is:
 
 ```json
 {
@@ -145,10 +145,10 @@ The owner first sees `ask`, `premise`, the examples after the first, the product
 
 - **`ask`** is the decision in words the owner uses, under 140 characters, with no function or column names.
 - **`premise`** holds one or two lines without which the options cannot be read.
-- **`examples`** are timelines with real times or dates. The first is the normal behavior, with every number the question uses in it, so that the reader sees how they relate. The others show the problem. Give the condition that separates two examples that look alike.
+- **`examples`** are timelines with real times or dates. The first is the normal behavior, with every number the question uses in it, so that the reader sees how they relate. The others show the problem. Give the condition that separates two examples that look alike. Each fingerprint goes in one example only, the one that shows it best; another example of the same finding takes `[]`.
 - **Numbers** come with how they were derived. Name in `decision_ids` every rule the question touches.
 - **`changeable`** says whether each rule is imposed from outside or is the team's own choice, who decided it, and whether it can change. When the artifact says `unknown` or you find no record, say that no record was found. Never present an agent's choice as the owner's.
-- **`options`** are behaviors, not "fix" or "do not fix". `spec_after` says how it behaves afterward, in every example, and `loses` what gets worse. Include a stricter one and a looser one than today's behavior, and one that treats different causes differently when the finding has more than one cause. Leaving it out of this PR is an option too when that is safe. The letters A, B, C follow the order of the list; use them in `recommend_reason`.
+- **`options`** are behaviors, not "fix" or "do not fix". `spec_after` says how it behaves afterward, in every example, and `loses` what gets worse. Include one stricter and one looser than what the PR intends now, and one that treats different causes differently, when each can exist; put one you leave out in `details` with the reason. Leaving it out of this PR is an option too when that is safe. The letters A, B, C follow the order of the list; use them in `recommend_reason`.
 - **`recommend_reason`** says why, when the next best option is better, and why not each of the others, in a few words each. When the recommended option changes something the owner already decided, say so here and name it. Label a guess as a guess.
 - **`details`** holds names, reproductions, and the options you dropped, with the reason.
 

@@ -22,7 +22,7 @@ _SOURCE = {
     "ai": "⚠️ **AI の判断**",
     "unknown": "❓ **不明**",
 }
-_CHECKED_BY = {"verifier": "検証で動かした", "pr_test": "PR の自動テスト"}
+_CHECKED_BY = {"verifier": "検証で確かめた", "pr_test": "PR の自動テスト"}
 _SEVERITY = {"blocking": "マージ前に対応を決める", "suggestion": "提案"}
 _SKILL = {
     "interrogate": "interrogate（壊れる条件を探す検証）",
@@ -136,7 +136,7 @@ def _result_line(artifact, has_past):
     text = f"**結果: {result}**（提案 {suggestions} 件）。"
     if has_past:
         text += "前回までの指摘は、下の「過去のコミットの検証」にある。"
-    return text + _line(artifact["production_impact"])
+    return text
 
 
 def _spec_lines(spec):
@@ -225,6 +225,8 @@ def render_verification_report(artifact, history=()):
         "",
         _result_line(artifact, bool(past_lines)),
         "",
+        f"**今の本番への影響**: {_line(artifact['production_impact'])}",
+        "",
         *_spec_lines(artifact["spec"]),
         "## 確かめたこと",
         "",
@@ -235,7 +237,7 @@ def render_verification_report(artifact, history=()):
     lines += ["## 確かめていないこと", "", *(_bullets(artifact["unchecked"]) or ["なし。", ""]), "## 指摘", ""]
     if artifact["findings"]:
         lines += [
-            "「マージ前に対応を決める」は、壊れることを確かめたもの。「提案」は、起きるか、直すべきかがはっきりしないもの。",
+            "「マージ前に対応を決める」は、壊れることを確かめたもの。「提案」は、マージを止めるほどではないか、起きるかがはっきりしないもの。",
             "",
         ]
         decisions = {d["id"]: d for d in artifact["spec"]["decisions"]}
