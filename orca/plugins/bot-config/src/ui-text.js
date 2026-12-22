@@ -66,6 +66,7 @@ export const UI = {
       merge_base: 'ベース取込 (merge_base)',
       fix_ci: 'CI 修正 (fix_ci)',
       triage_comments: 'コメント対応 (triage_comments)',
+      fix_verifier: '検証指摘の対応 (fix_verifier)',
       github: 'GitHub',
       tracker: 'Tracker',
     }
@@ -78,6 +79,10 @@ export const UI = {
       max_parallel_workers: '最大並列 Worker',
       repositories: '対象リポジトリ',
       repository: '対象リポジトリ',
+      'exclude.drafts': 'Draft PR を除外',
+      'exclude.labels': '除外ラベル',
+      'exclude.branches': '除外ブランチ',
+      publish_pr_artifact: 'PR Artifact を公開',
     }
     const perAutomation = {
       harvest: {
@@ -107,17 +112,17 @@ export const UI = {
         'actions.conflict': '対応: コンフリクト',
         'actions.ci_failed': '対応: CI 失敗',
         'actions.comment': '対応: コメント',
+        'actions.verifier': '対応: 検証指摘',
         quiet_minutes: '待機時間 (分)',
-        'exclude.drafts': 'Draft PR を除外',
-        'exclude.labels': '除外ラベル',
-        'exclude.branches': '除外ブランチ',
         comment_authors: '対象コメント投稿者',
         'round_limits.conflict': 'ラウンド上限: コンフリクト',
         'round_limits.ci_failed': 'ラウンド上限: CI 失敗',
         'round_limits.comment.machine': 'ラウンド上限: コメント (Bot)',
         'round_limits.comment.human': 'ラウンド上限: コメント (人間)',
+        'round_limits.verifier': 'ラウンド上限: 検証指摘',
         'round_limits.total': 'ラウンド上限: 合計',
         'round_limits.comment.overrides': 'ラウンド上限: コメント (アカウント別)',
+        verifier_artifacts_dir: '検証結果の読み込み元',
       },
       aerosmith: {
         'merge.draft': '統合: Draft PR',
@@ -139,6 +144,14 @@ export const UI = {
         'poll.quiet_after': '静穏判定までの時間',
         'poll.quiet_every': '静穏時の確認間隔',
         'slack.codex.home': 'Codex Home',
+      },
+      'moody-blues': {
+        'checks.interrogate': '検証: interrogate',
+        'checks.blast_radius': '検証: blast-radius',
+        'checks.thermos': '検証: thermos',
+        require_ci_green: 'CI 成功後に検証',
+        path_globs: '対象パス',
+        artifacts_dir: '検証結果の保存先',
       },
     }
     const table = perAutomation[automationName]

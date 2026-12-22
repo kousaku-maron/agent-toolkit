@@ -81,6 +81,7 @@ _crazy_diamond = _load_automation_module("crazy_diamond", "crazy-diamond")
 _aerosmith = _load_automation_module("aerosmith", "aerosmith")
 _harvest = _load_automation_module("harvest", "harvest")
 _hierophant = _load_automation_module("hierophant", "hierophant-green")
+_moody_blues = _load_automation_module("moody_blues", "moody-blues")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -101,6 +102,7 @@ class SettingFieldSpec:
     quote_number: bool = False
     quote_string: bool = True
     empty_list_as_default: bool = False
+    empty_removes_key: bool = False  # the automation refuses an empty value, so clearing the field drops the key
 
     def path(self) -> tuple[str, ...]:
         return tuple(self.key.split("."))
@@ -140,6 +142,8 @@ class AutomationSettingsSpec:
     name: str
     fields: tuple[SettingFieldSpec, ...]
     validate_full: Callable[[str, str, str], None]
+    # Top-level sections of bools that replace all their defaults once written: a key left out is then false.
+    exhaustive_sections: tuple[str, ...] = ()
 
     def field_map(self) -> dict[str, SettingFieldSpec]:
         return {field.key: field for field in self.fields}
@@ -298,6 +302,13 @@ _CRAZY_DIAMOND_FIELDS: tuple[SettingFieldSpec, ...] = (
         min_value=1,
     ),
     SettingFieldSpec(
+        key="round_limits.verifier",
+        group="round_limits",
+        field_type="number",
+        default=_crazy_diamond.DEFAULT_ROUND_LIMITS["verifier"],
+        min_value=1,
+    ),
+    SettingFieldSpec(
         key="round_limits.total",
         group="round_limits",
         field_type="number",
@@ -312,6 +323,20 @@ _CRAZY_DIAMOND_FIELDS: tuple[SettingFieldSpec, ...] = (
         key_pattern=f"^{_crazy_diamond.LOGIN_RE}$",
         min_value=1,
         normalize_key=_crazy_diamond.norm_login,
+    ),
+    SettingFieldSpec(
+        key="verifier_artifacts_dir",
+        group="general",
+        field_type="string",
+        default="",
+        empty_removes_key=True,
+    ),
+    SettingFieldSpec(
+        key="publish_pr_artifact",
+        group="general",
+        field_type="bool",
+        default=_crazy_diamond.DEFAULT_PUBLISH_PR_ARTIFACT,
+        quote_bool=False,
     ),
     SettingFieldSpec(
         key="state_dir",
@@ -386,6 +411,67 @@ _HIEROPHANT_FIELDS: tuple[SettingFieldSpec, ...] = (
     SettingFieldSpec(key="slack.codex.home", group="slack", field_type="string", default=""),
 )
 
+_MOODY_BLUES_FIELDS: tuple[SettingFieldSpec, ...] = (
+    SettingFieldSpec(
+        key="repositories",
+        group="general",
+        field_type="string_list",
+        default=(),
+        required=True,
+        item_pattern=_moody_blues.REPO_RE.pattern,
+        quote_string=False,
+    ),
+    *(
+        SettingFieldSpec(
+            key=f"checks.{check}",
+            group="checks",
+            field_type="bool",
+            default=_moody_blues.DEFAULT_CHECKS[check],
+            quote_bool=False,
+        )
+        for check in _moody_blues.CHECKS
+    ),
+    SettingFieldSpec(
+        key="require_ci_green",
+        group="general",
+        field_type="bool",
+        default=_moody_blues.DEFAULT_REQUIRE_CI_GREEN,
+        quote_bool=False,
+    ),
+    SettingFieldSpec(key="path_globs", group="general", field_type="string_list", default=(), empty_removes_key=True),
+    SettingFieldSpec(key="exclude.drafts", group="exclude", field_type="bool", default=False, quote_bool=True),
+    SettingFieldSpec(key="exclude.labels", group="exclude", field_type="string_list", default=(), quote_string=False),
+    SettingFieldSpec(key="exclude.branches", group="exclude", field_type="string_list", default=(), quote_string=False),
+    SettingFieldSpec(
+        key="max_parallel_workers",
+        group="general",
+        field_type="number",
+        default=_moody_blues.DEFAULT_MAX_PARALLEL_WORKERS,
+        min_value=1,
+    ),
+    SettingFieldSpec(
+        key="publish_pr_artifact",
+        group="general",
+        field_type="bool",
+        default=_moody_blues.DEFAULT_PUBLISH_PR_ARTIFACT,
+        quote_bool=False,
+    ),
+    SettingFieldSpec(
+        key="artifacts_dir",
+        group="general",
+        field_type="string",
+        default=_moody_blues.DEFAULT_ARTIFACTS_DIR,
+        required=True,
+    ),
+    SettingFieldSpec(
+        key="state_dir",
+        group="general",
+        field_type="string",
+        default=_moody_blues.DEFAULT_STATE_DIR,
+        required=True,
+    ),
+)
+
 AUTOMATION_SETTINGS_SPECS: dict[str, AutomationSettingsSpec] = {
     "harvest": AutomationSettingsSpec(
         name="harvest",
@@ -407,6 +493,12 @@ AUTOMATION_SETTINGS_SPECS: dict[str, AutomationSettingsSpec] = {
         fields=_HIEROPHANT_FIELDS,
         validate_full=_validate_hierophant_full,
     ),
+    "moody-blues": AutomationSettingsSpec(
+        name="moody-blues",
+        fields=_MOODY_BLUES_FIELDS,
+        validate_full=_validate_via_parse_config(_moody_blues.parse_config, _moody_blues.ConfigError),
+        exhaustive_sections=("checks",),
+    ),
 }
 
 
@@ -420,20 +512,14 @@ class AutomationSpec:
     override_for: Callable[[Any, str, Optional[str]], Optional[ModelSpec]]
 
 
-def _parse_crazy_diamond_wm(value: Any) -> Any:
-    problems: list[str] = []
-    parsed = _crazy_diamond.parse_worker_models(value, problems)
-    if problems:
-        raise ApiError("validation_error", "; ".join(problems))
-    return parsed
-
-
-def _parse_aerosmith_wm(value: Any) -> dict[str, ModelSpec]:
-    problems: list[str] = []
-    parsed = _aerosmith.parse_worker_models(value, problems)
-    if problems:
-        raise ApiError("validation_error", "; ".join(problems))
-    return parsed
+def _worker_models_parser(parse_fn: Callable[[Any, list[str]], Any]) -> Callable[[Any], Any]:
+    def _parse(value: Any) -> Any:
+        problems: list[str] = []
+        parsed = parse_fn(value, problems)
+        if problems:
+            raise ApiError("validation_error", "; ".join(problems))
+        return parsed
+    return _parse
 
 
 def _spec_to_dict(spec: ModelSpec) -> dict[str, Any]:
@@ -449,26 +535,31 @@ def _specs_map_to_dict(specs: dict[str, ModelSpec]) -> dict[str, dict[str, Any]]
     return {agent: _spec_to_dict(spec) for agent, spec in specs.items()}
 
 
+def _default_only_spec(name: str, module: Any) -> AutomationSpec:
+    return AutomationSpec(
+        name=name,
+        supports_by_event=False,
+        supported_events=(),
+        parse_raw=_worker_models_parser(module.parse_worker_models),
+        to_dict=lambda parsed: {"default": _specs_map_to_dict(parsed)},
+        override_for=lambda parsed, agent, _event: parsed.get(agent),
+    )
+
+
 AUTOMATION_SPECS: dict[str, AutomationSpec] = {
     "crazy-diamond": AutomationSpec(
         name="crazy-diamond",
         supports_by_event=True,
         supported_events=tuple(_crazy_diamond.KINDS),
-        parse_raw=_parse_crazy_diamond_wm,
+        parse_raw=_worker_models_parser(_crazy_diamond.parse_worker_models),
         to_dict=lambda parsed: {
             "default": _specs_map_to_dict(parsed.default),
             "by_event": {event: _specs_map_to_dict(specs) for event, specs in parsed.by_event.items()},
         },
         override_for=lambda parsed, agent, event: parsed.override_for(agent, (event,) if event else ()),
     ),
-    "aerosmith": AutomationSpec(
-        name="aerosmith",
-        supports_by_event=False,
-        supported_events=(),
-        parse_raw=_parse_aerosmith_wm,
-        to_dict=lambda parsed: {"default": _specs_map_to_dict(parsed)},
-        override_for=lambda parsed, agent, _event: parsed.get(agent),
-    ),
+    "aerosmith": _default_only_spec("aerosmith", _aerosmith),
+    "moody-blues": _default_only_spec("moody-blues", _moody_blues),
 }
 
 
@@ -832,6 +923,7 @@ def _set_yaml_path(
     list_items: Optional[list[str]] = None
     if not is_int_map:
         inline_val, list_items = _render_setting_value(field, value)
+    removes_key = not value and (is_int_map or field.empty_removes_key)
 
     start, end, parent_indent = 0, len(lines), -1
     depth = 0
@@ -840,7 +932,7 @@ def _set_yaml_path(
         found, child_indent, content_end = _find_block_children(lines, start, end, parent_indent, segment)
         is_leaf = depth == len(path) - 1
         if found is None:
-            if is_int_map and not map_items:
+            if removes_key:
                 return text
             new_lines: list[str] = []
             cur_indent = child_indent
@@ -871,14 +963,10 @@ def _set_yaml_path(
 
         key_idx, val_end, key_indent, rest, trailing = found
         if is_leaf:
-            if is_int_map:
-                if not map_items:
-                    if trailing:
-                        replacement = [f"{' ' * key_indent}{segment}:{trailing}{newline}"]
-                    else:
-                        replacement = []
-                else:
-                    replacement = _build_map_entry_lines(segment, key_indent, map_items, trailing, newline)
+            if removes_key:
+                replacement = [f"{' ' * key_indent}{segment}:{trailing}{newline}"] if trailing else []
+            elif is_int_map:
+                replacement = _build_map_entry_lines(segment, key_indent, map_items, trailing, newline)
             else:
                 replacement = _build_entry_lines(segment, key_indent, inline_val, list_items, trailing, newline)
             return "".join(lines[:key_idx] + replacement + lines[val_end:])
@@ -900,6 +988,11 @@ def _patch_automation_settings(
     patch: dict[str, Any],
 ) -> str:
     field_map = spec.field_map()
+    data = parse_yaml(original_text)
+    for section in spec.exhaustive_sections:
+        keys = [field.key for field in spec.fields if field.path()[0] == section]
+        if not isinstance(data.get(section), dict) and any(key in patch for key in keys):
+            patch = {**{key: field_map[key].default for key in keys}, **patch}
     updated = original_text
     for key, value in patch.items():
         field = field_map[key]
@@ -973,6 +1066,9 @@ def _extract_automation_settings(data: dict[str, Any], spec: AutomationSettingsS
     explicit_keys: list[str] = []
     for field in spec.fields:
         raw = _read_yaml_path(data, field.path())
+        section = field.path()[0]
+        if raw is None and section in spec.exhaustive_sections and isinstance(data.get(section), dict):
+            raw = False
         if raw is not None and raw != "":
             explicit_keys.append(field.key)
         settings[field.key] = _coerce_setting_from_yaml(field, raw)

@@ -368,6 +368,8 @@ def parse_config(data, home):
             pass  # error already added by allow_empty=False
 
     exclude = mapping("exclude", ("labels", "branches", "drafts"))
+    exclude_labels = strings(exclude.get("labels"), "exclude.labels")
+    exclude_branches = strings(exclude.get("branches"), "exclude.branches")
     if "drafts" in exclude and exclude["drafts"] is not None:
         exclude_drafts = _parse_bool(exclude["drafts"], "exclude.drafts", problems)
     else:
@@ -441,8 +443,8 @@ def parse_config(data, home):
     return Config(
         repositories=repos,
         path_globs=path_globs,
-        exclude_labels=strings(exclude.get("labels"), "exclude.labels"),
-        exclude_branches=strings(exclude.get("branches"), "exclude.branches"),
+        exclude_labels=exclude_labels,
+        exclude_branches=exclude_branches,
         exclude_drafts=exclude_drafts,
         checks=checks,
         require_ci_green=require_ci_green,
