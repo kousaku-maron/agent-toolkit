@@ -99,7 +99,6 @@ check "the issue links the run" yes "$(text_has "$RUN_URL")"
 check "a macOS failure opens an issue" "create 7;| open: 7 " "$(run "$MACOS")"
 check "a failure on both opens one issue" "create 7;| open: 7 " "$(run "$(results success failure failure)")"
 check "the issue names both" yes "$(text_has "abc123: test-ubuntu (failure), test-macos (failure). Run: ")"
-# cancelled: past the time limit. abandoned: no runner took the job.
 for result in cancelled abandoned; do
   check "a macOS job GitHub reports as $result opens an issue" "create 7;| open: 7 " "$(run "$(results success success "$result")")"
   check "the issue says $result" yes "$(text_has "test-macos ($result)")"
@@ -138,9 +137,7 @@ for r in "$LINUX" "$PASS"; do
   check "a failed issue lookup fails the alert ($r)" "1 " "$rc $(tr '\n' ';' < "$FAKE/calls")"
 done
 
-# check.yml runs the alert on main, with the result of every test job that runs
-# there. The Bash 3.2 jobs run only in a pull request, whose ref is
-# refs/pull/<number>/merge.
+# The Bash 3.2 jobs run only in a pull request.
 WF="$ROOT/.github/workflows/check.yml"
 job="$(awk '/^  main-alert:/ { on = 1; print; next } on && /^  [a-z]/ { exit } on' "$WF")"
 has() { if grep -qxF -- "$1" <<<"$job"; then echo yes; else echo no; fi; }

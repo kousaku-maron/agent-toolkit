@@ -34,10 +34,9 @@ set -euo pipefail
 #
 # A pull_request run checks out the merge commit, so HEAD^1..HEAD is what the
 # pull request changes, and --changed reads a pull request's paths too. Any
-# other event, such as a push to main, the daily schedule, or the
-# workflow_dispatch after an Auto-merge, runs every entry point on ubuntu and on
-# macOS, and a pull request whose diff cannot be read runs every entry point on
-# ubuntu and in the Bash 3.2 jobs.
+# other event runs every entry point on ubuntu and on macOS, and a pull request
+# whose diff cannot be read runs every entry point on ubuntu and in the Bash 3.2
+# jobs.
 #
 # A pull request runs dev/check-repo.sh and the tests of the components its
 # files belong to (scope_of, and dev/lib/orca-users.awk for a file under

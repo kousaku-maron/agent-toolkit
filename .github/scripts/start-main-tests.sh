@@ -22,7 +22,6 @@ WAIT_TRIES="${WAIT_TRIES:-36}"
 WAIT_SECONDS="${WAIT_SECONDS:-5}"
 BOT="github-actions[bot]"
 
-# main_run: prints the URL of a check.yml run of main's current head, or nothing.
 main_run() {
   local head
   head="$(gh api "repos/$REPO/commits/main" --jq .sha)" || return 1
@@ -39,9 +38,15 @@ fi
 
 tries=0
 while :; do
+  # A failed read counts as not merged yet.
   state="$(gh api "repos/$REPO/pulls/$pr" \
-    --jq '[.state, .merged_by.login // "-", .auto_merge != null, .mergeable_state] | @tsv')"
-  IFS=$'\t' read -r open merged_by auto mergeable <<<"$state"
+    --jq '[.state, .merged_by.login // "-", .auto_merge != null, .mergeable_state, .head.sha] | @tsv')" \
+    || state=$'open\t-\ttrue\tunread\t'"$HEAD_SHA"
+  IFS=$'\t' read -r open merged_by auto mergeable head_sha <<<"$state"
+  if [[ "$head_sha" != "$HEAD_SHA" ]]; then
+    echo "::notice::The head of #$pr moved to $head_sha, whose own workflows look for the merge."
+    exit 0
+  fi
   [[ "$merged_by" != "$BOT" ]] || break
   if [[ "$open" != open || "$auto" != true ]]; then
     echo "::notice::Auto-merge did not merge #$pr (state $open, merged by $merged_by, Auto-merge on: $auto)."
@@ -75,13 +80,12 @@ fi
 # The run shows in the list a moment later. The next run of this script must
 # see it, or it would start a second one.
 tries=0
-while run="$(main_run)" && [[ -z "$run" ]]; do
+until run="$(main_run)" && [[ -n "$run" ]]; do
   tries=$((tries + 1))
-  if [[ "$tries" -ge "$WAIT_TRIES" ]]; then break; fi
+  if [[ "$tries" -ge "$WAIT_TRIES" ]]; then
+    echo "::error::#$pr is merged and GitHub took the request, but no check.yml run shows on main."
+    exit 1
+  fi
   sleep "$WAIT_SECONDS"
 done
-if [[ -z "$run" ]]; then
-  echo "::error::#$pr is merged and GitHub took the request, but no check.yml run shows on main."
-  exit 1
-fi
 echo "::notice::#$pr is merged. Every test runs on main: $run"
