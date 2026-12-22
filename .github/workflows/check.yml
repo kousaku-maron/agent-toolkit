@@ -89,8 +89,8 @@ jobs:
           # shellcheck disable=SC2086 # entry points hold no spaces
           ./dev/run-all.sh --shard "$SHARD" $TESTS
 
-  # macOS runs only for a push to main and the daily run, so a macOS runner
-  # never holds up a pull request; macos-alert reports its failures.
+  # macOS never runs for a pull request, so a macOS runner never holds one up;
+  # main-alert reports its failures.
   test-macos:
     name: test (macos-latest, ${{ matrix.shard }})
     needs: select
@@ -159,11 +159,12 @@ jobs:
           [ "$TESTS" = success ] && [ "$SELECT" = success ] || exit 1
           [ "$BASH32" = success ] || { [ "$BASH32" = skipped ] && [ "$BASH32_SHARDS" = "[]" ]; }
 
-  # A macOS failure on main opens an issue, and the next pass closes it.
-  macos-alert:
-    name: macOS alert
-    needs: test-macos
-    if: always() && github.event_name != 'pull_request'
+  # A failure on main opens an issue, and the next pass closes it. A pull
+  # request's ref is refs/pull/<number>/merge, so it never gets here.
+  main-alert:
+    name: main alert
+    needs: [select, test-ubuntu, test-macos]
+    if: always() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -171,7 +172,7 @@ jobs:
       issues: write # to open, comment on, and close the alert issue
     # Runs one at a time, so two failing runs cannot both open an issue.
     concurrency:
-      group: macos-alert
+      group: main-alert
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -181,7 +182,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          RESULT: ${{ needs.test-macos.result }}
+          RESULTS: select=${{ needs.select.result }} test-ubuntu=${{ needs.test-ubuntu.result }} test-macos=${{ needs.test-macos.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
-        run: .github/scripts/macos-alert.sh
+        run: .github/scripts/main-alert.sh
