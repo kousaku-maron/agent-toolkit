@@ -144,7 +144,7 @@ publish_pr_artifact(
 )
 ```
 
-It validates `repo` (`OWNER/REPO`, no `.` or `..` segments), `pr_number` (positive `int`, not `bool`), `identifier` (`^[A-Za-z0-9._-]+$`, not `.`/`..`, not ASCII digits only), non-empty `body`, and optional `commit_oid` (7 to 64 hex characters, normalized to lowercase and omitted from the payload when `None`). It runs `gh api --method PUT /repos/{owner}/{repo}/pulls/{pull_number}/artifacts/{identifier} --input -` with `{"type": "generic", "body": ...}` on stdin and raises `PrArtifactError` on validation errors, non-zero exits, timeouts, or missing binaries. It also provides `escape_md_cell` and `markdown_code_fence` for Markdown tables and embedded code blocks. `moody-blues` (`verification-report`) and `crazy-diamond` (`verification-triage`) call it only when `publish_pr_artifact: true`.
+It validates `repo` (`OWNER/REPO`, no `.` or `..` segments), `pr_number` (positive `int`, not `bool`), `identifier` (`^[A-Za-z0-9._-]+$`, not `.`/`..`, not ASCII digits only), non-empty `body`, and optional `commit_oid` (7 to 64 hex characters, normalized to lowercase and omitted from the payload when `None`). It runs `gh api --method PUT /repos/{owner}/{repo}/pulls/{pull_number}/artifacts/{identifier} --input -` with `{"type": "generic", "body": ...}` on stdin and raises `PrArtifactError` on validation errors, non-zero exits, timeouts, or missing binaries. It also provides `escape_md_cell` for Markdown tables. The Japanese text of both reports is in `orca/lib/verification_text.py`. `moody-blues` (`verification-report`) and `crazy-diamond` (`verification-triage`) call it only when `publish_pr_artifact: true`.
 
 ## Bot config API
 

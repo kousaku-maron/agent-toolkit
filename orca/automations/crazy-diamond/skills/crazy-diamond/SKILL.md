@@ -89,21 +89,76 @@ These rules hold for every action:
 
 `triage_comments`: skip a comment that is already resolved or already has a reply after it, and report which you skipped. Sort each finding in each other comment into "act" (bugs, typos, missing tests, rule mismatches: small and easy to revert) or "wait" (direction, design, scope, or anything ambiguous). Fix the "act" findings and push. Then reply as "Replies" says. If you pushed a commit, then follow "Propagating to stacked PRs".
 
-`fix_verifier`: if the event's `detail.sha` is not the commit the PR's head branch is at now (`head_sha`, or your own last push when the event reached you while you were working), change nothing and report that. Otherwise read `<bot home>/<detail.artifact>` and every finding in `detail.blocking` and `detail.suggestions` (`fingerprint`, `file`, `line`, `summary`, `failure_path`). Ignore the artifact's other findings; they are already triaged. Decide each finding as below, fix all you decided to fix together, run the relevant checks, and push once to the PR's head branch (never post a PR comment for verifier findings and never force-push). Do not wait for the owner's answer to push the fixes. If you pushed a commit, follow "Propagating to stacked PRs".
+`fix_verifier`: if the event's `detail.sha` is not the commit the PR's head branch is at now (`head_sha`, or your own last push when the event reached you while you were working), change nothing and report that. Otherwise read `<bot home>/<detail.artifact>` and every finding in `detail.blocking` and `detail.suggestions` (`fingerprint`, `file`, `line`, `summary`, `failure_path`). Ignore the artifact's other findings; they are already triaged. Then run `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> list-questions --repo <repo> --pr <number>`. When the owner already answered a question about the same problem, act on that answer instead of asking again. Decide each finding as below, fix all you decided to fix together, run the relevant checks, and push once to the PR's head branch (never post a PR comment for verifier findings and never force-push). Do not wait for the owner's answer to push the fixes. If you pushed a commit, follow "Propagating to stacked PRs".
 
-- **A `blocking` finding** is a proven defect. Fix it when that needs no design or spec decision, and record `fixed`. Do not change code for one that needs a design or spec decision, looks like a false positive, or should be skipped. Only the owner may decline it, so record `needs_human` and report it for Needs you with 3 options: fix it, defer on this PR as `wontfix`, or dismiss as `false_positive`.
+- **A `blocking` finding** is a proven defect. Fix it when that needs no design or spec decision, and record `fixed`. Do not change code for one that needs a design or spec decision, looks like a false positive, or should be skipped. Only the owner may decline it, so ask with a question.
 - **A suggestion** is not proven, and you decide it. Check it against the code yourself, then do exactly one of these:
   - **Fix** it when it is right, inside this PR's scope, and how to fix it is clear. Record `fixed`.
   - **Decline** it without asking the owner. Record `false_positive` when it is wrong, or `wontfix` when it is out of this PR's scope or the change is bigger than what it gains.
-  - **Ask** when it needs a design, spec, or taste decision, or you cannot tell. Record `needs_human`, and put in the report, in a few lines, what the owner needs to decide it, plus the choices.
+  - **Ask** with a question when it needs a design, spec, or taste decision, or you cannot tell.
 
-Give every finding one record in the append-only triage log, after the push, with the reason for your decision:
+After the push, record the whole round once. Write a JSON file and run:
 
 ```bash
-python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> record-triage --repo <repo> --pr <number> --target-sha <detail.sha> --artifact <basename of detail.artifact> --fingerprint <finding.fingerprint> --disposition <disposition> --actor worker --reason '<short reason>'
+python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> record-round --repo <repo> --pr <number> --target-sha <detail.sha> --input-file <file>
 ```
 
-Add `--commit-sha <pushed sha>` for `fixed`, and only for `fixed`. If the push did not land, do not record `fixed`; report those findings as not fixed. A suggestion with a record never wakes a worker again, so in your report list each one with what you decided and why.
+```json
+{
+  "questions": [],
+  "records": [
+    {"fingerprint": "<finding.fingerprint>", "disposition": "fixed", "reason": "<short reason, one line>", "commit_sha": "<pushed sha>"},
+    {"fingerprint": "<finding.fingerprint>", "disposition": "wontfix", "reason": "<short reason, one line>"}
+  ],
+  "not_landed": []
+}
+```
+
+Put every finding of the event in exactly one place: in a question ("Asking the owner" below), in `records`, or, when you fixed it but the push did not land, in `not_landed`. Report the `not_landed` ones as not fixed. The command refuses a round that leaves a finding out, and names it. A suggestion with a record or a question never wakes a worker again, so in your report list each one with what you decided and why, and give the id of each question.
+
+### Asking the owner
+
+The owner decides from the question alone, often without having read the PR. Write one question per decision, and put every finding that the same decision settles in it. Each question in `questions` is:
+
+```json
+{
+  "ask": "When every retry fails, does the order stay open or get canceled?",
+  "premise": ["An order whose payment fails is retried every 6 hours, 4 times."],
+  "decision_ids": ["S1", "S3"],
+  "changeable": "Both numbers are the team's own choice, not a limit of the payment service. The owner set the 4 tries on 2026-12-01.",
+  "examples": [
+    {"title": "A payment that fails once", "steps": [{"when": "Mon 10:00", "what": "The payment fails."}, {"when": "Mon 16:00", "what": "The retry succeeds and the order ships."}], "findings": []},
+    {"title": "Example 1: every retry fails", "steps": [{"when": "Tue 10:00", "what": "The 4th retry fails. The order stays open and nobody is told."}], "findings": ["<fingerprint>"]}
+  ],
+  "common_spec": "",
+  "options": [
+    {"label": "Cancel the order", "recommended": true, "spec_after": "...", "loses": "..."},
+    {"label": "Keep it open and tell the team", "recommended": false, "spec_after": "...", "loses": "..."}
+  ],
+  "recommend_reason": "...",
+  "background": [],
+  "details": []
+}
+```
+
+The owner first sees `ask`, `premise`, the examples after the first, the production impact from the artifact, `common_spec`, the options table, and `recommend_reason`. The rest is folded below. `record-round` refuses a question whose visible part is longer than 2,000 characters, so keep the steps short and move what the choice does not need to `background` or `details`.
+
+- **`ask`** is the decision in words the owner uses, under 140 characters, with no function or column names.
+- **`premise`** holds one or two lines without which the options cannot be read.
+- **`examples`** are timelines with real times or dates. The first is the normal behavior, with every number the question uses in it, so that the reader sees how they relate. The others show the problem. Give the condition that separates two examples that look alike.
+- **Numbers** come with how they were derived. Name in `decision_ids` every rule the question touches.
+- **`changeable`** says whether each rule is imposed from outside or is the team's own choice, who decided it, and whether it can change. When the artifact says `unknown` or you find no record, say that no record was found. Never present an agent's choice as the owner's.
+- **`options`** are behaviors, not "fix" or "do not fix". `spec_after` says how it behaves afterward, in every example, and `loses` what gets worse. Include a stricter one and a looser one than today's behavior, and one that treats different causes differently when the finding has more than one cause. Leaving it out of this PR is an option too when that is safe. The letters A, B, C follow the order of the list; use them in `recommend_reason`.
+- **`recommend_reason`** says why, when the next best option is better, and why not each of the others, in a few words each. When the recommended option changes something the owner already decided, say so here and name it. Label a guess as a guess.
+- **`details`** holds names, reproductions, and the options you dropped, with the reason.
+
+Before you record a round that has a question, test the text once on a reader who knows nothing:
+
+1. Run the `record-round` command with `--dry-run` added. It checks the file and prints the text the owner will see, and records nothing.
+2. Start one new subagent without this conversation's context. Give it only that text, and ask it to choose an option and list what it could not tell. When you cannot start a subagent, say so in your report and go on.
+3. Look up the answers to its questions and put them in the question. What you cannot find, write as unknown. Do not repeat the test.
+
+Skip the test when the round has no question.
 
 `skill:<name>`: load that project skill and follow it for the event, under the same rules, "Replies" included.
 
@@ -163,17 +218,33 @@ Write the replies in this order, so a post never lands in a pending review:
 
 Run `python3 S/state.py done <PR key> --head-sha <ending head sha>` using the ending head commit SHA from the worker's report (omit `--head-sha` only if the worker exited abnormally without reporting one). It prints the record's `item`. Put the worker's report on that item:
 
-- The report leaves the owner something to do (drafted replies to send, a `needs_owner` comment, a verifier finding recorded `needs_human`, a reply that failed its check, a merge aborted for a design call, stacked PR propagation that stopped early, a CI failure the PR did not cause, a branch someone else moved, or a worker that exited abnormally without pushing): set the item to Needs you with the report as the comment, and leave it open. If a worker exited abnormally without pushing, the event stays in `seen.json`, so it will not loop.
+- The report leaves the owner something to do (drafted replies to send, a `needs_owner` comment, an open question about verifier findings, a reply that failed its check, a merge aborted for a design call, stacked PR propagation that stopped early, a CI failure the PR did not cause, a branch someone else moved, or a worker that exited abnormally without pushing): set the item to Needs you with the report as the comment, and leave it open. If a worker exited abnormally without pushing, the event stays in `seen.json`, so it will not loop.
 - Otherwise: `orca bot item comment <item> --text '<report, with the links of the posted replies and any stacked PR updates>'`, then park it as Waiting (see "Telling the owner"). Posted replies, completed stacked PR propagation, and suggestions the worker fixed or declined never make it Needs you.
 
 A finished worker frees a slot, so do step 3 again.
 
-For a suggestion recorded `needs_human`, ask whether to fix it or decline it. Act on the owner's answer yourself, because a triaged suggestion never wakes a worker again. `python3 S/state.py list-triage --repo <OWNER/REPO> --pr <N>` prints the finding's `fingerprint`, `artifact`, and `target_sha`.
+### Questions about verifier findings
 
-- Decline: run `python3 S/state.py record-triage` with `--disposition wontfix` or `--disposition false_positive` and `--actor owner`.
-- Fix: start a worker on that finding as "Holds" says. No event starts it, so there is no `worker_start_args`; pass `--agent <agent>` alone. Its spec carries the finding, the owner's answer, the rules in step 4 that hold for every action, "Propagating to stacked PRs", and the `record-triage` command for `fixed` in `fix_verifier`. When it reports, do not run `state.py done`; `next` did not start it.
+When the report names a question, or `python3 S/state.py list-questions --repo <OWNER/REPO> --pr <N>` shows one in state `open`, run:
 
-For a `blocking` finding, run `record-triage` with `--disposition wontfix` or `--disposition false_positive` and `--actor owner` only after the owner explicitly approves it on Needs you. Never record `wontfix` or `false_positive` for a `blocking` finding without that explicit approval.
+```bash
+python3 S/state.py needs-you --repo <OWNER/REPO> --pr <N> --comment-file <file>
+```
+
+It writes the text of all of the PR's open questions to the file and prints `orca_args`. Put the worker's report on the item first with `orca bot item comment`, then run `orca bot item set <item> --status needs-you` followed by `orca_args` as they are. Do not rewrite or shorten the text. When other questions to the owner are unanswered on the item (from moody-blues, or about drafted replies), add their `--ask` and `--option` after `orca_args` in the same command.
+
+When the owner answers, record it before you act on it:
+
+```bash
+python3 S/state.py answer-question --repo <OWNER/REPO> --pr <N> --question <Q1> [--option <letter>] [--answer '<their own words>'] [--disposition <wontfix|false_positive>]
+```
+
+- **The owner chose to change the behavior:** record the answer without `--disposition`. Then start a worker on the question's findings as "Holds" says, because no event starts it. There is no `worker_start_args`; pass `--agent <agent>` alone. Its spec carries the question, the answer, the findings, the rules in step 4 that hold for every action, "Propagating to stacked PRs", and this command for each finding after its push: `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> record-triage --repo <repo> --pr <number> --target-sha <target_sha> --artifact <artifact> --fingerprint <fingerprint> --disposition fixed --actor worker --reason '<short reason>' --commit-sha <pushed sha>` (`list-questions` prints `target_sha`, `artifact`, and the fingerprints). When it reports, do not run `state.py done`; `next` did not start it.
+- **The owner chose to leave it:** add `--disposition wontfix`, or `--disposition false_positive` when they say the finding is wrong. It records that for every finding of the question.
+- **The owner split the findings:** record the answer without `--disposition`, run `record-triage` with `--actor owner` for each finding they declined, and start a worker for the rest.
+- **The question no longer needs an answer** because its subject is gone: record why with `--answer`.
+
+Never record `wontfix` or `false_positive` for a `blocking` finding, here or with `record-triage --actor owner`, without the owner's explicit approval on Needs you.
 
 ## 6. Finish
 

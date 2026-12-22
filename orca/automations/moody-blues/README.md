@@ -50,7 +50,7 @@ Edit `<bot home>/config/automations/moody-blues.yaml`.
 | `max_parallel_workers` | `1` | Maximum concurrent verification workers (`>= 1`) |
 | `state_dir` | `state/moody-blues` | State directory relative to the bot home |
 | `artifacts_dir` | `state/verifications` | Directory for immutable verification JSON files, relative to the bot home |
-| `publish_pr_artifact` | `false` | When `true`, `state.py write-artifact` publishes a Markdown `verification-report` (with `## Verification History` and expanded `## Previous Findings` tables) to GitHub Pull Request Artifacts via `gh api` |
+| `publish_pr_artifact` | `false` | When `true`, `state.py write-artifact` publishes a Markdown `verification-report` to GitHub Pull Request Artifacts via `gh api` |
 | `worker_models` | inherit | Optional `default`-only worker model overrides (same structure as `aerosmith`) |
 
 ### CI green rule
@@ -109,6 +109,24 @@ Each completed verification writes one immutable file:
   "previous_sha": "0123456",
   "skills_run": ["interrogate"],
   "verdict": "fail",
+  "spec": {
+    "purpose": "Adds sign-in through an external account service.",
+    "flow": [
+      {"when": "The user comes back from the service", "what": "The app checks the one-time token and signs the user in."}
+    ],
+    "decisions": [
+      {
+        "id": "S1",
+        "topic": "How long a token works",
+        "value": "10 minutes",
+        "reason": "Twice the slowest sign-in measured",
+        "source": {"kind": "design", "ref": "Design page, section 2", "url": "https://example.com/design", "date": "2026-12-01"}
+      }
+    ]
+  },
+  "production_impact": "None yet: sign-in is behind a flag that is off.",
+  "checked": [{"by": "verifier", "text": "A token older than 10 minutes is refused"}],
+  "unchecked": ["Sign-in through the real service"],
   "findings": [
     {
       "id": "F1",
@@ -116,12 +134,31 @@ Each completed verification writes one immutable file:
       "severity": "blocking",
       "file": "src/auth.py",
       "line": 88,
-      "summary": "Unverified token allows replay",
+      "summary": "A used token signs in again",
+      "situation": "Someone sends a token a second time within its 10 minutes.",
+      "impact": "Anyone who copies the link can sign in as that user.",
+      "decision_ids": ["S1"],
       "failure_path": "POST /callback with a reused nonce bypasses expiry check on line 88"
     }
   ]
 }
 ```
+
+`write-artifact` refuses an artifact that lacks one of these fields, and names the field:
+
+| Field | Holds |
+|---|---|
+| `spec.purpose` | What the PR does |
+| `spec.flow` | `{"when", "what"}` rows from the start to every end; may be `[]` |
+| `spec.decisions` | The choices that shape the behavior, each with `id`, `topic`, `value`, `reason`, and `source`; may be `[]` |
+| `source` | `kind` (`owner`, `design`, `external`, `ai`, or `unknown`) and `ref`, with an optional `url` and `date` (`YYYY-MM-DD`) |
+| `production_impact` | What it does to production today |
+| `checked` | `{"by", "text"}` rows; `by` is `verifier` or `pr_test`. Not empty when a skill ran |
+| `unchecked` | What nobody checked; may be `[]` |
+| `findings[].situation`, `findings[].impact` | When it happens, and what people see |
+| `findings[].decision_ids` | Ids of `spec.decisions` the finding is about; may be `[]` |
+
+These checks run only on write. An artifact saved without these fields still counts as verified, still serves as the previous artifact, and still appears in the history.
 
 ### Full and incremental verification
 
@@ -134,6 +171,7 @@ When `precheck.py` selects a PR, it inspects `artifacts_dir` for the latest vali
   - If `previous_sha` is missing locally or is not an ancestor of `head_sha` (rebase, force-push, or shallow clone), the worker falls back to `full` verification and records `"review_mode": "full"` and `"previous_sha": null`.
   - When `previous_sha` is an ancestor of `head_sha`, the worker excludes unrelated upstream changes from base-branch merges by intersecting `<previous_sha>..<head_sha>` with the PR's own changed files (`git diff --name-only <base_sha>...<head_sha>`) and inspecting non-merge diffs (`git log --no-merges -p <previous_sha>..<head_sha> -- <pr_files>`).
   - If the update is only a clean base-branch merge with no meaningful new PR-side diff, the worker skips running skills and writes `"skills_run": []`, `"verdict": "pass"`, `"findings": []`, `"review_mode": "incremental"`, and `"previous_sha": "<previous_sha>"`.
+- In `incremental` mode, `write-artifact` copies `spec` and `production_impact` from the artifact of `previous_sha` when the input leaves them out, so the worker writes them only when they changed. With `"skills_run": []` it copies `checked` and `unchecked` too, so the report of a base-branch merge keeps the spec. When the previous artifact has no such field, it exits `1` and says so, and the worker writes the field.
 
 `review_mode` and `previous_sha` are optional fields on `schema_version: 1` artifacts. When both are omitted from `write-artifact` input and CLI flags, both keys are omitted from the saved JSON to stay compatible with `crazy-diamond`.
 
@@ -212,7 +250,9 @@ python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUM
 
 `write-artifact` reads JSON from `--input-file` or stdin, normalizes and writes it atomically, and prints the final artifact JSON. It exits `0` on success, `3` if the artifact already exists, `1` on validation/path/IO error, and `2` on usage error.
 
-When `publish_pr_artifact: true`, `write-artifact` saves the local JSON first and then calls `orca/lib/pr_artifact.py` to `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` via `gh api` with a Markdown summary table, escaped findings table, a `## Verification History` summary table of all valid verification artifacts for the same `(repo, pr_number)`, an expanded `## Previous Findings` table of findings from past SHAs (omitted when none exist), and a collapsible raw JSON block. Publishing never deletes or rolls back the local artifact. On success the output JSON adds `"pr_artifact_published": true`. On failure it warns on stderr, keeps the local JSON, adds `"pr_artifact_published": false` and `"pr_artifact_error"`, and still exits `0`. When `false`, `gh` is not called.
+When `publish_pr_artifact: true`, `write-artifact` saves the local JSON first and then calls `orca/lib/pr_artifact.py` to `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` via `gh api` with the report below. Publishing never deletes or rolls back the local artifact. On success the output JSON adds `"pr_artifact_published": true`. On failure it warns on stderr, keeps the local JSON, adds `"pr_artifact_published": false` and `"pr_artifact_error"`, and still exits `0`. When `false`, `gh` is not called.
+
+The report is in Japanese (`orca/lib/verification_text.py`). In order, it shows the result, the spec (purpose, flow, then the decisions, with `ai` and `unknown` ones first), what was checked and what was not, the findings with reproductions folded, and the PR's past verifications with their findings folded.
 
 ## Enable the Automation
 
