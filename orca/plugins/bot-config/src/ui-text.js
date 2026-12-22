@@ -138,7 +138,7 @@ export const UI = {
         adapter: 'カスタムアダプタ',
       },
       'hierophant-green': {
-        reply_to_owner: '自分の投稿にも反応',
+        reply_to_owner: 'デフォルト: 自分の投稿にも反応',
         ignore_users: '無視するユーザー ID',
         max_active: '最大アクティブスレッド',
         'poll.quiet_after': '静穏判定までの時間',
@@ -163,6 +163,11 @@ export const UI = {
     }
     return key
   },
+
+  settingFieldHint: (automationName, key) =>
+    automationName === 'hierophant-green' && key === 'reply_to_owner'
+      ? '/emerald-splash でスレッドごとに変えられます。指定があればそちらが優先されます。'
+      : null,
 
   workerRowLabel: (agentLabel) => `${agentLabel} の Worker`,
   addServerSetting: 'サーバー設定を追加',

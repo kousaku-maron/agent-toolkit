@@ -400,6 +400,7 @@ function buildSettingRow(bot, automation, field, rawValue) {
     group: field.group,
     type: field.type,
     label,
+    hint: UI.settingFieldHint(automation.name, field.key),
     value,
     valueText,
     isDefault,
