@@ -147,7 +147,8 @@ Each completed verification writes one immutable file:
       "proposed_fix": "Let each link work only once.",
       "failure_path": "POST /callback with a reused nonce bypasses expiry check on line 88"
     }
-  ]
+  ],
+  "past_findings": []
 }
 ```
 
@@ -170,13 +171,32 @@ Each completed verification writes one immutable file:
 | `findings[].situation` | When it happens | 90 | `failure_path` |
 | `findings[].impact` | What people see | 70 | `failure_path` |
 | `findings[].proposed_fix` | How to fix it | 70 | `failure_path` |
+| `findings[].title` | The heading instead of `summary`. Only for an earlier finding whose `summary` is over the limit; saved for every finding | 50 | `failure_path` |
 | `findings[].decision_ids` | Ids of `spec.decisions` the finding comes from, the closest first; may be `[]` | | |
 
 ### Finding numbers
 
 `write-artifact` sets `findings[].id`, so the input has no `id`. The number belongs to the PR, not to one run: `orca/lib/verification_artifacts.py` walks the PR's saved artifacts from the oldest and gives each finding it has not seen the next number. A finding is the same one when its `skill`, `file`, and `summary` are the same. A number is never given to another finding, and crazy-diamond counts the same way, so finding 2 is the same finding in both reports, however many times the PR is verified. A finding an earlier artifact already has may keep a `summary` over the limit, because other words would make it a new finding. The new artifact's `created_at` is always after the newest saved one, so no number changes later. One artifact cannot hold the same finding twice.
 
-`write-artifact` checks the shape only of what it writes. An artifact saved in an older shape still counts as verified, still serves as the previous artifact, and still appears in the history.
+### Past findings
+
+`past_findings` has one entry for each finding an earlier artifact of the PR raised and this one does not. `write-artifact` refuses an artifact that leaves one out, and names it by number and summary. `state.py earlier-findings` prints what there is to write about. The entries play no part in the verdict, the numbers, or what wakes crazy-diamond.
+
+| Field | Holds | At most |
+|---|---|---|
+| `id` | The number of the finding, such as `F1` | |
+| `status` | What this run saw: `resolved`, `remains`, or `not_checked` | |
+| `checked_by` | `verifier`, `pr_test`, or `code_read`; `null` for `not_checked` | |
+| `status_note` | What was done and seen, or why nobody looked | 70 characters |
+| `title` | The heading. The identity stays the `summary`, which the reports fold when the two differ | 50 |
+| `situation`, `impact`, `proposed_fix` | As in `findings` | 90, 70, 70 |
+| `decision_ids` | As in `findings` | |
+
+- `status`, `checked_by`, and `status_note` are written new in every run. The other texts may be left out: `write-artifact` copies the newest saved one that is within the limit, and names each one it does not find. A finding saved before these fields existed needs them once.
+- With `"skills_run": []` nothing was checked, so `write-artifact` lists the earlier findings itself as `not_checked` and refuses a status.
+- `write-artifact` adds `fingerprint`, by which crazy-diamond finds the `title`.
+
+`write-artifact` checks the shape only of what it writes. An artifact saved in an older shape still counts as verified, still serves as the previous artifact, and still appears in the history with its findings.
 
 ### Full and incremental verification
 
@@ -263,6 +283,7 @@ python3 scripts/moody-blues/state.py --home . ack-missing-skills
 python3 scripts/moody-blues/state.py --home . show
 python3 scripts/moody-blues/state.py --home . write-artifact [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
 python3 scripts/moody-blues/state.py --home . list-artifacts [--repo OWNER/REPO] [--pr NUMBER]
+python3 scripts/moody-blues/state.py --home . earlier-findings <OWNER/REPO> <PR_NUMBER>
 python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUMBER> <SHA>
 ```
 
@@ -270,7 +291,7 @@ python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUM
 
 When `publish_pr_artifact: true`, `write-artifact` saves the local JSON first and then calls `orca/lib/pr_artifact.py` to `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` via `gh api` with the report below. Publishing never deletes or rolls back the local artifact. On success the output JSON adds `"pr_artifact_published": true`. On failure it warns on stderr, keeps the local JSON, adds `"pr_artifact_published": false` and `"pr_artifact_error"`, and still exits `0`. When `false`, `gh` is not called.
 
-The report is in Japanese (`orca/lib/verification_text.py`). In order, it shows the result, the impact on production, what to check before the release, what the PR makes possible with one example, and the findings, with the ones that block the merge first. Folded below are the exceptions, the reproductions, the decisions by who made them, what was checked and what was not, and the past verifications with the findings that are not in this one.
+The report is in Japanese (`orca/lib/verification_text.py`). In order, it shows the result, the impact on production, what to check before the release, what the PR makes possible with one example, the findings, with the ones that block the merge first, and every past finding by number with what this run saw of it. The first line counts the past findings by status and warns when one that blocks the merge remains or was not checked. Folded below are the exceptions, the reproductions, the decisions by who made them, what was checked and what was not, and the record of this and the past verifications.
 
 ## Enable the Automation
 

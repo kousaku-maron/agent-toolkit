@@ -9,6 +9,7 @@
     state.py [--home DIR] show
     state.py [--home DIR] write-artifact [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
     state.py [--home DIR] list-artifacts [--repo OWNER/REPO] [--pr NUMBER]
+    state.py [--home DIR] earlier-findings <OWNER/REPO> <PR_NUMBER>
     state.py [--home DIR] show-artifact <OWNER/REPO> <PR_NUMBER> <SHA>
 """
 import json
@@ -181,6 +182,26 @@ def list_artifacts(artifacts_dir, args):
     return emit(items)
 
 
+def earlier_findings(artifacts_dir, args):
+    """What the next artifact of the PR has to account for: every finding so far, with what past_findings may leave
+    out. A null text is one the next artifact must write."""
+    if len(args) != 2 or not args[1].isdigit() or int(args[1]) < 1:
+        return moody_blues.usage_exit("usage: state.py earlier-findings <OWNER/REPO> <PR_NUMBER>")
+    artifacts = verification_artifacts.list_pr_artifacts(artifacts_dir, args[0], int(args[1]))
+    items = []
+    for found in verification_artifacts.earlier_findings(artifacts):
+        status = verification_artifacts.last_status(found.fingerprint, artifacts)
+        items.append({
+            "id": f"F{found.number}",
+            "found_in": {key: found.found_in[key] for key in ("target_sha", "created_at")},
+            **{key: found.finding.get(key) for key in ("skill", "severity", "file", "line", "summary", "failure_path")},
+            **moody_blues.known_texts(found.fingerprint, artifacts),
+            "last_status": status and {"target_sha": status[0]["target_sha"],
+                                       **{key: status[1].get(key) for key in ("status", "checked_by", "status_note")}},
+        })
+    return emit(items)
+
+
 def show_artifact(artifacts_dir, args):
     if len(args) != 3:
         return moody_blues.usage_exit("usage: state.py show-artifact <OWNER/REPO> <PR_NUMBER> <SHA>")
@@ -241,6 +262,8 @@ def main(argv):
         )
     if cmd == "list-artifacts":
         return list_artifacts(artifacts_dir, args)
+    if cmd == "earlier-findings":
+        return earlier_findings(artifacts_dir, args)
     if cmd == "show-artifact":
         return show_artifact(artifacts_dir, args)
     return moody_blues.usage_exit(USAGE)

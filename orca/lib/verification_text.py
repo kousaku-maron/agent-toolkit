@@ -7,19 +7,23 @@ before a field existed renders without the part that needs the field. Python sta
 """
 from __future__ import annotations
 
+import dataclasses
 import re
 
 from pr_artifact import escape_md_cell
 from verification_artifacts import (
+    EarlierFinding,
     artifact_findings,
+    earlier_findings,
     finding_fingerprint,
-    finding_label,
     finding_numbers,
+    last_status,
     parse_iso_timestamp,
 )
 
 SOURCE_KINDS = ("owner", "design", "external", "ai", "unknown")
 CHECKED_BY = ("verifier", "pr_test", "code_read")
+PAST_STATUSES = ("resolved", "remains", "not_checked")
 
 _SOURCE = {
     "owner": "オーナーの決定",
@@ -47,6 +51,12 @@ _CHECKED_BY = {
     "verifier": "検証で動かして確かめた",
     "pr_test": "PR の自動テスト",
     "code_read": "コードを読んだだけ",
+}
+_STATUS = {"resolved": "直っている", "remains": "まだ残っている", "not_checked": "今回は確かめていない"}
+_STATUS_BY = {
+    "verifier": "動かして確かめた",
+    "pr_test": "PR の自動テストで確かめた",
+    "code_read": "コードを読んで確かめただけ",
 }
 _SKILL = {
     "interrogate": "interrogate（壊れる条件を探す検証）",
@@ -195,18 +205,41 @@ def _numbered(artifact, numbers):
     return [(f"指摘{numbers[finding_fingerprint(f)]}", f) for f in findings]
 
 
-def _result_line(artifact, findings, gone):
-    """gone are the names of the findings of earlier artifacts that this one does not have."""
+def _open_blocking(past):
+    """What the verdict does not say: the blocking findings of earlier runs nobody has seen solved in this run."""
+    blocking = [p for p in past if p.found.finding.get("severity") == "blocking"]
+    remains = [p.name for p in blocking if p.entry["status"] == "remains"]
+    unknown = [p for p in blocking if p.entry["status"] == "not_checked"]
+    text = f"マージを止める過去の指摘 {_count_and_names(remains)}が残っている。" if remains else ""
+    if unknown:
+        solved = all(p.last and p.last[1]["status"] == "resolved" for p in unknown)
+        text += (f"マージを止める過去の指摘 {_count_and_names([p.name for p in unknown])}を、今回は確かめていない"
+                 + ("（前に確かめたときは直っていた）。" if solved else "。"))
+    return text
+
+
+def _past_counts(past):
+    by_status = {status: [p.name for p in past if p.entry["status"] == status] for status in PAST_STATUSES}
+    by_status = {status: names for status, names in by_status.items() if names}
+    if len(by_status) == 1:
+        [status] = by_status
+        return f"過去の指摘 {len(past)} 件は、{'どれも' if len(past) > 1 else ''}{_STATUS[status]}。"
+    counts = [f"{_STATUS[status]}もの {f'{len(names)} 件' if status == 'resolved' else _count_and_names(names)}"
+              for status, names in by_status.items()]
+    return f"過去の指摘 {len(past)} 件のうち、{'、'.join(counts)}。"
+
+
+def _result_line(artifact, findings, past):
     blocking = [name for name, f in findings if f["severity"] == "blocking"]
-    text = _bold(f"結果: {'不合格' if blocking else '合格'}。")
+    unsolved = _open_blocking(past)
+    also = ("また、" if blocking else "ただし、") if unsolved else ""
+    text = _bold(f"結果: {'不合格' if blocking else '合格'}。{also}{unsolved}")
     text += f" マージを止める指摘は {_count_and_names(blocking)}、止めない指摘は {len(findings) - len(blocking)} 件。"
     if not artifact["skills_run"]:
         text += "今回のコミットは base ブランチの取り込みだけなので、検証は何も流していない。"
     elif artifact.get("review_mode") == "incremental":
         text += "今回は、前回の検証からの変更分だけを検証した。"
-    if gone:
-        text += f"前回までの指摘 {_count_and_names(gone)}は、下の「過去の検証」にある。その後の扱いは「指摘の仕分け」にある。"
-    return text
+    return text + (_past_counts(past) if past else "")
 
 
 def _impact_line(text):
@@ -236,21 +269,30 @@ def _decision_and_who(decision):
     return _with_note(decision["summary"], _DECIDED_BY[decision["source"]["kind"]])
 
 
-def _finding_lines(name, finding, decisions):
+def _own_summary(label):
+    """The summary of a finding whose heading is another text."""
+    title, summary = label.get("title"), " ".join(label["summary"].split())
+    return [f"もとの要約: {_line(summary)}"] if title and title != summary else []
+
+
+def _finding_lines(name, finding, decisions, status=(), found=()):
     first, *others = [decisions[i] for i in finding["decision_ids"]] or [None]
     lines = [
-        f"### {name}. {_line(finding['summary'])}",
+        f"### {name}. {_line(finding['title'])}",
         "",
+        *status,
         f"- **いつ起きるか**: {_line(finding['situation'])}",
         f"- **何が起きるか**: {_line(finding['impact'])}",
     ]
     if first:
         lines.append(f"- **もとの決めごと**: {_decision_and_who(first)}")
-    lines.append(f"- **直し方の案**: {_line(finding['proposed_fix'])}")
+    lines += [f"- **直し方の案**: {_line(finding['proposed_fix'])}", *found]
     body = [f"場所: {_location(finding)}"]
+    for summary in _own_summary(finding):
+        body += ["", summary]
     if others:
         body += ["", "ほかに関係する決めごと:", "", *(f"- {_decision_and_who(d)}" for d in others)]
-    if finding["failure_path"].strip():
+    if str(finding.get("failure_path") or "").strip():
         body += ["", *_quote(finding["failure_path"])]
     return [*lines, "", *_details("場所と再現の細部", body)]
 
@@ -271,6 +313,53 @@ def _findings_lines(findings, decisions):
         lines += [f"## {heading}", ""]
         for name, finding in members:
             lines += _finding_lines(name, finding, decisions)
+    return lines
+
+
+@dataclasses.dataclass(frozen=True)
+class _Past:
+    """A finding of an earlier run that this one does not raise again."""
+    name: str
+    entry: dict  # of past_findings
+    found: EarlierFinding
+    last: tuple  # last_status before this run, or None
+
+
+def _past_of(artifact, past):
+    """The past_findings of artifact by number. past are the earlier artifacts of the PR."""
+    found = {e.fingerprint: e for e in earlier_findings(past)}
+    return [_Past(f"指摘{found[e['fingerprint']].number}", e, found[e["fingerprint"]], last_status(e["fingerprint"], past))
+            for e in artifact["past_findings"]]
+
+
+def _run(artifact):
+    return f"{_time(artifact['created_at']).split(' ')[0]} の検証（`{artifact['target_sha'][:12]}`）"
+
+
+def _status_line(past, skills_run):
+    entry, note = past.entry, past.entry["status_note"]
+    by = f"（{_STATUS_BY[entry['checked_by']]}）" if entry["checked_by"] else ""
+    text = f"{_bold(_STATUS[entry['status']])}{by}。"
+    if not skills_run:
+        text += "base ブランチの取り込みだけなので、検証を流していない。"
+    elif note:
+        text += _line(note)
+    if entry["status"] == "not_checked" and past.last:
+        run, last = past.last
+        text += f" {_run(run)}では、{_STATUS[last['status']]}（{_STATUS_BY[last['checked_by']]}）。"
+    return f"- **今の状態**: {text}"
+
+
+def _past_lines(past, decisions, skills_run):
+    if not past:
+        return []
+    lines = [f"## 過去の指摘（{len(past)}件）", "",
+             "前の検証で見つけて、今回の指摘には載っていないもの。どう扱ったかと誰の判断かは「指摘の仕分け」にある。", ""]
+    for p in past:
+        effect = "マージを止める指摘" if p.found.finding.get("severity") == "blocking" else "マージを止めない指摘"
+        lines += _finding_lines(p.name, {**p.found.finding, **p.entry}, decisions,
+                                status=[_status_line(p, skills_run)],
+                                found=[f"- **見つけた検証**: {_run(p.found.found_in)}。{effect}だった。"])
     return lines
 
 
@@ -308,48 +397,32 @@ def _checked_lines(artifact):
     return _details(f"確かめたこと（{len(checked)}件）と、確かめていないこと（{len(unchecked)}件）", body)
 
 
-_PAST_FIELDS = (("situation", "いつ起きるか"), ("impact", "何が起きるか"), ("proposed_fix", "直し方の案"))
-
-
-def _past_run_lines(past, numbers, shown):
-    """The runs of past, newest first, each with the findings not in shown, the fingerprints named so far."""
-    lines, shown = [], set(shown)
-    for artifact in past:
+def _run_lines(artifacts):
+    lines = []
+    for artifact in artifacts:
         blocking, suggestions = _severity_counts(artifact)
         scope = _REVIEW_MODE.get(artifact.get("review_mode"))
         lines.append("- " + "、".join([
             _time(artifact["created_at"]), f"`{artifact['target_sha'][:12]}`", *([scope] if scope else []),
             f"マージを止める指摘 {blocking} 件", f"止めない指摘 {suggestions} 件"]))
-        for name, finding in _numbered(artifact, numbers):
-            fingerprint = finding_fingerprint(finding)
-            if fingerprint in shown:
-                continue
-            shown.add(fingerprint)
-            label = finding_label(finding)
-            lines.append(f"  - {name}. {_line(label['summary'])}" + (f"（{_location(label)}）" if label["file"] else ""))
-            lines += [f"    - {title}: {_line(finding[key])}" for key, title in _PAST_FIELDS if finding.get(key)]
-            failure_path = finding.get("failure_path")
-            if isinstance(failure_path, str) and failure_path.strip():
-                lines += ["", *(f"    {line}" for line in _quote(failure_path)), ""]
     return lines
 
 
 def render_verification_report(artifact, history=()):
     """The verification-report of a normalized artifact. history is every artifact of the PR, newest first."""
     current = artifact["target_sha"].lower()
-    past = [a for a in history if a["target_sha"].lower() != current]
-    numbers = finding_numbers([*past, artifact])
-    findings = _numbered(artifact, numbers)
-    here = {finding_fingerprint(f) for _, f in findings}
-    seen_before = {finding_fingerprint(f) for a in past for f in artifact_findings(a)}
-    gone = [f"指摘{n}" for n in sorted(numbers[fp] for fp in seen_before - here)]
+    earlier = [a for a in history if a["target_sha"].lower() != current]
+    findings = _numbered(artifact, finding_numbers([*earlier, artifact]))
+    past = _past_of(artifact, earlier)
+    decisions = artifact["spec"]["decisions"]
+    by_id = {d["id"]: d for d in decisions}
 
     lines = [
         "# 検証レポート",
         "",
         f"対象: {_pr_link(artifact['repo'], artifact['pr_number'], artifact['pr_title'])}",
         "",
-        _result_line(artifact, findings, gone),
+        _result_line(artifact, findings, past),
         "",
         _impact_line(artifact["production_impact"]),
         "",
@@ -357,20 +430,23 @@ def render_verification_report(artifact, history=()):
     if artifact["before_release"]:
         lines += [f"**リリース前に人が確かめること**: {_line(artifact['before_release'])}", ""]
     lines += _behavior_lines(artifact["spec"])
-    lines += _findings_lines(findings, {d["id"]: d for d in artifact["spec"]["decisions"]})
-    lines += _decisions_lines(artifact["spec"]["decisions"], findings)
+    lines += _findings_lines(findings, by_id)
+    lines += _past_lines(past, by_id, artifact["skills_run"])
+    by_number = sorted([*((p.name, p.entry) for p in past), *findings], key=lambda named: (len(named[0]), named[0]))
+    lines += _decisions_lines(decisions, by_number)
     lines += _checked_lines(artifact)
     scope = _REVIEW_MODE.get(artifact.get("review_mode"), "-")
     if artifact.get("previous_sha"):
         scope += f"（前回: `{artifact['previous_sha']}`）"
-    lines += _details("検証の記録", [
+    record = [
         f"- 対象のコミット: `{artifact['target_sha']}`",
         f"- 検証した日時: {_time(artifact['created_at'])}",
         f"- 範囲: {scope}",
         f"- 使った検証: {'、'.join(_SKILL[s] for s in artifact['skills_run']) or 'なし'}",
-    ])
-    if past:
-        lines += _details(f"過去の検証（{len(past)}回）", _past_run_lines(past, numbers, here))
+    ]
+    if earlier:
+        record += ["", f"**過去の検証（{len(earlier)}回）**", "", *_run_lines(earlier)]
+    lines += _details("検証の記録", record)
     return "\n".join(lines)
 
 
@@ -536,6 +612,8 @@ def _place_lines(names, latest, labels):
         notes = _detail_lines(entry)
         if entry.get("disposition") == "not_triaged":
             notes = [f"  - 記録: {_line(entry['reason'])}", *notes]
+        if label:
+            notes = [*(f"  - {summary}" for summary in _own_summary(label)), *notes]
         if label or notes:
             lines += [f"- {name}: {_location(label) if label and label['file'] else '場所の記録がない'}", *notes]
     return lines
@@ -565,7 +643,7 @@ def render_verification_triage(repo, pr_number, title, entries, questions, label
     """The verification-triage of one PR.
 
     entries are its triage records, newest first. questions is [(question, context)], newest first, each question as
-    verifier_questions.fold returns it. label_of(fingerprint, target_sha) gives {"number", "file", "line", "summary"}
+    verifier_questions.fold returns it. label_of(fingerprint, target_sha) gives {"number", "file", "line", "summary", "title"}
     of the finding, as the artifact of target_sha has it if that is saved, or None when no artifact has the finding.
     """
     latest = {}
@@ -583,7 +661,7 @@ def render_verification_triage(repo, pr_number, title, entries, questions, label
     order = sorted(states, key=lambda fp: (labels[fp] is None, labels[fp]["number"] if labels[fp] else 0))
     states = {fp: states[fp] for fp in order}
     names = {fp: f"指摘{labels[fp]['number']}" if labels[fp] else f"`{fp}`" for fp in order}
-    headings = {fp: f"{names[fp]}. {_line(labels[fp]['summary'])}" if labels[fp] else names[fp] for fp in order}
+    headings = {fp: f"{names[fp]}. {_line(labels[fp].get('title') or labels[fp]['summary'])}" if labels[fp] else names[fp] for fp in order}
     name = names.__getitem__
 
     opened = [(q, c) for q, c in contexts if q["state"] == "open"]

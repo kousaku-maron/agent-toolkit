@@ -173,6 +173,11 @@ class QuestionTests(base.BotHome):
         [ev] = self.events()
         self.assertEqual([[f["summary"] for f in ev["detail"][k]] for k in ("blocking", "suggestions")], [[CRASH], []])
 
+    def test_a_past_finding_that_remains_wakes_no_worker(self):
+        self.verify(SHA1, past_findings=[
+            {"id": "F1", "fingerprint": fp(CRASH), "status": "remains", "checked_by": "verifier", "title": CRASH}])
+        self.assert_quiet()
+
     def test_a_question_that_breaks_a_rule_is_refused_and_records_nothing(self):
         self.verify(SHA1, (CRASH, "blocking"), (RENAME, "suggestion"), spec=SPEC)
         good = question(CRASH)

@@ -26,6 +26,7 @@ from verification_artifacts import (  # noqa: E402
     finding_fingerprint,
     finding_label,
     finding_numbers,
+    finding_title,
     list_pr_artifacts,
     parse_iso_timestamp,
 )
@@ -963,7 +964,8 @@ def read_verified_pr(artifacts_dir, repo, pr_number):
     for artifact in reversed(artifacts):  # the newest artifact gives the label of a bare fingerprint
         for finding in artifact_findings(artifact):
             fingerprint = finding_fingerprint(finding)
-            label = {**finding_label(finding), "number": numbers[fingerprint]}
+            label = {**finding_label(finding), "number": numbers[fingerprint],
+                     "title": finding_title(fingerprint, artifacts)}
             if label["file"] or label["summary"]:
                 labels[artifact["target_sha"].lower(), fingerprint] = labels[fingerprint] = label
     return VerifiedPr(titles[0] if titles else "", numbers, labels)

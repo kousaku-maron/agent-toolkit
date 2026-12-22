@@ -147,7 +147,8 @@ worker_models:
       "proposed_fix": "Let each link work only once.",
       "failure_path": "POST /callback with a reused nonce bypasses expiry check on line 88"
     }
-  ]
+  ],
+  "past_findings": []
 }
 ```
 
@@ -170,13 +171,32 @@ worker_models:
 | `findings[].situation` | いつ起きるか | 90 | `failure_path` |
 | `findings[].impact` | 人から何が見えるか | 70 | `failure_path` |
 | `findings[].proposed_fix` | 直し方の案 | 70 | `failure_path` |
+| `findings[].title` | `summary` の代わりに見出しになる。書くのは、`summary` が上限を超える過去の指摘だけ。保存はどの指摘にもする | 50 | `failure_path` |
 | `findings[].decision_ids` | 指摘のもとになった `spec.decisions` の `id`。最も近いものを先に書く。`[]` でもよい | | |
 
 ### 指摘の番号
 
 `findings[].id` は `write-artifact` が付けるので、入力には書かない。番号は 1 回の検証ではなく PR に付く。`orca/lib/verification_artifacts.py` が、その PR の保存済みの証跡を古い順に見て、初めて出てきた指摘に次の番号を付ける。`skill`、`file`、`summary` が同じなら、同じ指摘とみなす。一度使った番号を別の指摘に付けることはない。crazy-diamond も同じ数え方をするので、何回検証しても、指摘2 は 2 つのレポートで同じ指摘を指す。前の証跡にもある指摘は、`summary` が上限を超えていてもよい。言葉を変えると、新しい指摘になってしまうため。新しい証跡の `created_at` は、必ず保存済みの最新の証跡より後にする。番号が後から変わらないようにするため。1 つの証跡に、同じ指摘を 2 回入れることはできない。
 
-`write-artifact` が形を検査するのは、書き込む証跡だけ。古い形で保存された証跡も、検証済みとして数え、前回の証跡として使い、履歴にも載せる。
+### 過去の指摘
+
+`past_findings` には、その PR の前の証跡にあって今回の `findings` にない指摘を、1 件ずつすべて書く。漏れていれば、`write-artifact` が番号と要約を挙げて拒否する。書く対象は `state.py earlier-findings` で分かる。判定、番号、crazy-diamond を起こす条件には影響しない。
+
+| 欄 | 中身 | 上限 |
+|---|---|---|
+| `id` | 指摘の番号。`F1` など | |
+| `status` | 今回の検証で見た結果。`resolved`（直っている）、`remains`（残っている）、`not_checked`（確かめていない）のどれか | |
+| `checked_by` | `verifier`、`pr_test`、`code_read` のどれか。`not_checked` なら `null` | |
+| `status_note` | 何をして何を見たか。確かめていないなら、その理由 | 70 文字 |
+| `title` | 見出し。同じ指摘かどうかは今までどおり `summary` で決める。2 つが違えば、レポートは `summary` を折りたたむ | 50 |
+| `situation`、`impact`、`proposed_fix` | `findings` と同じ | 90、70、70 |
+| `decision_ids` | `findings` と同じ | |
+
+- `status`、`checked_by`、`status_note` は毎回書き直す。ほかの文は省ける。`write-artifact` が、保存済みで上限に収まる最新の文を写し、なければ欄の名前を示す。これらの欄ができる前に保存された指摘には、1 回だけ書く。
+- `"skills_run": []` のときは何も確かめていないので、`write-artifact` が過去の指摘をすべて `not_checked` として載せ、状態を書いた入力は拒否する。
+- `fingerprint` は `write-artifact` が付ける。crazy-diamond は、これで `title` を引く。
+
+`write-artifact` が形を検査するのは、書き込む証跡だけ。古い形で保存された証跡も、検証済みとして数え、前回の証跡として使い、履歴にも過去の指摘にも載せる。
 
 ### 初回 full と 2 回目以降の incremental 検証
 
@@ -263,6 +283,7 @@ python3 scripts/moody-blues/state.py --home . ack-missing-skills
 python3 scripts/moody-blues/state.py --home . show
 python3 scripts/moody-blues/state.py --home . write-artifact [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
 python3 scripts/moody-blues/state.py --home . list-artifacts [--repo OWNER/REPO] [--pr NUMBER]
+python3 scripts/moody-blues/state.py --home . earlier-findings <OWNER/REPO> <PR_NUMBER>
 python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUMBER> <SHA>
 ```
 
@@ -270,7 +291,7 @@ python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUM
 
 `publish_pr_artifact: true` のとき、`write-artifact` は先にローカル JSON を保存してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` を `gh api` で呼び出し、下に書くレポートを公開する。公開に失敗してもローカル証跡は削除せず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。
 
-レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、結果、今の本番への影響、リリース前に確かめること、この PR でできるようになること（例 1 つ）、指摘（マージを止めるものが先）を載せる。例外の動き、再現、決めごと（誰が決めたかで分ける）、確かめたことと確かめていないこと、過去の検証（今回の指摘にないもの）は、折りたたむ。
+レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、結果、今の本番への影響、リリース前に確かめること、この PR でできるようになること（例 1 つ）、指摘（マージを止めるものが先）、過去の指摘（番号順にすべて、今回見た状態つき）を載せる。最初の行で過去の指摘を状態ごとに数え、マージを止めるものが残っているか確かめていなければ、そのことも書く。例外の動き、再現、決めごと（誰が決めたかで分ける）、確かめたことと確かめていないこと、今回と過去の検証の記録は、折りたたむ。
 
 ## Automation を有効にする
 
