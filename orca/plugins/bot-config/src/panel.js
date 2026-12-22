@@ -883,7 +883,12 @@ function renderAutomationSettingRow(autoName, row, snapshot, bot) {
     return el(
       'div',
       { className: `setting-row setting-row-toggle${busy ? ' setting-row-busy' : ''}` },
-      el('span', { className: 'setting-row-label' }, row.label),
+      el(
+        'span',
+        { className: 'setting-row-text' },
+        el('span', { className: 'setting-row-label' }, row.label),
+        row.hint ? el('span', { className: 'field-hint' }, row.hint) : null,
+      ),
       el(
         'span',
         { className: 'setting-row-right' },

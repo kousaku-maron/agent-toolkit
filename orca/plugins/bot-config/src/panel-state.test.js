@@ -912,6 +912,15 @@ describe('automation settings sections and controls', () => {
     assert.equal(harvest.settingRows.find((r) => r.fieldKey === 'fix_status.github_moved').valueText, UI.settingEnumLabel('auto'))
   })
 
+  test('points to /emerald-splash only at reply_to_owner, which a thread can override', () => {
+    const bot = makeFullAutomationsBot()
+    const { supported } = buildViewSections(makeSnapshot({ bots: [bot] }), bot).automations
+    const hinted = supported.flatMap((auto) => auto.settingRows.filter((row) => row.hint))
+
+    assert.deepEqual(hinted.map((row) => `${row.automationName}: ${row.fieldKey}`), ['hierophant-green: reply_to_owner'])
+    assert.match(hinted[0].hint, /\/emerald-splash/)
+  })
+
   test('builds bool toggle payload and validates enum/scalar/list modal saves', () => {
     const bot = makeFullAutomationsBot()
     const snap = makeSnapshot({ bots: [bot] })
