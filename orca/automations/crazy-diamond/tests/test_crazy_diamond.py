@@ -1914,6 +1914,7 @@ class VerifierTests(BotHome):
                 "summary": "Null deref",
                 "failure_path": "GET /item -> handler -> crash",
             }],
+            "suggestions": [],
         })
 
     def test_corrupt_schema_mismatch_and_traversal_symlink_do_not_block_other_prs(self):
@@ -2510,7 +2511,7 @@ class VerifierTriageTests(BotHome):
         ]
         md = crazy_diamond.render_verification_triage_markdown(REPO, 1, entries)
         self.assertIn(f"PR: `{REPO}#1` (2 entries)", md)
-        self.assertIn("| Recorded At | Finding | Disposition | Actor | Commit | Reason | Target SHA |", md)
+        self.assertIn("| Recorded At | Finding | Severity | Disposition | Actor | Commit | Reason | Target SHA |", md)
         self.assertIn(f"| `{'2' * 24}` |", md)
         self.assertIn(f"| `{'0' * 24}` |", md)
         self.assertNotIn("other repo", md)
@@ -2602,7 +2603,7 @@ class VerifierTriageTests(BotHome):
         self.assertEqual(payload3["commit_oid"], sha40_commit.lower())
         body3 = payload3["body"]
         self.assertIn(f"PR: `{REPO}#1` (3 entries)", body3)
-        self.assertIn("| Recorded At | Finding | Disposition | Actor | Commit | Reason | Target SHA |", body3)
+        self.assertIn("| Recorded At | Finding | Severity | Disposition | Actor | Commit | Reason | Target SHA |", body3)
         self.assertIn("Fixed it", body3)
         self.assertIn("Skip", body3)
         self.assertIn(r"Reason \| with pipe", body3)
@@ -2722,10 +2723,10 @@ class VerifierTriageTests(BotHome):
         self.assertEqual(r4.returncode, 0, r4.stderr)
 
         body = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
-        self.assertIn(r"| `src/app.py:42` — Missing \| guard | fixed | worker | sha2 | Fixed sha1 | sha1 |", body)
-        self.assertIn("| `src/lib.py` — No line finding | needs_human | worker | - | Check nit | sha2 |", body)
-        self.assertIn(r"| `src/app.py:99` — Missing \| guard | needs_human | worker | - | Still seen | sha3 |", body)
-        self.assertIn(f"| `{unknown_fp}` | needs_human | worker | - | No source artifact | sha4 |", body)
+        self.assertIn(r"| `src/app.py:42` — Missing \| guard | blocking | fixed | worker | sha2 | Fixed sha1 | sha1 |", body)
+        self.assertIn("| `src/lib.py` — No line finding | suggestion | needs_human | worker | - | Check nit | sha2 |", body)
+        self.assertIn(r"| `src/app.py:99` — Missing \| guard | - | needs_human | worker | - | Still seen | sha3 |", body)
+        self.assertIn(f"| `{unknown_fp}` | - | needs_human | worker | - | No source artifact | sha4 |", body)
 
     def test_record_triage_finding_labels_ignores_bad_artifacts_and_falls_back(self):
         self.write_config(dict(base_config(), verifier_artifacts_dir=self.artifacts_rel, publish_pr_artifact="true"))
@@ -2794,7 +2795,7 @@ class VerifierTriageTests(BotHome):
         self.assertEqual(r1.returncode, 0, r1.stderr)
         self.assertTrue(json.loads(r1.stdout)["pr_artifact_published"])
         body1 = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
-        self.assertIn(f"| `{fp}` | needs_human | worker | - | Fallback check | sha1 |", body1)
+        self.assertIn(f"| `{fp}` | - | needs_human | worker | - | Fallback check | sha1 |", body1)
         self.assertNotIn("must not leak", body1)
 
         # Unset verifier_artifacts_dir also falls back cleanly
@@ -2807,7 +2808,254 @@ class VerifierTriageTests(BotHome):
         self.assertEqual(r2.returncode, 0, r2.stderr)
         self.assertTrue(json.loads(r2.stdout)["pr_artifact_published"])
         body2 = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
-        self.assertIn(f"| `{fp}` | needs_human | worker | - | No dir | sha1 |", body2)
+        self.assertIn(f"| `{fp}` | - | needs_human | worker | - | No dir | sha1 |", body2)
+
+
+class SuggestionTests(BotHome):
+    """The suggestion findings of a verifier artifact: who gets them, who may decline them, and when they stop."""
+
+    ARTIFACTS = os.path.join("state", "verifications")
+
+    def setUp(self):
+        super().setUp()
+        self.configure()
+
+    def configure(self, **extra):
+        self.write_config(dict(base_config(), verifier_artifacts_dir=self.ARTIFACTS, **extra))
+
+    def verify(self, sha, *findings, **pr):
+        """PR 1 is at sha, and its verifier artifact for sha holds findings of finding()."""
+        os.makedirs(os.path.join(self.home, self.ARTIFACTS), exist_ok=True)
+        verdict = "fail" if any(f["severity"] == "blocking" for f in findings) else "pass"
+        with open(os.path.join(self.home, self.ARTIFACTS, f"example-org__example-app__1__{sha}.json"), "w") as f:
+            json.dump(verifier_artifact(sha=sha, verdict=verdict, findings=list(findings)), f)
+        self.set_prs(pr_node(1, sha=sha, **pr), pr_node(2))
+
+    def finding(self, summary, severity="suggestion", line=1):
+        return {"id": "F", "skill": "thermos", "severity": severity, "file": "src/app.py", "line": line,
+                "summary": summary, "failure_path": "a -> b" if severity == "blocking" else ""}
+
+    def fingerprint(self, summary):
+        return expected_fingerprint("thermos", "src/app.py", summary)
+
+    def record(self, disposition, summary, sha="sha1", actor="worker"):
+        commit = ["--commit-sha", "pushed"] if disposition == "fixed" else []
+        return self.run_script("state.py", "record-triage", "--repo", REPO, "--pr", "1", "--target-sha", sha,
+                               "--artifact", "a.json", "--fingerprint", self.fingerprint(summary),
+                               "--disposition", disposition, "--actor", actor, "--reason", "why", *commit)
+
+    def recorded(self, disposition, summary, **kw):
+        r = self.record(disposition, summary, **kw)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def triage_log(self):
+        entries = json.loads(self.run_script("state.py", "list-triage", "--repo", REPO, "--pr", "1").stdout)
+        return [(e["fingerprint"], e["disposition"], e["actor"], e["severity"]) for e in entries]
+
+    def not_triaged(self, *summaries):
+        return [(self.fingerprint(s), "not_triaged", "precheck", "suggestion") for s in summaries]
+
+    def found(self, ev):
+        """(blocking summaries, suggestion summaries) of a verifier event."""
+        self.assertEqual(ev["kind"], "verifier")
+        return tuple([f["summary"] for f in ev["detail"][key]] for key in ("blocking", "suggestions"))
+
+    def worker_pushes(self, sha):
+        """The precheck wakes the agent, and the one worker it starts pushes sha."""
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.route_all()
+        [rec] = self.start_all()
+        self.assertEqual(self.run_script("state.py", "done", rec["key"], "--head-sha", sha).returncode, 0)
+
+    def reports(self):
+        return [json.loads(c["stdin"]) for c in self.calls() if "stdin" in c]
+
+    def test_a_suggestion_of_a_passing_artifact_wakes_a_worker_once(self):
+        self.verify("sha1")
+        self.assert_quiet()
+
+        self.verify("sha1", self.finding("rename it", line=7))
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["action"], ev["pr"]["key"]), ("verifier", "fix_verifier", f"{REPO}#1"))
+        self.assertEqual(ev["detail"], {
+            "sha": "sha1",
+            "artifact": os.path.join(self.ARTIFACTS, "example-org__example-app__1__sha1.json"),
+            "verdict": "pass",
+            "blocking": [],
+            "suggestions": [{"fingerprint": self.fingerprint("rename it"), "file": "src/app.py", "line": 7,
+                             "summary": "rename it", "failure_path": ""}],
+        })
+        self.assert_quiet()
+
+    def test_blocking_and_suggestions_of_one_artifact_go_to_one_worker(self):
+        self.verify("sha1", self.finding("rename it"), self.finding("crash", "blocking"),
+                    self.finding("both"), self.finding("both", "blocking"))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([r["to"] for r in self.route_all()], ["queue"])
+        [rec] = self.start_all()
+        [ev] = rec["events"]
+        self.assertEqual(self.found(ev), (["crash", "both"], ["rename it"]))
+        self.assertEqual(ev["detail"]["verdict"], "fail")
+
+    def test_a_triaged_suggestion_never_wakes_a_worker_again(self):
+        triaged = ["was fixed", "is out of scope", "is wrong", "needs a decision"]
+        self.verify("sha1", *map(self.finding, triaged))
+        self.events()
+        for disposition, summary in zip(("fixed", "wontfix", "false_positive", "needs_human"), triaged):
+            self.assertEqual(self.recorded(disposition, summary)["severity"], "suggestion")
+
+        again = [self.finding(s, line=99) for s in triaged]
+        self.verify("sha2", *again)
+        self.assert_quiet()
+        self.verify("sha3", *again, self.finding("new one"))
+        [ev] = self.events()
+        self.assertEqual(self.found(ev), ([], ["new one"]))
+        self.verify("sha4", *again, self.finding("crash", "blocking"))
+        [ev] = self.events()
+        self.assertEqual(self.found(ev), (["crash"], []))
+
+    def test_suggestions_stop_at_the_verifier_limit_without_asking_the_owner(self):
+        self.configure(publish_pr_artifact="true")
+        self.verify("sha1", self.finding("first"))
+        self.worker_pushes("sha2")
+        self.verify("sha2", self.finding("second"))
+        self.worker_pushes("sha3")
+
+        self.verify("sha3", self.finding("third"), self.finding("third", line=9))
+        self.assert_quiet()
+        self.assert_quiet()
+        self.assertEqual(self.triage_log(), self.not_triaged("third"))
+        [report] = self.reports()
+        self.assertIn("| `src/app.py:9` — third | suggestion | not_triaged | precheck |", report["body"])
+        self.assertIn("verifier 2/2", report["body"])
+
+        # A suggestion already logged is not logged again for a later head; a new one is.
+        self.verify("sha3", self.finding("third"), checks=[check("lint")])
+        self.worker_pushes("sha4")
+        self.verify("sha4", self.finding("third", line=50), self.finding("fourth"))
+        self.assert_quiet()
+        self.assertEqual(self.triage_log(), self.not_triaged("third", "fourth"))
+        self.assertEqual(len(self.reports()), 2)
+
+        # The quiet runs above must not use up the one notice a blocking finding gets.
+        self.verify("sha4", self.finding("third"), checks=[check("lint")])
+        self.worker_pushes("sha5")
+        self.verify("sha5", self.finding("third"), self.finding("crash", "blocking"))
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["detail"]["bucket"], ev["detail"]["blocked_kinds"]),
+                         ("limit_reached", "verifier", ["verifier"]))
+        self.assert_quiet()
+
+        self.run_script("state.py", "reset-rounds", f"{REPO}#1", "--bucket", "verifier")
+        [ev] = self.events()
+        self.assertEqual(self.found(ev), (["crash"], ["third"]))
+
+    def test_a_suggestion_left_at_the_limit_fires_after_a_reset(self):
+        self.configure(round_limits={"verifier": "1"})
+        self.verify("sha1", self.finding("first"))
+        self.worker_pushes("sha2")
+        self.verify("sha2", self.finding("second"))
+        self.assert_quiet()
+        self.run_script("state.py", "reset-rounds", f"{REPO}#1")
+        [ev] = self.events()
+        self.assertEqual(self.found(ev), ([], ["second"]))
+
+    def test_suggestions_stop_at_the_total_limit_without_asking_the_owner(self):
+        self.configure(round_limits={"total": "1"})
+        self.verify("sha1", self.finding("first"))
+        self.worker_pushes("sha2")
+        self.verify("sha2", self.finding("second"))
+        self.assert_quiet()
+        self.assertEqual(self.triage_log(), self.not_triaged("second"))
+
+        self.verify("sha2", self.finding("second"), mergeable="CONFLICTING")
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["detail"]["bucket"], ev["detail"]["blocked_kinds"]),
+                         ("limit_reached", "total", ["conflict", "verifier"]))
+        self.assertEqual(self.triage_log(), self.not_triaged("second"))
+
+        self.run_script("state.py", "reset-rounds", f"{REPO}#1")
+        self.assertEqual([e["kind"] for e in self.events()], ["conflict", "verifier"])
+
+    def test_a_report_that_cannot_be_published_does_not_stop_the_precheck(self):
+        self.configure(publish_pr_artifact="true", round_limits={"verifier": "1"})
+        self.verify("sha1", self.finding("first"))
+        self.worker_pushes("sha2")
+        self.verify("sha2", self.finding("second"))
+        self.write_fixture(dict(self.fx, fail_put={"exit": 1, "stderr": "HTTP 503"}))
+        self.assertIn("failed to publish PR artifact", self.assert_quiet().stderr)
+        self.assertEqual(self.triage_log(), self.not_triaged("second"))
+        self.assertEqual(self.assert_quiet().stderr, "")
+
+    def test_a_held_pr_at_the_limit_logs_nothing_until_released(self):
+        self.configure(round_limits={"verifier": "1"})
+        self.verify("sha1", self.finding("first"))
+        self.worker_pushes("sha2")
+        self.run_script("state.py", "hold", REPO, "1", "--for", "1h")
+        self.verify("sha2", self.finding("second"))
+        self.assert_quiet()
+        self.assertEqual(self.triage_log(), [])
+        self.run_script("state.py", "release", REPO, "1")
+        self.assert_quiet()
+        self.assertEqual(self.triage_log(), self.not_triaged("second"))
+
+    def test_only_the_owner_declines_what_the_artifact_does_not_call_a_suggestion(self):
+        self.verify("sha1", self.finding("crash", "blocking"), self.finding("both", "blocking"), self.finding("both"))
+        for disposition in ("wontfix", "false_positive"):
+            for summary, sha in (("crash", "sha1"), ("both", "sha1"), ("not in it", "sha1"), ("crash", "no-artifact")):
+                with self.subTest(disposition=disposition, summary=summary, sha=sha):
+                    r = self.record(disposition, summary, sha=sha)
+                    self.assertEqual(r.returncode, 2, r.stdout)
+                    self.assertIn("requires actor 'owner'", r.stderr)
+        self.assertEqual(self.triage_log(), [])
+        self.assertEqual(self.recorded("wontfix", "crash", actor="owner")["severity"], "blocking")
+        self.assertIsNone(self.recorded("wontfix", "not in it", actor="owner")["severity"])
+
+    def test_declining_a_suggestion_does_not_hide_the_same_finding_once_it_is_blocking(self):
+        summaries = ["worker declined", "owner declined", "owner declined as blocking"]
+        self.verify("sha1", self.finding(summaries[0]), self.finding(summaries[1]),
+                    self.finding(summaries[2], "blocking"))
+        self.events()
+        self.recorded("wontfix", summaries[0])
+        self.recorded("false_positive", summaries[1], actor="owner")
+        self.recorded("wontfix", summaries[2], actor="owner")
+
+        self.verify("sha2", *(self.finding(s, "blocking") for s in summaries), self.finding("new one"))
+        [ev] = self.events()
+        self.assertEqual(self.found(ev), (summaries[:2], ["new one"]))
+        self.verify("sha3", self.finding(summaries[2], "blocking"), self.finding("another new one"))
+        [ev] = self.events()
+        self.assertEqual(self.found(ev), ([], ["another new one"]))
+
+    def test_a_suggestion_the_owner_must_decide_is_in_the_report_beside_the_fixed_one(self):
+        self.configure(publish_pr_artifact="true")
+        self.verify("sha1", self.finding("rename it"), self.finding("split the module"))
+        self.recorded("fixed", "rename it")
+        self.recorded("needs_human", "split the module")
+        body = self.reports()[-1]["body"]
+        self.assertIn("| Recorded At | Finding | Severity | Disposition | Actor | Commit | Reason | Target SHA |", body)
+        self.assertIn("| `src/app.py:1` — rename it | suggestion | fixed | worker | pushed |", body)
+        self.assertIn("| `src/app.py:1` — split the module | suggestion | needs_human | worker | - |", body)
+
+    def test_notify_calls_the_owner_only_for_a_blocking_finding(self):
+        self.configure(actions={"verifier": "notify"})
+        self.verify("sha1", self.finding("rename it"))
+        self.assert_quiet()
+        self.verify("sha2", self.finding("rename it"), self.finding("crash", "blocking"))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([r["to"] for r in self.route_all()], ["owner"])
+
+    def test_a_line_the_scripts_cannot_have_written_is_skipped(self):
+        entry = {"schema_version": 1, "recorded_at": "2026-12-14T01:00:00+00:00", "repo": REPO, "pr_number": 1,
+                 "target_sha": "sha1", "artifact": "a.json", "fingerprint": self.fingerprint("x"),
+                 "disposition": "needs_human", "actor": "worker", "reason": "why", "commit_sha": None}
+        with open(os.path.join(self.state, "verifier-triage.jsonl"), "w") as f:
+            for change in ({"severity": "warning"}, {"disposition": "not_triaged"}, {"actor": "precheck"},
+                           {"disposition": "wontfix", "severity": "blocking"}, {}):
+                f.write(json.dumps(dict(entry, **change)) + "\n")
+        self.assertEqual(self.triage_log(), [(self.fingerprint("x"), "needs_human", "worker", None)])
 
 
 if __name__ == "__main__":

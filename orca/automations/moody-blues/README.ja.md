@@ -220,7 +220,7 @@ python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUM
 orca automations edit <id> --enabled
 ```
 
-`--results-to none` で動かすため、エージェントの最終メッセージは誰にも届かず、各実行は `NO_REPLY` で終わる。結果は各ケースの Orca item（`orca bot item list --link <link>` で検索）にだけ書く。`verdict: "fail"` のときは質問と選択肢つきの Needs you にし、`verdict: "pass"` のときはコメントを残して Waiting にする。検証対象がない実行は何も書かない。
+`--results-to none` で動かすため、エージェントの最終メッセージは誰にも届かず、各実行は `NO_REPLY` で終わる。結果は各ケースの Orca item（`orca bot item list --link <link>` で検索）にだけ書く。`verdict: "fail"` のときは質問と選択肢つきの Needs you にし、`verdict: "pass"` のときはコメントを残して Waiting にする（crazy-diamond からの質問など、その item にまだ答えていない別の質問があれば、Needs you のままにする）。検証対象がない実行は何も書かない。
 
 ## テスト
 

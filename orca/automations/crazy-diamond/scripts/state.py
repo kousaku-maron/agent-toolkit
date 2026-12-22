@@ -14,7 +14,8 @@
                                         --artifact <filename> --disposition <d> --actor <a>
                                         --reason <text> [--commit-sha <sha>]
                                         (--fingerprint <hex> | --file <path> --summary <text> [--skill <name>])
-                                                                  appends one verifier triage entry
+                                                                  appends one verifier triage entry, with the
+                                                                  severity the artifact gives the finding
     state.py [--home DIR] list-triage [--repo <OWNER/REPO>] [--pr <N>]
                                                                   lists valid verifier triage entries
     state.py [--home DIR] hold <OWNER/REPO> <target> --for <n>m|h|d
@@ -328,6 +329,8 @@ def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=Non
         "target_sha": opts["--target-sha"],
         "artifact": opts["--artifact"],
         "fingerprint": fingerprint,
+        "severity": crazy_diamond.finding_severity(
+            verifier_artifacts_dir, opts["--repo"], pr_number, opts["--target-sha"], fingerprint),
         "disposition": opts["--disposition"],
         "actor": opts["--actor"],
         "reason": opts["--reason"],
@@ -336,48 +339,16 @@ def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=Non
     try:
         with crazy_diamond.locked(state):
             recorded = crazy_diamond.append_verifier_triage(state.verifier_triage, entry)
-            pr_entries = (
-                [
-                    e for e in crazy_diamond.read_verifier_triage(state.verifier_triage)
-                    if e["repo"] == recorded["repo"] and e["pr_number"] == recorded["pr_number"]
-                ]
-                if publish_enabled else None
-            )
+            entries = crazy_diamond.read_verifier_triage(state.verifier_triage) if publish_enabled else None
     except crazy_diamond.TriageError as e:
         return crazy_diamond.usage_exit(f"invalid triage entry: {e}")
 
     output = dict(recorded)
     if publish_enabled:
-        finding_labels = (
-            crazy_diamond.index_verifier_finding_labels(
-                verifier_artifacts_dir,
-                recorded["repo"],
-                recorded["pr_number"],
-            )
-            if verifier_artifacts_dir
-            else None
-        )
-        markdown = crazy_diamond.render_verification_triage_markdown(
-            recorded["repo"],
-            recorded["pr_number"],
-            pr_entries,
-            finding_labels=finding_labels,
-        )
-        commit_oid = crazy_diamond.select_triage_commit_oid(recorded)
-        try:
-            crazy_diamond.publish_pr_artifact(
-                recorded["repo"],
-                recorded["pr_number"],
-                crazy_diamond.PR_ARTIFACT_IDENTIFIER,
-                markdown,
-                commit_oid=commit_oid,
-            )
-        except crazy_diamond.PrArtifactError as e:
-            print(f"warning: failed to publish PR artifact: {e}", file=sys.stderr)
-            output["pr_artifact_published"] = False
-            output["pr_artifact_error"] = str(e)
-        else:
-            output["pr_artifact_published"] = True
+        error = crazy_diamond.publish_verification_triage(entries, recorded, verifier_artifacts_dir)
+        output["pr_artifact_published"] = error is None
+        if error is not None:
+            output["pr_artifact_error"] = error
     return emit(output)
 
 

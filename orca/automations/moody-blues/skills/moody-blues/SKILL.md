@@ -22,6 +22,7 @@ The Automation runs with `--results-to none`, so your final message reaches no o
 - **One item per case, found by its link.** A PR's item links the PR's URL; a precheck stop's item links `$PWD/state/moody-blues/stop.json`; a missing-skills item links `$PWD/state/moody-blues/missing_skills.json`. Run `orca bot item list --link <link>` first and reuse the open item it prints. Only when it prints none, run `orca bot item add --title '<title>' --done-means '<what closes it>' --link <link>`.
 - **The owner must check or decide something:** `orca bot item set <n> --status needs-you --comment '<what happened, with URLs>' --ask '<one question>?' --option '<choice>' --option '<choice>'`.
 - **The owner only needs to read it** (a `pass` verdict): `orca bot item comment <n> --text '<text>'`, with no Needs you.
+- **An unanswered question must survive.** crazy-diamond asks the owner about a PR on the same item. Before you park an item or ask something new on it, read it with `orca bot item show <n>`. While a question to the owner on it is unanswered, do not park it: only comment, and keep it (or set it back to) Needs you. A new `--ask` replaces every unanswered one, so repeat the open questions, with their options, in the same `set`. Only your own question about proven defects counts as settled without an answer, once a later head of the PR gets any verdict: do not repeat it, and ask about the new head's defects if that verdict is `fail`.
 - Write item text in the language the bot's own rules set. Do not count or report repeated failures; Orca's watch-health covers them.
 - A PR's item stays open while the PR is open. Park it with `orca bot item set <n> --status waiting --note 'Verified <PR key> at <head_sha>; the precheck watches for a new commit'`.
 - Close a stop's item or a missing-skills item with `orca bot item done <n>` once the cause is resolved.
@@ -117,7 +118,7 @@ Every verification worker must obey all of these rules:
 After `write-artifact` succeeds (or exits `3` because an artifact for that `head_sha` already exists):
 
 - If the final normalized artifact has `"verdict": "fail"`: set the PR's item to Needs you with the proven blocking findings and the PR URL, asking how to proceed with the proven defects (`--status needs-you --ask '<one question>?' --option 'Fix them' --option 'Accept as-is'`).
-- If the final normalized artifact has `"verdict": "pass"`: comment on the PR's item with the skills run, any `suggestion` findings, and the saved artifact path (`orca bot item comment <n> --text '...'`), then park it as Waiting.
+- If the final normalized artifact has `"verdict": "pass"`: comment on the PR's item with the skills run, any `suggestion` findings, and the saved artifact path (`orca bot item comment <n> --text '...'`), then park it as Waiting, unless a question to the owner on it is still unanswered (see "Telling the owner").
 
 ## 4. Finish
 
