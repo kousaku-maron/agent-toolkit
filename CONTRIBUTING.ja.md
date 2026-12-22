@@ -27,11 +27,12 @@
 | PR が変えるもの | 実行するもの | Bash 3.2 |
 |---|---|---|
 | `orca/automations/<Bot>/` | その Bot のテスト、`orca/automations/tests/`、`orca/lib/tests/`、その Bot を使うもののテスト | 飛ばす |
+| `orca/automations/tests/` | そのテスト、`orca/lib/tests/`、プラグインのテスト（プラグインはすべてを使っているとみなすため） | 飛ばす |
 | `orca/lib/` のモジュールかパッケージ | `orca/lib/tests/` と、それを使うもののテスト | 飛ばす |
 | `orca/plugins/<プラグイン>/` | そのプラグインのテストと、それを使うもののテスト | 飛ばす |
 | `orca/README.md`、`orca/README.ja.md` | `dev/check-repo.sh` だけ | 飛ばす |
 | `orca/lib/` のファイルの削除か名前の変更、Bot かプラグインの削除、`orca/` の下のそれ以外 | `orca/` の下のすべてのテスト | 飛ばす |
-| `orca/` の下のファイルの削除か名前の変更（すべて） | 上の行のテストと `plugins/mstack/tests/test-add-formal-verification-oracle.sh` | 飛ばす |
+| `orca/` の下のファイルの削除か名前の変更（すべて） | 上の行のテストと、書かれたファイルがあるかを確かめる `plugins/mstack/tests/test-add-formal-verification-oracle.sh` と `dev/test-auto-merge.sh` | 飛ばす |
 | `.agents/skills/` または `.claude/skills/` のプロジェクトのスキル | 名前の先頭が Bot の名前なら（`harvest-status-writes` など）その Bot のテストと、`plugins/mstack/tests/test-add-formal-verification-oracle.sh` | 飛ばす |
 | `overlays/pstack-out-of-tree/` | そのテスト | Markdown 以外なら実行する |
 | `plugins/mstack/` | そのテストと `dev/test-marketplace.sh` | Markdown 以外なら実行する |
@@ -46,6 +47,7 @@ Bot、プラグイン、`orca/lib/` のモジュールを何が使っている�
 - 実行時に組み立てた名前のうち、このファイルの `COMPUTED` にある目印がないもの
 - フォルダの一覧を取り、見つけたファイルを読むもの
 - Markdown にだけ出てくる名前
+- シンボリックリンクを通した使い方と、名前にタブ、引用符、バックスラッシュを含むファイルの中の使い方
 
 こうして漏れたテストも、`main` への push と毎日の定期実行では動きます。選ばれたテストごとの理由は、`./dev/select-tests.sh --branch --why` で確認できます。
 

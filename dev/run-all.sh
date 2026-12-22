@@ -141,6 +141,8 @@ fi
 run_units() {
   local jobs="$1" lines="$2" status cost t part i=0 failed=""
   status="$(mktemp -d)"
+  # Background workers ignore Ctrl-C, but claim nothing once <status> is gone.
+  trap 'rm -rf "$status"; exit 130' INT TERM
   while [[ "$i" -lt "$jobs" ]]; do
     i=$((i + 1))
     work "$status" <<<"$lines" &

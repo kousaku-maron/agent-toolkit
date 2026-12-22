@@ -36,7 +36,7 @@ REPO="$SANDBOX/repo"
 mkdir -p "$REPO/dev/lib"
 cp "$ROOT/dev/run-all.sh" "$ROOT/dev/select-tests.sh" "$REPO/dev/"
 cp "$ROOT/dev/lib/repo-files.sh" "$ROOT/dev/lib/orca-users.awk" "$REPO/dev/lib/"
-for t in dev/check-repo.sh dev/test-check-repo.sh dev/test-marketplace.sh \
+for t in dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh \
   orca/lib/tests/test-lib.sh \
   orca/automations/tests/test-owner-contact.sh \
   orca/automations/bot-a/tests/test-bot-a.sh \
@@ -49,8 +49,8 @@ for t in dev/check-repo.sh dev/test-check-repo.sh dev/test-marketplace.sh \
   printf '#!/usr/bin/env bash\n' > "$REPO/$t"
   chmod +x "$REPO/$t"
 done
-ALL="dev/check-repo.sh dev/test-check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh orca/plugins/panel/tests/test-panel.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
-MAC_ALL="dev/check-repo.sh dev/test-check-repo.sh dev/test-marketplace.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
+ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh orca/plugins/panel/tests/test-panel.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
+MAC_ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
 # A shell script known only by its shebang, outside orca/.
 mkdir -p "$REPO/.agents/skills/s"
 printf '#!/bin/sh\necho run\n' > "$REPO/.agents/skills/s/run"
@@ -121,8 +121,8 @@ changed() {
 
 BOT_A="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh"
 ORCA="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh orca/plugins/panel/tests/test-panel.sh"
-# Every test under orca/, and the one that checks the orca/ files its skill names.
-ORCA_GONE="$ORCA plugins/mstack/tests/test-add-formal-verification-oracle.sh"
+# Every test under orca/, and the two that check that orca/ files exist.
+ORCA_GONE="dev/check-repo.sh dev/test-auto-merge.sh ${ORCA#* } plugins/mstack/tests/test-add-formal-verification-oracle.sh"
 MSTACK="dev/check-repo.sh dev/test-marketplace.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
 FRAMEWORK="dev/check-repo.sh overlays/pstack-out-of-tree/tests/test-framework.sh"
 
@@ -141,15 +141,20 @@ changed "a module named only in comments, Markdown, and longer words: orca/lib" 
 changed "orca/lib/tests/: itself" "dev/check-repo.sh orca/lib/tests/test-lib.sh" "" orca/lib/tests/test_lib.py
 changed "a plugin: its tests and those that name it" \
   "dev/check-repo.sh orca/automations/tests/test-owner-contact.sh orca/plugins/panel/tests/test-panel.sh" "" orca/plugins/panel/panel.js
+file orca/plugins/panel/src/tests/test-deep.sh '#!/usr/bin/env bash'
+changed "an entry point deeper in a plugin: itself too" \
+  "dev/check-repo.sh orca/automations/tests/test-owner-contact.sh orca/plugins/panel/src/tests/test-deep.sh orca/plugins/panel/tests/test-panel.sh" "" \
+  orca/plugins/panel/src/tests/test-deep.sh
+rm -r "$REPO/orca/plugins/panel/src"
 changed "the orca/ README: dev/check-repo.sh" dev/check-repo.sh "" orca/README.md orca/README.ja.md
 changed "a data file in orca/lib/: every orca/ test" "$ORCA" "" orca/lib/data.json
-changed "a deleted module: every orca/ test and the oracle skill's" "$ORCA_GONE" "" orca/lib/gone.py
-changed "a deleted file of a package: every orca/ test and the oracle skill's" "$ORCA_GONE" "" orca/lib/pkg/gone.py
-changed "a renamed module: every orca/ test and the oracle skill's" "$ORCA_GONE" "" orca/lib/gone.py orca/lib/lone.py
-changed "a deleted file of a bot: as another file of that bot, and the oracle skill's tests" \
-  "$BOT_A plugins/mstack/tests/test-add-formal-verification-oracle.sh" "" orca/automations/bot-a/scripts/gone.py
-changed "a deleted bot: every orca/ test and the oracle skill's" "$ORCA_GONE" "" orca/automations/bot-gone/scripts/run.py
-changed "a file of no bot, module, or plugin: every orca/ test and, deleted, the oracle skill's" "$ORCA_GONE" "" orca/automations/notes.txt
+changed "a deleted module: every orca/ test and the two that check that files exist" "$ORCA_GONE" "" orca/lib/gone.py
+changed "a deleted file of a package: every orca/ test and the two that check that files exist" "$ORCA_GONE" "" orca/lib/pkg/gone.py
+changed "a renamed module: every orca/ test and the two that check that files exist" "$ORCA_GONE" "" orca/lib/gone.py orca/lib/lone.py
+changed "a deleted file of a bot: as another file of that bot, and the two that check that files exist" \
+  "dev/check-repo.sh dev/test-auto-merge.sh ${BOT_A#* } plugins/mstack/tests/test-add-formal-verification-oracle.sh" "" orca/automations/bot-a/scripts/gone.py
+changed "a deleted bot: every orca/ test and the two that check that files exist" "$ORCA_GONE" "" orca/automations/bot-gone/scripts/run.py
+changed "a file of no bot, module, or plugin: every orca/ test and, deleted, those two" "$ORCA_GONE" "" orca/automations/notes.txt
 
 PANEL=orca/plugins/panel/
 panel_reason() { echo "${1:-orca/lib/lone.py}" | "$REPO/dev/select-tests.sh" --changed --why | sed -n "s|^${PANEL}tests/test-panel.sh$(printf '\t')||p"; }
@@ -216,7 +221,7 @@ changed "a shell script in a bot's project skill: those tests, and Bash 3.2 with
 changed "a shell script known by its shebang: Bash 3.2 too" \
   "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" \
   "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" .agents/skills/s/run
-UBUNTU_SHARDS=4 BASH32_SHARDS=3 MACOS_SHARDS=2
+UBUNTU_SHARDS=5 BASH32_SHARDS=3 MACOS_SHARDS=2
 for path in dev/run-all.sh .github/workflows/check.yml vscode-extensions/other/a newfolder/a; do
   changed "$path: everything, and Bash 3.2 without orca/'s tests" "$ALL" "$MAC_ALL" orca/lib/lone.py "$path"
 done
@@ -231,11 +236,11 @@ changed "no change: dev/check-repo.sh, ubuntu only" dev/check-repo.sh ""
 
 # --ubuntu-shard <k>: what the k-th ubuntu job runs.
 shard_of() { printf '%s\n' "$2" | "$REPO/dev/select-tests.sh" --changed --ubuntu-shard "$1"; }
-for k in 1 2 3 4; do
-  check "everything, ubuntu job $k of the 4 shards: its shard, with shellcheck for its part of dev/test-check-repo.sh" \
-    "$(printf 'shard=%s\ntests=%s\nneeds_shellcheck=yes' "$k/4" "$ALL")" "$(shard_of "$k" newfolder/a)"
+for k in 1 2 3 4 5; do
+  check "everything, ubuntu job $k of the 5 shards: its shard, with shellcheck for dev/check-repo.sh or its part of dev/test-check-repo.sh" \
+    "$(printf 'shard=%s\ntests=%s\nneeds_shellcheck=yes' "$k/5" "$ALL")" "$(shard_of "$k" newfolder/a)"
 done
-check "everything, ubuntu job 5: nothing to run" "$(printf 'shard=\ntests=%s\nneeds_shellcheck=no' "$ALL")" "$(shard_of 5 newfolder/a)"
+check "everything, ubuntu job 6: nothing to run" "$(printf 'shard=\ntests=%s\nneeds_shellcheck=no' "$ALL")" "$(shard_of 6 newfolder/a)"
 check "one bot, ubuntu job 1: the one shard, with shellcheck for dev/check-repo.sh" \
   "$(printf 'shard=1/1\ntests=%s\nneeds_shellcheck=yes' "$BOT_A")" "$(shard_of 1 orca/automations/bot-a/README.md)"
 check "one bot, ubuntu job 2: nothing to run" "$(printf 'shard=\ntests=%s\nneeds_shellcheck=no' "$BOT_A")" "$(shard_of 2 orca/automations/bot-a/README.md)"
@@ -280,7 +285,7 @@ check "a pull request run reads the old name of a rename too" "$(outputs "$ORCA_
 # --branch: what the branch, the index, and the work tree change since the
 # branch left origin/main.
 branch() { "$REPO/dev/select-tests.sh" --branch; }
-UBUNTU_SHARDS=4 BASH32_SHARDS=3
+UBUNTU_SHARDS=5 BASH32_SHARDS=3
 check "--branch without origin/main: everything" "$(outputs "$ALL" "$MAC_ALL")" "$(branch 2> "$SANDBOX/err")"
 check "--branch without origin/main says why" yes "$(grep -q "no commit shared with origin/main" "$SANDBOX/err" && echo yes || echo no)"
 unset UBUNTU_SHARDS BASH32_SHARDS

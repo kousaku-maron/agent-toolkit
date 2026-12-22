@@ -177,6 +177,16 @@ rc=0; "$REPO/dev/run-all.sh" --changed > "$SANDBOX/out" 2>&1 || rc=$?
 check "--changed fails when an entry point fails" 1 "$rc"
 check "--changed names the failed entry point" yes "$(grep -q "run-all: failed: orca/automations/aerosmith/tests/test-aerosmith.sh (" "$SANDBOX/out" && echo yes || echo no)"
 rm -f "$FAILS"/*
+
+: > "$RAN"
+CPUS=2 HOLD=1 "$REPO/dev/run-all.sh" --parallel > /dev/null 2>&1 &
+run=$!
+while [[ ! -s "$RAN" ]]; do sleep 0.1; done
+kill -TERM "$run"
+rc=0; wait "$run" || rc=$?
+sleep 2
+check "an interrupted run starts no more entry points" "130 1" "$rc $(grep -c . "$RAN")"
+
 git -C "$REPO" update-ref -d refs/remotes/origin/main
 : > "$RAN"
 : > "$PEAK"

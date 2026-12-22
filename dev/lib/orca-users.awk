@@ -32,8 +32,7 @@ function stem(path) {
 }
 
 function tests_of(unit) {
-  if (unit ~ /^orca\/lib\//) return "orca/lib/tests/"
-  return unit ~ /\/tests$/ ? unit "/" : unit "/tests/"
+  return unit ~ /^orca\/lib\// ? "orca/lib/" : unit "/"
 }
 
 # add_names <path> <unit>: the names other units call <unit> by.
@@ -117,8 +116,11 @@ END {
     path = changed[i]
     unit = unit_of(path)
     reason = ((path in exists) ? "changed " : "deleted ") path
-    # It checks that the orca/ files its skill names exist.
-    if (!(path in exists)) print "plugins/mstack/tests/test-add-formal-verification-oracle.sh\t" reason
+    # These check that the orca/ files a skill and the auto-merge gate name exist.
+    if (!(path in exists)) {
+      print "plugins/mstack/tests/test-add-formal-verification-oracle.sh\t" reason
+      print "dev/test-auto-merge.sh\t" reason
+    }
     # No test reads these.
     if (path ~ /^orca\/README(\.ja)?\.md$/) continue
     if (!(unit in known) || (path ~ /^orca\/lib\// && !(path in exists))) {

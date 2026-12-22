@@ -27,11 +27,12 @@ This runs the checks in `dev/`, the tests that span the repository in `dev/test-
 | A pull request that changes | Runs | Bash 3.2 |
 |---|---|---|
 | `orca/automations/<bot>/` | that bot's tests, `orca/automations/tests/`, `orca/lib/tests/`, and the tests of what uses the bot | skipped |
+| `orca/automations/tests/` | its tests, `orca/lib/tests/`, and the tests of the plugins, which count as using everything | skipped |
 | a module or package in `orca/lib/` | `orca/lib/tests/` and the tests of what uses it | skipped |
 | `orca/plugins/<plugin>/` | that plugin's tests and the tests of what uses it | skipped |
 | `orca/README.md`, `orca/README.ja.md` | `dev/check-repo.sh` only | skipped |
 | a deleted or renamed file in `orca/lib/`, a deleted bot or plugin, or anything else under `orca/` | every test under `orca/` | skipped |
-| any deleted or renamed file under `orca/` | the tests above and `plugins/mstack/tests/test-add-formal-verification-oracle.sh` | skipped |
+| any deleted or renamed file under `orca/` | the tests above, `plugins/mstack/tests/test-add-formal-verification-oracle.sh`, and `dev/test-auto-merge.sh`, which check that the files they name exist | skipped |
 | a project skill in `.agents/skills/` or `.claude/skills/` | the tests of the bot its name starts with, as `harvest-status-writes` does, and `plugins/mstack/tests/test-add-formal-verification-oracle.sh` | skipped |
 | `overlays/pstack-out-of-tree/` | its tests | runs, except for Markdown |
 | `plugins/mstack/` | its tests and `dev/test-marketplace.sh` | runs, except for Markdown |
@@ -46,6 +47,7 @@ This runs the checks in `dev/`, the tests that span the repository in `dev/test-
 - a name built at run time without one of the signs that `COMPUTED` in that file lists
 - a file that lists a folder and reads what it finds
 - a name that is only in Markdown
+- a use through a symlink, or in a file whose name has a tab, a quote, or a backslash
 
 A test missed that way still runs on the push to `main` and in the daily run. To see the reason for each picked test, run `./dev/select-tests.sh --branch --why`.
 
