@@ -914,12 +914,17 @@ def read_jsonl(path, what, parse):
 
 
 def append_jsonl(path, entries):
-    """Appends the entries as JSONL lines in one flushed, fsynced write."""
+    """Appends the entries as JSONL lines in one flushed, fsynced write. A line a crash cut off stays a line of
+    its own, so it does not swallow the first entry."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     text = "".join(json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
                    for entry in entries)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(text)
+    with open(path, "ab+") as f:
+        if f.tell():
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                text = "\n" + text
+        f.write(text.encode("utf-8"))
         f.flush()
         os.fsync(f.fileno())
 

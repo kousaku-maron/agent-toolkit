@@ -1291,7 +1291,7 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertIn("- 使った検証: interrogate（壊れる条件を探す検証）、thermos（コード全体の厳しいレビュー）", body)
         self.assertIn(r"| Retries \| backoff<br>per call | 3 \| 5 | Upstream<br>limit |", body)
         self.assertIn("場所: `src/a|b.py:12`", body)
-        self.assertIn("POST /x -> 500\nboom", body)
+        self.assertIn("> POST /x -> 500\n> boom", body)
         self.assertIn("場所: `src/c.py`\n", body)
         self.assertIn("### F1. Bad | summary", body)
         self.assertIn("- **関係する決めごと**: Retries | backoff", body)

@@ -455,7 +455,7 @@ def needs_you(state, args, verifier_artifacts_dir):
         return crazy_diamond.usage_exit(f"cannot write --comment-file: {e}")
     orca_args = ["--comment-file", path]
     for question in questions:
-        orca_args += ["--ask", question["ask"]]
+        orca_args += ["--ask", verification_text.ask_line(question)]
         for index in range(len(question["options"])):
             orca_args += ["--option", verification_text.option_label(question, index)]
         orca_args += ["--recommended", str(verification_text.recommended_index(question) + 1)]

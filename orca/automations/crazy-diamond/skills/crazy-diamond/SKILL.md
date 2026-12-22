@@ -89,7 +89,14 @@ These rules hold for every action:
 
 `triage_comments`: skip a comment that is already resolved or already has a reply after it, and report which you skipped. Sort each finding in each other comment into "act" (bugs, typos, missing tests, rule mismatches: small and easy to revert) or "wait" (direction, design, scope, or anything ambiguous). Fix the "act" findings and push. Then reply as "Replies" says. If you pushed a commit, then follow "Propagating to stacked PRs".
 
-`fix_verifier`: if the event's `detail.sha` is not the commit the PR's head branch is at now (`head_sha`, or your own last push when the event reached you while you were working), change nothing and report that. Otherwise read `<bot home>/<detail.artifact>` and every finding in `detail.blocking` and `detail.suggestions` (`fingerprint`, `file`, `line`, `summary`, `failure_path`). Ignore the artifact's other findings; they are already triaged. Then run `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> list-questions --repo <repo> --pr <number>`. When the owner already answered a question about the same problem, act on that answer instead of asking again. Decide each finding as below, fix all you decided to fix together, run the relevant checks, and push once to the PR's head branch (never post a PR comment for verifier findings and never force-push). Do not wait for the owner's answer to push the fixes. If you pushed a commit, follow "Propagating to stacked PRs".
+`fix_verifier`: if the event's `detail.sha` is not the commit the PR's head branch is at now (`head_sha`, or your own last push when the event reached you while you were working), change nothing and report that. Otherwise read `<bot home>/<detail.artifact>` and every finding in `detail.blocking` and `detail.suggestions` (`fingerprint`, `file`, `line`, `summary`, `failure_path`). Ignore the artifact's other findings; they are already triaged. Then run `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> list-questions --repo <repo> --pr <number>`. Use what it prints:
+
+- The owner answered a question about the same problem with a change: make that change instead of asking again.
+- The owner declined the same problem, and the verifier now words it differently: decline a suggestion, naming that answer in the reason. Ask again about a `blocking` finding, and name that answer in the question.
+- A question is `open` and its findings are in this event: ask it again in this round, with every one of its findings that is still there, so that the new question replaces it.
+- A question is `open` and its subject is gone, because the code it asks about was fixed or removed: close it with `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> answer-question --repo <repo> --pr <number> --question <id> --answer '<what made it needless>'`.
+
+Then handle the findings. Decide each finding as below, fix all you decided to fix together, run the relevant checks, and push once to the PR's head branch (never post a PR comment for verifier findings and never force-push). Do not wait for the owner's answer to push the fixes. If you pushed a commit, follow "Propagating to stacked PRs".
 
 - **A `blocking` finding** is a proven defect. Fix it when that needs no design or spec decision, and record `fixed`. Do not change code for one that needs a design or spec decision, looks like a false positive, or should be skipped. Only the owner may decline it, so ask with a question.
 - **A suggestion** is not proven, and you decide it. Check it against the code yourself, then do exactly one of these:
@@ -143,7 +150,7 @@ The owner decides from the question alone, often without having read the PR. Wri
 
 The owner first sees `ask`, `premise`, the examples after the first, the production impact from the artifact, `common_spec`, the options table, and `recommend_reason`. The rest is folded below. `record-round` refuses a question whose visible part is longer than 2,000 characters, so keep the steps short and move what the choice does not need to `background` or `details`.
 
-- **`ask`** is the decision in words the owner uses, under 140 characters, with no function or column names.
+- **`ask`** is the decision in words the owner uses, at most 132 characters, with no function or column names.
 - **`premise`** holds one or two lines without which the options cannot be read.
 - **`examples`** are timelines with real times or dates. The first is the normal behavior, with every number the question uses in it, so that the reader sees how they relate. The others show the problem. Give the condition that separates two examples that look alike. Each fingerprint goes in one example only, the one that shows it best; another example of the same finding takes `[]`.
 - **Numbers** come with how they were derived. Name in `decision_ids` every rule the question touches.
@@ -231,7 +238,7 @@ When the report names a question, or `python3 S/state.py list-questions --repo <
 python3 S/state.py needs-you --repo <OWNER/REPO> --pr <N> --comment-file <file>
 ```
 
-It writes the text of all of the PR's open questions to the file and prints `orca_args`. Put the worker's report on the item first with `orca bot item comment`, then run `orca bot item set <item> --status needs-you` followed by `orca_args` as they are. Do not rewrite or shorten the text. When other questions to the owner are unanswered on the item (from moody-blues, or about drafted replies), add their `--ask` and `--option` after `orca_args` in the same command.
+It writes the text of all of the PR's open questions to the file and prints `orca_args`. Put the worker's report on the item first with `orca bot item comment`, then run `orca bot item set <item> --status needs-you` followed by `orca_args` as they are. Do not rewrite or shorten the text. When other questions to the owner are unanswered on the item (from moody-blues, or about drafted replies), add their `--ask` and `--option` after `orca_args` in the same command. Orca takes five `--ask` in one command, and `orca_args` holds up to four, so join the others into one when you have more.
 
 When the owner answers, record it before you act on it:
 

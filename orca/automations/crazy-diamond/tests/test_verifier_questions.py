@@ -186,7 +186,7 @@ class QuestionTests(base.BotHome):
             ({"ask": "  "}, "questions[0].ask"),
             ({"ask": "どうする\nか？"}, "one line"),
             ({"ask": "決めてください。"}, "question mark"),
-            ({"ask": "あ" * 139 + "？"}, "under 140 characters, got 140"),
+            ({"ask": "あ" * 132 + "？"}, "under 133 characters, got 133"),
             ({"premise": []}, "questions[0].premise"),
             ({"premise": ["a", "b", "c"]}, "questions[0].premise"),
             ({"premise": [" "]}, "questions[0].premise[0]"),
@@ -225,7 +225,7 @@ class QuestionTests(base.BotHome):
         self.assertEqual(self.logs(), [None, None])
 
         # The same text folded away is fine, and so is the longest ask and label.
-        self.round([{**good, "ask": "あ" * 138 + "?", "background": ["あ" * 2000], "decision_ids": ["D1"],
+        self.round([{**good, "ask": "あ" * 131 + "?", "background": ["あ" * 2000], "decision_ids": ["D1"],
                      **options(label="あ" * 147)}], [record(RENAME)])
 
     def test_the_visible_limit_counts_the_question_and_not_what_the_artifact_says(self):
@@ -293,18 +293,41 @@ class QuestionTests(base.BotHome):
         self.assertEqual(self.logs(), before)
         self.assertEqual(len(self.reports()), published)
 
-    def test_a_sixth_open_question_is_refused(self):
-        summaries = [f"相談 {i}" for i in range(6)]
+    def test_a_fifth_open_question_is_refused_until_one_is_closed(self):
+        summaries = [f"相談 {i}" for i in range(5)]
         self.verify(SHA1, *((s, "suggestion") for s in summaries))
-        self.assertIn("6 open questions", self.round([question(s) for s in summaries], code=2).stderr)
+        self.assertIn("5 open questions", self.round([question(s) for s in summaries], code=2).stderr)
         self.assertEqual(self.logs(), [None, None])
-        self.round([question(s) for s in summaries[:5]], not_landed=[fp(summaries[5])])
+        self.round([question(s) for s in summaries[:4]], not_landed=[fp(summaries[4])])
         before = self.logs()
-        self.assertIn("merge the questions", self.round([question(summaries[5])], code=2).stderr)
+        self.assertIn("answer-question --answer, or merge the new ones: Q1, Q2, Q3, Q4, Q5",
+                      self.round([question(summaries[4])], code=2).stderr)
         self.assertEqual(self.logs(), before)
-        self.answer("Q2", "--option", "A")
-        self.assertEqual(json.loads(self.round([question(summaries[5])]).stdout)["questions"], ["Q6"])
-        self.assertEqual(len(self.needs_you()[0]["questions"]), 5)
+        self.answer("Q2", "--answer", "聞いていたコードがなくなった")
+        self.assertEqual(json.loads(self.round([question(summaries[4])]).stdout)["questions"], ["Q5"])
+        self.assertEqual(self.needs_you()[0]["questions"], ["Q1", "Q3", "Q4", "Q5"])
+
+    def test_a_comment_over_the_orca_limit_drops_the_background(self):
+        self.verify(SHA1, (CRASH, "blocking"), (SPLIT, "suggestion"), spec=SPEC)
+        self.round([question(CRASH, background=["あ" * 5000]), question(SPLIT, details=["い" * 5000])])
+        comment = self.needs_you()[1]
+        self.assertLessEqual(len(comment), 8000)
+        self.assertNotIn("<details>", comment)
+        self.assertEqual(comment.count("おすすめは B"), 2)
+
+    def test_two_questions_in_the_same_words_reach_orca_as_distinct_asks(self):
+        self.verify(SHA1, (CRASH, "blocking"), (SPLIT, "suggestion"))
+        self.round([question(CRASH), question(SPLIT)])
+        args = self.needs_you()[0]["orca_args"]
+        self.assertEqual(len({b for a, b in zip(args, args[1:]) if a == "--ask"}), 2)
+
+    def test_a_line_cut_off_by_a_crash_does_not_swallow_the_next_question(self):
+        self.verify(SHA1, (CRASH, "blocking"))
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, "verifier-questions.jsonl"), "w", encoding="utf-8") as f:
+            f.write('{"kind": "asked", "re')
+        self.round([question(CRASH)])
+        self.assertEqual(self.states(), {"Q1": "open"})
 
     def test_a_dry_run_prints_the_question_and_writes_nothing(self):
         self.verify(SHA1, (CRASH, "blocking"), (RENAME, "suggestion"), spec=SPEC)
@@ -337,8 +360,8 @@ class QuestionTests(base.BotHome):
         labels = ["--option", "A. ボタンを押せなくする", "--option", "B. 理由を画面に出す", "--recommended", "2"]
         self.assertEqual(out, {"questions": ["Q1", "Q2"], "orca_args": [
             "--comment-file", os.path.join(self.home, "comment.md"),
-            "--ask", "空のカートの注文は、どう断りますか？", *labels,
-            "--ask", "計算を 1 か所にまとめますか?", *labels,
+            "--ask", "Q1. 空のカートの注文は、どう断りますか？", *labels,
+            "--ask", "Q2. 計算を 1 か所にまとめますか?", *labels,
         ]})
         parts = ["Q1. 空のカートの注文は", SPEC["purpose"], "空のカートでは注文できない", "エラー画面になる", "まだ公開していない。",
                  "A. ボタンを押せなくする", "おすすめは B", "<details>", "商品が 1 つあるカート", "折りたたむ背景",
@@ -454,7 +477,7 @@ class QuestionTests(base.BotHome):
         def row():
             return next(line for line in self.reports()[-1]["body"].splitlines() if line.startswith(answered))
 
-        self.assertTrue(row().endswith("| 対応中 |"), row())
+        self.assertTrue(row().endswith("| 結果の記録はまだない |"), row())
         self.verify(SHA2, (CRASH, "blocking"))
         self.round([question(CRASH, ask="もう一度聞きます。どう断りますか？")], sha=SHA2)
         self.assertTrue(row().endswith("| 聞き直し中 |"), row())

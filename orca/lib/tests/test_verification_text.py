@@ -90,7 +90,7 @@ class VerificationReportTests(unittest.TestCase):
         self.assertIn("### F1. stops halfway\n", report)
         self.assertIn("- **いつ起きるか**: an empty line\n", report)
         self.assertEqual(report.count("<details>"), report.count("</details>"))
-        self.assertIn("boom()\n```\n\n</details>", report)
+        self.assertIn("> ```python\n> boom()\n\n</details>", report)
 
     def test_history_cells_are_escaped(self):
         current = artifact()

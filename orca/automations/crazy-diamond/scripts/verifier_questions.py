@@ -15,10 +15,11 @@ from crazy_diamond import NEEDS_HUMAN, NOT_TRIAGED, TriageError
 ASKED, ANSWERED_LINE = "asked", "answered"
 OPEN, ANSWERED, SETTLED = "open", "answered", "settled"
 
-MAX_ASK = 139                # orca bot item set --ask: under 140
+MAX_ASK = 132                # orca bot item set --ask: under 140, with the id in front ("Q12. ")
 MAX_OPTION_LABEL = 150       # orca bot item set --option, with the letter
 MAX_OPTIONS = 8
-MAX_OPEN_QUESTIONS = 5       # one orca bot item set holds this many --ask
+MAX_OPEN_QUESTIONS = 4       # one orca bot item set holds 5 --ask, and another automation may need one
+MAX_COMMENT = 8000           # orca bot item set --comment-file, when it has an --ask
 MAX_QUESTION_VISIBLE = 2000  # what the owner reads of one question before unfolding anything
 
 LINE_KEYS = ("schema_version", "type", "recorded_at", "repo", "pr_number", "id")
@@ -245,8 +246,12 @@ def open_questions(questions, repo, pr_number):
 
 
 def render_needs_you(artifacts_dir, repo, pr_number, questions):
-    return verification_text.render_needs_you(
-        repo, pr_number, [(q, crazy_diamond.question_context(artifacts_dir, q)) for q in questions])
+    """The comment for these questions. It leaves out the folded background when Orca would refuse the length."""
+    with_context = [(q, crazy_diamond.question_context(artifacts_dir, q)) for q in questions]
+    comment = verification_text.render_needs_you(repo, pr_number, with_context)
+    if len(comment) > MAX_COMMENT:
+        comment = verification_text.render_needs_you(repo, pr_number, with_context, background=False)
+    return comment
 
 
 # ---------------------------------------------------------------- one worker's round
@@ -335,7 +340,10 @@ def plan_round(raw, artifacts_dir, repo, pr_number, target_sha, lines, entries):
             raise TriageError(f"record of {record['fingerprint']}: {e}") from None
 
     still_open = open_questions(fold(lines + asked, entries + new_entries), repo, pr_number)
-    if len(still_open) > MAX_OPEN_QUESTIONS:
-        raise TriageError(f"{repo}#{pr_number} would have {len(still_open)} open questions, and one Orca ask holds "
-                          f"{MAX_OPEN_QUESTIONS}; merge the questions")
+    length = len(render_needs_you(artifacts_dir, repo, pr_number, still_open))
+    if asked and (len(still_open) > MAX_OPEN_QUESTIONS or length > MAX_COMMENT):
+        raise TriageError(f"{repo}#{pr_number} would have {len(still_open)} open questions in {length} characters, and "
+                          f"the limits are {MAX_OPEN_QUESTIONS} and {MAX_COMMENT}; close each one whose subject is gone "
+                          "with answer-question --answer, or merge the new ones: "
+                          f"{', '.join(q['id'] for q in still_open)}")
     return asked, new_entries

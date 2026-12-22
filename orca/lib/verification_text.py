@@ -41,15 +41,14 @@ _ACTOR = {"worker": "worker", "owner": "オーナー", "precheck": "precheck"}
 
 _DETAILS_RE = re.compile(r"<details>.*?</details>", re.S)
 _LINK_URL_RE = re.compile(r"\]\(https?://[^)\s]*\)")
-_FOLD_TAG_RE = re.compile(r"<(?=/?(?:details|summary)\b)", re.I)
-_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})", re.M)
+_BLOCK_TAG_RE = re.compile(r"<(?=!--|/?(?:details|summary|pre|script|style|textarea)\b)", re.I)
 
 
 # ---------------------------------------------------------------- Markdown parts
 
 def _safe(text):
-    """Text that cannot open or close a fold of the report."""
-    return _FOLD_TAG_RE.sub("&lt;", str(text))
+    """Text that cannot open or close an HTML block of the report, such as a fold."""
+    return _BLOCK_TAG_RE.sub("&lt;", str(text))
 
 
 def _line(text):
@@ -57,15 +56,9 @@ def _line(text):
     return " ".join(_safe(text).split())
 
 
-def _block(text):
-    """Markdown the verifier wrote, with a code fence it left open closed."""
-    text, fence = _safe(text), None
-    for mark in _FENCE_RE.findall(text):
-        if fence is None:
-            fence = mark
-        elif mark[0] == fence[0] and len(mark) >= len(fence):
-            fence = None
-    return f"{text}\n{fence}" if fence else text
+def _quote(text):
+    """Markdown the verifier wrote, in a quote, which ends whatever block the text leaves open."""
+    return [f"> {line}".rstrip() for line in _safe(text).splitlines()]
 
 
 def _table(head, rows):
@@ -140,7 +133,7 @@ def _result_line(artifact, has_past):
 
 
 def _spec_lines(spec):
-    lines = ["## この PR の仕様", "", _block(spec["purpose"]), ""]
+    lines = ["## この PR の仕様", "", _line(spec["purpose"]), ""]
     if spec["flow"]:
         lines += ["### 全体の流れ", "", *_step_table(spec["flow"])]
     undecided = [d for d in spec["decisions"] if d["source"]["kind"] in UNDECIDED_KINDS]
@@ -170,10 +163,10 @@ def _finding_lines(finding, decisions):
     related = [decisions[i] for i in finding["decision_ids"]]
     if related:
         lines.append("- **関係する決めごと**: "
-                     + "、".join(f"{d['topic']}（{_SOURCE[d['source']['kind']]}）" for d in related))
+                     + "、".join(f"{_line(d['topic'])}（{_SOURCE[d['source']['kind']]}）" for d in related))
     body = [f"場所: {_location(finding)}"]
     if finding["failure_path"].strip():
-        body += ["", _block(finding["failure_path"])]
+        body += ["", *_quote(finding["failure_path"])]
     return [*lines, "", *_details("場所と再現の細部", body)]
 
 
@@ -260,6 +253,11 @@ def render_verification_report(artifact, history=()):
 
 # ---------------------------------------------------------------- questions to the owner
 
+def ask_line(question):
+    """The question with its id, which also keeps two questions in the same words apart."""
+    return f"{question['id']}. {question['ask']}"
+
+
 def option_label(question, index):
     """The label of an option with its letter. It is also the text of its quick-reply button."""
     return f"{chr(ord('A') + index)}. {question['options'][index]['label']}"
@@ -280,7 +278,7 @@ def _question_background(question, context):
     lines = [f"**ふだんの動き: {_line(normal['title'])}**", "", *_step_table(normal["steps"])]
     if question["background"]:
         lines += ["**背景**", "", *_bullets(question["background"])]
-    lines += ["**関係するルールと、変えられるか**", "", _block(question["changeable"]), ""]
+    lines += ["**関係するルールと、変えられるか**", "", _line(question["changeable"]), ""]
     if rules:
         lines += _decision_table(rules)
     lines += ["**技術の細部**", ""]
@@ -288,9 +286,9 @@ def _question_background(question, context):
     return lines
 
 
-def _question_lines(question, context, level, intro=()):
+def _question_lines(question, context, level, intro=(), background=True):
     """One question: what the owner needs to choose, then the background, folded."""
-    lines = [f"{'#' * level} {question['id']}. {question['ask']}", "", *intro, *_bullets(question["premise"]),
+    lines = [f"{'#' * level} {ask_line(question)}", "", *intro, *_bullets(question["premise"]),
              "**起きること**", ""]
     for example in question["examples"][1:]:
         lines += [_line(example["title"]), "", *_bullets([f"{s['when']}: {s['what']}" for s in example["steps"]])]
@@ -298,7 +296,7 @@ def _question_lines(question, context, level, intro=()):
         lines += [f"**今の影響**: {_line(context['production_impact'])}", ""]
     lines += ["**選択肢**", ""]
     if question["common_spec"]:
-        lines += [_block(question["common_spec"]), ""]
+        lines += [_line(question["common_spec"]), ""]
     best = recommended_index(question)
     lines += _table(
         ["選択肢", "選んだ後の仕様", "失うもの"],
@@ -306,15 +304,18 @@ def _question_lines(question, context, level, intro=()):
          for i, o in enumerate(question["options"])],
     )
     lines += [f"**おすすめは {chr(ord('A') + best)}**: {_line(question['recommend_reason'])}", ""]
+    if not background:
+        return lines
     return lines + _details("ふだんの動き、関係するルール、技術の細部", _question_background(question, context))
 
 
-def render_needs_you(repo, pr_number, questions):
-    """The comment of the Needs you item. questions is [(question, context)], the open ones of one PR."""
+def render_needs_you(repo, pr_number, questions, background=True):
+    """The comment of the Needs you item. questions is [(question, context)], the open ones of one PR. Without
+    background, it leaves out the folded parts."""
     lines = []
     for index, (question, context) in enumerate(questions):
         intro = [f"対象: {_pr_link(repo, pr_number)}。{_line(context['purpose'])}", ""] if index == 0 else []
-        lines += _question_lines(question, context, 2, intro)
+        lines += _question_lines(question, context, 2, intro, background)
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
@@ -376,7 +377,7 @@ def render_verification_triage(repo, pr_number, entries, questions, label_of):
         asking = {fp for q, _ in opened for fp in _question_findings(q)}
         lines += ["## 決まったこと", "", *_table(
             ["質問", "答え", "答えた日時", "指摘の今"],
-            [(f"{q['id']}. {q['ask']}", _answer_text(q), q["answer"]["recorded_at"], _progress(q, latest, asking))
+            [(ask_line(q), _answer_text(q), q["answer"]["recorded_at"], _progress(q, latest, asking))
              for q in answered],
         )]
     lines += ["## ほかの指摘の扱い", ""]
@@ -400,7 +401,7 @@ def _progress(question, latest, asking):
         if fingerprint in asking:
             state = "聞き直し中"
         elif entry is None or entry["disposition"] == "needs_human":
-            state = "対応中"
+            state = "結果の記録はまだない"
         else:
             state = _DISPOSITION[entry["disposition"]]
         if state not in states:
