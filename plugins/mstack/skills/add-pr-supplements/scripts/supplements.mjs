@@ -154,28 +154,38 @@ function discussion(pr) {
 
 const clip = (s) => (s.length > MESSAGE_LIMIT ? `${s.slice(0, MESSAGE_LIMIT)}\n[... ${s.length - MESSAGE_LIMIT} more characters]` : s)
 
-// Reads a session's lines into { id, cwd, branches, messages, ownRun }. Only the last line may be cut off,
-// by a session that is still writing. A turn runs from one user message to the next; every message of a turn
-// that names this skill on any line, such as the skill's start, a supplements.mjs call, or its output, is
-// left out and counted in ownRun.
-function readSession(file, raw, take) {
-  const s = { id: file.replace(/^.*\//, "").replace(/\.jsonl$/, ""), cwd: null, branches: new Set(), messages: [], ownRun: 0 }
-  const own = new Set()
-  let turn = 0
-  const lines = raw.split("\n").filter(Boolean)
-  lines.forEach((line, i) => {
+// Yields { n, line, o } for each record of a session file whose line holds the text, n being its line number in
+// the file. A session file can hold NUL bytes, on a line of their own or next to a record, so they are dropped.
+// Only the last line may be cut off, by a session that is still writing.
+function* records(file, raw, text = "") {
+  const lines = raw.split("\n").map((l) => l.replace(/^[\0\s]+|[\0\s]+$/g, ""))
+  const last = lines.findLastIndex(Boolean)
+  for (const [i, line] of lines.entries()) {
+    if (!line || !line.includes(text)) continue
     let o
     try {
       o = JSON.parse(line)
     } catch (e) {
-      if (i < lines.length - 1) fail(`${file}:${i + 1}: ${e.message}`)
+      if (i < last) fail(`${file}:${i + 1}: ${e.message}`)
       return
     }
+    yield { n: i + 1, line, o }
+  }
+}
+
+// Reads a session's records into { id, cwd, branches, messages, ownRun }. A turn runs from one user message to
+// the next; every message of a turn that names this skill on any line, such as the skill's start, a
+// supplements.mjs call, or its output, is left out and counted in ownRun.
+function readSession(file, raw, take) {
+  const s = { id: file.replace(/^.*\//, "").replace(/\.jsonl$/, ""), cwd: null, branches: new Set(), messages: [], ownRun: 0 }
+  const own = new Set()
+  let turn = 0
+  for (const { line, o } of records(file, raw)) {
     const from = s.messages.length
     take(s, o)
     for (const m of s.messages.slice(from)) m.turn = m.role === "user" ? ++turn : turn
     if (SELF.test(line)) own.add(turn)
-  })
+  }
   const kept = s.messages.filter((m) => !own.has(m.turn))
   s.ownRun = s.messages.length - kept.length
   s.messages = kept
@@ -407,21 +417,14 @@ const strings = (o) => (typeof o === "string" ? [o] : o && typeof o === "object"
 function around(file, text) {
   if (!file || !text) fail("Usage: supplements.mjs around SESSION.jsonl TEXT")
   let hits = 0
-  readFileSync(file, "utf8").split("\n").forEach((line, i) => {
-    if (!line.includes(text)) return
-    let o
-    try {
-      o = JSON.parse(line)
-    } catch {
-      return
-    }
+  for (const { n, o } of records(file, readFileSync(file, "utf8"), text)) {
     const body = strings(o).join("\n")
     const kind = [o.type, o.payload?.type, o.message?.content?.[0]?.type].filter((k) => typeof k === "string").join(" ")
     for (let at = body.indexOf(text); at >= 0; at = body.indexOf(text, at + text.length)) {
       hits++
-      console.log(`## line ${i + 1} (${kind}) ${o.timestamp ?? ""}\n\n${body.slice(Math.max(0, at - AROUND_CHARS), at + text.length + AROUND_CHARS)}\n`)
+      console.log(`## line ${n} (${kind}) ${o.timestamp ?? ""}\n\n${body.slice(Math.max(0, at - AROUND_CHARS), at + text.length + AROUND_CHARS)}\n`)
     }
-  })
+  }
   if (!hits) console.log(`${text} does not appear in ${file}`)
 }
 
