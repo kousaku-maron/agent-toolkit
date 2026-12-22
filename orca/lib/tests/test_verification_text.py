@@ -328,15 +328,21 @@ class VerificationReportTests(unittest.TestCase):
             before, after = visible(report).split("## この PR でできるようになること")
             self.assertNotIn("お金", after)
             self.assertIn("**結果: 合格。** 今回の指摘は、マージを止めるもの 0 件、止めないもの 0 件。\n", before)
-            return [line for line in before.split("\n") if "お金" in line], report
+            return "".join(before.partition(heading)[1:]).strip(), report
 
-        label = "- **利用者のお金に損が出る動き（設計どおり）**: "
-        self.assertEqual(shown({}, {"money_loss": None})[0], [])
-        lines, report = shown({"money_loss": None}, {"money_loss": "二重に払う。後で返金する。"})
-        self.assertEqual(lines, [f"{label}二重に払う。後で返金する。"])
+        heading = "**利用者のお金に損が出る動き（設計どおり）**"
+        self.assertNotIn("お金", shown({}, {"money_loss": None})[1])
+        text, report = shown({"money_loss": None}, {"money_loss": "二重に払う。後で返金する。"})
+        self.assertEqual(text, f"{heading}\n\n- **いつ**: w2 → 二重に払う。後で返金する。")
         self.assertIn("| w1 | d1 |\n| w2 | d2<br>（利用者のお金に損が出る） |\n", report)
-        self.assertEqual(shown(*({"money_loss": f"損{i}"} for i in range(1, 5)))[0], [
-            f"{label}損1", f"{label}損2（ほか 2 件は、下の「うまくいかないときの動き」の表にある）"])
+        lines = "- **いつ**: w1 → 損1\n- **いつ**: w2 → 損2"
+        self.assertEqual(shown(*({"money_loss": f"損{i}"} for i in range(1, 3)))[0], f"{heading}\n\n{lines}")
+        for count in (3, 4):
+            self.assertEqual(
+                shown(*({"money_loss": f"損{i}"} for i in range(1, count + 1)))[0],
+                f"{heading} ほかの {count - 2} 件は、下の「うまくいかないときの動き」の表にある。\n\n{lines}")
+        self.assertEqual(shown({"when": "*印の\n注文 <b>", "money_loss": "</details> 損"})[0],
+                         f"{heading}\n\n- **いつ**: *印の 注文 <\u200bb> → <\u200b/details> 損")
 
     def test_a_run_of_the_same_commit_is_no_history(self):
         current = artifact()

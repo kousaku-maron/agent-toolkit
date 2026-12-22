@@ -271,12 +271,15 @@ def _behavior_lines(spec):
 
 
 def _money_lines(spec):
-    """What costs users money by design, so no finding says it: the first rows of the table that do."""
-    losses = [row["money_loss"] for row in spec["exceptions"] if row.get("money_loss")]
-    shown = [f"- **利用者のお金に損が出る動き（設計どおり）**: {_line(loss)}" for loss in losses[:MAX_MONEY_LINES]]
-    if len(losses) > MAX_MONEY_LINES:
-        shown[-1] += f"（ほか {len(losses) - MAX_MONEY_LINES} 件は、下の「{_EXCEPTIONS}」の表にある）"
-    return [*shown, ""] if shown else []
+    """What costs users money by design, so no finding says it: the first rows of the table that do, each with its
+    condition, without which a reader takes the loss for what always happens."""
+    rows = [row for row in spec["exceptions"] if row.get("money_loss")]
+    if not rows:
+        return []
+    more = len(rows) - MAX_MONEY_LINES
+    rest = f" ほかの {more} 件は、下の「{_EXCEPTIONS}」の表にある。" if more > 0 else ""
+    return [f"**利用者のお金に損が出る動き（設計どおり）**{rest}", "",
+            *(f"- **いつ**: {_line(row['when'])} → {_line(row['money_loss'])}" for row in rows[:MAX_MONEY_LINES]), ""]
 
 
 def _with_note(text, note):
