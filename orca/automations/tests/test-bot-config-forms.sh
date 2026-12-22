@@ -2,8 +2,7 @@
 set -euo pipefail
 
 # Checks that Bot Config (orca/plugins/bot-config/) shows and edits the config of every automation here.
-# It lives here because a pull request that adds an automation or a config key runs these tests, not
-# those of orca/lib/ or the plugin (dev/select-tests.sh).
+# It lives here because it checks every automation, and a change to any of them runs these tests.
 #
 #   ./orca/automations/tests/test-bot-config-forms.sh
 
