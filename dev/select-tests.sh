@@ -127,7 +127,8 @@ pick() {
 }
 
 # macos: every entry point but orca/'s runs on macOS. bash32: the selection
-# runs in the Bash 3.2 jobs too. --no-renames lists both names of a rename.
+# runs in the Bash 3.2 jobs too. The diffs take --no-renames to list both
+# names of a rename.
 changed="" macos="" bash32=""
 case "${1:-}" in
   --event)

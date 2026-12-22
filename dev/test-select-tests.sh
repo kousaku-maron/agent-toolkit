@@ -151,7 +151,6 @@ changed "a deleted file of a bot: as another file of that bot, and the oracle sk
 changed "a deleted bot: every orca/ test and the oracle skill's" "$ORCA_GONE" "" orca/automations/bot-gone/scripts/run.py
 changed "a file of no bot, module, or plugin: every orca/ test and, deleted, the oracle skill's" "$ORCA_GONE" "" orca/automations/notes.txt
 
-# panel uses lone only when it builds the name of what it loads.
 PANEL=orca/plugins/panel/
 panel_reason() { echo "${1:-orca/lib/lone.py}" | "$REPO/dev/select-tests.sh" --changed --why | sed -n "s|^${PANEL}tests/test-panel.sh$(printf '\t')||p"; }
 for code in 'import importlib' '__import__(name)' 'runpy.run_path(p)' 'pkgutil.iter_modules()' \
@@ -243,7 +242,6 @@ check "one bot, ubuntu job 2: nothing to run" "$(printf 'shard=\ntests=%s\nneeds
 rc=0; shard_of 0 README.md > /dev/null 2>&1 || rc=$?
 check "--ubuntu-shard 0 is a usage error" 2 "$rc"
 
-# --why: the reason for each entry point.
 T=$'\t'
 check "--why names the chain of files from the entry point's component to the change" \
   "dev/check-repo.sh${T}it always runs

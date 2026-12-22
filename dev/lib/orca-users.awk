@@ -2,7 +2,8 @@
 #
 # Reads the changed paths under orca/, a blank line, then repo_files. Prints
 # "<prefix><TAB><reason>" lines: run the entry points whose path starts with
-# <prefix>. The first line that matches an entry point has its best reason.
+# <prefix>. For an entry point several lines match, the first one's reason
+# is the closest.
 #
 # orca/ is split into units (unit_of): one per module or package in orca/lib/,
 # one per bot, one per plugin, and one for each shared tests/ folder. A unit

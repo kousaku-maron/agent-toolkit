@@ -75,7 +75,6 @@ STANDIN
 done
 export RAN="$SANDBOX/ran.txt" FAILS="$SANDBOX/fail" RUNNING="$SANDBOX/running" PEAK="$SANDBOX/peak"
 mkdir -p "$FAILS" "$RUNNING" "$SANDBOX/bin"
-# The number of CPUs run-all.sh sees.
 cat > "$SANDBOX/bin/getconf" <<'GETCONF'
 #!/bin/sh
 echo "$CPUS"
@@ -160,7 +159,6 @@ check "a shard with nothing to run passes" 0 "$rc"
 rc=0; "$REPO/dev/run-all.sh" --shard 4/3 > "$SANDBOX/out" 2>&1 || rc=$?
 check "a shard past the last stops the run" 2 "$rc"
 
-# --changed: a branch that changes one bot.
 git -C "$REPO" init -q -b main
 git -C "$REPO" add -A
 git -C "$REPO" commit -qm base
