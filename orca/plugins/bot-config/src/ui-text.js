@@ -196,6 +196,8 @@ export const UI = {
   moveFallbackUpLabel: (rank) => `フォールバック ${rank} を上へ移動`,
   moveFallbackDownLabel: (rank) => `フォールバック ${rank} を下へ移動`,
   minRemainingPercentLabel: '切り替え残量',
+  minRemainingPercentHint:
+    '週と 5 時間の利用枠のうち、少ないほうの残りがこの % を下回ると、次の候補に切り替えます。',
   minRemainingPercentDefaultOption: (percent) => `${percent}%（既定）`,
   minRemainingPercentOption: (percent) => `${percent}%`,
 
