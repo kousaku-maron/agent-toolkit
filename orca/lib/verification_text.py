@@ -41,15 +41,38 @@ _ACTOR = {"worker": "worker", "owner": "オーナー", "precheck": "precheck"}
 
 _DETAILS_RE = re.compile(r"<details>.*?</details>", re.S)
 _LINK_URL_RE = re.compile(r"\]\(https?://[^)\s]*\)")
+_FOLD_TAG_RE = re.compile(r"<(?=/?(?:details|summary)\b)", re.I)
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})", re.M)
 
 
 # ---------------------------------------------------------------- Markdown parts
+
+def _safe(text):
+    """Text that cannot open or close a fold of the report."""
+    return _FOLD_TAG_RE.sub("&lt;", str(text))
+
+
+def _line(text):
+    """Text for a heading or a list item, which a newline would end."""
+    return " ".join(_safe(text).split())
+
+
+def _block(text):
+    """Markdown the verifier wrote, with a code fence it left open closed."""
+    text, fence = _safe(text), None
+    for mark in _FENCE_RE.findall(text):
+        if fence is None:
+            fence = mark
+        elif mark[0] == fence[0] and len(mark) >= len(fence):
+            fence = None
+    return f"{text}\n{fence}" if fence else text
+
 
 def _table(head, rows):
     return [
         "| " + " | ".join(head) + " |",
         "| " + " | ".join("---" for _ in head) + " |",
-        *("| " + " | ".join(escape_md_cell(cell) for cell in row) + " |" for row in rows),
+        *("| " + " | ".join(escape_md_cell(_safe(cell)) for cell in row) + " |" for row in rows),
         "",
     ]
 
@@ -59,7 +82,7 @@ def _details(title, body):
 
 
 def _bullets(items):
-    return [*(f"- {item}" for item in items), ""] if items else []
+    return [*(f"- {_line(item)}" for item in items), ""] if items else []
 
 
 def _pr_link(repo, pr_number):
@@ -101,7 +124,7 @@ def _severity_counts(artifact):
     return severities.count("blocking"), severities.count("suggestion")
 
 
-def _result_line(artifact):
+def _result_line(artifact, has_past):
     blocking, suggestions = _severity_counts(artifact)
     incremental = artifact.get("review_mode") == "incremental"
     if blocking:
@@ -111,7 +134,7 @@ def _result_line(artifact):
     else:
         result = "マージ前に対応を決める指摘はない"
     text = f"**結果: {result}**（提案 {suggestions} 件）。"
-    if incremental:
+    if has_past:
         text += "前回までの指摘は、下の「過去のコミットの検証」にある。"
     return text + artifact["production_impact"]
 
@@ -137,12 +160,12 @@ def _spec_lines(spec):
 
 def _finding_lines(finding, decisions):
     lines = [
-        f"### {finding['id']}. {finding['summary']}",
+        f"### {_line(finding['id'])}. {_line(finding['summary'])}",
         "",
         f"**{_SEVERITY[finding['severity']]}**",
         "",
-        f"- **いつ起きるか**: {finding['situation']}",
-        f"- **何が起きるか**: {finding['impact']}",
+        f"- **いつ起きるか**: {_line(finding['situation'])}",
+        f"- **何が起きるか**: {_line(finding['impact'])}",
     ]
     related = [decisions[i] for i in finding["decision_ids"]]
     if related:
@@ -150,13 +173,13 @@ def _finding_lines(finding, decisions):
                      + "、".join(f"{d['topic']}（{_SOURCE[d['source']['kind']]}）" for d in related))
     body = [f"場所: {_location(finding)}"]
     if finding["failure_path"].strip():
-        body += ["", finding["failure_path"]]
+        body += ["", _block(finding["failure_path"])]
     return [*lines, "", *_details("場所と再現の細部", body)]
 
 
 def _history_lines(artifact, history):
     current = artifact["target_sha"].lower()
-    rows, past = [], []
+    rows, past, has_past = [], [], False
     for item in history:
         sha = str(item.get("target_sha", ""))
         is_current = sha.lower() == current
@@ -171,6 +194,7 @@ def _history_lines(artifact, history):
         ))
         if is_current:
             continue
+        has_past = True
         for finding in item.get("findings") or []:
             if isinstance(finding, dict):
                 past.append((
@@ -179,9 +203,9 @@ def _history_lines(artifact, history):
                     _SEVERITY.get(finding.get("severity"), "-"),
                     _location(finding),
                     finding.get("summary", ""),
-                    finding.get("failure_path") or "-",
+                    (finding.get("failure_path") or "").strip() or "-",
                 ))
-    if len(rows) < 2:
+    if not has_past:
         return []
     lines = ["## 過去のコミットの検証", "",
              *_table(["検証した日時", "コミット", "範囲", "マージ前に対応", "提案", "使った検証"], rows)]
@@ -192,13 +216,14 @@ def _history_lines(artifact, history):
 
 def render_verification_report(artifact, history=()):
     """The verification-report of a normalized artifact. history is every artifact of the PR, newest first."""
+    past_lines = _history_lines(artifact, history)
     checked = [f"{c['text']}（{_CHECKED_BY[c['by']]}）" for c in artifact["checked"]]
     lines = [
         "# 検証レポート",
         "",
         f"対象: {_pr_link(artifact['repo'], artifact['pr_number'])}",
         "",
-        _result_line(artifact),
+        _result_line(artifact, bool(past_lines)),
         "",
         *_spec_lines(artifact["spec"]),
         "## 確かめたこと",
@@ -218,7 +243,7 @@ def render_verification_report(artifact, history=()):
             lines += _finding_lines(finding, decisions)
     else:
         lines += ["なし。", ""]
-    lines += _history_lines(artifact, history)
+    lines += past_lines
     scope = _REVIEW_MODE.get(artifact.get("review_mode"), "-")
     if artifact.get("previous_sha"):
         scope += f"（前回: `{artifact['previous_sha']}`）"
@@ -247,7 +272,7 @@ def _question_background(question, context):
     rules = [context["decisions"][i] for i in question["decision_ids"] if i in context["decisions"]]
     findings = [context["findings"][fp] for example in question["examples"] for fp in example["findings"]
                 if fp in context["findings"]]
-    lines = [f"**ふだんの動き: {normal['title']}**", "", *_step_table(normal["steps"])]
+    lines = [f"**ふだんの動き: {_line(normal['title'])}**", "", *_step_table(normal["steps"])]
     if question["background"]:
         lines += ["**背景**", "", *_bullets(question["background"])]
     lines += ["**関係するルールと、変えられるか**", "", question["changeable"], ""]
@@ -263,7 +288,7 @@ def _question_lines(question, context, level, intro=()):
     lines = [f"{'#' * level} {question['id']}. {question['ask']}", "", *intro, *_bullets(question["premise"]),
              "**起きること**", ""]
     for example in question["examples"][1:]:
-        lines += [f"{example['title']}", "", *_bullets([f"{s['when']}: {s['what']}" for s in example["steps"]])]
+        lines += [_line(example["title"]), "", *_bullets([f"{s['when']}: {s['what']}" for s in example["steps"]])]
     if context["production_impact"]:
         lines += [f"**今の影響**: {context['production_impact']}", ""]
     lines += ["**選択肢**", ""]

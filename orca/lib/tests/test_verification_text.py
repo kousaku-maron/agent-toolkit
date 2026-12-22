@@ -72,6 +72,26 @@ class VerificationReportTests(unittest.TestCase):
         self.assertIn("## 過去のコミットの検証", report)
         self.assertNotIn("過去の指摘", report)
 
+    def test_a_past_commit_shows_when_the_current_one_is_not_in_the_history(self):
+        report = render_verification_report(artifact(review_mode="incremental", previous_sha=SHA1),
+                                            [artifact(target_sha=SHA1)])
+        self.assertIn("## 過去のコミットの検証", report)
+        self.assertIn("下の「過去のコミットの検証」", report)
+        alone = render_verification_report(artifact(review_mode="incremental", previous_sha=SHA1))
+        self.assertNotIn("過去のコミットの検証", alone)
+
+    def test_finding_text_cannot_break_the_heading_or_the_fold(self):
+        finding = {
+            "id": "F1", "skill": "interrogate", "severity": "blocking", "file": "src/a.py", "line": 1,
+            "summary": "stops\nhalfway", "situation": "an empty\nline", "impact": "it stops", "decision_ids": [],
+            "failure_path": "</details>\n```python\nboom()",
+        }
+        report = render_verification_report(artifact(findings=[finding]))
+        self.assertIn("### F1. stops halfway\n", report)
+        self.assertIn("- **いつ起きるか**: an empty line\n", report)
+        self.assertEqual(report.count("<details>"), report.count("</details>"))
+        self.assertIn("boom()\n```\n\n</details>", report)
+
     def test_history_cells_are_escaped(self):
         current = artifact()
         report = render_verification_report(current, [
