@@ -33,17 +33,15 @@ User request: $ARGUMENTS
 
 5. Show the user each image the script wrote, in the way the chat allows, such as an inline image in an Orca chat. Rewrite only the scene paragraph to apply each change they ask for, and run step 4 again.
 
-6. When the user approves an image, convert it to WebP with sharp from a temporary folder, without adding it to any `package.json`:
+6. When the user approves an image, convert it to WebP with sharp from a temporary folder, without adding it to any `package.json`. Run the whole block at once from inside the repository:
 
    ```
+   out="$(git rev-parse --show-toplevel)/orca/automations/<name>/assets/hero.webp"
    mkdir -p <work>/sharp && (cd <work>/sharp && npm init -y >/dev/null && npm install sharp@0.34.5)
    (cd <work>/sharp && node -e "require('sharp')(process.argv[1]).resize({width:1200}).webp({quality:82}).toFile(process.argv[2]).then(i=>console.log(i))" \
-     <work>/<approved>.png "$PWD/orca/automations/<name>/assets/hero.webp")
+     <work>/<approved>.png "$out")
    ```
 
-   Reference the file on the line after the title in both READMEs, as the other Automations do:
+   Reference the file on the line after the title in both READMEs, as the other Automations do, with `![<alt>](./assets/hero.webp)`. `<alt>` is one sentence that describes the scene in this image, in English in `README.md` and in Japanese in `README.ja.md`. When you replace a hero image, rewrite both alts to match the new scene.
 
-   - `README.md`: `![<name> hero image](./assets/hero.webp)`
-   - `README.ja.md`: the same line with the Japanese alt text of `orca/automations/harvest/README.ja.md`
-
-   An Automation that already has a hero image keeps both lines. Report the source PNG's size and the WebP's size in bytes.
+   Report the source PNG's size and the WebP's size in bytes.
