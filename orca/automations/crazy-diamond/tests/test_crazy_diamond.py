@@ -2177,6 +2177,16 @@ class VerifierTriageTests(BotHome):
     def record(self, *args):
         return self.run_script("state.py", "record-triage", *args)
 
+    def write_needs_human(self, fingerprint, reason, sha="sha1"):
+        """A needs_human record with no question, as record-triage wrote them before record-round."""
+        with open(self.triage_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "schema_version": 1, "recorded_at": "2026-12-14T01:00:00+00:00", "repo": REPO, "pr_number": 1,
+                "target_sha": sha, "artifact": f"example-org__example-app__1__{sha}.json", "fingerprint": fingerprint,
+                "severity": None, "disposition": "needs_human", "actor": "worker", "reason": reason,
+                "commit_sha": None,
+            }) + "\n")
+
     def test_record_triage_rejects_invalid_inputs_and_worker_suppressions(self):
         fp = expected_fingerprint("interrogate", "src/app.py", "missing null check")
         base = [
@@ -2187,52 +2197,54 @@ class VerifierTriageTests(BotHome):
             "--fingerprint", fp,
         ]
         bad_cases = [
+            base + ["--disposition", "needs_human", "--actor", "worker", "--reason", "ask"],
             base + ["--disposition", "wontfix", "--actor", "worker", "--reason", "skip"],
             base + ["--disposition", "false_positive", "--actor", "worker", "--reason", "fp"],
             base + ["--disposition", "fixed", "--actor", "worker", "--reason", "done"],
             [
                 "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
                 "--artifact", "dir/example.json", "--fingerprint", fp,
-                "--disposition", "needs_human", "--actor", "worker", "--reason", "ask",
+                "--disposition", "wontfix", "--actor", "owner", "--reason", "ask",
             ],
             [
                 "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
                 "--artifact", r"dir\example.json", "--fingerprint", fp,
-                "--disposition", "needs_human", "--actor", "worker", "--reason", "ask",
+                "--disposition", "wontfix", "--actor", "owner", "--reason", "ask",
             ],
-            base + ["--disposition", "needs_human", "--actor", "worker", "--reason", "   "],
-            base + ["--disposition", "needs_human", "--actor", "worker", "--reason", "line1\nline2"],
+            base + ["--disposition", "wontfix", "--actor", "owner", "--reason", "   "],
+            base + ["--disposition", "wontfix", "--actor", "owner", "--reason", "line1\nline2"],
             [
                 "--repo", REPO, "--pr", "0", "--target-sha", "sha1",
                 "--artifact", "a.json", "--fingerprint", fp,
-                "--disposition", "needs_human", "--actor", "worker", "--reason", "bad pr",
+                "--disposition", "wontfix", "--actor", "owner", "--reason", "bad pr",
             ],
             [
                 "--repo", REPO, "--pr", "-1", "--target-sha", "sha1",
                 "--artifact", "a.json", "--fingerprint", fp,
-                "--disposition", "needs_human", "--actor", "worker", "--reason", "bad pr",
+                "--disposition", "wontfix", "--actor", "owner", "--reason", "bad pr",
             ],
             [
                 "--repo", REPO, "--pr", "abc", "--target-sha", "sha1",
                 "--artifact", "a.json", "--fingerprint", fp,
-                "--disposition", "needs_human", "--actor", "worker", "--reason", "bad pr",
+                "--disposition", "wontfix", "--actor", "owner", "--reason", "bad pr",
             ],
             [
                 "--repo", REPO, "--pr", "true", "--target-sha", "sha1",
                 "--artifact", "a.json", "--fingerprint", fp,
-                "--disposition", "needs_human", "--actor", "worker", "--reason", "bad pr",
+                "--disposition", "wontfix", "--actor", "owner", "--reason", "bad pr",
             ],
-            base + ["--file", "src/app.py", "--summary", "x", "--disposition", "needs_human", "--actor", "worker", "--reason", "mix"],
-            base + ["--skill", "interrogate", "--disposition", "needs_human", "--actor", "worker", "--reason", "mix"],
+            base + ["--file", "src/app.py", "--summary", "x", "--disposition", "wontfix", "--actor", "owner", "--reason", "mix"],
+            base + ["--skill", "interrogate", "--disposition", "wontfix", "--actor", "owner", "--reason", "mix"],
             [
                 "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
-                "--artifact", "a.json", "--disposition", "needs_human", "--actor", "worker", "--reason", "no selector",
+                "--artifact", "a.json", "--disposition", "wontfix", "--actor", "owner", "--reason", "no selector",
             ],
         ]
         for args in bad_cases:
             with self.subTest(args):
                 r = self.record(*args)
                 self.assertEqual(r.returncode, 2, (args, r.stdout, r.stderr))
+        self.assertIn("use record-round", self.record(*bad_cases[0]).stderr)
         self.assertFalse(os.path.exists(self.triage_path))
 
     def test_record_and_list_triage_and_show(self):
@@ -2276,7 +2288,7 @@ class VerifierTriageTests(BotHome):
             "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
             "--artifact", "example-org__example-app__1__sha1.json",
             "--fingerprint", fp_no_skill,
-            "--disposition", "needs_human", "--actor", "worker", "--reason", "Design choice",
+            "--disposition", "false_positive", "--actor", "owner", "--reason", "Design choice",
         )
         self.assertEqual(r4.returncode, 0, r4.stderr)
 
@@ -2291,7 +2303,7 @@ class VerifierTriageTests(BotHome):
         self.assertEqual(len(repo_entries), 3)
 
         pr_entries = json.loads(self.run_script("state.py", "list-triage", "--repo", REPO, "--pr", "1").stdout)
-        self.assertEqual([e["disposition"] for e in pr_entries], ["wontfix", "needs_human"])
+        self.assertEqual([e["disposition"] for e in pr_entries], ["wontfix", "false_positive"])
 
         self.assertEqual(self.run_script("state.py", "list-triage", "--pr", "0").returncode, 2)
         self.assertEqual(self.run_script("state.py", "list-triage", "--unknown").returncode, 2)
@@ -2379,12 +2391,7 @@ class VerifierTriageTests(BotHome):
             "--fingerprint", fp_a,
             "--disposition", "fixed", "--actor", "worker", "--commit-sha", "sha1b", "--reason", "fixed earlier",
         ).returncode, 0)
-        self.assertEqual(self.record(
-            "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
-            "--artifact", "example-org__example-app__1__sha1.json",
-            "--fingerprint", fp_b,
-            "--disposition", "needs_human", "--actor", "worker", "--reason", "check this",
-        ).returncode, 0)
+        self.write_needs_human(fp_b, "check this")
         self.assertEqual(self.record(
             "--repo", OTHER_REPO, "--pr", "1", "--target-sha", "sha1",
             "--artifact", "example-org__example-lib__1__sha1.json",
@@ -2488,42 +2495,37 @@ class VerifierTriageTests(BotHome):
                 with self.assertRaises(crazy_diamond.ConfigError):
                     crazy_diamond.parse_config({"repositories": [REPO], "publish_pr_artifact": bad}, self.home)
 
-    def test_render_verification_triage_markdown_newest_first_and_filters_pr(self):
-        sys.path.insert(0, SCRIPTS)
-        import crazy_diamond
-
-        entries = [
-            {
-                "repo": REPO, "pr_number": 1, "recorded_at": "2026-12-21T01:00:00Z",
-                "disposition": "needs_human", "actor": "worker", "target_sha": "sha1",
-                "fingerprint": "0" * 24, "commit_sha": None, "reason": "older",
-            },
-            {
-                "repo": OTHER_REPO, "pr_number": 1, "recorded_at": "2026-12-21T03:00:00Z",
-                "disposition": "wontfix", "actor": "owner", "target_sha": "sha9",
-                "fingerprint": "1" * 24, "commit_sha": None, "reason": "other repo",
-            },
-            {
-                "repo": REPO, "pr_number": 1, "recorded_at": "2026-12-21T02:00:00+00:00",
-                "disposition": "fixed", "actor": "worker", "target_sha": "sha1",
-                "fingerprint": "2" * 24, "commit_sha": "sha2", "reason": "newer | pipe\nline2",
-            },
-        ]
-        md = crazy_diamond.render_verification_triage_markdown(REPO, 1, entries)
-        self.assertIn(f"PR: `{REPO}#1` (2 entries)", md)
-        self.assertIn("| Recorded At | Finding | Severity | Disposition | Actor | Commit | Reason | Target SHA |", md)
-        self.assertIn(f"| `{'2' * 24}` |", md)
-        self.assertIn(f"| `{'0' * 24}` |", md)
-        self.assertNotIn("other repo", md)
-        self.assertLess(md.index(r"newer \| pipe<br>line2"), md.index("older"))
-
-        labels = {
-            ("sha1", "2" * 24): {"file": "src/a|b.py", "line": 42, "summary": "Bad | check\nline"},
-            "0" * 24: {"file": "src/c.py", "line": None, "summary": "Fallback summary"},
-        }
-        md_labeled = crazy_diamond.render_verification_triage_markdown(REPO, 1, entries, finding_labels=labels)
-        self.assertIn(r"| `src/a\|b.py:42` — Bad \| check<br>line |", md_labeled)
-        self.assertIn("| `src/c.py` — Fallback summary |", md_labeled)
+    def test_the_report_is_newest_first_whatever_the_order_of_the_log(self):
+        self.write_config(dict(base_config(), verifier_artifacts_dir=self.artifacts_rel, publish_pr_artifact="true"))
+        self.write_artifact(verifier_artifact(findings=[
+            {"file": "src/a|b.py", "line": 42, "summary": "Bad | check\nline"},
+            {"file": "src/c.py", "line": None, "summary": "Fallback summary"},
+        ]))
+        with open(self.triage_path, "w", encoding="utf-8") as f:
+            for at, repo, sha, fp, reason in (
+                ("2026-12-21T02:00:00+00:00", REPO, "sha1", expected_fingerprint("", "src/a|b.py", "bad | check line"),
+                 "newer | pipe"),
+                ("2026-12-21T03:00:00+00:00", OTHER_REPO, "sha9", "1" * 24, "other repo"),
+                ("2026-12-21T10:00:00+09:00", REPO, "sha0", expected_fingerprint("", "src/c.py", "fallback summary"),
+                 "older"),
+            ):
+                f.write(json.dumps({
+                    "schema_version": 1, "recorded_at": at, "repo": repo, "pr_number": 1, "target_sha": sha,
+                    "artifact": "a.json", "fingerprint": fp, "severity": "blocking", "disposition": "wontfix",
+                    "actor": "owner", "reason": reason, "commit_sha": None,
+                }) + "\n")
+        self.assertEqual(self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "sha1", "--artifact", "a.json", "--fingerprint", "2" * 24,
+            "--disposition", "fixed", "--actor", "worker", "--reason", "newest", "--commit-sha", "sha2",
+        ).returncode, 0)
+        body = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
+        self.assertNotIn("other repo", body)
+        self.assertIn(r"| Bad \| check<br>line<br>`src/a\|b.py:42` | マージ前に対応を決める | 見送り | オーナー | newer \| pipe |",
+                      body)
+        self.assertIn("| Fallback summary<br>`src/c.py` |", body)
+        for part in body.split("<details>"):
+            self.assertLess(part.index("newest"), part.index("newer"))
+            self.assertLess(part.index("newer"), part.index("older"))
 
     def test_record_triage_publish_pr_artifact_disabled_never_calls_gh(self):
         calls_before = len(self.read_call_entries())
@@ -2531,7 +2533,7 @@ class VerifierTriageTests(BotHome):
             "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
             "--artifact", "example-org__example-app__1__sha1.json",
             "--file", "src/app.py", "--summary", "check",
-            "--disposition", "needs_human", "--actor", "worker", "--reason", "ask",
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "ask",
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout)
@@ -2544,7 +2546,7 @@ class VerifierTriageTests(BotHome):
         r = self.record(
             "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
             "--artifact", "a.json", "--file", "src/app.py", "--summary", "check",
-            "--disposition", "needs_human", "--actor", "worker", "--reason", "ask",
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "ask",
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("warning: disabling PR artifact publish due to config error:", r.stderr)
@@ -2561,7 +2563,7 @@ class VerifierTriageTests(BotHome):
         r1 = self.record(
             "--repo", REPO, "--pr", "1", "--target-sha", "short1",
             "--artifact", "a1.json", "--file", "src/a.py", "--summary", "s1",
-            "--disposition", "needs_human", "--actor", "worker", "--reason", "Reason | with pipe",
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "Reason | with pipe",
         )
         self.assertEqual(r1.returncode, 0, r1.stderr)
         out1 = json.loads(r1.stdout)
@@ -2602,8 +2604,7 @@ class VerifierTriageTests(BotHome):
         payload3 = json.loads(self.read_call_entries()[calls_before + 3]["stdin"])
         self.assertEqual(payload3["commit_oid"], sha40_commit.lower())
         body3 = payload3["body"]
-        self.assertIn(f"PR: `{REPO}#1` (3 entries)", body3)
-        self.assertIn("| Recorded At | Finding | Severity | Disposition | Actor | Commit | Reason | Target SHA |", body3)
+        self.assertIn("対処済み・見送りなどが 3 件", body3)
         self.assertIn("Fixed it", body3)
         self.assertIn("Skip", body3)
         self.assertIn(r"Reason \| with pipe", body3)
@@ -2615,7 +2616,7 @@ class VerifierTriageTests(BotHome):
         r = self.record(
             "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
             "--artifact", "a1.json", "--file", "src/a.py", "--summary", "s1",
-            "--disposition", "needs_human", "--actor", "worker", "--reason", "Keep local",
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "Keep local",
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("warning: failed to publish PR artifact:", r.stderr)
@@ -2694,12 +2695,12 @@ class VerifierTriageTests(BotHome):
         )
         self.assertEqual(r1.returncode, 0, r1.stderr)
 
-        # 2. Non-blocking finding without line resolves to `src/lib.py` — No line finding
+        # 2. Non-blocking finding without line resolves to its file alone
         r2 = self.record(
             "--repo", REPO, "--pr", "1", "--target-sha", "sha2",
             "--artifact", "example-org__example-app__1__sha2.json",
             "--skill", "thermos", "--file", "src/lib.py", "--summary", "No line finding",
-            "--disposition", "needs_human", "--actor", "worker", "--reason", "Check nit",
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "Check nit",
         )
         self.assertEqual(r2.returncode, 0, r2.stderr)
 
@@ -2708,7 +2709,7 @@ class VerifierTriageTests(BotHome):
             "--repo", REPO, "--pr", "1", "--target-sha", "sha3",
             "--artifact", "example-org__example-app__1__sha3.json",
             "--skill", "interrogate", "--file", "src/app.py", "--summary", "Missing | guard",
-            "--disposition", "needs_human", "--actor", "worker", "--reason", "Still seen",
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "Still seen",
         )
         self.assertEqual(r3.returncode, 0, r3.stderr)
 
@@ -2718,15 +2719,16 @@ class VerifierTriageTests(BotHome):
             "--repo", REPO, "--pr", "1", "--target-sha", "sha4",
             "--artifact", "example-org__example-app__1__sha4.json",
             "--fingerprint", unknown_fp,
-            "--disposition", "needs_human", "--actor", "worker", "--reason", "No source artifact",
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "No source artifact",
         )
         self.assertEqual(r4.returncode, 0, r4.stderr)
 
         body = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
-        self.assertIn(r"| `src/app.py:42` — Missing \| guard | blocking | fixed | worker | sha2 | Fixed sha1 | sha1 |", body)
-        self.assertIn("| `src/lib.py` — No line finding | suggestion | needs_human | worker | - | Check nit | sha2 |", body)
-        self.assertIn(r"| `src/app.py:99` — Missing \| guard | - | needs_human | worker | - | Still seen | sha3 |", body)
-        self.assertIn(f"| `{unknown_fp}` | - | needs_human | worker | - | No source artifact | sha4 |", body)
+        self.assertIn(r"| Missing \| guard<br>`src/app.py:42` | マージ前に対応を決める | 直した<br>`sha2` | worker | Fixed sha1 | `sha1` |",
+                      body)
+        self.assertIn("| No line finding<br>`src/lib.py` | 提案 | 見送り | オーナー | Check nit | `sha2` |", body)
+        self.assertIn(r"| Missing \| guard<br>`src/app.py:99` | - | 見送り | オーナー | Still seen | `sha3` |", body)
+        self.assertIn(f"| `{unknown_fp}` | - | 見送り | オーナー | No source artifact | `sha4` |", body)
 
     def test_record_triage_finding_labels_ignores_bad_artifacts_and_falls_back(self):
         self.write_config(dict(base_config(), verifier_artifacts_dir=self.artifacts_rel, publish_pr_artifact="true"))
@@ -2790,12 +2792,12 @@ class VerifierTriageTests(BotHome):
         r1 = self.record(
             "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
             "--artifact", "a1.json", "--fingerprint", fp,
-            "--disposition", "needs_human", "--actor", "worker", "--reason", "Fallback check",
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "Fallback check",
         )
         self.assertEqual(r1.returncode, 0, r1.stderr)
         self.assertTrue(json.loads(r1.stdout)["pr_artifact_published"])
         body1 = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
-        self.assertIn(f"| `{fp}` | - | needs_human | worker | - | Fallback check | sha1 |", body1)
+        self.assertIn(f"| `{fp}` | - | 見送り | オーナー | Fallback check |", body1)
         self.assertNotIn("must not leak", body1)
 
         # Unset verifier_artifacts_dir also falls back cleanly
@@ -2803,12 +2805,12 @@ class VerifierTriageTests(BotHome):
         r2 = self.record(
             "--repo", REPO, "--pr", "2", "--target-sha", "sha1",
             "--artifact", "a2.json", "--fingerprint", fp,
-            "--disposition", "needs_human", "--actor", "worker", "--reason", "No dir",
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "No dir",
         )
         self.assertEqual(r2.returncode, 0, r2.stderr)
         self.assertTrue(json.loads(r2.stdout)["pr_artifact_published"])
         body2 = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
-        self.assertIn(f"| `{fp}` | - | needs_human | worker | - | No dir | sha1 |", body2)
+        self.assertIn(f"| `{fp}` | - | 見送り | オーナー | No dir |", body2)
 
 
 class SuggestionTests(BotHome):
@@ -2900,10 +2902,10 @@ class SuggestionTests(BotHome):
         self.assertEqual(ev["detail"]["verdict"], "fail")
 
     def test_a_triaged_suggestion_never_wakes_a_worker_again(self):
-        triaged = ["was fixed", "is out of scope", "is wrong", "needs a decision"]
+        triaged = ["was fixed", "is out of scope", "is wrong"]
         self.verify("sha1", *map(self.finding, triaged))
         self.events()
-        for disposition, summary in zip(("fixed", "wontfix", "false_positive", "needs_human"), triaged):
+        for disposition, summary in zip(("fixed", "wontfix", "false_positive"), triaged):
             self.assertEqual(self.recorded(disposition, summary)["severity"], "suggestion")
 
         again = [self.finding(s, line=99) for s in triaged]
@@ -2928,7 +2930,7 @@ class SuggestionTests(BotHome):
         self.assert_quiet()
         self.assertEqual(self.triage_log(), self.not_triaged("third"))
         [report] = self.reports()
-        self.assertIn("| `src/app.py:9` — third | suggestion | not_triaged | precheck |", report["body"])
+        self.assertIn("| third<br>`src/app.py:9` | 提案 | 未確認 | precheck |", report["body"])
         self.assertIn("verifier 2/2", report["body"])
 
         # A suggestion already logged is not logged again for a later head; a new one is.
@@ -3028,16 +3030,6 @@ class SuggestionTests(BotHome):
         self.verify("sha3", self.finding(summaries[2], "blocking"), self.finding("another new one"))
         [ev] = self.events()
         self.assertEqual(self.found(ev), ([], ["another new one"]))
-
-    def test_a_suggestion_the_owner_must_decide_is_in_the_report_beside_the_fixed_one(self):
-        self.configure(publish_pr_artifact="true")
-        self.verify("sha1", self.finding("rename it"), self.finding("split the module"))
-        self.recorded("fixed", "rename it")
-        self.recorded("needs_human", "split the module")
-        body = self.reports()[-1]["body"]
-        self.assertIn("| Recorded At | Finding | Severity | Disposition | Actor | Commit | Reason | Target SHA |", body)
-        self.assertIn("| `src/app.py:1` — rename it | suggestion | fixed | worker | pushed |", body)
-        self.assertIn("| `src/app.py:1` — split the module | suggestion | needs_human | worker | - |", body)
 
     def test_notify_calls_the_owner_only_for_a_blocking_finding(self):
         self.configure(actions={"verifier": "notify"})

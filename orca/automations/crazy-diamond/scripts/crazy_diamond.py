@@ -20,11 +20,8 @@ import sys
 
 SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "..", "..", "lib")))
-from pr_artifact import (  # noqa: E402
-    PrArtifactError,
-    escape_md_cell,
-    publish_pr_artifact,
-)
+import verification_text  # noqa: E402
+from pr_artifact import PrArtifactError, publish_pr_artifact  # noqa: E402
 from worker_model import (  # noqa: E402
     ALLOWED_ENTRY_KEYS,
     BOT_JSON_REL,
@@ -70,8 +67,9 @@ DEFAULT_PUBLISH_PR_ARTIFACT = False
 PR_ARTIFACT_IDENTIFIER = "verification-triage"
 FULL_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 TRIAGE_SCHEMA_VERSION = 1
+NEEDS_HUMAN = "needs_human"  # state.py record-round's: the finding is in a question to the owner
 NOT_TRIAGED = "not_triaged"  # the precheck's: a round limit was reached before a worker looked at the suggestion
-TRIAGE_DISPOSITIONS = ("fixed", "needs_human", "wontfix", "false_positive", NOT_TRIAGED)
+TRIAGE_DISPOSITIONS = ("fixed", NEEDS_HUMAN, "wontfix", "false_positive", NOT_TRIAGED)
 SUPPRESSING_DISPOSITIONS = frozenset(("wontfix", "false_positive"))
 PRECHECK = "precheck"
 TRIAGE_ACTORS = ("worker", "owner", PRECHECK)
@@ -646,16 +644,6 @@ def resolve_state_dir(home):
         return os.path.join(home, DEFAULT_STATE_DIR)
 
 
-def resolve_publish_pr_artifact(home):
-    """Whether PR Artifact publishing is enabled, or False when the config cannot be read."""
-    try:
-        return load_config(home).publish_pr_artifact
-    except ConfigError as e:
-        if os.path.exists(os.path.join(home, CONFIG_REL)):
-            print(f"warning: disabling PR artifact publish due to config error: {e}", file=sys.stderr)
-        return DEFAULT_PUBLISH_PR_ARTIFACT
-
-
 # ---------------------------------------------------------------- PR model
 
 @dataclasses.dataclass(frozen=True)
@@ -805,14 +793,8 @@ def finding_fingerprint(finding):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
 
 
-def validate_triage_entry(raw):
-    """Validates and normalizes one verifier triage JSONL entry, or raises TriageError."""
-    if not isinstance(raw, dict):
-        raise TriageError("entry must be a JSON object")
-    missing = [key for key in TRIAGE_REQUIRED_KEYS if key not in raw]
-    if missing:
-        raise TriageError(f"missing required key(s): {', '.join(missing)}")
-
+def check_log_head(raw):
+    """Checks what every line of a verifier log starts with, or raises TriageError."""
     schema_version = raw["schema_version"]
     if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != TRIAGE_SCHEMA_VERSION:
         raise TriageError(f"schema_version must be {TRIAGE_SCHEMA_VERSION}, got {schema_version!r}")
@@ -836,13 +818,24 @@ def validate_triage_entry(raw):
     if isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number < 1:
         raise TriageError(f"pr_number must be an integer >= 1, got {pr_number!r}")
 
-    target_sha = raw["target_sha"]
-    if not _safe_path_part(target_sha):
-        raise TriageError(f"target_sha is not a safe identifier: {target_sha!r}")
 
-    artifact = raw["artifact"]
-    if not _safe_path_part(artifact):
-        raise TriageError(f"artifact must be a safe basename without path separators: {artifact!r}")
+def check_log_source(raw):
+    """Checks which verifier artifact a line of a verifier log is about, or raises TriageError."""
+    if not _safe_path_part(raw["target_sha"]):
+        raise TriageError(f"target_sha is not a safe identifier: {raw['target_sha']!r}")
+    if not _safe_path_part(raw["artifact"]):
+        raise TriageError(f"artifact must be a safe basename without path separators: {raw['artifact']!r}")
+
+
+def validate_triage_entry(raw):
+    """Validates and normalizes one verifier triage JSONL entry, or raises TriageError."""
+    if not isinstance(raw, dict):
+        raise TriageError("entry must be a JSON object")
+    missing = [key for key in TRIAGE_REQUIRED_KEYS if key not in raw]
+    if missing:
+        raise TriageError(f"missing required key(s): {', '.join(missing)}")
+    check_log_head(raw)
+    check_log_source(raw)
 
     raw_fp = raw["fingerprint"]
     if not isinstance(raw_fp, str):
@@ -887,12 +880,7 @@ def validate_triage_entry(raw):
         raise TriageError(f"commit_sha must be null or a safe identifier, got {commit_sha!r}")
 
     return {
-        "schema_version": schema_version,
-        "recorded_at": recorded_at,
-        "repo": repo,
-        "pr_number": pr_number,
-        "target_sha": target_sha,
-        "artifact": artifact,
+        **{key: raw[key] for key in ("schema_version", "recorded_at", "repo", "pr_number", "target_sha", "artifact")},
         "fingerprint": fingerprint,
         "severity": severity,
         "disposition": disposition,
@@ -908,42 +896,42 @@ def is_suppressing_triage_entry(entry):
             and entry.get("severity") != SUGGESTION)
 
 
-def read_verifier_triage(path):
-    """Reads valid entries from verifier-triage.jsonl, warning and skipping invalid lines."""
+def read_jsonl(path, what, parse):
+    """Reads parse(value) of each line, warning about and skipping a line that is not JSON or that parse rejects."""
     entries = []
     try:
         with open(path, "rb") as f:
             for lineno, raw_line in enumerate(f, 1):
                 try:
                     text = raw_line.decode("utf-8").strip()
-                except UnicodeDecodeError as e:
-                    print(f"warning: skipping invalid verifier triage entry at line {lineno}: {e}",
-                          file=sys.stderr)
-                    continue
-                if not text:
-                    continue
-                try:
-                    raw = json.loads(text)
-                    entries.append(validate_triage_entry(raw))
+                    if text:
+                        entries.append(parse(json.loads(text)))
                 except (ValueError, TriageError) as e:
-                    print(f"warning: skipping invalid verifier triage entry at line {lineno}: {e}",
-                          file=sys.stderr)
+                    print(f"warning: skipping invalid {what} at line {lineno}: {e}", file=sys.stderr)
     except FileNotFoundError:
         return []
     return entries
 
 
-def append_verifier_triage(path, entry):
-    """Validates and appends one triage entry as a flushed, fsynced JSONL line."""
-    validated = validate_triage_entry(entry)
-    parent = os.path.dirname(path)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    line = json.dumps(validated, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
+def append_jsonl(path, entries):
+    """Appends the entries as JSONL lines in one flushed, fsynced write."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    text = "".join(json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
+                   for entry in entries)
     with open(path, "a", encoding="utf-8") as f:
-        f.write(line)
+        f.write(text)
         f.flush()
         os.fsync(f.fileno())
+
+
+def read_verifier_triage(path):
+    return read_jsonl(path, "verifier triage entry", validate_triage_entry)
+
+
+def append_verifier_triage(path, entry):
+    """Validates and appends one triage entry."""
+    validated = validate_triage_entry(entry)
+    append_jsonl(path, [validated])
     return validated
 
 
@@ -956,7 +944,7 @@ def select_triage_commit_oid(entry):
     return None
 
 
-def _parse_optional_iso(value):
+def parse_utc(value):
     if not isinstance(value, str):
         return None
     text = value.strip()
@@ -975,25 +963,19 @@ def _parse_optional_iso(value):
 
 def _triage_sort_key(item):
     index, entry = item
-    dt = _parse_optional_iso(entry.get("recorded_at"))
+    dt = parse_utc(entry.get("recorded_at"))
     ts = dt.timestamp() if dt is not None else float("-inf")
     return (ts, index)
 
 
-def _format_finding_label(fingerprint, label):
-    if isinstance(label, dict):
-        file_path = label.get("file").strip() if isinstance(label.get("file"), str) else ""
-        raw_line = label.get("line")
-        line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line >= 1 else None
-        summary = label.get("summary").strip() if isinstance(label.get("summary"), str) else ""
-        location = f"{file_path}:{line}" if file_path and line is not None else file_path
-        if location and summary:
-            return f"`{escape_md_cell(location)}` — {escape_md_cell(summary)}"
-        if location:
-            return f"`{escape_md_cell(location)}`"
-        if summary:
-            return escape_md_cell(summary)
-    return f"`{escape_md_cell(fingerprint)}`"
+def finding_label(finding):
+    """The file, line, and summary the reports show for a finding of a verifier artifact."""
+    line = finding.get("line")
+    return {
+        "file": _first_non_empty(finding, ("file", "path")).strip(),
+        "line": line if isinstance(line, int) and not isinstance(line, bool) and line >= 1 else None,
+        "summary": _first_non_empty(finding, ("summary", "title")).strip(),
+    }
 
 
 def index_verifier_finding_labels(artifacts_dir, repo, pr_number):
@@ -1043,7 +1025,7 @@ def index_verifier_finding_labels(artifacts_dir, repo, pr_number):
         findings = data.get("findings")
         if not isinstance(findings, list):
             continue
-        dt = _parse_optional_iso(data.get("created_at"))
+        dt = parse_utc(data.get("created_at"))
         sort_ts = dt.timestamp() if dt is not None else float("-inf")
         artifacts.append(((sort_ts, entry), target_sha, findings))
 
@@ -1056,87 +1038,57 @@ def index_verifier_finding_labels(artifacts_dir, repo, pr_number):
             if not isinstance(finding, dict):
                 continue
             fp = finding_fingerprint(finding)
-            file_path = _first_non_empty(finding, ("file", "path")).strip()
-            raw_line = finding.get("line")
-            line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line >= 1 else None
-            summary = _first_non_empty(finding, ("summary", "title")).strip()
-            if not file_path and not summary:
+            label = finding_label(finding)
+            if not label["file"] and not label["summary"]:
                 continue
-            label = {"file": file_path, "line": line, "summary": summary}
             labels[(target_sha, fp)] = label
             labels[(sha_lower, fp)] = label
             labels[fp] = label
     return labels
 
 
-def render_verification_triage_markdown(repo, pr_number, entries, finding_labels=None):
-    """Renders valid triage entries for one PR as a GitHub Pull Request Artifact Markdown report."""
-    matching = [
-        (idx, entry)
-        for idx, entry in enumerate(entries)
-        if entry.get("repo") == repo and entry.get("pr_number") == pr_number
-    ]
-    matching.sort(key=_triage_sort_key, reverse=True)
-
-    lines = [
-        "# Verification Triage",
-        "",
-        f"PR: `{repo}#{pr_number}` ({len(matching)} {'entry' if len(matching) == 1 else 'entries'})",
-        "",
-    ]
-    if not matching:
-        lines.append("No triage entries recorded.")
-        lines.append("")
-        return "\n".join(lines)
-
-    lines.extend([
-        "| Recorded At | Finding | Severity | Disposition | Actor | Commit | Reason | Target SHA |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
-    ])
-    for _, entry in matching:
-        fingerprint = entry.get("fingerprint", "")
-        target_sha = entry.get("target_sha", "")
-        label = None
-        if isinstance(finding_labels, dict):
-            label = (
-                finding_labels.get((target_sha, fingerprint))
-                or finding_labels.get((str(target_sha).lower(), fingerprint))
-                or finding_labels.get(fingerprint)
-            )
-        commit_sha = entry.get("commit_sha")
-        lines.append(
-            "| "
-            + " | ".join((
-                escape_md_cell(entry.get("recorded_at", "")),
-                _format_finding_label(fingerprint, label),
-                escape_md_cell(entry.get("severity") or "-"),
-                escape_md_cell(entry.get("disposition", "")),
-                escape_md_cell(entry.get("actor", "")),
-                escape_md_cell(commit_sha if commit_sha is not None else "-"),
-                escape_md_cell(entry.get("reason", "")),
-                escape_md_cell(target_sha),
-            ))
-            + " |"
-        )
-    lines.append("")
-    return "\n".join(lines)
+def question_context(artifacts_dir, question):
+    """What the reports say about a question from the verifier artifact it is about, as verification_text wants it."""
+    found = (load_verifier_artifact(artifacts_dir, question["repo"], question["pr_number"], question["target_sha"])
+             if artifacts_dir else None)
+    data = found[1] if found else {}
+    spec = data.get("spec") or {}
+    return {
+        "decisions": {d["id"]: d for d in spec.get("decisions") or []},
+        "purpose": spec.get("purpose") or "",
+        "production_impact": data.get("production_impact") or "",
+        "findings": {finding_fingerprint(f): finding_label(f) for f in data.get("findings") or []
+                     if isinstance(f, dict)},
+    }
 
 
-def publish_verification_triage(entries, entry, artifacts_dir, timeout=30):
-    """Publishes the report of entry's PR out of entries. Returns None, or the error it warned about."""
-    markdown = render_verification_triage_markdown(
-        entry["repo"],
-        entry["pr_number"],
-        entries,
-        finding_labels=index_verifier_finding_labels(artifacts_dir, entry["repo"], entry["pr_number"]),
+def publish_verification_triage(entries, questions, written, artifacts_dir, timeout=30):
+    """Publishes the report of the PR of written, the triage entry or question that changed it, out of every entry
+    and question. Returns None, or the error it warned about."""
+    repo, pr_number = written["repo"], written["pr_number"]
+
+    def of_pr(items):
+        return [item for item in items if item["repo"] == repo and item["pr_number"] == pr_number]
+
+    labels = index_verifier_finding_labels(artifacts_dir, repo, pr_number)
+
+    def label_of(entry):
+        sha, fingerprint = entry["target_sha"], entry["fingerprint"]
+        return labels.get((sha, fingerprint)) or labels.get((sha.lower(), fingerprint)) or labels.get(fingerprint)
+
+    newest_first = [e for _, e in sorted(enumerate(of_pr(entries)), key=_triage_sort_key, reverse=True)]
+    markdown = verification_text.render_verification_triage(
+        repo, pr_number, newest_first,
+        [(q, question_context(artifacts_dir, q)) for q in reversed(of_pr(questions))],
+        label_of,
     )
     try:
         publish_pr_artifact(
-            entry["repo"],
-            entry["pr_number"],
+            repo,
+            pr_number,
             PR_ARTIFACT_IDENTIFIER,
             markdown,
-            commit_oid=select_triage_commit_oid(entry),
+            commit_oid=select_triage_commit_oid(written),
             timeout=timeout,
         )
     except PrArtifactError as e:
@@ -1171,9 +1123,8 @@ def finding_detail(item):
     }
 
 
-def read_verifier_artifact(artifacts_dir, repo, number, sha):
-    """Reads the verifier artifact of that commit. Returns its (file name, verdict, blocking findings,
-    suggestions), or None. A finding in it as both is only in blocking."""
+def load_verifier_artifact(artifacts_dir, repo, number, sha):
+    """Reads the verifier artifact of that commit. Returns its (file name, JSON object), or None."""
     if "/" not in repo:
         return None
     owner, repo_name = repo.split("/", 1)
@@ -1224,6 +1175,17 @@ def read_verifier_artifact(artifacts_dir, repo, number, sha):
     if not isinstance(findings, list):
         print(f"warning: ignoring verifier artifact {filename}: findings must be a list", file=sys.stderr)
         return None
+    return filename, data
+
+
+def read_verifier_artifact(artifacts_dir, repo, number, sha):
+    """Reads the verifier artifact of that commit. Returns its (file name, verdict, blocking findings,
+    suggestions), or None. A finding in it as both is only in blocking."""
+    found = load_verifier_artifact(artifacts_dir, repo, number, sha)
+    if found is None:
+        return None
+    filename, data = found
+    verdict, findings = data["verdict"], data["findings"]
     details = [(item.get("severity"), finding_detail(item)) for item in findings if isinstance(item, dict)]
     blocking = [d for severity, d in details if verdict == "fail" and severity == BLOCKING and d["failure_path"]]
     proven = {d["fingerprint"] for d in blocking}
@@ -1244,9 +1206,17 @@ def finding_severity(artifacts_dir, repo, number, sha, fingerprint):
     return None
 
 
+def left_to_handle(repo, number, blocking, suggestions, triage_entries):
+    """The findings left after triage, (blocking, suggestions): blocking ones the owner did not decline, and
+    suggestions with no decision yet."""
+    suppressed = suppressed_verifier_fingerprints(triage_entries)
+    triaged = triaged_verifier_fingerprints(triage_entries)
+    return ([f for f in blocking if (repo, number, f["fingerprint"]) not in suppressed],
+            [f for f in suggestions if (repo, number, f["fingerprint"]) not in triaged])
+
+
 def load_verifier_artifacts(cfg, prs, triage_entries=()):
-    """Returns {pr.key: verifier event detail} for PRs whose head has findings left after triage: blocking ones
-    the owner did not decline, and suggestions with no decision yet."""
+    """Returns {pr.key: verifier event detail} for PRs whose head has findings left to handle."""
     if not cfg.verifier_artifacts_dir:
         return {}
     if not os.path.lexists(cfg.verifier_artifacts_dir):
@@ -1255,16 +1225,13 @@ def load_verifier_artifacts(cfg, prs, triage_entries=()):
         print(f"warning: verifier_artifacts_dir is not a directory: {cfg.verifier_artifacts_dir_rel}",
               file=sys.stderr)
         return {}
-    suppressed = suppressed_verifier_fingerprints(triage_entries)
-    triaged = triaged_verifier_fingerprints(triage_entries)
     details = {}
     for pr in prs:
         found = read_verifier_artifact(cfg.verifier_artifacts_dir, pr.repo, pr.number, pr.head_sha)
         if found is None:
             continue
         filename, verdict, blocking, suggestions = found
-        blocking = [f for f in blocking if (pr.repo, pr.number, f["fingerprint"]) not in suppressed]
-        suggestions = [f for f in suggestions if (pr.repo, pr.number, f["fingerprint"]) not in triaged]
+        blocking, suggestions = left_to_handle(pr.repo, pr.number, blocking, suggestions, triage_entries)
         if blocking or suggestions:
             details[pr.key] = {
                 "sha": pr.head_sha,
@@ -1366,6 +1333,7 @@ FILE_NAMES = {
     "processing": "processing.json",
     "stop": "stop.json",
     "verifier_triage": "verifier-triage.jsonl",
+    "verifier_questions": "verifier-questions.jsonl",
 }
 FILES = tuple(FILE_NAMES)
 

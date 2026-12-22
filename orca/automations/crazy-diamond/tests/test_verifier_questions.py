@@ -1,0 +1,520 @@
+"""Behavior of the questions crazy-diamond asks the owner about verifier findings: state.py record-round, needs-you,
+answer-question, and list-questions, and what they put in the verification-triage report and the precheck.
+"""
+import json
+import os
+
+import test_crazy_diamond as base
+from test_crazy_diamond import OTHER_REPO, REPO, pr_node
+
+SHA1, SHA2, SHA3 = "1" * 40, "2" * 40, "3" * 40
+PUSHED = "c" * 40
+ARTIFACTS = os.path.join("state", "verifications")
+CRASH, RENAME, SPLIT = "空のカートで注文すると 500 になる", "変数名が古い", "同じ計算が 2 か所にある"
+SPEC = {
+    "purpose": "カートから注文を作れるようにする。",
+    "flow": [],
+    "decisions": [{"id": "D1", "topic": "空のカート", "value": "注文できない", "reason": "明細のない注文を作らないため",
+                   "source": {"kind": "owner", "ref": "注文の仕様", "url": "https://example.com/spec",
+                              "date": "2026-12-01"}}],
+}
+
+
+def fp(summary):
+    return base.expected_fingerprint("thermos", "src/cart.py", summary)
+
+
+def question(*summaries, **changes):
+    """A question about these findings that passes every check."""
+    return {
+        "ask": "空のカートの注文は、どう断りますか？",
+        "premise": ["空のカートでは注文できないと決まっている。"],
+        "decision_ids": [],
+        "changeable": "断り方はまだ決まっていないので、選べる。",
+        "examples": [
+            {"title": "商品が 1 つあるカート", "steps": [{"when": "注文を押す", "what": "注文ができる"}], "findings": []},
+            {"title": "空のカート", "steps": [{"when": "注文を押す", "what": "エラー画面になる"}],
+             "findings": [fp(s) for s in summaries]},
+        ],
+        "options": [
+            {"label": "ボタンを押せなくする", "recommended": False, "spec_after": "空なら押せない", "loses": "理由が伝わらない"},
+            {"label": "理由を画面に出す", "recommended": True, "spec_after": "押すと理由が出る", "loses": "文言が増える"},
+        ],
+        "recommend_reason": "次に何をすればよいかが伝わるから。",
+        **changes,
+    }
+
+
+def record(summary, disposition="fixed", **changes):
+    commit = {"commit_sha": PUSHED} if disposition == "fixed" else {}
+    return {"fingerprint": fp(summary), "disposition": disposition, "reason": "why", **commit, **changes}
+
+
+class QuestionTests(base.BotHome):
+    def setUp(self):
+        super().setUp()
+        self.configure(publish_pr_artifact="true")
+
+    def configure(self, **extra):
+        self.write_config(dict(base.base_config(), verifier_artifacts_dir=ARTIFACTS, **extra))
+
+    def verify(self, sha, *findings, number=1, **fields):
+        """PR number is at sha, and its verifier artifact holds findings, each a (summary, severity)."""
+        os.makedirs(os.path.join(self.home, ARTIFACTS), exist_ok=True)
+        items = [{"id": f"F{i}", "skill": "thermos", "severity": severity, "file": "src/cart.py", "line": i,
+                  "summary": summary, "failure_path": "a -> b" if severity == "blocking" else ""}
+                 for i, (summary, severity) in enumerate(findings, 1)]
+        verdict = "fail" if any(severity == "blocking" for _, severity in findings) else "pass"
+        with open(os.path.join(self.home, ARTIFACTS, f"example-org__example-app__{number}__{sha}.json"), "w") as f:
+            json.dump({**base.verifier_artifact(number=number, sha=sha, verdict=verdict, findings=items), **fields}, f)
+        self.set_prs(*(pr_node(n, sha=sha) if n == number else pr_node(n) for n in (1, 2)))
+
+    def state_py(self, *args, code=0):
+        r = self.run_script("state.py", *args)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return r
+
+    def round(self, questions=(), records=(), sha=SHA1, number=1, code=0, extra=(), **fields):
+        path = os.path.join(self.home, "round.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"questions": list(questions), "records": list(records), **fields}, f)
+        return self.state_py("record-round", "--repo", REPO, "--pr", str(number), "--target-sha", sha,
+                             "--input-file", path, *extra, code=code)
+
+    def answer(self, qid, *args, code=0):
+        return self.state_py("answer-question", "--repo", REPO, "--pr", "1", "--question", qid, *args, code=code)
+
+    def record_as_owner(self, summary, disposition, sha=SHA1):
+        commit = ("--commit-sha", PUSHED) if disposition == "fixed" else ()
+        self.state_py("record-triage", "--repo", REPO, "--pr", "1", "--target-sha", sha, "--artifact", "a.json",
+                      "--fingerprint", fp(summary), "--disposition", disposition, "--actor", "owner",
+                      "--reason", "why", *commit)
+
+    def questions(self, *args):
+        return json.loads(self.state_py("list-questions", *args).stdout)
+
+    def states(self):
+        return {q["id"]: q["state"] for q in self.questions("--repo", REPO, "--pr", "1")}
+
+    def triage(self):
+        return json.loads(self.state_py("list-triage", "--repo", REPO, "--pr", "1").stdout)
+
+    def needs_you(self, code=0):
+        path = os.path.join(self.home, "comment.md")
+        r = self.state_py("needs-you", "--repo", REPO, "--pr", "1", "--comment-file", path, code=code)
+        if code:
+            self.assertFalse(os.path.exists(path))
+            return None, None
+        with open(path, encoding="utf-8") as f:
+            return json.loads(r.stdout), f.read()
+
+    def reports(self):
+        return [json.loads(c["stdin"]) for c in self.calls() if "stdin" in c]
+
+    def logs(self):
+        """The raw content of both logs."""
+        content = []
+        for name in ("verifier-questions.jsonl", "verifier-triage.jsonl"):
+            path = os.path.join(self.state, name)
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as f:
+                    content.append(f.read())
+            else:
+                content.append(None)
+        return content
+
+    def edit_log(self, name, change):
+        path = os.path.join(self.state, name)
+        with open(path, encoding="utf-8") as f:
+            lines = [json.loads(line) for line in f]
+        for line in lines:
+            change(line)
+        with open(path, "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
+
+    def in_one_second(self):
+        for name in ("verifier-questions.jsonl", "verifier-triage.jsonl"):
+            self.edit_log(name, lambda line: line.update(recorded_at="2026-12-20T00:00:00+00:00"))
+
+    def write_old_needs_human(self, summary, severity, sha=SHA1):
+        """What record-triage wrote for needs_human before questions existed."""
+        with open(os.path.join(self.state, "verifier-triage.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "schema_version": 1, "recorded_at": "2026-12-14T01:00:00+00:00", "repo": REPO, "pr_number": 1,
+                "target_sha": sha, "artifact": f"example-org__example-app__1__{sha}.json", "fingerprint": fp(summary),
+                "severity": severity, "disposition": "needs_human", "actor": "worker", "reason": "古い相談",
+                "commit_sha": None}) + "\n")
+
+    # ------------------------------------------------------------ record-round
+
+    def test_one_question_covers_a_blocking_finding_and_a_suggestion(self):
+        self.verify(SHA1, (CRASH, "blocking"), (RENAME, "suggestion"), (SPLIT, "suggestion"), spec=SPEC)
+        self.events()
+        out = json.loads(self.round([question(CRASH, SPLIT, decision_ids=["D1"])], [record(RENAME)]).stdout)
+        self.assertEqual(out["questions"], ["Q1"])
+        self.assertTrue(out["pr_artifact_published"])
+        ask = "Q1: 空のカートの注文は、どう断りますか？"
+        self.assertEqual([(e["fingerprint"], e["severity"], e["disposition"], e["actor"], e["reason"], e["commit_sha"])
+                          for e in self.triage()], [
+            (fp(CRASH), "blocking", "needs_human", "worker", ask, None),
+            (fp(SPLIT), "suggestion", "needs_human", "worker", ask, None),
+            (fp(RENAME), "suggestion", "fixed", "worker", "why", PUSHED),
+        ])
+        [q] = self.questions()
+        self.assertEqual((q["id"], q["state"], q["answer"], q["target_sha"], q["artifact"]),
+                         ("Q1", "open", None, SHA1, f"example-org__example-app__1__{SHA1}.json"))
+        self.assertEqual((q["background"], q["common_spec"], q["details"]), ([], "", []))
+
+        # An asked suggestion never wakes a worker again. The blocking finding does until the owner declines it.
+        self.verify(SHA2, (RENAME, "suggestion"), (SPLIT, "suggestion"))
+        self.assert_quiet()
+        self.verify(SHA3, (CRASH, "blocking"), (SPLIT, "suggestion"))
+        [ev] = self.events()
+        self.assertEqual([[f["summary"] for f in ev["detail"][k]] for k in ("blocking", "suggestions")], [[CRASH], []])
+
+    def test_a_question_that_breaks_a_rule_is_refused_and_records_nothing(self):
+        self.verify(SHA1, (CRASH, "blocking"), (RENAME, "suggestion"), spec=SPEC)
+        good = question(CRASH)
+        normal, broken = good["examples"]
+        first, second = good["options"]
+
+        def options(**changes):
+            return {"options": [{**first, **changes}, second]}
+
+        cases = [
+            ({"title": "x"}, "questions[0]: unknown key(s): title"),
+            ({"ask": "  "}, "questions[0].ask"),
+            ({"ask": "どうする\nか？"}, "one line"),
+            ({"ask": "決めてください。"}, "question mark"),
+            ({"ask": "あ" * 139 + "？"}, "under 140 characters, got 140"),
+            ({"premise": []}, "questions[0].premise"),
+            ({"premise": ["a", "b", "c"]}, "questions[0].premise"),
+            ({"premise": [" "]}, "questions[0].premise[0]"),
+            ({"background": "text"}, "questions[0].background"),
+            ({"decision_ids": ["D9"]}, "not in spec.decisions of the artifact: D9"),
+            ({"changeable": ""}, "questions[0].changeable"),
+            ({"examples": [normal]}, "questions[0].examples"),
+            ({"examples": [{**normal, "findings": [fp(RENAME)]}, broken]}, "the first example is the normal behavior"),
+            ({"examples": [normal, {**broken, "findings": []}]}, "must name its findings"),
+            ({"examples": [normal, {**broken, "steps": []}]}, "questions[0].examples[1].steps"),
+            ({"examples": [normal, {**broken, "steps": [{"when": "a", "what": "b", "who": "c"}]}]}, "unknown key(s): who"),
+            ({"examples": [normal, {**broken, "findings": ["F1"]}]}, "must be the fingerprint of a finding"),
+            ({"common_spec": 1}, "questions[0].common_spec"),
+            ({"options": [second]}, "must have 2 to 8 items, got 1"),
+            ({"options": [{**first, "label": f"案 {i}", "recommended": i == 0} for i in range(9)]},
+             "must have 2 to 8 items, got 9"),
+            (options(recommended=True), "exactly one must be recommended"),
+            ({"options": [first, {**second, "recommended": False}]}, "exactly one must be recommended"),
+            (options(recommended="no"), "options[0].recommended"),
+            (options(label=second["label"]), "labels must be unique"),
+            (options(label="直す | 今"), "must not contain '|'"),
+            (options(label="直す\n今"), "one line"),
+            (options(label="あ" * 148), "within 150 characters with its letter, got 151"),
+            (options(loses=""), "options[0].loses"),
+            ({"recommend_reason": None}, "questions[0].recommend_reason"),
+            ({"details": [""]}, "questions[0].details[0]"),
+        ]
+        for changes, message in cases:
+            with self.subTest(changes):
+                r = self.round([{**good, **changes}], [record(RENAME)], code=2)
+                self.assertIn(message, r.stderr)
+        without_premise = {k: v for k, v in good.items() if k != "premise"}
+        self.assertIn("missing key(s): premise", self.round([without_premise], [record(RENAME)], code=2).stderr)
+        r = self.round([{**good, "premise": ["あ" * 2000]}], [record(RENAME)], code=2)
+        self.assertRegex(r.stderr, r"would read \d{4} characters .* limit is 2000; move text to background or details")
+        self.assertEqual(self.logs(), [None, None])
+
+        # The same text folded away is fine, and so is the longest ask and label.
+        self.round([{**good, "ask": "あ" * 138 + "?", "background": ["あ" * 2000], "decision_ids": ["D1"],
+                     **options(label="あ" * 147)}], [record(RENAME)])
+
+    def test_every_finding_left_is_in_the_input_exactly_once(self):
+        self.verify(SHA1, (CRASH, "blocking"), (RENAME, "suggestion"), (SPLIT, "suggestion"))
+        for questions, records, fields, message in (
+            ([question(CRASH)], [record(RENAME)], {}, "not in the input"),
+            ([question(CRASH)], [record(RENAME), record(SPLIT)], {"not_landed": [fp(SPLIT)]}, "more than once"),
+            ([question(CRASH, SPLIT)], [record(RENAME), record(SPLIT)], {}, "more than once"),
+            ([question(CRASH, CRASH)], [record(RENAME), record(SPLIT)], {}, "more than once"),
+            ([question(CRASH)], [record(RENAME), record(SPLIT), record("別の PR の指摘")], {}, "not a finding of the artifact"),
+        ):
+            with self.subTest(message=message, records=len(records)):
+                r = self.round(questions, records, code=2, **fields)
+                self.assertIn(message, r.stderr)
+        r = self.round([question(CRASH)], code=2)
+        self.assertIn(f"{fp(RENAME)} src/cart.py: {RENAME}", r.stderr)
+        self.assertIn(f"{fp(SPLIT)} src/cart.py: {SPLIT}", r.stderr)
+        self.assertNotIn(CRASH, r.stderr)
+        self.assertEqual(self.logs(), [None, None])
+
+        self.round([question(CRASH)], [record(RENAME)], not_landed=[fp(SPLIT)])
+        self.assertEqual({e["fingerprint"] for e in self.triage()}, {fp(CRASH), fp(RENAME)})
+        # What did not land wakes a worker once it is verified again; the rest has a record for this commit.
+        self.verify(SHA2, (RENAME, "suggestion"), (SPLIT, "suggestion"))
+        [ev] = self.events()
+        self.assertEqual([f["summary"] for f in ev["detail"]["suggestions"]], [SPLIT])
+        self.verify(SHA1, (CRASH, "blocking"), (RENAME, "suggestion"), (SPLIT, "suggestion"))
+        self.round(records=[record(SPLIT, "wontfix")])
+
+    def test_what_the_owner_declined_need_not_be_in_the_input(self):
+        self.verify(SHA1, (CRASH, "blocking"), (RENAME, "suggestion"))
+        self.record_as_owner(CRASH, "wontfix", sha=SHA3)
+        self.round(records=[record(RENAME)])
+
+    def test_a_record_the_worker_may_not_make_refuses_the_whole_round(self):
+        self.verify(SHA1, (CRASH, "blocking"), (RENAME, "suggestion"), (SPLIT, "suggestion"))
+        self.round(records=[record(RENAME), record(CRASH), record(SPLIT, "wontfix")])
+        self.verify(SHA2, (CRASH, "blocking"), ("新しい提案", "suggestion"))
+        before, published = self.logs(), len(self.reports())
+        for changes, message in (
+            ({"disposition": "wontfix", "commit_sha": None}, "requires actor 'owner'"),
+            ({"disposition": "false_positive", "commit_sha": None}, "requires actor 'owner'"),
+            ({"disposition": "needs_human", "commit_sha": None}, "goes in a question"),
+            ({"disposition": "not_triaged", "commit_sha": None}, "records[0].disposition"),
+            ({"disposition": "wontfix", "commit_sha": PUSHED}, "only for fixed"),
+            ({"commit_sha": None}, "commit_sha is required"),
+            ({"reason": "a\nb"}, "single line"),
+            ({"actor": "owner"}, "unknown key(s): actor"),
+        ):
+            with self.subTest(changes):
+                r = self.round([question("新しい提案")], [record(CRASH, **changes)], sha=SHA2, code=2)
+                self.assertIn(message, r.stderr)
+        self.assertIn("no valid verifier artifact", self.round(sha=SHA3, code=2).stderr)
+        self.assertIn("unknown key(s): notes", self.round(sha=SHA2, notes=[], code=2).stderr)
+        self.assertEqual(self.logs(), before)
+        self.assertEqual(len(self.reports()), published)
+
+    def test_a_sixth_open_question_is_refused(self):
+        summaries = [f"相談 {i}" for i in range(6)]
+        self.verify(SHA1, *((s, "suggestion") for s in summaries))
+        self.assertIn("6 open questions", self.round([question(s) for s in summaries], code=2).stderr)
+        self.assertEqual(self.logs(), [None, None])
+        self.round([question(s) for s in summaries[:5]], not_landed=[fp(summaries[5])])
+        before = self.logs()
+        self.assertIn("merge the questions", self.round([question(summaries[5])], code=2).stderr)
+        self.assertEqual(self.logs(), before)
+        self.answer("Q2", "--option", "A")
+        self.assertEqual(json.loads(self.round([question(summaries[5])]).stdout)["questions"], ["Q6"])
+        self.assertEqual(len(self.needs_you()[0]["questions"]), 5)
+
+    def test_a_dry_run_prints_the_question_and_writes_nothing(self):
+        self.verify(SHA1, (CRASH, "blocking"), (RENAME, "suggestion"), spec=SPEC)
+        r = self.round([question(CRASH)], [record(RENAME)], extra=["--dry-run"])
+        self.assertEqual((self.logs(), self.reports()), ([None, None], []))
+        self.round([question(CRASH)], code=2, extra=["--dry-run"])
+        self.round([question(CRASH)], [record(RENAME)])
+        self.assertEqual(self.needs_you()[1], r.stdout)
+
+    def test_ids_count_up_per_pr_and_are_not_reused(self):
+        self.verify(SHA1, (CRASH, "blocking"), (SPLIT, "suggestion"))
+        self.round([question(CRASH), question(SPLIT)])
+        self.answer("Q2", "--answer", "直して")
+        self.verify(SHA2, (CRASH, "blocking"))
+        self.assertEqual(json.loads(self.round([question(CRASH)], sha=SHA2).stdout)["questions"], ["Q3"])
+        self.verify(SHA1, (CRASH, "blocking"), number=2)
+        self.assertEqual(json.loads(self.round([question(CRASH)], number=2).stdout)["questions"], ["Q1"])
+        self.assertEqual([q["id"] for q in self.questions("--repo", REPO, "--pr", "2")], ["Q1"])
+        self.assertEqual(self.questions("--repo", OTHER_REPO), [])
+        self.assertEqual(len(json.loads(self.state_py("show").stdout)["verifier_questions"]), 4)
+
+    # ------------------------------------------------------------ needs-you
+
+    def test_needs_you_gives_the_comment_and_the_orca_arguments(self):
+        self.verify(SHA1, (CRASH, "blocking"), (SPLIT, "suggestion"), spec=SPEC, production_impact="まだ公開していない。")
+        self.needs_you(code=1)
+        self.round([question(CRASH, decision_ids=["D1"], background=["折りたたむ背景"]),
+                    question(SPLIT, ask="計算を 1 か所にまとめますか?")])
+        out, comment = self.needs_you()
+        labels = ["--option", "A. ボタンを押せなくする", "--option", "B. 理由を画面に出す", "--recommended", "2"]
+        self.assertEqual(out, {"questions": ["Q1", "Q2"], "orca_args": [
+            "--comment-file", os.path.join(self.home, "comment.md"),
+            "--ask", "空のカートの注文は、どう断りますか？", *labels,
+            "--ask", "計算を 1 か所にまとめますか?", *labels,
+        ]})
+        parts = ["Q1. 空のカートの注文は", SPEC["purpose"], "空のカートでは注文できない", "エラー画面になる", "まだ公開していない。",
+                 "A. ボタンを押せなくする", "おすすめは B", "<details>", "商品が 1 つあるカート", "折りたたむ背景",
+                 "[注文の仕様](https://example.com/spec)", f"{CRASH}（`src/cart.py:1`）", "</details>", "Q2. 計算を"]
+        self.assertEqual(sorted(parts, key=comment.index), parts)
+
+    # ------------------------------------------------------------ the report and the answer
+
+    def test_an_open_question_leads_the_report_until_it_is_answered(self):
+        self.verify(SHA1, (CRASH, "blocking"), (RENAME, "suggestion"), spec=SPEC)
+        self.round([question(CRASH)], [record(RENAME)])
+        report = self.reports()[-1]
+        self.assertEqual(report["commit_oid"], PUSHED)
+        body = report["body"]
+        self.assertIn("決めてほしいことが 1 件", body)
+        self.assertLess(body.index("### Q1. 空のカートの注文は"), body.index("## 対処済み・見送り"))
+        self.assertNotIn("## 決まったこと", body)
+
+        out = json.loads(self.answer("Q1", "--option", "B", "--answer", "文言は\n短く").stdout)
+        self.assertEqual((out["question"], out["option"], out["text"], out["records"], out["pr_artifact_published"]),
+                         ("Q1", 1, "文言は\n短く", [], True))
+        report = self.reports()[-1]
+        self.assertEqual(report["commit_oid"], SHA1)
+        self.assertIn("決めてほしいことが 0 件", report["body"])
+        self.assertNotIn("## 決めてほしいこと", report["body"])
+        self.assertIn("**B. 理由を画面に出す**<br>押すと理由が出る<br>文言は<br>短く", report["body"])
+        self.assertEqual(self.states(), {"Q1": "answered"})
+        self.needs_you(code=1)
+
+        self.answer("Q1", "--option", "A")
+        [q] = self.questions()
+        self.assertEqual((q["answer"]["option"], q["answer"]["text"]), (0, None))
+        self.assertIn("**A. ボタンを押せなくする**", self.reports()[-1]["body"])
+
+    def test_answer_question_refuses_what_it_cannot_record(self):
+        self.verify(SHA1, (CRASH, "blocking"))
+        self.round([question(CRASH)])
+        before = self.logs()
+        for qid, args in (("Q2", ["--option", "A"]), ("Q1", ["--option", "C"]), ("Q1", ["--option", ""]), ("Q1", []),
+                          ("Q1", ["--answer", " "]), ("Q1", ["--option", "A", "--disposition", "fixed"]),
+                          ("Q1", ["--disposition", "wontfix"])):
+            with self.subTest(qid=qid, args=args):
+                self.answer(qid, *args, code=2)
+        self.assertEqual(self.logs(), before)
+
+    def test_an_answer_that_declines_suppresses_the_blocking_finding(self):
+        self.verify(SHA1, (CRASH, "blocking"), (SPLIT, "suggestion"))
+        self.round([question(CRASH, SPLIT)])
+        self.answer("Q1", "--option", "A", "--answer", "この PR では\n直さない", "--disposition", "wontfix")
+        self.assertEqual([(e["fingerprint"], e["severity"], e["disposition"], e["actor"], e["reason"])
+                          for e in self.triage()[2:]], [
+            (fp(s), severity, "wontfix", "owner", "Q1: A. ボタンを押せなくする; この PR では 直さない")
+            for s, severity in ((CRASH, "blocking"), (SPLIT, "suggestion"))])
+        self.verify(SHA2, (CRASH, "blocking"), (SPLIT, "suggestion"))
+        self.assert_quiet()
+
+    def test_an_answer_alone_does_not_suppress_the_blocking_finding(self):
+        self.verify(SHA1, (CRASH, "blocking"))
+        self.round([question(CRASH)])
+        self.answer("Q1", "--option", "B")
+        self.verify(SHA2, (CRASH, "blocking"))
+        self.assertEqual([e["kind"] for e in self.events()], ["verifier"])
+
+    def test_a_failed_publish_keeps_what_was_recorded(self):
+        self.verify(SHA1, (CRASH, "blocking"))
+        self.write_fixture(dict(self.fx, fail_put={"exit": 1, "stderr": "HTTP 503"}))
+        for r in (self.round([question(CRASH)]), self.answer("Q1", "--option", "B")):
+            out = json.loads(r.stdout)
+            self.assertFalse(out["pr_artifact_published"])
+            self.assertIn("HTTP 503", out["pr_artifact_error"])
+        self.assertEqual(self.states(), {"Q1": "answered"})
+
+    def test_nothing_is_published_when_publishing_is_off(self):
+        self.configure()
+        self.verify(SHA1, (CRASH, "blocking"))
+        for r in (self.round([question(CRASH)]), self.answer("Q1", "--option", "B")):
+            self.assertNotIn("pr_artifact_published", json.loads(r.stdout))
+        self.assertEqual(self.reports(), [])
+
+    def test_the_report_of_the_precheck_leads_with_the_open_question(self):
+        self.configure(publish_pr_artifact="true", round_limits={"verifier": "1"})
+        self.verify(SHA1, (CRASH, "blocking"))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.start_all()
+        self.round([question(CRASH)])
+        self.state_py("done", f"{REPO}#1", "--head-sha", SHA2)
+        self.verify(SHA2, (SPLIT, "suggestion"))
+        self.assert_quiet()
+        body = self.reports()[-1]["body"]
+        self.assertLess(body.index("### Q1. "), body.index(f"{SPLIT}<br>`src/cart.py:1` | 提案 | 未確認 | precheck"))
+
+    # ------------------------------------------------------------ when a question closes without an answer
+
+    def test_asking_every_finding_again_closes_the_older_question(self):
+        self.verify(SHA1, (CRASH, "blocking"), (SPLIT, "blocking"))
+        self.round([question(CRASH, SPLIT)])
+        self.verify(SHA2, (CRASH, "blocking"))
+        self.round([question(CRASH, ask="もう一度聞きます。どう断りますか？")], sha=SHA2)
+        self.assertEqual(self.states(), {"Q1": "open", "Q2": "open"})
+        self.verify(SHA3, (SPLIT, "blocking"))
+        self.round([question(SPLIT)], sha=SHA3)
+        self.assertEqual(self.states(), {"Q1": "settled", "Q2": "open", "Q3": "open"})
+        self.assertEqual(self.needs_you()[0]["questions"], ["Q2", "Q3"])
+        self.assertNotIn("Q1. ", self.reports()[-1]["body"].split("## 対処済み・見送り")[0])
+
+    def test_a_later_record_of_every_finding_closes_the_question(self):
+        self.verify(SHA1, (CRASH, "blocking"), (SPLIT, "suggestion"))
+        self.record_as_owner(CRASH, "fixed", sha=SHA3)
+        self.record_as_owner(SPLIT, "fixed", sha=SHA3)
+        self.round([question(CRASH, SPLIT)])
+        self.in_one_second()
+        self.assertEqual(self.states(), {"Q1": "open"})
+        self.record_as_owner(CRASH, "fixed")
+        self.in_one_second()
+        self.assertEqual(self.states(), {"Q1": "open"})
+        self.record_as_owner(SPLIT, "wontfix")
+        self.in_one_second()
+        self.assertEqual(self.states(), {"Q1": "settled"})
+
+    def test_a_question_whose_records_were_lost_is_asked_again(self):
+        self.verify(SHA1, (CRASH, "blocking"))
+        self.record_as_owner(CRASH, "fixed", sha=SHA3)
+        kept = self.logs()[1]
+        self.round([question(CRASH)])
+        with open(os.path.join(self.state, "verifier-triage.jsonl"), "w", encoding="utf-8") as f:
+            f.write(kept)
+        self.in_one_second()
+        self.assertEqual(self.states(), {"Q1": "open"})
+        self.round([question(CRASH)])
+        self.assertEqual(self.states(), {"Q1": "settled", "Q2": "open"})
+
+    # ------------------------------------------------------------ what older or broken state does
+
+    def test_state_saved_before_questions_existed_still_works(self):
+        self.verify(SHA1, (CRASH, "blocking"), (SPLIT, "suggestion"))
+        self.write_old_needs_human(CRASH, "blocking")
+        self.write_old_needs_human(SPLIT, "suggestion")
+        self.assertIsNone(json.loads(self.state_py("show").stdout)["verifier_questions"])
+        self.needs_you(code=1)
+        self.verify(SHA2, (SPLIT, "suggestion"), (RENAME, "suggestion"))
+        [ev] = self.events()
+        self.assertEqual([f["summary"] for f in ev["detail"]["suggestions"]], [RENAME])
+
+        r = self.round(records=[record(RENAME)], sha=SHA2)
+        self.assertEqual(r.stderr, "")
+        body = self.reports()[-1]["body"]
+        self.assertIn("決めてほしいことが 2 件", body)
+        for summary, line in ((CRASH, 1), (SPLIT, 2)):
+            self.assertIn(f"| {summary}<br>`src/cart.py:{line}` | 古い相談 |", body)
+
+        # Both were recorded for SHA1, so nothing is left there, and asking one now replaces the old record.
+        self.round(sha=SHA1)
+        r = self.round([question(CRASH)], sha=SHA1)
+        self.assertEqual(r.stderr, "")
+        self.assertIn("decision_ids", self.round([question(CRASH, decision_ids=["D1"])], sha=SHA1, code=2).stderr)
+        body = self.reports()[-1]["body"]
+        self.assertLess(body.index("### Q1. "), body.index(f"| {SPLIT}<br>`src/cart.py:2` | 古い相談 |"))
+        self.assertNotIn(f"| {CRASH}<br>`src/cart.py:1` | 古い相談 |", body)
+        self.assertNotIn("今の影響", self.needs_you()[1])
+
+    def test_a_question_outlives_its_artifact(self):
+        self.verify(SHA1, (CRASH, "blocking"), spec=SPEC)
+        self.round([question(CRASH, decision_ids=["D1"])])
+        os.remove(os.path.join(self.home, ARTIFACTS, f"example-org__example-app__1__{SHA1}.json"))
+        self.assertIn("Q1. ", self.needs_you()[1])
+        self.answer("Q1", "--option", "A")
+        self.assertTrue(self.reports()[-1]["body"])
+
+    def test_a_line_the_scripts_cannot_have_written_is_skipped(self):
+        self.verify(SHA1, (CRASH, "blocking"))
+        self.round([question(CRASH)])
+        self.answer("Q1", "--option", "A")
+        asked, answered = map(json.loads, self.logs()[0].splitlines())
+        path = os.path.join(self.state, "verifier-questions.jsonl")
+        bad = [{**asked, "id": "Q0"}, {**asked, "id": "Q2", "options": []}, {**asked, "id": "Q2", "schema_version": 2},
+               {**asked, "id": "Q2", "type": "closed"}, asked, {**answered, "option": 9}, {**answered, "id": "Q7"},
+               {**answered, "option": None}, []]
+        with open(path, "ab") as f:
+            f.write(b"{broken\n\xff\xfe\n")
+            f.write("".join(json.dumps(line) + "\n" for line in bad).encode())
+        r = self.state_py("list-questions")
+        self.assertEqual(r.stderr.count("skipping invalid verifier question line"), len(bad) + 2)
+        [q] = json.loads(r.stdout)
+        self.assertEqual((q["id"], q["answer"]["option"]), ("Q1", 0))
+
+
+if __name__ == "__main__":
+    base.unittest.main()
