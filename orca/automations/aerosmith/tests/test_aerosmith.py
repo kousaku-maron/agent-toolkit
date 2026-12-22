@@ -1751,6 +1751,51 @@ class WorkerModels(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.state_file("pending.json")["worker_model"]["agent"], "claude")
 
+    def test_reads_the_antigravity_quota_once_and_next_keeps_what_changed_meanwhile(self):
+        self.write_bot_json({"agent": "antigravity"})
+        self.write_bot_models("antigravity:\n  model: gemini-helium-high\n  fallbacks: [claude-opus-5-5-high]\n")
+        agy, agy_log = os.path.join(self.bin, "agy"), os.path.join(self.home, "agy-calls")
+        ledger_path = os.path.join(self.state, "state.json")
+        groups = [{"name": "Gemini Models", "buckets": [{"remaining_fraction": 0.02}]},
+                  {"name": "Claude and GPT models", "buckets": [{"remaining_fraction": 0.8}]}]
+        answer = json.dumps({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": groups}}})
+        self.write_text(agy, f"""#!{sys.executable}
+import json
+with open({agy_log!r}, "a") as f:
+    f.write("called\\n")
+with open({ledger_path!r}) as f:
+    ledger = json.load(f)
+for ticket in ledger["tickets"].values():
+    ticket["item"] = 77  # another session writes while agy answers
+with open({ledger_path!r}, "w") as f:
+    json.dump(ledger, f)
+print({answer!r})
+""")
+        os.chmod(agy, 0o755)
+
+        def agy_calls():
+            if not os.path.exists(agy_log):
+                return 0
+            with open(agy_log) as f:
+                n = len(f.readlines())
+            os.remove(agy_log)
+            return n
+
+        fixture = base_fixture()
+        self.write_json(self.fixture, dict(fixture, rows=[]))
+        self.assertEqual(self.run_script("precheck.py").returncode, 1)
+        self.assertEqual(agy_calls(), 0, "a precheck with nothing to do starts no worker")
+        self.write_json(self.fixture, fixture)
+
+        pending = self.queue_one_bundle()
+        self.assertEqual(pending["worker_model"]["model"], "claude-opus-5-5-high")
+        self.assertEqual(agy_calls(), 1)
+        r = self.run_script("state.py", "next")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["worker_model"]["model"], "claude-opus-5-5-high")
+        self.assertEqual(agy_calls(), 1)
+        self.assertEqual({t["item"] for t in self.state_file("state.json")["tickets"].values()}, {77})
+
     def test_corrupt_bot_json_dangling_symlink_and_bad_agent_args(self):
         self.queue_one_bundle()
         before_ledger = self.state_file("state.json")

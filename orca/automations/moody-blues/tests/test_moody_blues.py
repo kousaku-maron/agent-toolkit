@@ -484,6 +484,41 @@ class PrecheckAndStateTests(unittest.TestCase):
             ["--agent", "claude", "--model", "claude-opus-5-6", "--effort", "high"],
         )
 
+    def test_reads_the_antigravity_quota_once_and_only_when_a_pr_waits(self):
+        self.seed_seen()
+        self.write_config(
+            f"repositories:\n  - {REPO}\n"
+            "worker_models:\n"
+            "  default:\n"
+            "    antigravity:\n"
+            "      model: gemini-helium-high\n"
+            "      fallbacks: [claude-opus-5-5-high]\n"
+        )
+        with open(os.path.join(self.home, "bot.json"), "w", encoding="utf-8") as f:
+            json.dump({"agent": "antigravity"}, f)
+        for skill in ("interrogate", "blast-radius", "thermos"):
+            self.install_skill(f".gemini/skills/{skill}/SKILL.md")
+        env = {"MOODY_BLUES_SKILLS_HOME": self.skills_home.name}
+        agy, agy_log = os.path.join(self.bin, "agy"), os.path.join(self.home, "agy-calls")
+        groups = [{"name": "Gemini Models", "buckets": [{"remaining_fraction": 0.02}]},
+                  {"name": "Claude and GPT models", "buckets": [{"remaining_fraction": 0.8}]}]
+        answer = json.dumps({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": groups}}})
+        with open(agy, "w", encoding="utf-8") as f:
+            f.write(f"#!/bin/sh\necho called >>'{agy_log}'\ncat <<'EOF'\n{answer}\nEOF\n")
+        os.chmod(agy, 0o755)
+
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": []})
+        r = self.run_script("precheck.py", extra_env=env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(agy_log), "an idle precheck runs every minute and starts no worker")
+
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(1), pr_node(2)]})
+        r = self.run_script("precheck.py", extra_env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["worker_model"]["model"], "claude-opus-5-5-high")
+        with open(agy_log, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "called\n")
+
     def test_missing_skills_precheck_dedupe_and_recovery(self):
         self.write_config(
             f"repositories:\n  - {REPO}\n"
