@@ -160,20 +160,20 @@ When `<bot home>/bot.json` is missing and `--agent` is not passed, `worker_model
 worker_models:
   default:
     claude:
-      model: claude-sonnet-5-5
+      model: claude-sonnet-5-6
       effort: high
     antigravity:
       model: gemini-helium-xhigh
   by_event:
     ci_failed:
       claude:
-        model: claude-sonnet-5-5
+        model: claude-sonnet-5-6
         effort: high
       antigravity:
         model: gemini-helium-xhigh
     conflict:
       claude:
-        model: claude-sonnet-5-5
+        model: claude-sonnet-5-6
         effort: high
       antigravity:
         model: gemini-helium-xhigh

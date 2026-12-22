@@ -245,7 +245,7 @@ class ConfigTests(unittest.TestCase):
                 "repositories": [REPO],
                 "worker_models": {
                     "default": {
-                        "claude": {"model": "claude-opus-5-5", "effort": "high"},
+                        "claude": {"model": "claude-opus-5-6", "effort": "high"},
                         "antigravity": {
                             "model": "gemini-helium-high",
                             "fallbacks": ["claude-opus-5-5-high"],
@@ -255,7 +255,7 @@ class ConfigTests(unittest.TestCase):
                 },
             }
         )
-        self.assertEqual(cfg.worker_models["claude"].model, "claude-opus-5-5")
+        self.assertEqual(cfg.worker_models["claude"].model, "claude-opus-5-6")
         self.assertEqual(cfg.worker_models["claude"].effort, "high")
         self.assertEqual(cfg.worker_models["antigravity"].fallbacks, ("claude-opus-5-5-high",))
         self.assertEqual(cfg.worker_models["antigravity"].min_remaining_percent, 10)
@@ -465,7 +465,7 @@ class PrecheckAndStateTests(unittest.TestCase):
             "worker_models:\n"
             "  default:\n"
             "    claude:\n"
-            "      model: claude-opus-5-5\n"
+            "      model: claude-opus-5-6\n"
             "      effort: high\n"
         )
         with open(os.path.join(self.home, "bot.json"), "w", encoding="utf-8") as f:
@@ -476,12 +476,12 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         payload = json.loads(r.stdout)
         self.assertEqual(payload["worker_model"]["agent"], "claude")
-        self.assertEqual(payload["worker_model"]["model"], "claude-opus-5-5")
+        self.assertEqual(payload["worker_model"]["model"], "claude-opus-5-6")
         self.assertEqual(payload["worker_model"]["effort"], "high")
         self.assertEqual(payload["worker_model"]["source"], "override")
         self.assertEqual(
             payload["worker_start_args"],
-            ["--agent", "claude", "--model", "claude-opus-5-5", "--effort", "high"],
+            ["--agent", "claude", "--model", "claude-opus-5-6", "--effort", "high"],
         )
 
     def test_missing_skills_precheck_dedupe_and_recovery(self):

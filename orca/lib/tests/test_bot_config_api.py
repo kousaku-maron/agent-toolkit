@@ -274,8 +274,8 @@ class SnapshotTest(BotConfigApiFixtureTest):
                     "agent": "claude",
                     "models": [
                         {
-                            "id": "claude-opus-5-5",
-                            "label": "Opus 5.5",
+                            "id": "claude-opus-5-6",
+                            "label": "Opus 5.6",
                             "isDefault": True,
                             "efforts": [{"value": "low", "label": "Low"}, {"value": "high", "label": "High"}],
                             "defaultEffort": "high",
@@ -384,7 +384,7 @@ class PreviewAndSaveTest(BotConfigApiFixtureTest):
             "target": {"kind": "global_worker_models"},
             "expectedSha256": None,
             "agents": {
-                "claude": {"model": "claude-opus-5-5", "effort": "high"},
+                "claude": {"model": "claude-opus-5-6", "effort": "high"},
                 "antigravity": {"model": "gemini-4-neon-high"},
                 "codex": {"model": "model with spaces; #1"},
             },
@@ -869,8 +869,8 @@ class FallbacksApiTest(BotConfigApiFixtureTest):
 
     def test_rejects_invalid_fallback_payloads(self) -> None:
         invalid_agents = [
-            {"claude": {"model": "claude-opus-5-5", "fallbacks": ["claude-sonnet-5-5"]}},
-            {"claude": {"model": "claude-opus-5-5", "minRemainingPercent": 5}},
+            {"claude": {"model": "claude-opus-5-6", "fallbacks": ["claude-sonnet-5-6"]}},
+            {"claude": {"model": "claude-opus-5-6", "minRemainingPercent": 5}},
             {"antigravity": {"model": "gemini-helium-high", "fallback": "claude-opus-5-5-high"}},
             {"antigravity": {"model": "gemini-helium-high", "fallbacks": "claude-opus-5-5-high"}},
             {"antigravity": {"model": "gemini-helium-high", "fallbacks": []}},
@@ -995,7 +995,7 @@ adapter: ""
 worker_models:
   default:
     claude:
-      model: claude-opus-5-5
+      model: claude-opus-5-6
       effort: high
 """
 
@@ -1018,7 +1018,7 @@ state_dir: "state/crazy-diamond"
 worker_models:
   default:
     claude:
-      model: claude-sonnet-5-5
+      model: claude-sonnet-5-6
       effort: high
   by_event:
     ci_failed:

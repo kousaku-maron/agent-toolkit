@@ -88,7 +88,7 @@ antigravity:
   min_remaining_percent: 5
 
 claude:
-  model: claude-opus-5-5
+  model: claude-opus-5-6
   effort: high
 ```
 

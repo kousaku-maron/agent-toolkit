@@ -184,7 +184,7 @@ worker が報告しないまま止まったときは、`state.py stop <bundle> '
 worker_models:
   default:
     claude:
-      model: claude-opus-5-5
+      model: claude-opus-5-6
       effort: high
     antigravity:
       model: gemini-helium-xhigh

@@ -1678,7 +1678,7 @@ class WorkerModels(unittest.TestCase):
     def test_claude_with_effort_and_antigravity_without_effort(self):
         cfg = base_config()
         cfg["worker_models"] = {"default": {
-            "claude": {"model": "claude-opus-5-5", "effort": "high"},
+            "claude": {"model": "claude-opus-5-6", "effort": "high"},
             "antigravity": {"model": "gemini-helium-xhigh"},
         }}
         self.write_config(cfg)
@@ -1686,15 +1686,15 @@ class WorkerModels(unittest.TestCase):
 
         pending = self.queue_one_bundle()
         self.assertEqual(pending["worker_model"], {
-            "agent": "claude", "model": "claude-opus-5-5", "effort": "high", "source": "override"})
+            "agent": "claude", "model": "claude-opus-5-6", "effort": "high", "source": "override"})
         self.assertEqual(pending["worker_start_args"],
-                         ["--agent", "claude", "--model", "claude-opus-5-5", "--effort", "high"])
+                         ["--agent", "claude", "--model", "claude-opus-5-6", "--effort", "high"])
 
         r = self.run_script("state.py", "next")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = json.loads(r.stdout)
         self.assertEqual(out["worker_start_args"],
-                         ["--agent", "claude", "--model", "claude-opus-5-5", "--effort", "high"])
+                         ["--agent", "claude", "--model", "claude-opus-5-6", "--effort", "high"])
 
         r = self.run_script("state.py", "next", "--agent", "antigravity")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1728,7 +1728,7 @@ class WorkerModels(unittest.TestCase):
 
     def test_missing_bot_json_omits_fields_and_agent_flag_supplies_them(self):
         cfg = base_config()
-        cfg["worker_models"] = {"default": {"claude": {"model": "claude-opus-5-5", "effort": "high"}}}
+        cfg["worker_models"] = {"default": {"claude": {"model": "claude-opus-5-6", "effort": "high"}}}
         self.write_config(cfg)
 
         pending = self.queue_one_bundle()
@@ -1745,7 +1745,7 @@ class WorkerModels(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = json.loads(r.stdout)
         self.assertEqual(out["worker_start_args"],
-                         ["--agent", "claude", "--model", "claude-opus-5-5", "--effort", "high"])
+                         ["--agent", "claude", "--model", "claude-opus-5-6", "--effort", "high"])
 
         r = self.run_script("precheck.py", "--agent", "claude")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1906,7 +1906,7 @@ class WorkerModels(unittest.TestCase):
         block = example_text[example_text.index(marker):]
         uncommented = "\n".join(line[2:] for line in block.splitlines() if line.startswith("# "))
         example_models = parse_block(uncommented)
-        self.assertEqual(example_models["claude"], aerosmith.ModelSpec(model="claude-opus-5-5", effort="high"))
+        self.assertEqual(example_models["claude"], aerosmith.ModelSpec(model="claude-opus-5-6", effort="high"))
         self.assertEqual(example_models["antigravity"], aerosmith.ModelSpec(model="gemini-helium-xhigh", effort=None))
 
         for readme_name in ("README.md", "README.ja.md"):
