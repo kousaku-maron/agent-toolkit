@@ -5,10 +5,13 @@
 
 One `gh api graphql` call reads the newest open PRs you authored in the configured repositories. A conflict,
 a CI failure not reported yet for the head commit, a new or edited comment, and (when `verifier_artifacts_dir`
-is configured) a failing verifier artifact with blocking findings for the head commit each become an event
-with the action the config names. Only comments that replies' include and exclude let through count, and each carries the
-replies its worker may make; a second call checks team membership only when an org/team override needs it. The
-first run records what is there now and wakes nobody.
+is configured) a verifier artifact for the head commit with blocking findings or suggestions left to triage each
+become an event with the action the config names. Only comments that replies' include and exclude let through
+count, and each carries the replies its worker may make; a second call checks team membership only when an
+org/team override needs it. The first run records what is there now and wakes nobody.
+
+At a round limit the owner is told once, except when only suggestions are waiting: those go to
+verifier-triage.jsonl as not_triaged.
 
 A PR that is held (state.py hold) or whose head or base moved within quiet_minutes wakes nobody: its changes
 stay unrecorded and fire on the first run after it settles. A hold that has run out becomes a hold_expired event.
@@ -27,6 +30,7 @@ import crazy_diamond
 
 BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
+PUBLISH_TIMEOUT_SECONDS = 10
 STOP_CODES = {"config": 10, "auth": 11, "api": 12}
 
 AUTHOR = "author { __typename login }"
@@ -94,13 +98,15 @@ def expired_holds(holds, now):
 
 def plan(cfg, viewer, seen_prs, prs, blocked=frozenset(), round_limits=None, rounds_prs=None,
          verifier_artifacts=None):
-    """(events, new seen prs, new limit notifications) from the last seen state and the PRs the search returned.
-    A PR key in blocked fires nothing and leaves what would have fired unrecorded. Pure: no I/O."""
+    """(events, new seen prs, new limit notifications, leftovers) from the last seen state and the PRs the search
+    returned. leftovers is {pr key: bucket} of the PRs whose suggestions a round limit kept from a worker, which
+    is not a limit notification. A PR key in blocked fires nothing and leaves what would have fired unrecorded.
+    Pure: no I/O."""
     round_limits = round_limits if round_limits is not None else cfg.round_limits
     rounds_prs = rounds_prs or {}
     verifier_artifacts = verifier_artifacts or {}
     me = crazy_diamond.norm_login(viewer)
-    events, new_seen, new_notified = [], {}, {}
+    events, new_seen, new_notified, leftovers = [], {}, {}, {}
     for pr in prs:
         prev = seen_prs.get(pr.key) or {}
         found = []
@@ -139,6 +145,9 @@ def plan(cfg, viewer, seen_prs, prs, blocked=frozenset(), round_limits=None, rou
         prev_verifier_sha = (prev.get("verifier") or {}).get("sha")
         verifier_sha = prev_verifier_sha
         artifact = verifier_artifacts.get(pr.key)
+        only_suggestions = bool(artifact) and not artifact["blocking"]
+        if only_suggestions and cfg.actions["verifier"] == crazy_diamond.NOTIFY:
+            artifact = None
         if artifact and prev_verifier_sha != pr.head_sha:
             found.append(("verifier", pr.head_sha, artifact))
             verifier_sha = pr.head_sha
@@ -172,13 +181,15 @@ def plan(cfg, viewer, seen_prs, prs, blocked=frozenset(), round_limits=None, rou
                         failing = []
                     elif kind == "verifier":
                         verifier_sha = prev_verifier_sha
+                        if only_suggestions:
+                            leftovers[pr.key] = "total"
                     elif kind == "comment":
                         for t in detail["comments"]:
                             if t["id"] in prev_comments:
                                 comments[t["id"]] = prev_comments[t["id"]]
                             else:
                                 comments.pop(t["id"], None)
-                if "total" not in notified:
+                if "total" not in notified and not (only_suggestions and blocked_kinds == ["verifier"]):
                     events.append(event(
                         pr,
                         "limit_reached",
@@ -250,7 +261,9 @@ def plan(cfg, viewer, seen_prs, prs, blocked=frozenset(), round_limits=None, rou
                         limit = round_limits.limit_for("verifier")
                         if limit is not None and count >= limit:
                             verifier_sha = prev_verifier_sha
-                            if "verifier" not in notified and "verifier" not in pr_new_notified:
+                            if only_suggestions:
+                                leftovers[pr.key] = "verifier"
+                            elif "verifier" not in notified and "verifier" not in pr_new_notified:
                                 events.append(event(
                                     pr,
                                     "limit_reached",
@@ -316,7 +329,53 @@ def plan(cfg, viewer, seen_prs, prs, blocked=frozenset(), round_limits=None, rou
         if verifier_sha is not None:
             seen_entry["verifier"] = {"sha": verifier_sha}
         new_seen[pr.key] = seen_entry
-    return events, new_seen, new_notified
+    return events, new_seen, new_notified, leftovers
+
+
+def record_leftovers(cfg, state, artifacts, prs, leftovers, rounds_prs):
+    """Appends a not_triaged entry for each suggestion in leftovers that has no entry yet, so a run every minute
+    writes it once. Returns (all entries, the last new entry of each PR). Call it under state.lock."""
+    entries = crazy_diamond.read_verifier_triage(state.verifier_triage) if leftovers else []
+    known = {(e["repo"], e["pr_number"], e["fingerprint"]) for e in entries}
+    changed = {}
+    for pr in prs:
+        bucket = leftovers.get(pr.key)
+        if bucket is None:
+            continue
+        count = crazy_diamond.bucket_count(rounds_prs[pr.key]["rounds"], bucket)
+        limit = cfg.round_limits.limit_for(bucket)
+        if count < limit:
+            continue  # reset since plan read the counts: the suggestions fire on the next run
+        artifact = artifacts[pr.key]
+        for finding in artifact["suggestions"]:
+            key = (pr.repo, pr.number, finding["fingerprint"])
+            if key in known:
+                continue
+            known.add(key)
+            changed[pr.key] = crazy_diamond.append_verifier_triage(state.verifier_triage, {
+                "schema_version": crazy_diamond.TRIAGE_SCHEMA_VERSION,
+                "recorded_at": crazy_diamond.now_iso(),
+                "repo": pr.repo,
+                "pr_number": pr.number,
+                "target_sha": artifact["sha"],
+                "artifact": os.path.basename(artifact["artifact"]),
+                "fingerprint": finding["fingerprint"],
+                "severity": crazy_diamond.SUGGESTION,
+                "disposition": crazy_diamond.NOT_TRIAGED,
+                "actor": crazy_diamond.PRECHECK,
+                "reason": f"round limit reached before a worker looked at it: {bucket} {count}/{limit}",
+                "commit_sha": None,
+            })
+            entries.append(changed[pr.key])
+    return entries, list(changed.values())
+
+
+def publish_leftovers(cfg, entries, changed):
+    """Publishes the report of each PR record_leftovers wrote to. Call it once the state files are written: the
+    Automation kills a precheck that runs too long, and a kill must not lose an event."""
+    for entry in changed if cfg.publish_pr_artifact else ():
+        crazy_diamond.publish_verification_triage(entries, entry, cfg.verifier_artifacts_dir,
+                                                  timeout=PUBLISH_TIMEOUT_SECONDS)
 
 
 def add_replies(replies, events):
@@ -414,10 +473,9 @@ def run(cfg, state, home, agent=None):
         heads = track_heads(prev_heads, prs, now)
         holds = (crazy_diamond.read_json(state.holds) or {}).get("holds") or {}
         triage_entries = crazy_diamond.read_verifier_triage(state.verifier_triage)
-        suppressed = crazy_diamond.suppressed_verifier_fingerprints(triage_entries)
-        verifier_artifacts = crazy_diamond.load_verifier_artifacts(cfg, prs, suppressed=suppressed)
+        verifier_artifacts = crazy_diamond.load_verifier_artifacts(cfg, prs, triage_entries)
         if seen is None:
-            _, new_seen, _ = plan(cfg, data["viewer"]["login"], {}, prs, verifier_artifacts=verifier_artifacts)
+            _, new_seen, _, _ = plan(cfg, data["viewer"]["login"], {}, prs, verifier_artifacts=verifier_artifacts)
             write_heads(state, heads, new_seen)
             crazy_diamond.write_json(state.seen, {"baseline_at": now.isoformat(), "prs": new_seen})
             print(f"baseline: recorded {len(new_seen)} PRs; only changes from now on wake the agent")
@@ -434,7 +492,7 @@ def run(cfg, state, home, agent=None):
                 for pr in prs
             }
         blocked = {pr.key for pr in prs if crazy_diamond.blocked(cfg, pr.key, pr.head_ref, heads[pr.key], holds, now)}
-        events, new_seen, new_notified = plan(
+        events, new_seen, new_notified, leftovers = plan(
             cfg,
             data["viewer"]["login"],
             seen.get("prs") or {},
@@ -479,6 +537,7 @@ def run(cfg, state, home, agent=None):
         reconciled_prs = {k: v for k, v in reconciled_prs.items() if k in new_seen}
         crazy_diamond.write_json(state.rounds, {"prs": reconciled_prs})
         workers = crazy_diamond.live_workers(raw_workers, new_seen)
+        triage_entries, changed_triage = record_leftovers(cfg, state, verifier_artifacts, prs, leftovers, reconciled_prs)
 
     if dropped_limit_events:
         events = [
@@ -519,6 +578,7 @@ def run(cfg, state, home, agent=None):
     if not events and not startable:
         crazy_diamond.write_json(state.seen, seen)
         crazy_diamond.remove(state.pending)
+        publish_leftovers(cfg, triage_entries, changed_triage)
         print("nothing to do")
         return 1
     queued_kinds = {k: [e["kind"] for e in r.get("events", [])] for k, r in queued.items()}
@@ -544,6 +604,7 @@ def run(cfg, state, home, agent=None):
                                    "workers": {"running": running, "queued": len(queued),
                                                "max": cfg.max_parallel_workers, "startable": startable}})
     crazy_diamond.write_json(state.seen, seen)  # after pending.json: a crash in between repeats events, never loses them
+    publish_leftovers(cfg, triage_entries, changed_triage)
     print(f"pending: {len(events)} events, {startable} queued to start -> {state.pending}")
     return 0
 

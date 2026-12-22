@@ -1914,6 +1914,7 @@ class VerifierTests(BotHome):
                 "summary": "Null deref",
                 "failure_path": "GET /item -> handler -> crash",
             }],
+            "suggestions": [],
         })
 
     def test_corrupt_schema_mismatch_and_traversal_symlink_do_not_block_other_prs(self):
@@ -2871,6 +2872,135 @@ class SuggestionTests(BotHome):
     def reports(self):
         return [json.loads(c["stdin"]) for c in self.calls() if "stdin" in c]
 
+    def test_a_suggestion_of_a_passing_artifact_wakes_a_worker_once(self):
+        self.verify("sha1")
+        self.assert_quiet()
+
+        self.verify("sha1", self.finding("rename it", line=7))
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["action"], ev["pr"]["key"]), ("verifier", "fix_verifier", f"{REPO}#1"))
+        self.assertEqual(ev["detail"], {
+            "sha": "sha1",
+            "artifact": os.path.join(self.ARTIFACTS, "example-org__example-app__1__sha1.json"),
+            "verdict": "pass",
+            "blocking": [],
+            "suggestions": [{"fingerprint": self.fingerprint("rename it"), "file": "src/app.py", "line": 7,
+                             "summary": "rename it", "failure_path": ""}],
+        })
+        self.assert_quiet()
+
+    def test_blocking_and_suggestions_of_one_artifact_go_to_one_worker(self):
+        self.verify("sha1", self.finding("rename it"), self.finding("crash", "blocking"),
+                    self.finding("both"), self.finding("both", "blocking"))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([r["to"] for r in self.route_all()], ["queue"])
+        [rec] = self.start_all()
+        [ev] = rec["events"]
+        self.assertEqual(self.found(ev), (["crash", "both"], ["rename it"]))
+        self.assertEqual(ev["detail"]["verdict"], "fail")
+
+    def test_a_triaged_suggestion_never_wakes_a_worker_again(self):
+        triaged = ["was fixed", "is out of scope", "is wrong", "needs a decision"]
+        self.verify("sha1", *map(self.finding, triaged))
+        self.events()
+        for disposition, summary in zip(("fixed", "wontfix", "false_positive", "needs_human"), triaged):
+            self.assertEqual(self.recorded(disposition, summary)["severity"], "suggestion")
+
+        again = [self.finding(s, line=99) for s in triaged]
+        self.verify("sha2", *again)
+        self.assert_quiet()
+        self.verify("sha3", *again, self.finding("new one"))
+        [ev] = self.events()
+        self.assertEqual(self.found(ev), ([], ["new one"]))
+        self.verify("sha4", *again, self.finding("crash", "blocking"))
+        [ev] = self.events()
+        self.assertEqual(self.found(ev), (["crash"], []))
+
+    def test_suggestions_stop_at_the_verifier_limit_without_asking_the_owner(self):
+        self.configure(publish_pr_artifact="true")
+        self.verify("sha1", self.finding("first"))
+        self.worker_pushes("sha2")
+        self.verify("sha2", self.finding("second"))
+        self.worker_pushes("sha3")
+
+        self.verify("sha3", self.finding("third"), self.finding("third", line=9))
+        self.assert_quiet()
+        self.assert_quiet()
+        self.assertEqual(self.triage_log(), self.not_triaged("third"))
+        [report] = self.reports()
+        self.assertIn("| `src/app.py:9` — third | suggestion | not_triaged | precheck |", report["body"])
+        self.assertIn("verifier 2/2", report["body"])
+
+        # A suggestion already logged is not logged again for a later head; a new one is.
+        self.verify("sha3", self.finding("third"), checks=[check("lint")])
+        self.worker_pushes("sha4")
+        self.verify("sha4", self.finding("third", line=50), self.finding("fourth"))
+        self.assert_quiet()
+        self.assertEqual(self.triage_log(), self.not_triaged("third", "fourth"))
+        self.assertEqual(len(self.reports()), 2)
+
+        # The quiet runs above must not use up the one notice a blocking finding gets.
+        self.verify("sha4", self.finding("third"), checks=[check("lint")])
+        self.worker_pushes("sha5")
+        self.verify("sha5", self.finding("third"), self.finding("crash", "blocking"))
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["detail"]["bucket"], ev["detail"]["blocked_kinds"]),
+                         ("limit_reached", "verifier", ["verifier"]))
+        self.assert_quiet()
+
+        self.run_script("state.py", "reset-rounds", f"{REPO}#1", "--bucket", "verifier")
+        [ev] = self.events()
+        self.assertEqual(self.found(ev), (["crash"], ["third"]))
+
+    def test_a_suggestion_left_at_the_limit_fires_after_a_reset(self):
+        self.configure(round_limits={"verifier": "1"})
+        self.verify("sha1", self.finding("first"))
+        self.worker_pushes("sha2")
+        self.verify("sha2", self.finding("second"))
+        self.assert_quiet()
+        self.run_script("state.py", "reset-rounds", f"{REPO}#1")
+        [ev] = self.events()
+        self.assertEqual(self.found(ev), ([], ["second"]))
+
+    def test_suggestions_stop_at_the_total_limit_without_asking_the_owner(self):
+        self.configure(round_limits={"total": "1"})
+        self.verify("sha1", self.finding("first"))
+        self.worker_pushes("sha2")
+        self.verify("sha2", self.finding("second"))
+        self.assert_quiet()
+        self.assertEqual(self.triage_log(), self.not_triaged("second"))
+
+        self.verify("sha2", self.finding("second"), mergeable="CONFLICTING")
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["detail"]["bucket"], ev["detail"]["blocked_kinds"]),
+                         ("limit_reached", "total", ["conflict", "verifier"]))
+        self.assertEqual(self.triage_log(), self.not_triaged("second"))
+
+        self.run_script("state.py", "reset-rounds", f"{REPO}#1")
+        self.assertEqual([e["kind"] for e in self.events()], ["conflict", "verifier"])
+
+    def test_a_report_that_cannot_be_published_does_not_stop_the_precheck(self):
+        self.configure(publish_pr_artifact="true", round_limits={"verifier": "1"})
+        self.verify("sha1", self.finding("first"))
+        self.worker_pushes("sha2")
+        self.verify("sha2", self.finding("second"))
+        self.write_fixture(dict(self.fx, fail_put={"exit": 1, "stderr": "HTTP 503"}))
+        self.assertIn("failed to publish PR artifact", self.assert_quiet().stderr)
+        self.assertEqual(self.triage_log(), self.not_triaged("second"))
+        self.assertEqual(self.assert_quiet().stderr, "")
+
+    def test_a_held_pr_at_the_limit_logs_nothing_until_released(self):
+        self.configure(round_limits={"verifier": "1"})
+        self.verify("sha1", self.finding("first"))
+        self.worker_pushes("sha2")
+        self.run_script("state.py", "hold", REPO, "1", "--for", "1h")
+        self.verify("sha2", self.finding("second"))
+        self.assert_quiet()
+        self.assertEqual(self.triage_log(), [])
+        self.run_script("state.py", "release", REPO, "1")
+        self.assert_quiet()
+        self.assertEqual(self.triage_log(), self.not_triaged("second"))
+
     def test_only_the_owner_declines_what_the_artifact_does_not_call_a_suggestion(self):
         self.verify("sha1", self.finding("crash", "blocking"), self.finding("both", "blocking"), self.finding("both"))
         for disposition in ("wontfix", "false_positive"):
@@ -2883,6 +3013,22 @@ class SuggestionTests(BotHome):
         self.assertEqual(self.recorded("wontfix", "crash", actor="owner")["severity"], "blocking")
         self.assertIsNone(self.recorded("wontfix", "not in it", actor="owner")["severity"])
 
+    def test_declining_a_suggestion_does_not_hide_the_same_finding_once_it_is_blocking(self):
+        summaries = ["worker declined", "owner declined", "owner declined as blocking"]
+        self.verify("sha1", self.finding(summaries[0]), self.finding(summaries[1]),
+                    self.finding(summaries[2], "blocking"))
+        self.events()
+        self.recorded("wontfix", summaries[0])
+        self.recorded("false_positive", summaries[1], actor="owner")
+        self.recorded("wontfix", summaries[2], actor="owner")
+
+        self.verify("sha2", *(self.finding(s, "blocking") for s in summaries), self.finding("new one"))
+        [ev] = self.events()
+        self.assertEqual(self.found(ev), (summaries[:2], ["new one"]))
+        self.verify("sha3", self.finding(summaries[2], "blocking"), self.finding("another new one"))
+        [ev] = self.events()
+        self.assertEqual(self.found(ev), ([], ["another new one"]))
+
     def test_a_suggestion_the_owner_must_decide_is_in_the_report_beside_the_fixed_one(self):
         self.configure(publish_pr_artifact="true")
         self.verify("sha1", self.finding("rename it"), self.finding("split the module"))
@@ -2892,6 +3038,14 @@ class SuggestionTests(BotHome):
         self.assertIn("| Recorded At | Finding | Severity | Disposition | Actor | Commit | Reason | Target SHA |", body)
         self.assertIn("| `src/app.py:1` — rename it | suggestion | fixed | worker | pushed |", body)
         self.assertIn("| `src/app.py:1` — split the module | suggestion | needs_human | worker | - |", body)
+
+    def test_notify_calls_the_owner_only_for_a_blocking_finding(self):
+        self.configure(actions={"verifier": "notify"})
+        self.verify("sha1", self.finding("rename it"))
+        self.assert_quiet()
+        self.verify("sha2", self.finding("rename it"), self.finding("crash", "blocking"))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.assertEqual([r["to"] for r in self.route_all()], ["owner"])
 
     def test_a_line_the_scripts_cannot_have_written_is_skipped(self):
         entry = {"schema_version": 1, "recorded_at": "2026-12-14T01:00:00+00:00", "repo": REPO, "pr_number": 1,

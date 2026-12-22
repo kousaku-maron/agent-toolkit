@@ -70,9 +70,11 @@ DEFAULT_PUBLISH_PR_ARTIFACT = False
 PR_ARTIFACT_IDENTIFIER = "verification-triage"
 FULL_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 TRIAGE_SCHEMA_VERSION = 1
-TRIAGE_DISPOSITIONS = ("fixed", "needs_human", "wontfix", "false_positive")
+NOT_TRIAGED = "not_triaged"  # the precheck's: a round limit was reached before a worker looked at the suggestion
+TRIAGE_DISPOSITIONS = ("fixed", "needs_human", "wontfix", "false_positive", NOT_TRIAGED)
 SUPPRESSING_DISPOSITIONS = frozenset(("wontfix", "false_positive"))
-TRIAGE_ACTORS = ("worker", "owner")
+PRECHECK = "precheck"
+TRIAGE_ACTORS = ("worker", "owner", PRECHECK)
 BLOCKING, SUGGESTION = "blocking", "suggestion"
 FINGERPRINT_RE = re.compile(r"^[0-9a-f]{16,64}$")
 TRIAGE_REQUIRED_KEYS = (
@@ -859,6 +861,10 @@ def validate_triage_entry(raw):
     if not isinstance(actor, str) or actor not in TRIAGE_ACTORS:
         raise TriageError(f"actor must be one of {', '.join(TRIAGE_ACTORS)}, got {actor!r}")
 
+    if (disposition == NOT_TRIAGED) != (actor == PRECHECK):
+        raise TriageError(f"disposition {NOT_TRIAGED!r} and actor {PRECHECK!r} only go together, "
+                          f"got {disposition!r} and {actor!r}")
+
     severity = raw.get("severity")
     if severity not in (BLOCKING, SUGGESTION, None):
         raise TriageError(f"severity must be {BLOCKING}, {SUGGESTION}, or null, got {severity!r}")
@@ -1148,17 +1154,9 @@ def suppressed_verifier_fingerprints(entries):
     }
 
 
-def filter_suppressed_blocking(pr, detail, suppressed):
-    """Filters owner-suppressed blocking findings out of a verifier artifact detail."""
-    if not suppressed:
-        return detail
-    remaining = [
-        item for item in detail["blocking"]
-        if (pr.repo, pr.number, item["fingerprint"]) not in suppressed
-    ]
-    if not remaining:
-        return None
-    return dict(detail, blocking=remaining)
+def triaged_verifier_fingerprints(entries):
+    """Returns {(repo, pr_number, fingerprint)} for findings a worker or the owner has decided on or taken up."""
+    return {(e["repo"], e["pr_number"], e["fingerprint"]) for e in entries if e["disposition"] != NOT_TRIAGED}
 
 
 def finding_detail(item):
@@ -1246,24 +1244,9 @@ def finding_severity(artifacts_dir, repo, number, sha, fingerprint):
     return None
 
 
-def load_verifier_artifact(artifacts_dir, artifacts_dir_rel, pr):
-    """Returns the verifier event detail of the artifact for pr's current head_sha, or None."""
-    found = read_verifier_artifact(artifacts_dir, pr.repo, pr.number, pr.head_sha)
-    if found is None:
-        return None
-    filename, verdict, blocking, _ = found
-    if not blocking:
-        return None
-    return {
-        "sha": pr.head_sha,
-        "artifact": os.path.join(artifacts_dir_rel, filename),
-        "verdict": verdict,
-        "blocking": blocking,
-    }
-
-
-def load_verifier_artifacts(cfg, prs, suppressed=frozenset()):
-    """Returns {pr.key: artifact_detail} for PRs with actionable verifier artifacts."""
+def load_verifier_artifacts(cfg, prs, triage_entries=()):
+    """Returns {pr.key: verifier event detail} for PRs whose head has findings left after triage: blocking ones
+    the owner did not decline, and suggestions with no decision yet."""
     if not cfg.verifier_artifacts_dir:
         return {}
     if not os.path.lexists(cfg.verifier_artifacts_dir):
@@ -1272,14 +1255,25 @@ def load_verifier_artifacts(cfg, prs, suppressed=frozenset()):
         print(f"warning: verifier_artifacts_dir is not a directory: {cfg.verifier_artifacts_dir_rel}",
               file=sys.stderr)
         return {}
-    found = {}
+    suppressed = suppressed_verifier_fingerprints(triage_entries)
+    triaged = triaged_verifier_fingerprints(triage_entries)
+    details = {}
     for pr in prs:
-        detail = load_verifier_artifact(cfg.verifier_artifacts_dir, cfg.verifier_artifacts_dir_rel, pr)
-        if detail is not None:
-            detail = filter_suppressed_blocking(pr, detail, suppressed)
-            if detail is not None:
-                found[pr.key] = detail
-    return found
+        found = read_verifier_artifact(cfg.verifier_artifacts_dir, pr.repo, pr.number, pr.head_sha)
+        if found is None:
+            continue
+        filename, verdict, blocking, suggestions = found
+        blocking = [f for f in blocking if (pr.repo, pr.number, f["fingerprint"]) not in suppressed]
+        suggestions = [f for f in suggestions if (pr.repo, pr.number, f["fingerprint"]) not in triaged]
+        if blocking or suggestions:
+            details[pr.key] = {
+                "sha": pr.head_sha,
+                "artifact": os.path.join(cfg.verifier_artifacts_dir_rel, filename),
+                "verdict": verdict,
+                "blocking": blocking,
+                "suggestions": suggestions,
+            }
+    return details
 
 
 # ---------------------------------------------------------------- holds and the quiet window

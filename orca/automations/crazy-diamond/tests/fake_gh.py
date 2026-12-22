@@ -9,7 +9,8 @@ Supports:
 
 The fixture holds "viewer" (login), "repos" (the repositories that exist), "prs" (search nodes in GraphQL
 shape), "omit" (PR keys the search leaves out), "issue_count", "states" ({"o/r#N": "OPEN"|"MERGED"|"CLOSED"}),
-"teams" ({"org/team": [member logins]}; a team not listed does not exist), and "fail" ({"exit", "stdout"?, "stderr"?}, returned for every call). Each call is appended to the log.
+"teams" ({"org/team": [member logins]}; a team not listed does not exist), and "fail" ({"exit", "stdout"?, "stderr"?}, returned for every call) or "fail_put" (the same, for PUT calls only). Each call is
+appended to the log.
 """
 import json
 import os
@@ -36,7 +37,7 @@ def main(argv):
     with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as f:
         f.write(json.dumps(log_entry) + "\n")
 
-    fail = fx.get("fail")
+    fail = fx.get("fail") or (fx.get("fail_put") if "PUT" in argv else None)
     if fail:
         sys.stdout.write(fail.get("stdout", ""))
         sys.stderr.write(fail.get("stderr", ""))
