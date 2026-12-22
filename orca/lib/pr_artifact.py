@@ -16,7 +16,6 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 DIGITS_RE = re.compile(r"^[0-9]+$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
-BACKTICK_RUN_RE = re.compile(r"`+")
 PIPE_RUN_RE = re.compile(r"(\\*)\|")
 
 
@@ -78,13 +77,6 @@ def escape_md_cell(value):
         return ""
     text = str(value).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
     return PIPE_RUN_RE.sub(lambda m: m.group(1) * 2 + r"\|", text)
-
-
-def markdown_code_fence(text, language=""):
-    """Wraps text in a backtick fence longer than any backtick run inside text."""
-    longest = max((len(m.group(0)) for m in BACKTICK_RUN_RE.finditer(text)), default=0)
-    fence = "`" * max(3, longest + 1)
-    return f"{fence}{language}\n{text}\n{fence}"
 
 
 def publish_pr_artifact(

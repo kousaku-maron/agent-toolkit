@@ -106,6 +106,8 @@ def write_artifact(artifacts_dir, args, publish_enabled=False):
             raw["previous_sha"] = previous_sha
 
     try:
+        if isinstance(raw, dict):
+            raw = moody_blues.inherit_previous_fields(artifacts_dir, raw)
         artifact = moody_blues.normalize_artifact(raw)
         moody_blues.write_artifact_atomic(artifacts_dir, artifact)
     except moody_blues.ArtifactExistsError as e:
@@ -122,7 +124,7 @@ def write_artifact(artifacts_dir, args, publish_enabled=False):
             artifact["repo"],
             artifact["pr_number"],
         )
-        markdown = moody_blues.render_verification_report_markdown(artifact, history=history)
+        markdown = moody_blues.render_verification_report(artifact, history=history)
         try:
             moody_blues.publish_pr_artifact(
                 artifact["repo"],

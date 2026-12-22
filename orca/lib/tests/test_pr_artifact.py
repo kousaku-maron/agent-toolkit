@@ -10,7 +10,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from pr_artifact import (  # noqa: E402
     PrArtifactError,
     escape_md_cell,
-    markdown_code_fence,
     publish_pr_artifact,
 )
 
@@ -162,13 +161,10 @@ class PrArtifactPublishTest(unittest.TestCase):
             {"stdout": "updated"},
         )
 
-    def test_markdown_helpers(self):
+    def test_escape_md_cell(self):
         self.assertEqual(escape_md_cell(None), "")
         self.assertEqual(escape_md_cell("a|b\r\nc\nd"), r"a\|b<br>c<br>d")
         self.assertEqual(escape_md_cell(r"a\|b"), r"a\\\|b")
-        fenced = markdown_code_fence("has ``` ticks", "json")
-        self.assertTrue(fenced.startswith("````json\n"))
-        self.assertTrue(fenced.endswith("\n````"))
 
 
 if __name__ == "__main__":
