@@ -2,7 +2,7 @@
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-An Orca desktop sidebar HTML panel that displays and edits the selected bot's `worker-models.yaml`, automation configs (`harvest`, `crazy-diamond`, `aerosmith`, and `hierophant-green`), automation `worker_models` (`crazy-diamond` and `aerosmith`), and server global defaults (`_orca/worker-models.yaml`) through [`orca/lib/bot_config_api.py`](../../lib/bot_config_api.py). The panel requires no build step, loads zero external network assets, and follows Orca's active `--orca-*` theme variables in both light and dark modes.
+An Orca desktop sidebar HTML panel that displays and edits the selected bot's `worker-models.yaml`, automation configs (`harvest`, `crazy-diamond`, `aerosmith`, `hierophant-green`, and `moody-blues`), automation `worker_models` (`crazy-diamond`, `aerosmith`, and `moody-blues`), and server global defaults (`_orca/worker-models.yaml`) through [`orca/lib/bot_config_api.py`](../../lib/bot_config_api.py). The panel requires no build step, loads zero external network assets, and follows Orca's active `--orca-*` theme variables in both light and dark modes.
 
 ## Install and approve
 
@@ -69,7 +69,7 @@ The panel uses Orca's native grouped-row settings layout with three sections:
 - **Header card**: Selected bot name, agent badge, server label, and refresh button (spins while loading). When a non-bot workspace is active, a bot switcher appears inside the header card.
 - **Server (`_orca/worker-models.yaml`)**: Displays only configured agents as grouped rows (`Claude`, `Codex`, `Antigravity`, or custom agent ids). Click `+` in the section header to add an unconfigured agent through the selector modal, click any row to edit it, or hover a row and click `×` to remove and save immediately. When nothing is configured, no empty card or placeholder row is shown.
 - **Bot (`<bot>/config/worker-models.yaml`)**: Uses the exact same grouped-row UI and `+` / hover `×` actions as Server. Adding an agent creates the YAML file when absent, and removing the last remaining agent saves with `deleteWhenEmpty: true` to delete the file.
-- **Automations (`<bot>/config/automations/*.yaml`)**: Hidden when the bot has no automations. Each known automation (`harvest`, `crazy-diamond`, `aerosmith`, `hierophant-green`) renders as its own named group card with typed controls derived from `settingsSchema`: boolean toggle switches that save immediately, enum rows (`auto`/`ask`, `notify`/`ignore`, actions, masters) that open a compact selection modal with no free-text input, number and string rows that open a compact edit modal (showing a subtle `Default` hint when omitted from YAML), string-list rows with inline `+` addition and hover `×` deletion, and integer-map rows (such as `crazy-diamond`'s `round_limits.comment.overrides`) with per-entry rows (click to edit count, hover `×` to remove) and a `+` modal to add a normalized login and positive limit. For `crazy-diamond` and `aerosmith`, `worker_models` (`default` and `by_event`) rows appear inside the same group card and open the model selector modal; `+` in the group header adds an unconfigured scope/agent and hover `×` deletes it (removing the `worker_models` block when empty). Other automations stay as quiet read-only rows.
+- **Automations (`<bot>/config/automations/*.yaml`)**: Hidden when the bot has no automations. Each known automation (`harvest`, `crazy-diamond`, `aerosmith`, `hierophant-green`, `moody-blues`) renders as its own named group card with typed controls derived from `settingsSchema`: boolean toggle switches that save immediately, enum rows (`auto`/`ask`, `notify`/`ignore`, actions, masters) that open a compact selection modal with no free-text input, number and string rows that open a compact edit modal (showing a subtle `Default` hint when omitted from YAML), string-list rows with inline `+` addition and hover `×` deletion, and integer-map rows (such as `crazy-diamond`'s `round_limits.comment.overrides`) with per-entry rows (click to edit count, hover `×` to remove) and a `+` modal to add a normalized login and positive limit. For `crazy-diamond`, `aerosmith`, and `moody-blues`, `worker_models` rows (`default`, and `by_event` for `crazy-diamond`) appear inside the same group card and open the model selector modal; `+` in the group header adds an unconfigured scope/agent and hover `×` deletes it (removing the `worker_models` block when empty). Nested settings no control can edit (such as `harvest`'s `hooks`, `crazy-diamond`'s `replies`, and `hierophant-green`'s `slack.workspaces`) stay in the YAML file, and saving keeps them. Other automations stay as quiet read-only rows.
 - **In-place selector modal**: Clicking any row or `+` button opens an overlay modal with search filtering by model name or ID, a checkmark on the selected model, out-of-catalog existing values pinned at the top with a warning badge, a segmented Effort selector when `supportsEffort: true` and the model exposes efforts, and (for `antigravity` only) ordered quota `fallbacks` management plus a `minRemainingPercent` threshold selector (`5%` default, or `10%`, `15%`, `20%`, `30%`, `50%`). Saving executes `save` with optimistic SHA-256 locking directly from the modal; conflicts and validation errors stay inline inside the modal without closing it. Escape and backdrop clicks close the modal except while saving.
 
 ## Tests
@@ -78,6 +78,12 @@ Run the pure logic suite directly with Node (covers `core.ts`, `domain.js`, `pan
 
 ```bash
 ./orca/plugins/bot-config/tests/test-bot-config-plugin.sh
+```
+
+Check that every automation in `orca/automations/` gets its own card, and that each key of its `config.example.yaml` has a field or a reason to have none. A pull request that adds an automation or a config key runs this test:
+
+```bash
+./orca/automations/tests/test-bot-config-forms.sh
 ```
 
 Validate the plugin manifest and static files with the Orca CLI:

@@ -2,7 +2,7 @@
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-[`orca/lib/bot_config_api.py`](../../lib/bot_config_api.py) と連携し、Orca デスクトップの右サイドバーで選択中 Bot の `worker-models.yaml`、4 つの Automation（`harvest` / `crazy-diamond` / `aerosmith` / `hierophant-green`）の固有設定、対象 Automation（`crazy-diamond` / `aerosmith`）の `worker_models`、サーバー全体既定（`_orca/worker-models.yaml`）を確認・編集する HTML パネルプラグイン。ビルド不要・外部ネットワーク読み込みなしで動作し、Orca の `--orca-*` テーマ変数と `orca.on('theme', ...)` でライト/ダーク両テーマに追従する。
+[`orca/lib/bot_config_api.py`](../../lib/bot_config_api.py) と連携し、Orca デスクトップの右サイドバーで選択中 Bot の `worker-models.yaml`、5 つの Automation（`harvest` / `crazy-diamond` / `aerosmith` / `hierophant-green` / `moody-blues`）の固有設定、対象 Automation（`crazy-diamond` / `aerosmith` / `moody-blues`）の `worker_models`、サーバー全体既定（`_orca/worker-models.yaml`）を確認・編集する HTML パネルプラグイン。ビルド不要・外部ネットワーク読み込みなしで動作し、Orca の `--orca-*` テーマ変数と `orca.on('theme', ...)` でライト/ダーク両テーマに追従する。
 
 ## インストールと承認
 
@@ -69,7 +69,7 @@ Settings → Plugins → Bot Config から設定できる。
 - **ヘッダーカード**: 選択中 Bot 名、Agent バッジ、稼働サーバー名、再読み込みボタン（読み込み中は回転表示）。Bot 以外のワークスペース選択時のみカード内に Bot 切り替えセレクトを表示する。
 - **サーバー（`_orca/worker-models.yaml`）**: 設定済みの Agent だけを `Claude の Worker` / `Codex の Worker` / `Antigravity の Worker` として並べる。見出し右端の `+` で未設定 Agent を追加でき、行クリックでモーダル編集、ホバー時の `×` で即削除・保存する。0 件ならカードやダミー行を表示しない。
 - **Bot（`<bot>/config/worker-models.yaml`）**: サーバーと同一の UI・操作感で、YAML に定義された Agent だけを表示する。`+` から追加して保存すると YAML を作成し、最後の 1 件をホバー `×` で削除すると `deleteWhenEmpty: true` で YAML ファイル自体を削除する。
-- **Automations（`<bot>/config/automations/*.yaml`）**: Automation が 0 件ならセクション自体を非表示にする。既知の 4 Automation（`harvest`、`crazy-diamond`、`aerosmith`、`hierophant-green`）は Automation 名のサブヘッダー＋丸角グループカードに `settingsSchema` に基づく型別コントロール（即保存の真偽値トグルスイッチ、自由入力なしのコンパクト選択モーダルを開く列挙値行、コンパクト編集モーダルを開く数値・文字列行〔YAML 未記載時は控えめな「既定」表示付き〕、`+` 追加モーダルとホバー `×` 削除を備えた文字列リスト行、`crazy-diamond` の `round_limits.comment.overrides` などアカウント別の数値上限マップ行〔行クリックで回数編集、ホバー `×` で削除、見出し右の `+` で正規化ログイン名と上限回数を追加するモーダル〕）を並べる。`crazy-diamond` と `aerosmith` の `worker_models`（`default` と `by_event`）も同じカード内に並び、ヘッダー右の `+` から追加、行クリックでモデル選択モーダル編集、ホバー `×` で削除できる（全削除時は `worker_models` ブロックを除去する）。その他の未知 Automation は読み取り専用の静かな行として表示する。
+- **Automations（`<bot>/config/automations/*.yaml`）**: Automation が 0 件ならセクション自体を非表示にする。既知の 5 Automation（`harvest`、`crazy-diamond`、`aerosmith`、`hierophant-green`、`moody-blues`）は Automation 名のサブヘッダー＋丸角グループカードに `settingsSchema` に基づく型別コントロール（即保存の真偽値トグルスイッチ、自由入力なしのコンパクト選択モーダルを開く列挙値行、コンパクト編集モーダルを開く数値・文字列行〔YAML 未記載時は控えめな「既定」表示付き〕、`+` 追加モーダルとホバー `×` 削除を備えた文字列リスト行、`crazy-diamond` の `round_limits.comment.overrides` などアカウント別の数値上限マップ行〔行クリックで回数編集、ホバー `×` で削除、見出し右の `+` で正規化ログイン名と上限回数を追加するモーダル〕）を並べる。`crazy-diamond`、`aerosmith`、`moody-blues` の `worker_models`（`default`。`crazy-diamond` は `by_event` も）も同じカード内に並び、ヘッダー右の `+` から追加、行クリックでモデル選択モーダル編集、ホバー `×` で削除できる（全削除時は `worker_models` ブロックを除去する）。どのコントロールでも編集できない入れ子の設定（`harvest` の `hooks`、`crazy-diamond` の `replies`、`hierophant-green` の `slack.workspaces` など）は YAML ファイルで編集し、保存してもそのまま残る。その他の未知 Automation は読み取り専用の静かな行として表示する。
 - **その場で開くセレクターモーダル**: 各行または `+` を押すとオーバーレイモーダルが開き、モデル名・ID 検索、選択中チェックマーク、カタログ外既存値の警告付き先頭固定、`supportsEffort: true` かつモデルの `efforts` が非空のときのみ表示されるセグメント式 Effort バー、`antigravity` のみの多段 `fallbacks`（追加・上下入替・削除、重複・主モデル自動除外）と切り替え残量セレクト（既定 `5%`、プリセット `10%` / `15%` / `20%` / `30%` / `50%`）を提供する。「保存」は SHA-256 楽観ロック付きで `save` を実行し、競合や検証エラーはモーダルを閉じずにインライン表示する。保存通信中は Esc やバックドロップクリックでの誤クローズを防ぐ。
 
 ## テスト
@@ -78,6 +78,12 @@ Node で純粋ロジックのテスト（`core.ts` / `domain.js` / `panel-state.
 
 ```bash
 ./orca/plugins/bot-config/tests/test-bot-config-plugin.sh
+```
+
+`orca/automations/` のすべての Automation が自分のカードを持ち、`config.example.yaml` の各キーに入力項目か、項目を置かない理由があることを確かめる。Automation や設定キーを足す PR でも、このテストが走る。
+
+```bash
+./orca/automations/tests/test-bot-config-forms.sh
 ```
 
 Orca CLI でプラグインマニフェストと構成を検証する。
