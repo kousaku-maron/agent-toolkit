@@ -4,13 +4,21 @@
 
 ## Run the checks
 
-[`AGENTS.md`](./AGENTS.md) holds the rules. Before you open a pull request, run every check and test:
+[`AGENTS.md`](./AGENTS.md) holds the rules. Before you open a pull request, run the checks and tests your branch needs:
+
+```bash
+./dev/run-all.sh --changed
+```
+
+It reads what your branch changes since it left `origin/main`, with uncommitted and untracked files, prints the tests it picks and why, and runs them. The choice is the one CI makes for a pull request ([CI](#ci)). It does not fetch, so run `git fetch origin main` first when your `origin/main` is old. When it finds no commit shared with `origin/main`, it runs everything.
+
+To run every check and test:
 
 ```bash
 ./dev/run-all.sh
 ```
 
-It runs the checks in `dev/`, the tests that span the repository in `dev/test-*.sh`, and every component's tests in `<component>/tests/test-*.sh`, such as the framework's in `overlays/pstack-out-of-tree/tests/`. It does not build or test `vscode-extensions/orca-build/`, which has [npm commands of its own](./vscode-extensions/orca-build/README.md#development). `.github/workflows/orca-build.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
+This runs the checks in `dev/`, the tests that span the repository in `dev/test-*.sh`, and every component's tests in `<component>/tests/test-*.sh`, such as the framework's in `overlays/pstack-out-of-tree/tests/`. It does not build or test `vscode-extensions/orca-build/`, which has [npm commands of its own](./vscode-extensions/orca-build/README.md#development). `.github/workflows/orca-build.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
 
 ## CI
 
@@ -18,9 +26,12 @@ It runs the checks in `dev/`, the tests that span the repository in `dev/test-*.
 
 | A pull request that changes | Runs | Bash 3.2 |
 |---|---|---|
-| `orca/automations/<bot>/` | that bot's tests and `orca/automations/tests/` | skipped |
-| `orca/lib/` | its tests and every test under `orca/automations/` | skipped |
-| anything else under `orca/` | every test under `orca/` | skipped |
+| `orca/automations/<bot>/` | that bot's tests, `orca/automations/tests/`, and the tests of what uses the bot | skipped |
+| a module or package in `orca/lib/` | `orca/lib/tests/` and the tests of what uses it | skipped |
+| `orca/plugins/<plugin>/` | that plugin's tests and the tests of what uses it | skipped |
+| `orca/README.md`, `orca/README.ja.md` | `dev/check-repo.sh` only | skipped |
+| a deleted or renamed file in `orca/lib/`, a deleted bot or plugin, or anything else under `orca/` | every test under `orca/` | skipped |
+| any deleted or renamed file under `orca/` | the tests above and `plugins/mstack/tests/test-add-formal-verification-oracle.sh` | skipped |
 | a project skill in `.agents/skills/` or `.claude/skills/` | the tests of the bot its name starts with, as `harvest-status-writes` does, and `plugins/mstack/tests/test-add-formal-verification-oracle.sh` | skipped |
 | `overlays/pstack-out-of-tree/` | its tests | runs, except for Markdown |
 | `plugins/mstack/` | its tests and `dev/test-marketplace.sh` | runs, except for Markdown |
@@ -29,6 +40,14 @@ It runs the checks in `dev/`, the tests that span the repository in `dev/test-*.
 | `dev/japanese-allowlist.txt` | `dev/test-check-repo.sh` | skipped |
 | any other Markdown file, `.agents/capture/` | `dev/check-repo.sh` only | skipped |
 | any other file, such as `dev/`, `.github/`, or a file at the root | every entry point | runs |
+
+`dev/lib/orca-users.awk` finds what uses a bot, a plugin, or a module in `orca/lib/`. A file uses it when the file has its name as a whole word, in code, a path, or a shell call. Users of users count too. Markdown, images, and comment lines do not count. A file that builds a module name at run time, such as one with `importlib` or `f"{name}.py"`, counts as using everything. The search does not see:
+
+- a name built at run time without one of the signs that `COMPUTED` in that file lists
+- a file that lists a folder and reads what it finds
+- a name that is only in Markdown
+
+A test missed that way still runs on the push to `main` and in the daily run. To see the reason for each picked test, run `./dev/select-tests.sh --branch --why`.
 
 The Bash 3.2 jobs also run when the pull request changes a shell script outside `orca/`, a `.sh` file or one with a bash or sh shebang, wherever it is. They check Bash 3.2, not the BSD tools of macOS: a difference only those tools show fails on `main`. When the macOS tests fail on `main`, the `macos-alert` job opens the issue "macOS tests fail on main" (`.github/scripts/macos-alert.sh`), comments on it while they keep failing, and closes it when they pass.
 

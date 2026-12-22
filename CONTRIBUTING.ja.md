@@ -4,7 +4,15 @@
 
 ## 検査を実行する
 
-ルールは [`AGENTS.md`](./AGENTS.md) にあります。PR を出す前に、すべての検査とテストを実行してください。
+ルールは [`AGENTS.md`](./AGENTS.md) にあります。PR を出す前に、ブランチの変更に必要な検査とテストを実行してください。
+
+```bash
+./dev/run-all.sh --changed
+```
+
+`origin/main` から分かれたあとの変更を、コミットしていないファイルと未追跡のファイルも含めて読み、選んだテストとその理由を表示してから実行します。選び方は、CI が PR で使うものと同じです（[CI](#ci)）。fetch はしません。手元の `origin/main` が古いときは、先に `git fetch origin main` を実行してください。`origin/main` と共通のコミットが見つからないときは、すべてを実行します。
+
+すべての検査とテストを実行するには、次のコマンドを使います。
 
 ```bash
 ./dev/run-all.sh
@@ -18,9 +26,12 @@
 
 | PR が変えるもの | 実行するもの | Bash 3.2 |
 |---|---|---|
-| `orca/automations/<Bot>/` | その Bot のテストと `orca/automations/tests/` | 飛ばす |
-| `orca/lib/` | そのテストと `orca/automations/` の下のすべてのテスト | 飛ばす |
-| `orca/` の下のそれ以外 | `orca/` の下のすべてのテスト | 飛ばす |
+| `orca/automations/<Bot>/` | その Bot のテストと、`orca/automations/tests/` と、その Bot を使うもののテスト | 飛ばす |
+| `orca/lib/` のモジュールかパッケージ | `orca/lib/tests/` と、それを使うもののテスト | 飛ばす |
+| `orca/plugins/<プラグイン>/` | そのプラグインのテストと、それを使うもののテスト | 飛ばす |
+| `orca/README.md`、`orca/README.ja.md` | `dev/check-repo.sh` だけ | 飛ばす |
+| `orca/lib/` のファイルの削除か名前の変更、Bot かプラグインの削除、`orca/` の下のそれ以外 | `orca/` の下のすべてのテスト | 飛ばす |
+| `orca/` の下のファイルの削除か名前の変更（すべて） | 上の行のテストと `plugins/mstack/tests/test-add-formal-verification-oracle.sh` | 飛ばす |
 | `.agents/skills/` または `.claude/skills/` のプロジェクトのスキル | 名前の先頭が Bot の名前なら（`harvest-status-writes` など）その Bot のテストと、`plugins/mstack/tests/test-add-formal-verification-oracle.sh` | 飛ばす |
 | `overlays/pstack-out-of-tree/` | そのテスト | Markdown 以外なら実行する |
 | `plugins/mstack/` | そのテストと `dev/test-marketplace.sh` | Markdown 以外なら実行する |
@@ -29,6 +40,14 @@
 | `dev/japanese-allowlist.txt` | `dev/test-check-repo.sh` | 飛ばす |
 | それ以外の Markdown、`.agents/capture/` | `dev/check-repo.sh` だけ | 飛ばす |
 | それ以外のファイル（`dev/`、`.github/`、リポジトリ直下のファイルなど） | すべてのテスト | 実行する |
+
+Bot、プラグイン、`orca/lib/` のモジュールを何が使っているかは、`dev/lib/orca-users.awk` が調べます。コード、パス、シェルの呼び出しのどこかに、その名前が単語として出てくるファイルを「使っている」とみなします。使っているものを、さらに使っているものも数えます。Markdown、画像、コメントの行は数えません。`importlib` や `f"{name}.py"` のように、実行時にモジュールの名前を組み立てるファイルは、すべてを使っているとみなします。次のものは見つけられません。
+
+- 実行時に組み立てた名前のうち、このファイルの `COMPUTED` にある目印がないもの
+- フォルダの一覧を取り、見つけたファイルを読むもの
+- Markdown にだけ出てくる名前
+
+こうして漏れたテストも、`main` への push と毎日の定期実行では動きます。選ばれたテストごとの理由は、`./dev/select-tests.sh --branch --why` で確認できます。
 
 `orca/` の外のシェルスクリプト（`.sh` のファイルか、bash か sh のシバンを持つファイル）を変えた PR では、場所にかかわらず Bash 3.2 のジョブも実行します。このジョブが確かめるのは Bash 3.2 で、macOS の BSD のツールではありません。そのツールでだけ出る違いは `main` で落ちます。`main` で macOS のテストが落ちると、`macos-alert` のジョブが issue「macOS tests fail on main」を開き（`.github/scripts/macos-alert.sh`）、落ち続ける間はコメントし、通ったら閉じます。
 
