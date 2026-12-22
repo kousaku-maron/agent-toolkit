@@ -14,6 +14,10 @@ import unittest
 
 LIB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 SCRIPT = os.path.join(LIB_DIR, "bot_config_api.py")
+sys.path[:0] = [LIB_DIR, os.path.join(LIB_DIR, "..", "automations", "moody-blues", "scripts")]
+import moody_blues  # noqa: E402
+from yaml_subset import parse_yaml  # noqa: E402
+
 FRAME_BEGIN = "<<<ORCA_BOT_CONFIG_BEGIN>>>"
 FRAME_END = "<<<ORCA_BOT_CONFIG_END>>>"
 
@@ -1562,6 +1566,206 @@ class AutomationSettingsApiTest(BotConfigApiFixtureTest):
         cd = {a["name"]: a for a in snap["bots"][0]["automations"]}["crazy-diamond"]
         self.assertIsNotNone(cd["settingsError"])
         self.assertIn("duplicate override", cd["settingsError"])
+
+
+MOODY_BLUES_SAMPLE = """# mb top comment
+repositories:
+  - example-org/example-app
+
+# path_globs:
+#   - "**/migrations/**"
+
+checks:
+  interrogate: true # inline bool comment
+  blast_radius: false
+  thermos: false
+
+require_ci_green: true
+max_parallel_workers: 1
+state_dir: "state/moody-blues"
+artifacts_dir: "state/verifications"
+publish_pr_artifact: false
+
+worker_models:
+  default:
+    claude:
+      model: claude-opus-5-5
+      effort: high
+"""
+
+
+class VerificationSettingsApiTest(BotConfigApiFixtureTest):
+    """moody-blues, and the crazy-diamond settings that read its results."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.bot = self.make_bot("alpha", agent="claude", name="Alpha")
+        self.mb_path = os.path.join(self.bot, "config", "automations", "moody-blues.yaml")
+        self.cd_path = os.path.join(self.bot, "config", "automations", "crazy-diamond.yaml")
+        _write(self.mb_path, MOODY_BLUES_SAMPLE)
+        _write(self.cd_path, CRAZY_DIAMOND_WITH_WM)
+
+    def entry(self, name: str) -> dict:
+        code, snap = self.run_json("snapshot", "--bots-root", self.bots_root, "--skip-catalog")
+        self.assertEqual(code, 0, snap)
+        return {a["name"]: a for a in snap["bots"][0]["automations"]}[name]
+
+    def save(self, name: str, patch: dict) -> tuple[int, dict]:
+        return self.run_json(
+            "save",
+            "--bots-root",
+            self.bots_root,
+            "--skip-catalog",
+            payload={
+                "target": {"kind": "automation_settings", "botDir": "alpha", "automation": name},
+                "expectedSha256": _sha256_file(os.path.join(self.bot, "config", "automations", f"{name}.yaml")),
+                "patch": patch,
+            },
+        )
+
+    def test_moody_blues_saves_every_setting_and_moody_blues_reads_it_back(self) -> None:
+        code, res = self.save(
+            "moody-blues",
+            {
+                "repositories": ["example-org/example-app", "example-org/second-app"],
+                "path_globs": ["**/webhooks/**"],
+                "exclude.labels": ["no-moody-blues"],
+                "exclude.branches": ["release/*"],
+                "exclude.drafts": True,
+                "checks.interrogate": False,
+                "checks.blast_radius": True,
+                "checks.thermos": True,
+                "require_ci_green": False,
+                "max_parallel_workers": 3,
+                "state_dir": "state/mb",
+                "artifacts_dir": "state/results",
+                "publish_pr_artifact": True,
+            },
+        )
+        self.assertEqual(code, 0, res)
+
+        cfg = moody_blues.load_config(self.bot)
+        self.assertEqual(cfg.repositories, ("example-org/example-app", "example-org/second-app"))
+        self.assertEqual(cfg.path_globs, ("**/webhooks/**",))
+        self.assertEqual(cfg.exclude_labels, ("no-moody-blues",))
+        self.assertEqual(cfg.exclude_branches, ("release/*",))
+        self.assertTrue(cfg.exclude_drafts)
+        self.assertEqual(cfg.checks, {"interrogate": False, "blast_radius": True, "thermos": True})
+        self.assertFalse(cfg.require_ci_green)
+        self.assertEqual(cfg.max_parallel_workers, 3)
+        self.assertEqual(cfg.state_dir, os.path.join(self.bot, "state/mb"))
+        self.assertEqual(cfg.artifacts_dir, os.path.join(self.bot, "state/results"))
+        self.assertTrue(cfg.publish_pr_artifact)
+
+        text = _read(self.mb_path)
+        self.assertIn("# mb top comment\n", text)
+        self.assertIn('# path_globs:\n#   - "**/migrations/**"\n', text)
+        self.assertIn("  interrogate: false # inline bool comment\n", text)
+        self.assertTrue(text.endswith(MOODY_BLUES_SAMPLE[MOODY_BLUES_SAMPLE.index("worker_models:"):]))
+
+    def test_moody_blues_checks_follow_its_all_or_defaults_rule(self) -> None:
+        # Once `checks` is written, moody-blues runs only the checks written as true.
+        _write(self.mb_path, "repositories:\n  - example-org/example-app\nchecks:\n  thermos: true\n")
+        settings = self.entry("moody-blues")["settings"]
+        self.assertEqual(
+            {k: v for k, v in settings.items() if k.startswith("checks.")},
+            {"checks.interrogate": False, "checks.blast_radius": False, "checks.thermos": True},
+        )
+
+        # Without `checks`, interrogate runs by default, and turning another check on keeps it running.
+        _write(self.mb_path, "repositories:\n  - example-org/example-app\n")
+        self.assertTrue(self.entry("moody-blues")["settings"]["checks.interrogate"])
+        code, res = self.save("moody-blues", {"checks.thermos": True})
+        self.assertEqual(code, 0, res)
+        self.assertEqual(
+            moody_blues.load_config(self.bot).checks,
+            {"interrogate": True, "blast_radius": False, "thermos": True},
+        )
+
+    def test_moody_blues_clears_path_globs_back_to_every_pr(self) -> None:
+        code, res = self.save("moody-blues", {"path_globs": ["src/**"]})
+        self.assertEqual(code, 0, res)
+        code, res = self.save("moody-blues", {"path_globs": []})
+        self.assertEqual(code, 0, res)
+        self.assertEqual(moody_blues.load_config(self.bot).path_globs, ())
+        self.assertEqual(self.entry("moody-blues")["settings"]["path_globs"], [])
+
+        # A comment on the key's own line stays.
+        _write(self.mb_path, MOODY_BLUES_SAMPLE + "path_globs: # only these\n  - src/**\n")
+        code, res = self.save("moody-blues", {"path_globs": []})
+        self.assertEqual(code, 0, res)
+        self.assertEqual(_read(self.mb_path), MOODY_BLUES_SAMPLE + "path_globs: # only these\n")
+        self.assertEqual(moody_blues.load_config(self.bot).path_globs, ())
+
+    def test_moody_blues_refuses_what_moody_blues_refuses(self) -> None:
+        for patch in (
+            {"repositories": []},
+            {"repositories": ["not-a-repo"]},
+            {"repositories": ["../example-app"]},
+            {"path_globs": ["  "]},
+            {"checks.interrogate": False},  # the only check that is on
+            {"max_parallel_workers": 0},
+            {"state_dir": ""},
+            {"artifacts_dir": " "},
+            {"publish_pr_artifact": "true"},
+            {"checks.unknown": True},
+        ):
+            with self.subTest(patch=patch):
+                code, res = self.save("moody-blues", patch)
+                self.assertEqual(code, 1, res)
+                self.assertEqual(res["code"], "validation_error")
+                self.assertEqual(_read(self.mb_path), MOODY_BLUES_SAMPLE)
+
+    def test_moody_blues_worker_models_round_trip(self) -> None:
+        self.assertEqual(
+            self.entry("moody-blues")["workerModels"],
+            {"default": {"claude": {"model": "claude-opus-5-5", "effort": "high"}}},
+        )
+
+        def save_models(worker_models: dict) -> tuple[int, dict]:
+            return self.run_json(
+                "save",
+                "--bots-root",
+                self.bots_root,
+                "--skip-catalog",
+                payload={
+                    "target": {"kind": "automation_worker_models", "botDir": "alpha", "automation": "moody-blues"},
+                    "expectedSha256": _sha256_file(self.mb_path),
+                    "workerModels": worker_models,
+                },
+            )
+
+        code, res = save_models({"default": {"codex": {"model": "example-model", "effort": "low"}}})
+        self.assertEqual(code, 0, res)
+        models = moody_blues.load_config(self.bot).worker_models
+        self.assertEqual({agent: (m.model, m.effort) for agent, m in models.items()}, {"codex": ("example-model", "low")})
+
+        code, res = save_models({"by_event": {"conflict": {"codex": {"model": "example-model"}}}})
+        self.assertEqual(code, 1, res)
+        self.assertEqual(res["code"], "validation_error")
+
+    def test_crazy_diamond_verifier_settings_save_and_clear(self) -> None:
+        code, res = self.save(
+            "crazy-diamond",
+            {"verifier_artifacts_dir": "state/verifications", "round_limits.verifier": 4, "publish_pr_artifact": True},
+        )
+        self.assertEqual(code, 0, res)
+        entry = self.entry("crazy-diamond")
+        self.assertIsNone(entry["settingsError"])
+        self.assertEqual(entry["settings"]["verifier_artifacts_dir"], "state/verifications")
+        self.assertEqual(entry["settings"]["round_limits.verifier"], 4)
+        self.assertTrue(entry["settings"]["publish_pr_artifact"])
+
+        # crazy-diamond refuses an empty path, so clearing it drops the key, which turns verifier events off.
+        for bad in ("/srv/verifications", "../verifications", "."):
+            with self.subTest(bad=bad):
+                code, res = self.save("crazy-diamond", {"verifier_artifacts_dir": bad})
+                self.assertEqual(code, 1, res)
+                self.assertEqual(res["code"], "validation_error")
+        code, res = self.save("crazy-diamond", {"verifier_artifacts_dir": ""})
+        self.assertEqual(code, 0, res)
+        self.assertNotIn("verifier_artifacts_dir", parse_yaml(_read(self.cd_path)))
+        self.assertIsNone(self.entry("crazy-diamond")["settingsError"])
 
 
 if __name__ == "__main__":
