@@ -22,7 +22,7 @@ This runs the checks in `dev/`, the tests that span the repository in `dev/test-
 
 ## CI
 
-`.github/workflows/check.yml` runs the entry points split into shards: one job per shard runs `./dev/run-all.sh --shard <k>/<n>`. A push to `main` and the daily run at 03:00 JST run every entry point on Ubuntu and on macOS, except the tests under `orca/`, which run only on Ubuntu because the bots run only on Linux. A pull request never runs macOS. It runs `dev/check-repo.sh` and only the tests of the components it changes on Ubuntu, and for some changes the same tests, but those under `orca/`, in a `bash:3.2` container on Ubuntu (`.github/scripts/run-bash32.sh`), so the Bash 3.2 that macOS ships runs them. `dev/select-tests.sh` decides:
+`.github/workflows/check.yml` runs the entry points split into shards: one job per shard runs `./dev/run-all.sh --shard <k>/<n>`. A push to `main` by a person and the daily run at 03:00 JST run every entry point on Ubuntu and on macOS, except the tests under `orca/`, which run only on Ubuntu because the bots run only on Linux. A pull request never runs macOS. It runs `dev/check-repo.sh` and only the tests of the components it changes on Ubuntu, and for some changes the same tests, but those under `orca/`, in a `bash:3.2` container on Ubuntu (`.github/scripts/run-bash32.sh`), so the Bash 3.2 that macOS ships runs them. `dev/select-tests.sh` decides:
 
 | A pull request that changes | Runs | Bash 3.2 |
 |---|---|---|
@@ -49,7 +49,7 @@ This runs the checks in `dev/`, the tests that span the repository in `dev/test-
 - a name that is only in Markdown
 - a use through a symlink, or in a file whose name has a tab, a quote, or a backslash
 
-A test missed that way still runs on the push to `main` and in the daily run. To see the reason for each picked test, run `./dev/select-tests.sh --branch --why`.
+A test missed that way runs in the daily run. Do not count on the merge to run it: when Auto-merge merges a pull request, it uses `GITHUB_TOKEN`, and GitHub starts no push workflow for that. To see the reason for each picked test, run `./dev/select-tests.sh --branch --why`.
 
 The Bash 3.2 jobs also run when the pull request changes a shell script outside `orca/`, a `.sh` file or one with a bash or sh shebang, wherever it is. They check Bash 3.2, not the BSD tools of macOS: a difference only those tools show fails on `main`. When the macOS tests fail on `main`, the `macos-alert` job opens the issue "macOS tests fail on main" (`.github/scripts/macos-alert.sh`), comments on it while they keep failing, and closes it when they pass.
 
