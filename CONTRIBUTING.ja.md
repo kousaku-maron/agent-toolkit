@@ -55,6 +55,8 @@ Bot、プラグイン、`orca/lib/` のモジュールを何が使っている�
 
 `main` のテストのジョブが、Ubuntu か macOS で落ちるか、終わらなかったときは、`main-alert` のジョブが issue「Tests fail on main」を開きます（`.github/scripts/main-alert.sh`）。issue には、そのジョブの名前と実行へのリンクを書きます。落ち続ける間はコメントし、すべてのジョブが通ったら閉じます。`main` の先頭でなくなったコミットの実行は、何も知らせません。
 
+runner に一度も割り当たらなかった macOS のシャードは、失敗とはみなしません。GitHub の macOS の runner が空いていないことがよくあるためです。実行の問題がそれだけなら、`main-alert` は issue を開かず、閉じもしません。issue を開くのは、macOS の全シャードが最後まで流れた（成功か失敗かは問わない）最後の実行から 3 日を過ぎたときと、`main` の新しい 100 回の実行にそのような実行がないときだけです。その issue には、最後に流れた日時と実行へのリンクを書きます。`main-alert` はこれを実行のジョブから読みます。割り当たらなかったシャードは `runner_id` が 0 です。読み取れなかったときは、`main-alert` のジョブが失敗します。
+
 `dev/select-tests.sh` は、コストの予算ごとに 1 つのシャードを割り当てます。上限は Ubuntu で 10、macOS で 2、Bash 3.2 で 3 です。Ubuntu の 10 個のジョブはすべて同時に始まり、それぞれが `dev/select-tests.sh --ubuntu-shard <k>` で自分のシャードを求めます。PR に必要なシャードの数を超えたジョブは何も実行しません。Select tests のジョブを待つのは macOS と Bash 3.2 のジョブだけです。shellcheck は、シャードが `dev/check-repo.sh` か `dev/test-check-repo.sh` を実行するときだけ入れます。各テストのコストと分割数は `dev/run-all.sh` の `cost_of` にあります。`dev/test-check-repo.sh`、`overlays/pstack-out-of-tree/tests/test-pre-tool-use.sh`、`overlays/pstack-out-of-tree/tests/test-guardrail-runner.sh`、`orca/` の下のテストは `TEST_PART=<k>/<n>` を読み、その部分のケースだけを実行します。`--shard` は、コストの大きい部分から順に、その時点でコストの合計がいちばん小さいシャードへ割り当てます。`main` の ruleset が求める `check-repo (ubuntu-latest)` は、Ubuntu と Bash 3.2 のシャードがすべて成功したときに成功します。macOS を待つものはありません。ジョブの中では、テストはすべての CPU を使います。`dev/test-check-repo.sh` はケースを同時に実行し、`dev/check-repo.sh` は shellcheck を 4 ファイルずつ並列に実行し、`orca/` の下のテストは `dev/lib/unittest_parallel.py` で CPU ごとに 1 プロセスずつ実行します。
 
 ## Auto-merge

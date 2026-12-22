@@ -162,6 +162,7 @@ jobs:
     permissions:
       contents: read
       issues: write # to open, comment on, and close the alert issue
+      actions: read # to read which macOS shards got a runner, in this run and earlier ones
     # Runs one at a time, so two failing runs cannot both open an issue.
     concurrency:
       group: main-alert
