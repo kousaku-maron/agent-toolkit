@@ -26,8 +26,10 @@ MAX_COMMENT = 8000           # orca bot item set --comment-file, when it has an 
 MAX_QUESTION_VISIBLE = 2000  # what the owner reads of one question before unfolding anything
 
 LINE_KEYS = ("schema_version", "type", "recorded_at", "repo", "pr_number", "id")
-QUESTION_KEYS = ("ask", "premise", "decision_ids", "changeable", "examples", "options", "recommend_reason")
+QUESTION_KEYS = ("ask", "happens", "premise", "decision_ids", "changeable", "examples", "options", "recommend_reason")
 QUESTION_OPTIONAL_KEYS = ("background", "common_spec", "details")
+# Every question a reader needs has these. One asked before "happens" existed is in the log without it.
+SAVED_QUESTION_KEYS = tuple(key for key in QUESTION_KEYS if key != "happens")
 RECORD_DISPOSITIONS = ("fixed", "wontfix", "false_positive")
 ID_RE = re.compile(r"Q[1-9][0-9]*")
 
@@ -103,9 +105,27 @@ def _option(raw, where):
             **{key: _text(raw[key], f"{where}.{key}") for key in ("spec_after", "loses")}}
 
 
+def _happens(raw, where):
+    _object(raw, where, ("basis", "text"))
+    if raw["basis"] not in verification_text.HAPPENS_BASES:
+        raise TriageError(f"{where}.basis: must be one of {', '.join(verification_text.HAPPENS_BASES)}, "
+                          f"got {raw['basis']!r}")
+    text = _line(raw["text"], f"{where}.text")
+    if len(text) > MAX_ASK:
+        raise TriageError(f"{where}.text: must be under {MAX_ASK + 1} characters, got {len(text)}; put the rest in "
+                          "background")
+    return {"basis": raw["basis"], "text": text}
+
+
 def parse_question(raw, where):
     """Checks one question on its own and returns it normalized, or raises TriageError."""
     _object(raw, where, QUESTION_KEYS, QUESTION_OPTIONAL_KEYS)
+    return {**_parse_saved_question({k: v for k, v in raw.items() if k != "happens"}, where),
+            "happens": _happens(raw["happens"], f"{where}.happens")}
+
+
+def _parse_saved_question(raw, where):
+    _object(raw, where, SAVED_QUESTION_KEYS, QUESTION_OPTIONAL_KEYS)
     ask = _line(raw["ask"], f"{where}.ask")
     if not ask.endswith(("?", "\uff1f")):
         raise TriageError(f"{where}.ask: must end in a question mark")
@@ -167,8 +187,9 @@ def _parse_line(raw):
     line = {key: raw[key] for key in keys}
     if asked:
         crazy_diamond.check_log_source(raw)
-        fields = {key: raw[key] for key in QUESTION_KEYS + QUESTION_OPTIONAL_KEYS if key in raw}
-        return {**line, **parse_question(fields, "question")}
+        fields = {key: raw[key] for key in SAVED_QUESTION_KEYS + QUESTION_OPTIONAL_KEYS if key in raw}
+        happens = {"happens": _happens(raw["happens"], "question.happens")} if "happens" in raw else {}
+        return {**line, **_parse_saved_question(fields, "question"), **happens}
     option, text = raw["option"], raw["text"]
     if option is None and text is None:
         raise TriageError("an answer needs an option or a text")

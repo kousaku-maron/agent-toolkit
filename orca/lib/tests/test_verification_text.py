@@ -307,6 +307,37 @@ class VerificationReportTests(unittest.TestCase):
             past(n, decision_ids=["D1"] if n in ("n2", "n10") else []) for n in names]), [old])
         self.assertIn("- D1 の要約（指摘2、指摘10）\n", report)
 
+    def test_the_report_names_the_triage_only_when_a_finding_still_stands(self):
+        old = artifact(target_sha=SHA1, created_at="2026-12-19T10:00:00Z", findings=[finding("a")])
+        solved = artifact(target_sha=SHA3, created_at="2026-12-20T10:00:00Z", past_findings=[past("a")])
+        for history, now, findings, named in (
+            ([old], past("a"), [], False),
+            ([old], past("a", "remains"), [], True),
+            ([old], past("a", "not_checked", None), [], True),
+            ([solved, old], past("a", "not_checked", None), [], False),
+            ([old], past("a"), [finding("b")], True),
+        ):
+            report = render_verification_report(artifact(findings=findings, past_findings=[now]), history)
+            self.assertIn("前の検証で見つけて、今回の指摘には載っていないもの。", report)
+            self.assertEqual("指摘の仕分け" in report, named)
+
+    def test_what_costs_users_money_by_design_comes_first_from_the_table(self):
+        def shown(*losses):
+            rows = [{"when": f"w{i}", "what": f"d{i}", **loss} for i, loss in enumerate(losses, 1)]
+            report = render_verification_report(artifact(spec=spec(exceptions=rows)))
+            before, after = visible(report).split("## この PR でできるようになること")
+            self.assertNotIn("お金", after)
+            self.assertIn("**結果: 合格。** 今回の指摘は、マージを止めるもの 0 件、止めないもの 0 件。\n", before)
+            return [line for line in before.split("\n") if "お金" in line], report
+
+        label = "- **利用者のお金に損が出る動き（設計どおり）**: "
+        self.assertEqual(shown({}, {"money_loss": None})[0], [])
+        lines, report = shown({"money_loss": None}, {"money_loss": "二重に払う。後で返金する。"})
+        self.assertEqual(lines, [f"{label}二重に払う。後で返金する。"])
+        self.assertIn("| w1 | d1 |\n| w2 | d2<br>（利用者のお金に損が出る） |\n", report)
+        self.assertEqual(shown(*({"money_loss": f"損{i}"} for i in range(1, 5)))[0], [
+            f"{label}損1", f"{label}損2（ほか 2 件は、下の「うまくいかないときの動き」の表にある）"])
+
     def test_a_run_of_the_same_commit_is_no_history(self):
         current = artifact()
         for history in ((), [current]):

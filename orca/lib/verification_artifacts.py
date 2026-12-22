@@ -219,3 +219,18 @@ def finding_title(said):
     """The heading the newest artifact with one gives the finding, or "": its summary is its identity, so it may be
     long, and an artifact can add a title."""
     return next((e["title"] for _, e in said if isinstance(e.get("title"), str) and e["title"].strip()), "")
+
+
+def standing_findings(artifact, earlier):
+    """The fingerprints of what may still be wrong at the commit of artifact: its findings, and each past one no run
+    has seen solved since it was last raised. earlier are the older artifacts of the PR."""
+    said = said_about(earlier)
+
+    def solved(entry):
+        last = last_status(said.get(entry["fingerprint"], []))
+        return entry.get("status") == "resolved" or (
+            entry.get("status") == "not_checked" and last is not None and last[1]["status"] == "resolved")
+
+    return [*map(finding_fingerprint, artifact_findings(artifact)),
+            *(e["fingerprint"] for e in past_findings(artifact)
+              if isinstance(e.get("fingerprint"), str) and not solved(e))]

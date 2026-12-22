@@ -11,7 +11,8 @@ count, and each carries the replies its worker may make; a second call checks te
 org/team override needs it. The first run records what is there now and wakes nobody.
 
 At a round limit the owner is told once, except when only suggestions are waiting: those go to
-verifier-triage.jsonl as not_triaged.
+verifier-triage.jsonl as not_triaged. When a verified head has nothing for a worker but findings that still
+stand, it publishes the verification-triage on that commit (standing_triage.py).
 
 A PR that is held (state.py hold) or whose head or base moved within quiet_minutes wakes nobody: its changes
 stay unrecorded and fire on the first run after it settles. A hold that has run out becomes a hold_expired event.
@@ -23,11 +24,12 @@ and written to <state>/stop.json.
 import hashlib
 import json
 import os
+import random
 import sys
 import time
 
 import crazy_diamond
-import verifier_questions
+import standing_triage
 
 BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
@@ -335,10 +337,9 @@ def plan(cfg, viewer, seen_prs, prs, blocked=frozenset(), round_limits=None, rou
 
 def record_leftovers(cfg, state, artifacts, prs, leftovers, rounds_prs):
     """Appends a not_triaged entry for each suggestion in leftovers that has no entry yet, so a run every minute
-    writes it once. Returns (all entries, the last new entry of each PR). Call it under state.lock."""
+    writes it once. Call it under state.lock."""
     entries = crazy_diamond.read_verifier_triage(state.verifier_triage) if leftovers else []
     known = {(e["repo"], e["pr_number"], e["fingerprint"]) for e in entries}
-    changed = {}
     for pr in prs:
         bucket = leftovers.get(pr.key)
         if bucket is None:
@@ -353,7 +354,7 @@ def record_leftovers(cfg, state, artifacts, prs, leftovers, rounds_prs):
             if key in known:
                 continue
             known.add(key)
-            changed[pr.key] = crazy_diamond.append_verifier_triage(state.verifier_triage, {
+            crazy_diamond.append_verifier_triage(state.verifier_triage, {
                 "schema_version": crazy_diamond.TRIAGE_SCHEMA_VERSION,
                 "recorded_at": crazy_diamond.now_iso(),
                 "repo": pr.repo,
@@ -367,19 +368,21 @@ def record_leftovers(cfg, state, artifacts, prs, leftovers, rounds_prs):
                 "reason": f"round limit reached before a worker looked at it: {bucket} {count}/{limit}",
                 "commit_sha": None,
             })
-            entries.append(changed[pr.key])
-    return entries, list(changed.values())
 
 
-def publish_leftovers(cfg, state, entries, changed):
-    """Publishes the report of each PR record_leftovers wrote to. Call it once the state files are written: the
-    Automation kills a precheck that runs too long, and a kill must not lose an event."""
-    if not changed or not cfg.publish_pr_artifact:
+def publish_standing(cfg, state, prs, new_seen):
+    """Publishes the report of each PR whose head has standing findings and nothing for a worker. Call it once the
+    state files are written: the Automation kills a precheck that runs too long, and a kill must not lose an event."""
+    if not cfg.publish_pr_artifact or not cfg.verifier_artifacts_dir or cfg.actions["verifier"] == crazy_diamond.IGNORE:
         return
-    questions = verifier_questions.fold(verifier_questions.read_log(state.verifier_questions), entries)
-    for entry in changed:
-        crazy_diamond.publish_verification_triage(entries, questions, entry, cfg.verifier_artifacts_dir,
-                                                  timeout=PUBLISH_TIMEOUT_SECONDS)
+    standing_triage.forget(state, new_seen)
+    stop_at = time.monotonic() + PUBLISH_TIMEOUT_SECONDS
+    for pr in random.sample(prs, len(prs)):  # so that one PR GitHub is slow on does not keep the others out
+        left = stop_at - time.monotonic()
+        if left <= 0:
+            return  # a later run goes on
+        if not crazy_diamond.is_excluded(cfg, pr):
+            standing_triage.publish(state, cfg.verifier_artifacts_dir, pr.repo, pr.number, pr.head_sha, left)
 
 
 def add_replies(replies, events):
@@ -541,7 +544,7 @@ def run(cfg, state, home, agent=None):
         reconciled_prs = {k: v for k, v in reconciled_prs.items() if k in new_seen}
         crazy_diamond.write_json(state.rounds, {"prs": reconciled_prs})
         workers = crazy_diamond.live_workers(raw_workers, new_seen)
-        triage_entries, changed_triage = record_leftovers(cfg, state, verifier_artifacts, prs, leftovers, reconciled_prs)
+        record_leftovers(cfg, state, verifier_artifacts, prs, leftovers, reconciled_prs)
 
     if dropped_limit_events:
         events = [
@@ -582,7 +585,7 @@ def run(cfg, state, home, agent=None):
     if not events and not startable:
         crazy_diamond.write_json(state.seen, seen)
         crazy_diamond.remove(state.pending)
-        publish_leftovers(cfg, state, triage_entries, changed_triage)
+        publish_standing(cfg, state, prs, new_seen)
         print("nothing to do")
         return 1
     queued_kinds = {k: [e["kind"] for e in r.get("events", [])] for k, r in queued.items()}
@@ -608,7 +611,7 @@ def run(cfg, state, home, agent=None):
                                    "workers": {"running": running, "queued": len(queued),
                                                "max": cfg.max_parallel_workers, "startable": startable}})
     crazy_diamond.write_json(state.seen, seen)  # after pending.json: a crash in between repeats events, never loses them
-    publish_leftovers(cfg, state, triage_entries, changed_triage)
+    publish_standing(cfg, state, prs, new_seen)
     print(f"pending: {len(events)} events, {startable} queued to start -> {state.pending}")
     return 0
 

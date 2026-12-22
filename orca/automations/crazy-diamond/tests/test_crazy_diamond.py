@@ -2963,12 +2963,12 @@ class SuggestionTests(BotHome):
 
     def test_suggestions_stop_at_the_verifier_limit_without_asking_the_owner(self):
         self.configure(publish_pr_artifact="true")
-        self.verify("aaaaaa1", self.finding("first"))
-        self.worker_pushes("aaaaaa2")
-        self.verify("aaaaaa2", self.finding("second"))
-        self.worker_pushes("aaaaaa3")
+        self.verify("1" * 40, self.finding("first"))
+        self.worker_pushes("2" * 40)
+        self.verify("2" * 40, self.finding("second"))
+        self.worker_pushes("3" * 40)
 
-        self.verify("aaaaaa3", self.finding("third"), self.finding("third", line=9))
+        self.verify("3" * 40, self.finding("third"), self.finding("third", line=9))
         self.assert_quiet()
         self.assert_quiet()
         self.assertEqual(self.triage_log(), self.not_triaged("third"))
@@ -2980,17 +2980,17 @@ class SuggestionTests(BotHome):
                       place)
 
         # A suggestion already logged is not logged again for a later head; a new one is.
-        self.verify("aaaaaa3", self.finding("third"), checks=[check("lint")])
-        self.worker_pushes("aaaaaa4")
-        self.verify("aaaaaa4", self.finding("third", line=50), self.finding("fourth"))
+        self.verify("3" * 40, self.finding("third"), checks=[check("lint")])
+        self.worker_pushes("4" * 40)
+        self.verify("4" * 40, self.finding("third", line=50), self.finding("fourth"))
         self.assert_quiet()
         self.assertEqual(self.triage_log(), self.not_triaged("third", "fourth"))
         self.assertEqual(len(self.reports()), 2)
 
         # The quiet runs above must not use up the one notice a blocking finding gets.
-        self.verify("aaaaaa4", self.finding("third"), checks=[check("lint")])
-        self.worker_pushes("aaaaaa5")
-        self.verify("aaaaaa5", self.finding("third"), self.finding("crash", "blocking"))
+        self.verify("4" * 40, self.finding("third"), checks=[check("lint")])
+        self.worker_pushes("5" * 40)
+        self.verify("5" * 40, self.finding("third"), self.finding("crash", "blocking"))
         [ev] = self.events()
         self.assertEqual((ev["kind"], ev["detail"]["bucket"], ev["detail"]["blocked_kinds"]),
                          ("limit_reached", "verifier", ["verifier"]))
@@ -3029,13 +3029,15 @@ class SuggestionTests(BotHome):
 
     def test_a_report_that_cannot_be_published_does_not_stop_the_precheck(self):
         self.configure(publish_pr_artifact="true", round_limits={"verifier": "1"})
-        self.verify("sha1", self.finding("first"))
-        self.worker_pushes("sha2")
-        self.verify("sha2", self.finding("second"))
+        self.verify("1" * 40, self.finding("first"))
+        self.worker_pushes("2" * 40)
+        self.verify("2" * 40, self.finding("second"))
         self.write_fixture(dict(self.fx, fail_put={"exit": 1, "stderr": "HTTP 503"}))
         self.assertIn("failed to publish PR artifact", self.assert_quiet().stderr)
         self.assertEqual(self.triage_log(), self.not_triaged("second"))
+        self.write_fixture(dict(self.fx, fail_put=None))
         self.assertEqual(self.assert_quiet().stderr, "")
+        self.assertEqual(self.reports()[-1]["commit_oid"], "2" * 40)
 
     def test_a_held_pr_at_the_limit_logs_nothing_until_released(self):
         self.configure(round_limits={"verifier": "1"})

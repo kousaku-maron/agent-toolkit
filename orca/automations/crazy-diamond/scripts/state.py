@@ -36,6 +36,10 @@
                                                                   whose subject is gone
     state.py [--home DIR] list-questions [--repo <OWNER/REPO>] [--pr <N>]
                                                                   lists the questions with their answer and state
+    state.py [--home DIR] publish-triage --repo <OWNER/REPO> --pr <N>
+                                                                  publishes the report on the PR's newest verified
+                                                                  commit when findings still stand there and none
+                                                                  waits for a worker; safe to run again
     state.py [--home DIR] hold <OWNER/REPO> <target> --for <n>m|h|d
                                                                   no worker starts on matching PRs until then;
                                                                   target is a PR number or a head branch glob;
@@ -55,8 +59,10 @@ import re
 import sys
 
 import crazy_diamond
+import standing_triage
 import verification_text
 import verifier_questions
+from verification_artifacts import list_pr_artifacts
 
 USAGE = __doc__.split("\n\n", 1)[1]
 DURATION_UNITS = {"m": "minutes", "h": "hours", "d": "days"}
@@ -276,6 +282,7 @@ RECORD_TRIAGE_USAGE = (
 RECORD_ROUND_USAGE = ("usage: state.py record-round --repo <OWNER/REPO> --pr <N> --target-sha <sha> "
                       "--input-file <json> [--dry-run]")
 NEEDS_YOU_USAGE = "usage: state.py needs-you --repo <OWNER/REPO> --pr <N> --comment-file <path>"
+PUBLISH_TRIAGE_USAGE = "usage: state.py publish-triage --repo <OWNER/REPO> --pr <N>"
 ANSWER_QUESTION_USAGE = ("usage: state.py answer-question --repo <OWNER/REPO> --pr <N> --question <id> "
                          "[--option <letter>] [--answer <text>] [--disposition <wontfix|false_positive>] "
                          "[--actor <worker|owner>]; at least one of --option and --answer, and only --answer "
@@ -336,12 +343,13 @@ def read_logs(state):
             crazy_diamond.read_verifier_triage(state.verifier_triage))
 
 
-def emit_published(output, publish_enabled, logs, written, verifier_artifacts_dir):
+def emit_published(state, output, publish_enabled, logs, written, verifier_artifacts_dir):
     """Publishes the report of the PR of written and prints output with the result. Call it outside state.lock."""
     if publish_enabled:
         lines, entries = logs
         error = crazy_diamond.publish_verification_triage(
             entries, verifier_questions.fold(lines, entries), written, verifier_artifacts_dir)
+        standing_triage.record_command_published(state, written["repo"], written["pr_number"])
         output["pr_artifact_published"] = error is None
         if error is not None:
             output["pr_artifact_error"] = error
@@ -403,7 +411,7 @@ def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=Non
     except crazy_diamond.TriageError as e:
         return crazy_diamond.usage_exit(f"invalid triage entry: {e}")
 
-    return emit_published(recorded, publish_enabled, logs, recorded, verifier_artifacts_dir)
+    return emit_published(state, recorded, publish_enabled, logs, recorded, verifier_artifacts_dir)
 
 
 def record_round(state, args, publish_enabled, verifier_artifacts_dir):
@@ -441,7 +449,7 @@ def record_round(state, args, publish_enabled, verifier_artifacts_dir):
     if not recorded:
         return emit(output)
     written = next((e for e in reversed(recorded) if e["disposition"] == "fixed"), recorded[-1])
-    return emit_published(output, publish_enabled, (lines + asked, entries + recorded), written,
+    return emit_published(state, output, publish_enabled, (lines + asked, entries + recorded), written,
                           verifier_artifacts_dir)
 
 
@@ -529,8 +537,28 @@ def answer_question(state, args, publish_enabled, verifier_artifacts_dir):
     except crazy_diamond.TriageError as e:
         return crazy_diamond.usage_exit(f"invalid answer, nothing was recorded: {e}")
     return emit_published(
+        state,
         {"question": question["id"], "option": option, "text": answered["text"], "actor": actor, "records": recorded},
         publish_enabled, (lines + [answered], entries + recorded), question, verifier_artifacts_dir)
+
+
+def publish_triage(state, args, publish_enabled, verifier_artifacts_dir):
+    try:
+        opts = parse_required_flags(args, ("--repo", "--pr"), (), PUBLISH_TRIAGE_USAGE)
+        repo, pr_number = parse_repo_flag(opts["--repo"]), parse_pr_flag(opts["--pr"])
+    except ValueError as e:
+        return crazy_diamond.usage_exit(str(e))
+    if not publish_enabled or not verifier_artifacts_dir:
+        return emit({"result": standing_triage.NOTHING,
+                     "why": "the config lacks publish_pr_artifact: true or verifier_artifacts_dir"})
+    artifacts = list_pr_artifacts(verifier_artifacts_dir, repo, pr_number)
+    if not artifacts:
+        return emit({"result": standing_triage.NOTHING, "why": f"no verifier artifact of {repo}#{pr_number} is saved"})
+    sha = artifacts[0]["target_sha"]
+    result, why = standing_triage.publish(state, verifier_artifacts_dir, repo, pr_number, sha, seconds=60,
+                                          ask_github=True)
+    emit({"result": result, "target_sha": sha, "why": why})
+    return 1 if result == standing_triage.FAILED else 0
 
 
 def list_log(cmd, args, read):
@@ -665,6 +693,8 @@ def main(argv):
         return needs_you(state, args, verifier_config(home)[1])
     if cmd == "answer-question":
         return answer_question(state, args, *verifier_config(home))
+    if cmd == "publish-triage":
+        return publish_triage(state, args, *verifier_config(home))
     if cmd == "list-triage":
         return list_log(cmd, args, lambda: crazy_diamond.read_verifier_triage(state.verifier_triage))
     if cmd == "list-questions":
