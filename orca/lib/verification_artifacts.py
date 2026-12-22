@@ -1,0 +1,161 @@
+"""The verifier artifacts of one PR as every bot reads them: which files count, and what number a finding has.
+
+moody-blues writes the artifacts and crazy-diamond triages their findings. Both reports call a finding by the same
+number, so both take the artifacts, the fingerprints, and the numbers from here. An artifact may be older than any
+field, so readers touch only the fields they use. Python standard library only.
+"""
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import os
+import posixpath
+import re
+import sys
+
+SCHEMA_VERSION = 1
+SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+
+
+def parse_iso_timestamp(value):
+    """The time in UTC, or None when value is not an ISO 8601 time. A time without an offset is UTC."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc)
+
+
+# ---------------------------------------------------------------- the artifacts of a PR
+
+def list_artifact_files(artifacts_dir):
+    if not os.path.isdir(artifacts_dir):
+        return []
+    base_real = os.path.realpath(artifacts_dir)
+    names = []
+    for entry in sorted(os.listdir(artifacts_dir)):
+        if not entry.endswith(".json") or entry.startswith(".tmp-"):
+            continue
+        full = os.path.join(artifacts_dir, entry)
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue
+        target_real = os.path.realpath(full)
+        if os.path.commonpath([base_real, target_real]) != base_real or os.path.dirname(target_real) != base_real:
+            continue
+        names.append(entry)
+    return names
+
+
+def list_pr_artifacts(artifacts_dir, repo, pr_number):
+    """Returns the valid artifacts of schema_version 1 for (repo, pr_number), newest UTC first."""
+    entries = []
+    for name in list_artifact_files(artifacts_dir):
+        path = os.path.join(artifacts_dir, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError, UnicodeDecodeError) as e:
+            print(f"warning: ignoring artifact {name}: {e}", file=sys.stderr)
+            continue
+        if not isinstance(data, dict):
+            print(f"warning: ignoring artifact {name}: root must be a JSON object", file=sys.stderr)
+            continue
+        schema_version = data.get("schema_version")
+        if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != SCHEMA_VERSION:
+            print(f"warning: ignoring artifact {name}: unsupported schema_version {schema_version!r}", file=sys.stderr)
+            continue
+        art_pr = data.get("pr_number")
+        if data.get("repo") != repo or isinstance(art_pr, bool) or not isinstance(art_pr, int) or art_pr != pr_number:
+            continue
+        raw_sha = data.get("target_sha")
+        if not isinstance(raw_sha, str) or not SHA_RE.fullmatch(raw_sha):
+            print(f"warning: ignoring artifact {name}: invalid target_sha {raw_sha!r}", file=sys.stderr)
+            continue
+        created_at = parse_iso_timestamp(data.get("created_at"))
+        if created_at is None:
+            print(f"warning: ignoring artifact {name}: invalid created_at {data.get('created_at')!r}", file=sys.stderr)
+            continue
+        entries.append(((created_at, name), data))
+    entries.sort(key=lambda entry: entry[0], reverse=True)
+    return [data for _, data in entries]
+
+
+# ---------------------------------------------------------------- findings
+
+def artifact_findings(artifact):
+    findings = artifact.get("findings")
+    return [f for f in findings if isinstance(f, dict)] if isinstance(findings, list) else []
+
+
+def _first_non_empty(mapping, keys):
+    for key in keys:
+        value = mapping.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
+
+
+def _normalize_text(text):
+    return re.sub(r"\s+", " ", text.strip().lower())
+
+
+def _normalize_file(text):
+    if not text:
+        return ""
+    value = text.strip().replace("\\", "/")
+    value = re.sub(r"/+", "/", value)
+    while value.startswith("./"):
+        value = value[2:]
+    if not value:
+        return ""
+    norm = posixpath.normpath(value)
+    return "" if norm == "." else norm
+
+
+def finding_fingerprint(finding):
+    """Returns a stable 24-hex SHA-256 fingerprint for a verifier finding."""
+    canonical = json.dumps(
+        {
+            "file": _normalize_file(_first_non_empty(finding, ("file", "path"))),
+            "skill": _normalize_text(_first_non_empty(finding, ("skill", "source", "rule"))),
+            "summary": _normalize_text(_first_non_empty(finding, ("summary", "title"))),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
+
+
+def finding_label(finding):
+    """The file, line, and summary the reports show for a finding."""
+    line = finding.get("line")
+    return {
+        "file": _first_non_empty(finding, ("file", "path")).strip(),
+        "line": line if isinstance(line, int) and not isinstance(line, bool) and line >= 1 else None,
+        "summary": _first_non_empty(finding, ("summary", "title")).strip(),
+    }
+
+
+def finding_numbers(artifacts):
+    """Returns {fingerprint: number} for the findings of artifacts, which are all of one PR, in any order.
+
+    From the oldest artifact on, each fingerprint not seen before takes the next number from 1, so a later artifact
+    never changes a number. The ids inside the artifacts play no part: older runs each started again at F1.
+    """
+    numbers = {}
+    oldest_first = sorted(artifacts, key=lambda a: (parse_iso_timestamp(a["created_at"]), a["target_sha"].lower()))
+    for artifact in oldest_first:
+        for finding in artifact_findings(artifact):
+            numbers.setdefault(finding_fingerprint(finding), len(numbers) + 1)
+    return numbers

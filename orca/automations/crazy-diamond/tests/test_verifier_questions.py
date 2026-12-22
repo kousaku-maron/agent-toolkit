@@ -153,6 +153,7 @@ class QuestionTests(base.BotHome):
         out = json.loads(self.round([question(CRASH, SPLIT, decision_ids=["D1"])], [record(RENAME)]).stdout)
         self.assertEqual(out["questions"], ["Q1"])
         self.assertTrue(out["pr_artifact_published"])
+        self.assertEqual(out["numbers"], {fp(CRASH): 1, fp(RENAME): 2, fp(SPLIT): 3})
         ask = "Q1: 空のカートの注文は、どう断りますか？"
         self.assertEqual([(e["fingerprint"], e["severity"], e["disposition"], e["actor"], e["reason"], e["commit_sha"])
                           for e in self.triage()], [
@@ -229,7 +230,8 @@ class QuestionTests(base.BotHome):
                      **options(label="あ" * 147)}], [record(RENAME)])
 
     def test_the_visible_limit_counts_the_question_and_not_what_the_artifact_says(self):
-        self.verify(SHA1, (CRASH, "blocking"), spec={**SPEC, "purpose": "あ" * 2000}, production_impact="い" * 2000)
+        self.verify(SHA1, (CRASH, "blocking"), spec={**SPEC, "purpose": "あ" * 2000}, production_impact="い" * 2000,
+                    pr_title="う" * 2000)
         r = self.round([question(CRASH, premise=["<details>" + "あ" * 2000 + "</details>"])], code=2)
         self.assertIn("limit is 2000", r.stderr)
         self.round([question(CRASH, common_spec="</details> の後")])
@@ -288,6 +290,10 @@ class QuestionTests(base.BotHome):
             with self.subTest(changes):
                 r = self.round([question("新しい提案")], [record(CRASH, **changes)], sha=SHA2, code=2)
                 self.assertIn(message, r.stderr)
+        long = [record(CRASH, reason="a" * 111), record("新しい提案", reason="a" * 120)]
+        self.assertIn("records[0].reason: at most 110 characters, got 111; put the rest in detail\n"
+                      "records[1].reason: at most 110 characters, got 120; put the rest in detail",
+                      self.round(records=long, sha=SHA2, code=2).stderr)
         self.assertIn("no valid verifier artifact", self.round(sha=SHA3, code=2).stderr)
         self.assertIn("unknown key(s): notes", self.round(sha=SHA2, notes=[], code=2).stderr)
         self.assertEqual(self.logs(), before)
@@ -300,10 +306,10 @@ class QuestionTests(base.BotHome):
         self.assertEqual(self.logs(), [None, None])
         self.round([question(s) for s in summaries[:4]], not_landed=[fp(summaries[4])])
         before = self.logs()
-        self.assertIn("answer-question --answer, or merge the new ones: Q1, Q2, Q3, Q4, Q5",
+        self.assertIn("answer-question --actor worker --answer, or merge the new ones: Q1, Q2, Q3, Q4, Q5",
                       self.round([question(summaries[4])], code=2).stderr)
         self.assertEqual(self.logs(), before)
-        self.answer("Q2", "--answer", "聞いていたコードがなくなった")
+        self.answer("Q2", "--answer", "聞いていたコードがなくなった", "--actor", "worker")
         self.assertEqual(json.loads(self.round([question(summaries[4])]).stdout)["questions"], ["Q5"])
         self.assertEqual(self.needs_you()[0]["questions"], ["Q1", "Q3", "Q4", "Q5"])
 
@@ -352,7 +358,8 @@ class QuestionTests(base.BotHome):
     # ------------------------------------------------------------ needs-you
 
     def test_needs_you_gives_the_comment_and_the_orca_arguments(self):
-        self.verify(SHA1, (CRASH, "blocking"), (SPLIT, "suggestion"), spec=SPEC, production_impact="まだ公開していない。")
+        self.verify(SHA1, (CRASH, "blocking"), (SPLIT, "suggestion"), spec=SPEC, production_impact="まだ公開していない。",
+                    pr_title="注文を [作る]")
         self.needs_you(code=1)
         self.round([question(CRASH, decision_ids=["D1"], background=["折りたたむ背景"]),
                     question(SPLIT, ask="計算を 1 か所にまとめますか?")])
@@ -363,9 +370,9 @@ class QuestionTests(base.BotHome):
             "--ask", "Q1. 空のカートの注文は、どう断りますか？", *labels,
             "--ask", "Q2. 計算を 1 か所にまとめますか?", *labels,
         ]})
-        parts = ["Q1. 空のカートの注文は", SPEC["purpose"], "空のカートでは注文できない", "エラー画面になる", "まだ公開していない。",
+        parts = ["Q1. 空のカートの注文は", "[#1 注文を \\[作る\\]](https://github.com/", SPEC["purpose"], "空のカートでは注文できない", "エラー画面になる", "まだ公開していない。",
                  "A. ボタンを押せなくする", "おすすめは B", "<details>", "商品が 1 つあるカート", "折りたたむ背景",
-                 "[注文の仕様](https://example.com/spec)", f"{CRASH}（`src/cart.py:1`）", "</details>", "Q2. 計算を"]
+                 "[注文の仕様](https://example.com/spec)", f"指摘1. {CRASH}（`src/cart.py:1`）", "</details>", "Q2. 計算を"]
         self.assertEqual(sorted(parts, key=comment.index), parts)
 
     # ------------------------------------------------------------ the report and the answer
@@ -376,8 +383,9 @@ class QuestionTests(base.BotHome):
         report = self.reports()[-1]
         self.assertEqual(report["commit_oid"], PUSHED)
         body = report["body"]
-        self.assertIn("決めてほしいことが 1 件", body)
-        self.assertLess(body.index("### Q1. 空のカートの注文は"), body.index("## ほかの指摘の扱い"))
+        self.assertIn("**決めてほしいこと: 1 件。** 指摘 2 件のうち、直した 1 件、オーナーの判断待ち 1 件（指摘1）。", body)
+        self.assertLess(body.index("### Q1. 空のカートの注文は"), body.index(f"## 指摘2. {RENAME}"))
+        self.assertIn("\n対象の指摘: 指摘1\n", body)
         self.assertNotIn("## 決まったこと", body)
 
         out = json.loads(self.answer("Q1", "--option", "B", "--answer", "文言は\n短く").stdout)
@@ -385,9 +393,10 @@ class QuestionTests(base.BotHome):
                          ("Q1", 1, "文言は\n短く", [], True))
         report = self.reports()[-1]
         self.assertEqual(report["commit_oid"], SHA1)
-        self.assertIn("決めてほしいことが 0 件", report["body"])
+        self.assertIn("**決めてほしいこと: なし。**", report["body"])
         self.assertNotIn("## 決めてほしいこと", report["body"])
-        self.assertIn("**B. 理由を画面に出す**<br>押すと理由が出る<br>文言は<br>短く", report["body"])
+        self.assertRegex(report["body"], r"- \*\*答え\*\*（\d{4}-\d\d-\d\d \d\d:\d\d UTC）: \*\*B\. 理由を画面に出す\*\*\n"
+                         "  - 選んだ後の仕様: 押すと理由が出る\n  - オーナーのことば: 文言は 短く\n")
         self.assertEqual(self.states(), {"Q1": "answered"})
         self.needs_you(code=1)
 
@@ -402,10 +411,76 @@ class QuestionTests(base.BotHome):
         before = self.logs()
         for qid, args in (("Q2", ["--option", "A"]), ("Q1", ["--option", "C"]), ("Q1", ["--option", ""]), ("Q1", []),
                           ("Q1", ["--answer", " "]), ("Q1", ["--option", "A", "--disposition", "fixed"]),
-                          ("Q1", ["--disposition", "wontfix"])):
+                          ("Q1", ["--disposition", "wontfix"]), ("Q1", ["--answer", "a", "--actor", "precheck"]),
+                          ("Q1", ["--actor", "worker"]), ("Q1", ["--option", "A", "--actor", "worker"]),
+                          ("Q1", ["--answer", "a", "--option", "A", "--actor", "worker"]),
+                          ("Q1", ["--answer", "a", "--disposition", "wontfix", "--actor", "worker"])):
             with self.subTest(qid=qid, args=args):
                 self.answer(qid, *args, code=2)
         self.assertEqual(self.logs(), before)
+
+    def test_what_the_worker_does_after_an_answer_is_the_owners_decision(self):
+        self.verify(SHA1, (CRASH, "blocking"), (RENAME, "suggestion"), (SPLIT, "suggestion"))
+        self.round([question(CRASH, SPLIT)], [record(RENAME, reason="名前を直した。", detail="`a` から `b` へ")])
+
+        def body():
+            return self.reports()[-1]["body"]
+
+        # Fixed before the owner answered, so the worker decided it.
+        self.edit_log("verifier-triage.jsonl", lambda e: e.update(recorded_at="2026-12-20T00:00:00+00:00"))
+        self.edit_log("verifier-questions.jsonl", lambda q: q.update(recorded_at="2026-12-20T00:00:00+00:00"))
+        self.verify(SHA2, (SPLIT, "blocking"))
+        self.round(records=[record(SPLIT)], sha=SHA2)
+        self.edit_log("verifier-triage.jsonl", lambda e: e["disposition"] == "fixed" and e.update(
+            recorded_at="2026-12-20T01:00:00+00:00"))
+        self.answer("Q1", "--option", "B")
+        self.verify(SHA3, (CRASH, "blocking"))
+        self.round(records=[record(CRASH, reason="理由を出した。")], sha=SHA3)
+        # A second answer, later than what the worker did, does not take the decision back.
+        self.edit_log("verifier-questions.jsonl", lambda q: q["type"] == "answered" and q.update(
+            recorded_at="2026-12-20T02:00:00+00:00"))
+        self.edit_log("verifier-triage.jsonl", lambda e: e["target_sha"] == SHA3 and e.update(
+            recorded_at="2026-12-20T03:00:00+00:00"))
+        self.answer("Q1", "--option", "A")
+        self.assertIn("指摘 3 件のうち、直した 3 件。AI の判断 2 件、オーナーの判断 1 件（指摘1）。番号は検証レポートと同じ。", body())
+        self.assertIn(f"\n## 指摘1. {CRASH}\n\n**直した**（オーナーの判断: Q1 の答え、`{PUSHED[:12]}`）\n\n理由を出した。\n", body())
+        self.assertIn(f"\n## 指摘3. {SPLIT}\n\n**直した**（AI の判断、`{PUSHED[:12]}`）\n", body())
+        self.assertIn("- 指摘2: `src/cart.py:2`\n\n  > `a` から `b` へ\n", body())
+        self.assertIn("、指摘1: オーナーに聞いた。Q1: 空のカートの注文は", body())
+
+    def test_a_worker_closes_a_question_whose_subject_is_gone(self):
+        self.verify(SHA1, (CRASH, "blocking"), (SPLIT, "suggestion"))
+        self.round([question(CRASH, SPLIT)])
+        out = json.loads(self.answer("Q1", "--answer", "注文の画面を消した", "--actor", "worker").stdout)
+        self.assertEqual((out["actor"], out["records"]), ("worker", []))
+        self.assertEqual(self.questions()[0]["answer"]["actor"], "worker")
+        self.needs_you(code=1)
+        body = self.reports()[-1]["body"]
+        self.assertRegex(body, r"- \*\*聞く必要がなくなった\*\*（AI の判断、.* UTC）: 注文の画面を消した\n")
+        self.assertIn("**決めてほしいこと: なし。** 指摘 2 件のうち、聞く必要がなくなった 2 件（指摘1、指摘2）。どれも AI の判断。", body)
+
+        # What a worker records after that is the worker's decision.
+        self.verify(SHA2, (CRASH, "blocking"))
+        self.round(records=[record(CRASH)], sha=SHA2)
+        body = self.reports()[-1]["body"]
+        self.assertIn(f"## 指摘1. {CRASH}\n\n**直した**（AI の判断、", body)
+        self.assertNotIn("オーナーの判断", body)
+
+        # The owner may still answer, and then no worker may say otherwise.
+        self.answer("Q1", "--answer", "直して")
+        self.assertIn("the owner already answered Q1",
+                      self.answer("Q1", "--answer", "a", "--actor", "worker", code=2).stderr)
+        self.assertEqual(self.questions()[0]["answer"]["text"], "直して")
+
+    def test_an_answer_saved_without_an_actor_is_the_owners(self):
+        self.verify(SHA1, (CRASH, "blocking"))
+        self.round([question(CRASH)])
+        self.answer("Q1", "--option", "B")
+        self.edit_log("verifier-questions.jsonl", lambda line: line.pop("actor", None))
+        self.assertEqual(self.questions()[0]["answer"]["actor"], "owner")
+        self.verify(SHA2, (CRASH, "blocking"))
+        self.round(records=[record(CRASH)], sha=SHA2)
+        self.assertIn("（オーナーの判断: Q1 の答え、", self.reports()[-1]["body"])
 
     def test_an_answer_that_declines_suppresses_the_blocking_finding(self):
         self.verify(SHA1, (CRASH, "blocking"), (SPLIT, "suggestion"))
@@ -452,7 +527,7 @@ class QuestionTests(base.BotHome):
         self.verify(SHA2, (SPLIT, "suggestion"))
         self.assert_quiet()
         body = self.reports()[-1]["body"]
-        self.assertLess(body.index("### Q1. "), body.index(f"{SPLIT}<br>`src/cart.py:1` | 提案 | 未確認 | precheck"))
+        self.assertLess(body.index("### Q1. "), body.index(f"## 指摘2. {SPLIT}\n\n**未確認**\n"))
 
     # ------------------------------------------------------------ when a question closes without an answer
 
@@ -466,23 +541,25 @@ class QuestionTests(base.BotHome):
         self.round([question(SPLIT)], sha=SHA3)
         self.assertEqual(self.states(), {"Q1": "settled", "Q2": "open", "Q3": "open"})
         self.assertEqual(self.needs_you()[0]["questions"], ["Q2", "Q3"])
-        self.assertNotIn("Q1. ", self.reports()[-1]["body"].split("## ほかの指摘の扱い")[0])
+        self.assertNotIn("### Q1. ", self.reports()[-1]["body"])
 
     def test_an_answered_question_says_what_became_of_its_findings(self):
         self.verify(SHA1, (CRASH, "blocking"))
         self.round([question(CRASH)])
         self.answer("Q1", "--option", "B")
-        answered = "| Q1. 空のカートの注文は、どう断りますか？ | **B. 理由を画面に出す**<br>押すと理由が出る |"
 
-        def row():
-            return next(line for line in self.reports()[-1]["body"].splitlines() if line.startswith(answered))
+        def now():
+            body = self.reports()[-1]["body"]
+            return body.split("### Q1. ")[1].split("**指摘の今**: ")[1].splitlines()[0]
 
-        self.assertTrue(row().endswith("| 結果の記録はまだない |"), row())
+        self.assertEqual(now(), "指摘1 答えた後の記録がまだない")
+        self.assertIn("**決めてほしいこと: なし。** 指摘 1 件のうち、答えた後の記録がまだない 1 件（指摘1）。番号は",
+                      self.reports()[-1]["body"])
         self.verify(SHA2, (CRASH, "blocking"))
         self.round([question(CRASH, ask="もう一度聞きます。どう断りますか？")], sha=SHA2)
-        self.assertTrue(row().endswith("| 聞き直し中 |"), row())
+        self.assertEqual(now(), "指摘1 聞き直し中")
         self.record_as_owner(CRASH, "fixed", sha=SHA2)
-        self.assertTrue(row().endswith("| 直した |"), row())
+        self.assertEqual(now(), "指摘1 直した")
 
     def test_a_later_record_of_every_finding_closes_the_question(self):
         self.verify(SHA1, (CRASH, "blocking"), (SPLIT, "suggestion"))
@@ -509,6 +586,7 @@ class QuestionTests(base.BotHome):
         self.assertEqual(self.states(), {"Q1": "open"})
         self.round([question(CRASH)])
         self.assertEqual(self.states(), {"Q1": "settled", "Q2": "open"})
+        self.assertIn("オーナーの判断待ち 1 件（指摘1）", self.reports()[-1]["body"])
 
     # ------------------------------------------------------------ what older or broken state does
 
@@ -525,9 +603,9 @@ class QuestionTests(base.BotHome):
         r = self.round(records=[record(RENAME)], sha=SHA2)
         self.assertEqual(r.stderr, "")
         body = self.reports()[-1]["body"]
-        self.assertIn("決めてほしいことが 2 件", body)
-        for summary, line in ((CRASH, 1), (SPLIT, 2)):
-            self.assertIn(f"| {summary}<br>`src/cart.py:{line}` | 古い相談 |", body)
+        self.assertIn("**決めてほしいこと: 2 件。** 指摘 3 件のうち、直した 1 件、オーナーの判断待ち 2 件（指摘1、指摘2）。", body)
+        for number, summary in ((1, CRASH), (2, SPLIT)):
+            self.assertIn(f"\n### 指摘{number}. {summary}\n\n古い相談\n", body)
 
         # Both were recorded for SHA1, so nothing is left there, and asking one now replaces the old record.
         self.round(sha=SHA1)
@@ -535,8 +613,8 @@ class QuestionTests(base.BotHome):
         self.assertEqual(r.stderr, "")
         self.assertIn("decision_ids", self.round([question(CRASH, decision_ids=["D1"])], sha=SHA1, code=2).stderr)
         body = self.reports()[-1]["body"]
-        self.assertLess(body.index("### Q1. "), body.index(f"| {SPLIT}<br>`src/cart.py:2` | 古い相談 |"))
-        self.assertNotIn(f"| {CRASH}<br>`src/cart.py:1` | 古い相談 |", body)
+        self.assertLess(body.index("### Q1. "), body.index(f"### 指摘2. {SPLIT}\n\n古い相談"))
+        self.assertNotIn(f"### 指摘1. {CRASH}", body)
         self.assertNotIn("今の影響", self.needs_you()[1])
 
     def test_a_question_outlives_its_artifact(self):
@@ -555,7 +633,7 @@ class QuestionTests(base.BotHome):
         path = os.path.join(self.state, "verifier-questions.jsonl")
         bad = [{**asked, "id": "Q0"}, {**asked, "id": "Q2", "options": []}, {**asked, "id": "Q2", "schema_version": 2},
                {**asked, "id": "Q2", "type": "closed"}, asked, {**answered, "option": 9}, {**answered, "id": "Q7"},
-               {**answered, "option": None}, []]
+               {**answered, "option": None}, {**answered, "actor": "precheck"}, {**answered, "actor": "worker"}, []]
         with open(path, "ab") as f:
             f.write(b"{broken\n\xff\xfe\n")
             f.write("".join(json.dumps(line) + "\n" for line in bad).encode())

@@ -103,20 +103,27 @@ Each completed verification writes one immutable file:
   "schema_version": 1,
   "repo": "example-org/example-app",
   "pr_number": 42,
+  "pr_title": "Sign in with an account of another service",
   "target_sha": "abc1234",
   "created_at": "2026-12-21T10:00:00Z",
   "review_mode": "incremental",
   "previous_sha": "0123456",
   "skills_run": ["interrogate"],
   "verdict": "fail",
+  "production_impact": "None. Sign-in is still switched off.",
+  "before_release": "Does sign-in work with the real account service?",
   "spec": {
-    "purpose": "Adds sign-in through an external account service.",
-    "flow": [
-      {"when": "The user comes back from the service", "what": "The app checks the one-time token and signs the user in."}
-    ],
+    "purpose": "People can sign in with an account they already have.",
+    "example": {
+      "situation": "Someone opens the app for the first time on May 1.",
+      "steps": ["They choose the other service and agree there.", "The app opens, and they are signed in."]
+    },
+    "note": null,
+    "exceptions": [{"when": "The link is older than 10 minutes", "what": "The app asks them to start again"}],
     "decisions": [
       {
         "id": "S1",
+        "summary": "A sign-in link works for 10 minutes.",
         "topic": "How long a token works",
         "value": "10 minutes",
         "reason": "Twice the slowest sign-in measured",
@@ -124,8 +131,7 @@ Each completed verification writes one immutable file:
       }
     ]
   },
-  "production_impact": "None yet: sign-in is behind a flag that is off.",
-  "checked": [{"by": "verifier", "text": "A token older than 10 minutes is refused"}],
+  "checked": [{"by": "verifier", "text": "A link older than 10 minutes is refused"}],
   "unchecked": ["Sign-in through the real service"],
   "findings": [
     {
@@ -134,31 +140,43 @@ Each completed verification writes one immutable file:
       "severity": "blocking",
       "file": "src/auth.py",
       "line": 88,
-      "summary": "A used token signs in again",
-      "situation": "Someone sends a token a second time within its 10 minutes.",
-      "impact": "Anyone who copies the link can sign in as that user.",
+      "summary": "A used link signs in again",
+      "situation": "Someone opens the same link a second time.",
+      "impact": "Anyone who copies the link can sign in as that person.",
       "decision_ids": ["S1"],
+      "proposed_fix": "Let each link work only once.",
       "failure_path": "POST /callback with a reused nonce bypasses expiry check on line 88"
     }
   ]
 }
 ```
 
-`write-artifact` refuses an artifact that lacks one of these fields, and names the field:
+`write-artifact` refuses an artifact that lacks one of these fields or has one over its limit, and names the field. A field with a limit is what the report shows without unfolding. It is one line, and longer text goes in the folded field next to it.
 
-| Field | Holds |
-|---|---|
-| `spec.purpose` | What the PR does |
-| `spec.flow` | `{"when", "what"}` rows from the start to every end; may be `[]` |
-| `spec.decisions` | The choices that shape the behavior, each with `id`, `topic`, `value`, `reason`, and `source`; may be `[]` |
-| `source` | `kind` (`owner`, `design`, `external`, `ai`, or `unknown`) and `ref`, with an optional `url` and `date` (`YYYY-MM-DD`) |
-| `production_impact` | What it does to production today |
-| `checked` | `{"by", "text"}` rows; `by` is `verifier` or `pr_test`. Not empty when a skill ran |
-| `unchecked` | What nobody checked; may be `[]` |
-| `findings[].situation`, `findings[].impact` | When it happens, and what people see |
-| `findings[].decision_ids` | Ids of `spec.decisions` the finding is about; may be `[]` |
+| Field | Holds | At most | Longer text goes in |
+|---|---|---|---|
+| `pr_title` | The PR's title | | |
+| `production_impact` | What it does to production today, the conclusion first | 80 characters | `checked` |
+| `before_release` | What a person must check before the release, or `null` | 80 | `unchecked` |
+| `spec.purpose` | Who can do what after this PR | 60 | `spec.exceptions`, `spec.decisions` |
+| `spec.example` | One typical case: `situation` and 1 to 5 `steps`, or `null` | 60 each | `spec.exceptions` |
+| `spec.note` | One more thing the example does not show, or `null` | 80 | `spec.exceptions` |
+| `spec.exceptions` | `{"when", "what"}` rows of how it can go differently; may be `[]` | | |
+| `spec.decisions` | The choices that shape the behavior, each with `id`, `summary`, `topic`, `value`, `reason`, and `source`; may be `[]` | `summary` 60 | `value`, `reason` |
+| `source` | `kind` (`owner`, `design`, `external`, `ai`, or `unknown`) and `ref`, with an optional `url` and `date` (`YYYY-MM-DD`) | | |
+| `checked` | `{"by", "text"}` rows; `by` is `verifier` (ran it), `pr_test`, or `code_read`. Not empty when a skill ran | | |
+| `unchecked` | What nobody checked; may be `[]` | | |
+| `findings[].summary` | The harm, as a heading | 50 | `failure_path` |
+| `findings[].situation` | When it happens | 90 | `failure_path` |
+| `findings[].impact` | What people see | 70 | `failure_path` |
+| `findings[].proposed_fix` | How to fix it | 70 | `failure_path` |
+| `findings[].decision_ids` | Ids of `spec.decisions` the finding comes from, the closest first; may be `[]` | | |
 
-These checks run only on write. An artifact saved without these fields still counts as verified, still serves as the previous artifact, and still appears in the history.
+### Finding numbers
+
+`write-artifact` sets `findings[].id`, so the input has no `id`. The number belongs to the PR, not to one run: `orca/lib/verification_artifacts.py` walks the PR's saved artifacts from the oldest and gives each finding it has not seen the next number. A finding is the same one when its `skill`, `file`, and `summary` are the same. A number is never given to another finding, and crazy-diamond counts the same way, so finding 2 is the same finding in both reports, however many times the PR is verified. A finding an earlier artifact already has may keep a `summary` over the limit, because other words would make it a new finding. The new artifact's `created_at` is always after the newest saved one, so no number changes later. One artifact cannot hold the same finding twice.
+
+`write-artifact` checks the shape only of what it writes. An artifact saved in an older shape still counts as verified, still serves as the previous artifact, and still appears in the history.
 
 ### Full and incremental verification
 
@@ -171,7 +189,7 @@ When `precheck.py` selects a PR, it inspects `artifacts_dir` for the latest vali
   - If `previous_sha` is missing locally or is not an ancestor of `head_sha` (rebase, force-push, or shallow clone), the worker falls back to `full` verification and records `"review_mode": "full"` and `"previous_sha": null`.
   - When `previous_sha` is an ancestor of `head_sha`, the worker excludes unrelated upstream changes from base-branch merges by intersecting `<previous_sha>..<head_sha>` with the PR's own changed files (`git diff --name-only <base_sha>...<head_sha>`) and inspecting non-merge diffs (`git log --no-merges -p <previous_sha>..<head_sha> -- <pr_files>`).
   - If the update is only a clean base-branch merge with no meaningful new PR-side diff, the worker skips running skills and writes `"skills_run": []`, `"verdict": "pass"`, `"findings": []`, `"review_mode": "incremental"`, and `"previous_sha": "<previous_sha>"`.
-- In `incremental` mode, `write-artifact` copies `spec` and `production_impact` from the artifact of `previous_sha` when the input leaves them out, so the worker writes them only when they changed. With `"skills_run": []` it copies `checked` and `unchecked` too, so the report of a base-branch merge keeps the spec. When the previous artifact has no such field, it exits `1` and says so, and the worker writes the field.
+- In `incremental` mode, `write-artifact` copies `spec` and `production_impact` from the artifact of `previous_sha` when the input leaves them out, so the worker writes them only when they changed. With `"skills_run": []` it copies `checked`, `unchecked`, and `before_release` too, so the report of a base-branch merge keeps the spec. When the previous artifact lacks such a field or holds one that today's checks refuse, it exits `1` and says which keys to write.
 
 `review_mode` and `previous_sha` are optional fields on `schema_version: 1` artifacts. When both are omitted from `write-artifact` input and CLI flags, both keys are omitted from the saved JSON to stay compatible with `crazy-diamond`.
 
@@ -252,7 +270,7 @@ python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUM
 
 When `publish_pr_artifact: true`, `write-artifact` saves the local JSON first and then calls `orca/lib/pr_artifact.py` to `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` via `gh api` with the report below. Publishing never deletes or rolls back the local artifact. On success the output JSON adds `"pr_artifact_published": true`. On failure it warns on stderr, keeps the local JSON, adds `"pr_artifact_published": false` and `"pr_artifact_error"`, and still exits `0`. When `false`, `gh` is not called.
 
-The report is in Japanese (`orca/lib/verification_text.py`). In order, it shows the result, the spec (purpose, flow, then the decisions, with `ai` and `unknown` ones first), what was checked and what was not, the findings with reproductions folded, and the PR's past verifications with their findings folded.
+The report is in Japanese (`orca/lib/verification_text.py`). In order, it shows the result, the impact on production, what to check before the release, what the PR makes possible with one example, and the findings, with the ones that block the merge first. Folded below are the exceptions, the reproductions, the decisions by who made them, what was checked and what was not, and the past verifications with the findings that are not in this one.
 
 ## Enable the Automation
 

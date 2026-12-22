@@ -103,20 +103,27 @@ worker_models:
   "schema_version": 1,
   "repo": "example-org/example-app",
   "pr_number": 42,
+  "pr_title": "Sign in with an account of another service",
   "target_sha": "abc1234",
   "created_at": "2026-12-21T10:00:00Z",
   "review_mode": "incremental",
   "previous_sha": "0123456",
   "skills_run": ["interrogate"],
   "verdict": "fail",
+  "production_impact": "None. Sign-in is still switched off.",
+  "before_release": "Does sign-in work with the real account service?",
   "spec": {
-    "purpose": "Adds sign-in through an external account service.",
-    "flow": [
-      {"when": "The user comes back from the service", "what": "The app checks the one-time token and signs the user in."}
-    ],
+    "purpose": "People can sign in with an account they already have.",
+    "example": {
+      "situation": "Someone opens the app for the first time on May 1.",
+      "steps": ["They choose the other service and agree there.", "The app opens, and they are signed in."]
+    },
+    "note": null,
+    "exceptions": [{"when": "The link is older than 10 minutes", "what": "The app asks them to start again"}],
     "decisions": [
       {
         "id": "S1",
+        "summary": "A sign-in link works for 10 minutes.",
         "topic": "How long a token works",
         "value": "10 minutes",
         "reason": "Twice the slowest sign-in measured",
@@ -124,8 +131,7 @@ worker_models:
       }
     ]
   },
-  "production_impact": "None yet: sign-in is behind a flag that is off.",
-  "checked": [{"by": "verifier", "text": "A token older than 10 minutes is refused"}],
+  "checked": [{"by": "verifier", "text": "A link older than 10 minutes is refused"}],
   "unchecked": ["Sign-in through the real service"],
   "findings": [
     {
@@ -134,31 +140,43 @@ worker_models:
       "severity": "blocking",
       "file": "src/auth.py",
       "line": 88,
-      "summary": "A used token signs in again",
-      "situation": "Someone sends a token a second time within its 10 minutes.",
-      "impact": "Anyone who copies the link can sign in as that user.",
+      "summary": "A used link signs in again",
+      "situation": "Someone opens the same link a second time.",
+      "impact": "Anyone who copies the link can sign in as that person.",
       "decision_ids": ["S1"],
+      "proposed_fix": "Let each link work only once.",
       "failure_path": "POST /callback with a reused nonce bypasses expiry check on line 88"
     }
   ]
 }
 ```
 
-`write-artifact` は、次の欄が欠けた証跡を拒否し、どの欄かを示す。
+`write-artifact` は、次の欄が欠けた証跡と、上限を超えた証跡を拒否し、どの欄かを示す。上限のある欄は、レポートで開かなくても見える部分になる。1 行で書き、長くなる分は、折りたたまれる側の欄に書く。
 
-| 欄 | 中身 |
-|---|---|
-| `spec.purpose` | PR が何をするか |
-| `spec.flow` | 始まりからすべての終わり方までの `{"when", "what"}`。`[]` でもよい |
-| `spec.decisions` | 動きを決める選択。それぞれ `id`、`topic`、`value`、`reason`、`source` を持つ。`[]` でもよい |
-| `source` | `kind`（`owner`、`design`、`external`、`ai`、`unknown` のどれか）と `ref`。`url` と `date`（`YYYY-MM-DD`）は任意 |
-| `production_impact` | 今の本番への影響 |
-| `checked` | `{"by", "text"}` の一覧。`by` は `verifier` か `pr_test`。スキルを流したら空にできない |
-| `unchecked` | 確かめていないこと。`[]` でもよい |
-| `findings[].situation`、`findings[].impact` | いつ起きるか、人から何が見えるか |
-| `findings[].decision_ids` | 指摘に関係する `spec.decisions` の `id`。`[]` でもよい |
+| 欄 | 中身 | 上限 | 長くなる分を書く欄 |
+|---|---|---|---|
+| `pr_title` | PR のタイトル | | |
+| `production_impact` | 今の本番への影響。結論を先に書く | 80 文字 | `checked` |
+| `before_release` | リリース前に人が確かめること。なければ `null` | 80 | `unchecked` |
+| `spec.purpose` | この PR で、誰が何をできるようになるか | 60 | `spec.exceptions`、`spec.decisions` |
+| `spec.example` | 典型的な例 1 つ。`situation` と、1〜5 個の `steps`。なければ `null` | それぞれ 60 | `spec.exceptions` |
+| `spec.note` | 例に出てこない補足を 1 つ。なければ `null` | 80 | `spec.exceptions` |
+| `spec.exceptions` | 例外の動きの `{"when", "what"}`。`[]` でもよい | | |
+| `spec.decisions` | 動きを決める選択。それぞれ `id`、`summary`、`topic`、`value`、`reason`、`source` を持つ。`[]` でもよい | `summary` は 60 | `value`、`reason` |
+| `source` | `kind`（`owner`、`design`、`external`、`ai`、`unknown` のどれか）と `ref`。`url` と `date`（`YYYY-MM-DD`）は任意 | | |
+| `checked` | `{"by", "text"}` の一覧。`by` は `verifier`（動かした）、`pr_test`、`code_read` のどれか。スキルを流したら空にできない | | |
+| `unchecked` | 確かめていないこと。`[]` でもよい | | |
+| `findings[].summary` | 起きる害。見出しになる | 50 | `failure_path` |
+| `findings[].situation` | いつ起きるか | 90 | `failure_path` |
+| `findings[].impact` | 人から何が見えるか | 70 | `failure_path` |
+| `findings[].proposed_fix` | 直し方の案 | 70 | `failure_path` |
+| `findings[].decision_ids` | 指摘のもとになった `spec.decisions` の `id`。最も近いものを先に書く。`[]` でもよい | | |
 
-この検査は書き込みのときだけ行う。これらの欄なしで保存された証跡も、検証済みとして数え、前回の証跡として使い、履歴にも載せる。
+### 指摘の番号
+
+`findings[].id` は `write-artifact` が付けるので、入力には書かない。番号は 1 回の検証ではなく PR に付く。`orca/lib/verification_artifacts.py` が、その PR の保存済みの証跡を古い順に見て、初めて出てきた指摘に次の番号を付ける。`skill`、`file`、`summary` が同じなら、同じ指摘とみなす。一度使った番号を別の指摘に付けることはない。crazy-diamond も同じ数え方をするので、何回検証しても、指摘2 は 2 つのレポートで同じ指摘を指す。前の証跡にもある指摘は、`summary` が上限を超えていてもよい。言葉を変えると、新しい指摘になってしまうため。新しい証跡の `created_at` は、必ず保存済みの最新の証跡より後にする。番号が後から変わらないようにするため。1 つの証跡に、同じ指摘を 2 回入れることはできない。
+
+`write-artifact` が形を検査するのは、書き込む証跡だけ。古い形で保存された証跡も、検証済みとして数え、前回の証跡として使い、履歴にも載せる。
 
 ### 初回 full と 2 回目以降の incremental 検証
 
@@ -171,7 +189,7 @@ worker_models:
   - rebase・force-push・shallow clone などで `previous_sha` がローカルにない、または `head_sha` の祖先ではない場合、ワーカーは `full` 検証へ安全にフォールバックし、`"review_mode": "full"` と `"previous_sha": null` で保存する。
   - `previous_sha` が `head_sha` の祖先である場合、ベースブランチのマージで混入した無関係な上流変更を除外するため、`<previous_sha>..<head_sha>` と PR 自身の変更ファイル（`git diff --name-only <base_sha>...<head_sha>`）の積集合を取り、非マージコミットの差分（例: `git log --no-merges -p <previous_sha>..<head_sha> -- <pr_files>`）を確認する。
   - 更新がクリーンなベースブランチマージのみで新しい PR 側の差分が実質ない場合、スキルの実行をスキップして `"skills_run": []`・`"verdict": "pass"`・`"findings": []`・`"review_mode": "incremental"`・`"previous_sha": "<previous_sha>"` で保存する。
-- `incremental` では、入力に `spec` か `production_impact` がなければ、`write-artifact` が `previous_sha` の証跡から写す。worker が書くのは、変わったときだけでよい。`"skills_run": []` のときは `checked` と `unchecked` も写すので、ベースブランチのマージだけのレポートでも仕様が消えない。前回の証跡にその欄がなければ、終了コード `1` でそう伝え、worker が書く。
+- `incremental` では、入力に `spec` か `production_impact` がなければ、`write-artifact` が `previous_sha` の証跡から写す。worker が書くのは、変わったときだけでよい。`"skills_run": []` のときは `checked`、`unchecked`、`before_release` も写すので、ベースブランチのマージだけのレポートでも仕様が消えない。前回の証跡にその欄がないか、今の検査を通らない値なら、終了コード `1` で、どのキーを書けばよいかを伝える。
 
 `review_mode` と `previous_sha` は `schema_version: 1` 証跡の任意フィールドである。入力 JSON と CLI フラグの両方で省略すると保存 JSON からも両キーを省略し、`crazy-diamond` との互換性を保つ。
 
@@ -252,7 +270,7 @@ python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUM
 
 `publish_pr_artifact: true` のとき、`write-artifact` は先にローカル JSON を保存してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` を `gh api` で呼び出し、下に書くレポートを公開する。公開に失敗してもローカル証跡は削除せず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。
 
-レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、結果、仕様（何をするか、全体の流れ、決めごと。決めごとは `ai` と `unknown` を先に出す）、確かめたことと確かめていないこと、指摘（再現は折りたたむ）、その PR の過去の検証（過去の指摘は折りたたむ）を載せる。
+レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、結果、今の本番への影響、リリース前に確かめること、この PR でできるようになること（例 1 つ）、指摘（マージを止めるものが先）を載せる。例外の動き、再現、決めごと（誰が決めたかで分ける）、確かめたことと確かめていないこと、過去の検証（今回の指摘にないもの）は、折りたたむ。
 
 ## Automation を有効にする
 

@@ -121,7 +121,7 @@ python3 scripts/crazy-diamond/state.py --home . reset-rounds example-org/example
 
 verifier の証跡 Artifact は書き換えない。指摘ごとの判断結果は追記専用ログ `state/crazy-diamond/verifier-triage.jsonl` に `(repo, pr_number, fingerprint)` をキーとして記録する。
 
-各行には `severity`（`blocking`、`suggestion`、証跡から分からなければ `null`）、`disposition`（`fixed`、`needs_human`、`wontfix`、`false_positive`、`not_triaged`）、`actor`（`worker`、`owner`、`precheck`）、`reason`、`artifact`（ベースネームのみ）、`target_sha`、任意の `commit_sha`（`fixed` では必須）を記録する。`fingerprint` は正規化した `skill`、`file`、`summary` のハッシュで、`line`、`target_sha`、`id`、`failure_path` は含めない。
+各行には `severity`（`blocking`、`suggestion`、証跡から分からなければ `null`）、`disposition`（`fixed`、`needs_human`、`wontfix`、`false_positive`、`not_triaged`）、`actor`（`worker`、`owner`、`precheck`）、`reason`、任意の `detail`、`artifact`（ベースネームのみ）、`target_sha`、任意の `commit_sha`（`fixed` では必須）を記録する。`reason` はレポートで指摘の下に見える文なので、`record-round` と `record-triage` は 110 文字を超えるものを拒否する。名前や細かい条件は `detail` に書く。レポートでは折りたたむ。`fingerprint` は正規化した `skill`、`file`、`summary` のハッシュで、`line`、`target_sha`、`id`、`failure_path` は含めない。
 
 `severity` は、`record-triage` がその PR と `target_sha` の証跡 Artifact から調べる。だから worker が指摘の重さを書き換えることはできない。同じ指摘が両方の重さで載っていれば `blocking` とみなす。
 
@@ -150,7 +150,7 @@ python3 scripts/crazy-diamond/state.py --home . list-triage \
 
 - **`record-round`:** worker は 1 ラウンド分をまとめて 1 回で記録する。中身は `questions`、`records`（`fixed`、`wontfix`、`false_positive`）、`not_landed`（push が通らなかった修正）。指摘が漏れているか 2 か所にある、質問の必須の欄が欠けている、選択肢が 2 つ未満、おすすめがちょうど 1 つでない、質問の見える部分が 2,000 文字を超える、その PR の答え待ちの質問が 4 つを超える、のどれかなら拒否し、何も書かない。質問に入れた指摘には `needs_human` を記録する。`--dry-run` は、オーナーに見える文面を出すだけで記録しない。
 - **`needs-you`:** その PR の答え待ちの質問の文面をファイルに書き、`orca bot item set` に渡す `--comment-file`、`--ask`、`--option`、`--recommended` を出力する。文面には、質問、起きることの例、今の影響、選択肢、おすすめが見える。関係するルール、それを誰が決めたか、技術の細部は、その下に折りたたむ。Orca の上限の 8,000 文字を超えるときは、折りたたみの部分を省く。
-- **`answer-question`:** オーナーの答えを記録する。`--disposition wontfix` か `false_positive` を付けると、質問に入れたすべての指摘について、オーナーの判断としても記録する。
+- **`answer-question`:** オーナーの答えを記録する。`--disposition wontfix` か `false_positive` を付けると、質問に入れたすべての指摘について、オーナーの判断としても記録する。聞いていたものがなくなった質問をエージェントが閉じるときは、`--actor worker` を付ける。レポートでは、オーナーの答えとして出さない。
 - **`list-questions`:** 質問を状態つきで出す。状態は `open`（答え待ち）、`answered`（答えた）、`settled`（どの指摘も聞き直されたか別の形で決まり、答えが要らなくなった）。
 
 `record-triage` は `needs_human` を受け付けない。オーナーの判断を待つ指摘は、必ず質問を通す。
@@ -170,7 +170,7 @@ python3 scripts/crazy-diamond/state.py --home . answer-question \
 
 ### 公開するレポート
 
-`publish_pr_artifact: true` のとき、`record-round`、`answer-question`、`record-triage` は先に `state.lock` 下でログへ追記し、ロックを外してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-triage` を `gh api` で呼び出し、レポートを公開する。レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、答え待ちの質問、答えた質問と決まったこと、指摘ごとの最新の判断、すべての記録（新しい順、折りたたみ）を載せる。どの質問にも入っていない `needs_human` の記録は、答え待ちの質問と並べて、理由つきで載せる。`verifier_artifacts_dir` が設定されている場合、指摘の内容と `` `file:line` `` は同じ `(repo, pr_number)` の有効な `schema_version: 1` 証跡 JSON から引き、`(target_sha, fingerprint)` 一致を優先して見つからない場合（未設定・削除済み・破損・シンボリックリンク逸脱等）は `` `fingerprint` `` にフォールバックする。`commit_oid` は `commit_sha` が 40 桁 hex ならそれ、なければ `target_sha` が 40 桁 hex ならそれを使い、どちらも違えば省略する。公開に失敗しても JSONL は壊さず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。precheck も `not_triaged` を記録したときに同じレポートを公開する。こちらは 10 秒で打ち切る。失敗しても警告を出すだけで、その行は、次にその PR の指摘を何か記録したときに載る。
+`publish_pr_artifact: true` のとき、`record-round`、`answer-question`、`record-triage` は先に `state.lock` 下でログへ追記し、ロックを外してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-triage` を `gh api` で呼び出し、レポートを公開する。レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、決めてほしいことの有無と扱いごとの件数、答え待ちの質問、答えた質問と決まったこと、ほかの指摘を載せる。ほかの指摘は 1 件ずつ、どう扱ったか、誰の判断か、理由を書く。オーナーが質問に答えた後に worker が直したものは、オーナーの判断とする。場所と、最新の記録と違う前の記録は、折りたたむ。どの質問にも入っていない `needs_human` の記録は、答え待ちの質問と並べて、理由つきで載せる。指摘の番号は `verification-report` と同じ（[番号の付け方](../moody-blues/README.ja.md#指摘の番号)）。`verifier_artifacts_dir` が設定されている場合、指摘の内容と `` `file:line` `` は同じ `(repo, pr_number)` の有効な `schema_version: 1` 証跡 JSON から引き、`(target_sha, fingerprint)` 一致を優先して見つからない場合（未設定・削除済み・破損・シンボリックリンク逸脱等）は `` `fingerprint` `` にフォールバックする。`commit_oid` は `commit_sha` が 40 桁 hex ならそれ、なければ `target_sha` が 40 桁 hex ならそれを使い、どちらも違えば省略する。公開に失敗しても JSONL は壊さず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。precheck も `not_triaged` を記録したときに同じレポートを公開する。こちらは 10 秒で打ち切る。失敗しても警告を出すだけで、その行は、次にその PR の指摘を何か記録したときに載る。
 
 ## worker のモデル設定
 

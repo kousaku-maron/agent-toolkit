@@ -1781,7 +1781,7 @@ class RoundLimitsTests(BotHome):
         self.assertEqual([e["kind"] for e in evs], ["conflict"])
 
 
-def verifier_artifact(number=1, repo=REPO, sha="sha1", verdict="fail", findings=None, schema_version=1):
+def verifier_artifact(number=1, repo=REPO, sha="sha1", verdict="fail", findings=None, schema_version=1, **fields):
     if findings is None:
         findings = [{
             "severity": "blocking",
@@ -1795,8 +1795,10 @@ def verifier_artifact(number=1, repo=REPO, sha="sha1", verdict="fail", findings=
         "repo": repo,
         "pr_number": number,
         "target_sha": sha,
+        "created_at": "2026-12-20T10:00:00Z",
         "verdict": verdict,
         "findings": findings,
+        **fields,
     }
 
 
@@ -2311,6 +2313,29 @@ class VerifierTriageTests(BotHome):
         shown = json.loads(self.run_script("state.py", "show").stdout)
         self.assertEqual(len(shown["verifier_triage"]), 4)
 
+    def test_a_long_reason_goes_in_the_detail(self):
+        self.write_config(dict(base_config(), verifier_artifacts_dir=self.artifacts_rel, publish_pr_artifact="true"))
+        args = ["--repo", REPO, "--pr", "1", "--target-sha", "aaaaaa1", "--artifact", "a.json", "--file", "src/a.py",
+                "--summary", "s", "--disposition", "wontfix", "--actor", "owner"]
+        r = self.record(*args, "--reason", "あ" * 111)
+        self.assertEqual((r.returncode, r.stderr.strip()),
+                         (2, "--reason: at most 110 characters, got 111; put the rest in --detail"))
+        self.assertEqual(self.record(*args, "--reason", "a", "--detail", " ").returncode, 2)
+        self.assertFalse(os.path.exists(self.triage_path))
+
+        r = self.record(*args, "--reason", "あ" * 110, "--detail", "長い説明\n</details>")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["detail"], "長い説明\n</details>")
+        body = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
+        self.assertNotIn("長い説明", body.split("<details>")[0])
+        self.assertIn("\n\n  > 長い説明\n  > <\u200b/details>\n", body)
+        self.assertNotIn("detail", json.loads(self.record(*args, "--reason", "a").stdout))
+
+    def test_a_long_reason_in_the_log_is_read(self):
+        self.write_needs_human("1" * 24, "あ" * 400)
+        [entry] = json.loads(self.run_script("state.py", "list-triage").stdout)
+        self.assertEqual(entry["reason"], "あ" * 400)
+
     def test_finding_fingerprint_invariants_and_sensitivities(self):
         sys.path.insert(0, SCRIPTS)
         import crazy_diamond
@@ -2495,19 +2520,21 @@ class VerifierTriageTests(BotHome):
                 with self.assertRaises(crazy_diamond.ConfigError):
                     crazy_diamond.parse_config({"repositories": [REPO], "publish_pr_artifact": bad}, self.home)
 
-    def test_the_report_is_newest_first_whatever_the_order_of_the_log(self):
+    def test_the_earlier_records_are_newest_first_whatever_the_order_of_the_log(self):
         self.write_config(dict(base_config(), verifier_artifacts_dir=self.artifacts_rel, publish_pr_artifact="true"))
-        self.write_artifact(verifier_artifact(findings=[
+        self.write_artifact(verifier_artifact(sha="aaaaaa1", findings=[
             {"file": "src/a|b.py", "line": 42, "summary": "Bad | check\nline"},
             {"file": "src/c.py", "line": None, "summary": "Fallback summary"},
-        ]))
+        ]), sha="aaaaaa1")
+        bad, fallback = (expected_fingerprint("", "src/a|b.py", "bad | check line"),
+                         expected_fingerprint("", "src/c.py", "fallback summary"))
         with open(self.triage_path, "w", encoding="utf-8") as f:
             for at, repo, sha, fp, reason in (
-                ("2026-12-21T02:00:00+00:00", REPO, "sha1", expected_fingerprint("", "src/a|b.py", "bad | check line"),
-                 "newer | pipe"),
-                ("2026-12-21T03:00:00+00:00", OTHER_REPO, "sha9", "1" * 24, "other repo"),
-                ("2026-12-21T10:00:00+09:00", REPO, "sha0", expected_fingerprint("", "src/c.py", "fallback summary"),
-                 "older"),
+                ("2026-12-21T02:00:00+00:00", REPO, "aaaaaa1", bad, "newer | pipe"),
+                ("2026-12-21T03:00:00+00:00", OTHER_REPO, "aaaaaa9", "1" * 24, "other repo"),
+                ("2026-12-21T10:00:00+09:00", REPO, "aaaaaa0", fallback, "older"),
+                ("2026-12-21T01:30:00+00:00", REPO, "aaaaaa0", fallback, "same"),
+                ("2026-12-21T01:40:00+00:00", REPO, "aaaaaa0", fallback, "same"),
             ):
                 f.write(json.dumps({
                     "schema_version": 1, "recorded_at": at, "repo": repo, "pr_number": 1, "target_sha": sha,
@@ -2515,17 +2542,19 @@ class VerifierTriageTests(BotHome):
                     "actor": "owner", "reason": reason, "commit_sha": None,
                 }) + "\n")
         self.assertEqual(self.record(
-            "--repo", REPO, "--pr", "1", "--target-sha", "sha1", "--artifact", "a.json", "--fingerprint", "2" * 24,
-            "--disposition", "fixed", "--actor", "worker", "--reason", "newest", "--commit-sha", "sha2",
+            "--repo", REPO, "--pr", "1", "--target-sha", "aaaaaa1", "--artifact", "a.json", "--fingerprint", bad,
+            "--disposition", "fixed", "--actor", "worker", "--reason", "newest", "--commit-sha", "aaaaaa2",
         ).returncode, 0)
         body = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
         self.assertNotIn("other repo", body)
-        self.assertIn(r"| Bad \| check<br>line<br>`src/a\|b.py:42` | マージ前に対応を決める | 見送り | オーナー | newer \| pipe |",
-                      body)
-        self.assertIn("| Fallback summary<br>`src/c.py` |", body)
-        for part in body.split("<details>"):
-            self.assertLess(part.index("newest"), part.index("newer"))
-            self.assertLess(part.index("newer"), part.index("older"))
+        self.assertIn("\n## 指摘1. Bad | check line\n\n**直した**（AI の判断、`aaaaaa2`）\n\nnewest\n", body)
+        self.assertIn("\n## 指摘2. Fallback summary\n\n**見送り**（オーナーの判断）\n\nsame\n", body)
+        self.assertIn("\n- 指摘1: `src/a|b.py:42`\n- 指摘2: `src/c.py`\n", body)
+        # A record that says the same as the latest of its finding is not repeated.
+        self.assertEqual(body.split("<summary>前の記録</summary>")[1].split("</details>")[0].strip().splitlines(), [
+            "- 2026-12-21 02:00 UTC、指摘1: 見送り（オーナーの判断）。newer | pipe",
+            "- 2026-12-21T10:00:00+09:00、指摘2: 見送り（オーナーの判断）。older",
+        ])
 
     def test_record_triage_publish_pr_artifact_disabled_never_calls_gh(self):
         calls_before = len(self.read_call_entries())
@@ -2553,7 +2582,7 @@ class VerifierTriageTests(BotHome):
         self.assertNotIn("pr_artifact_published", json.loads(r.stdout))
         self.assertEqual(len(self.read_call_entries()), calls_before)
 
-    def test_record_triage_publish_pr_artifact_commit_oid_and_escape(self):
+    def test_record_triage_publish_pr_artifact_commit_oid(self):
         self.write_config(dict(base_config(), verifier_artifacts_dir=self.artifacts_rel, publish_pr_artifact="true"))
         sha40_target = "a" * 40
         sha40_commit = "B" * 40
@@ -2576,7 +2605,7 @@ class VerifierTriageTests(BotHome):
         payload1 = json.loads(call1["stdin"])
         self.assertEqual(payload1["type"], "generic")
         self.assertNotIn("commit_oid", payload1)
-        self.assertIn(r"Reason \| with pipe", payload1["body"])
+        self.assertIn("\nReason | with pipe\n", payload1["body"])
 
         # 2. 40-char target_sha without commit_sha -> commit_oid = target_sha
         r2 = self.record(
@@ -2604,10 +2633,10 @@ class VerifierTriageTests(BotHome):
         payload3 = json.loads(self.read_call_entries()[calls_before + 3]["stdin"])
         self.assertEqual(payload3["commit_oid"], sha40_commit.lower())
         body3 = payload3["body"]
-        self.assertIn("ほかの指摘が 3 件", body3)
+        self.assertIn("指摘 3 件のうち、直した 1 件、見送り 2 件", body3)
         self.assertIn("Fixed it", body3)
         self.assertIn("Skip", body3)
-        self.assertIn(r"Reason \| with pipe", body3)
+        self.assertIn("Reason | with pipe", body3)
         self.assertNotIn("Other repo row", body3)
 
     def test_record_triage_publish_pr_artifact_failure_keeps_jsonl(self):
@@ -2663,41 +2692,41 @@ class VerifierTriageTests(BotHome):
                 "schema_version": 1,
                 "repo": REPO,
                 "pr_number": 1,
-                "target_sha": "sha1",
+                "target_sha": "aaaaaa1",
                 "created_at": "2026-12-20T10:00:00Z",
                 "verdict": "fail",
                 "findings": [f1],
             },
             number=1,
-            sha="sha1",
+            sha="aaaaaa1",
         )
         self.write_artifact(
             {
                 "schema_version": 1,
                 "repo": REPO,
                 "pr_number": 1,
-                "target_sha": "sha2",
+                "target_sha": "aaaaaa2",
                 "created_at": "2026-12-21T10:00:00Z",
                 "verdict": "fail",
                 "findings": [f1_sha2, f2],
             },
             number=1,
-            sha="sha2",
+            sha="aaaaaa2",
         )
 
-        # 1. Exact (sha1, fp1) resolves line 42 rather than sha2's line 99
+        # 1. Exact (aaaaaa1, fp1) resolves line 42 rather than aaaaaa2's line 99
         r1 = self.record(
-            "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+            "--repo", REPO, "--pr", "1", "--target-sha", "aaaaaa1",
             "--artifact", "example-org__example-app__1__sha1.json",
             "--skill", "interrogate", "--file", "src/app.py", "--summary", "Missing | guard",
-            "--disposition", "fixed", "--actor", "worker", "--commit-sha", "sha2",
-            "--reason", "Fixed sha1",
+            "--disposition", "fixed", "--actor", "worker", "--commit-sha", "aaaaaa2",
+            "--reason", "Fixed aaaaaa1",
         )
         self.assertEqual(r1.returncode, 0, r1.stderr)
 
         # 2. Non-blocking finding without line resolves to its file alone
         r2 = self.record(
-            "--repo", REPO, "--pr", "1", "--target-sha", "sha2",
+            "--repo", REPO, "--pr", "1", "--target-sha", "aaaaaa2",
             "--artifact", "example-org__example-app__1__sha2.json",
             "--skill", "thermos", "--file", "src/lib.py", "--summary", "No line finding",
             "--disposition", "wontfix", "--actor", "owner", "--reason", "Check nit",
@@ -2706,7 +2735,7 @@ class VerifierTriageTests(BotHome):
 
         # 3. Unknown SHA falls back to newest artifact label for matching fingerprint (line 99)
         r3 = self.record(
-            "--repo", REPO, "--pr", "1", "--target-sha", "sha3",
+            "--repo", REPO, "--pr", "1", "--target-sha", "aaaaaa3",
             "--artifact", "example-org__example-app__1__sha3.json",
             "--skill", "interrogate", "--file", "src/app.py", "--summary", "Missing | guard",
             "--disposition", "wontfix", "--actor", "owner", "--reason", "Still seen",
@@ -2716,7 +2745,7 @@ class VerifierTriageTests(BotHome):
         # 4. Unknown fingerprint falls back to `fingerprint`
         unknown_fp = expected_fingerprint("interrogate", "src/gone.py", "deleted artifact")
         r4 = self.record(
-            "--repo", REPO, "--pr", "1", "--target-sha", "sha4",
+            "--repo", REPO, "--pr", "1", "--target-sha", "aaaaaa4",
             "--artifact", "example-org__example-app__1__sha4.json",
             "--fingerprint", unknown_fp,
             "--disposition", "wontfix", "--actor", "owner", "--reason", "No source artifact",
@@ -2724,11 +2753,20 @@ class VerifierTriageTests(BotHome):
         self.assertEqual(r4.returncode, 0, r4.stderr)
 
         body = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
-        self.assertIn(r"| Missing \| guard<br>`src/app.py:42` | マージ前に対応を決める | 直した<br>`sha2` | worker | Fixed sha1 | `sha1` |",
-                      body)
-        self.assertIn("| No line finding<br>`src/lib.py` | 提案 | 見送り | オーナー | Check nit | `sha2` |", body)
-        self.assertIn(r"| Missing \| guard<br>`src/app.py:99` | - | 見送り | オーナー | Still seen | `sha3` |", body)
-        self.assertIn(f"| `{unknown_fp}` | - | 見送り | オーナー | No source artifact | `sha4` |", body)
+        self.assertLess(body.index("## 指摘1. Missing | guard"), body.index("## 指摘2. No line finding"))
+        self.assertLess(body.index("## 指摘2. "), body.index(f"\n## `{unknown_fp}`\n\n**見送り**（オーナーの判断）\n\nNo source"))
+        self.assertIn("見送り 3 件（指摘1、指摘2、`" + unknown_fp + "`）", body)
+        # The latest record of 指摘1 is about a commit without an artifact, so the newest artifact gives its place.
+        self.assertIn("\n- 指摘1: `src/app.py:99`\n- 指摘2: `src/lib.py`\n", body)
+        self.assertIn("、指摘1: 直した（AI の判断、`aaaaaa2`）。Fixed aaaaaa1\n", body)
+
+        # A record about a commit with an artifact takes the place from that one.
+        self.assertEqual(self.record(
+            "--repo", REPO, "--pr", "1", "--target-sha", "aaaaaa1", "--artifact", "a.json",
+            "--skill", "interrogate", "--file", "src/app.py", "--summary", "Missing | guard",
+            "--disposition", "wontfix", "--actor", "owner", "--reason", "Not now",
+        ).returncode, 0)
+        self.assertIn("\n- 指摘1: `src/app.py:42`\n", json.loads(self.read_call_entries()[-1]["stdin"])["body"])
 
     def test_record_triage_finding_labels_ignores_bad_artifacts_and_falls_back(self):
         self.write_config(dict(base_config(), verifier_artifacts_dir=self.artifacts_rel, publish_pr_artifact="true"))
@@ -2744,11 +2782,12 @@ class VerifierTriageTests(BotHome):
                 "schema_version": 2,
                 "repo": REPO,
                 "pr_number": 1,
-                "target_sha": "sha1",
+                "target_sha": "aaaaaa1",
+                "created_at": "2026-12-20T10:00:00Z",
                 "findings": [{"skill": "interrogate", "file": "src/secret.py", "line": 1, "summary": "must not leak"}],
             },
             number=1,
-            sha="sha1",
+            sha="aaaaaa1",
         )
         # Other repo and other PR
         self.write_artifact(
@@ -2756,23 +2795,25 @@ class VerifierTriageTests(BotHome):
                 "schema_version": 1,
                 "repo": OTHER_REPO,
                 "pr_number": 1,
-                "target_sha": "sha1",
+                "target_sha": "aaaaaa1",
+                "created_at": "2026-12-20T10:00:00Z",
                 "findings": [{"skill": "interrogate", "file": "src/secret.py", "line": 2, "summary": "must not leak"}],
             },
             number=1,
             repo=OTHER_REPO,
-            sha="sha1",
+            sha="aaaaaa1",
         )
         self.write_artifact(
             {
                 "schema_version": 1,
                 "repo": REPO,
                 "pr_number": 99,
-                "target_sha": "sha1",
+                "target_sha": "aaaaaa1",
+                "created_at": "2026-12-20T10:00:00Z",
                 "findings": [{"skill": "interrogate", "file": "src/secret.py", "line": 3, "summary": "must not leak"}],
             },
             number=99,
-            sha="sha1",
+            sha="aaaaaa1",
         )
         # Symlink escaping artifacts_dir
         outside = os.path.join(self.home, "outside.json")
@@ -2782,7 +2823,8 @@ class VerifierTriageTests(BotHome):
                     "schema_version": 1,
                     "repo": REPO,
                     "pr_number": 1,
-                    "target_sha": "sha1",
+                    "target_sha": "aaaaaa1",
+                    "created_at": "2026-12-20T10:00:00Z",
                     "findings": [{"skill": "interrogate", "file": "src/secret.py", "line": 4, "summary": "must not leak"}],
                 },
                 f,
@@ -2790,27 +2832,28 @@ class VerifierTriageTests(BotHome):
         os.symlink(outside, os.path.join(self.artifacts_dir, "escape.json"))
 
         r1 = self.record(
-            "--repo", REPO, "--pr", "1", "--target-sha", "sha1",
+            "--repo", REPO, "--pr", "1", "--target-sha", "aaaaaa1",
             "--artifact", "a1.json", "--fingerprint", fp,
             "--disposition", "wontfix", "--actor", "owner", "--reason", "Fallback check",
         )
         self.assertEqual(r1.returncode, 0, r1.stderr)
         self.assertTrue(json.loads(r1.stdout)["pr_artifact_published"])
         body1 = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
-        self.assertIn(f"| `{fp}` | - | 見送り | オーナー | Fallback check |", body1)
+        self.assertIn(f"\n## `{fp}`\n\n**見送り**（オーナーの判断）\n\nFallback check\n", body1)
         self.assertNotIn("must not leak", body1)
 
         # Unset verifier_artifacts_dir also falls back cleanly
         self.write_config(dict(base_config(), publish_pr_artifact="true"))
         r2 = self.record(
-            "--repo", REPO, "--pr", "2", "--target-sha", "sha1",
+            "--repo", REPO, "--pr", "2", "--target-sha", "aaaaaa1",
             "--artifact", "a2.json", "--fingerprint", fp,
             "--disposition", "wontfix", "--actor", "owner", "--reason", "No dir",
         )
         self.assertEqual(r2.returncode, 0, r2.stderr)
         self.assertTrue(json.loads(r2.stdout)["pr_artifact_published"])
         body2 = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
-        self.assertIn(f"| `{fp}` | - | 見送り | オーナー | No dir |", body2)
+        self.assertIn(f"\n## `{fp}`\n\n**見送り**（オーナーの判断）\n\nNo dir\n", body2)
+        self.assertNotIn("番号は", body2)
 
 
 class SuggestionTests(BotHome):
@@ -2920,31 +2963,34 @@ class SuggestionTests(BotHome):
 
     def test_suggestions_stop_at_the_verifier_limit_without_asking_the_owner(self):
         self.configure(publish_pr_artifact="true")
-        self.verify("sha1", self.finding("first"))
-        self.worker_pushes("sha2")
-        self.verify("sha2", self.finding("second"))
-        self.worker_pushes("sha3")
+        self.verify("aaaaaa1", self.finding("first"))
+        self.worker_pushes("aaaaaa2")
+        self.verify("aaaaaa2", self.finding("second"))
+        self.worker_pushes("aaaaaa3")
 
-        self.verify("sha3", self.finding("third"), self.finding("third", line=9))
+        self.verify("aaaaaa3", self.finding("third"), self.finding("third", line=9))
         self.assert_quiet()
         self.assert_quiet()
         self.assertEqual(self.triage_log(), self.not_triaged("third"))
         [report] = self.reports()
-        self.assertIn("| third<br>`src/app.py:9` | 提案 | 未確認 | precheck |", report["body"])
-        self.assertIn("verifier 2/2", report["body"])
+        self.assertIn("指摘 1 件のうち、未確認 1 件（指摘3）。番号は", report["body"])
+        self.assertIn("\n## 指摘3. third\n\n**未確認**\n\nAI が指摘に対応できる回数の上限に先に達したので、", report["body"])
+        place = report["body"].split("<summary>場所</summary>")[1]
+        self.assertIn("\n- 指摘3: `src/app.py:9`\n  - 記録: round limit reached before a worker looked at it: verifier 2/2\n",
+                      place)
 
         # A suggestion already logged is not logged again for a later head; a new one is.
-        self.verify("sha3", self.finding("third"), checks=[check("lint")])
-        self.worker_pushes("sha4")
-        self.verify("sha4", self.finding("third", line=50), self.finding("fourth"))
+        self.verify("aaaaaa3", self.finding("third"), checks=[check("lint")])
+        self.worker_pushes("aaaaaa4")
+        self.verify("aaaaaa4", self.finding("third", line=50), self.finding("fourth"))
         self.assert_quiet()
         self.assertEqual(self.triage_log(), self.not_triaged("third", "fourth"))
         self.assertEqual(len(self.reports()), 2)
 
         # The quiet runs above must not use up the one notice a blocking finding gets.
-        self.verify("sha4", self.finding("third"), checks=[check("lint")])
-        self.worker_pushes("sha5")
-        self.verify("sha5", self.finding("third"), self.finding("crash", "blocking"))
+        self.verify("aaaaaa4", self.finding("third"), checks=[check("lint")])
+        self.worker_pushes("aaaaaa5")
+        self.verify("aaaaaa5", self.finding("third"), self.finding("crash", "blocking"))
         [ev] = self.events()
         self.assertEqual((ev["kind"], ev["detail"]["bucket"], ev["detail"]["blocked_kinds"]),
                          ("limit_reached", "verifier", ["verifier"]))
