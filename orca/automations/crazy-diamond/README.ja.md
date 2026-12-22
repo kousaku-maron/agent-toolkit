@@ -106,7 +106,7 @@ round_limits:
 - **数え方:** PR の head コミットが動いた worker 実行（`end_head_sha != start_head_sha`）だけを数える。push せずに終わった実行はどのバケットも増やさず、`last_worker_head_sha` だけを更新する。1 つの worker が複数種類のイベントをまとめて処理した場合、重複を除いた各バケットを +1 し、`total` を +1 する。`state.py done` に `--head-sha` を渡さなかった場合は `pending_round` として保存し、次の precheck で確定する。
 - **独立した author 別の上限:** `comment.overrides` に書いた書き手のコメントは `comment.override:<login>` だけに数え、`comment.human` や `comment.machine` には数えない。同じ実行で、上限に達した書き手のコメントと別の書き手のコメント（や CI 失敗）が重なると、上限に達した書き手のコメントだけを保留して `limit_reached` で知らせ、残りのイベントはそのまま worker を起動する。
 - **上限到達時の動き:** 止められたイベントは `seen.json` に記録しないまま残し、リセットされるまでバケットごとに 1 回だけ `limit_reached` イベント（`action: "notify"`、`worker_model` と `worker_start_args` なし）を出す。`total` に達するとその PR の worker を起動する全イベントを止め、`state.py next` でもスキップする。`notify` と `ignore` のアクションには上限をかけず、除外・hold・`quiet_minutes` 中の PR には `limit_reached` を出さない。
-- **verifier の `suggestion` 指摘:** `suggestion` だけを扱った回も、`blocking` を直した回と同じ `verifier` の上限に数える。`verifier` か `total` の上限で待っているのが `suggestion` だけのときは、自分に知らせず、`limit_reached` も出さない。precheck が 1 件につき 1 回だけ `verifier-triage.jsonl` に `not_triaged` と記録し、上限がリセットされると worker を起こす。上限で `blocking` 指摘が出たときは、これまでどおり知らせる。
+- **verifier の `suggestion` 指摘:** `suggestion` だけを扱った回も、`blocking` を直した回と同じ `verifier` の上限に数える。`verifier` か `total` の上限で待っているのが `suggestion` だけのときは、自分に知らせず、`limit_reached` も出さない。precheck が 1 件につき 1 回だけ `verifier-triage.jsonl` に `not_triaged` と記録する。PR がそのコミットのままなら、手動でリセットすると worker を起こす。コミットが進んだあとは、検証が同じ指摘をもう一度出したときだけ起こす。上限で `blocking` 指摘が出たときは、これまでどおり知らせる。
 - **外部 push による自動リセット:** その PR で worker が実行中でないときに、precheck が `last_worker_head_sha` と違う `head_sha` を見つけたら、`quiet_minutes` 中であっても全カウント・`limit_notified`・`last_worker_head_sha` を自動でリセットする。コメントだけではリセットしない。
 - **手動リセット:**
 
@@ -126,7 +126,7 @@ verifier の証跡 Artifact は書き換えない。指摘ごとの判断結果�
 `severity` は、`record-triage` がその PR と `target_sha` の証跡 Artifact から調べる。だから worker が指摘の重さを書き換えることはできない。同じ指摘が両方の重さで載っていれば `blocking` とみなす。
 
 - **`blocking` 指摘:** `precheck.py` で抑制するのは、`actor: "owner"` かつ `disposition` が `wontfix` または `false_positive` の行だけ。`blocking` か重さの分からない指摘に、worker はこの 2 つを記録できず、`needs_human` を記録して Needs you でオーナーに確認する。`suggestion` としての行は、同じ指摘があとで `blocking` として出てきたときには抑制しない。
-- **`suggestion` 指摘:** worker は `fixed`、`wontfix`、`false_positive`、`needs_human` のどれも、オーナーの承認なしに記録できる。worker でもオーナーでも、どれかを記録したら、その指摘が同じ PR で worker を起こすことはもうない。`needs_human` の質問に「直す」と答えると、エージェントがその指摘のための worker を始める。
+- **`suggestion` 指摘:** worker は `fixed`、`wontfix`、`false_positive`、`needs_human` のどれも、オーナーの承認なしに記録できる。worker でもオーナーでも、どれかを記録したら、その指摘が同じ PR で worker を起こすことはもうない。`needs_human` の質問に「直す」と答えると、エージェントがその指摘のための worker を始める。この worker の push は外部からの push とみなすので、ラウンドの回数はリセットされる。
 - **`not_triaged`:** worker が `suggestion` を見る前に [ラウンド上限](#ラウンド上限) に達したとき、precheck が `actor: "precheck"` で書く。判断済みには数えない。
 
 不正・偽造された行は警告を出して飛ばすため、指摘を誤って抑制しない。
@@ -144,7 +144,7 @@ python3 scripts/crazy-diamond/state.py --home . list-triage \
 
 `--fingerprint` の代わりに `--file <path> --summary <text>`（任意で `--skill <name>`）を渡すと、指摘のフィールドから fingerprint を計算する。
 
-`publish_pr_artifact: true` のとき、`record-triage` は先に `state.lock` 下で `verifier-triage.jsonl` へ追記して該当 `(repo, pr_number)` の全有効エントリを読み、ロックを外してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-triage` を `gh api` で呼び出し、新しい順の Markdown 表（`Recorded At | Finding | Severity | Disposition | Actor | Commit | Reason | Target SHA`）を公開する。`verifier_artifacts_dir` が設定されている場合、`Finding` 列は同じ `(repo, pr_number)` の有効な `schema_version: 1` 証跡 JSON から `` `file:line` — summary ``（`line` なしは `` `file` — summary ``）を自動解決し、`(target_sha, fingerprint)` 一致を優先して見つからない場合（未設定・削除済み・破損・シンボリックリンク逸脱等）は `` `fingerprint` `` にフォールバックする。`commit_oid` は `commit_sha` が 40 桁 hex ならそれ、なければ `target_sha` が 40 桁 hex ならそれを使い、どちらも違えば省略する。公開に失敗しても JSONL は壊さず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。precheck も `not_triaged` を記録したときに同じ表を公開する。こちらは 10 秒で打ち切り、失敗しても警告を出すだけ。
+`publish_pr_artifact: true` のとき、`record-triage` は先に `state.lock` 下で `verifier-triage.jsonl` へ追記して該当 `(repo, pr_number)` の全有効エントリを読み、ロックを外してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-triage` を `gh api` で呼び出し、新しい順の Markdown 表（`Recorded At | Finding | Severity | Disposition | Actor | Commit | Reason | Target SHA`）を公開する。`verifier_artifacts_dir` が設定されている場合、`Finding` 列は同じ `(repo, pr_number)` の有効な `schema_version: 1` 証跡 JSON から `` `file:line` — summary ``（`line` なしは `` `file` — summary ``）を自動解決し、`(target_sha, fingerprint)` 一致を優先して見つからない場合（未設定・削除済み・破損・シンボリックリンク逸脱等）は `` `fingerprint` `` にフォールバックする。`commit_oid` は `commit_sha` が 40 桁 hex ならそれ、なければ `target_sha` が 40 桁 hex ならそれを使い、どちらも違えば省略する。公開に失敗しても JSONL は壊さず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。precheck も `not_triaged` を記録したときに同じ表を公開する。こちらは 10 秒で打ち切る。失敗しても警告を出すだけで、その行は、次にその PR の指摘を何か記録したときに表に載る。
 
 ## worker のモデル設定
 
