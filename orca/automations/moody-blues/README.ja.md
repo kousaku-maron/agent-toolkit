@@ -50,7 +50,7 @@ orca/automations/moody-blues/install.sh ~/.orca/bots/<bot> --bot "<ボットの�
 | `max_parallel_workers` | `1` | 同時に動かす検証ワーカー数（`1` 以上） |
 | `state_dir` | `state/moody-blues` | ボットホームからの相対パスでの状態ディレクトリ |
 | `artifacts_dir` | `state/verifications` | ボットホームからの相対パスでの不変証跡 JSON 保存先 |
-| `publish_pr_artifact` | `false` | `true` にすると、`state.py write-artifact` が `## Verification History` サマリ表と展開表示の `## Previous Findings` 表を含む Markdown の `verification-report` を `gh api` で GitHub Pull Request Artifacts に公開する |
+| `publish_pr_artifact` | `false` | `true` にすると、`state.py write-artifact` が Markdown の `verification-report` を `gh api` で GitHub Pull Request Artifacts に公開する |
 | `worker_models` | 引き継ぎ | 任意の `default` 専用モデル上書き（`aerosmith` と同じ形式） |
 
 ### CI green 判定ルール
@@ -109,6 +109,24 @@ worker_models:
   "previous_sha": "0123456",
   "skills_run": ["interrogate"],
   "verdict": "fail",
+  "spec": {
+    "purpose": "Adds sign-in through an external account service.",
+    "flow": [
+      {"when": "The user comes back from the service", "what": "The app checks the one-time token and signs the user in."}
+    ],
+    "decisions": [
+      {
+        "id": "S1",
+        "topic": "How long a token works",
+        "value": "10 minutes",
+        "reason": "Twice the slowest sign-in measured",
+        "source": {"kind": "design", "ref": "Design page, section 2", "url": "https://example.com/design", "date": "2026-12-01"}
+      }
+    ]
+  },
+  "production_impact": "None yet: sign-in is behind a flag that is off.",
+  "checked": [{"by": "verifier", "text": "A token older than 10 minutes is refused"}],
+  "unchecked": ["Sign-in through the real service"],
   "findings": [
     {
       "id": "F1",
@@ -116,12 +134,31 @@ worker_models:
       "severity": "blocking",
       "file": "src/auth.py",
       "line": 88,
-      "summary": "Unverified token allows replay",
+      "summary": "A used token signs in again",
+      "situation": "Someone sends a token a second time within its 10 minutes.",
+      "impact": "Anyone who copies the link can sign in as that user.",
+      "decision_ids": ["S1"],
       "failure_path": "POST /callback with a reused nonce bypasses expiry check on line 88"
     }
   ]
 }
 ```
+
+`write-artifact` は、次の欄が欠けた証跡を拒否し、どの欄かを示す。
+
+| 欄 | 中身 |
+|---|---|
+| `spec.purpose` | PR が何をするか |
+| `spec.flow` | 始まりからすべての終わり方までの `{"when", "what"}`。`[]` でもよい |
+| `spec.decisions` | 動きを決める選択。それぞれ `id`、`topic`、`value`、`reason`、`source` を持つ。`[]` でもよい |
+| `source` | `kind`（`owner`、`design`、`external`、`ai`、`unknown` のどれか）と `ref`。`url` と `date`（`YYYY-MM-DD`）は任意 |
+| `production_impact` | 今の本番への影響 |
+| `checked` | `{"by", "text"}` の一覧。`by` は `verifier` か `pr_test`。スキルを流したら空にできない |
+| `unchecked` | 確かめていないこと。`[]` でもよい |
+| `findings[].situation`、`findings[].impact` | いつ起きるか、人から何が見えるか |
+| `findings[].decision_ids` | 指摘に関係する `spec.decisions` の `id`。`[]` でもよい |
+
+この検査は書き込みのときだけ行う。これらの欄なしで保存された証跡も、検証済みとして数え、前回の証跡として使い、履歴にも載せる。
 
 ### 初回 full と 2 回目以降の incremental 検証
 
@@ -134,6 +171,7 @@ worker_models:
   - rebase・force-push・shallow clone などで `previous_sha` がローカルにない、または `head_sha` の祖先ではない場合、ワーカーは `full` 検証へ安全にフォールバックし、`"review_mode": "full"` と `"previous_sha": null` で保存する。
   - `previous_sha` が `head_sha` の祖先である場合、ベースブランチのマージで混入した無関係な上流変更を除外するため、`<previous_sha>..<head_sha>` と PR 自身の変更ファイル（`git diff --name-only <base_sha>...<head_sha>`）の積集合を取り、非マージコミットの差分（例: `git log --no-merges -p <previous_sha>..<head_sha> -- <pr_files>`）を確認する。
   - 更新がクリーンなベースブランチマージのみで新しい PR 側の差分が実質ない場合、スキルの実行をスキップして `"skills_run": []`・`"verdict": "pass"`・`"findings": []`・`"review_mode": "incremental"`・`"previous_sha": "<previous_sha>"` で保存する。
+- `incremental` では、入力に `spec` か `production_impact` がなければ、`write-artifact` が `previous_sha` の証跡から写す。worker が書くのは、変わったときだけでよい。`"skills_run": []` のときは `checked` と `unchecked` も写すので、ベースブランチのマージだけのレポートでも仕様が消えない。前回の証跡にその欄がなければ、終了コード `1` でそう伝え、worker が書く。
 
 `review_mode` と `previous_sha` は `schema_version: 1` 証跡の任意フィールドである。入力 JSON と CLI フラグの両方で省略すると保存 JSON からも両キーを省略し、`crazy-diamond` との互換性を保つ。
 
@@ -212,7 +250,9 @@ python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUM
 
 `write-artifact` は `--input-file` または stdin から JSON を読み、正規化して原子的に保存し、最終 JSON を出力する。成功は `0`、既存ファイルありは `3`、検証・パス・IO エラーは `1`、使い方エラーは `2`。
 
-`publish_pr_artifact: true` のとき、`write-artifact` は先にローカル JSON を保存してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` を `gh api` で呼び出し、サマリ表・エスケープ済みの指摘表・同じ `(repo, pr_number)` の有効な検証証跡を並べた `## Verification History` サマリ表・過去 SHA の指摘を展開表示する `## Previous Findings` 表（過去指摘がない場合は省略）・折りたたみ可能な生 JSON を含む Markdown を公開する。公開に失敗してもローカル証跡は削除せず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。
+`publish_pr_artifact: true` のとき、`write-artifact` は先にローカル JSON を保存してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` を `gh api` で呼び出し、下に書くレポートを公開する。公開に失敗してもローカル証跡は削除せず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。
+
+レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、結果、仕様（何をするか、全体の流れ、決めごと。決めごとは `ai` と `unknown` を先に出す）、確かめたことと確かめていないこと、指摘（再現は折りたたむ）、その PR の過去の検証（過去の指摘は折りたたむ）を載せる。
 
 ## Automation を有効にする
 

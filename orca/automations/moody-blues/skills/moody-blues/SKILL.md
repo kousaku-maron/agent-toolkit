@@ -82,10 +82,11 @@ Every verification worker must obey all of these rules:
     1. Run `git cat-file -e <previous_sha>^{commit}` and `git merge-base --is-ancestor <previous_sha> <head_sha>` in the worktree.
     2. If either command fails (for example after a rebase, force-push, or shallow clone missing the commit), fall back to full verification (`base_sha...head_sha`) and save the artifact with `"review_mode": "full"` and `"previous_sha": null`.
     3. If `previous_sha` is an ancestor of `head_sha`, exclude unrelated upstream changes brought in by merging the base branch. Intersect `<previous_sha>..<head_sha>` with the PR's own changed files (`git diff --name-only <base_sha>...<head_sha>`) and inspect non-merge commit diffs (for example `git log --no-merges -p <previous_sha>..<head_sha> -- <pr_files>`).
-    4. If the update is only a clean base-branch merge with no meaningful new PR-side diff, skip running skills and record `"skills_run": []`, `"verdict": "pass"`, `"findings": []`, `"review_mode": "incremental"`, and `"previous_sha": "<previous_sha>"`.
+    4. If the update is only a clean base-branch merge with no meaningful new PR-side diff, skip running skills and record `"skills_run": []`, `"verdict": "pass"`, `"findings": []`, `"review_mode": "incremental"`, and `"previous_sha": "<previous_sha>"`. Leave out `spec`, `production_impact`, `checked`, and `unchecked`: `write-artifact` copies them from the artifact of `previous_sha`.
     5. Otherwise load and run every skill listed in `skills` (`interrogate`, `blast-radius`, `thermos`) focused on that incremental diff. You may read surrounding code for context, but focus on defects introduced by or fixes missed in the new diff instead of re-raising known issues in code unchanged since `previous_sha`.
 - Prove every `blocking` finding with a concrete `failure_path` (the exact code path, input, or execution trace that triggers the defect). Findings without a concrete `failure_path` are automatically demoted to `suggestion` when saved.
-- Write the verification result as a JSON object to a temporary file with this schema (`review_mode` and `previous_sha` are optional for backward compatibility with older artifacts):
+- Say what the PR does before what is wrong with it, as "Writing the report" says.
+- Write the verification result as a JSON object to a temporary file with this schema:
   ```json
   {
     "schema_version": 1,
@@ -95,7 +96,23 @@ Every verification worker must obey all of these rules:
     "review_mode": "incremental",
     "previous_sha": "<previous_sha>",
     "skills_run": ["interrogate"],
-    "verdict": "pass",
+    "verdict": "fail",
+    "spec": {
+      "purpose": "What this PR adds, and the words a first-time reader needs",
+      "flow": [{"when": "When it starts", "what": "What happens"}, {"when": "How it ends", "what": "Every way it can end"}],
+      "decisions": [
+        {
+          "id": "S1",
+          "topic": "How often it retries",
+          "value": "Every 6 hours, at most 4 times",
+          "reason": "One day split into 4",
+          "source": {"kind": "design", "ref": "Design page, section 3", "url": "https://example.com/design", "date": "2026-12-01"}
+        }
+      ]
+    },
+    "production_impact": "None yet: the job is off in every environment",
+    "checked": [{"by": "verifier", "text": "One failed call is retried 6 hours later"}],
+    "unchecked": ["A run against the real service"],
     "findings": [
       {
         "id": "F1",
@@ -103,7 +120,10 @@ Every verification worker must obey all of these rules:
         "severity": "blocking",
         "file": "path/to/file.py",
         "line": 120,
-        "summary": "Short description of the proven defect",
+        "summary": "The defect in the words of the spec; it is the finding's heading",
+        "situation": "When it happens, in the words of the spec",
+        "impact": "What users or the people who run it see",
+        "decision_ids": ["S1"],
         "failure_path": "Concrete trigger and code path that fails"
       }
     ]
@@ -113,12 +133,32 @@ Every verification worker must obey all of these rules:
   ```bash
   python3 <bot home>/scripts/moody-blues/state.py --home <bot home> write-artifact --input-file <file> [--review-mode <mode>] [--previous-sha <sha>]
   ```
-  `state.py write-artifact` demotes any `blocking` finding with an empty `failure_path` to `suggestion`, recomputes `verdict` mechanically (`"fail"` if at least one `blocking` finding remains, else `"pass"`), rejects overwrites for the same `(repo, pr_number, target_sha)` with exit code `3`, and prints the final normalized JSON.
+  `state.py write-artifact` exits `1` and names the field when a required one is missing or malformed; fix the JSON and run it again. It demotes any `blocking` finding with an empty `failure_path` to `suggestion`, recomputes `verdict` mechanically (`"fail"` if at least one `blocking` finding remains, else `"pass"`), rejects overwrites for the same `(repo, pr_number, target_sha)` with exit code `3`, and prints the final normalized JSON.
 
 After `write-artifact` succeeds (or exits `3` because an artifact for that `head_sha` already exists):
 
-- If the final normalized artifact has `"verdict": "fail"`: set the PR's item to Needs you with the proven blocking findings and the PR URL, asking how to proceed with the proven defects (`--status needs-you --ask '<one question>?' --option 'Fix them' --option 'Accept as-is'`).
+- If the final normalized artifact has `"verdict": "fail"`: set the PR's item to Needs you with the PR URL, `production_impact`, and each proven blocking finding's `summary`, `situation`, and `impact`, asking how to proceed with the proven defects (`--status needs-you --ask '<one question>?' --option 'Fix them' --option 'Accept as-is'`).
 - If the final normalized artifact has `"verdict": "pass"`: comment on the PR's item with the skills run, any `suggestion` findings, and the saved artifact path (`orca bot item comment <n> --text '...'`), then park it as Waiting, unless a question to the owner on it is still unanswered (see "Telling the owner").
+
+### Writing the report
+
+The owner reads the published report, often without having read the PR. Everything in it comes from the JSON above. Put this section in every worker's spec.
+
+- **`spec.purpose`** says what the PR adds in one to three sentences. Explain each term at its first use, here or where it appears.
+- **`spec.flow`** follows the behavior from its start to every way it can end, one row per step. A PR with no flow to tell (a rename, a doc fix) takes `[]`.
+- **`spec.decisions`** lists the choices that shape the behavior: a value, a limit, what happens on an error. A small PR may have none; write `[]` and do not hunt for some to fill it. For each number, `reason` says how it was derived ("14 days split into 8"), not only what it is.
+- **`source.kind`** says who decided:
+  - `owner`: only with a record of the owner deciding it (an item, a comment, a message). `ref` names the record and `date` is its date.
+  - `design`: a design document says so.
+  - `external`: another service, a law, or a contract imposes it, so the team cannot change it.
+  - `ai`: an agent chose it and no record shows that the owner agreed. A PR body or a code comment written by an agent is this, even when it reads like a decision.
+  - `unknown`: you looked and found no record. Write this, and in `ref` where you looked. Never guess a source or a reason.
+- **`production_impact`** says in a full sentence what the change and its defects do to production today: nothing yet because it is off, or who is affected.
+- **`checked`** and **`unchecked`** are in the words of the spec, not test names. `by` is `verifier` when you checked it, `pr_test` when only the PR's own tests cover it. When you only read the code, say so in `text`.
+- **Findings:** `summary`, `situation`, and `impact` are in the words of the spec, with no function or column names. Those go in `failure_path`, with the reproduction. When the problem was there before this PR, say so in `situation`. `decision_ids` names the decisions the finding is about.
+- **Incremental runs that ran skills:** start from the previous artifact (`python3 <bot home>/scripts/moody-blues/state.py --home <bot home> show-artifact <repo> <number> <previous_sha>`). When the new commits leave `spec` and `production_impact` as they were, leave those keys out and `write-artifact` copies them. When something changed, copy the whole value and edit only what changed. Always write `checked` and `unchecked` yourself: keep the earlier lines that the new commits do not touch, and drop or redo the rest.
+- When the previous artifact has no `spec`, `write-artifact` says so. Read the PR and write it, for a clean base merge too.
+- Write the text in the language the bot's own rules set. Do not paste secrets, tokens, or customer data into it.
 
 ## 4. Finish
 

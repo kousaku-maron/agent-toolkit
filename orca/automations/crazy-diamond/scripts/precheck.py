@@ -27,6 +27,7 @@ import sys
 import time
 
 import crazy_diamond
+import verifier_questions
 
 BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
@@ -370,11 +371,14 @@ def record_leftovers(cfg, state, artifacts, prs, leftovers, rounds_prs):
     return entries, list(changed.values())
 
 
-def publish_leftovers(cfg, entries, changed):
+def publish_leftovers(cfg, state, entries, changed):
     """Publishes the report of each PR record_leftovers wrote to. Call it once the state files are written: the
     Automation kills a precheck that runs too long, and a kill must not lose an event."""
-    for entry in changed if cfg.publish_pr_artifact else ():
-        crazy_diamond.publish_verification_triage(entries, entry, cfg.verifier_artifacts_dir,
+    if not changed or not cfg.publish_pr_artifact:
+        return
+    questions = verifier_questions.fold(verifier_questions.read_log(state.verifier_questions), entries)
+    for entry in changed:
+        crazy_diamond.publish_verification_triage(entries, questions, entry, cfg.verifier_artifacts_dir,
                                                   timeout=PUBLISH_TIMEOUT_SECONDS)
 
 
@@ -578,7 +582,7 @@ def run(cfg, state, home, agent=None):
     if not events and not startable:
         crazy_diamond.write_json(state.seen, seen)
         crazy_diamond.remove(state.pending)
-        publish_leftovers(cfg, triage_entries, changed_triage)
+        publish_leftovers(cfg, state, triage_entries, changed_triage)
         print("nothing to do")
         return 1
     queued_kinds = {k: [e["kind"] for e in r.get("events", [])] for k, r in queued.items()}
@@ -604,7 +608,7 @@ def run(cfg, state, home, agent=None):
                                    "workers": {"running": running, "queued": len(queued),
                                                "max": cfg.max_parallel_workers, "startable": startable}})
     crazy_diamond.write_json(state.seen, seen)  # after pending.json: a crash in between repeats events, never loses them
-    publish_leftovers(cfg, triage_entries, changed_triage)
+    publish_leftovers(cfg, state, triage_entries, changed_triage)
     print(f"pending: {len(events)} events, {startable} queued to start -> {state.pending}")
     return 0
 

@@ -23,7 +23,7 @@ Each kind of change has an action, set under `actions` in the config.
 | `conflict` | `merge_base` | A worker merges the base branch into the PR (merge, not rebase), runs the checks, and pushes. It then propagates the merge bottom-up into any open stacked PRs you authored, checking CI after each push. It aborts and reports when it hits a branch, a cycle, a hold, concurrent work, or a conflict that needs new code or a design decision |
 | `ci_failed` | `fix_ci` | A worker reads the failed logs, fixes the cause, pushes, and propagates to open stacked PRs when it pushes a commit. A failure the PR did not cause (an outage or a flaky test) is only reported |
 | `comment` | `triage_comments` | A worker fixes the small, clear requests, answers each comment as [Replies](#replies) sets (by default a draft in your pending review, and a thumbs-up for a comment that only agrees), and propagates to open stacked PRs when it pushes a commit |
-| `verifier` | `fix_verifier` | When `verifier_artifacts_dir` is configured and `<owner>__<repo>__<number>__<head_sha>.json` reports `schema_version: 1`, matching `repo`/`pr_number`/`target_sha`, and at least one finding left to handle, one worker gets all of them. A finding is left to handle when it is an unsuppressed `severity: "blocking"` finding with a non-empty `failure_path` under `verdict: "fail"`, or a `severity: "suggestion"` finding nobody has triaged yet, under either verdict. The worker fixes the blocking findings, and decides each suggestion itself: fix it, decline it, or ask you. It runs checks, pushes once without force-push or PR comments, records each disposition in `verifier-triage.jsonl`, and propagates to open stacked PRs when it pushes a commit. Findings that need your decision are recorded as `needs_human` and reported on Needs you |
+| `verifier` | `fix_verifier` | When `verifier_artifacts_dir` is configured and `<owner>__<repo>__<number>__<head_sha>.json` reports `schema_version: 1`, matching `repo`/`pr_number`/`target_sha`, and at least one finding left to handle, one worker gets all of them. A finding is left to handle when it is an unsuppressed `severity: "blocking"` finding with a non-empty `failure_path` under `verdict: "fail"`, or a `severity: "suggestion"` finding nobody has triaged yet, under either verdict. The worker fixes the blocking findings, and decides each suggestion itself: fix it, decline it, or ask you. It runs checks, pushes once without force-push or PR comments, records each disposition in `verifier-triage.jsonl`, and propagates to open stacked PRs when it pushes a commit. Findings that need your decision become a [question](#questions-to-the-owner) on Needs you |
 
 Any of `merge_base`, `fix_ci`, `triage_comments`, and `fix_verifier` works for any kind. Two more values:
 
@@ -125,8 +125,8 @@ Each entry records `severity` (`blocking`, `suggestion`, or `null` when the arti
 
 `record-triage` looks `severity` up in the verifier artifact for the PR and `target_sha`, so a worker cannot relabel a finding. A finding that is there as both counts as `blocking`.
 
-- **Blocking findings:** Only entries with `actor: "owner"` and `disposition` of `wontfix` or `false_positive` suppress one in `precheck.py`. Workers cannot record those two for a blocking finding or one of unknown severity; they record `needs_human` and ask the owner on Needs you. An entry about a suggestion never suppresses the same finding once it comes back as blocking.
-- **Suggestions:** A worker may record any of `fixed`, `wontfix`, `false_positive`, and `needs_human` without your approval. After any of them, by a worker or by you, the suggestion never wakes a worker on that PR again. When you answer a `needs_human` question with "fix it", the agent starts a worker for it. That worker's push counts as an external one, so it resets the round counts.
+- **Blocking findings:** Only entries with `actor: "owner"` and `disposition` of `wontfix` or `false_positive` suppress one in `precheck.py`. Workers cannot record those two for a blocking finding or one of unknown severity; they [ask you](#questions-to-the-owner). An entry about a suggestion never suppresses the same finding once it comes back as blocking.
+- **Suggestions:** A worker may fix or decline one, or ask you, without your approval. After any record but `not_triaged`, by a worker or by you, the suggestion never wakes a worker on that PR again. When you answer a question with a change to make, the agent starts a worker for it. That worker's push counts as an external one, so it resets the round counts.
 - **`not_triaged`:** The precheck writes this, as `actor: "precheck"`, when a [round limit](#round-limits) was reached before a worker looked at a suggestion. It does not count as triaged.
 
 Invalid or forged lines are warned and skipped so they never suppress findings.
@@ -144,7 +144,33 @@ python3 scripts/crazy-diamond/state.py --home . list-triage \
 
 You can pass `--file <path> --summary <text>` (with optional `--skill <name>`) instead of `--fingerprint` to compute the fingerprint from the finding fields.
 
-When `publish_pr_artifact: true`, `record-triage` appends to `verifier-triage.jsonl` under `state.lock` first, reads all valid entries for that `(repo, pr_number)`, releases the lock, and then publishes a newest-first Markdown table (`Recorded At | Finding | Severity | Disposition | Actor | Commit | Reason | Target SHA`) to `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-triage` via `orca/lib/pr_artifact.py` and `gh api`. When `verifier_artifacts_dir` is set, the `Finding` column resolves `` `file:line` — summary `` (or `` `file` — summary `` when `line` is absent) from valid `schema_version: 1` artifacts for the same `(repo, pr_number)`, preferring exact `(target_sha, fingerprint)` matches and falling back to `fingerprint` when no source artifact is found (including missing, corrupt, or symlinked files). `commit_oid` uses `commit_sha` if it is 40 hex characters, otherwise `target_sha` if it is 40 hex characters, and is omitted otherwise. Publishing never alters the JSONL log. On success the output JSON adds `"pr_artifact_published": true`. On failure it warns on stderr, adds `"pr_artifact_published": false` and `"pr_artifact_error"`, and still exits `0`. When `false`, `gh` is not called. The precheck publishes the same table when it records `not_triaged` entries, with a 10-second timeout. When that fails it only warns, and the rows appear the next time something is recorded for the PR.
+### Questions to the owner
+
+A worker does not decide a finding that needs your call. It asks, and one question can cover several findings. Questions go in the append-only log `state/crazy-diamond/verifier-questions.jsonl`, with ids `Q1`, `Q2`, and so on for each PR.
+
+- **`record-round`:** The worker records its whole round once: `questions`, `records` (`fixed`, `wontfix`, or `false_positive`), and `not_landed` (fixes whose push failed). It refuses the round and writes nothing when a finding is left out or appears twice, when a question lacks a required field, has fewer than two options, or does not recommend exactly one, when the visible part of a question is longer than 2,000 characters, or when the PR would have more than four open questions. Each finding of a question gets a `needs_human` record. `--dry-run` prints the text you would see and records nothing.
+- **`needs-you`:** Writes the text of the PR's open questions to a file and prints the `--comment-file`, `--ask`, `--option`, and `--recommended` arguments for `orca bot item set`. The text shows the question, examples, the impact today, the options, and the recommendation. The rules behind them, who decided each one, and the technical details are folded below, and left out when the text would pass Orca's limit of 8,000 characters.
+- **`answer-question`:** Records your answer. With `--disposition wontfix` or `false_positive`, it also records that as your decision for every finding of the question.
+- **`list-questions`:** Prints each question with its state: `open`, `answered`, or `settled` (no answer needed, because each finding was asked again or decided another way).
+
+`record-triage` refuses `needs_human`, because a finding waits for you only through a question.
+
+```bash
+python3 scripts/crazy-diamond/state.py --home . record-round \
+  --repo example-org/example-app --pr 42 --target-sha abc123 --input-file round.json --dry-run
+
+python3 scripts/crazy-diamond/state.py --home . needs-you \
+  --repo example-org/example-app --pr 42 --comment-file question.md
+
+python3 scripts/crazy-diamond/state.py --home . answer-question \
+  --repo example-org/example-app --pr 42 --question Q1 --option B
+```
+
+The fields of a question are in `skills/crazy-diamond/SKILL.md`, under "Asking the owner".
+
+### The published report
+
+When `publish_pr_artifact: true`, `record-round`, `answer-question`, and `record-triage` append to the logs under `state.lock` first, release the lock, and then publish a report to `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-triage` via `orca/lib/pr_artifact.py` and `gh api`. The report is in Japanese (`orca/lib/verification_text.py`). In order, it shows the open questions, the answered ones with what you decided, the latest decision on each finding, and every record, newest first, folded. A `needs_human` record that belongs to no question is listed with the open questions, with its reason. When `verifier_artifacts_dir` is set, each finding shows its summary and `` `file:line` `` from valid `schema_version: 1` artifacts for the same `(repo, pr_number)`, preferring exact `(target_sha, fingerprint)` matches and falling back to the bare fingerprint when no source artifact is found (including missing, corrupt, or symlinked files). `commit_oid` uses `commit_sha` if it is 40 hex characters, otherwise `target_sha` if it is 40 hex characters, and is omitted otherwise. Publishing never alters the JSONL log. On success the output JSON adds `"pr_artifact_published": true`. On failure it warns on stderr, adds `"pr_artifact_published": false` and `"pr_artifact_error"`, and still exits `0`. When `false`, `gh` is not called. The precheck publishes the same report when it records `not_triaged` entries, with a 10-second timeout. When that fails it only warns, and the rows appear the next time something is recorded for the PR.
 
 ## Worker models
 
@@ -219,7 +245,7 @@ Edit `<bot home>/config/automations/crazy-diamond.yaml`. The comments in `config
 | `replies` | drafts only | Which comments count, and how a worker answers them. See [Replies](#replies) |
 | `actions` | as in [Actions](#actions) | The action for each kind of change |
 | `verifier_artifacts_dir` | unset (disabled) | Optional directory relative to the bot's home (for example `state/verifications`) holding verifier artifact JSON files (`<owner>__<repo>__<number>__<head_sha>.json`) |
-| `publish_pr_artifact` | `false` | When `true`, `state.py record-triage` and the precheck (for `not_triaged` entries) publish a Markdown `verification-triage` table to GitHub Pull Request Artifacts via `gh api` |
+| `publish_pr_artifact` | `false` | When `true`, `state.py record-round`, `answer-question`, `record-triage`, and the precheck (for `not_triaged` entries) publish a Markdown `verification-triage` report to GitHub Pull Request Artifacts via `gh api` |
 | `round_limits` | `10 / 10 / 5 / 10 / 2 / 20` | Max worker pushes per PR before notifying you on the PR's item. See [Round limits](#round-limits) |
 | `worker_models` | inherit | Optional model and effort overrides for workers, automation-wide or per event kind. See [Worker models](#worker-models) |
 | `max_parallel_workers` | 2 | Workers running at once |
@@ -340,8 +366,9 @@ All in `state/crazy-diamond/`.
 | `pending.json` | the precheck | The events of one run, waiting for the agent |
 | `processing.json` | `state.py claim` | The events the agent is working on |
 | `stop.json` | the precheck | Why it stopped, and whether the agent told you |
-| `verifier-triage.jsonl` | `state.py record-triage`; the precheck adds `not_triaged` entries | Append-only verifier finding dispositions; owner-approved `wontfix` and `false_positive` entries suppress matching blocking findings, and any entry but `not_triaged` stops a suggestion, in `precheck.py` |
-| `state.lock` | `state.py` and the precheck | A lock that serializes updates to `workers.json`, `holds.json`, `rounds.json`, and `verifier-triage.jsonl` |
+| `verifier-questions.jsonl` | `state.py record-round` and `answer-question` | Append-only questions to the owner and their answers |
+| `verifier-triage.jsonl` | `state.py record-round`, `answer-question`, and `record-triage`; the precheck adds `not_triaged` entries | Append-only verifier finding dispositions; owner-approved `wontfix` and `false_positive` entries suppress matching blocking findings, and any entry but `not_triaged` stops a suggestion, in `precheck.py` |
+| `state.lock` | `state.py` and the precheck | A lock that serializes updates to `workers.json`, `holds.json`, `rounds.json`, `verifier-questions.jsonl`, and `verifier-triage.jsonl` |
 
 When a worker finishes, run `python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N> --head-sha <ending head sha>` to record the outcome and free its slot (omit `--head-sha` only if the worker exited abnormally without reporting one).
 
