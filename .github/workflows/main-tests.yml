@@ -1,0 +1,41 @@
+name: main-tests
+
+# Runs every test on main after GitHub's Auto-merge merges a pull request.
+# GitHub merges once the required checks pass and starts no workflow for that
+# merge (.github/scripts/start-main-tests.sh says why), so this runs whenever a
+# workflow with a required check completes.
+on:
+  # It runs main's copy of this file and of the script, and checks out nothing
+  # of the pull request.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [check, security, orca-build, auto-merge]
+    types: [completed]
+
+permissions: {}
+
+# One at a time per head, so two completions of one pull request cannot both
+# start a run. GitHub keeps the newest waiting one, which is enough.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  start:
+    name: Start the tests on main
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # to list check.yml's runs and start one
+      contents: read # to check out the script and read main's head
+      pull-requests: read # to read whether Auto-merge merged it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: .github/scripts/start-main-tests.sh

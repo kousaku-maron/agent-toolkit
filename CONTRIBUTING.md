@@ -22,7 +22,7 @@ This runs the checks in `dev/`, the tests that span the repository in `dev/test-
 
 ## CI
 
-`.github/workflows/check.yml` runs the entry points split into shards: one job per shard runs `./dev/run-all.sh --shard <k>/<n>`. A push to `main` by a person and the daily run at 03:00 JST run every entry point on Ubuntu and on macOS, except the tests under `orca/`, which run only on Ubuntu because the bots run only on Linux. A pull request never runs macOS. It runs `dev/check-repo.sh` and only the tests of the components it changes on Ubuntu, and for some changes the same tests, but those under `orca/`, in a `bash:3.2` container on Ubuntu (`.github/scripts/run-bash32.sh`), so the Bash 3.2 that macOS ships runs them. `dev/select-tests.sh` decides:
+`.github/workflows/check.yml` runs the entry points split into shards: one job per shard runs `./dev/run-all.sh --shard <k>/<n>`. Each merge to `main` and the daily run at 03:00 JST run every entry point on Ubuntu and on macOS, except the tests under `orca/`, which run only on Ubuntu because the bots run only on Linux. A pull request never runs macOS. It runs `dev/check-repo.sh` and only the tests of the components it changes on Ubuntu, and for some changes the same tests, but those under `orca/`, in a `bash:3.2` container on Ubuntu (`.github/scripts/run-bash32.sh`), so the Bash 3.2 that macOS ships runs them. `dev/select-tests.sh` decides:
 
 | A pull request that changes | Runs | Bash 3.2 |
 |---|---|---|
@@ -49,9 +49,13 @@ This runs the checks in `dev/`, the tests that span the repository in `dev/test-
 - a name that is only in Markdown
 - a use through a symlink, or in a file whose name has a tab, a quote, or a backslash
 
-A test missed that way runs in the daily run. Do not count on the merge to run it: when Auto-merge merges a pull request, it uses `GITHUB_TOKEN`, and GitHub starts no push workflow for that. To see the reason for each picked test, run `./dev/select-tests.sh --branch --why`.
+A test missed that way runs on `main` after the merge, and in the daily run. To see the reason for each picked test, run `./dev/select-tests.sh --branch --why`.
 
-The Bash 3.2 jobs also run when the pull request changes a shell script outside `orca/`, a `.sh` file or one with a bash or sh shebang, wherever it is. They check Bash 3.2, not the BSD tools of macOS: a difference only those tools show fails on `main`. When the macOS tests fail on `main`, the `macos-alert` job opens the issue "macOS tests fail on main" (`.github/scripts/macos-alert.sh`), comments on it while they keep failing, and closes it when they pass.
+The Bash 3.2 jobs also run when the pull request changes a shell script outside `orca/`, a `.sh` file or one with a bash or sh shebang, wherever it is. They check Bash 3.2, not the BSD tools of macOS: a difference only those tools show fails on `main`.
+
+When a test job on `main` fails or does not finish, on Ubuntu or macOS, the `main-alert` job opens the issue "Tests fail on main" (`.github/scripts/main-alert.sh`), which names the jobs and links the run. It comments on the issue while they keep failing, and closes it when every job passes. A run of a commit that is no longer the head of `main` reports nothing.
+
+A macOS shard that never got a runner did not fail: GitHub often has no macOS runner free. When that is all that is wrong with a run, `main-alert` neither opens nor closes the issue. It opens the issue only when every macOS shard last ran, passed or failed, more than 3 days ago, or when none of the newest 100 runs on `main` ran them all. The issue then says when they last ran and links that run. `main-alert` reads this from the jobs of the runs, where such a shard has the `runner_id` 0. Its own job fails when it cannot read them.
 
 `dev/select-tests.sh` gives each kind of job one shard per budget of cost, up to 10 shards on Ubuntu, 2 on macOS, and 3 for Bash 3.2. All 10 Ubuntu jobs start at once, each asks `dev/select-tests.sh --ubuntu-shard <k>` for its own shard, and a job past the shards the pull request needs runs nothing; only the macOS and Bash 3.2 jobs wait for the Select tests job. A job installs shellcheck only when its shard runs `dev/check-repo.sh` or `dev/test-check-repo.sh`. `cost_of` in `dev/run-all.sh` holds what each entry point costs and how many parts it splits into: `dev/test-check-repo.sh`, `overlays/pstack-out-of-tree/tests/test-pre-tool-use.sh`, `overlays/pstack-out-of-tree/tests/test-guardrail-runner.sh`, and the tests under `orca/` read `TEST_PART=<k>/<n>` and run only that part of their cases. `--shard` gives each part, costliest first, to the shard with the least cost so far. `check-repo (ubuntu-latest)`, the check the `main` ruleset requires, passes when every Ubuntu and Bash 3.2 shard passed. Nothing waits for macOS. Inside a job, the tests use every CPU: `dev/test-check-repo.sh` runs its cases at once, `dev/check-repo.sh` runs shellcheck four files at a time, and the tests under `orca/` run through `dev/lib/unittest_parallel.py`, one process per CPU.
 
@@ -66,3 +70,5 @@ The Bash 3.2 jobs also run when the pull request changes a shell script outside 
   - `github`: everything under `.github/`: the gate itself, CI, and the ruleset.
 
 A pull request with the `no-auto-merge` label is never auto-merged. Adding the label to one that already has Auto-merge on turns it off, and removing the label decides again. Create the label once in the repository's labels page before you use it.
+
+Auto-merge merges with `GITHUB_TOKEN`, and GitHub starts no push workflow for that. So `.github/workflows/main-tests.yml` runs each time a workflow with a required check completes on a pull request, waits up to 3 minutes for the merge, and starts `check.yml` on `main` (`.github/scripts/start-main-tests.sh`). It starts nothing when Auto-merge did not merge the pull request or when the head of `main` has a run already, and it fails when it cannot start the run. The other workflows that run on a push to `main`, `security.yml` and `orca-build.yml`, do not run after such a merge.

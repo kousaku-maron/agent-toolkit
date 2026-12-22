@@ -8,6 +8,8 @@ on:
   # fails within a day.
   schedule:
     - cron: "0 18 * * *"
+  # For .github/workflows/main-tests.yml, after an Auto-merge.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,13 +22,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # dev/select-tests.sh decides the entry points and the shards each kind of
-  # test job splits them into: a pull request runs the tests of the components
-  # it changes on ubuntu, and in the Bash 3.2 jobs when a changed file needs
-  # them. A push to main and the daily run run everything on ubuntu and on
-  # macOS. Neither macOS nor the Bash 3.2 jobs run orca/'s tests, whose bots
-  # run only on Linux. The macOS and Bash 3.2 jobs wait for this job; the
-  # ubuntu jobs each ask dev/select-tests.sh for their own shard instead.
+  # dev/select-tests.sh decides the entry points and the shards of each kind of
+  # test job; its header says what each event runs. The macOS and Bash 3.2 jobs
+  # wait for this job; the ubuntu jobs each ask dev/select-tests.sh for their
+  # own shard instead.
   select:
     name: Select tests
     runs-on: ubuntu-latest
@@ -86,8 +85,6 @@ jobs:
           # shellcheck disable=SC2086 # entry points hold no spaces
           ./dev/run-all.sh --shard "$SHARD" $TESTS
 
-  # macOS runs only for a push to main and the daily run, so a macOS runner
-  # never holds up a pull request; macos-alert reports its failures.
   test-macos:
     name: test (macos-latest, ${{ matrix.shard }})
     needs: select
@@ -156,19 +153,19 @@ jobs:
           [ "$TESTS" = success ] && [ "$SELECT" = success ] || exit 1
           [ "$BASH32" = success ] || { [ "$BASH32" = skipped ] && [ "$BASH32_SHARDS" = "[]" ]; }
 
-  # A macOS failure on main opens an issue, and the next pass closes it.
-  macos-alert:
-    name: macOS alert
-    needs: test-macos
-    if: always() && github.event_name != 'pull_request'
+  main-alert:
+    name: main alert
+    needs: [select, test-ubuntu, test-macos]
+    if: always() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       issues: write # to open, comment on, and close the alert issue
+      actions: read # to read which macOS shards got a runner, in this run and earlier ones
     # Runs one at a time, so two failing runs cannot both open an issue.
     concurrency:
-      group: macos-alert
+      group: main-alert
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -178,7 +175,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          RESULT: ${{ needs.test-macos.result }}
+          RESULTS: select=${{ needs.select.result }} test-ubuntu=${{ needs.test-ubuntu.result }} test-macos=${{ needs.test-macos.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
-        run: .github/scripts/macos-alert.sh
+        run: .github/scripts/main-alert.sh
