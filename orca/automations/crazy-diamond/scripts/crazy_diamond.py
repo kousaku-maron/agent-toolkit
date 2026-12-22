@@ -1106,6 +1106,29 @@ def render_verification_triage_markdown(repo, pr_number, entries, finding_labels
     return "\n".join(lines)
 
 
+def publish_verification_triage(entries, entry, artifacts_dir, timeout=30):
+    """Publishes the report of entry's PR out of entries. Returns None, or the error it warned about."""
+    markdown = render_verification_triage_markdown(
+        entry["repo"],
+        entry["pr_number"],
+        entries,
+        finding_labels=index_verifier_finding_labels(artifacts_dir, entry["repo"], entry["pr_number"]),
+    )
+    try:
+        publish_pr_artifact(
+            entry["repo"],
+            entry["pr_number"],
+            PR_ARTIFACT_IDENTIFIER,
+            markdown,
+            commit_oid=select_triage_commit_oid(entry),
+            timeout=timeout,
+        )
+    except PrArtifactError as e:
+        print(f"warning: failed to publish PR artifact: {e}", file=sys.stderr)
+        return str(e)
+    return None
+
+
 def suppressed_verifier_fingerprints(entries):
     """Returns {(repo, pr_number, fingerprint)} for owner-approved suppressing triage entries."""
     return {
@@ -1128,18 +1151,18 @@ def filter_suppressed_blocking(pr, detail, suppressed):
     return dict(detail, blocking=remaining)
 
 
-def load_verifier_artifact(artifacts_dir, artifacts_dir_rel, pr):
-    """Loads and validates the verifier artifact for pr's current head_sha, or returns None."""
-    if "/" not in pr.repo:
+def read_verifier_artifact(artifacts_dir, repo, number, sha):
+    """Reads the verifier artifact of that commit. Returns its file name, verdict, and blocking findings, or None."""
+    if "/" not in repo:
         return None
-    owner, repo_name = pr.repo.split("/", 1)
+    owner, repo_name = repo.split("/", 1)
     if (not _safe_path_part(owner) or not _safe_path_part(repo_name)
-            or not _safe_path_part(pr.head_sha)
-            or isinstance(pr.number, bool) or not isinstance(pr.number, int) or pr.number < 1):
-        print(f"warning: skipping verifier artifact lookup with unsafe PR identifier: {pr.key}@{pr.head_sha}",
+            or not _safe_path_part(sha)
+            or isinstance(number, bool) or not isinstance(number, int) or number < 1):
+        print(f"warning: skipping verifier artifact lookup with unsafe PR identifier: {repo}#{number}@{sha}",
               file=sys.stderr)
         return None
-    filename = f"{owner}__{repo_name}__{pr.number}__{pr.head_sha}.json"
+    filename = f"{owner}__{repo_name}__{number}__{sha}.json"
     candidate = os.path.join(artifacts_dir, filename)
     if not os.path.lexists(candidate):
         return None
@@ -1166,9 +1189,9 @@ def load_verifier_artifact(artifacts_dir, artifacts_dir_rel, pr):
               file=sys.stderr)
         return None
     pr_number = data.get("pr_number")
-    if (data.get("repo") != pr.repo
-            or isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number != pr.number
-            or data.get("target_sha") != pr.head_sha):
+    if (data.get("repo") != repo
+            or isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number != number
+            or data.get("target_sha") != sha):
         print(f"warning: ignoring verifier artifact {filename}: repo/pr_number/target_sha mismatch",
               file=sys.stderr)
         return None
@@ -1200,10 +1223,19 @@ def load_verifier_artifact(artifacts_dir, artifacts_dir_rel, pr):
     ]
     if not blocking:
         return None
+    return filename, verdict, blocking
+
+
+def load_verifier_artifact(artifacts_dir, artifacts_dir_rel, pr):
+    """Returns the verifier event detail of the artifact for pr's current head_sha, or None."""
+    found = read_verifier_artifact(artifacts_dir, pr.repo, pr.number, pr.head_sha)
+    if found is None:
+        return None
+    filename, verdict, blocking = found
     return {
         "sha": pr.head_sha,
         "artifact": os.path.join(artifacts_dir_rel, filename),
-        "verdict": "fail",
+        "verdict": verdict,
         "blocking": blocking,
     }
 
