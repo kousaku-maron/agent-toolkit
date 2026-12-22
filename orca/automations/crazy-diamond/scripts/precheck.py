@@ -398,7 +398,7 @@ def run(cfg, state, home, agent=None):
         print("busy: a run is in progress or about to start")
         return 1
     try:
-        crazy_diamond.resolve_worker_launch(cfg, home, (), agent=agent)
+        crazy_diamond.resolve_worker_launch(cfg, home, (), agent=agent, check_quota=False)
     except crazy_diamond.ConfigError as e:
         raise Stop("config", str(e)) from None
     now = crazy_diamond.utcnow()

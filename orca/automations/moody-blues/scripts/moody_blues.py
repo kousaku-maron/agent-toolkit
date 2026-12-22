@@ -456,7 +456,7 @@ def parse_config(data, home):
     )
 
 
-def resolve_worker_launch(cfg, bot_home, agent=None):
+def resolve_worker_launch(cfg, bot_home, agent=None, check_quota=True):
     """Returns worker_model and worker_start_args for a worker launch, or {} when no agent is known."""
     if agent is None and not os.path.lexists(os.path.join(bot_home, BOT_JSON_REL)):
         return {}
@@ -468,6 +468,7 @@ def resolve_worker_launch(cfg, bot_home, agent=None):
             bot_home=bot_home,
             bots_root=os.environ.get("ORCA_BOTS_ROOT") or None,
             override=override,
+            check_quota=check_quota,
         )
     except WorkerModelError as e:
         raise ConfigError(str(e)) from None

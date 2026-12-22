@@ -85,7 +85,7 @@ class WorkerModelFixtureTest(unittest.TestCase):
         os.chmod(script_path, 0o755)
         return script_path
 
-    def make_usage_agy(self, groups, *, status="SUCCESS", command_name="usage", marker=None, name="fake_agy.py"):
+    def make_usage_agy(self, groups, *, status="SUCCESS", command_name="usage", marker=None, delay=0, name="fake_agy.py"):
         payload = {
             "status": status,
             "command": {"name": command_name, "data": {"groups": groups}},
@@ -94,7 +94,7 @@ class WorkerModelFixtureTest(unittest.TestCase):
         if marker is not None:
             marker_line = f"open({marker!r}, 'a', encoding='utf-8').write('called\\n')\n"
         return self.make_fake_agy(
-            "import json, sys\n"
+            f"import json, sys, time\ntime.sleep({delay})\n"
             + marker_line
             + "assert sys.argv[1:] == ['usage', '--json'], sys.argv[1:]\n"
             + f"print({json.dumps(json.dumps(payload))})\n",
@@ -738,7 +738,6 @@ class QuotaFallbackCliTest(WorkerModelFixtureTest):
         bad_scripts = {
             "missing": os.path.join(self.root, "no-such-agy"),
             "nonzero": self.make_fake_agy("import sys; sys.exit(2)\n", name="agy_nonzero.py"),
-            "timeout": self.make_fake_agy("import time; time.sleep(7)\n", name="agy_timeout.py"),
             "bad_json": self.make_fake_agy("print('not json')\n", name="agy_bad_json.py"),
             "bad_status": self.make_usage_agy(self._groups(0, 0, 1, 1), status="ERROR", name="agy_bad_status.py"),
             "missing_primary": self.make_usage_agy([
@@ -760,6 +759,18 @@ class QuotaFallbackCliTest(WorkerModelFixtureTest):
                 name="agy_nan_fraction.py",
             ),
         }
+        no_gemini = "no remaining quota for 'Gemini Models'"
+        reasons = {
+            "missing": "No such file or directory",
+            "nonzero": "exit code 2",
+            "bad_json": "not the expected JSON",
+            "bad_status": "not the expected JSON",
+            "missing_primary": no_gemini,
+            "missing_fallback": "no remaining quota for 'Claude and GPT models'",
+            "bool_fraction": no_gemini,
+            "str_fraction": no_gemini,
+            "nan_fraction": no_gemini,
+        }
         for name, script in bad_scripts.items():
             with self.subTest(case=name):
                 res = self.run_cli(
@@ -769,6 +780,47 @@ class QuotaFallbackCliTest(WorkerModelFixtureTest):
                 data = json.loads(res.stdout)
                 self.assertEqual(data["model"], "gemini-helium-high", name)
                 self.assertNotIn("fallback_used", data, name)
+                self.assert_one_reason(res.stderr, reasons[name])
+
+    def assert_one_reason(self, stderr, reason):
+        self.assertEqual(len(stderr.splitlines()), 1, stderr)
+        self.assertTrue(stderr.startswith("worker_model: "), stderr)
+        self.assertIn(reason, stderr)
+
+    def test_switches_when_agy_answers_as_slowly_as_the_real_one(self):
+        self.write_global(
+            "antigravity:\n"
+            "  model: gemini-helium-high\n"
+            "  fallbacks: [claude-opus-5-5-high]\n"
+        )
+        slow_agy = self.make_usage_agy(self._groups(0.9, 0.02, 0.8, 0.8), delay=5.5)
+        res = self.run_cli("--home", self.bot_home, "--format", "shell", env_extra={AGY_CLI_ENV: slow_agy})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), "--agent antigravity --model claude-opus-5-5-high")
+        self.assertEqual(res.stderr, "")
+
+    def test_timeout_keeps_primary_and_says_why(self):
+        self.write_global(
+            "antigravity:\n"
+            "  model: gemini-helium-high\n"
+            "  fallbacks: [claude-opus-5-5-high]\n"
+        )
+        hanging_agy = self.make_usage_agy(self._groups(0, 0, 1, 1), delay=30)
+        res = subprocess.run(
+            [sys.executable, "-c",
+             "import sys, worker_model\n"
+             "worker_model.QUOTA_TIMEOUT_SECONDS = 0.2\n"
+             "sys.exit(worker_model.main(sys.argv[1:]))",
+             "--home", self.bot_home],
+            capture_output=True,
+            text=True,
+            env=dict(os.environ, HOME=self.fake_home, PYTHONPATH=LIB_DIR, PYTHONDONTWRITEBYTECODE="1",
+                     ORCA_BOTS_ROOT=self.bots_root, **{AGY_CLI_ENV: hanging_agy}),
+            timeout=20,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), "--agent antigravity --model gemini-helium-high")
+        self.assert_one_reason(res.stderr, "no answer within 0.2 seconds")
 
     def test_skips_missing_known_fallback_group_and_uses_next_candidate(self):
         self.write_global(

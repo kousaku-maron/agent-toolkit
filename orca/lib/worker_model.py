@@ -11,8 +11,9 @@ Resolution order (set-level replacement, never merging across layers):
   4. Agent only, with no model or effort
 
 For antigravity entries with `fallbacks`, quota is checked via `agy usage --json`
-unless `--no-quota-check` or `check_quota=False` is passed. Any quota-check failure
-fails open and keeps the primary model.
+unless `--no-quota-check` or `check_quota=False` is passed. One process reads it at most
+once, so resolving many workers waits at most QUOTA_TIMEOUT_SECONDS. When a quota cannot be
+read, the primary model stays and stderr says why.
 
 Python standard library only.
 """
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 from decimal import Decimal
+import functools
 import json
 import math
 import os
@@ -47,7 +49,8 @@ SOURCES = (OVERRIDE_SOURCE, BOT_SOURCE, GLOBAL_SOURCE, DEFAULT_SOURCE) = (
 )
 ANTIGRAVITY_AGENT = "antigravity"
 DEFAULT_MIN_REMAINING_PERCENT = 5
-QUOTA_TIMEOUT_SECONDS = 5
+# `agy usage --json` answers in 5 to 7 seconds, and the shortest Automation precheck may take 60 in all.
+QUOTA_TIMEOUT_SECONDS = 20
 AGY_CLI_ENV = "AGY_CLI_COMMAND"
 DEFAULT_AGY_CLI = "agy"
 ALLOWED_ENTRY_KEYS = ("model", "effort", "fallbacks", "min_remaining_percent")
@@ -59,6 +62,10 @@ _NUMERIC_STR_RE = re.compile(r"[0-9]+")
 
 
 class WorkerModelError(Exception):
+    pass
+
+
+class _QuotaUnreadable(Exception):
     pass
 
 
@@ -142,7 +149,22 @@ def _quota_group_for_model(model: str) -> Optional[str]:
     return None
 
 
+@functools.lru_cache(maxsize=None)
+def _warn_once(message: str) -> None:
+    print(f"worker_model: {message}", file=sys.stderr)
+
+
+@functools.lru_cache(maxsize=None)
 def _read_quota_groups() -> Optional[dict[str, Decimal]]:
+    """The lowest remaining percent of each quota group, or None after a warning. Read once per process."""
+    try:
+        return _parse_quota_groups(_run_agy_usage())
+    except _QuotaUnreadable as e:
+        _warn_once(f"cannot read the {ANTIGRAVITY_AGENT} quota ({e}); keeping the primary model")
+        return None
+
+
+def _run_agy_usage() -> str:
     cmd = os.environ.get(AGY_CLI_ENV) or DEFAULT_AGY_CLI
     try:
         proc = subprocess.run(
@@ -151,25 +173,32 @@ def _read_quota_groups() -> Optional[dict[str, Decimal]]:
             text=True,
             timeout=QUOTA_TIMEOUT_SECONDS,
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except subprocess.TimeoutExpired:
+        raise _QuotaUnreadable(f"no answer within {QUOTA_TIMEOUT_SECONDS} seconds") from None
+    except OSError as e:
+        raise _QuotaUnreadable(f"cannot run agy: {e.strerror}") from None
     if proc.returncode != 0:
-        return None
+        raise _QuotaUnreadable(f"agy usage ended with exit code {proc.returncode}")
+    return proc.stdout
+
+
+def _parse_quota_groups(text: str) -> dict[str, Decimal]:
+    unexpected = _QuotaUnreadable("the answer is not the expected JSON")
     try:
-        envelope = json.loads(proc.stdout)
+        envelope = json.loads(text)
     except ValueError:
-        return None
+        raise unexpected from None
     if not isinstance(envelope, dict) or envelope.get("status") != "SUCCESS":
-        return None
+        raise unexpected
     command = envelope.get("command")
     if not isinstance(command, dict) or command.get("name") != "usage":
-        return None
+        raise unexpected
     data = command.get("data")
     if not isinstance(data, dict):
-        return None
+        raise unexpected
     groups = data.get("groups")
     if not isinstance(groups, list):
-        return None
+        raise unexpected
 
     result: dict[str, Decimal] = {}
     for group in groups:
@@ -206,6 +235,7 @@ def _select_model_for_quota(spec: ModelSpec) -> tuple[str, bool, Optional[str]]:
         return spec.model, False, None
     primary_pct = groups.get(primary_group)
     if primary_pct is None:
+        _warn_once(f"agy usage gives no remaining quota for {primary_group!r}; keeping the primary model")
         return spec.model, False, None
     threshold = Decimal(
         spec.min_remaining_percent
@@ -221,6 +251,7 @@ def _select_model_for_quota(spec: ModelSpec) -> tuple[str, bool, Optional[str]]:
             return candidate, fallback_used, (spec.model if fallback_used else None)
         pct = groups.get(group)
         if pct is None:
+            _warn_once(f"agy usage gives no remaining quota for {group!r}; skipping its models")
             continue
         if pct >= threshold:
             fallback_used = candidate != spec.model

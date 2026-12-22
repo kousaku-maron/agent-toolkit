@@ -248,10 +248,11 @@ def bundle_view(ledger, bid):
             "run": b["run"], "pr": b["pr"], "tasks": tasks}
 
 
-def next_bundle(home, state, ledger, agent=None):
+def next_bundle(home, state, agent=None):
     """Marks the oldest queued bundle running and prints it; exit 1 when none is queued or no slot is free."""
     cfg = aerosmith.load_config(home)
     worker_launch = aerosmith.resolve_worker_launch(cfg, home, agent=agent)
+    ledger = aerosmith.read_ledger(state)  # after the resolve: agy takes seconds, and others write meanwhile
     limit = cfg.max_parallel_workers
     running, queued = (aerosmith.bundles(ledger, (aerosmith.RUNNING,)),
                        aerosmith.bundles(ledger, (aerosmith.QUEUED,)))
@@ -265,11 +266,11 @@ def next_bundle(home, state, ledger, agent=None):
     return emit(dict(bundle_view(ledger, bid), **worker_launch))
 
 
-def next_cmd(home, state, ledger, args):
+def next_cmd(home, state, args):
     agent, args = aerosmith.agent_arg(args)
     if args:
         return aerosmith.usage_exit(USAGE)
-    return next_bundle(home, state, ledger, agent=agent)
+    return next_bundle(home, state, agent=agent)
 
 
 def started(state, ledger, args):
@@ -382,7 +383,7 @@ def main(argv):
         return 0
     commands = {"label": lambda: label(home, state, ledger, args),
                 "route": lambda: route(home, state, ledger) if not args else aerosmith.usage_exit(USAGE),
-                "next": lambda: next_cmd(home, state, ledger, args),
+                "next": lambda: next_cmd(home, state, args),
                 "answer": lambda: answer(state, ledger, args),
                 "target": lambda: target(home, state, ledger, args),
                 "ask-target": lambda: ask_target(state, ledger, args),

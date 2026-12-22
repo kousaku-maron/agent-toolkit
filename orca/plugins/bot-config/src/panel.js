@@ -1675,6 +1675,7 @@ function renderModal(snapshot) {
                       {
                         className: 'field-select',
                         'aria-label': UI.minRemainingPercentLabel,
+                        'aria-describedby': 'min-remaining-percent-hint',
                         disabled: modal.saving,
                         value: fallbackState.threshold.value,
                         onChange: (event) => {
@@ -1695,6 +1696,13 @@ function renderModal(snapshot) {
                   )
                 : null,
             ),
+            fallbackState.threshold
+              ? el(
+                  'div',
+                  { id: 'min-remaining-percent-hint', className: 'field-hint' },
+                  UI.minRemainingPercentHint,
+                )
+              : null,
           )
         : null,
       modal.error

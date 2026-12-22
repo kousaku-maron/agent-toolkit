@@ -966,6 +966,55 @@ class WorkerModelsTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 
+    def use_antigravity(self):
+        """Gemini is at 2% of its weekly quota. The fake agy logs each call, and whether state.lock was free."""
+        self.write_bot_json({"agent": "antigravity"})
+        self.write_config(dict(base_config(), worker_models={"by_event": {
+            "ci_failed": {"antigravity": {"model": "gemini-neon-high", "fallbacks": ["claude-sonnet-5-5-high"]}},
+        }}))
+        self.write_bot_models("antigravity:\n  model: gemini-helium-high\n  fallbacks: [claude-opus-5-5-high]\n")
+        agy, log = os.path.join(self.bin, "agy"), os.path.join(self.home, "agy-calls")
+        groups = [{"name": "Gemini Models", "buckets": [{"remaining_fraction": 0.02}, {"remaining_fraction": 0.9}]},
+                  {"name": "Claude and GPT models", "buckets": [{"remaining_fraction": 0.8}]}]
+        answer = json.dumps({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": groups}}})
+        self.write_file(agy, f"""#!{sys.executable}
+import fcntl
+with open({os.path.join(self.state, "state.lock")!r}, "a") as lock, open({log!r}, "a") as log:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        log.write("free\\n")
+    except BlockingIOError:
+        log.write("held\\n")
+print({answer!r})
+""")
+        os.chmod(agy, 0o755)
+
+        def calls():
+            if not os.path.exists(log):
+                return []
+            with open(log) as f:
+                out = f.read().split()
+            os.unlink(log)
+            return out
+        return calls
+
+    def test_one_run_reads_the_antigravity_quota_once_and_never_under_the_lock(self):
+        agy_calls = self.use_antigravity()
+        self.assertEqual(self.precheck().returncode, 1)
+        self.assertEqual(agy_calls(), [], "an idle precheck runs every minute and starts no worker")
+
+        self.set_prs(pr_node(1, checks=[check("lint")]), pr_node(2, comments=[comment("C1")]),
+                     pr_node(3, mergeable="CONFLICTING"))
+        r = self.precheck()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(agy_calls(), ["free"])
+        models = {ev["kind"]: ev["worker_model"]["model"] for ev in self.route_all()}
+        self.assertEqual(models, {"ci_failed": "claude-sonnet-5-5-high", "comment": "claude-opus-5-5-high",
+                                  "conflict": "claude-opus-5-5-high"})
+
+        self.assertEqual(self.next_worker()["worker_model"]["primary_model"], "gemini-neon-high")
+        self.assertEqual(agy_calls(), ["free"])
+
     def test_single_event_same_override_unlisted_and_mixed_events(self):
         cfg = dict(base_config(), worker_models={
             "by_event": {
