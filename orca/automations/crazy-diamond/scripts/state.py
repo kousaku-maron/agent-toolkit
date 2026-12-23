@@ -59,9 +59,11 @@ import re
 import sys
 
 import crazy_diamond
+import record_fields
 import standing_triage
 import verification_text
 import verifier_questions
+import verifier_triage
 from verification_artifacts import list_pr_artifacts
 
 USAGE = __doc__.split("\n\n", 1)[1]
@@ -340,7 +342,7 @@ def verifier_config(home):
 def read_logs(state):
     """(the lines of verifier-questions.jsonl, the triage entries)."""
     return (verifier_questions.read_log(state.verifier_questions),
-            crazy_diamond.read_verifier_triage(state.verifier_triage))
+            verifier_triage.read_log(state.verifier_triage))
 
 
 def emit_published(state, output, publish_enabled, logs, written, verifier_artifacts_dir):
@@ -364,7 +366,7 @@ def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=Non
         if opts["--disposition"] == crazy_diamond.NEEDS_HUMAN:
             raise ValueError(f"--disposition {crazy_diamond.NEEDS_HUMAN} needs a question the owner can answer: "
                              f"use record-round with the finding in a question\n{RECORD_ROUND_USAGE}")
-        too_long = crazy_diamond.reason_too_long(opts["--reason"], "--reason", "--detail")
+        too_long = record_fields.too_long(opts["--reason"], "--reason", "--detail")
         if too_long:
             raise ValueError(too_long)
         pr_number = parse_pr_flag(opts["--pr"])
@@ -406,7 +408,7 @@ def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=Non
     }
     try:
         with crazy_diamond.locked(state):
-            recorded = crazy_diamond.append_verifier_triage(state.verifier_triage, entry)
+            recorded = verifier_triage.append_entry(state.verifier_triage, entry)
             logs = read_logs(state) if publish_enabled else None
     except crazy_diamond.TriageError as e:
         return crazy_diamond.usage_exit(f"invalid triage entry: {e}")
@@ -519,7 +521,7 @@ def answer_question(state, args, publish_enabled, verifier_artifacts_dir):
             answered = {**head, "type": verifier_questions.ANSWERED_LINE, "id": question["id"], "option": option,
                         "text": text.strip() if text else None, "actor": actor}
             answer = "; ".join(([labels[option]] if option is not None else []) + ([text] if text else []))
-            recorded = [crazy_diamond.validate_triage_entry({
+            recorded = [verifier_triage.validate_entry({
                 **head,
                 "target_sha": question["target_sha"],
                 "artifact": question["artifact"],
@@ -576,7 +578,7 @@ def list_log(cmd, args, read):
 
 def show(state):
     readers = {
-        "verifier_triage": crazy_diamond.read_verifier_triage,
+        "verifier_triage": verifier_triage.read_log,
         "verifier_questions": lambda _: verifier_questions.fold(*read_logs(state)),
     }
     data = {}
@@ -696,7 +698,7 @@ def main(argv):
     if cmd == "publish-triage":
         return publish_triage(state, args, *verifier_config(home))
     if cmd == "list-triage":
-        return list_log(cmd, args, lambda: crazy_diamond.read_verifier_triage(state.verifier_triage))
+        return list_log(cmd, args, lambda: verifier_triage.read_log(state.verifier_triage))
     if cmd == "list-questions":
         return list_log(cmd, args, lambda: verifier_questions.fold(*read_logs(state)))
     if cmd == "unreported-stop" and not args:

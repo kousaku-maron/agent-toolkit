@@ -11,8 +11,10 @@ import re
 
 import crazy_diamond
 import verification_text
+import verifier_triage
 from verification_artifacts import parse_iso_timestamp
 from crazy_diamond import NEEDS_HUMAN, NOT_TRIAGED, TriageError
+from record_fields import as_line, as_list, as_object, as_text, as_texts, too_long
 
 ASKED, ANSWERED_LINE = "asked", "answered"
 OPEN, ANSWERED, SETTLED = "open", "answered", "settled"
@@ -36,81 +38,44 @@ ID_RE = re.compile(r"Q[1-9][0-9]*")
 
 # ---------------------------------------------------------------- the shape of a question
 
-def _object(value, where, required, optional=()):
-    if not isinstance(value, dict):
-        raise TriageError(f"{where}: must be an object")
-    unknown = sorted(set(value) - set(required) - set(optional))
-    if unknown:
-        raise TriageError(f"{where}: unknown key(s): {', '.join(unknown)}")
-    missing = [key for key in required if key not in value]
-    if missing:
-        raise TriageError(f"{where}: missing key(s): {', '.join(missing)}")
-    return value
-
-
-def _list(value, where, least=0, most=None):
-    if not isinstance(value, list):
-        raise TriageError(f"{where}: must be a list")
-    if len(value) < least or (most is not None and len(value) > most):
-        raise TriageError(f"{where}: must have {least}{f' to {most}' if most else ' or more'} items, got {len(value)}")
-    return value
-
-
-def _text(value, where):
-    if not isinstance(value, str) or not value.strip():
-        raise TriageError(f"{where}: must be a non-empty string")
-    return value.strip()
-
-
-def _line(value, where):
-    text = _text(value, where)
-    if any(ch in text for ch in "\n\r\x00"):
-        raise TriageError(f"{where}: must be one line")
-    return text
-
-
-def _texts(value, where, least=0, most=None):
-    return [_text(item, f"{where}[{i}]") for i, item in enumerate(_list(value, where, least, most))]
-
-
 def _fingerprint(value, where):
-    fingerprint = _text(value, where).lower()
+    fingerprint = as_text(value, where).lower()
     if not crazy_diamond.FINGERPRINT_RE.fullmatch(fingerprint):
         raise TriageError(f"{where}: must be the fingerprint of a finding, got {value!r}")
     return fingerprint
 
 
 def _example(raw, where):
-    _object(raw, where, ("title", "steps", "findings"))
+    as_object(raw, where, ("title", "steps", "findings"))
     steps = []
-    for i, step in enumerate(_list(raw["steps"], f"{where}.steps", 1)):
-        _object(step, f"{where}.steps[{i}]", ("when", "what"))
-        steps.append({key: _text(step[key], f"{where}.steps[{i}].{key}") for key in ("when", "what")})
+    for i, step in enumerate(as_list(raw["steps"], f"{where}.steps", 1)):
+        as_object(step, f"{where}.steps[{i}]", ("when", "what"))
+        steps.append({key: as_text(step[key], f"{where}.steps[{i}].{key}") for key in ("when", "what")})
     return {
-        "title": _text(raw["title"], f"{where}.title"),
+        "title": as_text(raw["title"], f"{where}.title"),
         "steps": steps,
         "findings": [_fingerprint(fp, f"{where}.findings[{i}]")
-                     for i, fp in enumerate(_list(raw["findings"], f"{where}.findings"))],
+                     for i, fp in enumerate(as_list(raw["findings"], f"{where}.findings"))],
     }
 
 
 def _option(raw, where):
-    _object(raw, where, ("label", "recommended", "spec_after", "loses"))
-    label = _line(raw["label"], f"{where}.label")
+    as_object(raw, where, ("label", "recommended", "spec_after", "loses"))
+    label = as_line(raw["label"], f"{where}.label")
     if "|" in label:
         raise TriageError(f"{where}.label: must not contain '|', which Orca reads as the start of a hint")
     if not isinstance(raw["recommended"], bool):
         raise TriageError(f"{where}.recommended: must be true or false")
     return {"label": label, "recommended": raw["recommended"],
-            **{key: _text(raw[key], f"{where}.{key}") for key in ("spec_after", "loses")}}
+            **{key: as_text(raw[key], f"{where}.{key}") for key in ("spec_after", "loses")}}
 
 
 def _happens(raw, where):
-    _object(raw, where, ("basis", "text"))
+    as_object(raw, where, ("basis", "text"))
     if raw["basis"] not in verification_text.HAPPENS_BASES:
         raise TriageError(f"{where}.basis: must be one of {', '.join(verification_text.HAPPENS_BASES)}, "
                           f"got {raw['basis']!r}")
-    text = _line(raw["text"], f"{where}.text")
+    text = as_line(raw["text"], f"{where}.text")
     if len(text) > MAX_ASK:
         raise TriageError(f"{where}.text: must be under {MAX_ASK + 1} characters, got {len(text)}; put the rest in "
                           "background")
@@ -119,28 +84,28 @@ def _happens(raw, where):
 
 def parse_question(raw, where):
     """Checks one question on its own and returns it normalized, or raises TriageError."""
-    _object(raw, where, QUESTION_KEYS, QUESTION_OPTIONAL_KEYS)
+    as_object(raw, where, QUESTION_KEYS, QUESTION_OPTIONAL_KEYS)
     return {**_parse_saved_question({k: v for k, v in raw.items() if k != "happens"}, where),
             "happens": _happens(raw["happens"], f"{where}.happens")}
 
 
 def _parse_saved_question(raw, where):
-    _object(raw, where, SAVED_QUESTION_KEYS, QUESTION_OPTIONAL_KEYS)
-    ask = _line(raw["ask"], f"{where}.ask")
+    as_object(raw, where, SAVED_QUESTION_KEYS, QUESTION_OPTIONAL_KEYS)
+    ask = as_line(raw["ask"], f"{where}.ask")
     if not ask.endswith(("?", "\uff1f")):
         raise TriageError(f"{where}.ask: must end in a question mark")
     if len(ask) > MAX_ASK:
         raise TriageError(f"{where}.ask: must be under {MAX_ASK + 1} characters, got {len(ask)}")
 
     examples = [_example(e, f"{where}.examples[{i}]")
-                for i, e in enumerate(_list(raw["examples"], f"{where}.examples", 2))]
+                for i, e in enumerate(as_list(raw["examples"], f"{where}.examples", 2))]
     if examples[0]["findings"]:
         raise TriageError(f"{where}.examples[0].findings: must be empty; the first example is the normal behavior")
     if not any(e["findings"] for e in examples):
         raise TriageError(f"{where}.examples: at least one example after the first must name its findings")
 
     options = [_option(o, f"{where}.options[{i}]")
-               for i, o in enumerate(_list(raw["options"], f"{where}.options", 2, MAX_OPTIONS))]
+               for i, o in enumerate(as_list(raw["options"], f"{where}.options", 2, MAX_OPTIONS))]
     if sum(o["recommended"] for o in options) != 1:
         raise TriageError(f"{where}.options: exactly one must be recommended")
     if len({o["label"] for o in options}) != len(options):
@@ -149,15 +114,15 @@ def _parse_saved_question(raw, where):
     common_spec = raw.get("common_spec", "")
     question = {
         "ask": ask,
-        "premise": _texts(raw["premise"], f"{where}.premise", 1, 2),
-        "background": _texts(raw.get("background", []), f"{where}.background"),
-        "decision_ids": _texts(raw["decision_ids"], f"{where}.decision_ids"),
-        "changeable": _text(raw["changeable"], f"{where}.changeable"),
+        "premise": as_texts(raw["premise"], f"{where}.premise", 1, 2),
+        "background": as_texts(raw.get("background", []), f"{where}.background"),
+        "decision_ids": as_texts(raw["decision_ids"], f"{where}.decision_ids"),
+        "changeable": as_text(raw["changeable"], f"{where}.changeable"),
         "examples": examples,
-        "common_spec": common_spec if common_spec == "" else _text(common_spec, f"{where}.common_spec"),
+        "common_spec": common_spec if common_spec == "" else as_text(common_spec, f"{where}.common_spec"),
         "options": options,
-        "recommend_reason": _text(raw["recommend_reason"], f"{where}.recommend_reason"),
-        "details": _texts(raw.get("details", []), f"{where}.details"),
+        "recommend_reason": as_text(raw["recommend_reason"], f"{where}.recommend_reason"),
+        "details": as_texts(raw.get("details", []), f"{where}.details"),
     }
     for i in range(len(options)):
         length = len(verification_text.option_label(question, i))
@@ -196,7 +161,7 @@ def _parse_line(raw):
     if option is not None and (isinstance(option, bool) or not isinstance(option, int) or option < 0):
         raise TriageError(f"option must be null or the index of an option, got {option!r}")
     if text is not None:
-        _text(text, "text")
+        as_text(text, "text")
     actor = raw.get("actor", OWNER)
     if actor not in (OWNER, WORKER):
         raise TriageError(f"actor must be {OWNER} or {WORKER}, got {actor!r}")
@@ -292,7 +257,7 @@ def render_needs_you(artifacts_dir, repo, pr_number, questions):
 # ---------------------------------------------------------------- one worker's round
 
 def _record(raw, where):
-    _object(raw, where, ("fingerprint", "disposition", "reason"), ("commit_sha", "detail"))
+    as_object(raw, where, ("fingerprint", "disposition", "reason"), ("commit_sha", "detail"))
     disposition = raw["disposition"]
     if disposition not in RECORD_DISPOSITIONS:
         raise TriageError(f"{where}.disposition: must be one of {', '.join(RECORD_DISPOSITIONS)}, got {disposition!r}; "
@@ -324,15 +289,15 @@ def _check_coverage(used, labels, left):
 def plan_round(raw, artifacts_dir, repo, pr_number, target_sha, lines, entries):
     """Checks a worker's whole round against the artifact and the logs, and returns the lines to append to each,
     (questions, triage entries), or raises TriageError."""
-    _object(raw, "input", ("questions", "records"), ("not_landed",))
-    questions = [parse_question(q, f"questions[{i}]") for i, q in enumerate(_list(raw["questions"], "questions"))]
-    records = [_record(r, f"records[{i}]") for i, r in enumerate(_list(raw["records"], "records"))]
-    too_long = [problem for i, r in enumerate(records)
-                if (problem := crazy_diamond.reason_too_long(r["reason"], f"records[{i}].reason", "detail"))]
-    if too_long:
-        raise TriageError("\n".join(too_long))
+    as_object(raw, "input", ("questions", "records"), ("not_landed",))
+    questions = [parse_question(q, f"questions[{i}]") for i, q in enumerate(as_list(raw["questions"], "questions"))]
+    records = [_record(r, f"records[{i}]") for i, r in enumerate(as_list(raw["records"], "records"))]
+    long_reasons = [problem for i, r in enumerate(records)
+                    if (problem := too_long(r["reason"], f"records[{i}].reason", "detail"))]
+    if long_reasons:
+        raise TriageError("\n".join(long_reasons))
     not_landed = [_fingerprint(fp, f"not_landed[{i}]")
-                  for i, fp in enumerate(_list(raw.get("not_landed", []), "not_landed"))]
+                  for i, fp in enumerate(as_list(raw.get("not_landed", []), "not_landed"))]
 
     found = crazy_diamond.read_verifier_artifact(artifacts_dir, repo, pr_number, target_sha) if artifacts_dir else None
     if found is None:
@@ -373,7 +338,7 @@ def plan_round(raw, artifacts_dir, repo, pr_number, target_sha, lines, entries):
     new_entries = []
     for record in waiting + records:
         try:
-            new_entries.append(crazy_diamond.validate_triage_entry(
+            new_entries.append(verifier_triage.validate_entry(
                 {**head, **record, "severity": severity.get(record["fingerprint"]), "actor": "worker"}))
         except TriageError as e:
             raise TriageError(f"record of {record['fingerprint']}: {e}") from None
