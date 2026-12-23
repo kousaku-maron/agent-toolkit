@@ -98,6 +98,7 @@ class BotHome(unittest.TestCase):
         self.bin = os.path.join(self.home, "bin")
         os.makedirs(self.bin)
         os.symlink(os.path.join(HERE, "fake_gh.py"), os.path.join(self.bin, "gh"))
+        os.symlink(os.path.join(HERE, "fake_orca.py"), os.path.join(self.bin, "orca"))
         self.write_config(base_config())
         self.write_fixture({"viewer": "alice", "repos": [REPO, OTHER_REPO], "prs": [pr_node(1), pr_node(2)]})
         r = self.precheck()
@@ -119,7 +120,8 @@ class BotHome(unittest.TestCase):
 
     def run_script(self, name, *args, cwd=None, **env):
         env = {**os.environ, "PATH": self.bin + os.pathsep + os.environ["PATH"], "FAKE_GH_FIXTURE": self.fixture,
-               "FAKE_GH_LOG": self.log, **env}
+               "FAKE_GH_LOG": self.log, "FAKE_ORCA": os.path.join(self.home, "orca.json"),
+               "FAKE_ORCA_LOCK": os.path.join(self.state, "state.lock"), **env}
         cmd = ([os.path.join(SCRIPTS, name)] if name.endswith(".sh")
                else [sys.executable, os.path.join(SCRIPTS, name), "--home", self.home])
         return subprocess.run(cmd + list(args), capture_output=True, text=True, env=env, timeout=60, cwd=cwd)

@@ -77,8 +77,8 @@ class QuestionHome(base.BotHome):
             json.dump({**base.verifier_artifact(number=number, sha=sha, verdict=verdict, findings=items), **fields}, f)
         self.set_prs(*(pr_node(n, sha=sha) if n == number else pr_node(n) for n in (1, 2)))
 
-    def state_py(self, *args, code=0):
-        r = self.run_script("state.py", *args)
+    def state_py(self, *args, code=0, **options):
+        r = self.run_script("state.py", *args, **options)
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         return r
 
@@ -87,8 +87,9 @@ class QuestionHome(base.BotHome):
         return self.state_py("record-round", "--repo", REPO, "--pr", str(number), "--target-sha", sha,
                              "--input-file", path, *extra, code=code)
 
-    def answer(self, qid, *args, code=0):
-        return self.state_py("answer-question", "--repo", REPO, "--pr", "1", "--question", qid, *args, code=code)
+    def answer(self, qid, *args, code=0, **options):
+        return self.state_py("answer-question", "--repo", REPO, "--pr", "1", "--question", qid, *args, code=code,
+                             **options)
 
     def record_as_owner(self, summary, disposition, sha=SHA1):
         commit = ("--commit-sha", PUSHED) if disposition == "fixed" else ()

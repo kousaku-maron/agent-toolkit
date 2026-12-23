@@ -74,7 +74,8 @@ FULL_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 TRIAGE_SCHEMA_VERSION = 1
 NEEDS_HUMAN = "needs_human"  # state.py record-round's: the finding is in a question to the owner
 NOT_TRIAGED = "not_triaged"  # the precheck's: a round limit was reached before a worker looked at the suggestion
-SUPPRESSING_DISPOSITIONS = frozenset(("wontfix", "false_positive"))
+FOLLOW_UP = "follow_up"  # the owner's: another PR fixes the finding, and an Orca item holds the work
+SUPPRESSING_DISPOSITIONS = ("wontfix", "false_positive", FOLLOW_UP)
 PRECHECK = "precheck"
 BLOCKING, SUGGESTION = "blocking", "suggestion"
 FINGERPRINT_RE = re.compile(r"^[0-9a-f]{16,64}$")
@@ -786,7 +787,8 @@ def check_log_source(raw):
 
 
 def is_suppressing_triage_entry(entry):
-    """True when the owner declined the finding as a blocking one, or before its severity was known."""
+    """True when the owner declined the finding or sent it to another PR, as a blocking one or before its severity was
+    known."""
     return (entry.get("actor") == "owner" and entry.get("disposition") in SUPPRESSING_DISPOSITIONS
             and entry.get("severity") != SUGGESTION)
 
@@ -1032,8 +1034,8 @@ def finding_severity(artifacts_dir, repo, number, sha, fingerprint):
 
 
 def left_to_handle(repo, number, blocking, suggestions, triage_entries):
-    """The findings left after triage, (blocking, suggestions): blocking ones the owner did not decline, and
-    suggestions with no decision yet."""
+    """The findings left after triage, (blocking, suggestions): blocking ones the owner did not decline or
+    send to another PR, and suggestions with no decision yet."""
     suppressed = suppressed_verifier_fingerprints(triage_entries)
     triaged = triaged_verifier_fingerprints(triage_entries)
     return ([f for f in blocking if (repo, number, f["fingerprint"]) not in suppressed],

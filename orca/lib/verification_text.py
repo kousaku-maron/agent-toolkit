@@ -57,6 +57,7 @@ _VERDICT = {"pass": "合格", "fail": "不合格"}
 _DISPOSITION = {
     "fixed": "直した",
     "wontfix": "見送り",
+    "follow_up": "別の PR で直す",
     "false_positive": "誤検知",
     "not_triaged": "未確認",
 }
@@ -66,7 +67,7 @@ _WAITING = "オーナーの判断待ち"
 _UNRECORDED = "答えた後の記録がまだない"
 _MOOT = "聞く必要がなくなった"
 _NO_RECORD = "扱いの記録がない"
-_DECIDED = tuple(_DISPOSITION[key] for key in ("fixed", "wontfix", "false_positive"))
+_DECIDED = tuple(_DISPOSITION[key] for key in ("fixed", "wontfix", "follow_up", "false_positive"))
 _NOT_TRIAGED = _DISPOSITION["not_triaged"]
 # In the order the triage counts them.
 _STATES = (*_DECIDED, _WAITING, _UNRECORDED, _MOOT, _NOT_TRIAGED, _NO_RECORD)
@@ -471,7 +472,7 @@ def _answered_question(entry, questions):
 
 
 def _decider(entry, questions):
-    """(who decided a fixed, wontfix, or false_positive record, the same with the answer it follows)."""
+    """(who decided a record of one of _DECIDED, the same with the answer it follows)."""
     if entry["actor"] == "owner":
         return _OWNER, _OWNER
     question = _answered_question(entry, questions)
@@ -690,6 +691,8 @@ def render_verification_triage(repo, pr_number, title, entries, questions, label
         if fingerprint in decided:
             if entry.get("grounds"):
                 why, evidence = _grounds_lines(entry["grounds"])
+            if entry.get("item"):
+                why = [f"- **登録したアイテム**: {entry['item']['number']}「{_line(entry['item']['title'])}」"]
             what = f"{_bold(state)}（{_decider(entry, questions)[1]}{_commit(entry)}）。{_line(entry['reason'])}"
         elif state == _NOT_TRIAGED:
             what = f"{_bold(state)}。AI が指摘に対応できる回数の上限に先に達したので、AI はこの指摘をまだ見ていない。"

@@ -5,9 +5,11 @@ Python standard library only.
 from __future__ import annotations
 
 import decline_grounds
+import follow_up_item
 from crazy_diamond import (
     BLOCKING,
     FINGERPRINT_RE,
+    FOLLOW_UP,
     NEEDS_HUMAN,
     NOT_TRIAGED,
     PRECHECK,
@@ -21,7 +23,7 @@ from crazy_diamond import (
     safe_path_part,
 )
 
-DISPOSITIONS = ("fixed", NEEDS_HUMAN, "wontfix", "false_positive", NOT_TRIAGED)
+DISPOSITIONS = ("fixed", NEEDS_HUMAN, "wontfix", "false_positive", FOLLOW_UP, NOT_TRIAGED)
 ACTORS = ("worker", "owner", PRECHECK)
 REQUIRED_KEYS = (
     "schema_version",
@@ -73,6 +75,13 @@ def validate_entry(raw):
     if severity not in (BLOCKING, SUGGESTION, None):
         raise TriageError(f"severity must be {BLOCKING}, {SUGGESTION}, or null, got {severity!r}")
 
+    if disposition == FOLLOW_UP and actor != "owner":
+        raise TriageError(f"disposition {FOLLOW_UP!r} requires actor 'owner', got {actor!r}: only the owner can send a "
+                          "finding to another PR, so ask with a question that has it as an option")
+    item = raw.get("item")
+    if (disposition == FOLLOW_UP) != (item is not None):
+        raise TriageError(f"disposition {FOLLOW_UP!r} and an item only go together, got {disposition!r} and {item!r}")
+
     if disposition in SUPPRESSING_DISPOSITIONS and actor != "owner" and severity != SUGGESTION:
         raise TriageError(f"disposition {disposition!r} requires actor 'owner' unless the verifier artifact of "
                           f"target_sha has the finding as a suggestion, got {actor!r}")
@@ -106,6 +115,7 @@ def validate_entry(raw):
         "commit_sha": commit_sha,
         **({"detail": detail.strip()} if detail is not None else {}),
         **({"grounds": grounds} if grounds else {}),
+        **({"item": follow_up_item.parse_saved(item)} if item is not None else {}),
     }
 
 

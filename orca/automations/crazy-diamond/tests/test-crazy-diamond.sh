@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tests what orca/automations/crazy-diamond promises, against a fake gh
-# (tests/fake_gh.py), never the real GitHub: which changes on your PRs become
+# Tests what orca/automations/crazy-diamond promises, against a fake gh and a
+# fake orca (tests/fake_gh.py, tests/fake_orca.py), never the real ones: which changes on your PRs become
 # events, the baseline, closed PRs, its stops and exit codes, the busy rules,
-# state.py's worker slots, the Automation precheck wrapper, and install.sh.
+# state.py's worker slots, what a declined finding needs, the Automation precheck wrapper, and install.sh.
 #
 #   ./orca/automations/crazy-diamond/tests/test-crazy-diamond.sh
 

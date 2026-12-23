@@ -14,7 +14,7 @@ import decline_grounds
 import verification_text
 import verifier_triage
 from verification_artifacts import parse_iso_timestamp
-from crazy_diamond import NEEDS_HUMAN, NOT_TRIAGED, TriageError
+from crazy_diamond import FOLLOW_UP, NEEDS_HUMAN, NOT_TRIAGED, TriageError
 from record_fields import as_line, as_list, as_object, as_text, as_texts, too_long
 
 ASKED, ANSWERED_LINE = "asked", "answered"
@@ -260,6 +260,9 @@ def render_needs_you(artifacts_dir, repo, pr_number, questions):
 def _record(raw, where):
     as_object(raw, where, ("fingerprint", "disposition", "reason"), ("commit_sha", "detail", "grounds"))
     disposition = raw["disposition"]
+    if disposition == FOLLOW_UP:
+        raise TriageError(f"{where}.disposition: only the owner can send a finding to another PR: ask with a question "
+                          "that has it as an option")
     if disposition not in RECORD_DISPOSITIONS:
         raise TriageError(f"{where}.disposition: must be one of {', '.join(RECORD_DISPOSITIONS)}, got {disposition!r}; "
                           "a finding the owner must decide goes in a question")

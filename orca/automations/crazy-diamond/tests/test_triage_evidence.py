@@ -5,10 +5,17 @@ import copy
 import json
 import os
 import re
+import subprocess
+import sys
+from unittest import mock
 
 import test_crazy_diamond as base
 from test_crazy_diamond import NOT_WRONG, REPO
-from test_verifier_questions import CRASH, PUSHED, RENAME, SHA1, SHA2, SPLIT, QuestionHome, fp, record
+from test_verifier_questions import CRASH, PUSHED, RENAME, SHA1, SHA2, SHA3, SPLIT, QuestionHome, fp, question, record
+
+sys.path.insert(0, base.SCRIPTS)
+import crazy_diamond  # noqa: E402
+import follow_up_item  # noqa: E402
 
 SKILL = os.path.join(base.AUTOMATION, "skills", "crazy-diamond", "SKILL.md")
 OUTPUT = "10:00 合計 1,000 円\n  10:01 合計 900 円  \n10:02 合計 1,000 円\n10:03 合計 900 円\n"
@@ -50,9 +57,7 @@ class EvidenceHome(QuestionHome):
 
     def state_py(self, *args, code=0, **options):
         """A command run in the bot home, where a relative output_file is found."""
-        r = self.run_script("state.py", *args, **{"cwd": self.home, **options})
-        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
-        return r
+        return super().state_py(*args, code=code, **{"cwd": self.home, **options})
 
     def record_triage(self, summary, disposition, *args, actor="worker", reason="why", sha=SHA1, code=0, **options):
         return self.state_py("record-triage", "--repo", REPO, "--pr", "1", "--target-sha", sha, "--artifact", "a.json",
@@ -273,6 +278,159 @@ class GroundsTests(EvidenceHome):
             r = self.state_py("list-triage")
             self.assertEqual(json.loads(r.stdout), [])
             self.assertIn("skipping invalid verifier triage entry at line 1: grounds", r.stderr)
+
+
+class FollowUpTests(EvidenceHome):
+    """A finding the owner sends to another PR, and the Orca item that holds the work."""
+
+    TITLE = "空のカートの注文を、理由を出して断る"
+
+    def item(self, *summaries, number=7, event=None, **fields):
+        """Orca has this item, which names the findings in its description, or in a comment when event is given."""
+        text = " ".join(map(fp, summaries))
+        self.write_json("orca.json", {"items": {str(number): {
+            "item": {"number": number, "title": self.TITLE, "description": None if event else f"直し方。{text}",
+                     "doneMeans": "理由が出る", "status": "open", "closedAt": None,
+                     "links": [{"kind": "dispatch", "ref": "ctx_1"}, {"kind": "pr", "ref": f"{REPO}#12"}], **fields},
+            "events": [{"id": "e1", "kind": event, "data": {"text": text}}] if event else []}}})
+
+    def orca_calls(self):
+        path = os.path.join(self.home, "orca.json.log")
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(line) for line in f]
+
+    def ask(self, *found):
+        self.verify(SHA1, *found)
+        self.round([question(*(summary for summary, _ in found))])
+
+    def test_the_owner_sends_the_findings_of_a_question_to_another_pr(self):
+        self.ask((CRASH, "blocking"), (SPLIT, "suggestion"))
+        self.item(CRASH, SPLIT)
+        out = json.loads(self.answer("Q1", "--option", "B", "--answer", "別の PR で", "--disposition", "follow_up",
+                                     "--item", "7").stdout)
+        self.assertEqual([(e["fingerprint"], e["severity"], e["disposition"], e["actor"], e["item"])
+                          for e in out["records"]], [
+            (fp(CRASH), "blocking", "follow_up", "owner", {"number": 7, "title": self.TITLE}),
+            (fp(SPLIT), "suggestion", "follow_up", "owner", {"number": 7, "title": self.TITLE})])
+        self.assertEqual(self.orca_calls(), [["bot", "item", "show", "7", "--json"]])
+        body = self.body()
+        self.assertIn("指摘 2 件のうち、別の PR で直す 2 件（指摘1、指摘2）。どれもオーナーの判断。", body)
+        self.assertIn("- **指摘の今**: 指摘1 別の PR で直す、指摘2 別の PR で直す\n", body)
+        self.assertIn(f"## 指摘1. {CRASH}\n\n- **対応**: **別の PR で直す**（オーナーの判断）。Q1: B. 理由を画面に出す; 別の PR で\n"
+                      f"- **登録したアイテム**: 7「{self.TITLE}」\n", body)
+
+        # The owner has decided, so neither finding wakes a worker again or has to be in a round. Nothing asks Orca again.
+        self.write_json("orca.json", {"fail": {"exit": 1}})
+        self.verify(SHA2, (CRASH, "blocking"), (SPLIT, "suggestion"))
+        self.assertEqual(self.assert_quiet().stderr, "")
+        self.assertEqual(self.state_py("publish-triage", "--repo", REPO, "--pr", "1").stderr, "")
+        self.verify(SHA3, (CRASH, "blocking"), (RENAME, "suggestion"))
+        [ev] = self.events()
+        self.assertEqual([[f["summary"] for f in ev["detail"][k]] for k in ("blocking", "suggestions")], [[], [RENAME]])
+        self.round(records=[record(RENAME)], sha=SHA3)
+        self.assertEqual(len(self.orca_calls()), 1)
+
+    def test_record_triage_sends_one_finding_named_in_a_comment(self):
+        self.verify(SHA1, (CRASH, "blocking"))
+        self.item(CRASH, event="comment", title=" 注文を\n断る <b> ")
+        out = json.loads(self.record_triage(CRASH, "follow_up", "--item", "7", actor="owner", reason="次の PR で直す。").stdout)
+        self.assertEqual(out["item"], {"number": 7, "title": "注文を 断る <b>"})
+        self.assertIn("**別の PR で直す**（オーナーの判断）。次の PR で直す。\n- **登録したアイテム**: 7「注文を 断る <\u200bb>」\n", self.body())
+        self.verify(SHA2, (CRASH, "blocking"))
+        self.assert_quiet()
+
+    def test_without_a_real_open_item_of_its_own_nothing_is_recorded(self):
+        self.ask((CRASH, "blocking"), (SPLIT, "suggestion"))
+        before, published = self.logs(), len(self.reports())
+
+        def refused(message, **options):
+            alone = self.record_triage(CRASH, "follow_up", "--item", "7", actor="owner", code=2, **options)
+            answered = self.answer("Q1", "--option", "B", "--disposition", "follow_up", "--item", "7", code=2, **options)
+            for r in (alone, answered):
+                self.assertIn(message, r.stderr)
+            self.assertIn("nothing was recorded", answered.stderr)
+            self.assertEqual((self.logs(), len(self.reports())), (before, published))
+
+        refused("item 7 does not exist in Orca")
+        self.item(CRASH, SPLIT, closedAt=1798041647589)
+        refused("item 7 is closed")
+        self.item(CRASH, SPLIT, links=[{"kind": "pr", "ref": f"{REPO.upper()}#1"}])
+        refused(f"item 7 links {REPO}#1, so it is the PR's own item")
+        self.item(RENAME)
+        refused(f"item 7 does not name {fp(CRASH)}")
+        for fail, message in (({"exit": 1, "stderr": "no runtime"}, "could not be checked in Orca: exit 1 and no JSON. no runtime"),
+                              ({"exit": 0, "stdout": "[]"}, "could not be checked in Orca"),
+                              ({"exit": 1, "stdout": '{"ok": false, "error": {"code": "busy", "message": "try again"}}'},
+                               "could not be checked in Orca: try again"),
+                              ({"exit": 0, "stdout": '{"ok": true, "result": {"item": {"number": 7, "title": "x"}}}'},
+                               "its JSON has another shape")):
+            self.write_json("orca.json", {"fail": fail})
+            refused(message)
+        refused("the orca command is not on PATH", PATH=os.path.join(self.home, "nothing"))
+
+        # Every finding of the question has to be in the item, and a finding can go alone.
+        self.item(CRASH)
+        r = self.answer("Q1", "--option", "B", "--disposition", "follow_up", "--item", "7", code=2)
+        self.assertIn(f"item 7 does not name {fp(SPLIT)};", r.stderr)
+        self.assertEqual(self.logs(), before)
+        self.record_triage(CRASH, "follow_up", "--item", "7", actor="owner")
+
+    def test_an_orca_that_does_not_answer_is_no_item(self):
+        with mock.patch.dict(os.environ, PATH=self.bin), mock.patch.object(
+                follow_up_item.subprocess, "run", side_effect=subprocess.TimeoutExpired("orca", 30)):
+            with self.assertRaisesRegex(crazy_diamond.TriageError, "could not be checked in Orca: no answer in 30 seconds"):
+                follow_up_item.read_open_item(7, REPO, 1, [fp(CRASH)])
+
+    def test_only_the_owner_can_send_a_finding_to_another_pr(self):
+        self.verify(SHA1, (SPLIT, "suggestion"), (CRASH, "suggestion"))
+        self.round([question(CRASH)], not_landed=[fp(SPLIT)])
+        self.item(SPLIT, CRASH)
+        before = self.logs()
+        r = self.round(records=[record(SPLIT, "follow_up")], code=2)
+        self.assertIn("records[0].disposition: only the owner can send a finding to another PR: ask with a question that "
+                      "has it as an option", r.stderr)
+        together = "--disposition follow_up and --item <N> only go together"
+        for args, message in (
+            (("follow_up", "--item", "7"), "needs --actor owner: only the owner can send a finding to another PR"),
+            (("follow_up",), together), (("wontfix", "--item", "7"), together), (("fixed", "--item", "7"), together)):
+            self.assertIn(message, self.record_triage(SPLIT, *args, code=2).stderr)
+        for args, message in (
+            (("--disposition", "follow_up"), together), (("--item", "7"), together),
+            (("--disposition", "wontfix", "--item", "7"), together),
+            (("--disposition", "follow_up", "--item", "0"), "--item must be a positive integer"),
+            (("--disposition", "follow_up", "--item", "7", "--actor", "worker"), "needs --actor owner")):
+            self.assertIn(message, self.answer("Q1", "--answer", "a", *args, code=2).stderr)
+        self.assertEqual((self.logs(), self.orca_calls()), (before, []))
+
+    def test_a_follow_up_without_its_item_shows_as_unfinished(self):
+        self.ask((CRASH, "blocking"))
+        self.answer("Q1", "--option", "B", "--answer", "別の PR で直す")
+        self.assertIn("指摘 1 件のうち、答えた後の記録がまだない 1 件（指摘1）。", self.body())
+        self.assertIn("- **指摘の今**: 指摘1 答えた後の記録がまだない\n", self.body())
+        self.verify(SHA2, (CRASH, "blocking"))
+        self.assertEqual([e["kind"] for e in self.events()], ["verifier"])
+
+        self.item(CRASH)
+        self.answer("Q1", "--option", "B", "--disposition", "follow_up", "--item", "7")
+        self.assertIn("指摘 1 件のうち、別の PR で直す 1 件（指摘1）。オーナーの判断。", self.body())
+
+    def test_a_saved_follow_up_of_another_shape_is_skipped(self):
+        self.verify(SHA1, (CRASH, "blocking"))
+        self.item(CRASH)
+        self.record_triage(CRASH, "follow_up", "--item", "7", actor="owner")
+        [saved] = self.triage()
+        path = os.path.join(self.state, "verifier-triage.jsonl")
+        bad = [{**saved, "item": None}, {**saved, "item": {"number": 7}}, {**saved, "item": {"number": 0, "title": "x"}},
+               {**saved, "item": {"number": 7, "title": "a\nb"}}, {**saved, "actor": "worker", "severity": "suggestion"},
+               {**saved, "disposition": "wontfix"}]
+        with open(path, "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(line) + "\n" for line in bad)
+        r = self.state_py("list-triage")
+        self.assertEqual((json.loads(r.stdout), r.stderr.count("skipping invalid verifier triage entry")), ([], len(bad)))
+        self.verify(SHA2, (CRASH, "blocking"))
+        self.assertEqual([e["kind"] for e in self.events()], ["verifier"])
 
 
 if __name__ == "__main__":
