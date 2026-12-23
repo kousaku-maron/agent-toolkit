@@ -42,7 +42,7 @@ test('every automation gets its own named card, and every setting on it has a la
   assert.deepEqual(unlabeled, [], 'add each label to orca/plugins/bot-config/src/ui-text.js')
 })
 
-test('each kind of change in crazy-diamond offers its own standard job and the three shared choices', (t) => {
+test('each kind of change in crazy-diamond offers its own standard job and the three shared choices, each with a description', (t) => {
   const card = automationCards(t).supported.find((auto) => auto.name === 'crazy-diamond')
   const FIX = '修正 (fix)'
   const TRIAGE_FIX = '仕分けて修正 (triage_fix)'
@@ -61,12 +61,21 @@ test('each kind of change in crazy-diamond offers its own standard job and the t
       row.options.map((opt) => [opt.label, opt.description]),
       [
         [label, description],
-        ['通知 (notify)', null],
-        ['無視 (ignore)', null],
-        ['スキル実行 (skill:<name>)', null],
+        ['通知 (notify)', 'worker は動かさず、Needs you で知らせる'],
+        ['無視 (ignore)', '記録だけして、何もしない'],
+        ['スキル実行 (skill:<name>)', '指定したプロジェクトのスキルで対応する'],
       ],
       row.fieldKey,
     )
     assert.equal(row.valueText, label)
   }
+})
+
+test('choices of every other setting have no description', (t) => {
+  const described = automationCards(t).supported.flatMap((auto) =>
+    auto.settingRows
+      .filter((row) => auto.name !== 'crazy-diamond' || row.group !== 'actions')
+      .flatMap((row) => row.options.filter((opt) => opt.description).map((opt) => `${auto.name}: ${row.fieldKey}=${opt.value}`)),
+  )
+  assert.deepEqual(described, [])
 })

@@ -77,8 +77,8 @@ export const UI = {
     return Object.prototype.hasOwnProperty.call(labels, value) ? labels[value] : value
   },
 
-  settingDefaultOptionDescription: (automationName, key) => {
-    const perAutomation = {
+  settingOptionDescription: (automationName, key, value) => {
+    const standardJobs = {
       'crazy-diamond': {
         'actions.conflict': 'ベースブランチを取り込んで、コンフリクトを解消する',
         'actions.ci_failed': '失敗したログを読んで、原因を直す',
@@ -86,7 +86,14 @@ export const UI = {
         'actions.verifier': '指摘ごとに、直す・見送る・オーナーに聞くを決めて対応する',
       },
     }
-    return perAutomation[automationName]?.[key] ?? null
+    const standardJob = standardJobs[automationName]?.[key]
+    if (!standardJob) return null
+    const shared = {
+      notify: 'worker は動かさず、Needs you で知らせる',
+      ignore: '記録だけして、何もしない',
+      'skill:': '指定したプロジェクトのスキルで対応する',
+    }
+    return shared[value] ?? standardJob
   },
 
   settingFieldLabel: (automationName, key) => {

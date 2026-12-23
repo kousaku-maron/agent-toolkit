@@ -1304,7 +1304,7 @@ function renderSettingModal(modal) {
                     el('span', { className: 'model-item-label' }, opt.label),
                     opt.description
                       ? el('span', { className: 'model-item-description' }, opt.description)
-                      : opt.label !== opt.value && !isPrefix
+                      : opt.label !== opt.value
                         ? el('span', { className: 'model-item-id' }, opt.value)
                         : null,
                   ),

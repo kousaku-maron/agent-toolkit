@@ -360,8 +360,7 @@ function buildSettingRow(bot, automation, field, rawValue) {
     options = [...(field.options ?? []), ...(field.extraPrefix ? [field.extraPrefix] : [])].map((opt) => ({
       value: opt,
       label: UI.settingEnumLabel(opt),
-      description:
-        opt === field.default ? UI.settingDefaultOptionDescription(automation.name, field.key) : null,
+      description: UI.settingOptionDescription(automation.name, field.key, opt),
     }))
     notAllowed = validateSettingValue(field, value) !== null
     valueText = notAllowed ? String(value) : UI.settingEnumLabel(value)
