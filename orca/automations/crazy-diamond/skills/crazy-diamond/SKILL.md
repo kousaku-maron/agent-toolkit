@@ -94,17 +94,27 @@ An event's `kind` and `action` together choose its instructions. `fix` and `tria
 **`triage_fix` on a `verifier` event**: if the event's `detail.sha` is not the commit the PR's head branch is at now (`head_sha`, or your own last push when the event reached you while you were working), change nothing and report that. Otherwise read `<bot home>/<detail.artifact>` and every finding in `detail.blocking` and `detail.suggestions` (`fingerprint`, `file`, `line`, `summary`, `failure_path`). Ignore the artifact's other findings; they are already triaged. Then run `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> list-questions --repo <repo> --pr <number>`. Use what it prints:
 
 - The owner answered a question about the same problem with a change: make that change instead of asking again.
-- The owner declined the same problem, and the verifier now words it differently: decline a suggestion, naming that answer in the reason. Ask again about a `blocking` finding, and name that answer in the question.
+- The owner declined the same problem or sent it to another PR, and the verifier now words it differently: ask again about a `blocking` finding, and name that answer in the question. A suggestion keeps the owner's decision, so record it before the round, once for each: `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> record-triage --repo <repo> --pr <number> --target-sha <detail.sha> --artifact <file name of detail.artifact> --fingerprint <finding.fingerprint> --disposition <the one recorded for that answer> --actor owner --reason '<id of the question, and the owner's answer>'`. For `follow_up`, add `--item <the same item>`, after `orca bot item comment <item> --text '<the finding, and its fingerprint>'`.
 - A question is `open` and its findings are in this event: ask it again in this round, with every one of its findings that is still there, so that the new question replaces it.
 - A question is `open` and its subject is gone, because the code it asks about was fixed or removed: close it with `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> answer-question --repo <repo> --pr <number> --question <id> --actor worker --answer '<what made it needless>'`.
 
 Then handle the findings. Decide each finding as below, fix all you decided to fix together, run the relevant checks, and push once to the PR's head branch (never post a PR comment for verifier findings and never force-push). Do not wait for the owner's answer to push the fixes. If you pushed a commit, follow "Propagating to stacked PRs".
 
-- **A `blocking` finding** is a proven defect. Fix it when that needs no design or spec decision, and record `fixed`. Do not change code for one that needs a design or spec decision, looks like a false positive, or should be skipped. Only the owner may decline it, so ask with a question.
-- **A suggestion** is not proven, and you decide it. Check it against the code yourself, then do exactly one of these:
-  - **Fix** it when it is right, inside this PR's scope, and how to fix it is clear. Record `fixed`.
-  - **Decline** it without asking the owner. Record `false_positive` when it is wrong, or `wontfix` when it is out of this PR's scope or the change is bigger than what it gains.
-  - **Ask** with a question when it needs a design, spec, or taste decision, or you cannot tell.
+First check each finding against the code yourself. When it is wrong, record a suggestion as `false_positive`, and ask about a `blocking` one. Take each finding that is right through these steps in order, and stop at the first that decides it. The rule is to fix. You may decline only with evidence ("The grounds of a decline" below), and without it you go on to the next step.
+
+1. **Does anything behave wrongly**, as the users, the people who run the product, or other code see it?
+   - Yes: go to step 2.
+   - No: you may decline it. But go to step 3 when it breaks a rule of the team, or when fixing it later would mean more places to fix than now.
+2. **Does the wrong behavior leave a trace?** It does when someone then has to correct data, give money back, tell users, or the like.
+   - No: you may decline it, but only when you ran it and saw it come back right, by itself or once the fixed code is out with nothing else done.
+   - Yes, or you did not check it by running it: go to step 3.
+3. **Can you fix it without changing the spec, the design, or this PR's scope?**
+   - Yes: fix it, and record `fixed`.
+   - No: ask the owner with a question.
+
+- That it is rare, that nobody has seen it happen, or that the fix is big is never a reason to decline. When you ask, that belongs in the question's `happens` and `loses`.
+- Only the owner may decline a `blocking` finding. When step 1 or 2 would let you decline one, ask.
+- Fixing it in another PR changes this PR's scope, so only the owner can choose that. Offer it as an option of the question. The finding is not settled until the owner chose it and the bot recorded the Orca item that holds the work.
 
 After the push, record the whole round once. Write a JSON file and run:
 
@@ -117,7 +127,7 @@ python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> record-round
   "questions": [],
   "records": [
     {"fingerprint": "<finding.fingerprint>", "disposition": "fixed", "reason": "Retries now stop as soon as the shopper pays by hand.", "commit_sha": "<pushed sha>"},
-    {"fingerprint": "<finding.fingerprint>", "disposition": "wontfix", "reason": "It needs two failures in the same minute. Preventing it takes a new table.", "detail": "<names, conditions, what the fix would touch>"}
+    {"fingerprint": "<finding.fingerprint>", "disposition": "wontfix", "reason": "The order list shows the old total until the next refresh, one minute later.", "grounds": {"step": "leaves_no_trace", "seen": "...", "returns": "by_itself", "run": {}}, "detail": "<names and conditions>"}
   ],
   "not_landed": []
 }
@@ -127,11 +137,46 @@ Put every finding of the event in exactly one place: in a question ("Asking the 
 
 The owner reads `reason` in the published report, as the text under the finding's heading. It is at most 110 characters, and the command refuses a longer one:
 
-- For `fixed`, say how it behaves now. When some harm can still happen after the fix, say to whom. For `wontfix`, say when it happens and what preventing it would cost. For `false_positive`, say what happens instead of what the finding claims.
+- For `fixed`, say how it behaves now. When some harm can still happen after the fix, say to whom. For `wontfix`, say what the finding is about and what people see of it. For `false_positive`, say what happens instead of what the finding claims.
 - Say one thing in one sentence, and use one or two sentences. Use the words of someone who uses the product, with no function, table, column, or job names. When several conditions must meet, name the situation in short words instead of listing them.
 - Put names, exact conditions, and what you ruled out in `detail`. It is optional and folded.
 
 Call a finding by its number in what you write to the owner. `record-round` prints it under `numbers`, by fingerprint, and both reports use it. When the artifact gives the finding a `title`, name it by that and not by its `summary`, as the reports do. Do not use `id` in the artifact: older artifacts counted from 1 again in every run.
+
+### The grounds of a decline
+
+Every `wontfix` you record needs `grounds`, whole and not shortened as above: the step that let you decline, and its evidence. The command refuses a record without them and says what is missing. If you cannot fill a field with something you read or saw, you do not have the evidence, so go on to the next step instead.
+
+Step 1, nothing behaves wrongly:
+
+```json
+{
+  "step": "not_wrong",
+  "seen": "Placed 3 orders with the old and the new name set. The totals and the mail were the same.",
+  "users": "The order page shows the same total and the same text.",
+  "operators": "The admin list and the exported file have the same rows.",
+  "other_code": "Its two callers read only the total, which does not change.",
+  "team_rules": ["AGENTS.md", "docs/naming.md"],
+  "fix_places": {"now": 1, "later": 1, "why": "Only this file uses the name, and no other open work adds a use."}
+}
+```
+
+Step 2, it leaves no trace:
+
+```json
+{
+  "step": "leaves_no_trace",
+  "seen": "Changed the price while the list was open. The old total was gone after one minute.",
+  "returns": "by_itself",
+  "run": {"command": "<what you ran>", "output_file": "<path of its saved output>", "wrong": "<line of the output while it was wrong>", "right": "<later line, once it was right again>"}
+}
+```
+
+- **`seen`** is what you ran or read, and what you saw. The report shows it next to `reason`, so it follows the same rules and the same limit, and does not repeat `reason`.
+- **`users`, `operators`, and `other_code`** each say what that side gets, and why it is right. When a side is never touched, say what keeps it apart.
+- **`team_rules`** lists the files of rules you read and found nothing against it in. **`fix_places`** counts the places a fix touches now, and would touch when it is made later. When `later` is more than `now`, or a rule is against it, go to step 3.
+- **`returns`** is `by_itself` when it comes right with nobody doing anything, or `by_release` when putting the fixed code out is all it takes. For `by_release`, run the old code and then the fixed code on the same data.
+- **`run`** is a real run. Save its whole output to a file (`<command> 2>&1 | tee <file>`; append a second run with `tee -a`). `wrong` and `right` are whole lines copied from it, `wrong` first. The command reads the file and refuses lines that are not in it.
 
 ### Asking the owner
 
@@ -172,7 +217,7 @@ Write the visible fields as `reason` above: one thing in one sentence, in the wo
 - **`examples`** are timelines with real times or dates. The first is the normal behavior, with every number the question uses in it, so that the reader sees how they relate. The others show the problem. Give the condition that separates two examples that look alike. Each fingerprint goes in one example only, the one that shows it best; another example of the same finding takes `[]`.
 - **Numbers** come with how they were derived. Name in `decision_ids` every rule the question touches.
 - **`changeable`** says whether each rule is imposed from outside or is the team's own choice, who decided it, and whether it can change. When the artifact says `unknown` or you find no record, say that no record was found. Never present an agent's choice as the owner's.
-- **`options`** are behaviors, not "fix" or "do not fix". `spec_after` says how it behaves afterward, in every example, and `loses` what gets worse. Include one stricter and one looser than what the PR intends now, and one that treats different causes differently, when each can exist; put one you leave out in `details` with the reason. Leaving it out of this PR is an option too when that is safe. The letters A, B, C follow the order of the list; use them in `recommend_reason`.
+- **`options`** are behaviors, not "fix" or "do not fix". `spec_after` says how it behaves afterward, in every example, and `loses` what gets worse. Include one stricter and one looser than what the PR intends now, and one that treats different causes differently, when each can exist; put one you leave out in `details` with the reason. Fixing it in another PR is an option too when that is safe; say in `spec_after` how it behaves until then. The letters A, B, C follow the order of the list; use them in `recommend_reason`.
 - **`recommend_reason`** says why, when the next best option is better, and why not each of the others, in a few words each. When the recommended option changes something the owner already decided, say so here and name it. Label a guess as a guess.
 - **`details`** holds names, reproductions, and the options you dropped, with the reason.
 
@@ -260,17 +305,20 @@ It writes the text of all of the PR's open questions to the file and prints `orc
 When the owner answers, record it before you act on it:
 
 ```bash
-python3 S/state.py answer-question --repo <OWNER/REPO> --pr <N> --question <Q1> [--option <letter>] [--answer '<their own words>'] [--disposition <wontfix|false_positive>] [--actor worker]
+python3 S/state.py answer-question --repo <OWNER/REPO> --pr <N> --question <Q1> [--option <letter>] [--answer '<their own words>'] [--disposition <wontfix|false_positive|follow_up> [--item <number>]] [--actor worker]
 ```
 
 - **The owner chose to change the behavior:** record the answer without `--disposition`. Then start a worker on the question's findings as "Holds" says, because no event starts it. There is no `worker_start_args`; pass `--agent <agent>` alone. Its spec carries the question, the answer, the findings, the rules in step 4 that hold for every action, "Propagating to stacked PRs", and this command for each finding after its push: `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> record-triage --repo <repo> --pr <number> --target-sha <target_sha> --artifact <artifact> --fingerprint <fingerprint> --disposition fixed --actor owner --reason '<how it behaves now, at most 110 characters>' [--detail '<names and conditions>'] --commit-sha <pushed sha>` (`list-questions` prints `target_sha`, `artifact`, and the fingerprints; `--actor` is whose decision it was, and here the owner's, although the worker made the fix). When it reports, do not run `state.py done`; `next` did not start it.
 - **The owner chose to leave it:** add `--disposition wontfix`, or `--disposition false_positive` when they say the finding is wrong. It records that for every finding of the question.
-- **The owner split the findings:** record the answer without `--disposition`, run `record-triage` with `--actor owner` for each finding they declined, and start a worker for the rest.
+- **The owner chose to fix it in another PR:** the finding is settled only when an Orca item holds the work. Make sure of the item first, then record the answer with the item's number.
+  1. Reuse the open item that already covers the work, or add one: `orca bot item add --title '<what to fix, in the words of someone who uses the product>' --description '<the problem, how to fix it, the PR's URL, and the fingerprint of each finding>' --done-means '<how it behaves once fixed>'`. When you reuse one, add the PR's URL and the fingerprints with `orca bot item comment`. Do not `--link` this PR to it: an item that links the PR is the PR's own item, which closes with the PR.
+  2. Add `--disposition follow_up --item <number>`. The command looks the item up in Orca. It refuses, and records nothing, when the item does not exist, is closed, links this PR, or does not name every fingerprint.
+- **The owner split the findings:** record the answer without `--disposition`, run `record-triage` with `--actor owner` for each finding they declined or sent to another PR (`--disposition follow_up --item <number>`), and start a worker for the rest.
 - **The question no longer needs an answer** because its subject is gone: record why with `--answer`, and add `--actor worker`, so that the report does not show it as the owner's answer.
 
 When the owner decides about a finding outside a question (in a comment, or on the item), record what became of it the same way, with `--actor owner`; `list-triage` prints its `target_sha`, `artifact`, and `fingerprint`.
 
-Never record `wontfix` or `false_positive` for a `blocking` finding, here or with `record-triage --actor owner`, without the owner's explicit approval on Needs you.
+Never record `wontfix`, `false_positive`, or `follow_up` for a `blocking` finding, here or with `record-triage --actor owner`, without the owner's explicit approval on Needs you.
 
 ### The report on a commit nobody recorded anything on
 
