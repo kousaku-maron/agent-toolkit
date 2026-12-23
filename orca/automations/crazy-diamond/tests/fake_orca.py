@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""A fake `orca` for the tests, first on PATH. It knows `orca bot item show <number> --json` only.
+"""A fake `orca` for the tests, first on PATH. It knows `orca bot item show <number> --json [--after <event id>]` only, and
+prints 50 events a call, oldest first, with the cursor of the rest, as Orca does.
 
     FAKE_ORCA=orca.json orca bot item show 7 --json
 
@@ -31,7 +32,7 @@ def main(argv):
         sys.stdout.write(fx["fail"].get("stdout", ""))
         sys.stderr.write(fx["fail"].get("stderr", ""))
         return fx["fail"]["exit"]
-    if argv[:3] != ["bot", "item", "show"] or argv[4:] != ["--json"]:
+    if argv[:3] != ["bot", "item", "show"] or argv[4:5] != ["--json"] or argv[5:6] not in ([], ["--after"]):
         print(f"fake orca: unsupported {argv}", file=sys.stderr)
         return 2
     found = fx.get("items", {}).get(argv[3])
@@ -39,7 +40,11 @@ def main(argv):
         print(json.dumps({"id": "1", "ok": False, "error": {
             "code": "not_found", "message": f"No item {argv[3]} on this computer. `orca bot item list --all` lists them."}}))
         return 1
-    print(json.dumps({"id": "1", "ok": True, "result": found}))
+    events = found["events"]
+    if argv[5:]:
+        events = events[1 + [event["id"] for event in events].index(argv[6]):]
+    more = {"nextCursor": events[49]["id"]} if len(events) > 50 else {}
+    print(json.dumps({"id": "1", "ok": True, "result": {**found, "events": events[:50], **more}}))
     return 0
 
 

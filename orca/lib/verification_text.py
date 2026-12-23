@@ -550,7 +550,7 @@ def _code_lines(label, text):
 def _grounds_lines(grounds):
     """(what the owner reads of why a worker could decline, the evidence, folded)."""
     if grounds["step"] == "not_wrong":
-        why, places = "動きは間違わない", grounds["fix_places"]
+        why, places = "動きに間違いはない", grounds["fix_places"]
         evidence = [
             f"- **利用者**: {_line(grounds['users'])}",
             f"- **運営**: {_line(grounds['operators'])}",

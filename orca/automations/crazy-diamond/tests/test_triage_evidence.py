@@ -217,7 +217,7 @@ class GroundsTests(EvidenceHome):
         self.assertIn(f"""## 指摘1. {SPLIT}
 
 - **対応**: **見送り**（AI の判断）。計算をまとめる話。
-- **見送った理由**: 動きは間違わない。{NOT_WRONG['seen']}
+- **見送った理由**: 動きに間違いはない。{NOT_WRONG['seen']}
 - **検証で確かめた結果**: """, body)
         self.assertIn("""<details>
 <summary>見送りの証拠</summary>
@@ -277,14 +277,16 @@ class GroundsTests(EvidenceHome):
 class FollowUpTests(EvidenceHome):
     TITLE = "空のカートの注文を、理由を出して断る"
 
-    def item(self, *summaries, number=7, event=None, **fields):
-        """Orca has this item, which names the findings in its description, or in a comment when event is given."""
+    def item(self, *summaries, number=7, event=None, before=0, **fields):
+        """Orca has this item, which names the findings in its description, or in a comment when event is given, after
+        before other comments."""
         text = " ".join(map(fp, summaries))
         self.write_json("orca.json", {"items": {str(number): {
             "item": {"number": number, "title": self.TITLE, "description": None if event else f"直し方。{text}",
                      "doneMeans": "理由が出る", "status": "open", "closedAt": None,
                      "links": [{"kind": "dispatch", "ref": "ctx_1"}, {"kind": "pr", "ref": f"{REPO}#12"}], **fields},
-            "events": [{"id": "e1", "kind": event, "data": {"text": text}}] if event else []}}})
+            "events": [{"id": f"e{i}", "kind": event, "data": {"text": text if i == before else "作業中"}}
+                       for i in range(before + 1)] if event else []}}})
 
     def orca_calls(self):
         path = os.path.join(self.home, "orca.json.log")
@@ -325,12 +327,18 @@ class FollowUpTests(EvidenceHome):
 
     def test_record_triage_sends_one_finding_named_in_a_comment(self):
         self.verify(SHA1, (CRASH, "blocking"))
-        self.item(CRASH, event="comment", title=" 注文を\n断る <b> ")
+        self.item(CRASH, event="commented", title=" 注文を\n断る <b> ")
         out = json.loads(self.record_triage(CRASH, "follow_up", "--item", "7", actor="owner", reason="次の PR で直す。").stdout)
         self.assertEqual(out["item"], {"number": 7, "title": "注文を 断る <b>"})
         self.assertIn("**別の PR で直す**（オーナーの判断）。次の PR で直す。\n- **登録したアイテム**: 7「注文を 断る <\u200bb>」\n", self.body())
         self.verify(SHA2, (CRASH, "blocking"))
         self.assert_quiet()
+
+    def test_a_comment_far_down_a_long_item_names_the_finding(self):
+        self.verify(SHA1, (CRASH, "blocking"))
+        self.item(CRASH, event="commented", before=120)
+        self.record_triage(CRASH, "follow_up", "--item", "7", actor="owner", reason="次の PR で直す。")
+        self.assertEqual([call[5:] for call in self.orca_calls()], [[], ["--after", "e49"], ["--after", "e99"]])
 
     def test_without_a_real_open_item_of_its_own_nothing_is_recorded(self):
         self.ask((CRASH, "blocking"), (SPLIT, "suggestion"))

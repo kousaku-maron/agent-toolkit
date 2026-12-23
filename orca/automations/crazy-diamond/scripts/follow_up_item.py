@@ -20,8 +20,8 @@ def parse_saved(raw):
     return {"number": as_count(raw["number"], "item.number"), "title": as_line(raw["title"], "item.title")}
 
 
-def _show(number):
-    """What `orca bot item show` prints as its result: {"item", "events"}."""
+def _show(number, after=None):
+    """What `orca bot item show` prints as its result: {"item", "events"}, and "nextCursor" when newer events are left."""
     def unchecked(why):
         return TriageError(f"item {number} could not be checked in Orca: {why}")
 
@@ -29,7 +29,7 @@ def _show(number):
     if orca is None:
         raise unchecked("the orca command is not on PATH")
     try:
-        r = subprocess.run([orca, "bot", "item", "show", str(number), "--json"], capture_output=True, text=True,
+        r = subprocess.run([orca, "bot", "item", "show", str(number), "--json", *(("--after", after) if after else ())], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         raise unchecked(f"no answer in {TIMEOUT_SECONDS} seconds") from None
@@ -66,7 +66,11 @@ def read_open_item(number, repo, pr_number, fingerprints):
            for link in item["links"]):
         raise TriageError(f"item {number} links {pr_ref}, so it is the PR's own item and closes with the PR; the work "
                           "needs an item of its own")
-    said = json.dumps(result).lower()
+    said = json.dumps(result)
+    while result.get("nextCursor"):
+        result = _show(number, result["nextCursor"])
+        said += json.dumps(result)
+    said = said.lower()
     missing = [fp for fp in fingerprints if fp.strip().lower() not in said]
     if missing:
         raise TriageError(f"item {number} does not name {', '.join(missing)}; add the finding and its fingerprint with "
