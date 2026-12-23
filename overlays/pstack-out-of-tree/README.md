@@ -159,4 +159,6 @@ claude plugin update pstack@pstack-claude
 
 If an upstream playbook wording changes, `check-playbooks.mjs` fails loudly with the exact unanchored line so you can update the matching `playbooks/wrapper-*.md` file without guessing.
 
+When `--check-only` finds no `check-playbooks.mjs`, or the wrapper you pass with `--wrapper` has no playbooks, it checks nothing. It then says on stderr what is missing and what to run, and exits 1.
+
 See [`CUSTOMIZATION_POLICY.md`](./CUSTOMIZATION_POLICY.md) for the governing constraints (A–D) and parallel worktree rules.
