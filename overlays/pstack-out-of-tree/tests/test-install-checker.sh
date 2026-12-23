@@ -18,7 +18,7 @@ INSTALL="$REPO_ROOT/scripts/install.sh"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 export HOME="$SANDBOX/home"
-unset CLAUDE_CONFIG_DIR XDG_CONFIG_HOME XDG_CACHE_HOME CODEX_HOME
+unset CLAUDE_CONFIG_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME CODEX_HOME
 PLUGINS="$HOME/.claude/plugins"
 REL="skills/poteto-mode/scripts/check-playbooks.mjs"
 
@@ -35,18 +35,30 @@ installed_json() {
   printf '{"version":2,"plugins":{"pstack@pstack-claude":[{"scope":"user","installPath":"%s","version":"%s"}]}}\n' "$1" "${1##*/}" > "$PLUGINS/installed_plugins.json"
 }
 
-# expect <description> <plugin dir that must run>
-expect() {
-  local out
+run_install() {
   CASE=$((CASE + 1))
-  out="$SANDBOX/out$CASE.txt"
-  "$INSTALL" --check-only >"$out" 2>&1 || true
-  if grep -qx "ran checker in $2" "$out"; then
-    echo "ok   - $1"
+  INSTALL_OUT="$SANDBOX/out$CASE.txt"
+  INSTALL_ERR="$SANDBOX/out$CASE.err.txt"
+  INSTALL_RC=0
+  "$INSTALL" "$@" >"$INSTALL_OUT" 2>"$INSTALL_ERR" || INSTALL_RC=$?
+}
+
+check() {
+  local desc="$1"
+  shift
+  if "$@"; then
+    echo "ok   - $desc"
   else
-    echo "FAIL - $1"
+    echo "FAIL - $desc (install.sh exited $INSTALL_RC)"
     FAILURES=$((FAILURES + 1))
   fi
+}
+
+# expect <description> <plugin dir that must run>
+expect() {
+  run_install --check-only
+  check "$1" grep -qx "ran checker in $2" "$INSTALL_OUT"
+  check "$1: exits 0" test "$INSTALL_RC" -eq 0
 }
 
 CACHE="$PLUGINS/cache/pstack-claude/pstack"
@@ -64,14 +76,22 @@ opencode_plugin() {
   printf '{\n  "name": "pstack",\n  "version": "%s",\n  "private": true\n}\n' "$2" > "$dir/package.json"
 }
 
-CASE=$((CASE + 1))
-"$INSTALL" --check-only >"$SANDBOX/out$CASE.txt" 2>&1 || true
-if grep -q "npx open-pstack" "$SANDBOX/out$CASE.txt"; then
-  echo "ok   - with no copy anywhere, the note names npx open-pstack"
-else
-  echo "FAIL - with no copy anywhere, the note names npx open-pstack"
-  FAILURES=$((FAILURES + 1))
-fi
+WRAPPER="$SANDBOX/wrapper"
+mkdir -p "$WRAPPER"
+echo "target_repo=app" > "$WRAPPER/.pstack-wrapper"
+
+run_install --check-only
+check "with no copy anywhere, --check-only exits 1" test "$INSTALL_RC" -eq 1
+check "with no copy anywhere, --check-only names the missing checker on stderr" grep -q "check-playbooks.mjs was not found" "$INSTALL_ERR"
+check "with no copy anywhere, --check-only names npx open-pstack on stderr" grep -q "npx open-pstack" "$INSTALL_ERR"
+
+run_install --wrapper "$WRAPPER" --check-only
+check "with no copy anywhere, --wrapper --check-only exits 1" test "$INSTALL_RC" -eq 1
+
+run_install
+check "with no copy anywhere, a plain install exits 0" test "$INSTALL_RC" -eq 0
+check "with no copy anywhere, a plain install names npx open-pstack on stdout" grep -q "npx open-pstack" "$INSTALL_OUT"
+check "with no copy anywhere, a plain install writes nothing to stderr" test ! -s "$INSTALL_ERR"
 
 fake_plugin "$SANDBOX/xdg-data/open-pstack/pstack"
 XDG_DATA_HOME="$SANDBOX/xdg-data" expect "open-pstack's copy under XDG_DATA_HOME is used without ~/.claude/plugins" "$SANDBOX/xdg-data/open-pstack/pstack"
@@ -112,6 +132,20 @@ expect "the installPath in installed_plugins.json wins" "$CACHE/0.9.99"
 
 installed_json "$CACHE/0.9.7"
 expect "an installPath without a checker falls back to the newest cache/" "$CACHE/0.9.146"
+
+run_install --wrapper "$WRAPPER" --check-only
+check "a freshly cloned wrapper with no playbook links: --check-only exits 1" test "$INSTALL_RC" -eq 1
+check "a freshly cloned wrapper with no playbook links: --check-only names install.sh --wrapper on stderr" grep -q "install.sh --wrapper $WRAPPER" "$INSTALL_ERR"
+
+mkdir -p "$WRAPPER/.agents/playbooks"
+run_install --wrapper "$WRAPPER" --check-only
+check "a wrapper with an empty playbooks folder: --check-only exits 1" test "$INSTALL_RC" -eq 1
+
+run_install --wrapper "$WRAPPER"
+check "a wrapper install links the playbooks and exits 0" test "$INSTALL_RC" -eq 0
+run_install --wrapper "$WRAPPER" --check-only
+check "a wrapper with playbooks: --check-only runs the checker" grep -qx "ran checker in $CACHE/0.9.146" "$INSTALL_OUT"
+check "a wrapper with playbooks: --check-only exits 0" test "$INSTALL_RC" -eq 0
 
 if [[ "$FAILURES" -gt 0 ]]; then
   for f in "$SANDBOX"/out*.txt; do echo "--- ${f##*/}"; cat "$f"; done

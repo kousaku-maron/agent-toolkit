@@ -21,6 +21,7 @@ Options:
   --force          Replace existing non-symlink files and locally modified shims
                    (backing them up as *.bak)
   --check-only     Only run pstack-claude's check-playbooks.mjs verification
+                   (exits 1 when it finds no checker or no playbooks to check)
   -h, --help       Show this help
 EOF
 }
@@ -360,9 +361,33 @@ newest_by_version() {
   }' | LC_ALL=C sort | tail -n 1 | cut -f 2-
 }
 
+print_pstack_note() {
+  cat <<'EOF'
+NOTE: michael-denyer/pstack-claude plugin not found under ~/.claude/plugins/,
+~/.codex/plugins/cache/, ~/.cache/opencode/npm/ or in open-pstack's copy
+(~/.local/share/open-pstack/pstack).
+Install it in your runtime (e.g. Claude Code / Codex / OpenCode / Antigravity):
+  Any harness:
+    npx open-pstack
+  Claude Code:
+    /plugin marketplace add michael-denyer/pstack-claude
+    /plugin install pstack@pstack-claude
+  Codex:
+    codex plugin marketplace add michael-denyer/pstack-claude
+    codex plugin add pstack@pstack-claude
+  OpenCode 2:
+    opencode plugin add 'github:michael-denyer/pstack-claude#main'
+Then rerun: ./overlays/pstack-out-of-tree/scripts/install.sh --check-only
+EOF
+}
+
 verify_playbooks() {
   local checker="$1"
   if [[ -n "$WRAPPER_DIR" ]]; then
+    if [[ -z "$(find "$WRAPPER_DIR/.agents/playbooks/" -maxdepth 1 -name '*.md' 2>/dev/null)" ]]; then
+      echo "FAIL: Nothing was checked: $WRAPPER_DIR/.agents/playbooks/ has no playbooks. Link them with: $SCRIPT_DIR/install.sh --wrapper $WRAPPER_DIR" >&2
+      return 1
+    fi
     echo "Verifying wrapper playbooks with: $checker"
     node "$checker" "$WRAPPER_DIR"
   else
@@ -410,24 +435,12 @@ fi
 CHECKER="$(find_check_playbooks || true)"
 if [[ -n "$CHECKER" ]]; then
   verify_playbooks "$CHECKER"
+elif [[ "$CHECK_ONLY" == "1" ]]; then
+  echo "FAIL: Nothing was checked: pstack-claude's check-playbooks.mjs was not found." >&2
+  print_pstack_note >&2
+  exit 1
 else
-  cat <<'EOF'
-NOTE: michael-denyer/pstack-claude plugin not found under ~/.claude/plugins/,
-~/.codex/plugins/cache/, ~/.cache/opencode/npm/ or in open-pstack's copy
-(~/.local/share/open-pstack/pstack).
-Install it in your runtime (e.g. Claude Code / Codex / OpenCode / Antigravity):
-  Any harness:
-    npx open-pstack
-  Claude Code:
-    /plugin marketplace add michael-denyer/pstack-claude
-    /plugin install pstack@pstack-claude
-  Codex:
-    codex plugin marketplace add michael-denyer/pstack-claude
-    codex plugin add pstack@pstack-claude
-  OpenCode 2:
-    opencode plugin add 'github:michael-denyer/pstack-claude#main'
-Then rerun: ./overlays/pstack-out-of-tree/scripts/install.sh --check-only
-EOF
+  print_pstack_note
 fi
 
 if [[ "$SYNC_SKIPPED" == "1" ]]; then
