@@ -113,7 +113,7 @@ First check each finding against the code yourself. When it is wrong, record a s
    - No: ask the owner with a question.
 
 - That it is rare, that nobody has seen it happen, or that the fix is big is never a reason to decline. When you ask, that belongs in the question's `happens` and `loses`.
-- Only the owner may decline a `blocking` finding. When step 1 or 2 would let you decline one, ask.
+- Only the owner may decline a `blocking` finding. When step 1 or 2 would let you decline one, still fix it if step 3 lets you, and ask otherwise.
 - Fixing it in another PR changes this PR's scope, so only the owner can choose that. Offer it as an option of the question. The finding is not settled until the owner chose it and the bot recorded the Orca item that holds the work.
 
 After the push, record the whole round once. Write a JSON file and run:
