@@ -150,7 +150,8 @@ TEXT_LIMITS = {
     "spec.example.situation": (60, "spec.exceptions"),
     "spec.example.steps[]": (60, "spec.exceptions"),
     "spec.note": (80, "spec.exceptions"),
-    "spec.exceptions[].money_loss": (90, "what"),
+    "spec.exceptions[].when": (60, "what"),  # of a row with a money_loss, which the report shows with it
+    "spec.exceptions[].money_loss": (70, "what"),
     "spec.decisions[].summary": (60, "value and reason"),
     "findings[].summary": (50, "failure_path"),
     "findings[].title": (50, "failure_path"),
@@ -1009,10 +1010,13 @@ def _normalize_spec(raw, where, problems):
     for idx, item in enumerate(_require_list(raw.get("exceptions"), f"{where}.exceptions")):
         at = f"{where}.exceptions[{idx}]"
         _require_object(item, at, _EXCEPTION_KEYS)
-        money_loss = _require_key(item, "money_loss", f"{at}.money_loss")
+        money_loss = _short_line_or_null(
+            _require_key(item, "money_loss", f"{at}.money_loss"), f"{at}.money_loss", problems)
         exceptions.append({
-            **{key: _require_text(item.get(key), f"{at}.{key}") for key in ("when", "what")},
-            "money_loss": _short_line_or_null(money_loss, f"{at}.money_loss", problems),
+            "when": (_require_text(item.get("when"), f"{at}.when") if money_loss is None
+                     else _short_line(item.get("when"), f"{at}.when", problems)),
+            "what": _require_text(item.get("what"), f"{at}.what"),
+            "money_loss": money_loss,
         })
 
     decisions, seen_ids = [], set()

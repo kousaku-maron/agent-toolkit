@@ -1520,6 +1520,7 @@ class PrecheckAndStateTests(unittest.TestCase):
             "spec.example.situation": lambda: spec(example={"situation": text, "steps": ["a"]}),
             "spec.example.steps[1]": lambda: spec(example={"situation": "a", "steps": ["a", text]}),
             "spec.note": lambda: spec(note=text),
+            "spec.exceptions[0].when": lambda: spec(exceptions=[{"when": text, "what": "b", "money_loss": "c"}]),
             "spec.exceptions[0].money_loss": lambda: spec(exceptions=[{"when": "a", "what": "b", "money_loss": text}]),
             "spec.decisions[0].summary": lambda: spec(decisions=[make_decision(summary=text)]),
         }[field]()
@@ -1532,7 +1533,8 @@ class PrecheckAndStateTests(unittest.TestCase):
             ("spec.example.situation", 60, "spec.exceptions"),
             ("spec.example.steps[1]", 60, "spec.exceptions"),
             ("spec.note", 80, "spec.exceptions"),
-            ("spec.exceptions[0].money_loss", 90, "what"),
+            ("spec.exceptions[0].when", 60, "what"),
+            ("spec.exceptions[0].money_loss", 70, "what"),
             ("spec.decisions[0].summary", 60, "value and reason"),
             ("findings[0].summary", 50, "failure_path"),
             ("findings[0].situation", 90, "failure_path"),
@@ -1546,6 +1548,16 @@ class PrecheckAndStateTests(unittest.TestCase):
                 self.assertEqual(self.write_rejected({**self.limited(field, "a\nb"), "pr_number": number}),
                                  f"{field}: must be one line; put the rest in {rest}")
                 self.write_ok({**self.limited(field, "あ" * limit), "pr_number": number})
+
+    def test_what_costs_users_money_says_when(self):
+        def row(when, money_loss):
+            return make_artifact(spec=make_spec(exceptions=[{"when": when, "what": "b", "money_loss": money_loss}]))
+
+        for when in ("", " \n", None):
+            with self.subTest(when=when):
+                self.assertEqual(self.write_rejected(row(when, "c")),
+                                 "spec.exceptions[0].when: must be a non-empty string")
+        self.write_ok(row("a" * 61 + "\nb", None))  # only the folded table shows it
 
     def test_every_text_that_is_too_long_is_reported_at_once(self):
         error = self.write_rejected(make_artifact(
