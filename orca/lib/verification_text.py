@@ -263,12 +263,15 @@ def _run(artifact):
     return f"{_time(artifact['created_at']).split(' ')[0]} の検証（`{artifact['target_sha'][:12]}`）"
 
 
+def _effect(finding):
+    return "マージを止める指摘" if finding.get("severity") == "blocking" else "マージを止めない指摘"
+
+
 def _finding_lines(name, finding, decisions, found_in=None):
     """A finding as the run that raised it saw it. found_in is the artifact of that run when it is an earlier one."""
     lines, at = [f"### {name}. {_line(finding['title'] or finding['summary'])}", ""], ""
     if found_in:
-        effect = "マージを止める指摘" if finding.get("severity") == "blocking" else "マージを止めない指摘"
-        lines.append(f"- **見つけた検証**: {_run(found_in)}。そのときは、{effect}だった。")
+        lines.append(f"- **見つけた検証**: {_run(found_in)}。そのときは、{_effect(finding)}だった。")
         at = f"（`{found_in['target_sha'][:12]}` の時点）"
     lines += [f"- **いつ起きるか**: {_line(finding['situation'])}", f"- **何が起きるか**: {_line(finding['impact'])}"]
     if finding.get("cause"):
@@ -324,8 +327,8 @@ def _past_of(artifact, earlier):
 
 
 def _past_lines(past):
-    """The past findings as they were when they were raised. What became of them is in the triage only, so that this
-    part stays the same whatever a later run or a fix does."""
+    """The past findings as they were when they were raised. This part leaves what became of them to the triage, so
+    that it stays the same whatever a later run or a fix does."""
     if not past:
         return []
     lines = [f"## 過去の指摘（{len(past)}件）", "",
@@ -573,9 +576,11 @@ def _checked_text(said, newest):
     """What the runs saw of a finding since it was raised. said is what said_about has for it, and newest the newest
     artifact of the PR. It may read any artifact, so a status of another shape is one nobody checked."""
     (run, entry), *before = said
+    raised = [_effect(e) for _, e in said if "status" not in e]
+    changed = f"最初は{raised[-1]}で、その後の検証で{raised[0]}になった。" if raised and raised[0] != raised[-1] else ""
     if "status" not in entry:
         later = "その後の検証はまだない" if run is newest else "その後の検証に、確かめた記録がない"
-        return f"{_run(run)}が指摘した。{later}。"
+        return f"{_run(run)}が{'もう一度' if before else ''}指摘した。{later}。{changed}"
     at, note = f"`{run['target_sha'][:12]}`", entry.get("status_note")
     seen = last_status(said[:1])
     text = (f"{_bold(_STATUS[entry['status']])}（{_STATUS_BY[entry['checked_by']]}、{at}）。" if seen else
@@ -587,7 +592,7 @@ def _checked_text(said, newest):
     last = None if seen else last_status(before)
     if last:
         text += f"{_run(last[0])}では、{_LAST_STATUS[last[1]['status']]}（{_STATUS_BY[last[1]['checked_by']]}）。"
-    return text
+    return text + changed
 
 
 def render_verification_triage(repo, pr_number, title, entries, questions, label_of, artifacts=()):
@@ -596,8 +601,8 @@ def render_verification_triage(repo, pr_number, title, entries, questions, label
     entries are its triage records, newest first. questions is [(question, context)], newest first, each question as
     verifier_questions.fold returns it. label_of(fingerprint, target_sha) gives {"number", "file", "line", "summary", "title"}
     of the finding, as the artifact of target_sha has it if that is saved, or None when no artifact has the finding.
-    artifacts are the verifier artifacts of the PR, newest first. They give what the runs saw of each finding, and the past
-    findings of the newest one, which may have no record.
+    artifacts are the verifier artifacts of the PR, newest first. They give what the runs saw of each finding, and the
+    findings of the newest one, new and past, which may have no record.
     """
     latest = {}
     for entry in entries:
@@ -611,7 +616,8 @@ def render_verification_triage(repo, pr_number, title, entries, questions, label
 
     said = said_about(artifacts)
     past = [e["fingerprint"] for a in artifacts[:1] for e in past_findings(a) if isinstance(e.get("fingerprint"), str)]
-    states = {**dict.fromkeys(past, _NO_RECORD), **_finding_states(latest, questions)}
+    raised = [finding_fingerprint(f) for a in artifacts[:1] for f in artifact_findings(a)]
+    states = {**dict.fromkeys([*past, *raised], _NO_RECORD), **_finding_states(latest, questions)}
     labels = {fp: label_now(fp) for fp in states}
     order = sorted(states, key=lambda fp: (labels[fp] is None, labels[fp]["number"] if labels[fp] else 0))
     states = {fp: states[fp] for fp in order}

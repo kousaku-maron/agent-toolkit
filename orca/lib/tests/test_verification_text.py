@@ -279,6 +279,12 @@ class VerificationReportTests(unittest.TestCase):
         self.assertTrue(result("not_checked", "resolved", finding("d", "blocking")).startswith(
             "**結果: 不合格。また、マージを止める過去の指摘 1 件（指摘1）を、今回は確かめていない。** 今回の指摘は、マージ"))
 
+    def test_the_warning_goes_by_the_newest_severity_of_a_past_finding(self):
+        first = artifact(target_sha=SHA1, created_at="2026-12-19T10:00:00Z", findings=[finding("a", "blocking"), finding("b")])
+        again = artifact(target_sha=SHA3, created_at="2026-12-20T10:00:00Z", findings=[finding("a"), finding("b", "blocking")])
+        report = render_verification_report(artifact(past_findings=[past("a", "remains"), past("b", "remains")]), [again, first])
+        self.assertIn("ただし、マージを止める過去の指摘 1 件（指摘2）が残っている。", report)
+
     def test_an_unchecked_blocking_finding_the_last_check_saw_solved_is_named_so(self):
         history = [
             artifact(target_sha=SHA2, created_at="2026-12-21T10:00:00Z", past_findings=[past("a", "not_checked", None)]),

@@ -185,7 +185,7 @@ worker_models:
 
 `past_findings` には、その PR の前の証跡にあって今回の `findings` にない指摘を、1 件ずつすべて書く。漏れていれば、`write-artifact` が番号と要約を挙げて拒否する。書く対象は `state.py earlier-findings` で分かる。判定、番号、crazy-diamond を起こす条件には影響しない。
 
-指摘は、見つけたときのまま残す。レポートの過去の指摘には、最初に挙げた証跡の内容を出す。文、もとの決めごと、重さ、場所、再現のどれも、その検証の日付とコミットを付けて出し、後の検証では変わらない。後の検証で見た状態は `past_findings` に書き、crazy-diamond の [`verification-triage`](../crazy-diamond/README.ja.md#公開するレポート) だけが、どう扱ったかと並べて出す。crazy-diamond がなければ、JSON にだけ残る。
+指摘は、見つけたときのまま残す。レポートの過去の指摘には、最初に挙げた証跡の内容を出す。文、もとの決めごと、重さ、場所、再現のどれも、その検証の日付とコミットを付けて出し、後の検証では変わらない。変わるのは、どの証跡にもなかった文を 1 回足すときだけ。後の検証で見た状態は `past_findings` に書く。レポートの最初の行は、マージを止めるものだけを知らせる。指摘ごとの状態は、crazy-diamond の [`verification-triage`](../crazy-diamond/README.ja.md#公開するレポート) だけが、どう扱ったかと並べて出す。crazy-diamond がなければ、JSON にだけ残る。
 
 | 欄 | 中身 | 上限 |
 |---|---|---|

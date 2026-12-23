@@ -185,7 +185,7 @@ Each completed verification writes one immutable file:
 
 `past_findings` has one entry for each finding an earlier artifact of the PR raised and this one does not. `write-artifact` refuses an artifact that leaves one out, and names it by number and summary. `state.py earlier-findings` prints what there is to write about. The entries play no part in the verdict, the numbers, or what wakes crazy-diamond.
 
-A finding stays as it was raised. The report shows a past finding as the first artifact that raised it has it: the texts, the decision it comes from, the severity, the place, and the reproduction, with the date and commit of that run. No later run changes that part of the report. What a run saw of it later is in the entry, and only crazy-diamond's [`verification-triage`](../crazy-diamond/README.md#the-published-report) shows it, next to what was decided. Without crazy-diamond, it is in the JSON only.
+A finding stays as it was raised. The report shows a past finding as the first artifact that raised it has it: the texts, the decision it comes from, the severity, the place, and the reproduction, with the date and commit of that run. No later run changes that part of the report, except to add once what no artifact had saved. What a run saw of it later is in the entry. The first line of the report warns of the ones that block the merge, and only crazy-diamond's [`verification-triage`](../crazy-diamond/README.md#the-published-report) shows it for each finding, next to what was decided. Without crazy-diamond, it is in the JSON only.
 
 | Field | Holds | At most |
 |---|---|---|

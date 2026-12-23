@@ -407,7 +407,7 @@ class QuestionTests(base.BotHome):
         self.assertNotIn("実際に起きるか", comment)
         self.assert_quiet()
 
-    # ------------------------------------------------------------ the report on a commit without new findings
+    # ------------------------------------------------------------ the report on a commit no record command publishes
 
     def past(self, summary, status, **fields):
         return {"fingerprint": fp(summary), "status": status, "title": summary,
@@ -566,7 +566,7 @@ class QuestionTests(base.BotHome):
     def test_a_pr_without_any_finding_gets_no_report(self):
         self.verify(SHA1)
         self.assert_quiet()
-        self.assertEqual(self.publish_triage()["why"], "no run has found anything")
+        self.assertEqual(self.publish_triage()["why"], "the newest run lists no finding, new or past")
         self.assertEqual(self.reports(), [])
 
     def test_a_finding_nobody_checked_or_a_declined_one_raised_again_gets_the_report(self):
@@ -577,13 +577,45 @@ class QuestionTests(base.BotHome):
         self.assert_quiet()
         self.assertEqual((len(self.on(SHA2)), len(self.on(SHA3))), (1, 1))
 
-    def test_a_commit_with_a_finding_for_a_worker_waits_for_its_round(self):
-        self.decline()
-        self.verify_later(SHA2, 21, self.past(SPLIT, "remains"), findings=[(CRASH, "blocking")])
+    def test_a_first_run_waits_for_the_round_of_its_worker(self):
+        self.verify(SHA1, (CRASH, "blocking"))
         [ev] = self.events()
         self.assertEqual(ev["kind"], "verifier")
         self.assertIn("1 finding(s) wait for a worker", self.publish_triage()["why"])
-        self.assertEqual(self.on(SHA2), [])
+        self.assertEqual(self.reports(), [])
+
+    def assert_reported_while_the_new_one_waits(self, event_kind):
+        self.verify_later(SHA2, 21, self.past(SPLIT, "resolved"), findings=[(CRASH, "blocking")])
+        self.assertEqual([e["kind"] for e in self.events()], [event_kind])
+        [body] = self.on(SHA2)
+        self.assertIn("指摘 2 件のうち、見送り 1 件（指摘1）、扱いの記録がない 1 件（指摘2）。", body)
+        self.assertIn(f"- **検証で確かめた結果**: **直っている**（動かして確かめた、`{SHA2[:12]}`）。\n", body)
+        self.assertIn(f"## 指摘2. {CRASH}\n\n- **対応**: **扱いの記録がない**。直すか見送るかを、誰かが決めた記録がない。\n"
+                      f"- **検証で確かめた結果**: 2026-12-21 の検証（`{SHA2[:12]}`）が指摘した。その後の検証はまだない。\n", body)
+
+    def test_past_findings_get_the_report_while_a_new_one_waits_for_a_worker(self):
+        self.decline()
+        self.assert_reported_while_the_new_one_waits("verifier")
+
+    def test_past_findings_get_the_report_at_a_round_limit(self):
+        self.decline()
+        self.assert_quiet()
+        self.edit_state("rounds.json", lambda d: [e["rounds"].update(verifier=99) for e in d["prs"].values()])
+        self.assert_reported_while_the_new_one_waits("limit_reached")
+
+    def test_solved_findings_nobody_recorded_get_the_report(self):
+        self.verify(SHA1, (SPLIT, "suggestion"))
+        self.verify_later(SHA2, 21, self.past(SPLIT, "resolved"))
+        self.assert_quiet()
+        self.assertEqual(len(self.on(SHA2)), 1)
+
+    def test_a_finding_raised_again_with_another_severity_says_so(self):
+        self.decline()
+        self.verify_later(SHA2, 21, findings=[(SPLIT, "blocking")])
+        self.verify_later(SHA3, 22, self.past(SPLIT, "remains"))
+        changed = "最初はマージを止めない指摘で、その後の検証でマージを止める指摘になった。"
+        self.publish_triage()
+        self.assertIn(f"**まだ残っている**（動かして確かめた、`{SHA3[:12]}`）。{changed}\n", self.on(SHA3)[-1])
 
     def test_only_the_newest_verified_commit_gets_the_report(self):
         self.decline()

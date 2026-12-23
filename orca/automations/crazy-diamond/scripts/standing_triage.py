@@ -1,9 +1,9 @@
-"""The verification-triage of a commit whose verifier artifact leaves a worker nothing to do.
+"""The verification-triage of a commit where no record command publishes it, or not yet.
 
-The record commands publish the report on the commit a worker or the owner acted on. A later commit where no finding is
-new wakes no worker, so nobody records anything there and it would have no report. This is the only report that says
-what the newest run saw of the earlier findings, also when all of them are solved. So this publishes it on that commit,
-with what the logs already say, no agent, and no new decision. Python standard library only.
+The record commands publish the report on the commit a worker or the owner acted on. A later commit whose findings
+leave nothing to handle wakes no worker, so nobody records anything there and it would have no report. Only this report
+says what the newest run saw of each earlier finding, also when all are solved. So this publishes it on that commit from
+what the logs already say, with no agent and no new decision. Python standard library only.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def _why_nothing(artifacts_dir, repo, pr_number, sha, entries, trust_records):
         return f"no valid verifier artifact is saved for {sha}"
     data = found[1]
     if not artifact_findings(data) and not past_findings(data):
-        return "no run has found anything"
+        return "the newest run lists no finding, new or past"
     artifacts = list_pr_artifacts(artifacts_dir, repo, pr_number)
     if not artifacts or artifacts[0]["target_sha"] != sha:
         return f"the verifier artifact of {sha} is not the newest of the PR"
@@ -43,7 +43,8 @@ def _why_nothing(artifacts_dir, repo, pr_number, sha, entries, trust_records):
                      if e["target_sha"] == sha and e["disposition"] != crazy_diamond.NOT_TRIAGED}
     waiting = [f for f in blocking if f["fingerprint"] not in recorded_here] + [
         f for f in suggestions if f["fingerprint"] not in recorded]
-    if waiting:
+    # Past findings do not wait for the worker: at a round limit none starts, and no other report says what became of them.
+    if waiting and not past_findings(data):
         return f"{len(waiting)} finding(s) wait for a worker, and record-round publishes the report then"
     standing = standing_findings(artifacts[0], artifacts[1:])
     if trust_records and standing and all(f in recorded_here for f in standing):
@@ -60,7 +61,8 @@ def _remember(state, key, value):
 
 
 def publish(state, artifacts_dir, repo, pr_number, sha, seconds, ask_github=False):
-    """Publishes the report on commit sha when the PR has a finding and none waits for a worker, in at most seconds.
+    """Publishes the report on commit sha when it has past findings, or findings of which none waits for a worker, in at
+    most seconds.
     Returns (PUBLISHED, CURRENT, NOTHING, or FAILED, why). The report GitHub has is replaced only when its
     text differs from what the logs say.
 
