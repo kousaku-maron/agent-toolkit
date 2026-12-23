@@ -52,6 +52,7 @@ export interface AutomationSettingField {
   required: boolean
   options?: string[]
   extraPattern?: string
+  extraPrefix?: string
   pattern?: string
   itemPattern?: string
   keyPattern?: string

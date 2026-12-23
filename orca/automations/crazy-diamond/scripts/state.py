@@ -19,7 +19,7 @@
     state.py [--home DIR] list-triage [--repo <OWNER/REPO>] [--pr <N>]
                                                                   lists valid verifier triage entries
     state.py [--home DIR] record-round --repo <OWNER/REPO> --pr <N> --target-sha <sha> --input-file <json>
-                                       [--dry-run]                records all a fix_verifier worker decided about one
+                                       [--dry-run]                records all a worker decided about one
                                                                   verifier artifact: {"questions": [...],
                                                                   "records": [...], "not_landed": [...]}; --dry-run
                                                                   only checks it and prints the questions

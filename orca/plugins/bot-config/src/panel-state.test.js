@@ -23,6 +23,7 @@ import {
   getModalFallbackState,
   getModalModelList,
   hostDisplayLabel,
+  isSettingOptionSelected,
   moveModalFallback,
   openAddAutomationModal,
   openAddBotModal,
@@ -814,7 +815,7 @@ describe('automation settings sections and controls', () => {
           },
           settingsSchema: [
             { key: 'repositories', group: 'general', type: 'string_list', default: [], required: true, itemPattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' },
-            { key: 'actions.comment', group: 'actions', type: 'enum', default: 'triage_comments', required: false, options: ['merge_base', 'fix_ci', 'triage_comments', 'notify', 'ignore'], extraPattern: '^skill:[A-Za-z0-9_.:-]+$' },
+            { key: 'actions.comment', group: 'actions', type: 'enum', default: 'triage_fix', required: false, options: ['triage_fix', 'notify', 'ignore'], extraPattern: '^skill:[A-Za-z0-9_.:-]+$', extraPrefix: 'skill:' },
             { key: 'max_parallel_workers', group: 'general', type: 'number', default: 2, required: false, min: 1 },
           ],
           settingsError: null,
@@ -902,9 +903,8 @@ describe('automation settings sections and controls', () => {
     assert.equal(cd.rows.length, 1)
     assert.equal(cd.canAdd, true)
     const commentRow = cd.settingRows.find((r) => r.fieldKey === 'actions.comment')
-    assert.equal(commentRow.hasCustomValue, true)
-    assert.equal(commentRow.options[0].value, 'skill:custom-triage')
-    assert.equal(commentRow.options[0].isCustom, true)
+    assert.equal(commentRow.valueText, UI.settingEnumLabel('skill:custom-triage'))
+    assert.equal(commentRow.notAllowed, false)
 
     const harvest = sections.automations.supported[0]
     assert.equal(harvest.supportsWorkerModels, false)
@@ -919,6 +919,59 @@ describe('automation settings sections and controls', () => {
 
     assert.deepEqual(hinted.map((row) => `${row.automationName}: ${row.fieldKey}`), ['hierophant-green: reply_to_owner'])
     assert.match(hinted[0].hint, /\/emerald-splash/)
+  })
+
+  function openCommentAction(saved) {
+    const bot = makeFullAutomationsBot()
+    bot.automations.find((a) => a.name === 'crazy-diamond').settings['actions.comment'] = saved
+    const snap = makeSnapshot({ bots: [bot] })
+    const row = buildViewSections(snap, bot)
+      .automations.supported.find((a) => a.name === 'crazy-diamond')
+      .settingRows.find((r) => r.fieldKey === 'actions.comment')
+    const modal = openSettingModal('crazy-diamond', row, 'enum')
+    return { bot, snap, row, modal }
+  }
+  const selectedValues = (modal) =>
+    modal.options.filter((opt) => isSettingOptionSelected(modal, opt)).map((opt) => opt.value)
+
+  test('the skill choice saves skill: plus the typed name, and refuses an empty or bad name', () => {
+    const { bot, snap, modal } = openCommentAction('triage_fix')
+    assert.deepEqual(selectedValues(modal), ['triage_fix'])
+    const type = (name) => setSettingModalValue(modal, `skill:${name}`)
+
+    assert.deepEqual(selectedValues(type('')), ['skill:'])
+    assert.deepEqual(selectedValues(type('review')), ['skill:'])
+    assert.deepEqual(buildSettingModalSavePayload(type('  review-replies '), snap, bot).payload, {
+      target: { kind: 'automation_settings', botDir: 'bot-alpha', automation: 'crazy-diamond' },
+      expectedSha256: SHA_CD,
+      patch: { 'actions.comment': 'skill:review-replies' },
+    })
+    assert.equal(buildSettingModalSavePayload(type('  '), snap, bot).error, UI.settingRequiredError)
+    assert.equal(
+      buildSettingModalSavePayload(type('two words'), snap, bot).error,
+      UI.settingPatternError('^skill:[A-Za-z0-9_.:-]+$'),
+    )
+  })
+
+  test('a saved skill opens with the skill choice selected and its name kept', () => {
+    const { modal } = openCommentAction('skill:custom-triage')
+    assert.equal(modal.value, 'skill:custom-triage')
+    assert.deepEqual(selectedValues(modal), ['skill:'])
+    assert.equal(modal.notAllowedValue, null)
+  })
+
+  test('a saved value that is not allowed is kept and flagged, and nothing is selected', () => {
+    for (const saved of ['merge_base', 'fix', 'skill:', 'skill:two words']) {
+      const { bot, snap, row, modal } = openCommentAction(saved)
+      assert.equal(row.valueText, saved)
+      assert.equal(row.notAllowed, true)
+      assert.equal(modal.notAllowedValue, saved)
+      assert.deepEqual(modal.options.map((opt) => opt.value), ['triage_fix', 'notify', 'ignore', 'skill:'])
+      assert.deepEqual(selectedValues(modal), [])
+      assert.deepEqual(buildSettingModalSavePayload(modal, snap, bot, 'notify').payload.patch, {
+        'actions.comment': 'notify',
+      })
+    }
   })
 
   test('builds bool toggle payload and validates enum/scalar/list modal saves', () => {

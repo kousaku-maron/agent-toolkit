@@ -9,7 +9,7 @@ import { buildViewSections } from '../../plugins/bot-config/src/panel-state.js'
 const AUTOMATIONS_DIR = join(import.meta.dirname, '..')
 const API = join(AUTOMATIONS_DIR, '..', 'lib', 'bot_config_api.py')
 
-test('every automation gets its own named card, and every setting on it has a label', (t) => {
+function automationCards(t) {
   const botsRoot = mkdtempSync(join(tmpdir(), 'bot-config-'))
   t.after(() => rmSync(botsRoot, { recursive: true, force: true }))
   const configDir = join(botsRoot, 'alpha', 'config', 'automations')
@@ -25,7 +25,11 @@ test('every automation gets its own named card, and every setting on it has a la
   const snapshot = JSON.parse(
     execFileSync('python3', [API, 'snapshot', '--bots-root', botsRoot, '--skip-catalog'], { encoding: 'utf8' }),
   )
-  const { supported, unsupported } = buildViewSections(snapshot, snapshot.bots[0]).automations
+  return { names, ...buildViewSections(snapshot, snapshot.bots[0]).automations }
+}
+
+test('every automation gets its own named card, and every setting on it has a label', (t) => {
+  const { names, supported, unsupported } = automationCards(t)
 
   assert.deepEqual(unsupported, [])
   assert.deepEqual(supported.map((auto) => auto.name), names)
@@ -36,4 +40,33 @@ test('every automation gets its own named card, and every setting on it has a la
     ]),
   )
   assert.deepEqual(unlabeled, [], 'add each label to orca/plugins/bot-config/src/ui-text.js')
+})
+
+test('each kind of change in crazy-diamond offers its own standard job and the three shared choices', (t) => {
+  const card = automationCards(t).supported.find((auto) => auto.name === 'crazy-diamond')
+  const FIX = '修正 (fix)'
+  const TRIAGE_FIX = '仕分けて修正 (triage_fix)'
+  const expected = {
+    'actions.conflict': [FIX, 'ベースブランチを取り込んで、コンフリクトを解消する'],
+    'actions.ci_failed': [FIX, '失敗したログを読んで、原因を直す'],
+    'actions.comment': [TRIAGE_FIX, '指摘を仕分けて、直すか返信する'],
+    'actions.verifier': [TRIAGE_FIX, '指摘ごとに、直す・見送る・オーナーに聞くを決めて対応する'],
+  }
+
+  const rows = card.settingRows.filter((row) => row.group === 'actions')
+  assert.deepEqual(rows.map((row) => row.fieldKey), Object.keys(expected))
+  for (const row of rows) {
+    const [label, description] = expected[row.fieldKey]
+    assert.deepEqual(
+      row.options.map((opt) => [opt.label, opt.description]),
+      [
+        [label, description],
+        ['通知 (notify)', null],
+        ['無視 (ignore)', null],
+        ['スキル実行 (skill:<name>)', null],
+      ],
+      row.fieldKey,
+    )
+    assert.equal(row.valueText, label)
+  }
 })

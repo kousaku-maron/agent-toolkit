@@ -351,28 +351,20 @@ function buildSettingRow(bot, automation, field, rawValue) {
   const label = UI.settingFieldLabel(automation.name, field.key)
   let valueText = ''
   let options = []
-  let hasCustomValue = false
+  let notAllowed = false
   let mapEntries = []
 
   if (field.type === 'bool') {
     valueText = ''
   } else if (field.type === 'enum') {
-    const knownOptions = field.options ?? []
-    options = knownOptions.map((opt) => ({
+    options = [...(field.options ?? []), ...(field.extraPrefix ? [field.extraPrefix] : [])].map((opt) => ({
       value: opt,
       label: UI.settingEnumLabel(opt),
-      isCustom: false,
+      description:
+        opt === field.default ? UI.settingDefaultOptionDescription(automation.name, field.key) : null,
     }))
-    if (typeof value === 'string' && value && !knownOptions.includes(value)) {
-      options.unshift({
-        value,
-        label: value,
-        isCustom: true,
-        rawValue: value,
-      })
-      hasCustomValue = true
-    }
-    valueText = typeof value === 'string' && value ? UI.settingEnumLabel(value) : UI.settingEmptyValue
+    notAllowed = validateSettingValue(field, value) !== null
+    valueText = notAllowed ? String(value) : UI.settingEnumLabel(value)
   } else if (field.type === 'number') {
     valueText = value === '' || value === null || value === undefined ? UI.settingEmptyValue : String(value)
   } else if (field.type === 'string') {
@@ -407,12 +399,12 @@ function buildSettingRow(bot, automation, field, rawValue) {
     defaultValue: field.default,
     required: Boolean(field.required),
     options,
-    hasCustomValue,
+    notAllowed,
     mapEntries,
     pattern: field.pattern ?? null,
     itemPattern: field.itemPattern ?? null,
     keyPattern: field.keyPattern ?? null,
-    extraPattern: field.extraPattern ?? null,
+    extraPrefix: field.extraPrefix ?? null,
     min: field.min ?? null,
   }
 }
@@ -561,7 +553,7 @@ export function openSettingModal(automationName, row, mode, mapEntry) {
     title = `${automationName}: ${row.label} (${mapKey})`
     initialValue =
       mapEntry?.value === null || mapEntry?.value === undefined ? '' : String(mapEntry.value)
-  } else {
+  } else if (!row.notAllowed) {
     initialValue = row.value === null || row.value === undefined ? '' : String(row.value)
   }
   return {
@@ -577,13 +569,22 @@ export function openSettingModal(automationName, row, mode, mapEntry) {
     pattern: row.pattern ?? null,
     itemPattern: row.itemPattern ?? null,
     keyPattern: row.keyPattern ?? null,
-    extraPattern: row.extraPattern ?? null,
+    extraPrefix: row.extraPrefix ?? null,
+    notAllowedValue: row.notAllowed ? row.valueText : null,
     min: row.min ?? null,
     mapKey,
     value: initialValue,
     saving: false,
     error: null,
   }
+}
+
+export function isPrefixedValue(modal) {
+  return Boolean(modal.extraPrefix) && modal.value.startsWith(modal.extraPrefix)
+}
+
+export function isSettingOptionSelected(modal, option) {
+  return option.value === modal.extraPrefix ? isPrefixedValue(modal) : option.value === modal.value
 }
 
 export function setSettingModalMapKey(modal, mapKey) {
@@ -623,13 +624,22 @@ export function buildSettingModalSavePayload(modal, snapshot, bot, overrideValue
   const rawInput = overrideValue !== undefined ? String(overrideValue) : modal.value
 
   if (modal.mode === 'enum') {
-    const err = validateSettingValue(field, rawInput)
+    let value = rawInput
+    const prefixed = Boolean(field.extraPrefix) && rawInput.startsWith(field.extraPrefix)
+    if (prefixed) {
+      const name = rawInput.slice(field.extraPrefix.length).trim()
+      if (!name) {
+        return { error: UI.settingRequiredError }
+      }
+      value = field.extraPrefix + name
+    }
+    const err = validateSettingValue(field, value)
     if (err) {
-      return { error: err }
+      return { error: prefixed ? UI.settingPatternError(field.extraPattern) : err }
     }
     return {
       payload: buildAutomationSettingsPayload(bot.dirName, auto.name, auto.sha256, {
-        [field.key]: rawInput,
+        [field.key]: value,
       }),
     }
   }

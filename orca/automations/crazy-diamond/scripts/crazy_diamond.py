@@ -63,14 +63,11 @@ OVERRIDE_BUCKET_PREFIX = "comment.override:"
 QUEUED, RUNNING = "queued", "running"  # workers.json record["state"]
 
 KINDS = ("conflict", "ci_failed", "comment", "verifier")
-DEFAULT_ACTIONS = {
-    "conflict": "merge_base",
-    "ci_failed": "fix_ci",
-    "comment": "triage_comments",
-    "verifier": "fix_verifier",
-}
+FIX, TRIAGE_FIX = "fix", "triage_fix"
 NOTIFY, IGNORE = "notify", "ignore"
-ACTIONS = ("merge_base", "fix_ci", "triage_comments", "fix_verifier", NOTIFY, IGNORE)  # or skill:<name>
+DEFAULT_ACTIONS = {"conflict": FIX, "ci_failed": FIX, "comment": TRIAGE_FIX, "verifier": TRIAGE_FIX}
+SKILL_PREFIX = "skill:"
+SKILL_ACTION_RE = SKILL_PREFIX + r"[A-Za-z0-9_.:-]+"
 SAFE_PATH_PART_RE = r"[A-Za-z0-9._-]+"
 DEFAULT_PUBLISH_PR_ARTIFACT = False
 PR_ARTIFACT_IDENTIFIER = "verification-triage"
@@ -238,6 +235,11 @@ def norm_login(login):
     return login[:-5] if login.endswith("[bot]") else login
 
 
+def fixed_actions(kind):
+    """The actions a kind takes besides skill:<name>."""
+    return (DEFAULT_ACTIONS[kind], NOTIFY, IGNORE)
+
+
 def parse_config(data, home):
     """Builds a Config from parsed YAML, or raises ConfigError naming every problem."""
     problems = [f"{key}: unknown key" for key in data if key not in _KNOWN]
@@ -272,11 +274,13 @@ def parse_config(data, home):
         problems.append(f"exclude.drafts: must be true or false, not {drafts}")
 
     actions = dict(DEFAULT_ACTIONS)
-    for kind, action in mapping("actions", KINDS).items():
-        if action in ACTIONS or (isinstance(action, str) and re.fullmatch(r"skill:[A-Za-z0-9_.:-]+", action)):
+    configured = mapping("actions", KINDS)
+    for kind in (k for k in KINDS if k in configured):
+        action = configured[kind]
+        if action in fixed_actions(kind) or (isinstance(action, str) and re.fullmatch(SKILL_ACTION_RE, action)):
             actions[kind] = action
         else:
-            problems.append(f"actions.{kind}: {action} is not one of {', '.join(ACTIONS)}, or skill:<name>")
+            problems.append(f"actions.{kind}: {action} is not one of {', '.join(fixed_actions(kind))}, or {SKILL_PREFIX}<name>")
 
     max_workers = data.get("max_parallel_workers") or str(DEFAULT_MAX_PARALLEL_WORKERS)
     if not isinstance(max_workers, str) or not max_workers.isdigit() or int(max_workers) < 1:

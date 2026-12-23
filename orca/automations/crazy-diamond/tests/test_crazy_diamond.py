@@ -183,7 +183,7 @@ class Events(BotHome):
     def test_a_new_conflict_is_one_event_with_the_configured_action(self):
         self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2))
         [ev] = self.events()
-        self.assertEqual((ev["kind"], ev["action"], ev["pr"]["key"]), ("conflict", "merge_base", f"{REPO}#1"))
+        self.assertEqual((ev["kind"], ev["action"], ev["pr"]["key"]), ("conflict", "fix", f"{REPO}#1"))
         self.assertEqual(ev["pr"]["head_ref"], "feature/1")
         self.assert_quiet()
 
@@ -203,7 +203,7 @@ class Events(BotHome):
     def test_a_ci_failure_fires_once_per_head_commit(self):
         self.set_prs(pr_node(1, checks=[check("lint"), check("old", "CANCELLED")]), pr_node(2))
         [ev] = self.events()
-        self.assertEqual((ev["kind"], ev["action"]), ("ci_failed", "fix_ci"))
+        self.assertEqual((ev["kind"], ev["action"]), ("ci_failed", "fix"))
         self.assertEqual(ev["detail"], {"sha": "sha1", "failed": [{"name": "lint",
                                                                    "url": "https://example.com/runs/lint"}],
                                         "new": ["lint"]})
@@ -230,7 +230,7 @@ class Events(BotHome):
         self.set_prs(pr_node(1, comments=[comment("C1")], reviews=[review, empty_review], threads=[thread]),
                      pr_node(2))
         [ev] = self.events()
-        self.assertEqual((ev["kind"], ev["action"]), ("comment", "triage_comments"))
+        self.assertEqual((ev["kind"], ev["action"]), ("comment", "triage_fix"))
         got = {c["id"]: c for c in ev["detail"]["comments"]}
         self.assertEqual(sorted(got), ["C1", "R1", "TC1"])
         self.assertEqual((got["C1"]["type"], got["R1"]["type"], got["TC1"]["type"]),
@@ -284,6 +284,31 @@ class Events(BotHome):
         self.set_prs(pr_node(1, mergeable="CONFLICTING", comments=[comment("C1")]), pr_node(2))
         self.assertEqual({e["kind"]: e["action"] for e in self.events()},
                          {"conflict": "notify", "comment": "skill:review-replies"})
+
+    def test_each_kind_takes_only_its_own_actions(self):
+        sys.path.insert(0, SCRIPTS)
+        import crazy_diamond
+        standard = {"conflict": "fix", "ci_failed": "fix", "comment": "triage_fix", "verifier": "triage_fix"}
+        for kind, own in standard.items():
+            for action in (own, "notify", "ignore", "skill:review-replies", "skill:pstack:babysit"):
+                with self.subTest(kind=kind, action=action):
+                    cfg = crazy_diamond.parse_config({"repositories": [REPO], "actions": {kind: action}}, self.home)
+                    self.assertEqual(cfg.actions, dict(standard, **{kind: action}))
+            other = "triage_fix" if own == "fix" else "fix"
+            for action in (other, "merge_base", "fix_ci", "triage_comments", "fix_verifier",
+                           "skill:", "skill:two words", "skill:../x"):
+                with self.subTest(kind=kind, action=action), self.assertRaises(crazy_diamond.ConfigError) as caught:
+                    crazy_diamond.parse_config({"repositories": [REPO], "actions": {kind: action}}, self.home)
+                self.assertEqual(str(caught.exception),
+                                 f"actions.{kind}: {action} is not one of {own}, notify, ignore, or skill:<name>")
+
+    def test_an_action_of_another_kind_stops_the_precheck(self):
+        self.write_config(dict(base_config(), actions={"ci_failed": "merge_base"}))
+        r = self.precheck()
+        self.assertEqual(r.returncode, 10, r.stdout + r.stderr)
+        message = "actions.ci_failed: merge_base is not one of fix, notify, ignore, or skill:<name>"
+        self.assertIn(message, r.stdout)
+        self.assertIn(message, self.state_file("stop.json")["message"])
 
     def test_ignore_and_exclusions_drop_events_but_update_state(self):
         self.write_config(dict(base_config(), actions={"ci_failed": "ignore"},
@@ -1904,7 +1929,7 @@ class VerifierTests(BotHome):
                 ensure_ascii=False,
             ).encode("utf-8")
         ).hexdigest()[:24]
-        self.assertEqual((ev["kind"], ev["action"], ev["pr"]["key"]), ("verifier", "fix_verifier", f"{REPO}#1"))
+        self.assertEqual((ev["kind"], ev["action"], ev["pr"]["key"]), ("verifier", "triage_fix", f"{REPO}#1"))
         self.assertEqual(ev["detail"], {
             "sha": "sha1",
             "artifact": os.path.join(self.artifacts_rel, "example-org__example-app__1__sha1.json"),
@@ -2042,7 +2067,7 @@ class VerifierTests(BotHome):
         self.assertEqual(entry["last_worker_head_sha"], "sha3")
 
         [ev] = self.events()
-        self.assertEqual((ev["kind"], ev["action"], ev["detail"]["sha"]), ("verifier", "fix_verifier", "sha3"))
+        self.assertEqual((ev["kind"], ev["action"], ev["detail"]["sha"]), ("verifier", "triage_fix", "sha3"))
 
     def test_total_limit_blocks_verifier(self):
         self.enable_verifier(round_limits={"verifier": "5", "total": "1"})
@@ -2923,7 +2948,7 @@ class SuggestionTests(BotHome):
 
         self.verify("sha1", self.finding("rename it", line=7))
         [ev] = self.events()
-        self.assertEqual((ev["kind"], ev["action"], ev["pr"]["key"]), ("verifier", "fix_verifier", f"{REPO}#1"))
+        self.assertEqual((ev["kind"], ev["action"], ev["pr"]["key"]), ("verifier", "triage_fix", f"{REPO}#1"))
         self.assertEqual(ev["detail"], {
             "sha": "sha1",
             "artifact": os.path.join(self.ARTIFACTS, "example-org__example-app__1__sha1.json"),
