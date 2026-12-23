@@ -272,15 +272,15 @@ When the owner decides about a finding outside a question (in a comment, or on t
 
 Never record `wontfix` or `false_positive` for a `blocking` finding, here or with `record-triage --actor owner`, without the owner's explicit approval on Needs you.
 
-### The report on a commit without new findings
+### The report on a commit nobody recorded anything on
 
-A commit can have no new finding while an earlier one still stands, such as one a worker declined. No worker starts for it, so nobody records anything there. The precheck then publishes the report on that commit by itself, from what is already recorded. While the Automation is off, or when the owner asks you for one PR, do it by hand:
+No worker starts for a commit whose findings leave nothing to handle, so nobody records anything there. The precheck then publishes the report on that commit by itself, from what is already recorded, also when every earlier finding is solved: only this report says what the newest verification saw of each one. For the same reason it publishes the report on a commit with past findings while a new one still waits for a worker, such as at a round limit. While the Automation is off, or when the owner asks you for one PR, do it by hand:
 
 ```bash
 python3 S/state.py publish-triage --repo <OWNER/REPO> --pr <N>
 ```
 
-It works on the PR's newest verified commit and prints `result`: `published`, `current` (the report there already says all of it), `nothing` (no finding still stands, a worker has not recorded one of this commit yet, or publishing is off; `why` says which), or `failed` with exit code 1. It records nothing, decides nothing, and starts no worker, so it is safe to run again. A finding nobody recorded anything about is shown as having no record. Do not record a decision only to fill that in.
+It works on the PR's newest verified commit and prints `result`: `published`, `current` (the report there already says all of it), `nothing` (the newest run lists no finding, a first run's findings still wait for a worker, or publishing is off; `why` says which), or `failed` with exit code 1. It records nothing, decides nothing, and starts no worker, so it is safe to run again. A finding nobody recorded anything about is shown as having no record. Do not record a decision only to fill that in.
 
 ## 6. Finish
 

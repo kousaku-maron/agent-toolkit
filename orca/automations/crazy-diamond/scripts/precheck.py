@@ -11,8 +11,8 @@ count, and each carries the replies its worker may make; a second call checks te
 org/team override needs it. The first run records what is there now and wakes nobody.
 
 At a round limit the owner is told once, except when only suggestions are waiting: those go to
-verifier-triage.jsonl as not_triaged. When a verified head has nothing for a worker but findings that still
-stand, it publishes the verification-triage on that commit (standing_triage.py).
+verifier-triage.jsonl as not_triaged. When a verified head has past findings, or has findings but nothing for a
+worker, it publishes the verification-triage on that commit (standing_triage.py).
 
 A PR that is held (state.py hold) or whose head or base moved within quiet_minutes wakes nobody: its changes
 stay unrecorded and fire on the first run after it settles. A hold that has run out becomes a hold_expired event.
@@ -371,7 +371,7 @@ def record_leftovers(cfg, state, artifacts, prs, leftovers, rounds_prs):
 
 
 def publish_standing(cfg, state, prs, new_seen):
-    """Publishes the report of each PR whose head has standing findings and nothing for a worker. Call it once the
+    """Publishes the report of each PR whose head has past findings, or findings but none for a worker. Call it once the
     state files are written: the Automation kills a precheck that runs too long, and a kill must not lose an event."""
     if not cfg.publish_pr_artifact or not cfg.verifier_artifacts_dir or cfg.actions["verifier"] == crazy_diamond.IGNORE:
         return

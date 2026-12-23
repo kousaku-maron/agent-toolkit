@@ -82,7 +82,7 @@ Every verification worker must obey all of these rules:
     1. Run `git cat-file -e <previous_sha>^{commit}` and `git merge-base --is-ancestor <previous_sha> <head_sha>` in the worktree.
     2. If either command fails (for example after a rebase, force-push, or shallow clone missing the commit), fall back to full verification (`base_sha...head_sha`) and save the artifact with `"review_mode": "full"` and `"previous_sha": null`.
     3. If `previous_sha` is an ancestor of `head_sha`, exclude unrelated upstream changes brought in by merging the base branch. Intersect `<previous_sha>..<head_sha>` with the PR's own changed files (`git diff --name-only <base_sha>...<head_sha>`) and inspect non-merge commit diffs (for example `git log --no-merges -p <previous_sha>..<head_sha> -- <pr_files>`).
-    4. If the update is only a clean base-branch merge with no meaningful new PR-side diff, skip running skills and record `"skills_run": []`, `"verdict": "pass"`, `"findings": []`, `"review_mode": "incremental"`, and `"previous_sha": "<previous_sha>"`. Leave out `spec`, `production_impact`, `checked`, `unchecked`, and `before_release`: `write-artifact` copies them from the artifact of `previous_sha`. Write `pr_title` as always, and leave `past_findings` out too: `write-artifact` lists every earlier finding as not checked in this run. It asks for a text only when no earlier artifact has a usable one ("Findings of earlier runs").
+    4. If the update is only a clean base-branch merge with no meaningful new PR-side diff, skip running skills and record `"skills_run": []`, `"verdict": "pass"`, `"findings": []`, `"review_mode": "incremental"`, and `"previous_sha": "<previous_sha>"`. Leave out `spec`, `production_impact`, `checked`, `unchecked`, and `before_release`: `write-artifact` copies them from the artifact of `previous_sha`. Write `pr_title` as always, and leave `past_findings` out too: `write-artifact` lists every earlier finding as not checked in this run. It asks for a text only when no earlier artifact has one ("Findings of earlier runs").
     5. Otherwise load and run every skill listed in `skills` (`interrogate`, `blast-radius`, `thermos`) focused on that incremental diff. You may read surrounding code for context, but focus on defects introduced by or fixes missed in the new diff instead of re-raising known issues in code unchanged since `previous_sha`.
 - Prove every `blocking` finding with a concrete `failure_path` (the exact code path, input, or execution trace that triggers the defect). Findings without a concrete `failure_path` are automatically demoted to `suggestion` when saved.
 - Say what the PR does before what is wrong with it, as "Writing the report" says.
@@ -141,6 +141,7 @@ Every verification worker must obey all of these rules:
         "summary": "A shopper can be charged twice",
         "situation": "The shopper pays by hand while a retry is running.",
         "impact": "Both payments go through, and someone must refund one.",
+        "cause": "A payment by hand does not stop the retry that has already started.",
         "decision_ids": ["S1"],
         "proposed_fix": "Stop the retries as soon as the shopper pays by hand.",
         "failure_path": "Concrete trigger and code path that fails, with names and the reproduction"
@@ -151,11 +152,7 @@ Every verification worker must obey all of these rules:
         "id": "F1",
         "status": "resolved",
         "checked_by": "verifier",
-        "status_note": "Two declines in a row now send one mail.",
-        "title": "A shopper gets the same mail twice",
-        "situation": "A card is declined twice within an hour.",
-        "impact": "The shopper gets two mails about one payment.",
-        "proposed_fix": "Send one mail per payment."
+        "status_note": "Two declines in a row now send one mail."
       }
     ]
   }
@@ -168,15 +165,15 @@ Every verification worker must obey all of these rules:
 
 After `write-artifact` succeeds (or exits `3` because an artifact for that `head_sha` already exists):
 
-- If the final normalized artifact has `"verdict": "fail"`: set the PR's item to Needs you with the PR URL, `production_impact`, and each proven blocking finding's number (`F2` in the JSON is "Finding 2" of the report), `title`, `situation`, `impact`, and `proposed_fix`, asking how to proceed with the proven defects (`--status needs-you --ask '<one question>?' --option 'Fix them' --option 'Accept as-is'`).
+- If the final normalized artifact has `"verdict": "fail"`: set the PR's item to Needs you with the PR URL, `production_impact`, and each proven blocking finding's number (`F2` in the JSON is "Finding 2" of the report), `title`, `situation`, `impact`, `cause`, and `proposed_fix`, asking how to proceed with the proven defects (`--status needs-you --ask '<one question>?' --option 'Fix them' --option 'Accept as-is'`).
 - If the final normalized artifact has `"verdict": "pass"`: comment on the PR's item with the skills run, any `suggestion` findings, and the saved artifact path (`orca bot item comment <n> --text '...'`), then park it as Waiting, unless a question to the owner on it is still unanswered (see "Telling the owner").
-- When `<bot home>/scripts/crazy-diamond/state.py` exists, run `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> publish-triage --repo <OWNER/REPO> --pr <number>`. It publishes crazy-diamond's report on this commit from what is already recorded, so that the findings that still stand can be read there. Do this also when a person asked you for this one verification and the Automations are off. It starts no worker, and is safe to run again. Only when its `result` is `failed`, put its `why` in your comment on the item, and go on.
+- When `<bot home>/scripts/crazy-diamond/state.py` exists, run `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> publish-triage --repo <OWNER/REPO> --pr <number>`. It publishes crazy-diamond's report on this commit from what is already recorded. Only that report says what this run saw of each earlier finding. Do this also when a person asked you for this one verification and the Automations are off. It starts no worker, and is safe to run again. Only when its `result` is `failed`, put its `why` in your comment on the item, and go on.
 
 ### Writing the report
 
 The owner reads the published report, often without having read the PR. Everything in it comes from the JSON above. Put this section and the two after it in every worker's spec.
 
-**What the owner sees first** is short, and `write-artifact` refuses a field that is over its limit. When it does, do not squeeze the words: keep the one thing the owner needs, and move the rest to the folded field.
+**What the owner sees first** is short, and `write-artifact` refuses a field that is over its limit. When it does, do not squeeze the words: keep the one thing the owner needs, and move the rest to the field in the last column. The report folds `failure_path`. The other fields in that column are only saved in the JSON, for the next run and for crazy-diamond's questions, so nothing the owner must read goes there.
 
 | Field | At most | The rest goes in |
 |---|---|---|
@@ -190,12 +187,10 @@ The owner reads the published report, often without having read the PR. Everythi
 | `spec.decisions[].summary` | 60 | `value`, `reason` |
 | `findings[].summary` | 50 | `failure_path` |
 | `findings[].situation` | 90 | `failure_path` |
-| `findings[].impact`, `findings[].proposed_fix` | 70 | `failure_path` |
+| `findings[].impact`, `findings[].cause`, `findings[].proposed_fix` | 70 | `failure_path` |
 | `findings[].title`, only for an earlier finding | 50 | `failure_path` |
-| `past_findings[].title` | 50 | nowhere: the report folds the earlier `summary` |
-| `past_findings[].situation` | 90 | nowhere: the report folds the earlier `failure_path` |
-| `past_findings[].impact`, `past_findings[].proposed_fix` | 70 | the same |
 | `past_findings[].status_note` | 70 | `checked` |
+| A text of a past finding that `earlier-findings` prints as `null` | as in `findings` | nowhere: the report folds the earlier `summary` and `failure_path` |
 
 How to write these fields:
 
@@ -211,13 +206,13 @@ The fields:
 - **`spec.purpose`** is one sentence: who can do what after this PR.
 - **`spec.example`** explains the behavior through one typical case that works, with a real date or amount: who is in which situation, then 2 to 5 steps in order. Do not cover the variants. `null` for a PR with no behavior to show (a rename, a doc fix).
 - **`spec.note`** is one more thing the PR does that the example does not show, or `null`.
-- **`spec.exceptions`** is folded. It has a row for each way it can go differently or fail, and what happens then. It may be `[]`.
-- **`spec.exceptions[].money_loss`** is `null`, unless the PR works as designed and a user of the product still loses money by it: charged for something they should not pay for, not refunded, or unable to use what they paid for. Say who, how much or what, and how it is put right ("Nobody puts it right" when that is so). The report shows the first two such rows at its top, right after the impact on production, so put the heaviest first in the table.
+- **`spec.exceptions`** has a row for each way it can go differently or fail, and what happens then. It may be `[]`.
+- **`spec.exceptions[].money_loss`** is `null`, unless the PR works as designed and a user of the product still loses money by it: charged for something they should not pay for, not refunded, or unable to use what they paid for. Say who, how much or what, and how it is put right ("Nobody puts it right" when that is so). The report shows every such row at its top, after the impact on production, in the order of the table, so put the heaviest first. It shows no other row.
   - The report prints the row's `when` in front of it, as "when: ... → ...", so do not say the condition again. The owner may read nothing but that line: `when` must name the whole condition and whose case it is ("The shopper cancels an order while its last try is running", not "The try is still running"). Without it, a loss in a rare case reads as if it always happened.
   - Give every such case a row, also when the PR's description calls it accepted. Copy the facts from what you checked; do not guess an amount.
   - Nothing else counts: not the company's own cost or lost sales, not a delay, not a wrong text, and not a loss somebody only fears. When the design does not intend the loss, it is a finding, and it goes in `findings` instead.
   - It changes neither the verdict nor the number of findings, and wakes no worker.
-- **`spec.decisions`** is folded. It lists the choices that shape the behavior: a value, a limit, what happens on an error. A small PR may have none; write `[]` and do not hunt for some to fill it. `summary` is the decision itself as a sentence that can be read alone ("A payment is tried again at most 4 times."), not its topic. `topic`, `value`, and `reason` hold the exact version. For each number, `reason` says how it was derived ("14 days split into 8").
+- **`spec.decisions`** lists the choices that shape the behavior: a value, a limit, what happens on an error. A small PR may have none; write `[]` and do not hunt for some to fill it. `summary` is the decision itself as a sentence that can be read alone ("A payment is tried again at most 4 times."), not its topic. `topic`, `value`, and `reason` hold the exact version. For each number, `reason` says how it was derived ("14 days split into 8").
 - **`source.kind`** says who decided:
   - `owner`: only with a record of the owner deciding it (an item, a comment, a message). `ref` names the record and `date` is its date.
   - `design`: a design document says so.
@@ -225,9 +220,9 @@ The fields:
   - `ai`: an agent chose it and no record shows that the owner agreed. A PR body or a code comment written by an agent is this, even when it reads like a decision.
   - `unknown`: you looked and found no record. Write this, and in `ref` where you looked. Never guess a source or a reason.
 
-  The report prints the kind, so `ref` is only where the record is. Do not add that no agreement was found. Leave out `url` and `date` when you have none.
-- **`checked`** and **`unchecked`** are folded, in the words of the spec, not test names. `by` is `verifier` when you ran it and saw it, `pr_test` when only the PR's own tests cover it, and `code_read` when you only read the code.
-- **Findings:** `summary` is the harm, in the words of the spec; it is the heading. `situation` says when it happens, `impact` what people see, and `proposed_fix` what you would change, as behavior. `failure_path` holds everything exact: the conditions, the names, the reproduction, whether the problem was there before this PR, and what the fix touches. `decision_ids` names the decision the finding comes from. One is usually enough; with more, put the closest first, because the report folds the others. `[]` when none fits.
+  The report shows the `summary` and the kind of a decision with each finding that names it, and crazy-diamond's questions show the rest. So `ref` is only where the record is. Do not add that no agreement was found. Leave out `url` and `date` when you have none.
+- **`checked`** and **`unchecked`** are in the words of the spec, not test names. No report shows them; the next run starts from them. `by` is `verifier` when you ran it and saw it, `pr_test` when only the PR's own tests cover it, and `code_read` when you only read the code.
+- **Findings:** `summary` is the harm, in the words of the spec; it is the heading. `situation` says when it happens, `impact` what people see, `cause` why the product does that, and `proposed_fix` what you would change, as behavior. `cause` is what the PR does or leaves out, not the situation again and not the fix turned around ("A payment by hand does not stop the retry that has already started."). `failure_path` holds everything exact: the conditions, the names, the reproduction, whether the problem was there before this PR, and what the fix touches. `decision_ids` names the decision the finding comes from. One is usually enough; with more, put the closest first, because the report folds the others. `[]` when none fits. Later reports show an earlier finding in the words it was first saved with, so write what you see at this commit.
 - Write the text in the language the bot's own rules set. Do not paste secrets, tokens, or customer data into it.
 
 ### Findings of earlier runs
@@ -237,20 +232,24 @@ A finding keeps its number on the PR for good, in this report and in crazy-diamo
 Before you write `findings`, read the earlier ones, in a full run too: `python3 <bot home>/scripts/moody-blues/state.py --home <bot home> earlier-findings <repo> <number>` prints every finding of the PR so far, with its number (`id`), what is saved about it, and the last status a run gave it. Then, for each problem you found:
 
 - **An earlier finding describes it, and this run is incremental and its commits do not touch that code:** leave it out of `findings` and write it in `past_findings`.
-- **An earlier finding describes it otherwise** (a full run, or new commits that touched the code and left the problem): copy its `skill`, `file`, and `summary` character by character, and write the other fields new. A `summary` copied this way may be over the limit or have line breaks. When `earlier-findings` prints `"title": null` for it, add a `title` within the limit: the reports show it as the heading and fold the `summary`. A suggestion someone already declined then stays declined.
+- **An earlier finding describes it otherwise** (a full run, or new commits that touched the code and left the problem): copy its `skill`, `file`, and `summary` character by character, and write the other fields new. A `summary` copied this way may be over the limit or have line breaks. When `earlier-findings` prints `"title": null` for it, add a `title` within the limit: the reports show it as the heading and fold the `summary`. Otherwise leave `title` out. A suggestion someone already declined then stays declined.
 - **A fix of an earlier finding left part of it, or broke something else:** this is a new finding. Its `summary` says what is still wrong, not the old problem again.
 
-**`past_findings` has one entry for every earlier finding that is not in `findings`**, or `write-artifact` refuses the artifact and names the ones left out. The owner reads them right after the findings, so that none is overlooked. They do not change the verdict and wake no worker. What was decided about them is in crazy-diamond's report, so do not write it here.
+**`past_findings` has one entry for every earlier finding that is not in `findings`**, or `write-artifact` refuses the artifact and names the ones left out. They do not change the verdict and wake no worker. The report shows each one as it was when it was found, whatever became of it, so that the owner can still see what the problem and its cause were. What you saw of it now is shown in crazy-diamond's report, next to what was decided about it. This report only warns, in its first line, of a `blocking` one that remains or was not checked. So each entry has the `id` and these three:
 
 - **`status`** is what you saw in this run, never what an earlier run or crazy-diamond's records say:
   - `resolved`: you checked that it no longer happens.
   - `remains`: you checked that it still happens.
-  - `not_checked`: you did not look. Say so rather than guess; the report adds what the last check found.
+  - `not_checked`: you did not look. Say so rather than guess; crazy-diamond's report adds what the last check found.
 - **`checked_by`** is `verifier`, `pr_test`, or `code_read`, as in `checked`, and `null` for `not_checked`. Reproduce a finding whose code the new commits touched, starting with the `blocking` ones. For the others, reading the code is enough.
 - **`status_note`** is one sentence: what you did and saw ("Two declines in a row now send one mail."), or why you did not look. Write it new in every run.
-- **`title`, `situation`, `impact`, `proposed_fix`** are what the owner reads, by the rules of "Writing the report". Leave out each one that `earlier-findings` prints, and `write-artifact` copies it. Write each one it prints as `null`: an older artifact had none, or one too long to show. Take it from the saved `summary` and `failure_path`, in the words of someone who uses the product, as the problem was when it was found. The `summary` itself never changes.
-- **`decision_ids`** may be left out: `write-artifact` copies each saved id whose decision has the same `topic` in today's `spec`. Write it when `decisions`, which `earlier-findings` prints as `{id: topic}`, is empty or has other ids or topics today, and a decision of today's `spec` explains the finding.
-- Leave out `fingerprint` when you start from a saved entry: `write-artifact` adds it.
+
+With `"skills_run": []` you checked nothing, so leave these three out, and write an entry only for a finding that lacks a text: its `id` and that text.
+
+Write nothing else, except what an older artifact did not have yet:
+
+- **`title`, `situation`, `impact`, `cause`, `proposed_fix`**: write each one that `earlier-findings` prints as `null`, once, by the rules of "Writing the report". Take it from the saved `summary` and `failure_path`, as the problem was when it was found, not as it is now. When `found_in` is an older commit than the `failure_path` speaks of, read the finding in that artifact with `show-artifact`. `write-artifact` refuses other words for a text that is saved.
+- **`decision_ids`**: when `earlier-findings` prints `"decisions": null`, and a decision of today's `spec` was already in force when the finding was found and explains it, name it. Otherwise leave it out.
 
 ### Starting from the previous artifact
 

@@ -19,6 +19,8 @@ SCHEMA_VERSION = 1
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 CHECKED_BY = ("verifier", "pr_test", "code_read")
 PAST_STATUSES = ("resolved", "remains", "not_checked")
+# What an artifact writes about a finding for the owner, besides its summary.
+FINDING_TEXTS = ("title", "situation", "impact", "cause", "proposed_fix")
 
 
 def parse_iso_timestamp(value):
@@ -215,10 +217,21 @@ def last_status(said):
     return None
 
 
-def finding_title(said):
-    """The heading the newest artifact with one gives the finding, or "": its summary is its identity, so it may be
-    long, and an artifact can add a title."""
-    return next((e["title"] for _, e in said if isinstance(e.get("title"), str) and e["title"].strip()), "")
+def finding_texts(said):
+    """{each of FINDING_TEXTS: the oldest one saved, or None}. A finding keeps the words it was raised with, and a text
+    its first artifact lacks can be written once: whatever a later artifact says about it is never the oldest."""
+    return {key: next((e[key].strip() for _, e in reversed(said) if isinstance(e.get(key), str) and e[key].strip()), None)
+            for key in FINDING_TEXTS}
+
+
+def finding_decisions(said):
+    """The spec decisions the finding comes from, out of the oldest artifact that names any or says there are none, or
+    None when no artifact does. A later run may give an id to another decision, or change the decision."""
+    for artifact, entry in reversed(said):
+        if isinstance(entry.get("decision_ids"), list):
+            by_id = {d["id"]: d for d in (artifact.get("spec") or {}).get("decisions") or []}
+            return [by_id[i] for i in entry["decision_ids"] if isinstance(i, str) and i in by_id]
+    return None
 
 
 def standing_findings(artifact, earlier):

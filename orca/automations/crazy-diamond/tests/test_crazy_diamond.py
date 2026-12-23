@@ -2572,8 +2572,8 @@ class VerifierTriageTests(BotHome):
         ).returncode, 0)
         body = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
         self.assertNotIn("other repo", body)
-        self.assertIn("\n## 指摘1. Bad | check line\n\n**直した**（AI の判断、`aaaaaa2`）\n\nnewest\n", body)
-        self.assertIn("\n## 指摘2. Fallback summary\n\n**見送り**（オーナーの判断）\n\nsame\n", body)
+        self.assertIn("\n## 指摘1. Bad | check line\n\n- **対応**: **直した**（AI の判断、`aaaaaa2`）。newest\n", body)
+        self.assertIn("\n## 指摘2. Fallback summary\n\n- **対応**: **見送り**（オーナーの判断）。same\n", body)
         self.assertIn("\n- 指摘1: `src/a|b.py:42`\n- 指摘2: `src/c.py`\n", body)
         # A record that says the same as the latest of its finding is not repeated.
         self.assertEqual(body.split("<summary>前の記録</summary>")[1].split("</details>")[0].strip().splitlines(), [
@@ -2630,7 +2630,7 @@ class VerifierTriageTests(BotHome):
         payload1 = json.loads(call1["stdin"])
         self.assertEqual(payload1["type"], "generic")
         self.assertNotIn("commit_oid", payload1)
-        self.assertIn("\nReason | with pipe\n", payload1["body"])
+        self.assertIn("）。Reason | with pipe\n", payload1["body"])
 
         # 2. 40-char target_sha without commit_sha -> commit_oid = target_sha
         r2 = self.record(
@@ -2779,7 +2779,7 @@ class VerifierTriageTests(BotHome):
 
         body = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
         self.assertLess(body.index("## 指摘1. Missing | guard"), body.index("## 指摘2. No line finding"))
-        self.assertLess(body.index("## 指摘2. "), body.index(f"\n## `{unknown_fp}`\n\n**見送り**（オーナーの判断）\n\nNo source"))
+        self.assertLess(body.index("## 指摘2. "), body.index(f"\n## `{unknown_fp}`\n\n- **対応**: **見送り**（オーナーの判断）。No source"))
         self.assertIn("見送り 3 件（指摘1、指摘2、`" + unknown_fp + "`）", body)
         # The latest record of 指摘1 is about a commit without an artifact, so the newest artifact gives its place.
         self.assertIn("\n- 指摘1: `src/app.py:99`\n- 指摘2: `src/lib.py`\n", body)
@@ -2864,7 +2864,7 @@ class VerifierTriageTests(BotHome):
         self.assertEqual(r1.returncode, 0, r1.stderr)
         self.assertTrue(json.loads(r1.stdout)["pr_artifact_published"])
         body1 = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
-        self.assertIn(f"\n## `{fp}`\n\n**見送り**（オーナーの判断）\n\nFallback check\n", body1)
+        self.assertIn(f"\n## `{fp}`\n\n- **対応**: **見送り**（オーナーの判断）。Fallback check\n", body1)
         self.assertNotIn("must not leak", body1)
 
         # Unset verifier_artifacts_dir also falls back cleanly
@@ -2877,7 +2877,7 @@ class VerifierTriageTests(BotHome):
         self.assertEqual(r2.returncode, 0, r2.stderr)
         self.assertTrue(json.loads(r2.stdout)["pr_artifact_published"])
         body2 = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
-        self.assertIn(f"\n## `{fp}`\n\n**見送り**（オーナーの判断）\n\nNo dir\n", body2)
+        self.assertIn(f"\n## `{fp}`\n\n- **対応**: **見送り**（オーナーの判断）。No dir\n", body2)
         self.assertNotIn("番号は", body2)
 
 
@@ -2999,7 +2999,7 @@ class SuggestionTests(BotHome):
         self.assertEqual(self.triage_log(), self.not_triaged("third"))
         [report] = self.reports()
         self.assertIn("指摘 1 件のうち、未確認 1 件（指摘3）。番号は", report["body"])
-        self.assertIn("\n## 指摘3. third\n\n**未確認**\n\nAI が指摘に対応できる回数の上限に先に達したので、", report["body"])
+        self.assertIn("\n## 指摘3. third\n\n- **対応**: **未確認**。AI が指摘に対応できる回数の上限に先に達したので、", report["body"])
         place = report["body"].split("<summary>場所</summary>")[1]
         self.assertIn("\n- 指摘3: `src/app.py:9`\n  - 記録: round limit reached before a worker looked at it: verifier 2/2\n",
                       place)

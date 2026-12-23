@@ -38,8 +38,8 @@
                                                                   lists the questions with their answer and state
     state.py [--home DIR] publish-triage --repo <OWNER/REPO> --pr <N>
                                                                   publishes the report on the PR's newest verified
-                                                                  commit when findings still stand there and none
-                                                                  waits for a worker; safe to run again
+                                                                  commit when it has past findings, or findings
+                                                                  that wait for no worker; safe to run again
     state.py [--home DIR] hold <OWNER/REPO> <target> --for <n>m|h|d
                                                                   no worker starts on matching PRs until then;
                                                                   target is a PR number or a head branch glob;

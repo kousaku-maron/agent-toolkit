@@ -26,10 +26,9 @@ from verification_artifacts import (  # noqa: E402
     finding_fingerprint,
     finding_label,
     finding_numbers,
-    finding_title,
+    finding_texts,
     list_pr_artifacts,
     parse_iso_timestamp,
-    past_findings,
     said_about,
 )
 from worker_model import (  # noqa: E402
@@ -951,7 +950,7 @@ class VerifiedPr:
     title: str = ""
     numbers: dict = dataclasses.field(default_factory=dict)  # fingerprint -> number, as the verification-report has it
     labels: dict = dataclasses.field(default_factory=dict)   # (target_sha, fingerprint) and fingerprint -> label
-    past: tuple = ()                                         # the past findings of the newest artifact, as fingerprints
+    artifacts: tuple = ()                                    # newest first
 
     def label_of(self, fingerprint, target_sha):
         return self.labels.get((target_sha.lower(), fingerprint)) or self.labels.get(fingerprint)
@@ -972,11 +971,10 @@ def read_verified_pr(artifacts_dir, repo, pr_number):
         for finding in artifact_findings(artifact):
             fingerprint = finding_fingerprint(finding)
             label = {**finding_label(finding), "number": numbers[fingerprint],
-                     "title": finding_title(said[fingerprint])}
+                     "title": finding_texts(said[fingerprint])["title"]}
             if label["file"] or label["summary"]:
                 labels[artifact["target_sha"].lower(), fingerprint] = labels[fingerprint] = label
-    past = tuple(e["fingerprint"] for a in artifacts[:1] for e in past_findings(a) if isinstance(e.get("fingerprint"), str))
-    return VerifiedPr(titles[0] if titles else "", numbers, labels, past)
+    return VerifiedPr(titles[0] if titles else "", numbers, labels, tuple(artifacts))
 
 
 def question_context(artifacts_dir, question, numbers):
@@ -1005,7 +1003,7 @@ def render_verification_triage(entries, questions, artifacts_dir, repo, pr_numbe
     return verification_text.render_verification_triage(
         repo, pr_number, verified.title, newest_first,
         [(q, question_context(artifacts_dir, q, verified.numbers)) for q in reversed(of_pr(questions))],
-        verified.label_of, verified.past,
+        verified.label_of, verified.artifacts,
     )
 
 

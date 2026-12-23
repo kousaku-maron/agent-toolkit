@@ -152,7 +152,7 @@ def make_old_artifact(**overrides):
     """An artifact saved before the report fields existed."""
     old = without(make_artifact(**overrides), "pr_title", "spec", "production_impact", "before_release", "checked",
                   "unchecked")
-    old["findings"] = with_ids(without(f, "situation", "impact", "proposed_fix", "decision_ids")
+    old["findings"] = with_ids(without(f, "situation", "impact", "cause", "proposed_fix", "decision_ids")
                                for f in old["findings"])
     return old
 
@@ -163,7 +163,7 @@ def make_flow_artifact(**overrides):
     old["spec"] = {"purpose": "Imports no longer stop at an empty line. " * 9,
                    "flow": [{"when": "A file is uploaded", "what": "Each line becomes a record"}],
                    "decisions": [without(make_decision(), "summary")]}
-    old["findings"] = with_ids(without(f, "proposed_fix") for f in old["findings"])
+    old["findings"] = with_ids(without(f, "cause", "proposed_fix") for f in old["findings"])
     return old
 
 
@@ -176,6 +176,7 @@ def make_finding(**overrides):
         "summary": "Unhandled empty input",
         "situation": "The imported file has an empty line",
         "impact": "The import stops halfway",
+        "cause": "An empty line is read as a record",
         "proposed_fix": "Skip empty lines",
         "failure_path": "Passing '' raises ValueError in parse_item()",
         "decision_ids": [],
@@ -185,7 +186,7 @@ def make_finding(**overrides):
 
 
 def make_past(finding_id, **overrides):
-    """An entry of past_findings that leaves out what write-artifact copies."""
+    """An entry of past_findings with only what every run writes."""
     return {"id": finding_id, "status": "not_checked", "status_note": "This run changed no import", **overrides}
 
 
@@ -1316,10 +1317,7 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertIn(f"対象: [#52 Accept empty lines](https://github.com/{REPO}/pull/52)", body)
         self.assertIn("**結果: 不合格。** 今回の指摘は、マージを止めるもの 1 件（指摘1）、止めないもの 1 件。", body)
         self.assertIn("**今の本番への影響: No customer uses the import yet.**", body)
-        self.assertIn(f"- 対象のコミット: `{SHA2.lower()}`", body)
-        self.assertIn(f"- 範囲: 前回からの差分（前回: `{SHA1.lower()}`）", body)
-        self.assertIn("- 使った検証: interrogate（壊れる条件を探す検証）、thermos（コード全体の厳しいレビュー）", body)
-        self.assertIn("- **Retries | backoff per call**: 3 | 5\n  - 理由: Upstream limit\n", body)
+        self.assertIn(f"（今回） | `{SHA2.lower()[:12]}` | 前回からの差分 | 不合格 | 1 | 1 |\n", body)
         self.assertIn("場所: `src/a|b.py:12`", body)
         self.assertIn("> POST /x -> 500\n> boom", body)
         self.assertIn("場所: `src/c.py`\n", body)
@@ -1390,8 +1388,8 @@ class PrecheckAndStateTests(unittest.TestCase):
 
         body = json.loads(self.read_call_entries()[1]["stdin"])["body"]
         self.assertIn("今回のコミットは base ブランチの取り込みだけなので、検証は何も流していない。", body)
-        self.assertIn("**過去の検証（1回）**", body)
-        self.assertIn(f"`{SHA1[:12]}`、PR 全体", body)
+        self.assertIn("## 検証の記録（2回）", body)
+        self.assertIn(f"`{SHA1[:12]}` | PR 全体 |", body)
         self.assertNotIn("aaaaaaa99999", body)
 
     def write_ok(self, artifact, *args):
@@ -1470,7 +1468,7 @@ class PrecheckAndStateTests(unittest.TestCase):
             *((f"checked[0].{key}:", make_artifact(checked=[without({"by": "verifier", "text": "a"}, key)]))
               for key in ("by", "text")),
             *((f"findings[0].{key}:", make_artifact(findings=[without(make_finding(), key)]))
-              for key in ("situation", "impact", "proposed_fix", "decision_ids")),
+              for key in ("situation", "impact", "cause", "proposed_fix", "decision_ids")),
             ("production_impact:", make_artifact(production_impact="  ")),
             ("pr_title: must be one line", make_artifact(pr_title="a\nb")),
             ("created_at:", make_artifact(created_at="yesterday")),
@@ -1539,6 +1537,7 @@ class PrecheckAndStateTests(unittest.TestCase):
             ("findings[0].summary", 50, "failure_path"),
             ("findings[0].situation", 90, "failure_path"),
             ("findings[0].impact", 70, "failure_path"),
+            ("findings[0].cause", 70, "failure_path"),
             ("findings[0].proposed_fix", 70, "failure_path"),
         ), 100):
             with self.subTest(field=field):
@@ -1578,7 +1577,7 @@ class PrecheckAndStateTests(unittest.TestCase):
         self._write_raw_artifact(moody_blues.artifact_filename(REPO, 12, SHA1), make_flow_artifact(
             created_at="2026-12-20T10:00:00Z", findings=[make_finding(), make_finding(summary=long)]))
         again = make_artifact(target_sha=SHA2, findings=[make_finding(summary=long, line=99)])
-        again["past_findings"] = [make_past("F1", proposed_fix="Skip it")]
+        again["past_findings"] = [make_past("F1", cause="It is a record", proposed_fix="Skip it")]
         # An older artifact can have line breaks in it, and the copy too.
         copied = {**again, "findings": [make_finding(summary=long.replace("empty line", "empty\nline"))]}
         self.assertEqual(self.write_rejected(copied), "findings[0].title: required, because the summary of the earlier "
@@ -1586,12 +1585,17 @@ class PrecheckAndStateTests(unittest.TestCase):
         copied["findings"][0]["title"] = "The import stops"
         [finding] = self.write_ok(copied)["findings"]
         self.assertEqual((finding["id"], finding["summary"], finding["title"]), ("F2", long.strip(), "The import stops"))
-        # The next one takes the title over.
-        [finding] = self.write_ok({**again, "target_sha": "4444444ddddddd", "past_findings": [make_past("F1")]})["findings"]
-        self.assertEqual(finding["title"], "The import stops")
+        # The next one takes the title over, and cannot give another.
+        again["past_findings"] = [make_past("F1")]
+        renamed = {**again, "target_sha": SHA3, "findings": [make_finding(summary=long, title="Another title")]}
+        self.assertEqual(self.write_rejected(renamed), "findings[0].title: leave it out; the finding keeps what was saved "
+                                                       "when it was raised")
+        for sha, title in (("4444444ddddddd", {}), ("5555555eeeeeee", {"title": "The import stops"})):
+            [finding] = self.write_ok({**again, "target_sha": sha, "findings": [make_finding(summary=long, **title)]})["findings"]
+            self.assertEqual(finding["title"], "The import stops")
         again["past_findings"] = []
         self.assertIn("findings[0].title: at most 50", self.write_rejected(
-            {**again, "target_sha": SHA3, "findings": [make_finding(title="a" * 51)]}))
+            {**again, "pr_number": 14, "findings": [make_finding(title="a" * 51)]}))
         self.assertIn("findings[0].summary: at most 50", self.write_rejected({**again, "pr_number": 13}))
         self.assertIn("findings[0].summary: at most 50", self.write_rejected(
             {**again, "target_sha": SHA3, "findings": [make_finding(summary=long, file="src/other.py")]}))
@@ -1627,15 +1631,16 @@ class PrecheckAndStateTests(unittest.TestCase):
                 target_sha=sha, created_at=f"2026-12-{day}T10:00:00Z", findings=[make_finding(summary=summary)]))
         self.write_ok(make_artifact(target_sha=SHA3, findings=[make_finding(summary="Second", severity="suggestion"),
                                                                make_finding(summary="Third", severity="suggestion")],
-                                    past_findings=[make_past("F1", proposed_fix="Skip it")]))
+                                    past_findings=[make_past("F1", cause="It is a record", proposed_fix="Skip it")]))
         body = json.loads(self.read_call_entries()[0]["stdin"])["body"]
-        self.assertIn("過去の指摘 1 件は、今回は確かめていない。", body)
+        self.assertIn("過去の指摘は 1 件。", body)
         self.assertIn("### 指摘2. Second\n", body)
         self.assertIn("### 指摘3. Third\n", body)
         past = body[body.index("## 過去の指摘（1件）"):]
-        self.assertIn("### 指摘1. First\n\n- **今の状態**: **今回は確かめていない**。This run changed no import。\n", past)
+        self.assertIn(f"### 指摘1. First\n\n- **見つけた検証**: 2026-12-19 の検証（`{SHA1[:12]}`）。", past)
+        self.assertNotIn("This run changed no import", body)
         self.assertIn("\n> Passing '' raises ValueError", past)
-        self.assertIn("**過去の検証（2回）**", past)
+        self.assertIn("## 検証の記録（3回）", past)
         self.assertNotIn("Second", past)
 
     def test_no_earlier_finding_can_be_left_out(self):
@@ -1658,12 +1663,6 @@ class PrecheckAndStateTests(unittest.TestCase):
             ({**good, "status": "not_checked"}, "past_findings[0].checked_by: must be null when status is not_checked"),
             (without(good, "status_note"), "past_findings[0].status_note: must be a non-empty string"),
             ({**good, "status_note": "a" * 71}, "past_findings[0].status_note: at most 70 characters, got 71"),
-            ({**good, "title": "a" * 51}, "past_findings[0].title: at most 50 characters, got 51"),
-            ({**good, "situation": "a" * 91}, "past_findings[0].situation: at most 90 characters, got 91"),
-            ({**good, "impact": "a" * 71}, "past_findings[0].impact: at most 70 characters, got 71"),
-            ({**good, "proposed_fix": "a" * 71}, "past_findings[0].proposed_fix: at most 70 characters, got 71"),
-            ({**good, "proposed_fix": "a\nb"}, "past_findings[0].proposed_fix: must be one line"),
-            ({**good, "decision_ids": ["D9"]}, "past_findings[0].decision_ids[0]: must be the id of a spec decision"),
             ({**good, "severity": "blocking"}, "past_findings[0]: unknown keys: severity"),
         ):
             with self.subTest(error=error):
@@ -1672,47 +1671,91 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertIn("duplicate id 'F1'", self.write_rejected(make_artifact(
             target_sha=SHA2, findings=[make_finding(summary="Two")], past_findings=[good, good])))
 
-    def test_the_texts_of_a_past_finding_are_carried_over_and_its_status_is_not(self):
-        spec = make_spec(decisions=[make_decision(), make_decision(id="D2")])
-        self.write_ok(make_artifact(target_sha=SHA1, spec=spec, findings=[make_finding(decision_ids=["D1", "D2"])]))
-        texts = {"title": "It stops", "situation": "A line is empty"}
-        self.write_ok(make_artifact(target_sha=SHA2, spec=spec, past_findings=[
-            make_past("F1", status="resolved", checked_by="verifier", **texts)]))
-        self.assertIn("status: must be one of", self.write_rejected(
-            make_artifact(target_sha=SHA3, past_findings=[{"id": "F1"}])))
-        # D2 is no decision of the PR any more.
-        saved = self.write_ok(make_artifact(target_sha=SHA3, spec=make_spec(decisions=[make_decision()]),
-                                            past_findings=[make_past("F1", status="remains", checked_by="code_read")]))
-        [entry] = saved["past_findings"]
-        self.assertEqual(entry, {**texts, "id": "F1", "fingerprint": entry["fingerprint"], "status": "remains",
-                                 "checked_by": "code_read", "status_note": "This run changed no import",
-                                 "impact": make_finding()["impact"], "proposed_fix": make_finding()["proposed_fix"],
-                                 "decision_ids": ["D1"]})
-        self.assertEqual((saved["verdict"], saved["findings"]), ("pass", []))
+    def test_what_a_finding_was_raised_with_cannot_be_written_over(self):
+        self.write_config(f"repositories:\n  - {REPO}\npublish_pr_artifact: true\n")
+        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": []})
 
-    def test_a_past_finding_keeps_a_decision_only_while_its_id_means_the_same(self):
-        def decisions(sha, topic, **past):
-            return self.write_ok(make_artifact(target_sha=sha, spec=make_spec(decisions=[make_decision(topic=topic)]),
-                                               past_findings=[make_past("F1", **past)]))["past_findings"][0]["decision_ids"]
+        def spec(topic):
+            return make_spec(decisions=[make_decision(topic=topic, summary=topic)])
+
+        self.write_ok(make_artifact(target_sha=SHA1, spec=spec("Retry count"), findings=[make_finding(decision_ids=["D1"])]))
+        # D1 is another decision now.
+        later = make_artifact(target_sha=SHA2, spec=spec("Mail language"))
+        texts = {"title": "It works", "situation": "Never", "impact": "None", "cause": "Nothing", "proposed_fix": "Done",
+                 "decision_ids": []}
+        self.assertEqual(
+            self.write_rejected({**later, "past_findings": [make_past("F1", **texts)]}).splitlines(),
+            [f"past_findings[0].{key}: leave it out; the finding keeps what was saved when it was raised" for key in texts])
+        # The words it has are no other words. They are not saved again.
+        same = {**without(make_finding(), "skill", "severity", "file", "line", "summary", "failure_path"),
+                "title": make_finding()["summary"], "decision_ids": ["D1"]}
+        self.assertEqual(set(same), set(texts))
+        sections = []
+        for sha, entry in ((SHA2, make_past("F1", status="resolved", checked_by="verifier", **same)),
+                           (SHA3, make_past("F1", status="remains", checked_by="code_read", status_note="It is back"))):
+            saved = self.write_ok({**later, "target_sha": sha, "past_findings": [entry]})
+            [kept] = saved["past_findings"]
+            self.assertEqual(kept, {**without(entry, *texts), "fingerprint": kept["fingerprint"]})
+            self.assertEqual((saved["verdict"], saved["findings"]), ("pass", []))
+            body = json.loads(self.read_call_entries()[-1]["stdin"])["body"]
+            sections.append(body[body.index("## 過去の指摘"):body.index("## 検証の記録")])
+        self.assertEqual(sections[0], sections[1])
+        self.assertIn("- **もとの決めごと**: Retry count（オーナーが決めた）\n", sections[0])
+        self.assertIn("- **原因**: An empty line is read as a record\n", sections[0])
+        self.assertIn("status: must be one of", self.write_rejected(
+            {**later, "target_sha": "4444444ddddddd", "past_findings": [{"id": "F1"}]}))
+
+    def test_what_an_old_finding_lacks_can_be_written_once(self):
+        self._write_raw_artifact(moody_blues.artifact_filename(REPO, 12, SHA1), make_old_artifact(
+            created_at="2026-12-20T10:00:00Z", findings=[make_finding(summary="a" * 51)]))
+        texts = {"title": "It stops", "situation": "A line is empty", "impact": "It stops", "cause": "It is a record",
+                 "proposed_fix": "Skip it"}
+        spec = make_spec(decisions=[make_decision()])
+
+        def write(sha, **fields):
+            return make_artifact(target_sha=sha, spec=spec, past_findings=[make_past("F1", **fields)])
 
         def printed():
-            return json.loads(self.run_script("state.py", "earlier-findings", REPO, "12").stdout)[0]["decisions"]
+            [found] = json.loads(self.run_script("state.py", "earlier-findings", REPO, "12").stdout)
+            return {key: found[key] for key in (*texts, "decisions")}
 
-        self.write_ok(make_artifact(target_sha=SHA1, spec=make_spec(decisions=[make_decision()]),
-                                    findings=[make_finding(decision_ids=["D1"])]))
-        self.assertEqual(printed(), {"D1": "Retry count"})
-        self.assertEqual(decisions(SHA2, "Retry count"), ["D1"])
-        self.assertEqual(decisions(SHA3, "Mail language"), [])
-        # A run that named none is the newest word on it.
-        self.assertEqual((printed(), decisions("4444444ddddddd", "Retry count")), ({}, []))
+        for fields, error in (
+            ({"title": "a" * 51}, "title: at most 50 characters, got 51"),
+            ({"situation": "a" * 91}, "situation: at most 90 characters, got 91"),
+            ({"impact": "a" * 71}, "impact: at most 70 characters, got 71"),
+            ({"cause": "a" * 71}, "cause: at most 70 characters, got 71"),
+            ({"proposed_fix": "a\nb"}, "proposed_fix: must be one line"),
+            ({"decision_ids": ["D9"]}, "decision_ids[0]: must be the id of a spec decision"),
+        ):
+            self.assertTrue(self.write_rejected(write(SHA2, **{**texts, **fields})).startswith(f"past_findings[0].{error}"))
+        self.assertEqual(printed(), {**dict.fromkeys(texts), "decisions": None})
+        # Nobody has to name a decision, and a later run still may.
+        [entry] = self.write_ok(write(SHA2, **texts))["past_findings"]
+        self.assertEqual({key: entry[key] for key in texts}, texts)
+        self.assertEqual(printed(), {**texts, "decisions": None})
+        [entry] = self.write_ok(write(SHA3, decision_ids=["D1"]))["past_findings"]
+        self.assertEqual((entry["decision_ids"], "title" in entry), (["D1"], False))
+        self.assertEqual(printed(), {**texts, "decisions": {"D1": "Retry count"}})
+        self.assertEqual(
+            self.write_rejected(write("4444444ddddddd", cause="Another", decision_ids=[])).splitlines(),
+            [f"past_findings[0].{key}: leave it out; the finding keeps what was saved when it was raised"
+             for key in ("cause", "decision_ids")])
+
+    def test_a_text_saved_when_it_had_no_limit_stays_as_it_is(self):
+        self._write_raw_artifact(moody_blues.artifact_filename(REPO, 12, SHA1), make_flow_artifact(
+            created_at="2026-12-20T10:00:00Z", findings=[make_finding(situation="a" * 143)]))
+        shorter = make_past("F1", situation="Shorter", cause="It is a record", proposed_fix="Skip it")
+        self.assertIn("past_findings[0].situation: leave it out", self.write_rejected(
+            make_artifact(target_sha=SHA2, past_findings=[shorter])))
+        self.write_ok(make_artifact(target_sha=SHA2, past_findings=[without(shorter, "situation")]))
 
     def test_a_copy_of_the_same_commit_does_not_stop_the_report(self):
         self.write_config(f"repositories:\n  - {REPO}\npublish_pr_artifact: true\n")
         self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": []})
         self._write_raw_artifact("old-copy.json", make_old_artifact(
             target_sha=SHA1, created_at="2026-12-20T10:00:00Z", findings=[make_finding(summary="One\ntwo", severity=["odd"])]))
-        artifact = make_artifact(target_sha=SHA1, past_findings=[make_past("F1", situation="S", impact="I", proposed_fix="P")])
-        # A text with a line break is not copied, and the message is one line for each finding.
+        artifact = make_artifact(target_sha=SHA1, past_findings=[make_past("F1", situation="S", impact="I", cause="C", proposed_fix="P")])
+        # A summary with a line break is no title, and the message is one line for each finding.
         self.assertIn("past_findings[0].title: required", self.write_rejected(artifact))
         self.assertTrue(self.write_rejected({**artifact, "past_findings": []}).endswith("missing:\n  F1 One two"))
         artifact["past_findings"][0]["title"] = "T"
@@ -1726,9 +1769,9 @@ class PrecheckAndStateTests(unittest.TestCase):
         for claim in ({"status": "resolved"}, {"checked_by": "verifier"}, {"status_note": "Looked"}):
             self.assertIn("this run checked nothing", self.write_rejected(
                 {**clean, "past_findings": [{"id": "F1", **claim}]}, *review))
-        self.assertEqual([(e["id"], e["status"], e["checked_by"], e["status_note"], e["title"])
+        self.assertEqual([(e["id"], e["status"], e["checked_by"], e["status_note"])
                           for e in self.write_ok(clean, *review)["past_findings"]],
-                         [("F1", "not_checked", None, None, "One"), ("F2", "not_checked", None, None, "Two")])
+                         [("F1", "not_checked", None, None), ("F2", "not_checked", None, None)])
 
     def test_earlier_findings_prints_what_is_saved_and_what_is_missing(self):
         long = "The import stops at an empty line " * 5
@@ -1736,7 +1779,7 @@ class PrecheckAndStateTests(unittest.TestCase):
             created_at="2026-12-20T10:00:00Z", findings=[make_finding(summary=long)]))
         self.write_ok(make_artifact(target_sha=SHA2, created_at="2026-12-21T10:00:00Z", findings=[make_finding()],
                                     past_findings=[make_past("F1", status="remains", checked_by="pr_test", title="T",
-                                                             situation="S", impact="I", proposed_fix="P")]))
+                                                             situation="S", impact="I", cause="C", proposed_fix="P")]))
         self._write_raw_artifact(moody_blues.artifact_filename(REPO, 13, SHA1), make_old_artifact(
             pr_number=13, created_at="2026-12-20T10:00:00Z", findings=[make_finding(summary=long)]))
 
@@ -1744,14 +1787,15 @@ class PrecheckAndStateTests(unittest.TestCase):
             return json.loads(self.run_script("state.py", "earlier-findings", REPO, number).stdout)
 
         self.assertEqual([f["found_in"]["target_sha"] for f in printed("12")], [SHA1, SHA2])
-        keys = ("id", "summary", "title", "situation", "impact", "proposed_fix", "last_status")
+        keys = ("id", "summary", "title", "situation", "impact", "cause", "proposed_fix", "last_status")
         status = {"target_sha": SHA2, "status": "remains", "checked_by": "pr_test",
                   "status_note": "This run changed no import"}
         new = make_finding()
         self.assertEqual([[f[k] for k in keys] for f in printed("12")], [
-            ["F1", long, "T", "S", "I", "P", status],
-            ["F2", new["summary"], new["summary"], new["situation"], new["impact"], new["proposed_fix"], None]])
-        self.assertEqual([[f[k] for k in keys] for f in printed("13")], [["F1", long, *[None] * 5]])
+            ["F1", long, "T", "S", "I", "C", "P", status],
+            ["F2", new["summary"], new["summary"], new["situation"], new["impact"], new["cause"],
+             new["proposed_fix"], None]])
+        self.assertEqual([[f[k] for k in keys] for f in printed("13")], [["F1", long, *[None] * 6]])
         self.assertEqual(self.run_script("state.py", "earlier-findings", REPO).returncode, 2)
         self.assertEqual(self.run_script("state.py", "earlier-findings", "bad repo", "12").returncode, 2)
 
@@ -1833,14 +1877,14 @@ class PrecheckAndStateTests(unittest.TestCase):
             "was saved in an older shape (spec: unknown keys: flow; production_impact: at most 80 characters, got 81; "
             "put the rest in checked), so write spec, production_impact, before_release in this artifact")
 
-        # Nothing was checked, but the old finding has no fix to show yet.
-        self.assertEqual(self.write_rejected(without(clean_merge, "checked"), *review),
-                         "past_findings (F1).proposed_fix: required, because no earlier artifact has one within the limit")
-        clean_merge["past_findings"] = [{"id": "F1", "proposed_fix": "Skip it"}]
+        # Nothing was checked, but the old finding has no cause and no fix to show yet.
+        self.assertEqual(self.write_rejected(without(clean_merge, "checked"), *review).splitlines(), [
+            f"past_findings (F1).{key}: required, because no earlier artifact has one" for key in ("cause", "proposed_fix")])
+        clean_merge["past_findings"] = [{"id": "F1", "cause": "It is a record", "proposed_fix": "Skip it"}]
         saved = self.write_ok(without(clean_merge, "checked"), *review)
         self.assertEqual(saved["checked"], make_artifact()["checked"])
         body = json.loads(self.read_call_entries()[0]["stdin"])["body"]
-        self.assertIn("### 指摘1. Unhandled empty input\n\n- **今の状態**: **今回は確かめていない**。base ブランチの取り込みだけ", body)
+        self.assertIn("### 指摘1. Unhandled empty input\n", body)
 
     def test_old_artifacts_keep_their_history_row_and_findings(self):
         self.write_config(f"repositories:\n  - {REPO}\npublish_pr_artifact: true\n")
@@ -1850,13 +1894,14 @@ class PrecheckAndStateTests(unittest.TestCase):
         review = ("--review-mode", "incremental", "--previous-sha", SHA1)
         new = make_artifact(target_sha=SHA2, created_at="2026-12-21T10:00:00Z", past_findings=[make_past("F1")])
         self.assertEqual(self.write_rejected(new, *review).splitlines(), [
-            f"past_findings[0].{key}: required, because no earlier artifact has one within the limit"
-            for key in ("situation", "impact", "proposed_fix")])
-        new["past_findings"] = [make_past("F1", situation="A line is empty", impact="It stops", proposed_fix="Skip it")]
+            f"past_findings[0].{key}: required, because no earlier artifact has one"
+            for key in ("situation", "impact", "cause", "proposed_fix")])
+        new["past_findings"] = [make_past("F1", situation="A line is empty", impact="It stops", cause="It is a record",
+                                          proposed_fix="Skip it")]
         self.write_ok(new, *review)
         body = json.loads(self.read_call_entries()[0]["stdin"])["body"]
         self.assertIn(
-            f"- 2026-12-20 10:00 UTC、`{SHA1[:12]}`、マージを止める指摘 1 件、止めない指摘 0 件\n", body)
+            f"| 2026-12-20 10:00 UTC | `{SHA1[:12]}` | - | 不合格 | 1 | 0 |\n", body)
         self.assertIn("- **いつ起きるか**: A line is empty\n", body)
         self.assertEqual(json.loads(self.run_script("state.py", "show-artifact", REPO, "12", SHA1).stdout), old)
         self.assertIn(old, json.loads(self.run_script("state.py", "list-artifacts", "--pr", "12").stdout))

@@ -1,8 +1,9 @@
-"""The verification-triage of a commit whose verifier artifact leaves a worker nothing to do.
+"""The verification-triage of a commit where no record command publishes it, or not yet.
 
-The record commands publish the report on the commit a worker or the owner acted on. A later commit where findings
-still stand, but none is new, wakes no worker, so nobody records anything there and it would have no report. This
-publishes what the logs already say on that commit, with no agent and no new decision. Python standard library only.
+The record commands publish the report on the commit a worker or the owner acted on. A later commit whose findings
+leave nothing to handle wakes no worker, so nobody records anything there and it would have no report. Only this report
+says what the newest run saw of each earlier finding, also when all are solved. So this publishes it on that commit from
+what the logs already say, with no agent and no new decision. Python standard library only.
 """
 from __future__ import annotations
 
@@ -23,21 +24,18 @@ MAX_ROUNDS = 3  # a log that changes while the report is on its way is published
 
 def _why_nothing(artifacts_dir, repo, pr_number, sha, entries, trust_records):
     """Why the commit gets no report from here, or None when it does. entries are the triage records of the PR.
-    trust_records leaves out a commit whose findings were all recorded there: the record commands published it."""
+    trust_records leaves out a commit whose standing findings were all recorded there: the record commands published it."""
     if not crazy_diamond.FULL_SHA_RE.fullmatch(sha):
         return f"target_sha is not a full commit SHA: {sha}"
     found = crazy_diamond.load_verifier_artifact(artifacts_dir, repo, pr_number, sha)
     if found is None:
         return f"no valid verifier artifact is saved for {sha}"
     data = found[1]
-    if not artifact_findings(data) and all(e.get("status") == "resolved" for e in past_findings(data)):
-        return "no finding still stands"
+    if not artifact_findings(data) and not past_findings(data):
+        return "the newest run lists no finding, new or past"
     artifacts = list_pr_artifacts(artifacts_dir, repo, pr_number)
     if not artifacts or artifacts[0]["target_sha"] != sha:
         return f"the verifier artifact of {sha} is not the newest of the PR"
-    standing = standing_findings(artifacts[0], artifacts[1:])
-    if not standing:
-        return "no finding still stands"
     _, _, blocking, suggestions = crazy_diamond.read_verifier_artifact(artifacts_dir, repo, pr_number, sha)
     blocking, suggestions = crazy_diamond.left_to_handle(repo, pr_number, blocking, suggestions, entries)
     recorded = {e["fingerprint"] for e in entries}
@@ -45,9 +43,11 @@ def _why_nothing(artifacts_dir, repo, pr_number, sha, entries, trust_records):
                      if e["target_sha"] == sha and e["disposition"] != crazy_diamond.NOT_TRIAGED}
     waiting = [f for f in blocking if f["fingerprint"] not in recorded_here] + [
         f for f in suggestions if f["fingerprint"] not in recorded]
-    if waiting:
+    # Past findings do not wait for the worker: at a round limit none starts, and no other report says what became of them.
+    if waiting and not past_findings(data):
         return f"{len(waiting)} finding(s) wait for a worker, and record-round publishes the report then"
-    if trust_records and all(f in recorded_here for f in standing):
+    standing = standing_findings(artifacts[0], artifacts[1:])
+    if trust_records and standing and all(f in recorded_here for f in standing):
         return "the findings were recorded on this commit, and the record commands published the report"
     return None
 
@@ -61,8 +61,9 @@ def _remember(state, key, value):
 
 
 def publish(state, artifacts_dir, repo, pr_number, sha, seconds, ask_github=False):
-    """Publishes the report on commit sha when a finding still stands there and nothing waits for a worker, in at most
-    seconds. Returns (PUBLISHED, CURRENT, NOTHING, or FAILED, why). The report GitHub has is replaced only when its
+    """Publishes the report on commit sha when it has past findings, or findings of which none waits for a worker, in at
+    most seconds.
+    Returns (PUBLISHED, CURRENT, NOTHING, or FAILED, why). The report GitHub has is replaced only when its
     text differs from what the logs say.
 
     triage-reports.json remembers the logs the report of a PR was made from, so a run every minute asks GitHub once.
