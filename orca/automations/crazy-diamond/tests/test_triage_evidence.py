@@ -129,6 +129,10 @@ class GroundsTests(EvidenceHome):
                      other_code="呼び出し元は 2 つ、変わらない。"), [
                 ".seen: at most 110 characters, got 111", ".users: at least 10 characters, got 3; say what you read or saw",
                 ".fix_places.why: at least 10 characters, got 3", ".other_code: says the same as operators"]),
+            (changed(NOT_WRONG, team_rules=["なし", "none", "AGENTS.md", "AGENTS.md"]), [
+                ".team_rules[0]: must be the path of a file of rules you read, got 'なし'", ".team_rules[1]: must be",
+                ".team_rules: names a file twice"]),
+            (changed(NOT_WRONG, users="画面の合計は同じだった\ud83d"), [".users: holds half a character"]),
             (changed(NOT_WRONG, seen="画面の合計は 同じだった。"), [".seen: says the same as the reason"]),
             (changed(GONE, run__command=GONE["seen"]), [".run.command: says the same as seen"]),
         )
@@ -146,6 +150,7 @@ class GroundsTests(EvidenceHome):
         self.verify(SHA1, (SPLIT, "suggestion"))
         self.write_output("empty.log", " \n\n")
         self.write_output("one.log", "10:02 合計 1,000 円\n10:03 合計 900 円\n")
+        self.write_output("back.log", "合計 900 円\n合計 1,000 円\n合計 900 円\n")
         cases = (
             (changed(GONE, run__output_file="missing.log"), ".run.output_file: cannot read 'missing.log'"),
             (changed(GONE, run__output_file="."), ".run.output_file: cannot read '.'"),
@@ -153,9 +158,11 @@ class GroundsTests(EvidenceHome):
             (changed(GONE, run__wrong="合計 900 円"), ".run.wrong: must be a whole line of output_file, copied"),
             (changed(GONE, run__right="10:09 合計 1,000 円"), ".run.right: must be a whole line of output_file"),
             (changed(GONE, run__right="10:01 合計 900 円"), ".run: wrong and right are the same line"),
-            (changed(GONE, run__right="10:00 合計 1,000 円"), ".run.right: must come after wrong in output_file"),
+            (changed(GONE, run__right="10:00 合計 1,000 円"), ".run.right: must come after the last wrong line in output_file"),
             (changed(GONE, run__output_file="one.log", run__wrong="10:03 合計 900 円"),
-             ".run.right: must come after wrong in output_file"),
+             ".run.right: must come after the last wrong line in output_file"),
+            (changed(GONE, run__output_file="back.log", run__wrong="合計 900 円", run__right="合計 1,000 円"),
+             ".run.right: must come after the last wrong line in output_file"),
         )
         for grounds, message in cases:
             with self.subTest(message=message):
@@ -315,6 +322,10 @@ class FollowUpTests(EvidenceHome):
         self.assertIn(f"## 指摘1. {CRASH}\n\n- **対応**: **別の PR で直す**（オーナーの判断）。Q1: B. 理由を画面に出す; 別の PR で\n"
                       f"- **登録したアイテム**: 7「{self.TITLE}」\n", body)
 
+        self.item(CRASH, SPLIT, number=8)
+        self.answer("Q1", "--option", "B", "--answer", "別の PR で", "--disposition", "follow_up", "--item", "8")
+        self.assertIn(f"指摘1: 別の PR で直す（オーナーの判断）。7「{self.TITLE}」。Q1: B.", self.body())
+
         self.write_json("orca.json", {"fail": {"exit": 1}})
         self.verify(SHA2, (CRASH, "blocking"), (SPLIT, "suggestion"))
         self.assertEqual(self.assert_quiet().stderr, "")
@@ -323,7 +334,7 @@ class FollowUpTests(EvidenceHome):
         [ev] = self.events()
         self.assertEqual([[f["summary"] for f in ev["detail"][k]] for k in ("blocking", "suggestions")], [[], [RENAME]])
         self.round(records=[record(RENAME)], sha=SHA3)
-        self.assertEqual(len(self.orca_calls()), 1)
+        self.assertEqual(len(self.orca_calls()), 2)
 
     def test_record_triage_sends_one_finding_named_in_a_comment(self):
         self.verify(SHA1, (CRASH, "blocking"))

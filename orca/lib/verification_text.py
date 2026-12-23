@@ -483,6 +483,10 @@ def _commit(entry):
     return f"、`{entry['commit_sha'][:12]}`" if entry["commit_sha"] else ""
 
 
+def _item(item):
+    return f"{item['number']}「{_line(item['title'])}」"
+
+
 def _finding_states(latest, questions):
     """{fingerprint: one of _STATES} for every finding with a record or a question."""
     states = {fp: _DISPOSITION.get(entry["disposition"], _WAITING) for fp, entry in latest.items()}
@@ -582,7 +586,7 @@ def _place_lines(names, latest, labels):
 def _earlier_lines(entries, latest, questions, name):
     """The records a later one of the same finding replaced, without those that say the same as the latest."""
     def says(entry):
-        return tuple(entry[key] for key in ("disposition", "actor", "reason", "commit_sha"))
+        return *(entry[key] for key in ("disposition", "actor", "reason", "commit_sha")), entry.get("item")
 
     lines = []
     for entry in entries:
@@ -594,6 +598,7 @@ def _earlier_lines(entries, latest, questions, name):
             what = _NOT_TRIAGED
         else:
             what = f"{_DISPOSITION[entry['disposition']]}（{_decider(entry, questions)[1]}{_commit(entry)}）"
+            what += f"。{_item(entry['item'])}" if entry.get("item") else ""
         lines += [f"- {_time(entry['recorded_at'])}、{name(entry['fingerprint'])}: {what}。{_line(entry['reason'])}",
                   *_detail_lines(entry)]
     return lines
@@ -692,7 +697,7 @@ def render_verification_triage(repo, pr_number, title, entries, questions, label
             if entry.get("grounds"):
                 why, evidence = _grounds_lines(entry["grounds"])
             if entry.get("item"):
-                why = [f"- **登録したアイテム**: {entry['item']['number']}「{_line(entry['item']['title'])}」"]
+                why = [f"- **登録したアイテム**: {_item(entry['item'])}"]
             what = f"{_bold(state)}（{_decider(entry, questions)[1]}{_commit(entry)}）。{_line(entry['reason'])}"
         elif state == _NOT_TRIAGED:
             what = f"{_bold(state)}。AI が指摘に対応できる回数の上限に先に達したので、AI はこの指摘をまだ見ていない。"

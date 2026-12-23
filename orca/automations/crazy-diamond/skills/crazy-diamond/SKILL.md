@@ -174,9 +174,9 @@ Step 2, it leaves no trace:
 
 - **`seen`** is what you ran or read, and what you saw. The report shows it next to `reason`, so it follows the same rules and the same limit, and does not repeat `reason`.
 - **`users`, `operators`, and `other_code`** each say what that side gets, and why it is right. When a side is never touched, say what keeps it apart.
-- **`team_rules`** lists the files of rules you read and found nothing against it in. **`fix_places`** counts the places a fix touches now, and would touch when it is made later. When `later` is more than `now`, or a rule is against it, go to step 3.
+- **`team_rules`** lists the paths of the files of rules you read and found nothing against it in. **`fix_places`** counts the places a fix touches now, and would touch when it is made later. When `later` is more than `now`, or a rule is against it, go to step 3.
 - **`returns`** is `by_itself` when it comes right with nobody doing anything, or `by_release` when putting the fixed code out is all it takes. For `by_release`, run the old code and then the fixed code on the same data.
-- **`run`** is a real run. Save its whole output to a file (`<command> 2>&1 | tee <file>`; append a second run with `tee -a`). `wrong` and `right` are whole lines copied from it, `wrong` first. The command reads the file and refuses lines that are not in it.
+- **`run`** is a real run. Save its whole output to a file (`<command> 2>&1 | tee <file>`; append a second run with `tee -a`). `wrong` and `right` are whole lines copied from it. The command reads the file, and refuses a line that is not in it or a `wrong` that comes again after the last `right`.
 
 ### Asking the owner
 

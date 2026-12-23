@@ -7,6 +7,7 @@ has none. Python standard library only.
 from __future__ import annotations
 
 import os
+import re
 
 import verification_text
 from crazy_diamond import TriageError
@@ -21,6 +22,7 @@ KEYS = {
 RUN_KEYS = ("command", "wrong", "right")
 OUTPUT_FILE = "output_file"
 MIN_LINE = 10
+FILE_RE = re.compile(r"\S*[^\s./][./][^\s./]\S*|\.\S+")
 
 
 def _shape(raw, where, run_keys):
@@ -64,8 +66,9 @@ def _run_problems(run, path, where):
         return [f"{where}.{OUTPUT_FILE}: {path!r} is empty; save the whole output of the run there"]
     missing = [f"{where}.{key}: must be a whole line of {OUTPUT_FILE}, copied as it is there, got {run[key]!r}"
                for key in ("wrong", "right") if run[key] not in lines]
-    if not missing and run["right"] not in lines[lines.index(run["wrong"]) + 1:]:
-        return [f"{where}.right: must come after wrong in {OUTPUT_FILE}; run it until it is right again"]
+    newest_first = lines[::-1]
+    if not missing and newest_first.index(run["wrong"]) < newest_first.index(run["right"]):
+        return [f"{where}.right: must come after the last wrong line in {OUTPUT_FILE}; run it until it stays right"]
     return missing
 
 
@@ -75,6 +78,10 @@ def _problems(grounds, where, reason):
     if grounds["step"] == NOT_WRONG:
         places = grounds["fix_places"]
         lines["fix_places.why"] = places["why"]
+        problems += [f"{where}.team_rules[{i}]: must be the path of a file of rules you read, got {rule!r}"
+                     for i, rule in enumerate(grounds["team_rules"]) if not FILE_RE.fullmatch(rule)]
+        if len(set(grounds["team_rules"])) < len(grounds["team_rules"]):
+            problems.append(f"{where}.team_rules: names a file twice")
         if places["later"] > places["now"]:
             problems.append(f"{where}.fix_places: a later fix touches more places ({places['later']}) than one now "
                             f"({places['now']}), so step 1 does not allow the decline; go to step 3")

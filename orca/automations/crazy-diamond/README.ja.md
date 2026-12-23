@@ -159,7 +159,8 @@ worker の `wontfix` には `grounds` が要る。`skills/crazy-diamond/SKILL.md
 - `grounds` がない。欄が足りない。知らない欄がある。ほかの記録に付いている
 - `seen` が 110 文字を超える。10 文字に満たない文がある。2 つの欄、または欄と `reason` が同じ文
 - `fix_places.later` が `fix_places.now` より多い
-- `run.output_file` が読めないか空。`wrong` と `right` が、その中の別々の行の全体と一致しない。`wrong` が先に出ていない
+- `team_rules` にファイルのパスでないものか、同じパスが 2 つある
+- `run.output_file` が読めないか空。`wrong` と `right` が、その中の別々の行の全体と一致しない。最後の `right` より後に、また `wrong` が出ている
 
 `output_file` は、今いるディレクトリからの相対パスで書ける。コマンドは 1 回読むだけで、パスは保存しない。`grounds` のない前からの `wontfix` の行は、そのまま有効。
 

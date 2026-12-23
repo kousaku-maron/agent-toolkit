@@ -32,6 +32,10 @@ def as_list(value, where, least=0, most=None):
 def as_text(value, where):
     if not isinstance(value, str) or not value.strip():
         raise TriageError(f"{where}: must be a non-empty string")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise TriageError(f"{where}: holds half a character, which UTF-8 cannot save") from None
     return value.strip()
 
 

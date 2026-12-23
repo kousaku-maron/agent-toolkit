@@ -159,7 +159,8 @@ Both commands refuse the record and write nothing when:
 - `grounds` are missing, lack a field, have an unknown one, or belong to any other record
 - `seen` is over 110 characters, a sentence is under 10, or two fields, or a field and `reason`, say the same
 - `fix_places.later` is more than `fix_places.now`
-- `run.output_file` cannot be read or is empty, or `wrong` and `right` are not two different whole lines of it, `wrong` first
+- `team_rules` holds something other than file paths, or a path twice
+- `run.output_file` cannot be read or is empty, `wrong` and `right` are not two different whole lines of it, or `wrong` comes again after the last `right`
 
 `output_file` is relative to the current directory. The commands read it once and do not save its path. An older `wontfix` line without `grounds` still counts.
 
