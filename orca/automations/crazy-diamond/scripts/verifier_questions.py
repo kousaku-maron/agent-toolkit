@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 import crazy_diamond
+import decline_grounds
 import verification_text
 import verifier_triage
 from verification_artifacts import parse_iso_timestamp
@@ -257,15 +258,24 @@ def render_needs_you(artifacts_dir, repo, pr_number, questions):
 # ---------------------------------------------------------------- one worker's round
 
 def _record(raw, where):
-    as_object(raw, where, ("fingerprint", "disposition", "reason"), ("commit_sha", "detail"))
+    as_object(raw, where, ("fingerprint", "disposition", "reason"), ("commit_sha", "detail", "grounds"))
     disposition = raw["disposition"]
     if disposition not in RECORD_DISPOSITIONS:
         raise TriageError(f"{where}.disposition: must be one of {', '.join(RECORD_DISPOSITIONS)}, got {disposition!r}; "
                           "a finding the owner must decide goes in a question")
     if disposition != "fixed" and raw.get("commit_sha") is not None:
         raise TriageError(f"{where}.commit_sha: only for fixed")
-    return {"fingerprint": _fingerprint(raw["fingerprint"], f"{where}.fingerprint"), "disposition": disposition,
-            "reason": raw["reason"], "commit_sha": raw.get("commit_sha"), "detail": raw.get("detail")}
+    record = {"fingerprint": _fingerprint(raw["fingerprint"], f"{where}.fingerprint"), "disposition": disposition,
+              "reason": raw["reason"], "commit_sha": raw.get("commit_sha"), "detail": raw.get("detail")}
+    problems = [too_long(raw["reason"], f"{where}.reason", "detail")]
+    try:
+        record["grounds"] = decline_grounds.parse_given(raw.get("grounds"), f"{where}.grounds", disposition, WORKER,
+                                                        raw["reason"])
+    except TriageError as e:
+        problems.append(str(e))
+    if any(problems):
+        raise TriageError("\n".join(filter(None, problems)))
+    return record
 
 
 def _check_coverage(used, labels, left):
@@ -291,11 +301,14 @@ def plan_round(raw, artifacts_dir, repo, pr_number, target_sha, lines, entries):
     (questions, triage entries), or raises TriageError."""
     as_object(raw, "input", ("questions", "records"), ("not_landed",))
     questions = [parse_question(q, f"questions[{i}]") for i, q in enumerate(as_list(raw["questions"], "questions"))]
-    records = [_record(r, f"records[{i}]") for i, r in enumerate(as_list(raw["records"], "records"))]
-    long_reasons = [problem for i, r in enumerate(records)
-                    if (problem := too_long(r["reason"], f"records[{i}].reason", "detail"))]
-    if long_reasons:
-        raise TriageError("\n".join(long_reasons))
+    records, problems = [], []
+    for i, record in enumerate(as_list(raw["records"], "records")):
+        try:
+            records.append(_record(record, f"records[{i}]"))
+        except TriageError as e:
+            problems.append(str(e))
+    if problems:
+        raise TriageError("\n".join(problems))
     not_landed = [_fingerprint(fp, f"not_landed[{i}]")
                   for i, fp in enumerate(as_list(raw.get("not_landed", []), "not_landed"))]
 

@@ -45,6 +45,12 @@ def as_texts(value, where, least=0, most=None):
     return [as_text(item, f"{where}[{i}]") for i, item in enumerate(as_list(value, where, least, most))]
 
 
+def as_count(value, where):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise TriageError(f"{where}: must be a whole number of 1 or more, got {value!r}")
+    return value
+
+
 def too_long(text, where, rest):
     """The problem with a text a command got, or None. Only what a command gets has the limit: logs hold older and
     generated reasons of any length."""

@@ -418,6 +418,41 @@ class VerificationTriageTests(unittest.TestCase):
         self.assertIn("## 指摘1. 要約 a\n\n- **対応**: **見送り**（AI の判断）。<\u200b?php\n\n## 指摘2. 要約 b\n\n"
                       "- **対応**: **見送り**（AI の判断）。\\# x <\u200b/details>\n", triage)
 
+    def test_the_evidence_of_a_decline_cannot_break_what_is_around_it(self):
+        run = {"command": "cat <<'E' | sh\n```\n</details>\nE", "wrong": "| `a` | ```` | <b>x</b> |", "right": "# </details>"}
+        triage = self.render([
+            {"fingerprint": "a", "grounds": {"step": "leaves_no_trace", "seen": "</details> を見た", "returns": "by_itself",
+                                             "run": run}},
+            {"fingerprint": "b", "grounds": {
+                "step": "not_wrong", "seen": "<b>", "users": "# <table>", "operators": "- </details>", "other_code": "> x",
+                "team_rules": ["<b>.md", "b.md"], "fix_places": {"now": 1, "later": 1, "why": "</details>"}}},
+        ]).replace("\u200b", "_")
+        self.assertIn("- **見送った理由**: 間違いの跡が残らない（放っておいても戻る）。<_/details> を見た\n", triage)
+        self.assertIn("""- **動かしたもの**:
+
+  ````
+  cat <<'E' | sh
+  ```
+  <_/details>
+  E
+  ````
+
+- **間違っていたときの出力**:
+
+  `````
+  | `a` | ```` | <_b>x<_/b> |
+  `````
+
+- **戻ったときの出力**:
+
+  ```
+  # <_/details>
+  ```
+""", triage)
+        self.assertIn("- **利用者**: \\# <_table>\n- **運営**: \\- <_/details>\n- **ほかのコード**: \\> x\n"
+                      "- **確かめたチームの決まり**: <_b>.md、b.md\n- **直す場所**: 今 1 か所、後で直すと 1 か所。<_/details>\n", triage)
+        self.assertEqual((triage.count("<details>"), triage.count("</details>")), (3, 3))
+
     def test_what_the_runs_saw_comes_next_to_what_was_decided(self):
         """Everything the verification-report leaves out about a past finding."""
         found = artifact(target_sha=SHA1, created_at="2026-12-19T10:00:00Z", findings=[finding("a")])

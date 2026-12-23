@@ -13,9 +13,12 @@
     state.py [--home DIR] record-triage --repo <OWNER/REPO> --pr <N> --target-sha <sha>
                                         --artifact <filename> --disposition <d> --actor <a>
                                         --reason <text> [--detail <text>] [--commit-sha <sha>]
+                                        [--grounds-file <json>]
                                         (--fingerprint <hex> | --file <path> --summary <text> [--skill <name>])
                                                                   appends one verifier triage entry, with the
-                                                                  severity the artifact gives the finding
+                                                                  severity the artifact gives the finding;
+                                                                  a worker's wontfix needs --grounds-file, the
+                                                                  "grounds" of a record of record-round
     state.py [--home DIR] list-triage [--repo <OWNER/REPO>] [--pr <N>]
                                                                   lists valid verifier triage entries
     state.py [--home DIR] record-round --repo <OWNER/REPO> --pr <N> --target-sha <sha> --input-file <json>
@@ -59,6 +62,7 @@ import re
 import sys
 
 import crazy_diamond
+import decline_grounds
 import record_fields
 import standing_triage
 import verification_text
@@ -278,7 +282,7 @@ def ack_stop(state):
 RECORD_TRIAGE_USAGE = (
     "usage: state.py record-triage --repo <OWNER/REPO> --pr <N> --target-sha <sha> "
     "--artifact <filename> --disposition <fixed|wontfix|false_positive> "
-    "--actor <worker|owner> --reason <text> [--detail <text>] [--commit-sha <sha>] "
+    "--actor <worker|owner> --reason <text> [--detail <text>] [--commit-sha <sha>] [--grounds-file <json>] "
     "(--fingerprint <hex> | --file <path> --summary <text> [--skill <name>])"
 )
 RECORD_ROUND_USAGE = ("usage: state.py record-round --repo <OWNER/REPO> --pr <N> --target-sha <sha> "
@@ -360,7 +364,7 @@ def emit_published(state, output, publish_enabled, logs, written, verifier_artif
 
 def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=None):
     required = ("--repo", "--pr", "--target-sha", "--artifact", "--disposition", "--actor", "--reason")
-    optional = ("--detail", "--commit-sha", "--fingerprint", "--skill", "--file", "--summary")
+    optional = ("--detail", "--commit-sha", "--grounds-file", "--fingerprint", "--skill", "--file", "--summary")
     try:
         opts = parse_required_flags(args, required, optional, RECORD_TRIAGE_USAGE)
         if opts["--disposition"] == crazy_diamond.NEEDS_HUMAN:
@@ -378,7 +382,11 @@ def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=Non
             raise ValueError(f"specify --fingerprint or --file and --summary\n{RECORD_TRIAGE_USAGE}")
         if has_parts and ("--file" not in opts or "--summary" not in opts):
             raise ValueError(f"--file and --summary are required when --fingerprint is omitted\n{RECORD_TRIAGE_USAGE}")
-    except ValueError as e:
+        grounds = None
+        if "--grounds-file" in opts:
+            with open(opts["--grounds-file"], encoding="utf-8") as f:
+                grounds = json.load(f)
+    except (OSError, ValueError) as e:
         return crazy_diamond.usage_exit(str(e))
 
     if has_fp:
@@ -407,6 +415,8 @@ def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=Non
         "detail": opts.get("--detail"),
     }
     try:
+        entry["grounds"] = decline_grounds.parse_given(grounds, "--grounds-file", entry["disposition"], entry["actor"],
+                                                       entry["reason"])
         with crazy_diamond.locked(state):
             recorded = verifier_triage.append_entry(state.verifier_triage, entry)
             logs = read_logs(state) if publish_enabled else None

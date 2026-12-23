@@ -52,11 +52,13 @@ def question(*summaries, **changes):
 
 
 def record(summary, disposition="fixed", **changes):
-    commit = {"commit_sha": PUSHED} if disposition == "fixed" else {}
-    return {"fingerprint": fp(summary), "disposition": disposition, "reason": "why", **commit, **changes}
+    more = {"fixed": {"commit_sha": PUSHED}, "wontfix": {"grounds": base.NOT_WRONG}}.get(disposition, {})
+    return {"fingerprint": fp(summary), "disposition": disposition, "reason": "why", **more, **changes}
 
 
-class QuestionTests(base.BotHome):
+class QuestionHome(base.BotHome):
+    """A bot home whose PR has a verifier artifact, and the commands of its findings."""
+
     def setUp(self):
         super().setUp()
         self.configure(publish_pr_artifact="true")
@@ -81,9 +83,7 @@ class QuestionTests(base.BotHome):
         return r
 
     def round(self, questions=(), records=(), sha=SHA1, number=1, code=0, extra=(), **fields):
-        path = os.path.join(self.home, "round.json")
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump({"questions": list(questions), "records": list(records), **fields}, f)
+        path = self.write_json("round.json", {"questions": list(questions), "records": list(records), **fields})
         return self.state_py("record-round", "--repo", REPO, "--pr", str(number), "--target-sha", sha,
                              "--input-file", path, *extra, code=code)
 
@@ -151,6 +151,8 @@ class QuestionTests(base.BotHome):
                 "severity": severity, "disposition": "needs_human", "actor": "worker", "reason": "古い相談",
                 "commit_sha": None}) + "\n")
 
+
+class QuestionTests(QuestionHome):
     # ------------------------------------------------------------ record-round
 
     def test_one_question_covers_a_blocking_finding_and_a_suggestion(self):
@@ -425,7 +427,7 @@ class QuestionTests(base.BotHome):
     def decline(self, *more):
         """SHA1 has a suggestion a worker declined, and the ones in more, which nobody recorded."""
         self.verify(SHA1, (SPLIT, "suggestion"), *more)
-        self.round(records=[record(SPLIT, "wontfix", reason="まとめると、別の画面も直すことになる。")],
+        self.round(records=[record(SPLIT, "wontfix", reason="計算を 1 か所にまとめる話で、画面の数字は同じ。")],
                    not_landed=[fp(summary) for summary, _ in more])
 
     def test_a_standing_finding_gets_the_report_on_a_commit_without_new_ones(self):
@@ -434,7 +436,8 @@ class QuestionTests(base.BotHome):
         self.assert_quiet()
         [body] = self.on(SHA2)
         self.assertIn("**決めてほしいこと: なし。** 指摘 2 件のうち、見送り 1 件（指摘1）、扱いの記録がない 1 件（指摘2）。", body)
-        self.assertIn(f"## 指摘1. {SPLIT}\n\n- **対応**: **見送り**（AI の判断）。まとめると、別の画面も直すことになる。\n"
+        self.assertIn(f"## 指摘1. {SPLIT}\n\n- **対応**: **見送り**（AI の判断）。計算を 1 か所にまとめる話で、画面の数字は同じ。\n"
+                      f"- **見送った理由**: 動きは間違わない。{base.NOT_WRONG['seen']}\n"
                       f"- **検証で確かめた結果**: **まだ残っている**（動かして確かめた、`{SHA2[:12]}`）。まだ 2 つある。\n", body)
         self.assertIn(f"## 指摘2. {RENAME}\n\n- **対応**: **扱いの記録がない**。直すか見送るかを、誰かが決めた記録がない。\n"
                       f"- **検証で確かめた結果**: **直っている**（動かして確かめた、`{SHA2[:12]}`）。\n", body)

@@ -4,6 +4,7 @@ Python standard library only.
 """
 from __future__ import annotations
 
+import decline_grounds
 from crazy_diamond import (
     BLOCKING,
     FINGERPRINT_RE,
@@ -93,6 +94,8 @@ def validate_entry(raw):
     elif commit_sha is not None and not safe_path_part(commit_sha):
         raise TriageError(f"commit_sha must be null or a safe identifier, got {commit_sha!r}")
 
+    grounds = decline_grounds.parse_saved(raw.get("grounds"), disposition, actor)
+
     return {
         **{key: raw[key] for key in ("schema_version", "recorded_at", "repo", "pr_number", "target_sha", "artifact")},
         "fingerprint": fingerprint,
@@ -102,6 +105,7 @@ def validate_entry(raw):
         "reason": reason.strip(),
         "commit_sha": commit_sha,
         **({"detail": detail.strip()} if detail is not None else {}),
+        **({"grounds": grounds} if grounds else {}),
     }
 
 
