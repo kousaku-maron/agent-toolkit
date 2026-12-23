@@ -50,7 +50,10 @@ export const UI = {
   settingValuePlaceholder: '値を入力...',
   settingListItemPlaceholder: '追加する値を入力...',
   settingAddItemButton: '追加',
-  settingCustomValueBadge: 'カスタム',
+  settingNotAllowedBadge: '選べない値',
+  settingNotAllowedNotice: (value) =>
+    `いま保存されている値は「${value}」です。この値はここでは選べません。下から選び直してください。`,
+  settingSkillNameLabel: 'スキル名',
   settingRequiredError: '値を入力してください。',
   settingDuplicateError: 'すでに登録されています。',
   settingInvalidNumberError: '整数を入力してください。',
@@ -58,19 +61,39 @@ export const UI = {
   settingPatternError: (pattern) => `形式が一致しません (${pattern})`,
 
   settingEnumLabel: (value) => {
+    if (value.startsWith('skill:')) {
+      return `スキル実行 (skill:${value.slice('skill:'.length) || '<name>'})`
+    }
     const labels = {
       auto: '自動 (auto)',
       ask: '確認 (ask)',
       notify: '通知 (notify)',
       ignore: '無視 (ignore)',
-      merge_base: 'ベース取込 (merge_base)',
-      fix_ci: 'CI 修正 (fix_ci)',
-      triage_comments: 'コメント対応 (triage_comments)',
-      fix_verifier: '検証指摘の対応 (fix_verifier)',
+      fix: '修正 (fix)',
+      triage_fix: '仕分けて修正 (triage_fix)',
       github: 'GitHub',
       tracker: 'Tracker',
     }
     return Object.prototype.hasOwnProperty.call(labels, value) ? labels[value] : value
+  },
+
+  settingOptionDescription: (automationName, key, value) => {
+    const standardJobs = {
+      'crazy-diamond': {
+        'actions.conflict': 'ベースブランチを取り込んで、コンフリクトを解消する',
+        'actions.ci_failed': '失敗したログを読んで、原因を直す',
+        'actions.comment': '指摘を仕分けて、直すか返信する',
+        'actions.verifier': '指摘ごとに、直す・見送る・オーナーに聞くを決めて対応する',
+      },
+    }
+    const standardJob = standardJobs[automationName]?.[key]
+    if (!standardJob) return null
+    const shared = {
+      notify: 'worker は動かさず、Needs you で知らせる',
+      ignore: '記録だけして、何もしない',
+      'skill:': '指定したプロジェクトのスキルで対応する',
+    }
+    return shared[value] ?? standardJob
   },
 
   settingFieldLabel: (automationName, key) => {

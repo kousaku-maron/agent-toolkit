@@ -92,6 +92,7 @@ class SettingFieldSpec:
     default: Any
     options: tuple[str, ...] = ()
     extra_pattern: Optional[str] = None
+    extra_prefix: Optional[str] = None  # what every extra_pattern value starts with; the rest is a typed name
     pattern: Optional[str] = None
     item_pattern: Optional[str] = None
     key_pattern: Optional[str] = None
@@ -126,6 +127,8 @@ class SettingFieldSpec:
             out["options"] = list(self.options)
         if self.extra_pattern:
             out["extraPattern"] = self.extra_pattern
+        if self.extra_prefix:
+            out["extraPrefix"] = self.extra_prefix
         if self.pattern:
             out["pattern"] = self.pattern
         if self.item_pattern:
@@ -232,7 +235,6 @@ _HARVEST_FIELDS: tuple[SettingFieldSpec, ...] = (
     SettingFieldSpec(key="state_dir", group="general", field_type="string", default=_harvest.DEFAULT_STATE_DIR),
 )
 
-_CRAZY_DIAMOND_ACTION_OPTIONS = tuple(_crazy_diamond.ACTIONS)
 _CRAZY_DIAMOND_FIELDS: tuple[SettingFieldSpec, ...] = (
     SettingFieldSpec(
         key="repositories",
@@ -249,8 +251,9 @@ _CRAZY_DIAMOND_FIELDS: tuple[SettingFieldSpec, ...] = (
             group="actions",
             field_type="enum",
             default=_crazy_diamond.DEFAULT_ACTIONS[kind],
-            options=_CRAZY_DIAMOND_ACTION_OPTIONS,
-            extra_pattern=r"^skill:[A-Za-z0-9_.:-]+$",
+            options=_crazy_diamond.fixed_actions(kind),
+            extra_pattern=f"^{_crazy_diamond.SKILL_ACTION_RE}$",
+            extra_prefix=_crazy_diamond.SKILL_PREFIX,
             quote_string=False,
         )
         for kind in _crazy_diamond.KINDS

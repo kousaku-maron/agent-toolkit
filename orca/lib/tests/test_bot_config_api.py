@@ -26,9 +26,9 @@ repositories:
   - example-org/example-app
 
 actions:
-  conflict: merge_base
-  ci_failed: fix_ci
-  comment: triage_comments
+  conflict: fix
+  ci_failed: fix
+  comment: triage_fix
 
 max_parallel_workers: 2
 quiet_minutes: 15
@@ -1011,9 +1011,9 @@ repositories:
 #   drafts: "true"
 
 actions:
-  conflict: merge_base
-  ci_failed: fix_ci
-  comment: triage_comments
+  conflict: fix
+  ci_failed: fix
+  comment: triage_fix
 
 max_parallel_workers: 2
 quiet_minutes: 15
@@ -1087,7 +1087,7 @@ class AutomationSettingsApiTest(BotConfigApiFixtureTest):
         self.assertTrue(autos["crazy-diamond"]["supportsWorkerModels"])
         self.assertTrue(autos["crazy-diamond"]["supportsByEvent"])
         self.assertEqual(autos["crazy-diamond"]["settings"]["repositories"], ["example-org/example-app"])
-        self.assertEqual(autos["crazy-diamond"]["settings"]["actions.comment"], "triage_comments")
+        self.assertEqual(autos["crazy-diamond"]["settings"]["actions.comment"], "triage_fix")
         self.assertFalse(autos["crazy-diamond"]["settings"]["exclude.drafts"])
         self.assertEqual(autos["crazy-diamond"]["settings"]["max_parallel_workers"], 2)
 
@@ -1180,6 +1180,53 @@ class AutomationSettingsApiTest(BotConfigApiFixtureTest):
         autos = {a["name"]: a for a in saved["snapshot"]["bots"][0]["automations"]}
         self.assertEqual(autos["crazy-diamond"]["settings"]["actions.comment"], "skill:custom-triage")
         self.assertTrue(autos["crazy-diamond"]["settings"]["exclude.drafts"])
+
+    def test_crazy_diamond_actions_take_only_the_values_of_their_kind(self) -> None:
+        def entry() -> dict:
+            code, snap = self.run_json("snapshot", "--bots-root", self.bots_root, "--skip-catalog")
+            self.assertEqual(code, 0, snap)
+            return {a["name"]: a for a in snap["bots"][0]["automations"]}["crazy-diamond"]
+
+        def save(patch: dict) -> tuple[int, dict]:
+            return self.run_json(
+                "save",
+                "--bots-root",
+                self.bots_root,
+                "--skip-catalog",
+                payload={
+                    "target": {"kind": "automation_settings", "botDir": "alpha", "automation": "crazy-diamond"},
+                    "expectedSha256": _sha256_file(self.cd_path),
+                    "patch": patch,
+                },
+            )
+
+        standard = {"conflict": "fix", "ci_failed": "fix", "comment": "triage_fix", "verifier": "triage_fix"}
+        fields = {f["key"]: f for f in entry()["settingsSchema"]}
+        for kind, own in standard.items():
+            with self.subTest(kind=kind):
+                field = fields[f"actions.{kind}"]
+                self.assertEqual(field["default"], own)
+                self.assertEqual(field["options"], [own, "notify", "ignore"])
+                self.assertEqual(field["extraPrefix"], "skill:")
+                self.assertRegex("skill:custom-triage", field["extraPattern"])
+                self.assertNotRegex("skill:", field["extraPattern"])
+            for bad in ("triage_fix" if own == "fix" else "fix", "merge_base", "skill:", "skill:two words"):
+                with self.subTest(kind=kind, bad=bad):
+                    code, res = save({f"actions.{kind}": bad})
+                    self.assertEqual((code, res["code"]), (1, "validation_error"))
+                    self.assertEqual(_read(self.cd_path), CRAZY_DIAMOND_WITH_WM)
+
+        on_disk = CRAZY_DIAMOND_WITH_WM.replace("ci_failed: fix\n", "ci_failed: merge_base\n")
+        _write(self.cd_path, on_disk)
+        cd = entry()
+        self.assertEqual(cd["settings"]["actions.ci_failed"], "merge_base")
+        self.assertIn(
+            "actions.ci_failed: merge_base is not one of fix, notify, ignore, or skill:<name>", cd["settingsError"]
+        )
+        self.assertEqual(_read(self.cd_path), on_disk)
+        code, res = save({"actions.ci_failed": "fix"})
+        self.assertEqual(code, 0, res)
+        self.assertEqual(_read(self.cd_path), CRAZY_DIAMOND_WITH_WM)
 
     def test_aerosmith_toggles_jev_and_keeps_worker_models_and_comments(self) -> None:
         wm_tail = AEROSMITH_FULL_SAMPLE[AEROSMITH_FULL_SAMPLE.index("worker_models:"):]

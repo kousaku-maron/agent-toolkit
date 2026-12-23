@@ -21,6 +21,8 @@ import {
   getModalFallbackState,
   getModalModelList,
   hostDisplayLabel,
+  isPrefixedValue,
+  isSettingOptionSelected,
   moveModalFallback,
   openAddAutomationModal,
   openAddBotModal,
@@ -1092,10 +1094,13 @@ function renderAutomationSettingRow(autoName, row, snapshot, bot) {
         row.isDefault
           ? el('span', { className: 'badge setting-row-default-badge' }, UI.settingDefaultHint)
           : null,
+        row.notAllowed
+          ? el('span', { className: 'badge badge-warning' }, UI.settingNotAllowedBadge)
+          : null,
         el(
           'span',
           {
-            className: `setting-row-value${row.hasCustomValue ? ' setting-row-value-unknown' : ''}`,
+            className: `setting-row-value${row.notAllowed ? ' setting-row-value-unknown' : ''}`,
             title: row.valueText,
           },
           row.valueText,
@@ -1189,8 +1194,32 @@ function renderAutomationsSection(automations, snapshot, bot) {
   )
 }
 
+function renderPrefixedInput(modal) {
+  return el(
+    'div',
+    { className: 'field-stack' },
+    el('label', { className: 'field-label', for: 'setting-modal-input' }, UI.settingSkillNameLabel),
+    el(
+      'div',
+      { className: 'setting-prefixed-input' },
+      el('span', { className: 'setting-input-prefix' }, modal.extraPrefix),
+      el('input', {
+        id: 'setting-modal-input',
+        type: 'text',
+        className: 'setting-text-input',
+        disabled: modal.saving,
+        value: modal.value.slice(modal.extraPrefix.length),
+        onInput: (event) => {
+          state.modal = setSettingModalValue(state.modal, modal.extraPrefix + event.target.value)
+        },
+      }),
+    ),
+  )
+}
+
 function renderSettingModal(modal) {
   const isEnum = modal.mode === 'enum'
+  const isPrefixed = isEnum && isPrefixedValue(modal)
   const isAddItem = modal.mode === 'add_list_item'
   const isAddMapEntry = modal.mode === 'add_map_entry'
   const isEditMapEntry = modal.mode === 'edit_map_entry'
@@ -1237,11 +1266,19 @@ function renderSettingModal(modal) {
         ? el(
             'div',
             { className: 'modal-body' },
+            modal.notAllowedValue !== null
+              ? el(
+                  'div',
+                  { className: 'modal-notice' },
+                  renderAlert(UI.settingNotAllowedNotice(modal.notAllowedValue), 'warning', null),
+                )
+              : null,
             el(
               'div',
               { className: 'model-list', role: 'listbox' },
               modal.options.map((opt) => {
-                const selected = opt.value === modal.value
+                const isPrefix = opt.value === modal.extraPrefix
+                const selected = isSettingOptionSelected(modal, opt)
                 return el(
                   'button',
                   {
@@ -1251,23 +1288,25 @@ function renderSettingModal(modal) {
                     className: `model-item${selected ? ' model-item-selected' : ''}`,
                     disabled: modal.saving,
                     onClick: () => {
-                      void saveSettingModal(opt.value)
+                      if (!isPrefix) {
+                        void saveSettingModal(opt.value)
+                        return
+                      }
+                      if (!selected) {
+                        state.modal = setSettingModalValue(state.modal, opt.value)
+                      }
+                      render()
                     },
                   },
                   el(
                     'span',
                     { className: 'model-item-text' },
-                    el(
-                      'span',
-                      { className: 'model-item-label-row' },
-                      el('span', { className: 'model-item-label' }, opt.label),
-                      opt.isCustom
-                        ? el('span', { className: 'badge badge-warning' }, UI.settingCustomValueBadge)
+                    el('span', { className: 'model-item-label' }, opt.label),
+                    opt.description
+                      ? el('span', { className: 'model-item-description' }, opt.description)
+                      : opt.label !== opt.value
+                        ? el('span', { className: 'model-item-id' }, opt.value)
                         : null,
-                    ),
-                    opt.label !== opt.value
-                      ? el('span', { className: 'model-item-id' }, opt.value)
-                      : null,
                   ),
                   selected
                     ? el('span', { className: 'model-item-check' }, modal.saving ? spinnerEl(true) : svgIcon('check', 15))
@@ -1276,7 +1315,9 @@ function renderSettingModal(modal) {
               }),
             ),
           )
-        : el(
+        : null,
+      !isEnum || isPrefixed
+        ? el(
             'form',
             {
               className: 'modal-form',
@@ -1315,7 +1356,9 @@ function renderSettingModal(modal) {
                     el('div', { className: 'field-readonly' }, modal.mapKey),
                   )
                 : null,
-              isMapModal
+              isPrefixed
+                ? renderPrefixedInput(modal)
+                : isMapModal
                 ? el(
                     'div',
                     { className: 'field-stack' },
@@ -1374,8 +1417,9 @@ function renderSettingModal(modal) {
                 modal.saving ? [spinnerEl(true), UI.saving] : submitLabel,
               ),
             ),
-          ),
-      isEnum && modal.error
+          )
+        : null,
+      isEnum && !isPrefixed && modal.error
         ? el('div', { className: 'modal-error' }, renderAlert(modal.error, modal.error.kind, null))
         : null,
     ),
@@ -1899,6 +1943,8 @@ function render() {
         nextSearch.setSelectionRange(searchSelectionStart, searchSelectionEnd)
       }
     }
+  } else if (state.modal?.mode === 'enum') {
+    document.getElementById('setting-modal-input')?.focus()
   }
 }
 
