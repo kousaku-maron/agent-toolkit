@@ -183,8 +183,8 @@ def list_artifacts(artifacts_dir, args):
 
 
 def earlier_findings(artifacts_dir, args):
-    """What the next artifact of the PR has to account for: every finding so far, with what past_findings may leave
-    out. A null text is one the next artifact must write."""
+    """What the next artifact of the PR has to account for: every finding so far, with the texts and decisions it keeps.
+    A null text is one the next artifact must write, and null decisions are ones it may write."""
     if len(args) != 2 or not args[1].isdigit() or int(args[1]) < 1:
         return moody_blues.usage_exit("usage: state.py earlier-findings <OWNER/REPO> <PR_NUMBER>")
     if not moody_blues.is_valid_repo(args[0]):

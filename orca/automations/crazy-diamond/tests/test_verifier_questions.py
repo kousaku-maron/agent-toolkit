@@ -430,12 +430,14 @@ class QuestionTests(base.BotHome):
 
     def test_a_standing_finding_gets_the_report_on_a_commit_without_new_ones(self):
         self.decline((RENAME, "suggestion"))
-        self.verify_later(SHA2, 21, self.past(SPLIT, "remains"), self.past(RENAME, "resolved"))
+        self.verify_later(SHA2, 21, self.past(SPLIT, "remains", status_note="まだ 2 つある。"), self.past(RENAME, "resolved"))
         self.assert_quiet()
         [body] = self.on(SHA2)
         self.assertIn("**決めてほしいこと: なし。** 指摘 2 件のうち、見送り 1 件（指摘1）、扱いの記録がない 1 件（指摘2）。", body)
-        self.assertIn(f"## 指摘1. {SPLIT}\n\n**見送り**（AI の判断）\n\nまとめると、別の画面も直すことになる。\n", body)
-        self.assertIn(f"## 指摘2. {RENAME}\n\n**扱いの記録がない**\n", body)
+        self.assertIn(f"## 指摘1. {SPLIT}\n\n- **対応**: **見送り**（AI の判断）。まとめると、別の画面も直すことになる。\n"
+                      f"- **検証で確かめた結果**: **まだ残っている**（動かして確かめた、`{SHA2[:12]}`）。まだ 2 つある。\n", body)
+        self.assertIn(f"## 指摘2. {RENAME}\n\n- **対応**: **扱いの記録がない**。直すか見送るかを、誰かが決めた記録がない。\n"
+                      f"- **検証で確かめた結果**: **直っている**（動かして確かめた、`{SHA2[:12]}`）。\n", body)
         self.assertEqual(len(self.triage()), 1)
 
         # Running it again asks GitHub nothing and publishes nothing.
@@ -449,7 +451,7 @@ class QuestionTests(base.BotHome):
         self.record_as_owner(RENAME, "fixed")
         self.assert_quiet()
         self.assertEqual(len(self.on(SHA2)), 2)
-        self.assertIn(f"## 指摘2. {RENAME}\n\n**直した**（オーナーの判断", self.on(SHA2)[-1])
+        self.assertIn(f"## 指摘2. {RENAME}\n\n- **対応**: **直した**（オーナーの判断", self.on(SHA2)[-1])
 
     def test_the_report_github_has_is_not_replaced_by_the_same_one(self):
         self.decline()
@@ -547,17 +549,27 @@ class QuestionTests(base.BotHome):
         self.write_fixture(dict(self.fx, fail_put=None))
         self.assertEqual((self.publish_triage()["result"], len(self.on(SHA1))), ("published", 2))
 
-    def test_a_commit_where_nothing_stands_gets_no_report(self):
+    def test_a_commit_where_every_finding_is_solved_says_so_in_the_report(self):
         self.decline()
         self.verify_later(SHA2, 21, self.past(SPLIT, "resolved"))
         self.assert_quiet()
-        self.assertEqual(self.publish_triage()["why"], "no finding still stands")
+        [body] = self.on(SHA2)
+        self.assertIn(f"**直っている**（動かして確かめた、`{SHA2[:12]}`）。\n", body)
         self.verify_later(SHA3, 22, self.past(SPLIT, "not_checked"))
         self.assert_quiet()
-        self.assertEqual(self.publish_triage()["why"], "no finding still stands")
-        self.assertEqual((self.on(SHA2), self.on(SHA3)), ([], []))
+        [body] = self.on(SHA3)
+        self.assertIn(f"**確かめていない**（`{SHA3[:12]}`）。2026-12-21 の検証（`{SHA2[:12]}`）では、直っていた（動かして確かめた）。\n",
+                      body)
+        self.assertEqual(self.publish_triage()["result"], "current")
+        self.assertEqual(len(self.triage()), 1)
 
-    def test_a_finding_nobody_checked_or_a_declined_one_raised_again_still_stands(self):
+    def test_a_pr_without_any_finding_gets_no_report(self):
+        self.verify(SHA1)
+        self.assert_quiet()
+        self.assertEqual(self.publish_triage()["why"], "no run has found anything")
+        self.assertEqual(self.reports(), [])
+
+    def test_a_finding_nobody_checked_or_a_declined_one_raised_again_gets_the_report(self):
         self.decline()
         self.verify_later(SHA2, 21, self.past(SPLIT, "not_checked"))
         self.assert_quiet()
@@ -668,8 +680,8 @@ class QuestionTests(base.BotHome):
             recorded_at="2026-12-20T03:00:00+00:00"))
         self.answer("Q1", "--option", "A")
         self.assertIn("指摘 3 件のうち、直した 3 件。AI の判断 2 件、オーナーの判断 1 件（指摘1）。番号は検証レポートと同じ。", body())
-        self.assertIn(f"\n## 指摘1. {CRASH}\n\n**直した**（オーナーの判断: Q1 の答え、`{PUSHED[:12]}`）\n\n理由を出した。\n", body())
-        self.assertIn(f"\n## 指摘3. {SPLIT}\n\n**直した**（AI の判断、`{PUSHED[:12]}`）\n", body())
+        self.assertIn(f"\n## 指摘1. {CRASH}\n\n- **対応**: **直した**（オーナーの判断: Q1 の答え、`{PUSHED[:12]}`）。理由を出した。\n", body())
+        self.assertIn(f"\n## 指摘3. {SPLIT}\n\n- **対応**: **直した**（AI の判断、`{PUSHED[:12]}`）。", body())
         self.assertIn("- 指摘2: `src/cart.py:2`\n\n  > `a` から `b` へ\n", body())
         self.assertIn("、指摘1: オーナーに聞いた。Q1: 空のカートの注文は", body())
 
@@ -688,7 +700,7 @@ class QuestionTests(base.BotHome):
         self.verify(SHA2, (CRASH, "blocking"))
         self.round(records=[record(CRASH)], sha=SHA2)
         body = self.reports()[-1]["body"]
-        self.assertIn(f"## 指摘1. {CRASH}\n\n**直した**（AI の判断、", body)
+        self.assertIn(f"## 指摘1. {CRASH}\n\n- **対応**: **直した**（AI の判断、", body)
         self.assertNotIn("オーナーの判断", body)
 
         # The owner may still answer, and then no worker may say otherwise.
@@ -752,7 +764,7 @@ class QuestionTests(base.BotHome):
         self.verify(SHA2, (SPLIT, "suggestion"))
         self.assert_quiet()
         body = self.reports()[-1]["body"]
-        self.assertLess(body.index("### Q1. "), body.index(f"## 指摘2. {SPLIT}\n\n**未確認**\n"))
+        self.assertLess(body.index("### Q1. "), body.index(f"## 指摘2. {SPLIT}\n\n- **対応**: **未確認**。"))
 
     # ------------------------------------------------------------ when a question closes without an answer
 

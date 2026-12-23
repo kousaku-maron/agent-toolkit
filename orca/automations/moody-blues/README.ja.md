@@ -143,6 +143,7 @@ worker_models:
       "summary": "A used link signs in again",
       "situation": "Someone opens the same link a second time.",
       "impact": "Anyone who copies the link can sign in as that person.",
+      "cause": "Using a link does not mark it as used.",
       "decision_ids": ["S1"],
       "proposed_fix": "Let each link work only once.",
       "failure_path": "POST /callback with a reused nonce bypasses expiry check on line 88"
@@ -152,7 +153,7 @@ worker_models:
 }
 ```
 
-`write-artifact` は、次の欄が欠けた証跡と、上限を超えた証跡を拒否し、どの欄かを示す。上限のある欄は、レポートで開かなくても見える部分になる。1 行で書き、長くなる分は、折りたたまれる側の欄に書く。
+`write-artifact` は、次の欄が欠けた証跡と、上限を超えた証跡を拒否し、どの欄かを示す。上限のある欄は、レポートに出る 1 行の文。長くなる分は、最後の列の欄に書く。レポートは `failure_path` を折りたたんで出す。最後の列のほかの欄はレポートに出さず、次の検証と crazy-diamond の質問のために JSON に残す。
 
 | 欄 | 中身 | 上限 | 長くなる分を書く欄 |
 |---|---|---|---|
@@ -163,7 +164,7 @@ worker_models:
 | `spec.example` | 典型的な例 1 つ。`situation` と、1〜5 個の `steps`。なければ `null` | それぞれ 60 | `spec.exceptions` |
 | `spec.note` | 例に出てこない補足を 1 つ。なければ `null` | 80 | `spec.exceptions` |
 | `spec.exceptions` | 例外の動きの `{"when", "what", "money_loss"}`。`[]` でもよい | | |
-| `spec.exceptions[].money_loss` | 設計どおりに動いても、利用者のお金に損が出るとき、誰に、いくら（何が）起き、どう戻すか。レポートは同じ行の `when` を前に付けて出すので、その `when` は 60 文字までの 1 行にする。なければ `null` | 70 | `what` |
+| `spec.exceptions[].money_loss` | 設計どおりに動いても、利用者のお金に損が出るとき、誰に、いくら（何が）起き、どう戻すか。レポートはこの行をすべて、同じ行の `when` を前に付けて出すので、その `when` は 60 文字までの 1 行にする。なければ `null` | 70 | `what` |
 | `spec.decisions` | 動きを決める選択。それぞれ `id`、`summary`、`topic`、`value`、`reason`、`source` を持つ。`[]` でもよい | `summary` は 60 | `value`、`reason` |
 | `source` | `kind`（`owner`、`design`、`external`、`ai`、`unknown` のどれか）と `ref`。`url` と `date`（`YYYY-MM-DD`）は任意 | | |
 | `checked` | `{"by", "text"}` の一覧。`by` は `verifier`（動かした）、`pr_test`、`code_read` のどれか。スキルを流したら空にできない | | |
@@ -171,6 +172,7 @@ worker_models:
 | `findings[].summary` | 起きる害。見出しになる | 50 | `failure_path` |
 | `findings[].situation` | いつ起きるか | 90 | `failure_path` |
 | `findings[].impact` | 人から何が見えるか | 70 | `failure_path` |
+| `findings[].cause` | なぜ起きるか | 70 | `failure_path` |
 | `findings[].proposed_fix` | 直し方の案 | 70 | `failure_path` |
 | `findings[].title` | `summary` の代わりに見出しになる。書くのは、`summary` が上限を超える過去の指摘だけ。保存はどの指摘にもする | 50 | `failure_path` |
 | `findings[].decision_ids` | 指摘のもとになった `spec.decisions` の `id`。最も近いものを先に書く。`[]` でもよい | | |
@@ -183,19 +185,20 @@ worker_models:
 
 `past_findings` には、その PR の前の証跡にあって今回の `findings` にない指摘を、1 件ずつすべて書く。漏れていれば、`write-artifact` が番号と要約を挙げて拒否する。書く対象は `state.py earlier-findings` で分かる。判定、番号、crazy-diamond を起こす条件には影響しない。
 
+指摘は、見つけたときのまま残す。レポートの過去の指摘には、最初に挙げた証跡の内容を出す。文、もとの決めごと、重さ、場所、再現のどれも、その検証の日付とコミットを付けて出し、後の検証では変わらない。後の検証で見た状態は `past_findings` に書き、crazy-diamond の [`verification-triage`](../crazy-diamond/README.ja.md#公開するレポート) だけが、どう扱ったかと並べて出す。crazy-diamond がなければ、JSON にだけ残る。
+
 | 欄 | 中身 | 上限 |
 |---|---|---|
 | `id` | 指摘の番号。`F1` など | |
 | `status` | 今回の検証で見た結果。`resolved`（直っている）、`remains`（残っている）、`not_checked`（確かめていない）のどれか | |
 | `checked_by` | `verifier`、`pr_test`、`code_read` のどれか。`not_checked` なら `null` | |
 | `status_note` | 何をして何を見たか。確かめていないなら、その理由 | 70 文字 |
-| `title` | 見出し。同じ指摘かどうかは今までどおり `summary` で決める。2 つが違えば、レポートは `summary` を折りたたむ | 50 |
-| `situation`、`impact`、`proposed_fix` | `findings` と同じ | 90、70、70 |
-| `decision_ids` | `findings` と同じ。省いたときは、保存してある id のうち、決めごとの `topic` が今も同じもの | |
+| `title`、`situation`、`impact`、`cause`、`proposed_fix` | `findings` と同じ。前の証跡にないものだけ | 50、90、70、70、70 |
+| `decision_ids` | `findings` と同じ。前の証跡にないときだけで、省いてもよい | |
 
-- `status`、`checked_by`、`status_note` は毎回書き直す。ほかの文は省ける。`write-artifact` が、保存済みで上限に収まる最新の文を写し、なければ欄の名前を示す。これらの欄ができる前に保存された指摘には、1 回だけ書く。
+- 毎回書くのは `id`、`status`、`checked_by`、`status_note` だけ。文の欄ができる前に保存された指摘には、足りない文を 1 回だけ書く。どの文が足りないかは `write-artifact` が示す。使うのは保存済みの最も古い文で、違う文を書いた入力は拒否する。もう一度挙げた指摘の `title` も同じ。
 - `"skills_run": []` のときは何も確かめていないので、`write-artifact` が過去の指摘をすべて `not_checked` として載せ、状態を書いた入力は拒否する。
-- `fingerprint` は `write-artifact` が付ける。crazy-diamond は、これで `title` を引く。
+- `fingerprint` は `write-artifact` が付ける。crazy-diamond は、これで指摘を引く。
 
 `write-artifact` が形を検査するのは、書き込む証跡だけ。古い形で保存された証跡も、検証済みとして数え、前回の証跡として使い、履歴にも過去の指摘にも載せる。
 
@@ -292,7 +295,7 @@ python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUM
 
 `publish_pr_artifact: true` のとき、`write-artifact` は先にローカル JSON を保存してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` を `gh api` で呼び出し、下に書くレポートを公開する。公開に失敗してもローカル証跡は削除せず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。
 
-レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、結果、今の本番への影響、リリース前に確かめること、設計どおりでも利用者のお金に損が出る動き（最大 2 行）、この PR でできるようになること（例 1 つ）、指摘（マージを止めるものが先）、過去の指摘（番号順にすべて、今回見た状態つき）を載せる。最初の行で過去の指摘を状態ごとに数え、マージを止めるものが残っているか確かめていなければ、そのことも書く。お金の行は 1 つの見出しにまとめ、ほかにもあれば、表に何件あるかを見出しに書く。出すのは `spec.exceptions` のうち `money_loss` がある行の先頭 2 つで、それぞれ `when` と `money_loss` を並べる。指摘ではないので、判定にも件数にも入れない。`verification-triage` を指す文は、残っている指摘があるときだけ書く。crazy-diamond が仕分けを公開するのは、そのときだけのため。crazy-diamond も入っていれば、エージェントは `write-artifact` の後に [`publish-triage`](../crazy-diamond/README.ja.md#公開するレポート) を動かし、同じコミットに仕分けも出す。例外の動き、再現、決めごと（誰が決めたかで分ける）、確かめたことと確かめていないこと、今回と過去の検証の記録は、折りたたむ。
+レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、結果、今の本番への影響、リリース前に確かめること、設計どおりでも利用者のお金に損が出る動き（すべて）、この PR でできるようになること（例 1 つ）、指摘（マージを止めるものが先）、過去の指摘（番号順にすべて、[見つけたときの内容](#過去の指摘)）、今回と過去の検証の表を載せる。最初の行には過去の指摘の件数も書き、マージを止めるものが残っているか確かめていなければ、そのことも書く。お金の行は、`spec.exceptions` のうち `money_loss` がある行で、それぞれ `when` と `money_loss` を並べる。指摘ではないので、判定にも件数にも入れない。crazy-diamond も入っていれば、エージェントは `write-artifact` の後に [`publish-triage`](../crazy-diamond/README.ja.md#公開するレポート) を動かし、同じコミットに仕分けも出す。各指摘の場所と再現は折りたたむ。`spec.exceptions` と `spec.decisions` の残り、`checked`、`unchecked` は、レポートに出さない。
 
 ## Automation を有効にする
 

@@ -143,6 +143,7 @@ Each completed verification writes one immutable file:
       "summary": "A used link signs in again",
       "situation": "Someone opens the same link a second time.",
       "impact": "Anyone who copies the link can sign in as that person.",
+      "cause": "Using a link does not mark it as used.",
       "decision_ids": ["S1"],
       "proposed_fix": "Let each link work only once.",
       "failure_path": "POST /callback with a reused nonce bypasses expiry check on line 88"
@@ -152,7 +153,7 @@ Each completed verification writes one immutable file:
 }
 ```
 
-`write-artifact` refuses an artifact that lacks one of these fields or has one over its limit, and names the field. A field with a limit is what the report shows without unfolding. It is one line, and longer text goes in the folded field next to it.
+`write-artifact` refuses an artifact that lacks one of these fields or has one over its limit, and names the field. A field with a limit is one line that the reports show. Longer text goes in the field in the last column. The report folds `failure_path`. It does not show the other fields of that column, which stay in the JSON for the next run and for crazy-diamond's questions.
 
 | Field | Holds | At most | Longer text goes in |
 |---|---|---|---|
@@ -163,7 +164,7 @@ Each completed verification writes one immutable file:
 | `spec.example` | One typical case: `situation` and 1 to 5 `steps`, or `null` | 60 each | `spec.exceptions` |
 | `spec.note` | One more thing the example does not show, or `null` | 80 | `spec.exceptions` |
 | `spec.exceptions` | `{"when", "what", "money_loss"}` rows of how it can go differently; may be `[]` | | |
-| `spec.exceptions[].money_loss` | When a user of the product loses money by it though it works as designed: who, how much, and how it is put right. The report puts the `when` of the row before it, which may then have 60 characters and one line. `null` otherwise | 70 | `what` |
+| `spec.exceptions[].money_loss` | When a user of the product loses money by it though it works as designed: who, how much, and how it is put right. The report shows every such row, with the `when` of the row before it, which may then have 60 characters and one line. `null` otherwise | 70 | `what` |
 | `spec.decisions` | The choices that shape the behavior, each with `id`, `summary`, `topic`, `value`, `reason`, and `source`; may be `[]` | `summary` 60 | `value`, `reason` |
 | `source` | `kind` (`owner`, `design`, `external`, `ai`, or `unknown`) and `ref`, with an optional `url` and `date` (`YYYY-MM-DD`) | | |
 | `checked` | `{"by", "text"}` rows; `by` is `verifier` (ran it), `pr_test`, or `code_read`. Not empty when a skill ran | | |
@@ -171,6 +172,7 @@ Each completed verification writes one immutable file:
 | `findings[].summary` | The harm, as a heading | 50 | `failure_path` |
 | `findings[].situation` | When it happens | 90 | `failure_path` |
 | `findings[].impact` | What people see | 70 | `failure_path` |
+| `findings[].cause` | Why it happens | 70 | `failure_path` |
 | `findings[].proposed_fix` | How to fix it | 70 | `failure_path` |
 | `findings[].title` | The heading instead of `summary`. Only for an earlier finding whose `summary` is over the limit; saved for every finding | 50 | `failure_path` |
 | `findings[].decision_ids` | Ids of `spec.decisions` the finding comes from, the closest first; may be `[]` | | |
@@ -183,19 +185,20 @@ Each completed verification writes one immutable file:
 
 `past_findings` has one entry for each finding an earlier artifact of the PR raised and this one does not. `write-artifact` refuses an artifact that leaves one out, and names it by number and summary. `state.py earlier-findings` prints what there is to write about. The entries play no part in the verdict, the numbers, or what wakes crazy-diamond.
 
+A finding stays as it was raised. The report shows a past finding as the first artifact that raised it has it: the texts, the decision it comes from, the severity, the place, and the reproduction, with the date and commit of that run. No later run changes that part of the report. What a run saw of it later is in the entry, and only crazy-diamond's [`verification-triage`](../crazy-diamond/README.md#the-published-report) shows it, next to what was decided. Without crazy-diamond, it is in the JSON only.
+
 | Field | Holds | At most |
 |---|---|---|
 | `id` | The number of the finding, such as `F1` | |
 | `status` | What this run saw: `resolved`, `remains`, or `not_checked` | |
 | `checked_by` | `verifier`, `pr_test`, or `code_read`; `null` for `not_checked` | |
 | `status_note` | What was done and seen, or why nobody looked | 70 characters |
-| `title` | The heading. The identity stays the `summary`, which the reports fold when the two differ | 50 |
-| `situation`, `impact`, `proposed_fix` | As in `findings` | 90, 70, 70 |
-| `decision_ids` | As in `findings`. When left out, each saved id whose decision still has the same `topic` | |
+| `title`, `situation`, `impact`, `cause`, `proposed_fix` | As in `findings`. Only what no earlier artifact has | 50, 90, 70, 70, 70 |
+| `decision_ids` | As in `findings`. Only when no earlier artifact has it, and optional | |
 
-- `status`, `checked_by`, and `status_note` are written new in every run. The other texts may be left out: `write-artifact` copies the newest saved one that is within the limit, and names each one it does not find. A finding saved before these fields existed needs them once.
+- `id`, `status`, `checked_by`, and `status_note` are all an entry needs in every run. A finding saved before one of the texts existed needs that text once, and `write-artifact` names it. The oldest saved text counts, and `write-artifact` refuses other words for it. The same holds for the `title` of a finding raised again.
 - With `"skills_run": []` nothing was checked, so `write-artifact` lists the earlier findings itself as `not_checked` and refuses a status.
-- `write-artifact` adds `fingerprint`, by which crazy-diamond finds the `title`.
+- `write-artifact` adds `fingerprint`, by which crazy-diamond finds the finding.
 
 `write-artifact` checks the shape only of what it writes. An artifact saved in an older shape still counts as verified, still serves as the previous artifact, and still appears in the history with its findings.
 
@@ -292,7 +295,7 @@ python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUM
 
 When `publish_pr_artifact: true`, `write-artifact` saves the local JSON first and then calls `orca/lib/pr_artifact.py` to `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` via `gh api` with the report below. Publishing never deletes or rolls back the local artifact. On success the output JSON adds `"pr_artifact_published": true`. On failure it warns on stderr, keeps the local JSON, adds `"pr_artifact_published": false` and `"pr_artifact_error"`, and still exits `0`. When `false`, `gh` is not called.
 
-The report is in Japanese (`orca/lib/verification_text.py`). In order, it shows the result, the impact on production, what to check before the release, up to two ways users of the product lose money by design, what the PR makes possible with one example, the findings, with the ones that block the merge first, and every past finding by number with what this run saw of it. The first line counts the past findings by status and warns when one that blocks the merge remains or was not checked. The money lines are under one heading, which says how many more the table has. They are the first two `spec.exceptions` rows with a `money_loss`, each as its `when` and its `money_loss`; they are no findings, so the verdict and the counts leave them out. The report names the `verification-triage` only when a finding still stands, because crazy-diamond publishes one only then. After `write-artifact`, the agent runs [crazy-diamond's `publish-triage`](../crazy-diamond/README.md#the-published-report) when it is installed, so that report is on the same commit. Folded below are the exceptions, the reproductions, the decisions by who made them, what was checked and what was not, and the record of this and the past verifications.
+The report is in Japanese (`orca/lib/verification_text.py`). In order, it shows the result, the impact on production, what to check before the release, every way users of the product lose money by design, what the PR makes possible with one example, the findings, with the ones that block the merge first, every past finding by number [as it was found](#past-findings), and a table of this and every past verification. The first line counts the past findings, and warns when one that blocks the merge remains or was not checked. The money lines are the `spec.exceptions` rows with a `money_loss`, each as its `when` and its `money_loss`; they are no findings, so the verdict and the counts leave them out. After `write-artifact`, the agent runs [crazy-diamond's `publish-triage`](../crazy-diamond/README.md#the-published-report) when it is installed, so that report is on the same commit. The place and the reproduction of each finding are folded. The report does not show the rest of `spec.exceptions` and `spec.decisions`, `checked`, or `unchecked`.
 
 ## Enable the Automation
 

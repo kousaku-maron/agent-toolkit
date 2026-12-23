@@ -274,13 +274,13 @@ Never record `wontfix` or `false_positive` for a `blocking` finding, here or wit
 
 ### The report on a commit without new findings
 
-A commit can have no new finding while an earlier one still stands, such as one a worker declined. No worker starts for it, so nobody records anything there. The precheck then publishes the report on that commit by itself, from what is already recorded. While the Automation is off, or when the owner asks you for one PR, do it by hand:
+No worker starts for a commit without a new finding, so nobody records anything there. The precheck then publishes the report on that commit by itself, from what is already recorded, also when every earlier finding is solved: only this report says what the newest verification saw of them. While the Automation is off, or when the owner asks you for one PR, do it by hand:
 
 ```bash
 python3 S/state.py publish-triage --repo <OWNER/REPO> --pr <N>
 ```
 
-It works on the PR's newest verified commit and prints `result`: `published`, `current` (the report there already says all of it), `nothing` (no finding still stands, a worker has not recorded one of this commit yet, or publishing is off; `why` says which), or `failed` with exit code 1. It records nothing, decides nothing, and starts no worker, so it is safe to run again. A finding nobody recorded anything about is shown as having no record. Do not record a decision only to fill that in.
+It works on the PR's newest verified commit and prints `result`: `published`, `current` (the report there already says all of it), `nothing` (no run has found anything, a worker has not recorded one of this commit yet, or publishing is off; `why` says which), or `failed` with exit code 1. It records nothing, decides nothing, and starts no worker, so it is safe to run again. A finding nobody recorded anything about is shown as having no record. Do not record a decision only to fill that in.
 
 ## 6. Finish
 

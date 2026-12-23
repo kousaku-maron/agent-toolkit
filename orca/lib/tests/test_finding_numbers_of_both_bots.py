@@ -9,6 +9,7 @@ import unittest
 
 ORCA = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 REPO = "example-org/example-app"
+LONG = "gamma " * 9 + "end"
 SHA1, SHA2, SHA3 = "1" * 40, "2" * 40, "3" * 40
 GH = """#!{python}
 import json, os, sys
@@ -60,7 +61,7 @@ class FindingNumbersOfBothBotsTests(unittest.TestCase):
         return {summary: int(number) for number, summary in re.findall(r"#+ 指摘(\d+)\. (\w+)", body)}
 
     def test_the_numbers_are_equal_when_the_saved_ids_collide(self):
-        for sha, day, summaries in ((SHA1, 19, ("alpha", "beta")), (SHA2, 20, ("gamma", "beta"))):
+        for sha, day, summaries in ((SHA1, 19, ("alpha", "beta")), (SHA2, 20, (LONG, "beta"))):
             self.save_json(f"state/verifications/example-org__example-app__7__{sha}.json", {
                 "schema_version": 1, "repo": REPO, "pr_number": 7, "target_sha": sha, "verdict": "pass",
                 "created_at": f"2026-12-{day}T10:00:00Z",
@@ -69,22 +70,23 @@ class FindingNumbersOfBothBotsTests(unittest.TestCase):
             "repo": REPO, "pr_number": 7, "pr_title": "T", "target_sha": SHA3, "skills_run": ["thermos"],
             "spec": {"purpose": "p", "example": None, "note": None, "exceptions": [], "decisions": []},
             "production_impact": "n", "before_release": None, "checked": [{"by": "code_read", "text": "c"}],
-            "unchecked": [], "findings": [finding(s, situation="s", impact="i", proposed_fix="f", decision_ids=[])
-                                          for s in ("delta", "alpha")],
+            "unchecked": [], "findings": [finding(s, situation="s", impact="i", cause="c", proposed_fix="f",
+                                                  decision_ids=[]) for s in ("delta", "alpha")],
             "past_findings": [{"id": i, "status": "not_checked", "status_note": "n", "situation": "s", "impact": "i",
-                               "proposed_fix": "f", **title} for i, title in (("F2", {}), ("F3", {"title": "epsilon"}))]}))
-        # The title a later run gave gamma is its heading in both reports.
+                               "cause": "c", "proposed_fix": "f", **title}
+                              for i, title in (("F2", {}), ("F3", {"title": "epsilon"}))]}))
+        # The title a later run gave gamma, whose summary is too long for one, is its heading in both reports.
         self.assertEqual(report, {"alpha": 1, "beta": 2, "epsilon": 3, "delta": 4})
 
         triage = {}
-        for sha, summaries in ((SHA1, ("alpha", "beta")), (SHA2, ("gamma",)), (SHA3, ("delta",))):
+        for sha, summaries in ((SHA1, ("alpha", "beta")), (SHA2, (LONG,)), (SHA3, ("delta",))):
             for summary in summaries:
                 triage = self.published(
                     "crazy-diamond", "record-triage", "--repo", REPO, "--pr", "7", "--target-sha", sha,
                     "--artifact", "a.json", "--skill", "thermos", "--file", "src/app.py", "--summary", summary,
                     "--disposition", "wontfix", "--actor", "owner", "--reason", "later")
         self.assertEqual(triage, report)
-        self.assertIn("もとの要約: gamma\n", self.body)
+        self.assertIn(f"もとの要約: {LONG}\n", self.body)
 
 
 if __name__ == "__main__":
