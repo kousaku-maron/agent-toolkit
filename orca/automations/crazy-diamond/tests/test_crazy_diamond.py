@@ -21,7 +21,6 @@ AUTOMATION = os.path.dirname(HERE)
 SCRIPTS = os.path.join(AUTOMATION, "scripts")
 REPO = "example-org/example-app"
 OTHER_REPO = "example-org/example-lib"
-# What a worker's wontfix needs. It passes every check.
 NOT_WRONG = {
     "step": "not_wrong",
     "seen": "注文を 3 件入れて、直す前と後で合計とメールが同じだった。",

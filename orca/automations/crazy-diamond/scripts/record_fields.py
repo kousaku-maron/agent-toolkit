@@ -1,11 +1,12 @@
-"""Checks of the JSON a worker gives and of what the verifier logs hold. Each returns the value, or raises TriageError
-naming where it is. Python standard library only.
+"""Checks of the JSON a worker gives and of what the verifier logs hold.
+
+Python standard library only.
 """
 from __future__ import annotations
 
 from crazy_diamond import TriageError
 
-MAX_SHOWN = 110  # what the owner reads of a decision without unfolding anything
+MAX_FIELD_CHARS = 110
 
 
 def as_object(value, where, required, optional=()):
@@ -55,6 +56,6 @@ def too_long(text, where, rest):
     """The problem with a text a command got, or None. Only what a command gets has the limit: logs hold older and
     generated reasons of any length."""
     length = len(text.strip()) if isinstance(text, str) else 0
-    if length <= MAX_SHOWN:
+    if length <= MAX_FIELD_CHARS:
         return None
-    return f"{where}: at most {MAX_SHOWN} characters, got {length}; put the rest in {rest}"
+    return f"{where}: at most {MAX_FIELD_CHARS} characters, got {length}; put the rest in {rest}"

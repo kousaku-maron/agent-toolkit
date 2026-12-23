@@ -5,7 +5,7 @@
 
 The file, when there is one, holds "items" ({"7": {"item": {...}, "events": [...]}}, in the shape Orca prints them) and
 "fail" ({"exit", "stdout"?, "stderr"?}, returned for every call). Each call is appended to <file>.log. A call while
-someone holds $FAKE_ORCA_LOCK fails: Orca is slow, and the precheck waits for that lock.
+someone holds $FAKE_ORCA_LOCK fails: the precheck waits for that lock.
 """
 import fcntl
 import json

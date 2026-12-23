@@ -57,8 +57,6 @@ def record(summary, disposition="fixed", **changes):
 
 
 class QuestionHome(base.BotHome):
-    """A bot home whose PR has a verifier artifact, and the commands of its findings."""
-
     def setUp(self):
         super().setUp()
         self.configure(publish_pr_artifact="true")

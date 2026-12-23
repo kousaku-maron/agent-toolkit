@@ -1,5 +1,5 @@
 """Behavior of what a decided finding needs before crazy-diamond settles it: the grounds of a worker's decline, and the
-Orca item of a finding the owner sends to another PR. All of it goes through state.py and the precheck.
+Orca item of a finding the owner sends to another PR.
 """
 import copy
 import json
@@ -56,7 +56,6 @@ class EvidenceHome(QuestionHome):
         return path
 
     def state_py(self, *args, code=0, **options):
-        """A command run in the bot home, where a relative output_file is found."""
         return super().state_py(*args, code=code, **{"cwd": self.home, **options})
 
     def record_triage(self, summary, disposition, *args, actor="worker", reason="why", sha=SHA1, code=0, **options):
@@ -72,10 +71,7 @@ class EvidenceHome(QuestionHome):
 
 
 class GroundsTests(EvidenceHome):
-    """The grounds of a worker's wontfix."""
-
     def assert_refused(self, grounds, *messages, reason="why"):
-        """Both commands refuse the decline, say every message, and write nothing."""
         before = self.logs()
         one_round = self.round(records=[record(SPLIT, "wontfix", grounds=grounds, reason=reason)], code=2)
         alone = self.record_triage(SPLIT, "wontfix", *self.grounds_file(grounds), reason=reason, code=2)
@@ -140,7 +136,6 @@ class GroundsTests(EvidenceHome):
             with self.subTest(messages=messages):
                 self.assert_refused(grounds, *messages, reason="画面の合計は  同じだった。")
 
-        # One round names the problems of all its records, a long reason with them.
         self.verify(SHA1, (SPLIT, "suggestion"), (RENAME, "suggestion"))
         r = self.round(records=[record(SPLIT, "wontfix", reason="a" * 111, grounds={}),
                                 record(RENAME, "wontfix", grounds=changed(NOT_WRONG, users="同じ。"))], code=2)
@@ -203,7 +198,6 @@ class GroundsTests(EvidenceHome):
             f.write("{broken")
         self.record_triage(SPLIT, "wontfix", "--grounds-file", os.path.join(self.home, "grounds.json"), code=2)
         self.record_triage(SPLIT, "wontfix", "--grounds-file", os.path.join(self.home, "none.json"), code=2)
-        # The best evidence does not let a worker decline a blocking finding.
         r = self.record_triage(CRASH, "wontfix", *self.grounds_file(NOT_WRONG), code=2)
         self.assertIn("requires actor 'owner'", r.stderr)
         self.assertEqual(self.logs(), [None, None])
@@ -281,8 +275,6 @@ class GroundsTests(EvidenceHome):
 
 
 class FollowUpTests(EvidenceHome):
-    """A finding the owner sends to another PR, and the Orca item that holds the work."""
-
     TITLE = "空のカートの注文を、理由を出して断る"
 
     def item(self, *summaries, number=7, event=None, **fields):
@@ -321,7 +313,6 @@ class FollowUpTests(EvidenceHome):
         self.assertIn(f"## 指摘1. {CRASH}\n\n- **対応**: **別の PR で直す**（オーナーの判断）。Q1: B. 理由を画面に出す; 別の PR で\n"
                       f"- **登録したアイテム**: 7「{self.TITLE}」\n", body)
 
-        # The owner has decided, so neither finding wakes a worker again or has to be in a round. Nothing asks Orca again.
         self.write_json("orca.json", {"fail": {"exit": 1}})
         self.verify(SHA2, (CRASH, "blocking"), (SPLIT, "suggestion"))
         self.assertEqual(self.assert_quiet().stderr, "")
@@ -370,7 +361,6 @@ class FollowUpTests(EvidenceHome):
             refused(message)
         refused("the orca command is not on PATH", PATH=os.path.join(self.home, "nothing"))
 
-        # Every finding of the question has to be in the item, and a finding can go alone.
         self.item(CRASH)
         r = self.answer("Q1", "--option", "B", "--disposition", "follow_up", "--item", "7", code=2)
         self.assertIn(f"item 7 does not name {fp(SPLIT)};", r.stderr)

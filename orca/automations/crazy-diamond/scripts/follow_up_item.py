@@ -1,7 +1,7 @@
 """The Orca item that holds the work of a finding the owner sent to another PR.
 
-It is read when a command records the decision, never when a report is made. Orca takes seconds, so call it outside
-state.lock. Python standard library only.
+It is read when a command records the decision, never when a report is made. Call it outside state.lock.
+Python standard library only.
 """
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ TIMEOUT_SECONDS = 30
 
 
 def parse_saved(raw):
-    """The item of a log line."""
     as_object(raw, "item", ("number", "title"))
     return {"number": as_count(raw["number"], "item.number"), "title": as_line(raw["title"], "item.title")}
 

@@ -19,7 +19,7 @@ KEYS = {
     LEAVES_NO_TRACE: ("step", "seen", "returns", "run"),
 }
 RUN_KEYS = ("command", "wrong", "right")
-OUTPUT_FILE = "output_file"  # in the input only: the quotes are checked against it, and then it is dropped
+OUTPUT_FILE = "output_file"
 MIN_LINE = 10
 
 
@@ -51,7 +51,6 @@ def _shape(raw, where, run_keys):
 
 
 def _run_problems(run, path, where):
-    """What the saved output of the run does not bear out."""
     if run["wrong"] == run["right"]:
         return [f"{where}: wrong and right are the same line, so the run does not show it coming right"]
     try:
@@ -71,7 +70,6 @@ def _run_problems(run, path, where):
 
 
 def _problems(grounds, where, reason):
-    """What makes well-formed grounds no evidence. It leaves the output of the run to _run_problems."""
     lines = {key: grounds[key] for key in ("seen", *SIDES) if key in grounds}
     problems = [too_long(grounds["seen"], f"{where}.seen", "the record's detail")]
     if grounds["step"] == NOT_WRONG:

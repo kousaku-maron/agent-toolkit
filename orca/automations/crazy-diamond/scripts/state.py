@@ -339,7 +339,6 @@ def parse_number_flag(opts, flag):
 
 
 def parse_item_flag(opts):
-    """The number of --item, which --disposition follow_up needs and nothing else takes, or None."""
     if ("--item" in opts) != (opts.get("--disposition") == crazy_diamond.FOLLOW_UP):
         raise ValueError(f"--disposition {crazy_diamond.FOLLOW_UP} and --item <N> only go together: the item is the open "
                          "Orca item that holds the work")
@@ -549,7 +548,6 @@ def answer_question(state, args, publish_enabled, verifier_artifacts_dir):
         if item_number:
             with crazy_diamond.locked(state):
                 asked = find_question(read_logs(state), repo, pr_number, opts["--question"])
-            # The lock is free while Orca answers. The findings of a question never change.
             item = follow_up_item.read_open_item(item_number, repo, pr_number, verifier_questions.question_findings(asked))
         with crazy_diamond.locked(state):
             lines, entries = read_logs(state)
