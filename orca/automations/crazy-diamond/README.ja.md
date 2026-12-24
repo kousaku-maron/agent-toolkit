@@ -21,7 +21,7 @@
 | 種類 | 既定のアクション | 動き |
 |---|---|---|
 | `conflict` | `fix` | worker がベースブランチを PR にマージし（rebase ではなく merge）、チェックを走らせて push する。そのあと、上に積み上がった自分の open なスタック PR へ下から 1 本ずつ連鎖取り込みし、push ごとに CI を確認する。分岐、循環、hold、ほかの作業との重なり、新しい実装コードや設計の判断が要る衝突に当たったら止めて報告する |
-| `ci_failed` | `fix` | worker が失敗したログを読み、原因を直して push する（コミットを積んだ場合は上のスタック PR にも連鎖取り込みする）。PR が原因でない失敗（障害や不安定なテスト）は報告だけする |
+| `ci_failed` | `fix` | worker が、落ちたジョブを PR とベースブランチの前の実行と比べる。PR の差分とつながる原因だけを直して push する（コミットを積んだ場合は上のスタック PR にも連鎖取り込みする）。ベースでも出ている失敗と、原因が分からない失敗は、比べた実行のリンクを付けて報告だけする |
 | `comment` | `triage_fix` | worker が小さくはっきりした指摘を直し、各コメントに [返信](#返信) の設定どおりに答える（既定では pending レビューへの下書きで、同意だけのコメントには thumbs-up のリアクションを付ける）。コミットを積んだ場合は上のスタック PR にも連鎖取り込みする |
 | `verifier` | `triage_fix` | `verifier_artifacts_dir` が設定され、`<owner>__<repo>__<number>__<head_sha>.json` が `schema_version: 1`、`repo`/`pr_number`/`target_sha` 一致、対応の残る指摘 1 件以上を満たすとき、1 つの worker がその指摘をまとめて受け取る。対応の残る指摘とは、`verdict: "fail"` で `failure_path` が空でなく抑制もされていない `severity: "blocking"` 指摘と、`verdict` を問わず、まだ誰も判断していない `severity: "suggestion"` 指摘のこと。worker は `blocking` 指摘を直す。`suggestion` 指摘は、直す・[証拠](#suggestion-指摘の見送り)を付けて見送る・オーナーに聞くのどれにするかを worker が 1 件ずつ決める。チェックを走らせ、force-push や PR コメント投稿をせずに 1 回で push し、判断結果を `verifier-triage.jsonl` に記録する（コミットを積んだ場合は上のスタック PR にも連鎖取り込みする）。オーナーの判断が要る指摘は、Needs you の[質問](#オーナーへの質問)にする |
 
@@ -29,7 +29,7 @@
 
 - `notify`: エージェントが変化を PR の Orca item に Needs you として書くだけで、worker は始めない。`verifier` でこうなるのは `blocking` 指摘があるときだけで、`suggestion` だけのときは知らせない。
 - `ignore`: precheck が変化を記録するだけで、誰も起こさない。
-- `skill:<name>`: worker が、[返信](#返信) を含む同じ決まりの下で、そのプロジェクトのスキルを変化に対して動かす。
+- `skill:<name>`: worker が、[返信](#返信) を含む同じ決まりの下で、そのプロジェクトのスキルを変化に対して動かす。`ci_failed` では、`fix` と同じく先に前の実行と比べる。
 
 AI レビュアーのコメントの扱い、CI の再実行、レビュアーの割り当てのような、プロジェクト固有の動きは、プロジェクトのスキルに書いてアクションを `skill:<name>` にする。プロジェクト固有の動きは組み込んでいない。
 

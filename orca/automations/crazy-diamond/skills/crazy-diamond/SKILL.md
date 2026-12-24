@@ -87,7 +87,7 @@ An event's `kind` and `action` together choose its instructions. `fix` and `tria
 
 **`fix` on a `conflict` event**: if the PR no longer conflicts (`gh pr view <number> --json mergeable`), change nothing and report that. Otherwise fetch, and merge the PR's base branch into the head branch (merge, not rebase). Keep the intent of both sides, run the repository's checks, and push. If resolving needs a design or spec decision, run `git merge --abort` and report the files and lines and what each side meant. After you push the merge commit, follow "Propagating to stacked PRs".
 
-**`fix` on a `ci_failed` event**: if the event's `detail.sha` is not `head_sha`, or the checks it names no longer fail on `head_sha`, change nothing and report that. Otherwise read the failed logs (`gh run view <run> --log-failed`), find the cause, fix it, run the related checks, and push. If you pushed a commit, follow "Propagating to stacked PRs". If the PR did not cause the failure (an outage or a flaky test), do not change code; report it.
+**`fix` on a `ci_failed` event**: if the event's `detail.sha` is not `head_sha`, or the checks it names no longer fail on `head_sha`, change nothing and report that. Otherwise follow "Comparing a failed check with earlier runs". When it lets you fix the cause, fix it, run the related checks, and push. If you pushed a commit, follow "Propagating to stacked PRs".
 
 **`triage_fix` on a `comment` event**: skip a comment that is already resolved or already has a reply after it, and report which you skipped. Sort each finding in each other comment into "act" (bugs, typos, missing tests, rule mismatches: small and easy to revert) or "wait" (direction, design, scope, or anything ambiguous). Fix the "act" findings and push. Then reply as "Replies" says. If you pushed a commit, then follow "Propagating to stacked PRs".
 
@@ -244,7 +244,21 @@ Before you record a round that has a question, test the text once on a reader wh
 
 Skip the test when the round has no question.
 
-**`skill:<name>` on any event**: load that project skill and follow it for the event, under the same rules, "Replies" included.
+**`skill:<name>` on any event**: load that project skill and follow it for the event, under the same rules, "Replies" included. On a `ci_failed` event, first follow "Comparing a failed check with earlier runs".
+
+### Comparing a failed check with earlier runs
+
+Do this for each failed job of a `ci_failed` event before you change any code. It does not change whether or how often a project skill reruns a check.
+
+1. Find the first real error, with `gh run view <run>` (its annotations say why a job never started) and `gh run view <run> --log-failed`. Leave out the errors that only follow from it, such as a job that fails because another one did. Judge an independent error on its own.
+2. Look for the same error in earlier runs of the same workflow, on this PR's earlier commits and on the base branch around the time of the failed run: `gh run list --repo <repo> --workflow <workflow> --branch <head_ref or base_ref> --limit 10 --json databaseId,conclusion,headSha,createdAt,url`. Open the failed base runs nearest to it first, three at most, and stop once one shows the same error. A run counts as a pass only when the same job really ran what failed here. A job that was skipped, or that only restored a cached result, does not count.
+3. Decide:
+   - **Already on the base**: a base run has the same error. Do not change code. Report it with the link of that run.
+   - **Probably this PR**: it passes on the base and started failing in this PR. Tie the error to the diff before you fix it. If you cannot, it is unknown.
+   - **Unknown**: anything else, such as no run to compare with. Do not call it a pass. Change code only when the log and the diff alone show that this PR caused it; otherwise report it.
+   - One rerun that passes does not make a test flaky.
+4. Right before you fix, and again before you report, check that the run is still on the `attempt` you read (`gh run view <run> --json attempt`) and that nobody else moved the head branch. If either changed, judge again or report that it changed.
+5. In your report, give each failed job one line: what you decided, why, and the links of the runs you compared.
 
 ### Propagating to stacked PRs
 
@@ -302,7 +316,7 @@ Write the replies in this order, so a post never lands in a pending review:
 
 Run `python3 S/state.py done <PR key> --head-sha <ending head sha>` using the ending head commit SHA from the worker's report (omit `--head-sha` only if the worker exited abnormally without reporting one). It prints the record's `item`. Put the worker's report on that item:
 
-- The report leaves the owner something to do (drafted replies to send, a `needs_owner` comment, an open question about verifier findings, a reply that failed its check, a merge aborted for a design call, stacked PR propagation that stopped early, a CI failure the PR did not cause, a branch someone else moved, or a worker that exited abnormally without pushing): set the item to Needs you with the report as the comment, and leave it open. If a worker exited abnormally without pushing, the event stays in `seen.json`, so it will not loop.
+- The report leaves the owner something to do (drafted replies to send, a `needs_owner` comment, an open question about verifier findings, a reply that failed its check, a merge aborted for a design call, stacked PR propagation that stopped early, a CI failure the PR did not cause or whose cause is unknown, a branch someone else moved, or a worker that exited abnormally without pushing): set the item to Needs you with the report as the comment, and leave it open. If a worker exited abnormally without pushing, the event stays in `seen.json`, so it will not loop.
 - Otherwise: `orca bot item comment <item> --text '<report, with the links of the posted replies and any stacked PR updates>'`, then park it as Waiting (see "Telling the owner"). Posted replies, completed stacked PR propagation, and suggestions the worker fixed or declined never make it Needs you.
 
 A finished worker frees a slot, so do step 3 again.
