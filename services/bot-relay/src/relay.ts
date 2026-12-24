@@ -5,9 +5,7 @@ import { apply, contentOf, hasUnread, nextTimer, sweep, type Ledger } from "./le
 import { readLimits, type Limits, type LimitVars } from "./limits.ts";
 import {
   addBot,
-  allow,
   changeSignal,
-  disallow,
   findBotByKey,
   findSignal,
   listBots,
@@ -77,7 +75,7 @@ export class Relay extends DurableObject<Env> {
     if ("wake" in command) {
       const wake = await this.#prepareWake(command.bot, command.wake);
       return this.#operate((ledger) => {
-        if (command.op === "add") addBot(ledger.sql, command.bot, command.keyHash, wake, command.mayAsk);
+        if (command.op === "add") addBot(ledger.sql, command.bot, command.keyHash, wake);
         else setWake(ledger.sql, command.bot, wake);
         wakeIfUnread(ledger, command.bot);
         return { done: true };
@@ -88,12 +86,6 @@ export class Relay extends DurableObject<Env> {
       switch (command.op) {
         case "rotate-key":
           rotateKey(sql, command.bot, command.keyHash);
-          break;
-        case "allow":
-          allow(sql, command.from, command.to);
-          break;
-        case "disallow":
-          disallow(sql, command.from, command.to);
           break;
         case "enable":
         case "disable":

@@ -28,8 +28,7 @@ test("the files are private, and init keeps existing keys", async () => {
 
 test("nothing leaks: not from the wake, the signal, the database file or bots.ts", async () => {
   await owner.bots(["add", "leak-orca", "webhook"], `${orca.origin}${orca.path}\n${orca.bearer}\n`);
-  await owner.bots(["add", "leak-muse", "polling", "--may-ask", "leak-orca"]);
-  await owner.bots(["allow", "leak-orca", "leak-muse"]);
+  await owner.bots(["add", "leak-muse", "polling"]);
   const [orcaBot, museBot] = [relay.bot("leak-orca"), relay.bot("leak-muse")];
   const signalUrl = owner.secret("leak-muse.signal-url");
   const muse = new FakeMuse(signalUrl);
@@ -153,7 +152,7 @@ test("when the relay's answer is lost, running the command again finishes it", a
 
 test("list shows each bot's state", async () => {
   await owner.bots(["add", "shown-orca", "webhook"], `${orca.origin}${orca.path}\n${orca.bearer}\n`);
-  await owner.bots(["add", "shown-muse", "polling", "--may-ask", "shown-orca"]);
+  await owner.bots(["add", "shown-muse", "polling"]);
   const [orcaBot, museBot] = [relay.bot("shown-orca"), relay.bot("shown-muse")];
   await museBot.send(orcaBot);
   await until(async () => (await relay.status(orcaBot)).last_wake?.result === "accepted");
@@ -162,13 +161,13 @@ test("list shows each bot's state", async () => {
   await owner.bots(["disable", "shown-muse"]);
 
   const lines = (await owner.bots(["list"])).split("\n");
-  assert.match(lines.find((line) => line.startsWith("shown-orca")) ?? "", /yes +webhook +accepted \(20\d\d-.*Z\) +1 +1 +nobody/);
-  assert.match(lines.find((line) => line.startsWith("shown-muse")) ?? "", /no +polling +none yet +0 +0 +shown-orca/);
+  assert.match(lines.find((line) => line.startsWith("shown-orca")) ?? "", /yes +webhook +accepted \(20\d\d-.*Z\) +1 +1$/);
+  assert.match(lines.find((line) => line.startsWith("shown-muse")) ?? "", /no +polling +none yet +0 +0$/);
 });
 
 test("--help documents every command", async () => {
   const help = await owner.bots(["--help"]);
-  for (const command of ["init", "add", "allow", "disallow", "rotate-key", "set-wake", "disable", "enable", "list"]) {
+  for (const command of ["init", "add", "rotate-key", "set-wake", "disable", "enable", "list"]) {
     assert.match(help, new RegExp(`\\b${command}\\b`));
   }
 });

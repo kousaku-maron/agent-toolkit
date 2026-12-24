@@ -77,29 +77,9 @@ test("only the recipient answers, and only the two bots of a request see it", as
   }
 });
 
-test("a bot asks only the bots it is allowed to ask", async (t) => {
-  const { orcaBot, museBot } = await addPair(t, relay);
-  const other = await relay.addBot(t);
-  const ask = (to: string) => museBot.refused("send", { to, text: "hello", request_key: "ask" });
-
-  const known = await ask(other.name);
-  const unknown = await ask("nobody");
-  assert.equal(known.code, "recipient_not_allowed");
-  assert.deepEqual(known, unknown);
-  assert.match(known.message, new RegExp(`You may ask: ${orcaBot.name}\\.`));
-
-  await relay.admin({ op: "disallow", from: museBot.name, to: orcaBot.name });
-  assert.equal((await ask(orcaBot.name)).code, "recipient_not_allowed");
-  // The permission is one way.
-  await orcaBot.send(museBot);
-
-  await relay.admin({ op: "disable", bot: museBot.name });
-  assert.equal((await orcaBot.refused("send", { to: museBot.name, text: "hello", request_key: "off" })).code, "recipient_unavailable");
-});
-
 test("a conversation belongs to its two bots", async (t) => {
   const { orcaBot, museBot } = await addPair(t, relay);
-  const other = await relay.addBot(t, polling(randomToken()), [orcaBot]);
+  const other = await relay.addBot(t);
   const { conversation_id } = await museBot.send(orcaBot);
   const followUp = await orcaBot.send(museBot, { conversation: conversation_id });
   assert.equal(followUp.conversation_id, conversation_id);
@@ -265,7 +245,7 @@ const strict = await startRelay({ after }, { vars: { REQUESTS_PER_PAIR_HOUR: "1"
 
 test("limits come from the Worker's variables", async (t) => {
   const a = await strict.addBot(t);
-  const b = await strict.addBot(t, polling(randomToken()), [a]);
+  const b = await strict.addBot(t);
   await b.send(a);
   assert.equal((await b.refused("send", { to: a.name, text: "x", request_key: "x" })).code, "pair_limit");
   const [request] = (await a.read()).messages;

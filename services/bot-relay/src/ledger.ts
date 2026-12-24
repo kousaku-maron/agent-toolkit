@@ -138,21 +138,10 @@ function sent(request: Pick<RequestRow, "id" | "conversation_id" | "expires_at">
 }
 
 function checkRecipient({ sql }: Ledger, sender: string, recipient: string): void {
-  const allowed = sql
-    .exec<{ recipient: string; disabled: number }>(
-      "SELECT a.recipient, b.disabled FROM allowed a JOIN bots b ON b.name = a.recipient WHERE a.sender = ? ORDER BY a.recipient",
-      sender,
-    )
-    .toArray();
-  const match = allowed.find((row) => row.recipient === recipient);
-  if (match === undefined) {
-    const names = allowed.map((row) => row.recipient).join(", ");
-    throw new RelayError(
-      "recipient_not_allowed",
-      names === "" ? "You may not ask any bot yet. Your owner decides whom you may ask." : `You may not ask this bot. You may ask: ${names}.`,
-    );
-  }
-  if (match.disabled === 1) {
+  if (recipient === sender) throw new RelayError("invalid_arguments", "A bot cannot ask itself.");
+  const [bot] = sql.exec<{ disabled: number }>("SELECT disabled FROM bots WHERE name = ?", recipient).toArray();
+  if (bot === undefined) throw new RelayError("bot_not_found", "There is no bot with this name.");
+  if (bot.disabled === 1) {
     throw new RelayError("recipient_unavailable", "This bot is turned off. Do not retry; tell your owner if the request matters.");
   }
 }

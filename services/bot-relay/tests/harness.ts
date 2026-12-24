@@ -180,9 +180,9 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
     bot: (name: string) => new Bot(url, name, owner.secret(`${name}.key`)),
 
     /** Registers a bot under a name of its own, without the time a bots.ts run takes. */
-    addBot: async (t: Scope, wake: NewWake = polling(randomToken()), mayAsk: Bot[] = []): Promise<Bot> => {
+    addBot: async (t: Scope, wake: NewWake = polling(randomToken())): Promise<Bot> => {
       const bot = new Bot(url, `bot-${randomBytes(4).toString("hex")}`, `brk_${randomBytes(32).toString("base64url")}`);
-      await admin({ op: "add", bot: bot.name, keyHash: sha256(bot.key), wake, mayAsk: mayAsk.map(({ name }) => name) });
+      await admin({ op: "add", bot: bot.name, keyHash: sha256(bot.key), wake });
       // The relay outlives the test, and a bot left on would go on being woken.
       t.after(async () => void (await admin({ op: "disable", bot: bot.name })));
       return bot;
@@ -227,7 +227,7 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
     quiet: async function (t: Scope): Promise<void> {
       const token = randomToken();
       const to = await this.addBot(t, polling(token));
-      const from = await this.addBot(t, polling(randomToken()), [to]);
+      const from = await this.addBot(t);
       const watcher = new FakeMuse(`${url}/signal/${token}`);
       await watcher.nextSignal();
       for (let round = 0; round < 2; round += 1) {
@@ -385,13 +385,12 @@ export class FakeMuse {
   }
 }
 
-/** Adds a bot with a webhook and a bot that polls, which may ask each other. */
+/** Adds a bot with a webhook and a bot that polls. */
 export async function addPair(t: Scope, relay: TestRelay) {
   const orca = await FakeOrca.start(t);
   const token = randomToken();
   const orcaBot = await relay.addBot(t, orca.wake);
-  const museBot = await relay.addBot(t, polling(token), [orcaBot]);
-  await relay.admin({ op: "allow", from: orcaBot.name, to: museBot.name });
+  const museBot = await relay.addBot(t, polling(token));
   const muse = new FakeMuse(`${relay.url}/signal/${token}`);
   await muse.nextSignal();
   return { orca, muse, orcaBot, museBot };

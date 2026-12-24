@@ -109,7 +109,7 @@ test("a bot key does not open /admin", async (t) => {
 
 test("/admin refuses what it cannot store safely, without repeating it", async () => {
   const keyHash = "0".repeat(64);
-  const webhook = (url: string) => ({ op: "add", bot: "x", keyHash, mayAsk: [], wake: { mode: "webhook", url, bearer: "canary-bearer" } });
+  const webhook = (url: string) => ({ op: "add", bot: "x", keyHash, wake: { mode: "webhook", url, bearer: "canary-bearer" } });
   for (const command of [
     webhook("http://hooks.example/canary"),
     webhook("https://user:canary@hooks.example/"),
@@ -117,7 +117,6 @@ test("/admin refuses what it cannot store safely, without repeating it", async (
     { ...webhook("https://hooks.example/"), bot: "relay" },
     { ...webhook("https://hooks.example/"), bot: "Canary" },
     { op: "rotate-key", bot: "x", keyHash: "brk_canary" },
-    { op: "allow", from: "x", to: "x" },
     { op: "canary" },
   ]) {
     const response = await fetch(`${relay.url}/admin`, {

@@ -2,7 +2,6 @@ export const STATUS = {
   invalid_json: 400,
   invalid_arguments: 400,
   unauthorized: 401,
-  recipient_not_allowed: 403,
   not_found: 404,
   bot_not_found: 404,
   conversation_not_found: 404,

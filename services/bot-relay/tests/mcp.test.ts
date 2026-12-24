@@ -49,7 +49,7 @@ for (const [mode, era] of [["auto", "modern"], ["legacy", "legacy"]] as const) {
     assert.equal(refused.isError, true);
     const [content] = refused.content;
     assert.equal(content?.type, "text");
-    assert.equal(JSON.parse(content.text).error.code, "recipient_not_allowed");
+    assert.equal(JSON.parse(content.text).error.code, "bot_not_found");
 
     const invalid = await client.callTool({ name: "send", arguments: { conversationId: "x" } });
     assert.equal(invalid.isError, true);

@@ -20,13 +20,6 @@ CREATE TABLE IF NOT EXISTS bots (
   CHECK ((wake_id IS NULL) = (wake_due_at IS NULL))
 );
 
-CREATE TABLE IF NOT EXISTS allowed (
-  sender TEXT NOT NULL REFERENCES bots (name),
-  recipient TEXT NOT NULL REFERENCES bots (name),
-  PRIMARY KEY (sender, recipient),
-  CHECK (sender <> recipient)
-) WITHOUT ROWID;
-
 CREATE TABLE IF NOT EXISTS messages (
   seq INTEGER PRIMARY KEY,
   id TEXT NOT NULL UNIQUE,

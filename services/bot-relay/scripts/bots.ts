@@ -16,9 +16,6 @@ const HELP = `Manages the bots of a bot-relay. Its files are in ~/.config/bot-re
   add <bot> polling [--interval <seconds>]
                                    Register a bot that checks a signal URL. The interval (default 60) is how often
                                    it looks; the relay waits at least twice as long before it wakes the bot again.
-      [--may-ask <bot>]...         Bots this one may send requests to. They must exist.
-  allow <from> <to>                Let <from> send requests to <to>. Replies need no permission.
-  disallow <from> <to>             Take that permission away.
   rotate-key <bot>                 Replace the bot's key. The old one stops working at once.
   set-wake <bot> webhook           Replace the webhook. Asks for the URL and bearer.
   set-wake <bot> polling [--interval <seconds>]
@@ -54,12 +51,6 @@ async function main(argv: string[]): Promise<void> {
     case "add":
     case "set-wake":
       return register(command, rest);
-    case "allow":
-    case "disallow": {
-      const [from = "", to = ""] = only(rest, 2).map(botName);
-      await callRelay({ op: command, from, to });
-      return print(command === "allow" ? `${from} may now ask ${to}.` : `${from} may no longer ask ${to}.`);
-    }
     case "rotate-key":
       return rotateKey(botName(only(rest, 1)[0]));
     case "enable":
@@ -100,10 +91,9 @@ function relayUrl(address: string): string {
 }
 
 async function register(op: "add" | "set-wake", rest: string[]): Promise<void> {
-  const { positionals, interval, mayAsk } = wakeArguments(rest);
+  const { positionals, interval } = wakeArguments(rest);
   const [name, mode] = only(positionals, 2);
   const bot = botName(name);
-  if (op === "set-wake" && mayAsk.length > 0) throw new CliError("--may-ask goes with add. Use allow for a bot that exists.");
 
   const config = readConfig();
   const key = op === "add" ? new PendingFile(`${bot}.key`) : null;
@@ -122,7 +112,7 @@ async function register(op: "add" | "set-wake", rest: string[]): Promise<void> {
   const command: AdminCommand =
     key === null
       ? { op: "set-wake", bot, wake }
-      : { op: "add", bot, keyHash: sha256(key.prepare(newBotKey)), wake, mayAsk };
+      : { op: "add", bot, keyHash: sha256(key.prepare(newBotKey)), wake };
   // The key comes last. A run that stops halfway leaves its .new file, so the next one repeats the same command.
   await commit(command, signalUrl === null ? [key] : [signalUrl, key]);
   if (signalUrl === null) rmSync(join(DIR, `${bot}.signal-url`), { force: true });
@@ -149,9 +139,8 @@ async function list(): Promise<void> {
     bot.last_wake === null ? "none yet" : `${bot.last_wake.result} (${bot.last_wake.at})`,
     String(bot.unread),
     String(bot.leased),
-    bot.may_ask.join(", ") || "nobody",
   ]);
-  printTable([["BOT", "ENABLED", "WAKE", "LAST WAKE", "UNREAD", "LEASED", "MAY ASK"], ...rows]);
+  printTable([["BOT", "ENABLED", "WAKE", "LAST WAKE", "UNREAD", "LEASED"], ...rows]);
 }
 
 /**
@@ -285,21 +274,17 @@ function writePrivate(path: string, content: string): void {
   renameSync(temporary, path);
 }
 
-function wakeArguments(rest: string[]): { positionals: string[]; interval: number | undefined; mayAsk: string[] } {
+function wakeArguments(rest: string[]): { positionals: string[]; interval: number | undefined } {
   let parsed;
   try {
-    parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: { interval: { type: "string" }, "may-ask": { type: "string", multiple: true } },
-    });
+    parsed = parseArgs({ args: rest, allowPositionals: true, options: { interval: { type: "string" } } });
   } catch {
     // Node's own message repeats the argument.
     throw new CliError("One of the options is not known or has no value. Run with --help to see the options.");
   }
-  const { interval, "may-ask": mayAsk = [] } = parsed.values;
+  const { interval } = parsed.values;
   if (interval !== undefined && !/^[1-9][0-9]{0,4}$/.test(interval)) throw new CliError("--interval must be a number of seconds, at most a day.");
-  return { positionals: parsed.positionals, interval: interval === undefined ? undefined : Number(interval), mayAsk: mayAsk.map(botName) };
+  return { positionals: parsed.positionals, interval: interval === undefined ? undefined : Number(interval) };
 }
 
 function refuseSecrets(args: string[]): void {

@@ -7,10 +7,9 @@ export type NewWake =
   | { mode: "polling"; intervalSeconds: number; signalHash: string };
 
 export type AdminCommand =
-  | { op: "add"; bot: string; keyHash: string; wake: NewWake; mayAsk: string[] }
+  | { op: "add"; bot: string; keyHash: string; wake: NewWake }
   | { op: "rotate-key"; bot: string; keyHash: string }
   | { op: "set-wake"; bot: string; wake: NewWake }
-  | { op: "allow" | "disallow"; from: string; to: string }
   | { op: "enable" | "disable"; bot: string }
   | { op: "list" };
 
@@ -22,7 +21,6 @@ export type BotStatus = {
   last_accepted_at: string | null;
   unread: number;
   leased: number;
-  may_ask: string[];
 };
 export type AdminResult = { bots: BotStatus[] } | { done: true };
 
@@ -40,18 +38,11 @@ export function parseAdminCommand(input: unknown): AdminCommand {
         bot: newBotName(command.bot),
         keyHash: hash(command.keyHash),
         wake: parseWake(command.wake),
-        mayAsk: list(command.mayAsk).map(botName),
       };
     case "rotate-key":
       return { op: "rotate-key", bot: botName(command.bot), keyHash: hash(command.keyHash) };
     case "set-wake":
       return { op: "set-wake", bot: botName(command.bot), wake: parseWake(command.wake) };
-    case "allow":
-    case "disallow": {
-      const { op, from, to } = command;
-      if (from === to) throw invalid("A bot cannot ask itself.");
-      return { op, from: botName(from), to: botName(to) };
-    }
     case "enable":
     case "disable":
       return { op: command.op, bot: botName(command.bot) };
@@ -91,11 +82,6 @@ function parseWake(input: unknown): NewWake {
 function fields(input: unknown): Record<string, unknown> {
   if (typeof input !== "object" || input === null || Array.isArray(input)) throw invalid("The command must be a JSON object.");
   return { ...input };
-}
-
-function list(input: unknown): unknown[] {
-  if (!Array.isArray(input)) throw invalid("mayAsk must be a list.");
-  return input;
 }
 
 function botName(input: unknown): string {

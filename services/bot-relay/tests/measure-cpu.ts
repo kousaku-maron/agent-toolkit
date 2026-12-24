@@ -101,15 +101,15 @@ async function measureWarm(): Promise<void> {
     const response = await fetch(`${url}/admin`, { method: "POST", headers: { Authorization: `Bearer ${adminKey}` }, body: JSON.stringify(command) });
     assert.equal(response.status, 200);
   };
-  const addBot = async (name: string, mayAsk: string[] = []): Promise<Bot> => {
+  const addBot = async (name: string): Promise<Bot> => {
     const [key, signal] = [`brk_${randomToken()}`, randomToken()];
-    await admin({ op: "add", bot: name, keyHash: sha256(key), wake: polling(signal), mayAsk });
+    await admin({ op: "add", bot: name, keyHash: sha256(key), wake: polling(signal) });
     return { name, key, signal };
   };
   const idle = await addBot("idle");
   const reader = await addBot("reader");
   const answerer = await addBot("answerer");
-  const sender = await addBot("sender", ["reader", "answerer"]);
+  const sender = await addBot("sender");
   const signalUrl = `${url}/signal/${idle.signal}`;
   const etag = (await fetch(signalUrl)).headers.get("ETag") ?? "";
 

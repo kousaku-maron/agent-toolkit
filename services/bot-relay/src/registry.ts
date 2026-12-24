@@ -20,7 +20,7 @@ export function findSignal(sql: SqlStorage, signalHash: string): string | undefi
     .toArray()[0]?.signal_version;
 }
 
-export function addBot(sql: SqlStorage, bot: string, keyHash: string, wake: PreparedWake, mayAsk: string[]): void {
+export function addBot(sql: SqlStorage, bot: string, keyHash: string, wake: PreparedWake): void {
   const [existing] = sql.exec<{ key_hash: string }>("SELECT key_hash FROM bots WHERE name = ?", bot).toArray();
   if (existing === undefined) {
     sql.exec(
@@ -35,7 +35,6 @@ export function addBot(sql: SqlStorage, bot: string, keyHash: string, wake: Prep
   } else {
     throw new RelayError("bot_exists", `There is already a bot named ${bot}. Use rotate-key to change its key, or set-wake to change how it is woken.`);
   }
-  for (const other of mayAsk) allow(sql, bot, other);
 }
 
 export function rotateKey(sql: SqlStorage, bot: string, keyHash: string): void {
@@ -57,19 +56,6 @@ export function setDisabled(sql: SqlStorage, bot: string, disabled: boolean): vo
   checkBot(sql, bot);
   sql.exec("UPDATE bots SET disabled = ? WHERE name = ?", disabled ? 1 : 0, bot);
   clearWake(sql, bot);
-}
-
-export function allow(sql: SqlStorage, sender: string, recipient: string): void {
-  if (sender === recipient) throw new RelayError("invalid_arguments", "A bot cannot ask itself.");
-  checkBot(sql, sender);
-  checkBot(sql, recipient);
-  sql.exec("INSERT INTO allowed (sender, recipient) VALUES (?, ?) ON CONFLICT DO NOTHING", sender, recipient);
-}
-
-export function disallow(sql: SqlStorage, sender: string, recipient: string): void {
-  checkBot(sql, sender);
-  checkBot(sql, recipient);
-  sql.exec("DELETE FROM allowed WHERE sender = ? AND recipient = ?", sender, recipient);
 }
 
 function checkBot(sql: SqlStorage, bot: string): void {
@@ -108,10 +94,6 @@ export function listBots(sql: SqlStorage): BotStatus[] {
       last_accepted_at: row.last_accepted_at === null ? null : new Date(row.last_accepted_at).toISOString(),
       unread: row.unread,
       leased: row.leased,
-      may_ask: sql
-        .exec<{ recipient: string }>("SELECT recipient FROM allowed WHERE sender = ? ORDER BY recipient", row.name)
-        .toArray()
-        .map(({ recipient }) => recipient),
     }));
 }
 
