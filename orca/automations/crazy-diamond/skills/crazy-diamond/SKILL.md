@@ -110,7 +110,8 @@ First check each finding against the code yourself. When it is wrong, record a s
    - Yes, or you did not check it by running it: go to step 3.
 3. **Can you fix it without changing the spec, the design, or this PR's scope?**
    - Yes: fix it, and record `fixed`.
-   - No: ask the owner with a question.
+   - No, but all it changes is a rule of the spec that an agent set and no person agreed to: fix it as "Changing a rule an agent set" below says.
+   - No, in any other way: ask the owner with a question.
 
 - That it is rare, that nobody has seen it happen, or that the fix is big is never a reason to decline. When you ask, that belongs in the question's `happens` and `loses`.
 - Only the owner may decline a `blocking` finding. When step 1 or 2 would let you decline one, still fix it if step 3 lets you, and ask otherwise.
@@ -137,11 +138,25 @@ Put every finding of the event, except one you already recorded as the owner's d
 
 The owner reads `reason` in the published report, as the text under the finding's heading. It is at most 110 characters, and the command refuses a longer one:
 
-- For `fixed`, say how it behaves now. When some harm can still happen after the fix, say to whom. For `wontfix`, say what the finding is about and what people see of it. For `false_positive`, say what happens instead of what the finding claims.
+- For `fixed`, say how it behaves now. When you changed a rule an agent set, say which rule and how it changed. When some harm can still happen after the fix, say to whom. For `wontfix`, say what the finding is about and what people see of it. For `false_positive`, say what happens instead of what the finding claims.
 - Say one thing in one sentence, and use one or two sentences. Use the words of someone who uses the product, with no function, table, column, or job names. When several conditions must meet, name the situation in short words instead of listing them.
 - Put names, exact conditions, and what you ruled out in `detail`. It is optional and folded.
 
 Call a finding by its number in what you write to the owner. `record-round` prints it under `numbers`, by fingerprint, and both reports use it. When the artifact gives the finding a `title`, name it by that and not by its `summary`, as the reports do. Do not use `id` in the artifact: older artifacts counted from 1 again in every run.
+
+### Changing a rule an agent set
+
+You may change a rule of the spec to fix a finding only when the records show that an agent set the rule, and none shows that the owner or another person set it or agreed to it. In the artifact's `spec.decisions`, `source.kind` is `ai` for a rule an agent set. Read the record that `source.ref` names, and look in the answered questions, the PR's body and comments, and the document that states the rule. The author of a commit or a PR proves nothing here, because agents work under a person's name.
+
+Ask the owner when either is true:
+
+- A person set the rule or agreed to it, or you cannot tell from the records who set it.
+- The fix also changes the design, such as a new stored field, or this PR's scope, even when an agent decided that.
+
+When you change a rule:
+
+- Rewrite it in the same fix everywhere it is stated, such as the spec document and the PR's body. Leave the old rule nowhere.
+- Always say in the finding's record which rule you changed, and how. Put the main point in `reason`. Put the old rule, the new rule, and the record that shows an agent set it in `detail`.
 
 ### The grounds of a decline
 
