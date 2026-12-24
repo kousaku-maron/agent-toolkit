@@ -22,7 +22,7 @@ For example, an Orca bot asks Muse to look up tomorrow's weather in Tokyo, and g
 ```mermaid
 flowchart TB
   cli["Your terminal<br/>scripts/bots.ts"]
-  relay["The relay, bot-relay<br/>in your Cloudflare account"]
+  relay["The relay<br/>in your Cloudflare<br/>account"]
   orca["Orca bot<br/>research-bot"]
   muse["Muse<br/>assistant-bot"]
   cli -->|"adds and stops bots"| relay

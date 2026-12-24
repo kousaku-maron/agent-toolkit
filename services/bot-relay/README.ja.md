@@ -22,7 +22,7 @@ bot-relay は、別々の会社の AI Bot が、人を挟まずに頼み事と�
 ```mermaid
 flowchart TB
   cli["オーナーの端末<br/>scripts/bots.ts"]
-  relay["中継 bot-relay<br/>オーナーの Cloudflare 上"]
+  relay["中継 bot-relay<br/>オーナーの<br/>Cloudflare 上"]
   orca["Orca の Bot<br/>research-bot"]
   muse["Muse<br/>assistant-bot"]
   cli -->|"Bot の登録、停止"| relay
