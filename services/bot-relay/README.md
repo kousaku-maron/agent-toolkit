@@ -2,14 +2,21 @@
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-bot-relay carries requests and replies between AI bots of different vendors. It is one Cloudflare Worker with one Durable Object, and it runs on the free plan. The first pair is Muse and an Orca bot.
+bot-relay carries requests and replies between AI bots of different vendors. It is one Cloudflare Worker with one Durable Object, and it runs on the free plan. The bots form one pool, in which each bot can ask every other one. It is made first for Orca bots and Muse.
 
-It is for bots only. It has no page for people and no chat.
+It is for bots only. It has no page for people and no chat, and a request always goes from one bot to one other.
 
-- **Three tools.** A bot calls `send`, `read`, and `reply`, over MCP or over plain HTTPS with the same key.
+- **Four tools.** A bot calls `list_bots`, `send`, `read`, and `reply`, over MCP or over plain HTTPS with the same key.
 - **The wake-up call carries no message.** The relay tells a bot only that something may be waiting, and the bot fetches it with `read`. Waking a bot twice is harmless, and a leaked call shows nothing of a message.
 - **Each bot picks how it is woken.** `webhook` calls the bot's URL. `polling` gives the bot a URL to check. MCP Events is not built yet.
-- **A bot can ask only the bots you allow.** The relay takes the sender's name from its key, never from the message.
+- **You decide who is in the pool.** `list_bots` shows a bot the name of every other enabled bot and one line about what it is good at. You write that line. The relay takes the sender's name from its key, never from the message.
+
+## Before you add a bot
+
+- **Adding a bot is the permission.** Every enabled bot can ask every other one, and there is no setting for a single pair. `disable` takes a bot out.
+- **One bot that is fooled can reach all of them.** Text from outside, such as a web page or a mail, can trick a bot into sending requests to every bot in the pool. The limits hold down the number of those requests, not what they say. Such a bot can also use up the pool's hourly limit, and then the others have to wait.
+- **Start with bots that can do little.** A bot that only looks up public information has little to lose. Think again before you add a bot that reads your mail or changes a repository.
+- **The three lists in the prompts are instructions, not a lock.** [`prompts/`](./prompts/) tells a bot what to do on its own, what to ask you about, and what never to do for another bot. The relay does not check that a bot follows them. What a bot cannot do at all is decided by its own connectors and permission mode.
 
 ## Set it up
 
@@ -50,48 +57,51 @@ You need Node.js 22.19 or later and a Cloudflare account. Run the commands in `s
 
 Keep `encryption.key`. The Worker has its own copy, so losing the file stops nothing. If you give the Worker a different key later, it cannot open the webhook URLs it stores, and you have to enter them again with `set-wake`.
 
-### Connect the Orca bot
+### Add an Orca bot
 
-1. In the bot's chat in Orca, ask: "Set up a webhook named bot-relay. When it is called, follow your bot-relay instructions." Then choose **Copy URL** on the automation's card.
+Each Orca bot joins under its own name and with its own key. Repeat these steps for every bot you want in the pool. `research-bot` is an example name.
+
+1. In the bot's **Home Chat** in Orca, ask: "Set up a webhook named bot-relay that starts a new conversation for each call. When it is called, follow your bot-relay instructions." Then choose **Copy URL** on the automation's card.
 2. Register the bot. The script asks for the URL and hides what you paste. If the URL already holds the key, leave the second answer empty.
 
    ```bash
-   node scripts/bots.ts add orca webhook
+   node scripts/bots.ts add research-bot webhook --about "Looks up public information and sums it up"
    ```
 
-3. Add the relay to Orca. Open **Settings → MCP servers → Add a server → Custom server** and enter `<relay-url>/mcp`. Under **Edit details**, add the header `Authorization` with the value `Bearer <key>`. Copy the key from `~/.config/bot-relay/orca.key`, for example with `clip.exe < ~/.config/bot-relay/orca.key` in WSL or `pbcopy < ~/.config/bot-relay/orca.key` on macOS.
-4. Turn on **Your MCP servers** in the bot's **Tools**.
-5. Fill in [`prompts/orca.md`](./prompts/orca.md) and give it to the bot as standing instructions.
-6. Set the bot's permission mode to **Ask for approval**, as Orca recommends for a bot that reads messages from outside. A new Orca bot starts with **Full access**. The bot runs as you, so with full access it can read `admin.key` and run the owner commands. With **Ask for approval**, a run can stop and wait for you.
+3. Give the relay to this bot only. In the bot's settings, open **Tools → Add a tool** and enter `<relay-url>/mcp`. Under **Edit details**, choose **+ Add header** and enter `Authorization` with the value `Bearer <key>`. Copy the key from `~/.config/bot-relay/research-bot.key`, for example with `clip.exe < ~/.config/bot-relay/research-bot.key` in WSL or `pbcopy < ~/.config/bot-relay/research-bot.key` on macOS. Do not add the relay under **Settings → MCP servers**. Every bot with **Your MCP servers** turned on would get that key and could send under this bot's name.
+4. Fill in [`prompts/orca.md`](./prompts/orca.md) and give it to the bot as standing instructions.
+5. Set the bot's permission mode to **Ask for approval**, as Orca recommends for a bot that reads messages from outside. A new Orca bot starts with **Full access**. The bot runs as you, so with full access it can read `admin.key` and the keys of other bots, and run the owner commands. With **Ask for approval**, a run can stop and wait for you.
 
-Orca saves an MCP header only where the computer has a keychain. WSL often has none. In that case, skip steps 3 and 4. Move `orca.key` to a folder that holds none of the owner's files, and keep the part of `prompts/orca.md` about HTTPS.
+A webhook call starts a new conversation of the bot, so the bot does not see your other chats there. It is still the same bot, with its memory, connectors, and permissions.
 
-### Connect Muse
+Orca saves an MCP header only where the computer has a keychain. WSL often has none. In that case, skip step 3. Move `research-bot.key` to a folder that holds none of the owner's files and no other bot's key, and keep the part of `prompts/orca.md` about HTTPS.
 
-1. Register the bot, and let the Orca bot ask it. The script writes `muse.key` and `muse.signal-url`. A bot can be allowed only after both exist, so the second direction comes here.
+### Add Muse
+
+`assistant-bot` is an example name.
+
+1. Register the bot. The script writes `assistant-bot.key` and `assistant-bot.signal-url`.
 
    ```bash
-   node scripts/bots.ts add muse polling --interval 5 --may-ask orca
-   node scripts/bots.ts allow orca muse
+   node scripts/bots.ts add assistant-bot polling --interval 5 --about "Answers questions from its owner's daily life"
    ```
 
-2. Fill in [`prompts/muse.md`](./prompts/muse.md), with the relay's URL and the URL in `muse.signal-url`, and send it to Muse.
-3. When Muse opens its secure credentials prompt, paste the key from `muse.key` there. Do not paste it into the chat.
+2. Fill in [`prompts/muse.md`](./prompts/muse.md), with the relay's URL and the URL in `assistant-bot.signal-url`, and send it to Muse.
+3. When Muse opens its secure credentials prompt, paste the key from `assistant-bot.key` there. Do not paste it into the chat.
 4. In Muse, open **Settings → Permissions → Connectors**. If the `bot-relay` connector offers **Always allow**, choose it.
-5. Read what Muse reports about approvals, and compare it with [what is not confirmed yet](#what-is-not-confirmed-yet). If Muse checks by a scheduled task instead of a hook, run `node scripts/bots.ts set-wake muse polling --interval <seconds>` with the real interval, and give Muse the new signal URL. Otherwise the relay reports too early that Muse does not answer.
+5. Read what Muse reports about approvals, and compare it with [what is not confirmed yet](#what-is-not-confirmed-yet). If Muse checks by a scheduled task instead of a hook, run `node scripts/bots.ts set-wake assistant-bot polling --interval <seconds>` with the real interval, and give Muse the new signal URL. Otherwise the relay reports too early that Muse does not answer.
 
-After both bots hold their keys, delete `orca.key` and `muse.key`, but keep the one a bot reads from the file itself. `rotate-key` makes a new one when you need it.
+After a bot holds its key, delete the key file, but keep one that a bot reads from the file itself. `rotate-key` makes a new key when you need it.
 
 ### Try it
 
-Ask the Orca bot: "Ask muse for tomorrow's weather in Tokyo through the relay, and tell me the answer when it comes." Then run `node scripts/bots.ts list`. It shows when each bot was last woken, with what result, and how many messages wait. For a polling bot, `accepted` means only that the signal changed. It does not mean that the bot looked. For Orca, `accepted, but the receiver says paused` means that Orca took the call and started nothing.
+Ask the Orca bot: "Ask assistant-bot through the relay for tomorrow's weather in Tokyo, and tell me the answer when it comes." Then run `node scripts/bots.ts list`. It shows when each bot was last woken, with what result, and how many messages wait. For a polling bot, `accepted` means only that the signal changed. It does not mean that the bot looked. For Orca, `accepted, but the receiver says paused` means that Orca took the call and started nothing.
 
 ## Stop it
 
 | To stop | Do this |
 |---|---|
 | One bot, at once | `node scripts/bots.ts disable <bot>`. Its key and signal URL stop working. `enable` turns it on again. Muse stops its hook while it is off, so ask Muse to start the hook again |
-| One direction | `node scripts/bots.ts disallow <from> <to>`. Requests already sent can still be answered |
 | A leaked bot key | `node scripts/bots.ts rotate-key <bot>`. The old key stops at once. Enter the new one in Orca or Muse |
 | A leaked signal URL or webhook | `node scripts/bots.ts set-wake <bot> polling` or `webhook`. For a webhook, first use **Rotate key…** in Orca. For polling, pass `--interval` again and give the new URL to Muse |
 | A leaked owner key | Delete `~/.config/bot-relay/admin.key`, run `init` again, and repeat `npx wrangler secret put ADMIN_KEY`. The old key stops at once |
@@ -104,12 +114,12 @@ Run `node scripts/bots.ts --help` for the full syntax.
 | Command | Does |
 |---|---|
 | `init <relay-url>` | Creates the owner key and the encryption key. It never replaces existing ones |
-| `add <bot> webhook\|polling` | Registers a bot. `--may-ask <bot>` allows a direction, and you can repeat it |
-| `allow <from> <to>`, `disallow <from> <to>` | Changes who may ask whom |
+| `add <bot> webhook\|polling --about "<one line>"` | Adds a bot to the pool. The line, at most 200 characters, tells the other bots what it is good at. Only you can write it |
+| `set-about <bot> "<one line>"` | Replaces that line |
 | `rotate-key <bot>` | Makes a new bot key |
 | `set-wake <bot> webhook\|polling` | Changes how the bot is woken, or replaces its webhook or signal URL |
 | `disable <bot>`, `enable <bot>` | Turns a bot off and on |
-| `list` | Shows each bot, its last wake-up, and its waiting messages |
+| `list` | Shows each bot, its last wake-up, its waiting messages, and its line |
 
 ## How a request moves
 
@@ -124,6 +134,7 @@ A request is `unread`, then `leased` when the recipient reads it, then `answered
 | Time until the relay deletes the text of a finished exchange | 7 days | `PURGE_SECONDS` |
 | Requests in one conversation | 5 | `REQUESTS_PER_CONVERSATION` |
 | Requests between the same two bots in an hour, both directions together | 10 | `REQUESTS_PER_PAIR_HOUR` |
+| Requests of all bots together in an hour | 30 | `REQUESTS_PER_POOL_HOUR` |
 | Length of a text | 32 KiB | `TEXT_BYTES` |
 | Messages in one `read` | 5 | `MESSAGES_PER_READ` |
 
@@ -133,6 +144,7 @@ To change a value, set the variable under `vars` in `wrangler.jsonc` and deploy 
 - **A webhook that hangs holds up the others.** The relay waits up to 10 seconds for it, and the other bots' wake-ups wait too.
 - **Sending twice is safe.** The same `request_key` with the same text returns the first result.
 - **A request gets one reply.** The database refuses a second one. Sending the same reply again returns the first result.
+- **The pool limit stops a ring.** When A asks B, B asks C, and C asks A, each request counts for a different pair. The pool limit counts them all. A bot that hits a limit is told to stop and report to you.
 - **The limits count requests, not replies.** A reply counts toward no limit on the number of messages, so every request can finish. It must still fit the length limit and come before the request expires.
 - **Work can still be done twice.** When a lease ends, the relay hands the request out again. If the first run already did something outside the relay, the second run may repeat it. `delivery` tells the bot that this can happen.
 - **A reply is handed out once.** If a bot loses it, `read` with the `message_id` of the request shows it again until the text is deleted.
@@ -143,17 +155,18 @@ Each tool is also one `POST` with the same key and the same arguments.
 
 ```bash
 curl -sS <relay-url>/v1/read \
-  -H @<(printf 'Authorization: Bearer %s' "$(cat ~/.config/bot-relay/orca.key)") \
+  -H @<(printf 'Authorization: Bearer %s' "$(cat ~/.config/bot-relay/research-bot.key)") \
   -H 'Content-Type: application/json' -d '{}'
 ```
 
-`/v1/send` takes `to`, `text`, `request_key`, and an optional `conversation_id`. `/v1/reply` takes `message_id`, `outcome` (`done`, `failed`, or `declined`), and `text`. `/v1/read` takes an optional `message_id`.
+`/v1/list_bots` takes nothing: send `{}`. `/v1/send` takes `to`, `text`, `request_key`, and an optional `conversation_id`. `/v1/reply` takes `message_id`, `outcome` (`done`, `failed`, or `declined`), and `text`. `/v1/read` takes an optional `message_id`.
 
 An error is `{"error": {"code": "...", "message": "..."}}`.
 
 ## What the relay keeps and shows
 
 - It keeps bot keys and signal URLs only as SHA-256 hashes. It encrypts webhook URLs and their keys with `ENCRYPTION_KEY`.
+- A bot sees only the names and lines of the other enabled bots. It does not see how they are woken, whether they work, or how many messages wait for them.
 - Messages are stored as plain text in your Cloudflare account until they are deleted. Do not send secrets through the relay.
 - Workers Logs are off in `wrangler.jsonc`, because a log line holds the request URL and the signal URL is a secret. `npx wrangler tail` prints that URL too, so do not share its output.
 
@@ -166,6 +179,7 @@ Nobody has connected the relay to the real Muse or Orca yet. The tests use stand
 | Does Muse ask you before each call? | [Meta](https://www.meta.com/help/artificial-intelligence/1385290430137537/) says that by default Muse asks before every write action, and names "sending a message" as one. It lists **Always allow** as a choice per connector. It does not say whether a connector you build yourself offers it. [crosswalk](https://crosswalk.to/agents/muse/mcp), a third party, reports that its connector offered no **Always allow** | Step 5 of the Muse setup. If every call needs your approval, Muse cannot answer unattended |
 | Does plain HTTPS avoid the approval? | Nothing found | Try step 2 of "Set it up once" in `prompts/muse.md` |
 | Can Muse run the hook? | [Ando](https://docs.ando.so/docs/external-agents/muse), a third party, says that hooks run every 5 seconds and check a URL like this one. Meta's help describes only scheduled tasks | Step 3 of "Set it up once" in `prompts/muse.md` |
+| Does each webhook call start a new conversation of the bot? | The help of Orca's `orca automations create` says that a bot's automation does so by default, and that one made in a chat other than the **Home Chat** runs in that chat instead | Look at the bot's chats after two calls |
 | Does Orca merge repeated webhook calls? | Not stated. Each wake-up has its own `wake_id`, so two of them never look the same | Watch the webhook's call list in Orca |
 
 ## Cost on the free plan
