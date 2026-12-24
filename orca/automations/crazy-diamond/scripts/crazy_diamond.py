@@ -74,26 +74,11 @@ FULL_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 TRIAGE_SCHEMA_VERSION = 1
 NEEDS_HUMAN = "needs_human"  # state.py record-round's: the finding is in a question to the owner
 NOT_TRIAGED = "not_triaged"  # the precheck's: a round limit was reached before a worker looked at the suggestion
-TRIAGE_DISPOSITIONS = ("fixed", NEEDS_HUMAN, "wontfix", "false_positive", NOT_TRIAGED)
-SUPPRESSING_DISPOSITIONS = frozenset(("wontfix", "false_positive"))
+FOLLOW_UP = "follow_up"  # the owner's: another PR fixes the finding, and an Orca item holds the work
+SUPPRESSING_DISPOSITIONS = ("wontfix", "false_positive", FOLLOW_UP)
 PRECHECK = "precheck"
-TRIAGE_ACTORS = ("worker", "owner", PRECHECK)
 BLOCKING, SUGGESTION = "blocking", "suggestion"
-MAX_REASON = 110  # what the owner reads of a decision; longer text goes in its detail
 FINGERPRINT_RE = re.compile(r"^[0-9a-f]{16,64}$")
-TRIAGE_REQUIRED_KEYS = (
-    "schema_version",
-    "recorded_at",
-    "repo",
-    "pr_number",
-    "target_sha",
-    "artifact",
-    "fingerprint",
-    "disposition",
-    "actor",
-    "reason",
-    "commit_sha",
-)
 
 # How a worker answers a comment, by author class (machine: a GitHub Bot account; human: anyone else).
 # Most cautious first: a reply that covers several findings follows the first kind among them.
@@ -759,7 +744,7 @@ def is_excluded(cfg, pr):
             or (cfg.exclude_drafts and pr.is_draft))
 
 
-def _safe_path_part(value):
+def safe_path_part(value):
     return isinstance(value, str) and value not in ("", ".", "..") and bool(re.fullmatch(SAFE_PATH_PART_RE, value))
 
 
@@ -795,91 +780,15 @@ def check_log_head(raw):
 
 def check_log_source(raw):
     """Checks which verifier artifact a line of a verifier log is about, or raises TriageError."""
-    if not _safe_path_part(raw["target_sha"]):
+    if not safe_path_part(raw["target_sha"]):
         raise TriageError(f"target_sha is not a safe identifier: {raw['target_sha']!r}")
-    if not _safe_path_part(raw["artifact"]):
+    if not safe_path_part(raw["artifact"]):
         raise TriageError(f"artifact must be a safe basename without path separators: {raw['artifact']!r}")
 
 
-def validate_triage_entry(raw):
-    """Validates and normalizes one verifier triage JSONL entry, or raises TriageError."""
-    if not isinstance(raw, dict):
-        raise TriageError("entry must be a JSON object")
-    missing = [key for key in TRIAGE_REQUIRED_KEYS if key not in raw]
-    if missing:
-        raise TriageError(f"missing required key(s): {', '.join(missing)}")
-    check_log_head(raw)
-    check_log_source(raw)
-
-    raw_fp = raw["fingerprint"]
-    if not isinstance(raw_fp, str):
-        raise TriageError(f"fingerprint must be a hex string, got {raw_fp!r}")
-    fingerprint = raw_fp.strip().lower()
-    if not FINGERPRINT_RE.fullmatch(fingerprint):
-        raise TriageError(f"fingerprint must be 16-64 lowercase hex characters, got {raw_fp!r}")
-
-    disposition = raw["disposition"]
-    if not isinstance(disposition, str) or disposition not in TRIAGE_DISPOSITIONS:
-        raise TriageError(
-            f"disposition must be one of {', '.join(TRIAGE_DISPOSITIONS)}, got {disposition!r}"
-        )
-
-    actor = raw["actor"]
-    if not isinstance(actor, str) or actor not in TRIAGE_ACTORS:
-        raise TriageError(f"actor must be one of {', '.join(TRIAGE_ACTORS)}, got {actor!r}")
-
-    if (disposition == NOT_TRIAGED) != (actor == PRECHECK):
-        raise TriageError(f"disposition {NOT_TRIAGED!r} and actor {PRECHECK!r} only go together, "
-                          f"got {disposition!r} and {actor!r}")
-
-    severity = raw.get("severity")
-    if severity not in (BLOCKING, SUGGESTION, None):
-        raise TriageError(f"severity must be {BLOCKING}, {SUGGESTION}, or null, got {severity!r}")
-
-    if disposition in SUPPRESSING_DISPOSITIONS and actor != "owner" and severity != SUGGESTION:
-        raise TriageError(f"disposition {disposition!r} requires actor 'owner' unless the verifier artifact of "
-                          f"target_sha has the finding as a suggestion, got {actor!r}")
-
-    reason = raw["reason"]
-    if not isinstance(reason, str) or not reason.strip():
-        raise TriageError("reason must be a non-empty string")
-    if any(ch in reason for ch in ("\n", "\r", "\x00")):
-        raise TriageError("reason must be a single line without NUL bytes")
-
-    detail = raw.get("detail")
-    if detail is not None and (not isinstance(detail, str) or not detail.strip()):
-        raise TriageError("detail must be a non-empty string when it is given")
-
-    commit_sha = raw["commit_sha"]
-    if disposition == "fixed":
-        if not _safe_path_part(commit_sha):
-            raise TriageError(f"commit_sha is required and must be safe when disposition is 'fixed', got {commit_sha!r}")
-    elif commit_sha is not None and not _safe_path_part(commit_sha):
-        raise TriageError(f"commit_sha must be null or a safe identifier, got {commit_sha!r}")
-
-    return {
-        **{key: raw[key] for key in ("schema_version", "recorded_at", "repo", "pr_number", "target_sha", "artifact")},
-        "fingerprint": fingerprint,
-        "severity": severity,
-        "disposition": disposition,
-        "actor": actor,
-        "reason": reason.strip(),
-        "commit_sha": commit_sha,
-        **({"detail": detail.strip()} if detail is not None else {}),
-    }
-
-
-def reason_too_long(reason, where, rest):
-    """The problem with a reason a command got, or None. Only what a command gets has the limit: logs hold older
-    and generated reasons of any length."""
-    length = len(reason.strip()) if isinstance(reason, str) else 0
-    if length <= MAX_REASON:
-        return None
-    return f"{where}: at most {MAX_REASON} characters, got {length}; put the rest in {rest}"
-
-
 def is_suppressing_triage_entry(entry):
-    """True when the owner declined the finding as a blocking one, or before its severity was known."""
+    """True when the owner declined the finding or sent it to another PR, as a blocking one or before its severity was
+    known."""
     return (entry.get("actor") == "owner" and entry.get("disposition") in SUPPRESSING_DISPOSITIONS
             and entry.get("severity") != SUGGESTION)
 
@@ -915,17 +824,6 @@ def append_jsonl(path, entries):
         f.write(text.encode("utf-8"))
         f.flush()
         os.fsync(f.fileno())
-
-
-def read_verifier_triage(path):
-    return read_jsonl(path, "verifier triage entry", validate_triage_entry)
-
-
-def append_verifier_triage(path, entry):
-    """Validates and appends one triage entry."""
-    validated = validate_triage_entry(entry)
-    append_jsonl(path, [validated])
-    return validated
 
 
 def select_triage_commit_oid(entry):
@@ -1057,8 +955,8 @@ def load_verifier_artifact(artifacts_dir, repo, number, sha):
     if "/" not in repo:
         return None
     owner, repo_name = repo.split("/", 1)
-    if (not _safe_path_part(owner) or not _safe_path_part(repo_name)
-            or not _safe_path_part(sha)
+    if (not safe_path_part(owner) or not safe_path_part(repo_name)
+            or not safe_path_part(sha)
             or isinstance(number, bool) or not isinstance(number, int) or number < 1):
         print(f"warning: skipping verifier artifact lookup with unsafe PR identifier: {repo}#{number}@{sha}",
               file=sys.stderr)
@@ -1136,8 +1034,8 @@ def finding_severity(artifacts_dir, repo, number, sha, fingerprint):
 
 
 def left_to_handle(repo, number, blocking, suggestions, triage_entries):
-    """The findings left after triage, (blocking, suggestions): blocking ones the owner did not decline, and
-    suggestions with no decision yet."""
+    """The findings left after triage, (blocking, suggestions): blocking ones the owner did not decline or
+    send to another PR, and suggestions with no decision yet."""
     suppressed = suppressed_verifier_fingerprints(triage_entries)
     triaged = triaged_verifier_fingerprints(triage_entries)
     return ([f for f in blocking if (repo, number, f["fingerprint"]) not in suppressed],

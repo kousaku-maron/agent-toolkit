@@ -27,6 +27,7 @@ from verification_artifacts import (
 )
 
 HAPPENS_BASES = ("fact", "guess", "not_checked")
+DECLINE_RETURNS = ("by_itself", "by_release")
 SOURCE_KINDS = ("owner", "design", "external", "ai", "unknown")
 
 _SOURCE = {
@@ -56,15 +57,17 @@ _VERDICT = {"pass": "合格", "fail": "不合格"}
 _DISPOSITION = {
     "fixed": "直した",
     "wontfix": "見送り",
+    "follow_up": "別の PR で直す",
     "false_positive": "誤検知",
     "not_triaged": "未確認",
 }
+_RETURNS = {"by_itself": "放っておいても戻る", "by_release": "直したコードを出すだけで戻る"}
 # What a finding is now, when its latest record does not say it.
 _WAITING = "オーナーの判断待ち"
 _UNRECORDED = "答えた後の記録がまだない"
 _MOOT = "聞く必要がなくなった"
 _NO_RECORD = "扱いの記録がない"
-_DECIDED = tuple(_DISPOSITION[key] for key in ("fixed", "wontfix", "false_positive"))
+_DECIDED = tuple(_DISPOSITION[key] for key in ("fixed", "wontfix", "follow_up", "false_positive"))
 _NOT_TRIAGED = _DISPOSITION["not_triaged"]
 # In the order the triage counts them.
 _STATES = (*_DECIDED, _WAITING, _UNRECORDED, _MOOT, _NOT_TRIAGED, _NO_RECORD)
@@ -469,7 +472,7 @@ def _answered_question(entry, questions):
 
 
 def _decider(entry, questions):
-    """(who decided a fixed, wontfix, or false_positive record, the same with the answer it follows)."""
+    """(who decided a record of one of _DECIDED, the same with the answer it follows)."""
     if entry["actor"] == "owner":
         return _OWNER, _OWNER
     question = _answered_question(entry, questions)
@@ -478,6 +481,10 @@ def _decider(entry, questions):
 
 def _commit(entry):
     return f"、`{entry['commit_sha'][:12]}`" if entry["commit_sha"] else ""
+
+
+def _item(item):
+    return f"{item['number']}「{_line(item['title'])}」"
 
 
 def _finding_states(latest, questions):
@@ -538,6 +545,30 @@ def _detail_lines(entry):
     return ["", *(f"  {line}" for line in _quote(entry["detail"])), ""] if entry.get("detail") else []
 
 
+def _code_lines(label, text):
+    """A list item with text as a code block, whose fence is longer than any in the text."""
+    fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", text)), default=0))
+    return [f"- **{label}**:", "", *(f"  {line}" for line in (fence, *_safe(text).splitlines(), fence)), ""]
+
+
+def _grounds_lines(grounds):
+    """(what the owner reads of why a worker could decline, the evidence, folded)."""
+    if grounds["step"] == "not_wrong":
+        why, places = "動きに間違いはない", grounds["fix_places"]
+        evidence = [
+            f"- **利用者**: {_line(grounds['users'])}",
+            f"- **運営**: {_line(grounds['operators'])}",
+            f"- **ほかのコード**: {_line(grounds['other_code'])}",
+            f"- **確かめたチームの決まり**: {'、'.join(map(_line, grounds['team_rules']))}",
+            f"- **直す場所**: 今 {places['now']} か所、後で直すと {places['later']} か所。{_line(places['why'])}",
+        ]
+    else:
+        why, run = f"間違いの跡が残らない（{_RETURNS[grounds['returns']]}）", grounds["run"]
+        evidence = [*_code_lines("動かしたもの", run["command"]), *_code_lines("間違っていたときの出力", run["wrong"]),
+                    *_code_lines("戻ったときの出力", run["right"])]
+    return [f"- **見送った理由**: {why}。{_line(grounds['seen'])}"], _details("見送りの証拠", evidence)
+
+
 def _place_lines(names, latest, labels):
     lines = []
     for fingerprint, name in names.items():
@@ -555,7 +586,7 @@ def _place_lines(names, latest, labels):
 def _earlier_lines(entries, latest, questions, name):
     """The records a later one of the same finding replaced, without those that say the same as the latest."""
     def says(entry):
-        return tuple(entry[key] for key in ("disposition", "actor", "reason", "commit_sha"))
+        return *(entry[key] for key in ("disposition", "actor", "reason", "commit_sha")), entry.get("item")
 
     lines = []
     for entry in entries:
@@ -567,6 +598,7 @@ def _earlier_lines(entries, latest, questions, name):
             what = _NOT_TRIAGED
         else:
             what = f"{_DISPOSITION[entry['disposition']]}（{_decider(entry, questions)[1]}{_commit(entry)}）"
+            what += f"。{_item(entry['item'])}" if entry.get("item") else ""
         lines += [f"- {_time(entry['recorded_at'])}、{name(entry['fingerprint'])}: {what}。{_line(entry['reason'])}",
                   *_detail_lines(entry)]
     return lines
@@ -660,7 +692,12 @@ def render_verification_triage(repo, pr_number, title, entries, questions, label
             lines += _answer_lines(question, states, name)
     for fingerprint in order:
         entry, state = latest.get(fingerprint), states[fingerprint]
+        why, evidence = [], []
         if fingerprint in decided:
+            if entry.get("grounds"):
+                why, evidence = _grounds_lines(entry["grounds"])
+            if entry.get("item"):
+                why = [f"- **登録したアイテム**: {_item(entry['item'])}"]
             what = f"{_bold(state)}（{_decider(entry, questions)[1]}{_commit(entry)}）。{_line(entry['reason'])}"
         elif state == _NOT_TRIAGED:
             what = f"{_bold(state)}。AI が指摘に対応できる回数の上限に先に達したので、AI はこの指摘をまだ見ていない。"
@@ -670,7 +707,7 @@ def render_verification_triage(repo, pr_number, title, entries, questions, label
             what = f"{_bold(state)}。上の「{'決めてほしいこと' if state == _WAITING else '決まったこと'}」にある。"
         else:
             continue
-        lines += [f"## {headings[fingerprint]}", "", f"- **対応**: {what}", *checked(fingerprint), ""]
+        lines += [f"## {headings[fingerprint]}", "", f"- **対応**: {what}", *why, *checked(fingerprint), "", *evidence]
     places = _place_lines(names, latest, labels)
     if places:
         lines += _details("場所", places)

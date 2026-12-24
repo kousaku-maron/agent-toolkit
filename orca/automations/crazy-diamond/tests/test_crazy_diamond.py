@@ -21,6 +21,15 @@ AUTOMATION = os.path.dirname(HERE)
 SCRIPTS = os.path.join(AUTOMATION, "scripts")
 REPO = "example-org/example-app"
 OTHER_REPO = "example-org/example-lib"
+NOT_WRONG = {
+    "step": "not_wrong",
+    "seen": "注文を 3 件入れて、直す前と後で合計とメールが同じだった。",
+    "users": "注文の画面に出る合計も文言も変わらない。",
+    "operators": "管理画面の一覧と書き出しの行が変わらない。",
+    "other_code": "呼び出し元は 2 つで、どちらも合計しか読まない。",
+    "team_rules": ["AGENTS.md", "docs/naming.md"],
+    "fix_places": {"now": 2, "later": 2, "why": "この名前を使うのはこの 2 ファイルだけ。"},
+}
 
 
 def base_config():
@@ -88,6 +97,7 @@ class BotHome(unittest.TestCase):
         self.bin = os.path.join(self.home, "bin")
         os.makedirs(self.bin)
         os.symlink(os.path.join(HERE, "fake_gh.py"), os.path.join(self.bin, "gh"))
+        os.symlink(os.path.join(HERE, "fake_orca.py"), os.path.join(self.bin, "orca"))
         self.write_config(base_config())
         self.write_fixture({"viewer": "alice", "repos": [REPO, OTHER_REPO], "prs": [pr_node(1), pr_node(2)]})
         r = self.precheck()
@@ -107,15 +117,22 @@ class BotHome(unittest.TestCase):
     def set_prs(self, *nodes, **extra):
         self.write_fixture(dict(self.fx, prs=list(nodes), **extra))
 
-    def run_script(self, name, *args):
-        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], FAKE_GH_FIXTURE=self.fixture,
-                   FAKE_GH_LOG=self.log)
+    def run_script(self, name, *args, cwd=None, **env):
+        env = {**os.environ, "PATH": self.bin + os.pathsep + os.environ["PATH"], "FAKE_GH_FIXTURE": self.fixture,
+               "FAKE_GH_LOG": self.log, "FAKE_ORCA": os.path.join(self.home, "orca.json"),
+               "FAKE_ORCA_LOCK": os.path.join(self.state, "state.lock"), **env}
         cmd = ([os.path.join(SCRIPTS, name)] if name.endswith(".sh")
                else [sys.executable, os.path.join(SCRIPTS, name), "--home", self.home])
-        return subprocess.run(cmd + list(args), capture_output=True, text=True, env=env, timeout=60)
+        return subprocess.run(cmd + list(args), capture_output=True, text=True, env=env, timeout=60, cwd=cwd)
 
     def precheck(self):
         return self.run_script("precheck.py")
+
+    def write_json(self, name, data):
+        path = os.path.join(self.home, name)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        return path
 
     def state_file(self, name):
         path = os.path.join(self.state, name)
@@ -2909,10 +2926,12 @@ class SuggestionTests(BotHome):
         return expected_fingerprint("thermos", "src/app.py", summary)
 
     def record(self, disposition, summary, sha="sha1", actor="worker"):
-        commit = ["--commit-sha", "pushed"] if disposition == "fixed" else []
+        more = ["--commit-sha", "pushed"] if disposition == "fixed" else []
+        if (disposition, actor) == ("wontfix", "worker"):
+            more = ["--grounds-file", self.write_json("grounds.json", NOT_WRONG)]
         return self.run_script("state.py", "record-triage", "--repo", REPO, "--pr", "1", "--target-sha", sha,
                                "--artifact", "a.json", "--fingerprint", self.fingerprint(summary),
-                               "--disposition", disposition, "--actor", actor, "--reason", "why", *commit)
+                               "--disposition", disposition, "--actor", actor, "--reason", "why", *more)
 
     def recorded(self, disposition, summary, **kw):
         r = self.record(disposition, summary, **kw)

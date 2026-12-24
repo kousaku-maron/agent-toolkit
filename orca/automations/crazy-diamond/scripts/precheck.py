@@ -30,6 +30,7 @@ import time
 
 import crazy_diamond
 import standing_triage
+import verifier_triage
 
 BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
@@ -338,7 +339,7 @@ def plan(cfg, viewer, seen_prs, prs, blocked=frozenset(), round_limits=None, rou
 def record_leftovers(cfg, state, artifacts, prs, leftovers, rounds_prs):
     """Appends a not_triaged entry for each suggestion in leftovers that has no entry yet, so a run every minute
     writes it once. Call it under state.lock."""
-    entries = crazy_diamond.read_verifier_triage(state.verifier_triage) if leftovers else []
+    entries = verifier_triage.read_log(state.verifier_triage) if leftovers else []
     known = {(e["repo"], e["pr_number"], e["fingerprint"]) for e in entries}
     for pr in prs:
         bucket = leftovers.get(pr.key)
@@ -354,7 +355,7 @@ def record_leftovers(cfg, state, artifacts, prs, leftovers, rounds_prs):
             if key in known:
                 continue
             known.add(key)
-            crazy_diamond.append_verifier_triage(state.verifier_triage, {
+            verifier_triage.append_entry(state.verifier_triage, {
                 "schema_version": crazy_diamond.TRIAGE_SCHEMA_VERSION,
                 "recorded_at": crazy_diamond.now_iso(),
                 "repo": pr.repo,
@@ -479,7 +480,7 @@ def run(cfg, state, home, agent=None):
         prev_heads = (crazy_diamond.read_json(state.heads) or {}).get("prs") or {}
         heads = track_heads(prev_heads, prs, now)
         holds = (crazy_diamond.read_json(state.holds) or {}).get("holds") or {}
-        triage_entries = crazy_diamond.read_verifier_triage(state.verifier_triage)
+        triage_entries = verifier_triage.read_log(state.verifier_triage)
         verifier_artifacts = crazy_diamond.load_verifier_artifacts(cfg, prs, triage_entries)
         if seen is None:
             _, new_seen, _, _ = plan(cfg, data["viewer"]["login"], {}, prs, verifier_artifacts=verifier_artifacts)

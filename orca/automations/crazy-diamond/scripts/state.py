@@ -13,9 +13,14 @@
     state.py [--home DIR] record-triage --repo <OWNER/REPO> --pr <N> --target-sha <sha>
                                         --artifact <filename> --disposition <d> --actor <a>
                                         --reason <text> [--detail <text>] [--commit-sha <sha>]
+                                        [--grounds-file <json>] [--item <N>]
                                         (--fingerprint <hex> | --file <path> --summary <text> [--skill <name>])
                                                                   appends one verifier triage entry, with the
-                                                                  severity the artifact gives the finding
+                                                                  severity the artifact gives the finding;
+                                                                  a worker's wontfix needs --grounds-file, the
+                                                                  "grounds" of a record of record-round, and
+                                                                  follow_up needs --item, the open Orca item that
+                                                                  names the finding and holds its work
     state.py [--home DIR] list-triage [--repo <OWNER/REPO>] [--pr <N>]
                                                                   lists valid verifier triage entries
     state.py [--home DIR] record-round --repo <OWNER/REPO> --pr <N> --target-sha <sha> --input-file <json>
@@ -28,10 +33,13 @@
                                                                   prints the arguments of their orca bot item set;
                                                                   exit 1 when none is open
     state.py [--home DIR] answer-question --repo <OWNER/REPO> --pr <N> --question <id> [--option <letter>]
-                                          [--answer <text>] [--disposition <wontfix|false_positive>]
+                                          [--answer <text>]
+                                          [--disposition <wontfix|false_positive|follow_up>] [--item <N>]
                                           [--actor <worker|owner>]
                                                                   records the owner's answer, and with --disposition
-                                                                  the owner declining every finding of the question;
+                                                                  that decision for every finding of the question;
+                                                                  follow_up sends them to another PR and needs
+                                                                  --item, as in record-triage;
                                                                   --actor worker --answer <text> closes a question
                                                                   whose subject is gone
     state.py [--home DIR] list-questions [--repo <OWNER/REPO>] [--pr <N>]
@@ -59,9 +67,13 @@ import re
 import sys
 
 import crazy_diamond
+import decline_grounds
+import follow_up_item
+import record_fields
 import standing_triage
 import verification_text
 import verifier_questions
+import verifier_triage
 from verification_artifacts import list_pr_artifacts
 
 USAGE = __doc__.split("\n\n", 1)[1]
@@ -275,8 +287,8 @@ def ack_stop(state):
 
 RECORD_TRIAGE_USAGE = (
     "usage: state.py record-triage --repo <OWNER/REPO> --pr <N> --target-sha <sha> "
-    "--artifact <filename> --disposition <fixed|wontfix|false_positive> "
-    "--actor <worker|owner> --reason <text> [--detail <text>] [--commit-sha <sha>] "
+    "--artifact <filename> --disposition <fixed|wontfix|false_positive|follow_up> "
+    "--actor <worker|owner> --reason <text> [--detail <text>] [--commit-sha <sha>] [--grounds-file <json>] [--item <N>] "
     "(--fingerprint <hex> | --file <path> --summary <text> [--skill <name>])"
 )
 RECORD_ROUND_USAGE = ("usage: state.py record-round --repo <OWNER/REPO> --pr <N> --target-sha <sha> "
@@ -284,8 +296,8 @@ RECORD_ROUND_USAGE = ("usage: state.py record-round --repo <OWNER/REPO> --pr <N>
 NEEDS_YOU_USAGE = "usage: state.py needs-you --repo <OWNER/REPO> --pr <N> --comment-file <path>"
 PUBLISH_TRIAGE_USAGE = "usage: state.py publish-triage --repo <OWNER/REPO> --pr <N>"
 ANSWER_QUESTION_USAGE = ("usage: state.py answer-question --repo <OWNER/REPO> --pr <N> --question <id> "
-                         "[--option <letter>] [--answer <text>] [--disposition <wontfix|false_positive>] "
-                         "[--actor <worker|owner>]; at least one of --option and --answer, and only --answer "
+                         "[--option <letter>] [--answer <text>] [--disposition <wontfix|false_positive|follow_up>] "
+                         "[--item <N>] [--actor <worker|owner>]; at least one of --option and --answer, and only --answer "
                          "with --actor worker")
 
 
@@ -320,10 +332,22 @@ def parse_repo_flag(raw):
     return raw
 
 
-def parse_pr_flag(raw):
-    if not isinstance(raw, str) or not re.fullmatch(r"[0-9]+", raw) or int(raw) < 1:
-        raise ValueError(f"--pr must be a positive integer, got {raw!r}")
-    return int(raw)
+def parse_number_flag(opts, flag):
+    if not re.fullmatch(r"[0-9]+", opts[flag]) or int(opts[flag]) < 1:
+        raise ValueError(f"{flag} must be a positive integer, got {opts[flag]!r}")
+    return int(opts[flag])
+
+
+def parse_item_flag(opts):
+    if ("--item" in opts) != (opts.get("--disposition") == crazy_diamond.FOLLOW_UP):
+        raise ValueError(f"--disposition {crazy_diamond.FOLLOW_UP} and --item <N> only go together: the item is the open "
+                         "Orca item that holds the work")
+    if "--item" not in opts:
+        return None
+    if opts.get("--actor", verifier_questions.OWNER) != verifier_questions.OWNER:
+        raise ValueError(f"--disposition {crazy_diamond.FOLLOW_UP} needs --actor owner: only the owner can send a finding "
+                         "to another PR, so ask with a question that has it as an option")
+    return parse_number_flag(opts, "--item")
 
 
 def verifier_config(home):
@@ -340,7 +364,7 @@ def verifier_config(home):
 def read_logs(state):
     """(the lines of verifier-questions.jsonl, the triage entries)."""
     return (verifier_questions.read_log(state.verifier_questions),
-            crazy_diamond.read_verifier_triage(state.verifier_triage))
+            verifier_triage.read_log(state.verifier_triage))
 
 
 def emit_published(state, output, publish_enabled, logs, written, verifier_artifacts_dir):
@@ -358,16 +382,16 @@ def emit_published(state, output, publish_enabled, logs, written, verifier_artif
 
 def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=None):
     required = ("--repo", "--pr", "--target-sha", "--artifact", "--disposition", "--actor", "--reason")
-    optional = ("--detail", "--commit-sha", "--fingerprint", "--skill", "--file", "--summary")
+    optional = ("--detail", "--commit-sha", "--grounds-file", "--item", "--fingerprint", "--skill", "--file", "--summary")
     try:
         opts = parse_required_flags(args, required, optional, RECORD_TRIAGE_USAGE)
         if opts["--disposition"] == crazy_diamond.NEEDS_HUMAN:
             raise ValueError(f"--disposition {crazy_diamond.NEEDS_HUMAN} needs a question the owner can answer: "
                              f"use record-round with the finding in a question\n{RECORD_ROUND_USAGE}")
-        too_long = crazy_diamond.reason_too_long(opts["--reason"], "--reason", "--detail")
+        too_long = record_fields.too_long(opts["--reason"], "--reason", "--detail")
         if too_long:
             raise ValueError(too_long)
-        pr_number = parse_pr_flag(opts["--pr"])
+        pr_number = parse_number_flag(opts, "--pr")
         has_fp = "--fingerprint" in opts
         has_parts = any(flag in opts for flag in ("--skill", "--file", "--summary"))
         if has_fp and has_parts:
@@ -376,7 +400,12 @@ def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=Non
             raise ValueError(f"specify --fingerprint or --file and --summary\n{RECORD_TRIAGE_USAGE}")
         if has_parts and ("--file" not in opts or "--summary" not in opts):
             raise ValueError(f"--file and --summary are required when --fingerprint is omitted\n{RECORD_TRIAGE_USAGE}")
-    except ValueError as e:
+        item_number = parse_item_flag(opts)
+        grounds = None
+        if "--grounds-file" in opts:
+            with open(opts["--grounds-file"], encoding="utf-8") as f:
+                grounds = json.load(f)
+    except (OSError, ValueError) as e:
         return crazy_diamond.usage_exit(str(e))
 
     if has_fp:
@@ -405,8 +434,12 @@ def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=Non
         "detail": opts.get("--detail"),
     }
     try:
+        entry["grounds"] = decline_grounds.parse_given(grounds, "--grounds-file", entry["disposition"], entry["actor"],
+                                                       entry["reason"])
+        if item_number:
+            entry["item"] = follow_up_item.read_open_item(item_number, entry["repo"], pr_number, [fingerprint])
         with crazy_diamond.locked(state):
-            recorded = crazy_diamond.append_verifier_triage(state.verifier_triage, entry)
+            recorded = verifier_triage.append_entry(state.verifier_triage, entry)
             logs = read_logs(state) if publish_enabled else None
     except crazy_diamond.TriageError as e:
         return crazy_diamond.usage_exit(f"invalid triage entry: {e}")
@@ -419,7 +452,7 @@ def record_round(state, args, publish_enabled, verifier_artifacts_dir):
     try:
         opts = parse_required_flags([a for a in args if a != "--dry-run"],
                                     ("--repo", "--pr", "--target-sha", "--input-file"), (), RECORD_ROUND_USAGE)
-        repo, pr_number = parse_repo_flag(opts["--repo"]), parse_pr_flag(opts["--pr"])
+        repo, pr_number = parse_repo_flag(opts["--repo"]), parse_number_flag(opts, "--pr")
         with open(opts["--input-file"], encoding="utf-8") as f:
             raw = json.load(f)
     except (OSError, ValueError) as e:
@@ -456,7 +489,7 @@ def record_round(state, args, publish_enabled, verifier_artifacts_dir):
 def needs_you(state, args, verifier_artifacts_dir):
     try:
         opts = parse_required_flags(args, ("--repo", "--pr", "--comment-file"), (), NEEDS_YOU_USAGE)
-        repo, pr_number = parse_repo_flag(opts["--repo"]), parse_pr_flag(opts["--pr"])
+        repo, pr_number = parse_repo_flag(opts["--repo"]), parse_number_flag(opts, "--pr")
     except ValueError as e:
         return crazy_diamond.usage_exit(str(e))
     questions = verifier_questions.open_questions(verifier_questions.fold(*read_logs(state)), repo, pr_number)
@@ -479,11 +512,19 @@ def needs_you(state, args, verifier_artifacts_dir):
     return emit({"questions": [q["id"] for q in questions], "orca_args": orca_args})
 
 
+def find_question(logs, repo, pr_number, qid):
+    question = next((q for q in verifier_questions.fold(*logs)
+                     if (q["repo"], q["pr_number"], q["id"]) == (repo, pr_number, qid)), None)
+    if question is None:
+        raise crazy_diamond.TriageError(f"{repo}#{pr_number} has no question {qid}")
+    return question
+
+
 def answer_question(state, args, publish_enabled, verifier_artifacts_dir):
     try:
         opts = parse_required_flags(args, ("--repo", "--pr", "--question"),
-                                    ("--option", "--answer", "--disposition", "--actor"), ANSWER_QUESTION_USAGE)
-        repo, pr_number = parse_repo_flag(opts["--repo"]), parse_pr_flag(opts["--pr"])
+                                    ("--option", "--answer", "--disposition", "--item", "--actor"), ANSWER_QUESTION_USAGE)
+        repo, pr_number = parse_repo_flag(opts["--repo"]), parse_number_flag(opts, "--pr")
         letter, text = opts.get("--option"), opts.get("--answer")
         if letter is None and text is None:
             raise ValueError(ANSWER_QUESTION_USAGE)
@@ -491,7 +532,9 @@ def answer_question(state, args, publish_enabled, verifier_artifacts_dir):
             raise ValueError("--answer must not be empty")
         disposition = opts.get("--disposition")
         if disposition is not None and disposition not in crazy_diamond.SUPPRESSING_DISPOSITIONS:
-            raise ValueError(f"--disposition must be wontfix or false_positive, got {disposition!r}")
+            raise ValueError(f"--disposition must be one of {', '.join(crazy_diamond.SUPPRESSING_DISPOSITIONS)}, "
+                             f"got {disposition!r}")
+        item_number = parse_item_flag(opts)
         actor = opts.get("--actor", verifier_questions.OWNER)
         if actor not in (verifier_questions.OWNER, verifier_questions.WORKER):
             raise ValueError(f"--actor must be worker or owner, got {actor!r}")
@@ -501,12 +544,14 @@ def answer_question(state, args, publish_enabled, verifier_artifacts_dir):
     except ValueError as e:
         return crazy_diamond.usage_exit(str(e))
     try:
+        item = None
+        if item_number:
+            with crazy_diamond.locked(state):
+                asked = find_question(read_logs(state), repo, pr_number, opts["--question"])
+            item = follow_up_item.read_open_item(item_number, repo, pr_number, verifier_questions.question_findings(asked))
         with crazy_diamond.locked(state):
             lines, entries = read_logs(state)
-            question = next((q for q in verifier_questions.fold(lines, entries)
-                             if (q["repo"], q["pr_number"], q["id"]) == (repo, pr_number, opts["--question"])), None)
-            if question is None:
-                raise crazy_diamond.TriageError(f"{repo}#{pr_number} has no question {opts['--question']}")
+            question = find_question((lines, entries), repo, pr_number, opts["--question"])
             if actor == verifier_questions.WORKER and question["owner_answered_at"]:
                 raise crazy_diamond.TriageError(f"the owner already answered {question['id']}")
             labels = [verification_text.option_label(question, i) for i in range(len(question["options"]))]
@@ -519,7 +564,7 @@ def answer_question(state, args, publish_enabled, verifier_artifacts_dir):
             answered = {**head, "type": verifier_questions.ANSWERED_LINE, "id": question["id"], "option": option,
                         "text": text.strip() if text else None, "actor": actor}
             answer = "; ".join(([labels[option]] if option is not None else []) + ([text] if text else []))
-            recorded = [crazy_diamond.validate_triage_entry({
+            recorded = [verifier_triage.validate_entry({
                 **head,
                 "target_sha": question["target_sha"],
                 "artifact": question["artifact"],
@@ -530,6 +575,7 @@ def answer_question(state, args, publish_enabled, verifier_artifacts_dir):
                 "actor": "owner",
                 "reason": " ".join(f"{question['id']}: {answer}".split()),
                 "commit_sha": None,
+                "item": item,
             }) for fingerprint in (verifier_questions.question_findings(question) if disposition else [])]
             crazy_diamond.append_jsonl(state.verifier_questions, [answered])
             if recorded:
@@ -545,7 +591,7 @@ def answer_question(state, args, publish_enabled, verifier_artifacts_dir):
 def publish_triage(state, args, publish_enabled, verifier_artifacts_dir):
     try:
         opts = parse_required_flags(args, ("--repo", "--pr"), (), PUBLISH_TRIAGE_USAGE)
-        repo, pr_number = parse_repo_flag(opts["--repo"]), parse_pr_flag(opts["--pr"])
+        repo, pr_number = parse_repo_flag(opts["--repo"]), parse_number_flag(opts, "--pr")
     except ValueError as e:
         return crazy_diamond.usage_exit(str(e))
     if not publish_enabled or not verifier_artifacts_dir:
@@ -566,7 +612,7 @@ def list_log(cmd, args, read):
     try:
         opts = parse_flag_values(args, ("--repo", "--pr"), f"usage: state.py {cmd} [--repo <OWNER/REPO>] [--pr <N>]")
         repo = parse_repo_flag(opts["--repo"]) if "--repo" in opts else None
-        pr_number = parse_pr_flag(opts["--pr"]) if "--pr" in opts else None
+        pr_number = parse_number_flag(opts, "--pr") if "--pr" in opts else None
     except ValueError as e:
         return crazy_diamond.usage_exit(str(e))
     items = [item for item in read() if repo in (None, item["repo"]) and pr_number in (None, item["pr_number"])]
@@ -576,7 +622,7 @@ def list_log(cmd, args, read):
 
 def show(state):
     readers = {
-        "verifier_triage": crazy_diamond.read_verifier_triage,
+        "verifier_triage": verifier_triage.read_log,
         "verifier_questions": lambda _: verifier_questions.fold(*read_logs(state)),
     }
     data = {}
@@ -696,7 +742,7 @@ def main(argv):
     if cmd == "publish-triage":
         return publish_triage(state, args, *verifier_config(home))
     if cmd == "list-triage":
-        return list_log(cmd, args, lambda: crazy_diamond.read_verifier_triage(state.verifier_triage))
+        return list_log(cmd, args, lambda: verifier_triage.read_log(state.verifier_triage))
     if cmd == "list-questions":
         return list_log(cmd, args, lambda: verifier_questions.fold(*read_logs(state)))
     if cmd == "unreported-stop" and not args:

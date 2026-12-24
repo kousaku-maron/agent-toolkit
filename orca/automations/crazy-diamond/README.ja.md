@@ -23,7 +23,7 @@
 | `conflict` | `fix` | worker がベースブランチを PR にマージし（rebase ではなく merge）、チェックを走らせて push する。そのあと、上に積み上がった自分の open なスタック PR へ下から 1 本ずつ連鎖取り込みし、push ごとに CI を確認する。分岐、循環、hold、ほかの作業との重なり、新しい実装コードや設計の判断が要る衝突に当たったら止めて報告する |
 | `ci_failed` | `fix` | worker が失敗したログを読み、原因を直して push する（コミットを積んだ場合は上のスタック PR にも連鎖取り込みする）。PR が原因でない失敗（障害や不安定なテスト）は報告だけする |
 | `comment` | `triage_fix` | worker が小さくはっきりした指摘を直し、各コメントに [返信](#返信) の設定どおりに答える（既定では pending レビューへの下書きで、同意だけのコメントには thumbs-up のリアクションを付ける）。コミットを積んだ場合は上のスタック PR にも連鎖取り込みする |
-| `verifier` | `triage_fix` | `verifier_artifacts_dir` が設定され、`<owner>__<repo>__<number>__<head_sha>.json` が `schema_version: 1`、`repo`/`pr_number`/`target_sha` 一致、対応の残る指摘 1 件以上を満たすとき、1 つの worker がその指摘をまとめて受け取る。対応の残る指摘とは、`verdict: "fail"` で `failure_path` が空でなく抑制もされていない `severity: "blocking"` 指摘と、`verdict` を問わず、まだ誰も判断していない `severity: "suggestion"` 指摘のこと。worker は `blocking` 指摘を直す。`suggestion` 指摘は、直す・見送る・オーナーに聞くのどれにするかを worker が 1 件ずつ決める。チェックを走らせ、force-push や PR コメント投稿をせずに 1 回で push し、判断結果を `verifier-triage.jsonl` に記録する（コミットを積んだ場合は上のスタック PR にも連鎖取り込みする）。オーナーの判断が要る指摘は、Needs you の[質問](#オーナーへの質問)にする |
+| `verifier` | `triage_fix` | `verifier_artifacts_dir` が設定され、`<owner>__<repo>__<number>__<head_sha>.json` が `schema_version: 1`、`repo`/`pr_number`/`target_sha` 一致、対応の残る指摘 1 件以上を満たすとき、1 つの worker がその指摘をまとめて受け取る。対応の残る指摘とは、`verdict: "fail"` で `failure_path` が空でなく抑制もされていない `severity: "blocking"` 指摘と、`verdict` を問わず、まだ誰も判断していない `severity: "suggestion"` 指摘のこと。worker は `blocking` 指摘を直す。`suggestion` 指摘は、直す・[証拠](#suggestion-指摘の見送り)を付けて見送る・オーナーに聞くのどれにするかを worker が 1 件ずつ決める。チェックを走らせ、force-push や PR コメント投稿をせずに 1 回で push し、判断結果を `verifier-triage.jsonl` に記録する（コミットを積んだ場合は上のスタック PR にも連鎖取り込みする）。オーナーの判断が要る指摘は、Needs you の[質問](#オーナーへの質問)にする |
 
 どの種類にも、その種類の既定のアクションか、次の3つのどれかを書ける。それ以外の値を書くと、precheck が終了コード 10 で止まる。
 
@@ -122,12 +122,13 @@ python3 scripts/crazy-diamond/state.py --home . reset-rounds example-org/example
 
 verifier の証跡 Artifact は書き換えない。指摘ごとの判断結果は追記専用ログ `state/crazy-diamond/verifier-triage.jsonl` に `(repo, pr_number, fingerprint)` をキーとして記録する。
 
-各行には `severity`（`blocking`、`suggestion`、証跡から分からなければ `null`）、`disposition`（`fixed`、`needs_human`、`wontfix`、`false_positive`、`not_triaged`）、`actor`（`worker`、`owner`、`precheck`）、`reason`、任意の `detail`、`artifact`（ベースネームのみ）、`target_sha`、任意の `commit_sha`（`fixed` では必須）を記録する。`reason` はレポートで指摘の下に見える文なので、`record-round` と `record-triage` は 110 文字を超えるものを拒否する。名前や細かい条件は `detail` に書く。レポートでは折りたたむ。`fingerprint` は正規化した `skill`、`file`、`summary` のハッシュで、`line`、`target_sha`、`id`、`failure_path` は含めない。
+各行には `severity`（`blocking`、`suggestion`、証跡から分からなければ `null`）、`disposition`（`fixed`、`needs_human`、`wontfix`、`false_positive`、`follow_up`、`not_triaged`）、`actor`（`worker`、`owner`、`precheck`）、`reason`、任意の `detail`、`artifact`（ベースネームのみ）、`target_sha`、任意の `commit_sha`（`fixed` では必須）を記録する。worker の `wontfix` には [`grounds`](#suggestion-指摘の見送り)、`follow_up` には [`item`](#別の-pr-で直す指摘) も付く。`reason` はレポートで指摘の下に見える文なので、`record-round` と `record-triage` は 110 文字を超えるものを拒否する。名前や細かい条件は `detail` に書く。レポートでは折りたたむ。`fingerprint` は正規化した `skill`、`file`、`summary` のハッシュで、`line`、`target_sha`、`id`、`failure_path` は含めない。
 
 `severity` は、`record-triage` がその PR と `target_sha` の証跡 Artifact から調べる。だから worker が指摘の重さを書き換えることはできない。同じ指摘が両方の重さで載っていれば `blocking` とみなす。
 
-- **`blocking` 指摘:** `precheck.py` で抑制するのは、`actor: "owner"` かつ `disposition` が `wontfix` または `false_positive` の行だけ。`blocking` か重さの分からない指摘に、worker はこの 2 つを記録できず、[オーナーに聞く](#オーナーへの質問)。`suggestion` としての行は、同じ指摘があとで `blocking` として出てきたときには抑制しない。
-- **`suggestion` 指摘:** worker は、オーナーの承認なしに、直す・見送る・オーナーに聞くのどれもできる。worker でもオーナーでも、`not_triaged` 以外を記録したら、その指摘が同じ PR で worker を起こすことはもうない。オーナーが質問に、動きを変えるほうの選択肢で答えると、エージェントがその指摘のための worker を始める。この worker の push は外部からの push とみなすので、ラウンドの回数はリセットされる。
+- **`blocking` 指摘:** `precheck.py` で抑制するのは、`actor: "owner"` かつ `disposition` が `wontfix`、`false_positive`、`follow_up` のどれかの行だけ。`blocking` か重さの分からない指摘に、worker はこれらを記録できず、[オーナーに聞く](#オーナーへの質問)。`suggestion` としての行は、同じ指摘があとで `blocking` として出てきたときには抑制しない。
+- **`suggestion` 指摘:** worker は、直すか、オーナーに聞く。オーナーの承認なしに見送ることもできるが、[証拠](#suggestion-指摘の見送り)が要る。めったに起きないことや、直すのが大がかりなことは、見送る理由にならない。別の PR に回せるのはオーナーだけ。worker でもオーナーでも、`not_triaged` 以外を記録したら、その指摘が同じ PR で worker を起こすことはもうない。オーナーが質問に、動きを変えるほうの選択肢で答えると、エージェントがその指摘のための worker を始める。この worker の push は外部からの push とみなすので、ラウンドの回数はリセットされる。
+- **AI が決めた決めごと:** 指摘を直すために、worker はオーナーに聞かずに仕様の決めごとを変えてよい。変えてよいのは、AI が決めたことが記録で分かり、人が決めた記録も同意した記録もないものだけ。どの決めごとをどう変えたかは、その指摘の記録に書く。人が決めたか同意した決めごとのとき、誰が決めたか分からないとき、設計（保存する項目を増やすなど）や PR の範囲が変わるときは、今までどおりオーナーに聞く。
 - **`not_triaged`:** worker が `suggestion` を見る前に [ラウンド上限](#ラウンド上限) に達したとき、precheck が `actor: "precheck"` で書く。判断済みには数えない。
 
 不正・偽造された行は警告を出して飛ばすため、指摘を誤って抑制しない。
@@ -137,7 +138,7 @@ python3 scripts/crazy-diamond/state.py --home . record-triage \
   --repo example-org/example-app --pr 42 --target-sha abc123 \
   --artifact example-org__example-app__42__abc123.json \
   --fingerprint 0123456789abcdef01234567 \
-  --disposition wontfix --actor owner --reason "Deferred to follow-up PR"
+  --disposition wontfix --actor owner --reason "This screen goes away next week"
 
 python3 scripts/crazy-diamond/state.py --home . list-triage \
   --repo example-org/example-app --pr 42
@@ -145,13 +146,43 @@ python3 scripts/crazy-diamond/state.py --home . list-triage \
 
 `--fingerprint` の代わりに `--file <path> --summary <text>`（任意で `--skill <name>`）を渡すと、指摘のフィールドから fingerprint を計算する。
 
+### suggestion 指摘の見送り
+
+worker の `wontfix` には `grounds` が要る。`skills/crazy-diamond/SKILL.md` の仕分けのどの手順で見送れたかと、その証拠を書く。`record-round` では記録の欄に書く。`record-triage` では、同じオブジェクトを書いたファイルを `--grounds-file <json>` で渡す。オーナーの `wontfix` には付けない。
+
+| `step` | どんなとき | 欄 |
+|---|---|---|
+| `not_wrong` | 動きがどこも間違わない | `seen`（見たこと）。`users`、`operators`、`other_code`（利用者、運営、ほかのコードから見た動き）。`team_rules`（確かめた決まりのファイル）。`fix_places` の `{"now", "later", "why"}`（今直すときと後で直すときに触る場所の数） |
+| `leaves_no_trace` | 動きは間違うが、後始末の要るものを残さずに戻る | `seen`。`returns` は `by_itself`（放っておいても戻る）か `by_release`（直したコードを出せば戻る）。`run` の `{"command", "output_file", "wrong", "right"}`（実際に動かしたものと、その出力のうち、間違っていたときの 1 行と、その後で正しくなったときの 1 行） |
+
+次のどれかなら、どちらのコマンドも拒否し、何も書かない。
+
+- `grounds` がない。欄が足りない。知らない欄がある。ほかの記録に付いている
+- `seen` が 110 文字を超える。10 文字に満たない文がある。2 つの欄、または欄と `reason` が同じ文
+- `fix_places.later` が `fix_places.now` より多い
+- `team_rules` にファイルのパスでないものか、同じパスが 2 つある
+- `run.output_file` が読めないか空。`wrong` と `right` が、その中の別々の行の全体と一致しない。最後の `right` より後に、また `wrong` が出ている
+
+`output_file` は、今いるディレクトリからの相対パスで書ける。コマンドは 1 回読むだけで、パスは保存しない。`grounds` のない前からの `wontfix` の行は、そのまま有効。
+
+### 別の PR で直す指摘
+
+`follow_up` はオーナーだけの判断で、ふつうは、それを選択肢に入れた質問への答えになる。指摘が片付くのは、その作業を持つ open な Orca item ができてから。だから `answer-question` でも `record-triage --actor owner` でも、`--disposition follow_up` には `--item <番号>` が要る。
+
+```bash
+python3 scripts/crazy-diamond/state.py --home . answer-question \
+  --repo example-org/example-app --pr 42 --question Q1 --option C --disposition follow_up --item 123
+```
+
+コマンドは `orca bot item show` で item を読み、番号とタイトルを `item` として保存する。Orca に聞けないとき、item がないとき、閉じているとき、この PR にリンクしているとき（PR 自身の item なので、PR と一緒に閉じる）、本文にもコメントにも fingerprint の出てこない指摘があるときは、拒否して何も書かない。Orca に聞くのはこの 2 つのコマンドだけで、precheck とレポートは保存したものを使う。このときは答えも記録しないので、質問は答え待ちのまま残る。指摘ごとに答えが違うときは、答えだけを先に記録する。item を記録するまで、その指摘はレポートに「答えた後の記録がまだない」と出る。
+
 ### オーナーへの質問
 
 オーナーの判断が要る指摘を、worker は自分で決めずに質問する。1 つの質問に複数の指摘をまとめられる。質問は追記専用ログ `state/crazy-diamond/verifier-questions.jsonl` に、PR ごとに `Q1`、`Q2` と番号を付けて記録する。
 
-- **`record-round`:** worker は 1 ラウンド分をまとめて 1 回で記録する。中身は `questions`、`records`（`fixed`、`wontfix`、`false_positive`）、`not_landed`（push が通らなかった修正）。指摘が漏れているか 2 か所にある、質問の必須の欄が欠けている（実際に起きるか、どんなときかと、それが事実か、推測か、確かめていないかを書く `happens` など）、選択肢が 2 つ未満、おすすめがちょうど 1 つでない、質問の見える部分が 2,000 文字を超える、その PR の答え待ちの質問が 4 つを超える、のどれかなら拒否し、何も書かない。質問に入れた指摘には `needs_human` を記録する。`--dry-run` は、オーナーに見える文面を出すだけで記録しない。
+- **`record-round`:** worker は 1 ラウンド分をまとめて 1 回で記録する。中身は `questions`、`records`（`fixed`、`wontfix`、`false_positive`）、`not_landed`（push が通らなかった修正）。指摘が漏れているか 2 か所にある、`wontfix` に[証拠](#suggestion-指摘の見送り)がない、質問の必須の欄が欠けている（実際に起きるか、どんなときかと、それが事実か、推測か、確かめていないかを書く `happens` など）、選択肢が 2 つ未満、おすすめがちょうど 1 つでない、質問の見える部分が 2,000 文字を超える、その PR の答え待ちの質問が 4 つを超える、のどれかなら拒否し、何も書かない。質問に入れた指摘には `needs_human` を記録する。`--dry-run` は、オーナーに見える文面を出すだけで記録しない。
 - **`needs-you`:** その PR の答え待ちの質問の文面をファイルに書き、`orca bot item set` に渡す `--comment-file`、`--ask`、`--option`、`--recommended` を出力する。文面には、質問、実際に起きるか、起きることの例、今の影響、選択肢、おすすめが見える。関係するルール、それを誰が決めたか、技術の細部は、その下に折りたたむ。Orca の上限の 8,000 文字を超えるときは、折りたたみの部分を省く。
-- **`answer-question`:** オーナーの答えを記録する。`--disposition wontfix` か `false_positive` を付けると、質問に入れたすべての指摘について、オーナーの判断としても記録する。聞いていたものがなくなった質問をエージェントが閉じるときは、`--actor worker` を付ける。レポートでは、オーナーの答えとして出さない。
+- **`answer-question`:** オーナーの答えを記録する。`--disposition` に `wontfix`、`false_positive`、[`follow_up`](#別の-pr-で直す指摘) のどれかを付けると、質問に入れたすべての指摘について、オーナーの判断としても記録する。聞いていたものがなくなった質問をエージェントが閉じるときは、`--actor worker` を付ける。レポートでは、オーナーの答えとして出さない。
 - **`list-questions`:** 質問を状態つきで出す。状態は `open`（答え待ち）、`answered`（答えた）、`settled`（どの指摘も聞き直されたか別の形で決まり、答えが要らなくなった）。
 
 `record-triage` は `needs_human` を受け付けない。オーナーの判断を待つ指摘は、必ず質問を通す。
@@ -171,7 +202,7 @@ python3 scripts/crazy-diamond/state.py --home . answer-question \
 
 ### 公開するレポート
 
-`publish_pr_artifact: true` のとき、`record-round`、`answer-question`、`record-triage` は先に `state.lock` 下でログへ追記し、ロックを外してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-triage` を `gh api` で呼び出し、レポートを公開する。レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、決めてほしいことの有無と扱いごとの件数、答え待ちの質問、答えた質問と決まったこと、ほかの指摘を載せる。ほかの指摘は 1 件ずつ、どう扱ったか、誰の判断か、理由を書き、最後の検証で見た結果と並べる。`verification-report` の過去の指摘は[見つけたときの内容](../moody-blues/README.ja.md#過去の指摘)なので、指摘ごとに直ったかどうかは、このレポートだけに出る。前の検証の指摘は、質問に入っていても、この形で載せる。オーナーが質問に答えた後に worker が直したものは、オーナーの判断とする。場所と、最新の記録と違う前の記録は、折りたたむ。どの質問にも入っていない `needs_human` の記録は、答え待ちの質問と並べて、理由つきで載せる。指摘の番号は `verification-report` と同じ（[番号の付け方](../moody-blues/README.ja.md#指摘の番号)）。`verifier_artifacts_dir` が設定されている場合、指摘の見出し（`title`。なければ `summary`）と `` `file:line` `` は同じ `(repo, pr_number)` の有効な `schema_version: 1` 証跡 JSON から引き、`(target_sha, fingerprint)` 一致を優先して見つからない場合（未設定・削除済み・破損・シンボリックリンク逸脱等）は `` `fingerprint` `` にフォールバックする。`commit_oid` は `commit_sha` が 40 桁 hex ならそれ、なければ `target_sha` が 40 桁 hex ならそれを使い、どちらも違えば省略する。公開に失敗しても JSONL は壊さず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。
+`publish_pr_artifact: true` のとき、`record-round`、`answer-question`、`record-triage` は先に `state.lock` 下でログへ追記し、ロックを外してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-triage` を `gh api` で呼び出し、レポートを公開する。レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、決めてほしいことの有無と扱いごとの件数、答え待ちの質問、答えた質問と決まったこと、ほかの指摘を載せる。ほかの指摘は 1 件ずつ、どう扱ったか、誰の判断か、理由を書き、最後の検証で見た結果と並べる。worker が見送った指摘には、どの手順で見送れたかと worker が見たことも出し、残りの証拠は折りたたむ。別の PR で直す指摘には、item の番号とタイトルを出す。`verification-report` の過去の指摘は[見つけたときの内容](../moody-blues/README.ja.md#過去の指摘)なので、指摘ごとに直ったかどうかは、このレポートだけに出る。前の検証の指摘は、質問に入っていても、この形で載せる。オーナーが質問に答えた後に worker が直したものは、オーナーの判断とする。場所と、最新の記録と違う前の記録は、折りたたむ。どの質問にも入っていない `needs_human` の記録は、答え待ちの質問と並べて、理由つきで載せる。指摘の番号は `verification-report` と同じ（[番号の付け方](../moody-blues/README.ja.md#指摘の番号)）。`verifier_artifacts_dir` が設定されている場合、指摘の見出し（`title`。なければ `summary`）と `` `file:line` `` は同じ `(repo, pr_number)` の有効な `schema_version: 1` 証跡 JSON から引き、`(target_sha, fingerprint)` 一致を優先して見つからない場合（未設定・削除済み・破損・シンボリックリンク逸脱等）は `` `fingerprint` `` にフォールバックする。`commit_oid` は `commit_sha` が 40 桁 hex ならそれ、なければ `target_sha` が 40 桁 hex ならそれを使い、どちらも違えば省略する。公開に失敗しても JSONL は壊さず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。
 
 worker が対応する指摘のないコミットでは、worker が起きないので、何も記録されない。こうしたコミットのレポートは、precheck がエージェントなしで、記録済みのログから公開する（`scripts/standing_triage.py`）。公開するのは、PR の最新の証跡が head コミットのもので、その証跡に過去の指摘があるとき（すべて直っていてもよい）か、指摘があって worker を待つものがないとき（precheck が `not_triaged` を記録したときも含む）。過去の指摘は、新しい指摘に対応する worker を待たない。対応の回数の上限では worker が起きず、その後どうなったかはこのレポートだけに出るため。新しい指摘は、扱いの記録がないものとして載る。残っている指摘があり、そのすべてがそのコミットで記録済みなら、記録のコマンドが公開しているので触らない。指摘は、その回の検証で直っていたか、その回は確かめておらず最後に確かめた回で直っていたとき以外、残っているとみなす。扱いの記録がない指摘は、そう書く。どのログから作ったかを `triage-reports.json` に覚えるので、ログが変わるまで次の実行は何もしない。GitHub に同じ文のレポートがあれば送らない。記録のコマンドが公開した後の実行では、GitHub ともう一度比べる。遅れた古いレポートが最後に届くことがあるため。公開に使うのは、1 回の実行で全部の PR を合わせて 10 秒まで。PR の順は毎回変え、失敗した分と入りきらなかった分は後の実行でやり直す。Automation を止めている間などに手で出すときは、次を動かす。こちらは必ず GitHub と比べ、長くて 1 分かかる。
 
@@ -376,7 +407,7 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 | `processing.json` | `state.py claim` | エージェントが扱っているイベント |
 | `stop.json` | precheck | 止まった理由と、エージェントが伝えたかどうか |
 | `verifier-questions.jsonl` | `state.py` の `record-round` と `answer-question` | オーナーへの質問と答え（追記専用） |
-| `verifier-triage.jsonl` | `state.py` の `record-round`・`answer-question`・`record-triage`。`not_triaged` の行は precheck | verifier 指摘の判断結果（追記専用）。`precheck.py` では、オーナー承認済みの `wontfix` と `false_positive` が該当する `blocking` 指摘を抑制し、`not_triaged` 以外のどの行も該当する `suggestion` 指摘を止める |
+| `verifier-triage.jsonl` | `state.py` の `record-round`・`answer-question`・`record-triage`。`not_triaged` の行は precheck | verifier 指摘の判断結果（追記専用）。`precheck.py` では、オーナー承認済みの `wontfix`、`false_positive`、`follow_up` が該当する `blocking` 指摘を抑制し、`not_triaged` 以外のどの行も該当する `suggestion` 指摘を止める |
 | `triage-reports.json` | precheck と `state.py publish-triage` | PR ごとに、worker なしで最後に公開したレポートのコミットと、もとにしたログのハッシュ |
 | `state.lock` | `state.py` と precheck | `workers.json`、`holds.json`、`rounds.json`、`verifier-questions.jsonl`、`verifier-triage.jsonl`、`triage-reports.json` の更新を直列化するロック |
 
@@ -388,4 +419,4 @@ worker が終わったら、`python3 scripts/crazy-diamond/state.py --home . don
 ./orca/automations/crazy-diamond/tests/test-crazy-diamond.sh
 ```
 
-GitHub は呼ばない。`PATH` の先頭に置いた `tests/fake_gh.py` が `gh` の代わりをする。
+GitHub も Orca も呼ばない。`PATH` の先頭に置いた `tests/fake_gh.py` と `tests/fake_orca.py` が `gh` と `orca` の代わりをする。

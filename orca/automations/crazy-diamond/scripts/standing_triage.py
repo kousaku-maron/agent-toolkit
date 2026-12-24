@@ -15,6 +15,7 @@ import uuid
 
 import crazy_diamond
 import verifier_questions
+import verifier_triage
 from pr_artifact import PrArtifactError, publish_pr_artifact, read_pr_artifact
 from verification_artifacts import artifact_findings, list_pr_artifacts, past_findings, standing_findings
 
@@ -74,7 +75,7 @@ def publish(state, artifacts_dir, repo, pr_number, sha, seconds, ask_github=Fals
         with crazy_diamond.locked(state):
             lines, entries = ([x for x in log if (x["repo"], x["pr_number"]) == (repo, pr_number)] for log in (
                 verifier_questions.read_log(state.verifier_questions),
-                crazy_diamond.read_verifier_triage(state.verifier_triage)))
+                verifier_triage.read_log(state.verifier_triage)))
             before = _published(state).get(key)
         logs = json.dumps([lines, entries], sort_keys=True, ensure_ascii=False).encode()
         made_from = {"sha": sha, "logs": hashlib.sha256(logs).hexdigest()}
