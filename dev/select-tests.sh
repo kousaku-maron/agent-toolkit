@@ -45,7 +45,8 @@ set -euo pipefail
 # container on ubuntu: for a shell script outside orca/, a file of a component
 # users run on macOS, or a file scope_of does not place.
 # Neither macOS nor the Bash 3.2 jobs run the tests under orca/, whose bots
-# run only on Linux.
+# run only on Linux. The Bash 3.2 jobs skip those of services/bot-relay/ too:
+# they start workerd, which has no build for the container's musl libc.
 #
 # Each kind of job gets one shard per BUDGET of cost (run-all.sh --cost), at
 # most MAX shards and no more than the parts to run: a shard of
@@ -76,6 +77,7 @@ scope_of() {
     plugins/README.md | plugins/README.ja.md | .claude-plugin/marketplace.json) echo linux dev/test-marketplace.sh ;;
     # .github/workflows/orca-build.yml builds and tests it.
     vscode-extensions/orca-build/*) echo linux ;;
+    services/bot-relay/*) echo linux services/bot-relay/tests/ ;;
     # dev/test-check-repo.sh appends to the allowlist.
     dev/japanese-allowlist.txt) echo linux dev/test-check-repo.sh ;;
     # Only dev/check-repo.sh reads these.
@@ -127,7 +129,7 @@ pick() {
 }
 
 # macos: every entry point but orca/'s runs on macOS. bash32: the selection
-# runs in the Bash 3.2 jobs too. The diffs take --no-renames to list both
+# runs in the Bash 3.2 jobs too, without the entry points they skip. The diffs take --no-renames to list both
 # names of a rename.
 changed="" macos="" bash32=""
 case "${1:-}" in
@@ -186,7 +188,7 @@ $orca_picks
 EOF
 fi
 
-tests="" unix_tests="" reasons=""
+tests="" macos_all="" bash32_all="" reasons=""
 while IFS= read -r t; do
   picked=""
   if [[ "$t" == dev/check-repo.sh ]]; then picked="it always runs"; fi
@@ -196,7 +198,9 @@ while IFS= read -r t; do
   [[ -n "$picked" ]] || continue
   reasons="$reasons$t"$'\t'"$picked"$'\n'
   tests="${tests:+$tests }$t"
-  if [[ "$t" != orca/* ]]; then unix_tests="${unix_tests:+$unix_tests }$t"; fi
+  [[ "$t" != orca/* ]] || continue
+  macos_all="${macos_all:+$macos_all }$t"
+  [[ "$t" == services/bot-relay/* ]] || bash32_all="${bash32_all:+$bash32_all }$t"
 done <<EOF
 $(./dev/run-all.sh --list)
 EOF
@@ -229,8 +233,8 @@ shards() {
 }
 
 mac_tests="" bash32_tests=""
-[[ -z "$macos" ]] || mac_tests="$unix_tests"
-[[ -z "$bash32" ]] || bash32_tests="$unix_tests"
+[[ -z "$macos" ]] || mac_tests="$macos_all"
+[[ -z "$bash32" ]] || bash32_tests="$bash32_all"
 # Each list is taken before it is printed, so a failed cost fails the run.
 # shellcheck disable=SC2086 # entry points hold no spaces
 ubuntu_shards="$(shards "$UBUNTU_BUDGET" "$UBUNTU_MAX" $tests)"

@@ -7,7 +7,7 @@ set -euo pipefail
 # under orca/ that use them, on ubuntu, and in the Bash 3.2 jobs only for a file
 # that needs them, and never runs macOS, while a push to main and the daily
 # schedule run every entry point on ubuntu and on macOS. Neither macOS nor the
-# Bash 3.2 jobs run orca/'s tests.
+# Bash 3.2 jobs run orca/'s tests, and the Bash 3.2 jobs skip the relay's too.
 #
 #   ./dev/test-select-tests.sh
 
@@ -44,13 +44,16 @@ for t in dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/tes
   orca/plugins/panel/tests/test-panel.sh \
   overlays/pstack-out-of-tree/tests/test-framework.sh \
   plugins/mstack/tests/test-add-formal-verification-oracle.sh \
-  plugins/mstack/tests/test-mstack.sh; do
+  plugins/mstack/tests/test-mstack.sh \
+  services/bot-relay/tests/test-bot-relay.sh; do
   mkdir -p "$REPO/$(dirname "$t")"
   printf '#!/usr/bin/env bash\n' > "$REPO/$t"
   chmod +x "$REPO/$t"
 done
-ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh orca/plugins/panel/tests/test-panel.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
-MAC_ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
+ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh orca/plugins/panel/tests/test-panel.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh services/bot-relay/tests/test-bot-relay.sh"
+MAC_ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh services/bot-relay/tests/test-bot-relay.sh"
+# workerd, which the relay's tests start, does not run in the container.
+BASH32_ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
 # A shell script known only by its shebang, outside orca/.
 mkdir -p "$REPO/.agents/skills/s"
 printf '#!/bin/sh\necho run\n' > "$REPO/.agents/skills/s/run"
@@ -191,6 +194,10 @@ changed "the framework: its tests, ubuntu and Bash 3.2" "$FRAMEWORK" "$FRAMEWORK
 changed "framework Markdown: its tests, ubuntu only" "$FRAMEWORK" "" overlays/pstack-out-of-tree/playbooks/wrapper-pr.md
 changed "orca-build: dev/check-repo.sh, ubuntu only" dev/check-repo.sh "" \
   vscode-extensions/orca-build/src/extension.ts
+changed "the relay: its tests, ubuntu only" "dev/check-repo.sh services/bot-relay/tests/test-bot-relay.sh" "" \
+  services/bot-relay/src/index.ts
+changed "the relay's shell script: its tests, and only dev/check-repo.sh under Bash 3.2" \
+  "dev/check-repo.sh services/bot-relay/tests/test-bot-relay.sh" dev/check-repo.sh services/bot-relay/tests/test-bot-relay.sh
 changed "orca/ and plugins/mstack together: both sets, and Bash 3.2 without orca/'s" \
   "dev/check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh" \
   "$MSTACK" orca/automations/bot-a/README.md plugins/mstack/y
@@ -223,13 +230,13 @@ changed "a shell script known by its shebang: Bash 3.2 too" \
   "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" .agents/skills/s/run
 UBUNTU_SHARDS=5 BASH32_SHARDS=3 MACOS_SHARDS=2
 for path in dev/run-all.sh .github/workflows/check.yml vscode-extensions/other/a newfolder/a; do
-  changed "$path: everything, and Bash 3.2 without orca/'s tests" "$ALL" "$MAC_ALL" orca/lib/lone.py "$path"
+  changed "$path: everything, and Bash 3.2 without orca/'s and the relay's tests" "$ALL" "$BASH32_ALL" orca/lib/lone.py "$path"
 done
 
 for event in push schedule workflow_dispatch; do
   check "a $event run: everything, and macOS without orca/'s tests" "$(outputs "$ALL" "" "$MAC_ALL")" "$("$REPO/dev/select-tests.sh" --event "$event")"
 done
-check "a pull request with no parent to diff: everything, and Bash 3.2 without orca/'s tests" "$(outputs "$ALL" "$MAC_ALL")" \
+check "a pull request with no parent to diff: everything, and Bash 3.2 without orca/'s and the relay's tests" "$(outputs "$ALL" "$BASH32_ALL")" \
   "$("$REPO/dev/select-tests.sh" --event pull_request 2> /dev/null)"
 unset UBUNTU_SHARDS BASH32_SHARDS MACOS_SHARDS
 changed "no change: dev/check-repo.sh, ubuntu only" dev/check-repo.sh ""
@@ -286,7 +293,7 @@ check "a pull request run reads the old name of a rename too" "$(outputs "$ORCA_
 # branch left origin/main.
 branch() { "$REPO/dev/select-tests.sh" --branch; }
 UBUNTU_SHARDS=5 BASH32_SHARDS=3
-check "--branch without origin/main: everything" "$(outputs "$ALL" "$MAC_ALL")" "$(branch 2> "$SANDBOX/err")"
+check "--branch without origin/main: everything" "$(outputs "$ALL" "$BASH32_ALL")" "$(branch 2> "$SANDBOX/err")"
 check "--branch without origin/main says why" yes "$(grep -q "no commit shared with origin/main" "$SANDBOX/err" && echo yes || echo no)"
 unset UBUNTU_SHARDS BASH32_SHARDS
 git -C "$REPO" switch -q -c work
