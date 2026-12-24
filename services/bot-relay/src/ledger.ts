@@ -1,6 +1,6 @@
 import { RelayError } from "./errors.ts";
 import type { Limits } from "./limits.ts";
-import type { CallResult, InboxMessage, InboxResult, ReplyResult, RequestResult, RequestState, SendResult } from "./results.ts";
+import type { BotsResult, CallResult, InboxMessage, InboxResult, ReplyResult, RequestResult, RequestState, SendResult } from "./results.ts";
 import type { Call, ReplyOutcome } from "./tools.ts";
 
 const HOUR_MS = 3_600_000;
@@ -68,6 +68,7 @@ export function contentOf(call: Call): string {
       return JSON.stringify([call.outcome, call.text]);
     case "read":
     case "read_request":
+    case "list_bots":
       return "";
   }
 }
@@ -82,6 +83,8 @@ export function apply(ledger: Ledger, bot: string, call: Call, contentHash: stri
       return readRequest(ledger, bot, call.messageId);
     case "reply":
       return reply(ledger, bot, call, contentHash);
+    case "list_bots":
+      return listOthers(ledger, bot);
   }
 }
 
@@ -138,11 +141,14 @@ function sent(request: Pick<RequestRow, "id" | "conversation_id" | "expires_at">
 }
 
 function checkRecipient({ sql }: Ledger, sender: string, recipient: string): void {
-  if (recipient === sender) throw new RelayError("invalid_arguments", "A bot cannot ask itself.");
+  if (recipient === sender) throw new RelayError("invalid_arguments", "A bot cannot ask itself. list_bots shows the bots you can ask.");
   const [bot] = sql.exec<{ disabled: number }>("SELECT disabled FROM bots WHERE name = ?", recipient).toArray();
-  if (bot === undefined) throw new RelayError("bot_not_found", "There is no bot with this name.");
+  if (bot === undefined) throw new RelayError("bot_not_found", "There is no bot with this name. list_bots shows the bots you can ask.");
   if (bot.disabled === 1) {
-    throw new RelayError("recipient_unavailable", "This bot is turned off. Do not retry; tell your owner if the request matters.");
+    throw new RelayError(
+      "recipient_unavailable",
+      "This bot is turned off. Do not retry; tell your owner if the request matters. list_bots shows the bots you can ask.",
+    );
   }
 }
 
@@ -275,6 +281,12 @@ function reply(ledger: Ledger, bot: string, call: Extract<Call, { tool: "reply" 
   sql.exec("UPDATE messages SET state = 'answered', due_at = NULL, purge_at = ? WHERE id = ?", now + limits.purgeMs, request.id);
   ledger.wake(request.sender);
   return result(id, false);
+}
+
+function listOthers({ sql }: Ledger, bot: string): BotsResult {
+  return {
+    bots: sql.exec<BotsResult["bots"][number]>("SELECT name, about FROM bots WHERE disabled = 0 AND name <> ? ORDER BY name", bot).toArray(),
+  };
 }
 
 function findRequest(sql: SqlStorage, id: string): RequestRow | undefined {

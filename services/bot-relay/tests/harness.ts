@@ -12,7 +12,7 @@ import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
 import type { AdminCommand, AdminResult, BotStatus, NewWake } from "../src/admin.ts";
-import type { InboxResult, ReplyResult, RequestResult, SendResult } from "../src/results.ts";
+import type { BotsResult, InboxResult, ReplyResult, RequestResult, SendResult } from "../src/results.ts";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -182,7 +182,7 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
     /** Registers a bot under a name of its own, without the time a bots.ts run takes. */
     addBot: async (t: Scope, wake: NewWake = polling(randomToken())): Promise<Bot> => {
       const bot = new Bot(url, `bot-${randomBytes(4).toString("hex")}`, `brk_${randomBytes(32).toString("base64url")}`);
-      await admin({ op: "add", bot: bot.name, keyHash: sha256(bot.key), wake });
+      await admin({ op: "add", bot: bot.name, about: "helps with tests", keyHash: sha256(bot.key), wake });
       // The relay outlives the test, and a bot left on would go on being woken.
       t.after(async () => void (await admin({ op: "disable", bot: bot.name })));
       return bot;
@@ -307,6 +307,10 @@ export class Bot {
 
   async reply(id: string, text = "answer", outcome = "done"): Promise<ReplyResult> {
     return (await this.#call("reply", { message_id: id, outcome, text })) as ReplyResult;
+  }
+
+  async listBots(): Promise<BotsResult> {
+    return (await this.#call("list_bots", {})) as BotsResult;
   }
 
   /** Expects a refusal and returns its code and message. */

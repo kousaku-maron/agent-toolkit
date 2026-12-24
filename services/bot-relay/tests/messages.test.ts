@@ -231,6 +231,7 @@ test("bad arguments are refused with what to fix", async (t) => {
     ["send", { ...send, request_key: "k".repeat(201) }, /at most 200 characters/],
     ["reply", { message_id: "x", outcome: "maybe", text: "hello" }, /one of: done, failed, declined/],
     ["read", [], /must be a JSON object/],
+    ["list_bots", { name: "x" }, /does not have\. It takes: none/],
   ];
   for (const [tool, args, message] of cases) {
     const refusal = await museBot.refused(tool, args);

@@ -12,10 +12,14 @@ const HELP = `Manages the bots of a bot-relay. Its files are in ~/.config/bot-re
 
   init <relay-url>                 Create the admin and encryption keys and print how to give them to the Worker.
                                    Existing keys stay as they are.
-  add <bot> webhook                Register a bot that a webhook wakes. Asks for the webhook's URL and bearer.
-  add <bot> polling [--interval <seconds>]
+  add <bot> webhook --about "<one line>"
+                                   Register a bot that a webhook wakes. Asks for the webhook's URL and bearer.
+  add <bot> polling --about "<one line>" [--interval <seconds>]
                                    Register a bot that checks a signal URL. The interval (default 60) is how often
                                    it looks; the relay waits at least twice as long before it wakes the bot again.
+                                   --about says what the bot is good at, in at most 200 characters. Every other bot
+                                   sees it and can send this bot requests.
+  set-about <bot> "<one line>"     Replace what the other bots see about the bot.
   rotate-key <bot>                 Replace the bot's key. The old one stops working at once.
   set-wake <bot> webhook           Replace the webhook. Asks for the URL and bearer.
   set-wake <bot> polling [--interval <seconds>]
@@ -51,6 +55,12 @@ async function main(argv: string[]): Promise<void> {
     case "add":
     case "set-wake":
       return register(command, rest);
+    case "set-about": {
+      const [name, about = ""] = only(rest, 2);
+      const bot = botName(name);
+      await callRelay({ op: "set-about", bot, about });
+      return print(`The other bots now see the new line about ${bot}.`);
+    }
     case "rotate-key":
       return rotateKey(botName(only(rest, 1)[0]));
     case "enable":
@@ -91,12 +101,13 @@ function relayUrl(address: string): string {
 }
 
 async function register(op: "add" | "set-wake", rest: string[]): Promise<void> {
-  const { positionals, interval } = wakeArguments(rest);
+  const { positionals, interval, about } = registerArguments(rest);
   const [name, mode] = only(positionals, 2);
   const bot = botName(name);
+  if (op === "set-wake" && about !== undefined) throw new CliError("--about goes with add. Use set-about for a bot that exists.");
 
   const config = readConfig();
-  const key = op === "add" ? new PendingFile(`${bot}.key`) : null;
+  const added = op === "add" ? { about: requiredAbout(about), key: new PendingFile(`${bot}.key`) } : null;
   const signalUrl = mode === "polling" ? new PendingFile(`${bot}.signal-url`, (token) => `${config.url}/signal/${token}`) : null;
   let wake: NewWake;
   if (signalUrl !== null) {
@@ -110,15 +121,15 @@ async function register(op: "add" | "set-wake", rest: string[]): Promise<void> {
   }
 
   const command: AdminCommand =
-    key === null
+    added === null
       ? { op: "set-wake", bot, wake }
-      : { op: "add", bot, keyHash: sha256(key.prepare(newBotKey)), wake };
+      : { op: "add", bot, about: added.about, keyHash: sha256(added.key.prepare(newBotKey)), wake };
   // The key comes last. A run that stops halfway leaves its .new file, so the next one repeats the same command.
-  await commit(command, signalUrl === null ? [key] : [signalUrl, key]);
+  await commit(command, [signalUrl, added?.key ?? null]);
   if (signalUrl === null) rmSync(join(DIR, `${bot}.signal-url`), { force: true });
 
   print(op === "add" ? `${bot} is registered.` : `${bot} is now woken by ${mode}.`);
-  if (key !== null) print(`Its key is in ${key.path}`);
+  if (added !== null) print(`Its key is in ${added.key.path}`);
   if (signalUrl !== null) print(`Its signal URL is in ${signalUrl.path}`);
 }
 
@@ -139,8 +150,9 @@ async function list(): Promise<void> {
     bot.last_wake === null ? "none yet" : `${bot.last_wake.result} (${bot.last_wake.at})`,
     String(bot.unread),
     String(bot.leased),
+    bot.about,
   ]);
-  printTable([["BOT", "ENABLED", "WAKE", "LAST WAKE", "UNREAD", "LEASED"], ...rows]);
+  printTable([["BOT", "ENABLED", "WAKE", "LAST WAKE", "UNREAD", "LEASED", "ABOUT"], ...rows]);
 }
 
 /**
@@ -274,17 +286,24 @@ function writePrivate(path: string, content: string): void {
   renameSync(temporary, path);
 }
 
-function wakeArguments(rest: string[]): { positionals: string[]; interval: number | undefined } {
+function registerArguments(rest: string[]): { positionals: string[]; interval: number | undefined; about: string | undefined } {
   let parsed;
   try {
-    parsed = parseArgs({ args: rest, allowPositionals: true, options: { interval: { type: "string" } } });
+    parsed = parseArgs({ args: rest, allowPositionals: true, options: { interval: { type: "string" }, about: { type: "string" } } });
   } catch {
     // Node's own message repeats the argument.
     throw new CliError("One of the options is not known or has no value. Run with --help to see the options.");
   }
-  const { interval } = parsed.values;
+  const { interval, about } = parsed.values;
   if (interval !== undefined && !/^[1-9][0-9]{0,4}$/.test(interval)) throw new CliError("--interval must be a number of seconds, at most a day.");
-  return { positionals: parsed.positionals, interval: interval === undefined ? undefined : Number(interval) };
+  return { positionals: parsed.positionals, interval: interval === undefined ? undefined : Number(interval), about };
+}
+
+function requiredAbout(about: string | undefined): string {
+  if (about === undefined) {
+    throw new CliError('Add --about "<one line>" that says what the bot is good at. The other bots read it to choose whom to ask.');
+  }
+  return about;
 }
 
 function refuseSecrets(args: string[]): void {

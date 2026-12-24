@@ -7,7 +7,8 @@ export type NewWake =
   | { mode: "polling"; intervalSeconds: number; signalHash: string };
 
 export type AdminCommand =
-  | { op: "add"; bot: string; keyHash: string; wake: NewWake }
+  | { op: "add"; bot: string; about: string; keyHash: string; wake: NewWake }
+  | { op: "set-about"; bot: string; about: string }
   | { op: "rotate-key"; bot: string; keyHash: string }
   | { op: "set-wake"; bot: string; wake: NewWake }
   | { op: "enable" | "disable"; bot: string }
@@ -21,6 +22,7 @@ export type BotStatus = {
   last_accepted_at: string | null;
   unread: number;
   leased: number;
+  about: string;
 };
 export type AdminResult = { bots: BotStatus[] } | { done: true };
 
@@ -28,6 +30,7 @@ const BOT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const MAX_INTERVAL_SECONDS = 86_400;
 const MAX_BEARER_LENGTH = 4096;
+const MAX_ABOUT_LENGTH = 200;
 
 export function parseAdminCommand(input: unknown): AdminCommand {
   const command = fields(input);
@@ -36,9 +39,12 @@ export function parseAdminCommand(input: unknown): AdminCommand {
       return {
         op: "add",
         bot: newBotName(command.bot),
+        about: aboutLine(command.about),
         keyHash: hash(command.keyHash),
         wake: parseWake(command.wake),
       };
+    case "set-about":
+      return { op: "set-about", bot: botName(command.bot), about: aboutLine(command.about) };
     case "rotate-key":
       return { op: "rotate-key", bot: botName(command.bot), keyHash: hash(command.keyHash) };
     case "set-wake":
@@ -95,6 +101,14 @@ function newBotName(input: unknown): string {
   const name = botName(input);
   if (name === "relay") throw invalid("The name relay is taken: it is the sender of notices.");
   return name;
+}
+
+function aboutLine(input: unknown): string {
+  const line = typeof input === "string" ? input.trim() : "";
+  if (line === "" || [...line].length > MAX_ABOUT_LENGTH || /[\p{Cc}\u2028\u2029]/u.test(line)) {
+    throw invalid(`A bot needs one line about what it is good at: 1 to ${MAX_ABOUT_LENGTH} characters, without line breaks.`);
+  }
+  return line;
 }
 
 function hash(input: unknown): string {

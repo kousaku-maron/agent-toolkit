@@ -8,8 +8,8 @@ import { connect } from "./mcp-client.ts";
 // Everything here goes the way the owner and the two bots go: bots.ts registers them, Orca speaks MCP, Muse /v1.
 const relay = await startRelay({ after });
 const orca = await FakeOrca.start({ after });
-await relay.owner.bots(["add", "orca", "webhook"], `${orca.origin}${orca.path}/${orca.bearer}\n`);
-await relay.owner.bots(["add", "muse", "polling"]);
+await relay.owner.bots(["add", "orca", "webhook", "--about", "knows the pull requests"], `${orca.origin}${orca.path}/${orca.bearer}\n`);
+await relay.owner.bots(["add", "muse", "polling", "--about", "knows the calendar"]);
 const orcaBot = relay.bot("orca");
 const museBot = relay.bot("muse");
 const muse = new FakeMuse(relay.owner.secret("muse.signal-url"));

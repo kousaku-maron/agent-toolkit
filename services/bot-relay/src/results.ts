@@ -28,4 +28,5 @@ export type RequestResult = {
   };
   reply: { message_id: string; outcome: string; sent_at: string; text: string | null } | null;
 };
-export type CallResult = SendResult | InboxResult | RequestResult | ReplyResult;
+export type BotsResult = { bots: { name: string; about: string }[] };
+export type CallResult = SendResult | InboxResult | RequestResult | ReplyResult | BotsResult;

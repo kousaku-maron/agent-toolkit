@@ -5,6 +5,7 @@
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS bots (
   name TEXT PRIMARY KEY,
+  about TEXT NOT NULL,
   key_hash TEXT NOT NULL UNIQUE,
   disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),
   wake TEXT NOT NULL,

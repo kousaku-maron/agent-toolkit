@@ -8,7 +8,8 @@ export type Call =
   | { tool: "send"; to: string; text: string; requestKey: string; conversationId: string | null }
   | { tool: "read" }
   | { tool: "read_request"; messageId: string }
-  | { tool: "reply"; messageId: string; outcome: ReplyOutcome; text: string };
+  | { tool: "reply"; messageId: string; outcome: ReplyOutcome; text: string }
+  | { tool: "list_bots" };
 
 type Property = {
   type: "string";
@@ -67,7 +68,7 @@ const TEXT = {
   minLength: 1,
 } as const satisfies Property;
 
-/** The three tools, as MCP lists them and as both MCP and /v1 parse them. */
+/** The tools, as MCP lists them and as both MCP and /v1 parse them. */
 export const TOOLS: readonly Tool[] = [
   defineTool({
     name: "send",
@@ -77,7 +78,7 @@ export const TOOLS: readonly Tool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        to: { type: "string", description: "The name of the bot to ask.", minLength: 1 },
+        to: { type: "string", description: "The name of the bot to ask. list_bots shows the names.", minLength: 1 },
         text: TEXT,
         request_key: {
           type: "string",
@@ -138,6 +139,12 @@ export const TOOLS: readonly Tool[] = [
     },
     annotations: { title: "Answer a request", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, ({ message_id, outcome, text }) => ({ tool: "reply", messageId: message_id, outcome, text })),
+  defineTool({
+    name: "list_bots",
+    description: "List the bots you can ask with send, each with one line about what it is good at. That changes nothing.",
+    inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
+    annotations: { title: "List the bots you can ask", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, () => ({ tool: "list_bots" })),
 ];
 
 export function findTool(name: unknown): Tool | undefined {
@@ -159,7 +166,7 @@ function checkArguments({ name, inputSchema }: Description<Schema>, input: unkno
     const property = Object.hasOwn(properties, field) ? properties[field] : undefined;
     // A misspelt conversation_id that was ignored would silently start a new conversation.
     if (property === undefined) {
-      throw invalid(`${name} got an argument it does not have. It takes: ${Object.keys(properties).join(", ")}.`);
+      throw invalid(`${name} got an argument it does not have. It takes: ${Object.keys(properties).join(", ") || "none"}.`);
     }
     args[field] = checkValue(field, property, value);
   }

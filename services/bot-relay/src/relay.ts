@@ -12,6 +12,7 @@ import {
   recordWake,
   requestWake,
   rotateKey,
+  setAbout,
   setDisabled,
   setWake,
   takeDueWakes,
@@ -75,7 +76,7 @@ export class Relay extends DurableObject<Env> {
     if ("wake" in command) {
       const wake = await this.#prepareWake(command.bot, command.wake);
       return this.#operate((ledger) => {
-        if (command.op === "add") addBot(ledger.sql, command.bot, command.keyHash, wake);
+        if (command.op === "add") addBot(ledger.sql, command.bot, command.about, command.keyHash, wake);
         else setWake(ledger.sql, command.bot, wake);
         wakeIfUnread(ledger, command.bot);
         return { done: true };
@@ -84,6 +85,9 @@ export class Relay extends DurableObject<Env> {
     return this.#operate((ledger) => {
       const { sql } = ledger;
       switch (command.op) {
+        case "set-about":
+          setAbout(sql, command.bot, command.about);
+          break;
         case "rotate-key":
           rotateKey(sql, command.bot, command.keyHash);
           break;

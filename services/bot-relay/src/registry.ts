@@ -20,21 +20,31 @@ export function findSignal(sql: SqlStorage, signalHash: string): string | undefi
     .toArray()[0]?.signal_version;
 }
 
-export function addBot(sql: SqlStorage, bot: string, keyHash: string, wake: PreparedWake): void {
+export function addBot(sql: SqlStorage, bot: string, about: string, keyHash: string, wake: PreparedWake): void {
   const [existing] = sql.exec<{ key_hash: string }>("SELECT key_hash FROM bots WHERE name = ?", bot).toArray();
   if (existing === undefined) {
     sql.exec(
-      "INSERT INTO bots (name, key_hash, wake, signal_hash, signal_version) VALUES (?, ?, ?, ?, ?)",
+      "INSERT INTO bots (name, about, key_hash, wake, signal_hash, signal_version) VALUES (?, ?, ?, ?, ?, ?)",
       bot,
+      about,
       keyHash,
       ...wakeColumns(wake),
     );
   } else if (existing.key_hash === keyHash) {
     // The same key means the same command again: its first answer was lost on the way.
+    setAbout(sql, bot, about);
     setWake(sql, bot, wake);
   } else {
-    throw new RelayError("bot_exists", `There is already a bot named ${bot}. Use rotate-key to change its key, or set-wake to change how it is woken.`);
+    throw new RelayError(
+      "bot_exists",
+      `There is already a bot named ${bot}. Use rotate-key to change its key, set-wake to change how it is woken, or set-about to change what the other bots see about it.`,
+    );
   }
+}
+
+export function setAbout(sql: SqlStorage, bot: string, about: string): void {
+  checkBot(sql, bot);
+  sql.exec("UPDATE bots SET about = ? WHERE name = ?", about, bot);
 }
 
 export function rotateKey(sql: SqlStorage, bot: string, keyHash: string): void {
@@ -74,12 +84,13 @@ export function listBots(sql: SqlStorage): BotStatus[] {
     last_accepted_at: number | null;
     unread: number;
     leased: number;
+    about: string;
   };
   return sql
     .exec<Row>(
       `SELECT name, disabled, json_extract(wake, '$.mode') AS mode, last_wake_result, last_wake_at, last_accepted_at,
          (SELECT COUNT(*) FROM messages WHERE state = 'unread' AND recipient = name) AS unread,
-         (SELECT COUNT(*) FROM messages WHERE state = 'leased' AND recipient = name) AS leased
+         (SELECT COUNT(*) FROM messages WHERE state = 'leased' AND recipient = name) AS leased, about
        FROM bots ORDER BY name`,
     )
     .toArray()
@@ -94,6 +105,7 @@ export function listBots(sql: SqlStorage): BotStatus[] {
       last_accepted_at: row.last_accepted_at === null ? null : new Date(row.last_accepted_at).toISOString(),
       unread: row.unread,
       leased: row.leased,
+      about: row.about,
     }));
 }
 
