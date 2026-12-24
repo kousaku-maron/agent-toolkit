@@ -11,6 +11,8 @@ Like Moody Blues replaying a scene to uncover what went wrong, it verifies a PR'
 - A precheck (no LLM) checks that enabled `pstack` skills exist for the resolved Coding Agent, then runs one GitHub GraphQL call on a schedule to inspect open PRs you authored in the configured repositories.
 - On its first run (when `seen.json` does not exist), the precheck records every open PR's current `head_sha` as a baseline and wakes no one. Only new PRs or new commits (`head_sha` changes) start verification after that.
 - PRs are filtered by baseline `seen.json`, `exclude`, `require_ci_green`, optional `path_globs`, and whether an artifact already exists for the PR's current `head_sha`.
+- PRs stacked on each other are verified from the bottom up. PRs that are not in one stack are verified at the same time. See [Which PR is verified next](#which-pr-is-verified-next).
+- When a new head only took in the base branch and the PR's own diff is the same byte for byte, the precheck carries the previous result over, with no worker. See [Carrying a result over](#carrying-a-result-over).
 - Each matching PR is verified in a separate read-only worker context using the enabled `pstack` verification skills (`interrogate`, `blast-radius`, `thermos`).
 - Workers never edit files, commit, push, comment on PRs, submit reviews, change labels, or close/merge PRs.
 - Results are stored as immutable `1 PR x 1 SHA = 1 JSON` files under `artifacts_dir` (default `state/verifications/`). A new commit (`head_sha`) triggers a fresh verification automatically. The first review runs in `full` mode, and subsequent commits run in `incremental` mode against the latest verified artifact SHA when that commit is still an ancestor.
@@ -47,7 +49,7 @@ Edit `<bot home>/config/automations/moody-blues.yaml`.
 | `exclude.drafts` | `"false"` | `"true"` skips draft PRs |
 | `checks` | `interrogate: true`, others `false` | Skill toggles (`interrogate`, `blast_radius`, `thermos`). At least one must be `true`. If `checks` is present in the YAML, omitted keys default to `false` |
 | `require_ci_green` | `true` | Verify only PRs whose latest commit checks all passed |
-| `max_parallel_workers` | `1` | Maximum concurrent verification workers (`>= 1`) |
+| `max_parallel_workers` | `4` | Verification workers running at once (`>= 1`), as a safety valve. See [Which PR is verified next](#which-pr-is-verified-next) |
 | `state_dir` | `state/moody-blues` | State directory relative to the bot home |
 | `artifacts_dir` | `state/verifications` | Directory for immutable verification JSON files, relative to the bot home |
 | `publish_pr_artifact` | `false` | When `true`, `state.py write-artifact` publishes a Markdown `verification-report` to GitHub Pull Request Artifacts via `gh api` |
@@ -88,6 +90,45 @@ worker_models:
 
 Resolution follows `orca/lib/worker_model.py` (`config/automations/moody-blues.yaml` -> `<bot home>/config/worker-models.yaml` -> `<bots_root>/_orca/worker-models.yaml` -> agent default). When `<bot home>/bot.json` is missing and `--agent` is not passed, `worker_model` and `worker_start_args` are omitted.
 
+## Which PR is verified next
+
+Two separate questions decide when a PR gets its worker. `state.py show` prints the answer for each PR under `heads`, in `waiting`, as of the last precheck.
+
+**May it start?** This depends only on the PR and on the PRs of its stack. PR B is stacked on PR A when A's head branch is B's base branch, in one repository. A verification of B is out of date as soon as A changes, because the change comes up into B. So a PR waits while a PR below it, at any depth, is expected to change without a person. Six hours in a row on the same head are the most it waits:
+
+| State of the lower PR | The upper PR |
+|---|---|
+| Its checks run, or its head is new and has had no check for less than 10 minutes | Waits |
+| It is being verified, or is itself next | Waits |
+| crazy-diamond has not looked at its new head yet, has findings, a comment, a conflict, or a failed check to handle, or is fixing it | Waits |
+| Its checks still run, and crazy-diamond would fix a failure | Waits |
+| It is verified, and only the owner's answer is left | Goes ahead |
+| Its checks failed and nobody fixes them, or it has no checks | Goes ahead |
+| `exclude` matches it (a draft with `drafts: "true"`, too), `path_globs` does not, or it is in the baseline | Goes ahead |
+| crazy-diamond holds it, is at its round limit, or excludes it | Goes ahead |
+| It is merged, closed, somebody else's, in another repository, or not among the 20 PRs of the search | Goes ahead |
+| Any state that waits, after 6 hours in a row on the same head | Goes ahead |
+
+moody-blues reads the crazy-diamond states from `state.py outlook` of a [crazy-diamond](../crazy-diamond/README.md) on the same bot. Without one, or when it is off or does not answer, it goes on without them. Single PRs, separate stacks, and PRs on the same base branch never wait for each other. Neither do PRs stacked on each other in a circle, and a PR from a fork counts as below nothing.
+
+**Is there a free slot?** `max_parallel_workers` is only a safety valve for the computer and the usage quota, never a way to put PRs in order. A PR that may start and finds no free slot stays in line. The next precheck after a worker ends starts the PR that has waited longest, and does not wait for the other workers. One PR never has two workers.
+
+### A worker that ends without a result
+
+The precheck asks Orca every 5 minutes about each worker that `workers.json` says runs. When the worker ended and nobody ran `state.py done` for it within 10 minutes, the slot is free again and the PR goes to the back of the line. The same happens to a PR whose agent died before it recorded a dispatch, after 15 minutes, and to a worker Orca could say nothing about for 6 hours. A saved artifact frees the slot at once. A worker that Orca says is alive keeps its slot, however long it runs; stop it with `orca orchestration worker-stop`. A head whose workers failed twice waits 30 minutes before the third try, and 30 minutes more before each further one.
+
+Each start has its own `run` id. A worker's first step is `state.py started` with that id. When it fails, the PR has another worker, and this one writes nothing. `write-artifact --run` refuses a run that is no longer the PR's worker.
+
+### Carrying a result over
+
+A PR that takes in its base branch gets a new head with nothing new to verify. The precheck saves the artifact for that head itself, without a worker and without a slot, when all of this holds:
+
+- The previous artifact has a `base_sha`, and its `target_sha` is an ancestor of the new head.
+- The PR's own diff (`<base>...<head>`, from GitHub) is the same byte for byte at both heads, line numbers included, and names as many files as the PR has.
+- For every finding that may still be wrong at the previous head, also one of an older run that no later run saw solved, the newest decision in crazy-diamond's records declines it or asks the owner about it. `fixed` is no such decision, because only a verification can tell. A decision on a suggestion does not cover the same finding raised as `blocking`. Without crazy-diamond, a PR with such findings is never carried over.
+
+In every other case, also when GitHub does not answer, a worker verifies the head. `needs_worker` in `heads.json` says why. The artifact is the one a worker writes for a clean base-branch merge (`"skills_run": []`), with every earlier finding as `not_checked`, and it is published the same way. One run spends at most 15 seconds on comparing and goes on in the next one.
+
 ## Verification artifacts
 
 Each completed verification writes one immutable file:
@@ -105,6 +146,7 @@ Each completed verification writes one immutable file:
   "pr_number": 42,
   "pr_title": "Sign in with an account of another service",
   "target_sha": "abc1234",
+  "base_sha": "9876543",
   "created_at": "2026-12-21T10:00:00Z",
   "review_mode": "incremental",
   "previous_sha": "0123456",
@@ -177,6 +219,8 @@ Each completed verification writes one immutable file:
 | `findings[].title` | The heading instead of `summary`. Only for an earlier finding whose `summary` is over the limit; saved for every finding | 50 | `failure_path` |
 | `findings[].decision_ids` | Ids of `spec.decisions` the finding comes from, the closest first; may be `[]` | | |
 
+`write-artifact` adds `base_sha`, the base commit that `state.py next` gave the worker of `--run`, and refuses it in the input. Without `--run`, as after a verification by hand, it is `null`.
+
 ### Finding numbers
 
 `write-artifact` sets `findings[].id`, so the input has no `id`. The number belongs to the PR, not to one run: `orca/lib/verification_artifacts.py` walks the PR's saved artifacts from the oldest and gives each finding it has not seen the next number. A finding is the same one when its `skill`, `file`, and `summary` are the same. A number is never given to another finding, and crazy-diamond counts the same way, so finding 2 is the same finding in both reports, however many times the PR is verified. A finding an earlier artifact already has may keep a `summary` over the limit, because other words would make it a new finding. The new artifact's `created_at` is always after the newest saved one, so no number changes later. One artifact cannot hold the same finding twice.
@@ -212,7 +256,7 @@ When `precheck.py` selects a PR, it inspects `artifacts_dir` for the latest vali
 - If a previous artifact exists, `pending.json` sets `"review_mode": "incremental"` and `"previous_sha": "<prev_target_sha>"`.
   - If `previous_sha` is missing locally or is not an ancestor of `head_sha` (rebase, force-push, or shallow clone), the worker falls back to `full` verification and records `"review_mode": "full"` and `"previous_sha": null`.
   - When `previous_sha` is an ancestor of `head_sha`, the worker excludes unrelated upstream changes from base-branch merges by intersecting `<previous_sha>..<head_sha>` with the PR's own changed files (`git diff --name-only <base_sha>...<head_sha>`) and inspecting non-merge diffs (`git log --no-merges -p <previous_sha>..<head_sha> -- <pr_files>`).
-  - If the update is only a clean base-branch merge with no meaningful new PR-side diff, the worker skips running skills and writes `"skills_run": []`, `"verdict": "pass"`, `"findings": []`, `"review_mode": "incremental"`, and `"previous_sha": "<previous_sha>"`.
+  - If the update is only a clean base-branch merge with no meaningful new PR-side diff, the worker skips running skills and writes `"skills_run": []`, `"verdict": "pass"`, `"findings": []`, `"review_mode": "incremental"`, and `"previous_sha": "<previous_sha>"`. It does not skip while nobody has decided on a finding of the previous artifact; it checks that finding again.
 - In `incremental` mode, `write-artifact` copies `spec` and `production_impact` from the artifact of `previous_sha` when the input leaves them out, so the worker writes them only when they changed. With `"skills_run": []` it copies `checked`, `unchecked`, and `before_release` too, so the report of a base-branch merge keeps the spec. When the previous artifact lacks such a field or holds one that today's checks refuse, it exits `1` and says which keys to write.
 
 `review_mode` and `previous_sha` are optional fields on `schema_version: 1` artifacts. When both are omitted from `write-artifact` input and CLI flags, both keys are omitted from the saved JSON to stay compatible with `crazy-diamond`.
@@ -266,8 +310,8 @@ When `state/moody-blues/seen.json` does not exist, the first run records every o
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Found PRs to verify and wrote `state/moody-blues/pending.json` (with `--dry-run`, PRs would be selected) |
-| 1 | Nothing to do, busy, or baseline recorded |
+| 0 | Found PRs to verify and a free slot, and wrote `state/moody-blues/pending.json` (with `--dry-run`, PRs would be selected) |
+| 1 | Nothing to do, no free slot, busy (`pending.json` is younger than 15 minutes), or baseline recorded |
 | 2 | Usage error |
 | 10 | Config error, invalid `seen.json`, or repository not found / inaccessible |
 | 11 | `gh` is not logged in |
@@ -279,17 +323,20 @@ When `precheck.py` exits `10` or above, the reason is recorded in `state/moody-b
 
 ```bash
 cd ~/.orca/bots/<bot>
-python3 scripts/moody-blues/state.py --home . claim
-python3 scripts/moody-blues/state.py --home . finish
+python3 scripts/moody-blues/state.py --home . next
+python3 scripts/moody-blues/state.py --home . started <OWNER/REPO#N> --run <run> --dispatch <id> [--item <N>]
+python3 scripts/moody-blues/state.py --home . done <OWNER/REPO#N> --run <run>
 python3 scripts/moody-blues/state.py --home . ack-stop
 python3 scripts/moody-blues/state.py --home . unreported-stop
 python3 scripts/moody-blues/state.py --home . ack-missing-skills
 python3 scripts/moody-blues/state.py --home . show
-python3 scripts/moody-blues/state.py --home . write-artifact [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
+python3 scripts/moody-blues/state.py --home . write-artifact [--run R] [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
 python3 scripts/moody-blues/state.py --home . list-artifacts [--repo OWNER/REPO] [--pr NUMBER]
 python3 scripts/moody-blues/state.py --home . earlier-findings <OWNER/REPO> <PR_NUMBER>
 python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUMBER> <SHA>
 ```
+
+`next` marks the first PR of `pending.json` running in `workers.json` and prints what its worker needs, or exits `1` when no PR is left or no slot is free. `started` records the worker's dispatch, and `done` deletes the record. Both exit `1` and change nothing when `<run>` is no longer the PR's worker.
 
 `write-artifact` reads JSON from `--input-file` or stdin, normalizes and writes it atomically, and prints the final artifact JSON. It exits `0` on success, `3` if the artifact already exists, `1` on validation/path/IO error, and `2` on usage error.
 

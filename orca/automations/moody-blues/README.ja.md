@@ -11,6 +11,8 @@
 - precheck（LLM を使わない）が、解決された Coding Agent の環境に有効な `pstack` スキルが実在することを確認したうえで、定期的に GitHub の GraphQL を 1 回呼び、設定したリポジトリにある自分の open な PR を取得する。
 - 初回実行時（`seen.json` がないとき）は、現在 open な全 PR の `head_sha` を baseline として記録し、誰も起こさない。以降は新規 PR と新しいコミット（`head_sha` の変化）だけが検証対象になる。
 - baseline の `seen.json`、`exclude`、`require_ci_green`、任意の `path_globs`、および現在の `head_sha` の証跡ファイルがすでにあるかどうかで対象を絞る。
+- 積み重なった PR は下から順に検証する。同じスタックにない PR は並行して検証する。[次に検証する PR](#次に検証する-pr) を見る。
+- 新しい head がベースブランチを取り込んだだけで、PR 自身の差分が 1 バイトも変わっていなければ、precheck が worker なしで前回の結果を引き継ぐ。[結果の引き継ぎ](#結果の引き継ぎ) を見る。
 - 対象になった PR を、有効にした `pstack` の検証スキル（`interrogate`、`blast-radius`、`thermos`）を使って別コンテキストの読み取り専用ワーカーで検証する。
 - ワーカーはファイル編集、コミット、push、PR コメント、レビュー送信、ラベル変更、close/merge を一切しない。
 - 結果は `artifacts_dir`（既定 `state/verifications/`）に不変な `1 PR x 1 SHA = 1 JSON` ファイルとして残る。新しいコミット（`head_sha`）が積まれると、自動で再検証の対象になる。初回は `full` モードで全体検証し、2 回目以降のコミットは直近の検証済み証跡 SHA が祖先であれば `incremental` モードで差分検証する。
@@ -47,7 +49,7 @@ orca/automations/moody-blues/install.sh ~/.orca/bots/<bot> --bot "<ボットの�
 | `exclude.drafts` | `"false"` | `"true"` にすると draft PR を除外する |
 | `checks` | `interrogate: true`、ほか `false` | 有効にするスキル（`interrogate`、`blast_radius`、`thermos`）。最低 1 つは `true` が必須。`checks` を書いた場合は省略したキーを `false` とみなす |
 | `require_ci_green` | `true` | 最新コミットのチェックがすべて通った PR だけを検証する |
-| `max_parallel_workers` | `1` | 同時に動かす検証ワーカー数（`1` 以上） |
+| `max_parallel_workers` | `4` | 同時に動かす検証ワーカー数（`1` 以上）。安全弁。[次に検証する PR](#次に検証する-pr) を見る |
 | `state_dir` | `state/moody-blues` | ボットホームからの相対パスでの状態ディレクトリ |
 | `artifacts_dir` | `state/verifications` | ボットホームからの相対パスでの不変証跡 JSON 保存先 |
 | `publish_pr_artifact` | `false` | `true` にすると、`state.py write-artifact` が Markdown の `verification-report` を `gh api` で GitHub Pull Request Artifacts に公開する |
@@ -88,6 +90,45 @@ worker_models:
 
 解決順は `orca/lib/worker_model.py` に従う（`config/automations/moody-blues.yaml` → `<bot home>/config/worker-models.yaml` → `<bots_root>/_orca/worker-models.yaml` → agent 既定）。`<bot home>/bot.json` がなく `--agent` も渡さないときは `worker_model` と `worker_start_args` を省く。
 
+## 次に検証する PR
+
+PR に worker が付く時期は、2 つの別々の判断で決まる。`state.py show` は、直近の precheck の時点での PR ごとの答えを、`heads` の `waiting` に出す。
+
+**始めてよいか。** その PR と、同じスタックの PR の状態だけで決まる。同じリポジトリで、PR A の head ブランチが PR B のベースブランチなら、B は A の上に積まれている。A が変わると、その変更は B にも取り込まれるので、B の検証は古くなる。そこで、下の PR（何段下でも）が人を待たずにこれから変わる見込みの間は、上の PR を待たせる。待つのは、下の PR の head が同じまま続けて 6 時間まで。
+
+| 下の PR の状態 | 上の PR |
+|---|---|
+| CI が実行中。または、新しい head にまだ CI が 1 つもなく、見つけてから 10 分以内 | 待つ |
+| 検証中。または、これから検証される | 待つ |
+| crazy-diamond が、新しい head をまだ見ていないか、指摘、コメント、コンフリクト、CI の失敗をこれから扱うか、直している最中 | 待つ |
+| CI が実行中で、失敗すれば crazy-diamond が直す | 待つ |
+| 検証済みで、残っているのがオーナーの答えだけ | 進む |
+| CI が失敗していて、誰も直さない。または、CI がない | 進む |
+| `exclude` に当たる（`drafts: "true"` のときの draft も）、`path_globs` に合わない、または baseline にある | 進む |
+| crazy-diamond で hold 中、ラウンド上限に達した、または除外されている | 進む |
+| マージ済み、閉じている、ほかの人の PR、別のリポジトリ、または検索で返る 20 件に入っていない | 進む |
+| 待つはずの状態が、head が同じまま続けて 6 時間を過ぎた | 進む |
+
+crazy-diamond の状態は、同じボットにある [crazy-diamond](../crazy-diamond/README.ja.md) の `state.py outlook` から読む。crazy-diamond がないか、止まっているか、答えないときは、それなしで進む。単独の PR、別々のスタック、同じベースブランチから分かれた PR は、互いに待たない。輪になって積まれた PR も互いに待たない。fork からの PR は、どの PR の下にもないものとして扱う。
+
+**枠が空いているか。** `max_parallel_workers` は、PC の負荷と利用枠を守る安全弁で、順番を決めるものではない。始めてよいのに枠がない PR は、列に残る。worker が 1 つ終われば、ほかの worker を待たずに、次の precheck がいちばん長く待った PR を始める。1 つの PR に worker が 2 つ付くことはない。
+
+### 結果を出さずに終わった worker
+
+`workers.json` で動いていることになっている worker について、precheck は 5 分ごとに Orca に聞く。worker が終わっていて、10 分たっても誰も `state.py done` を実行していなければ、枠を空け、その PR を列の最後に戻す。dispatch を記録する前にエージェントが落ちた PR は 15 分後に、Orca が何も答えない worker は 6 時間後に、同じように戻す。証跡が保存されていれば、枠はすぐ空く。Orca が動いていると答える worker は、どれだけ長く動いていても枠を持ち続ける。止めるには `orca orchestration worker-stop` を使う。同じ head で worker が 2 回失敗すると、3 回目は 30 分待ってから始める。そのあとも、失敗するたびに 30 分ずつ長く待つ。
+
+worker を始めるたびに、別の `run` の id が付く。worker は最初に、その id で `state.py started` を実行する。失敗したら、その PR には別の worker がいるので、何も書かない。`write-artifact --run` も、もうその PR の worker でない `run` を拒否する。
+
+### 結果の引き継ぎ
+
+ベースブランチを取り込んだ PR は、head は新しくなるが、新しく検証するものはない。次のすべてを満たすとき、precheck がその head の証跡を自分で保存する。worker も枠も使わない。
+
+- 前回の証跡に `base_sha` があり、その `target_sha` が新しい head の祖先である。
+- PR 自身の差分（GitHub の `<base>...<head>`）が、2 つの head で 1 バイトも違わない。行番号も含む。差分のファイル数は、PR のファイル数と同じである。
+- 前回の head でまだ残っているかもしれない指摘のすべてについて、crazy-diamond の記録にある最新の判断が、見送りか、オーナーへの質問である。古い回の指摘で、その後どの回も解決を確かめていないものも含む。`fixed`（直した）は、検証しないと分からないので、判断に数えない。提案への判断は、同じ指摘が `blocking` で挙がったときには使わない。crazy-diamond がなければ、こうした指摘のある PR は引き継がない。
+
+それ以外は、GitHub が答えないときも含めて、worker がその head を検証する。理由は `heads.json` の `needs_worker` に残る。保存する証跡は、クリーンなベースブランチマージのときに worker が書くもの（`"skills_run": []`）と同じで、過去の指摘はすべて `not_checked` になる。公開の仕方も同じ。1 回の実行で比べるのは 15 秒までで、残りは次の実行に回す。
+
 ## 検証証跡（Artifacts）
 
 完了した検証ごとに、次の不変ファイルを 1 つ書く。
@@ -105,6 +146,7 @@ worker_models:
   "pr_number": 42,
   "pr_title": "Sign in with an account of another service",
   "target_sha": "abc1234",
+  "base_sha": "9876543",
   "created_at": "2026-12-21T10:00:00Z",
   "review_mode": "incremental",
   "previous_sha": "0123456",
@@ -177,6 +219,8 @@ worker_models:
 | `findings[].title` | `summary` の代わりに見出しになる。書くのは、`summary` が上限を超える過去の指摘だけ。保存はどの指摘にもする | 50 | `failure_path` |
 | `findings[].decision_ids` | 指摘のもとになった `spec.decisions` の `id`。最も近いものを先に書く。`[]` でもよい | | |
 
+`write-artifact` は `base_sha` を足す。`state.py next` が `--run` の worker に渡したベースのコミットで、入力に書くと拒否する。手で検証したときのように `--run` がなければ `null` になる。
+
 ### 指摘の番号
 
 `findings[].id` は `write-artifact` が付けるので、入力には書かない。番号は 1 回の検証ではなく PR に付く。`orca/lib/verification_artifacts.py` が、その PR の保存済みの証跡を古い順に見て、初めて出てきた指摘に次の番号を付ける。`skill`、`file`、`summary` が同じなら、同じ指摘とみなす。一度使った番号を別の指摘に付けることはない。crazy-diamond も同じ数え方をするので、何回検証しても、指摘2 は 2 つのレポートで同じ指摘を指す。前の証跡にもある指摘は、`summary` が上限を超えていてもよい。言葉を変えると、新しい指摘になってしまうため。新しい証跡の `created_at` は、必ず保存済みの最新の証跡より後にする。番号が後から変わらないようにするため。1 つの証跡に、同じ指摘を 2 回入れることはできない。
@@ -212,7 +256,7 @@ worker_models:
 - 過去の証跡がある場合、`pending.json` に `"review_mode": "incremental"` と `"previous_sha": "<prev_target_sha>"` を出力する。
   - rebase・force-push・shallow clone などで `previous_sha` がローカルにない、または `head_sha` の祖先ではない場合、ワーカーは `full` 検証へ安全にフォールバックし、`"review_mode": "full"` と `"previous_sha": null` で保存する。
   - `previous_sha` が `head_sha` の祖先である場合、ベースブランチのマージで混入した無関係な上流変更を除外するため、`<previous_sha>..<head_sha>` と PR 自身の変更ファイル（`git diff --name-only <base_sha>...<head_sha>`）の積集合を取り、非マージコミットの差分（例: `git log --no-merges -p <previous_sha>..<head_sha> -- <pr_files>`）を確認する。
-  - 更新がクリーンなベースブランチマージのみで新しい PR 側の差分が実質ない場合、スキルの実行をスキップして `"skills_run": []`・`"verdict": "pass"`・`"findings": []`・`"review_mode": "incremental"`・`"previous_sha": "<previous_sha>"` で保存する。
+  - 更新がクリーンなベースブランチマージのみで新しい PR 側の差分が実質ない場合、スキルの実行をスキップして `"skills_run": []`・`"verdict": "pass"`・`"findings": []`・`"review_mode": "incremental"`・`"previous_sha": "<previous_sha>"` で保存する。ただし、前回の証跡に、まだ誰も判断していない指摘があるときはスキップせず、その指摘をもう一度確かめる。
 - `incremental` では、入力に `spec` か `production_impact` がなければ、`write-artifact` が `previous_sha` の証跡から写す。worker が書くのは、変わったときだけでよい。`"skills_run": []` のときは `checked`、`unchecked`、`before_release` も写すので、ベースブランチのマージだけのレポートでも仕様が消えない。前回の証跡にその欄がないか、今の検査を通らない値なら、終了コード `1` で、どのキーを書けばよいかを伝える。
 
 `review_mode` と `previous_sha` は `schema_version: 1` 証跡の任意フィールドである。入力 JSON と CLI フラグの両方で省略すると保存 JSON からも両キーを省略し、`crazy-diamond` との互換性を保つ。
@@ -267,7 +311,7 @@ python3 scripts/moody-blues/precheck.py --home . [--agent ID] [--skills-home DIR
 | 終了コード | 意味 |
 |---|---|
 | 0 | 対象 PR を見つけ、`state/moody-blues/pending.json` を書いた（`--dry-run` 時は対象 PR あり） |
-| 1 | 対象なし、実行中、または初回 baseline を記録した |
+| 1 | 対象なし、空き枠なし、実行中（`pending.json` ができてから 15 分以内）、または初回 baseline を記録した |
 | 2 | 使い方の誤り |
 | 10 | 設定エラー、`seen.json` の形式不正、またはリポジトリが見つからない／読めない |
 | 11 | `gh` がログインしていない |
@@ -279,17 +323,20 @@ python3 scripts/moody-blues/precheck.py --home . [--agent ID] [--skills-home DIR
 
 ```bash
 cd ~/.orca/bots/<bot>
-python3 scripts/moody-blues/state.py --home . claim
-python3 scripts/moody-blues/state.py --home . finish
+python3 scripts/moody-blues/state.py --home . next
+python3 scripts/moody-blues/state.py --home . started <OWNER/REPO#N> --run <run> --dispatch <id> [--item <N>]
+python3 scripts/moody-blues/state.py --home . done <OWNER/REPO#N> --run <run>
 python3 scripts/moody-blues/state.py --home . ack-stop
 python3 scripts/moody-blues/state.py --home . unreported-stop
 python3 scripts/moody-blues/state.py --home . ack-missing-skills
 python3 scripts/moody-blues/state.py --home . show
-python3 scripts/moody-blues/state.py --home . write-artifact [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
+python3 scripts/moody-blues/state.py --home . write-artifact [--run R] [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
 python3 scripts/moody-blues/state.py --home . list-artifacts [--repo OWNER/REPO] [--pr NUMBER]
 python3 scripts/moody-blues/state.py --home . earlier-findings <OWNER/REPO> <PR_NUMBER>
 python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUMBER> <SHA>
 ```
+
+`next` は、`pending.json` の先頭の PR を `workers.json` で実行中にし、worker に渡す内容を出力する。PR が残っていないか、枠がなければ `1` で終わる。`started` は worker の dispatch を記録し、`done` は記録を消す。`<run>` がもうその PR の worker でなければ、どちらも何も変えずに `1` で終わる。
 
 `write-artifact` は `--input-file` または stdin から JSON を読み、正規化して原子的に保存し、最終 JSON を出力する。成功は `0`、既存ファイルありは `3`、検証・パス・IO エラーは `1`、使い方エラーは `2`。
 

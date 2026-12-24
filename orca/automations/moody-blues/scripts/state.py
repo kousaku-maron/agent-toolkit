@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """The state and immutable verification artifacts of moody-blues.
 
-    state.py [--home DIR] claim
-    state.py [--home DIR] finish
+    state.py [--home DIR] next                                     starts the next PR of pending.json if a slot is free
+    state.py [--home DIR] started <pr key> --run R --dispatch D [--item N]
+                                                                   records a running worker's dispatch and item; exit 1
+                                                                   when run R is no longer the PR's worker, which must
+                                                                   then change nothing
+    state.py [--home DIR] done <pr key> --run R                    deletes the record of a worker that ended
     state.py [--home DIR] ack-stop
     state.py [--home DIR] unreported-stop
     state.py [--home DIR] ack-missing-skills
     state.py [--home DIR] show
-    state.py [--home DIR] write-artifact [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
+    state.py [--home DIR] write-artifact [--run R] [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
+                                                                   with a run that is no longer the PR's worker, exit 1
     state.py [--home DIR] list-artifacts [--repo OWNER/REPO] [--pr NUMBER]
     state.py [--home DIR] earlier-findings <OWNER/REPO> <PR_NUMBER>
     state.py [--home DIR] show-artifact <OWNER/REPO> <PR_NUMBER> <SHA>
@@ -18,6 +23,7 @@ import sys
 
 import moody_blues
 import verification_artifacts
+import worker_runs
 
 USAGE = __doc__.split("\n\n", 1)[1]
 
@@ -27,16 +33,80 @@ def emit(data):
     return 0
 
 
-def claim(state):
-    try:
-        os.replace(state.pending, state.processing)
-    except FileNotFoundError:
+def next_worker(state, artifacts_dir):
+    """Marks the first PR of pending.json that still needs one running, and prints what its worker needs; exit 1 when
+    there is none or no slot is free."""
+    pending = moody_blues.read_json(state.pending)
+    if pending is None:
         print("nothing pending", file=sys.stderr)
         return 1
-    os.utime(state.processing)
-    with open(state.processing, encoding="utf-8") as f:
-        sys.stdout.write(f.read())
-    return 0
+    if pending.get("missing_skills"):
+        return emit(pending)
+    workers = moody_blues.read_json(state.workers) or {}
+    running = sum(r["state"] == moody_blues.RUNNING for r in workers.values())
+    prs, why = pending["prs"], "every pending PR has a worker or an artifact"
+    while prs:
+        pr, record = prs[0], workers.get(prs[0]["key"]) or {}
+        artifact = moody_blues.artifact_path(artifacts_dir, pr["repo"], pr["number"], pr["head_sha"])
+        if record.get("state") == moody_blues.RUNNING or os.path.lexists(artifact):
+            prs.pop(0)
+            continue
+        if running >= pending["max_parallel_workers"]:
+            why = f"all {running} worker slots are busy; {len(prs)} PRs wait for the next precheck"
+            break
+        prs.pop(0)
+        failures = record.get("failures", 0) if record.get("head_sha") == pr["head_sha"] else 0
+        run = worker_runs.new_run()
+        workers[pr["key"]] = {
+            "state": moody_blues.RUNNING, "run": run, "head_sha": pr["head_sha"], "base_sha": pr["base_sha"],
+            "url": pr["url"], "item": None, "dispatch": None, "failures": failures, "started_at": moody_blues.now_iso()}
+        moody_blues.write_json(state.workers, workers)
+        moody_blues.write_json(state.pending, pending)
+        return emit({**pr, "run": run, **{k: pending[k] for k in ("skills", "worker_model", "worker_start_args")
+                                          if k in pending}})
+    moody_blues.remove(state.pending)
+    print(why, file=sys.stderr)
+    return 1
+
+
+def started(state, key, run, dispatch, item):
+    workers = moody_blues.read_json(state.workers) or {}
+    record = workers.get(key) or {}
+    if record.get("run") != run:
+        print(f"run {run} is not the worker of {key} (state.py next starts one); change nothing", file=sys.stderr)
+        return 1
+    if record["dispatch"] not in (None, dispatch):
+        print(f"run {run} of {key} is dispatch {record['dispatch']}; change nothing", file=sys.stderr)
+        return 1
+    record.update(dispatch=dispatch, item=item or record["item"])
+    moody_blues.write_json(state.workers, workers)
+    return emit({"key": key, "item": record["item"], "dispatch": dispatch})
+
+
+def done(state, artifacts_dir, key, run):
+    workers = moody_blues.read_json(state.workers) or {}
+    record = workers.get(key) or {}
+    if record.get("run") != run:
+        print(f"run {run} is no longer the worker of {key}; nothing to delete", file=sys.stderr)
+        return 1
+    repo, number = key.rsplit("#", 1)
+    verified = os.path.lexists(moody_blues.artifact_path(artifacts_dir, repo, int(number), record["head_sha"]))
+    if verified:
+        del workers[key]
+    else:
+        workers[key] = moody_blues.failed_record(record, moody_blues.utcnow())
+    moody_blues.write_json(state.workers, workers)
+    return emit({"key": key, "item": record["item"], "head_sha": record["head_sha"], "verified": verified})
+
+
+def parse_flags(args, required, optional, usage):
+    """{flag: value} of args, or SystemExit(2)."""
+    pairs = dict(zip(args[::2], args[1::2]))
+    if (len(args) % 2 or len(pairs) != len(args) // 2 or not all(pairs.values())
+            or not set(required) <= set(pairs) <= {*required, *optional}
+            or not pairs.get("--item", "1").isdigit()):
+        raise SystemExit(moody_blues.usage_exit(usage))
+    return pairs
 
 
 def ack_stop(state):
@@ -55,19 +125,32 @@ def ack_missing_skills(state):
         print("no missing skills to acknowledge")
         return 0
     moody_blues.write_json(state.missing_skills, dict(missing, reported=True))
+    moody_blues.remove(state.pending)
     print(f"acknowledged missing skills for {missing.get('agent')}: {', '.join(missing.get('skills') or [])}")
     return 0
 
 
-def write_artifact(artifacts_dir, args, publish_enabled=False):
-    usage = "usage: state.py write-artifact [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]"
+def record_of_run(state, raw, run):
+    """The workers.json record of the worker that writes this artifact, or None when run is not the worker of its head."""
+    record = (moody_blues.read_json(state.workers) or {}).get(f"{raw.get('repo')}#{raw.get('pr_number')}") or {}
+    return record if record.get("run") == run and record["head_sha"] == raw.get("target_sha") else None
+
+
+def write_artifact(state, artifacts_dir, args, publish_enabled=False):
+    usage = "usage: state.py write-artifact [--run R] [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]"
+    run = None
     input_file = None
     review_mode = None
     previous_sha = None
     i = 0
     while i < len(args):
         flag = args[i]
-        if flag == "--input-file":
+        if flag == "--run":
+            if i + 1 >= len(args) or not args[i + 1] or run is not None:
+                return moody_blues.usage_exit(usage)
+            run = args[i + 1]
+            i += 2
+        elif flag == "--input-file":
             if i + 1 >= len(args) or not args[i + 1] or input_file is not None:
                 return moody_blues.usage_exit(usage)
             input_file = args[i + 1]
@@ -107,40 +190,22 @@ def write_artifact(artifacts_dir, args, publish_enabled=False):
         if previous_sha is not None:
             raw["previous_sha"] = previous_sha
 
+    base_sha = None
+    if run is not None and isinstance(raw, dict):
+        record = record_of_run(state, raw, run)
+        if record is None:
+            print(f"run {run} is not the worker of this head; nothing was saved", file=sys.stderr)
+            return 1
+        base_sha = record["base_sha"]
     try:
-        artifact = moody_blues.normalize_artifact(raw, artifacts_dir)
-        moody_blues.write_artifact_atomic(artifacts_dir, artifact)
+        return emit(moody_blues.save_artifact(artifacts_dir, raw, base_sha=base_sha,
+                                              publish=publish_enabled))
     except moody_blues.ArtifactExistsError as e:
         print(str(e), file=sys.stderr)
         return 3
     except (moody_blues.ArtifactError, OSError) as e:
         print(str(e), file=sys.stderr)
         return 1
-
-    output = dict(artifact)
-    if publish_enabled:
-        history = verification_artifacts.list_pr_artifacts(
-            artifacts_dir,
-            artifact["repo"],
-            artifact["pr_number"],
-        )
-        markdown = moody_blues.render_verification_report(artifact, history=history)
-        try:
-            moody_blues.publish_pr_artifact(
-                artifact["repo"],
-                artifact["pr_number"],
-                moody_blues.PR_ARTIFACT_IDENTIFIER,
-                markdown,
-                commit_oid=artifact["target_sha"],
-            )
-        except moody_blues.PrArtifactError as e:
-            print(f"warning: failed to publish PR artifact: {e}", file=sys.stderr)
-            output["pr_artifact_published"] = False
-            output["pr_artifact_error"] = str(e)
-        else:
-            output["pr_artifact_published"] = True
-
-    return emit(output)
 
 
 def list_artifacts(artifacts_dir, args):
@@ -239,11 +304,18 @@ def main(argv):
     state = moody_blues.State.from_dir(moody_blues.resolve_state_dir(home))
     artifacts_dir = moody_blues.resolve_artifacts_dir(home)
 
-    if cmd == "claim" and not args:
-        return claim(state)
-    if cmd == "finish" and not args:
-        moody_blues.remove(state.processing)
-        return 0
+    if cmd == "next" and not args:
+        with moody_blues.locked(state):
+            return next_worker(state, artifacts_dir)
+    if cmd == "started" and args:
+        opts = parse_flags(args[1:], ("--run", "--dispatch"), ("--item",),
+                           "usage: state.py started <pr key> --run <run> --dispatch <id> [--item <N>]")
+        with moody_blues.locked(state):
+            return started(state, args[0], opts["--run"], opts["--dispatch"], int(opts.get("--item", 0)))
+    if cmd == "done" and args:
+        opts = parse_flags(args[1:], ("--run",), (), "usage: state.py done <pr key> --run <run>")
+        with moody_blues.locked(state):
+            return done(state, artifacts_dir, args[0], opts["--run"])
     if cmd == "ack-stop" and not args:
         return ack_stop(state)
     if cmd == "unreported-stop" and not args:
@@ -260,6 +332,7 @@ def main(argv):
         )
     if cmd == "write-artifact":
         return write_artifact(
+            state,
             artifacts_dir,
             args,
             publish_enabled=moody_blues.resolve_publish_pr_artifact(home),
