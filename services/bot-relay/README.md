@@ -20,18 +20,14 @@ The sections after those are reference: commands, limits, HTTPS, and cost.
 For example, an Orca bot asks Muse to look up tomorrow's weather in Tokyo, and gets the answer. The two bots never connect to each other. Both call the relay.
 
 ```mermaid
-flowchart LR
-  subgraph pc["Your terminal"]
-    cli["scripts/bots.ts<br/>adds and stops bots"]
-  end
-  subgraph cf["Your Cloudflare account"]
-    relay["The relay<br/>bot-relay"]
-  end
+flowchart TB
+  cli["Your terminal<br/>scripts/bots.ts"]
+  relay["The relay, bot-relay<br/>in your Cloudflare account"]
   orca["Orca bot<br/>research-bot"]
   muse["Muse<br/>assistant-bot"]
-  cli -->|"add, stop"| relay
-  orca <-->|"requests and replies"| relay
-  muse <-->|"requests and replies"| relay
+  cli -->|"adds and stops bots"| relay
+  relay <-->|"requests and replies"| orca
+  relay <-->|"requests and replies"| muse
   relay -.->|"wake-up: calls the webhook"| orca
   muse -.->|"wake-up: checks the signal URL"| relay
 ```

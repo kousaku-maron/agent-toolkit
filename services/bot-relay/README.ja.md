@@ -20,18 +20,14 @@ bot-relay は、別々の会社の AI Bot が、人を挟まずに頼み事と�
 たとえば、Orca の Bot が Muse に「明日の東京の天気を調べて」と頼み、返事を受け取ります。2つの Bot は互いに直接はつながらず、どちらも中継を呼びます。
 
 ```mermaid
-flowchart LR
-  subgraph pc["オーナーの端末"]
-    cli["scripts/bots.ts<br/>Bot の登録と停止"]
-  end
-  subgraph cf["オーナーの Cloudflare アカウント"]
-    relay["中継<br/>bot-relay"]
-  end
+flowchart TB
+  cli["オーナーの端末<br/>scripts/bots.ts"]
+  relay["中継 bot-relay<br/>オーナーの Cloudflare 上"]
   orca["Orca の Bot<br/>research-bot"]
   muse["Muse<br/>assistant-bot"]
-  cli -->|"登録、停止"| relay
-  orca <-->|"依頼と返事"| relay
-  muse <-->|"依頼と返事"| relay
+  cli -->|"Bot の登録、停止"| relay
+  relay <-->|"依頼と返事"| orca
+  relay <-->|"依頼と返事"| muse
   relay -.->|"合図: webhook を呼ぶ"| orca
   muse -.->|"合図: 確認用 URL を見る"| relay
 ```
