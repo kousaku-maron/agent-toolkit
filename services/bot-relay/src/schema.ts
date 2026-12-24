@@ -1,0 +1,67 @@
+/**
+ * Every query on `messages` must use one of these indexes: the free plan reads 5M rows a day.
+ * SQLite uses a partial index only when the query repeats the index's WHERE terms word for word.
+ */
+export const SCHEMA = `
+CREATE TABLE IF NOT EXISTS bots (
+  name TEXT PRIMARY KEY,
+  key_hash TEXT NOT NULL UNIQUE,
+  disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),
+  wake TEXT NOT NULL,
+  signal_hash TEXT UNIQUE,
+  signal_version TEXT,
+  wake_id TEXT,
+  wake_due_at INTEGER,
+  wake_attempts INTEGER NOT NULL DEFAULT 0,
+  last_wake_result TEXT,
+  last_wake_at INTEGER,
+  last_accepted_at INTEGER,
+  CHECK ((signal_hash IS NULL) = (signal_version IS NULL)),
+  CHECK ((wake_id IS NULL) = (wake_due_at IS NULL))
+);
+
+CREATE TABLE IF NOT EXISTS allowed (
+  sender TEXT NOT NULL REFERENCES bots (name),
+  recipient TEXT NOT NULL REFERENCES bots (name),
+  PRIMARY KEY (sender, recipient),
+  CHECK (sender <> recipient)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS messages (
+  seq INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK (kind IN ('request', 'reply', 'notice')),
+  conversation_id TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  in_reply_to TEXT,
+  request_key TEXT,
+  content_hash TEXT,
+  text TEXT,
+  outcome TEXT CHECK (outcome IN ('done', 'failed', 'declined', 'no_answer', 'expired')),
+  state TEXT NOT NULL CHECK (state IN ('unread', 'leased', 'answered', 'read', 'expired')),
+  due_at INTEGER,
+  nudges INTEGER NOT NULL DEFAULT 0,
+  deliveries INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER,
+  purge_at INTEGER,
+  created_at INTEGER NOT NULL,
+  CHECK ((kind = 'request') = (request_key IS NOT NULL)),
+  CHECK ((kind = 'request') = (expires_at IS NOT NULL)),
+  CHECK ((kind = 'request') = (in_reply_to IS NULL)),
+  CHECK ((kind = 'request') = (outcome IS NULL)),
+  CHECK (CASE kind WHEN 'request' THEN state <> 'read' ELSE state NOT IN ('leased', 'answered') END),
+  CHECK (due_at IS NULL OR state IN ('unread', 'leased'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS request_once ON messages (sender, request_key) WHERE kind = 'request';
+CREATE UNIQUE INDEX IF NOT EXISTS reply_once ON messages (in_reply_to) WHERE kind = 'reply';
+CREATE UNIQUE INDEX IF NOT EXISTS notice_once ON messages (in_reply_to, outcome) WHERE kind = 'notice';
+CREATE INDEX IF NOT EXISTS conversation_requests ON messages (conversation_id) WHERE kind = 'request';
+CREATE INDEX IF NOT EXISTS pair_requests ON messages (sender, recipient, created_at) WHERE kind = 'request';
+CREATE INDEX IF NOT EXISTS unread ON messages (recipient) WHERE state = 'unread';
+CREATE INDEX IF NOT EXISTS leased ON messages (recipient) WHERE state = 'leased';
+CREATE INDEX IF NOT EXISTS due ON messages (due_at) WHERE due_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS expiring ON messages (expires_at) WHERE kind = 'request' AND state IN ('unread', 'leased');
+CREATE INDEX IF NOT EXISTS purging ON messages (purge_at) WHERE purge_at IS NOT NULL;
+`;
