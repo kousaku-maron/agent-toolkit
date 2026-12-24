@@ -106,6 +106,7 @@ function send(ledger: Ledger, sender: string, call: Extract<Call, { tool: "send"
 
   checkRecipient(ledger, sender, call.to);
   if (call.conversationId !== null) checkConversation(ledger, sender, call.to, call.conversationId);
+  checkPoolLimit(ledger);
   checkPairLimit(ledger, sender, call.to);
 
   const request = {
@@ -169,6 +170,18 @@ function checkConversation({ sql, limits }: Ledger, a: string, b: string, conver
     throw new RelayError(
       "conversation_limit",
       `This conversation has reached its limit of ${limits.requestsPerConversation} requests. Stop and report to your owner. Do not open a new conversation to go on.`,
+    );
+  }
+}
+
+function checkPoolLimit({ sql, now, limits }: Ledger): void {
+  const { requests } = sql
+    .exec<{ requests: number }>("SELECT COUNT(*) AS requests FROM messages WHERE kind = 'request' AND created_at > ?", now - HOUR_MS)
+    .one();
+  if (requests >= limits.requestsPerPoolHour) {
+    throw new RelayError(
+      "pool_limit",
+      `All bots together have reached the limit of ${limits.requestsPerPoolHour} requests an hour. Stop and report to your owner. Do not go on another way.`,
     );
   }
 }

@@ -10,6 +10,7 @@ type LimitVar =
   | "PURGE_SECONDS"
   | "REQUESTS_PER_CONVERSATION"
   | "REQUESTS_PER_PAIR_HOUR"
+  | "REQUESTS_PER_POOL_HOUR"
   | "TEXT_BYTES"
   | "MESSAGES_PER_READ";
 
@@ -31,6 +32,7 @@ export function readLimits(vars: LimitVars) {
     purgeMs: read("PURGE_SECONDS", 7 * DAY) * 1000,
     requestsPerConversation: read("REQUESTS_PER_CONVERSATION", 5),
     requestsPerPairHour: read("REQUESTS_PER_PAIR_HOUR", 10),
+    requestsPerPoolHour: read("REQUESTS_PER_POOL_HOUR", 30),
     textBytes: read("TEXT_BYTES", 32 * 1024),
     messagesPerRead: read("MESSAGES_PER_READ", 5),
   };

@@ -53,6 +53,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS reply_once ON messages (in_reply_to) WHERE kin
 CREATE UNIQUE INDEX IF NOT EXISTS notice_once ON messages (in_reply_to, outcome) WHERE kind = 'notice';
 CREATE INDEX IF NOT EXISTS conversation_requests ON messages (conversation_id) WHERE kind = 'request';
 CREATE INDEX IF NOT EXISTS pair_requests ON messages (sender, recipient, created_at) WHERE kind = 'request';
+CREATE INDEX IF NOT EXISTS pool_requests ON messages (created_at) WHERE kind = 'request';
 CREATE INDEX IF NOT EXISTS unread ON messages (recipient) WHERE state = 'unread';
 CREATE INDEX IF NOT EXISTS leased ON messages (recipient) WHERE state = 'leased';
 CREATE INDEX IF NOT EXISTS due ON messages (due_at) WHERE due_at IS NOT NULL;

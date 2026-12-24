@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { addPair, FakeOrca, MINUTE, polling, randomToken, sha256, startRelay, type Bot, type Failure } from "./harness.ts";
+import type { SendResult } from "../src/results.ts";
+import { addPair, FakeOrca, HOUR, MINUTE, polling, randomToken, sha256, startRelay, type Bot, type Failure, type Scope, type TestRelay } from "./harness.ts";
 import { connect } from "./mcp-client.ts";
 
 const relay = await startRelay({ after });
@@ -112,4 +113,68 @@ test("adding a bot again with the same key stores the new line about it", async 
   const again = await relay.addBot(t);
   await relay.admin({ op: "add", bot: again.name, about: "says something new", keyHash: sha256(again.key), wake: polling(randomToken()) });
   assert.equal((await museBot.listBots()).bots.find(({ name }) => name === again.name)?.about, "says something new");
+});
+
+/** Each bot asks the next one and the last asks the first, `count` times in all, each time in a new conversation. */
+async function askInRing(bots: Bot[], count: number): Promise<SendResult[]> {
+  const sent: SendResult[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const [from, to] = [bots[i % bots.length], bots[(i + 1) % bots.length]];
+    assert.ok(from !== undefined && to !== undefined);
+    sent.push(await from.send(to));
+  }
+  return sent;
+}
+
+// With the shipped limits, and only for the tests that count requests.
+const counted = await startRelay({ after });
+const strict = await startRelay({ after }, { vars: { REQUESTS_PER_POOL_HOUR: "2" } });
+
+const addThree = async (t: Scope, { addBot }: TestRelay) => [await addBot(t), await addBot(t), await addBot(t)] as const;
+
+test("three bots that ask each other in a ring stop at 30 requests, and so does every other bot", async (t) => {
+  const [a, b, c] = await addThree(t, counted);
+  const fourth = await counted.addBot(t);
+  const sent = await askInRing([a, b, c], 30);
+  assert.equal(new Set(sent.map(({ conversation_id }) => conversation_id)).size, 30);
+
+  const more = { text: "more", request_key: "31" };
+  // The fourth bot has sent nothing, so no pair of its own is full.
+  for (const [bot, to] of [[a, b], [fourth, a]] as const) {
+    const refusal = await bot.refused("send", { ...more, to: to.name });
+    assert.deepEqual([refusal.status, refusal.code], [429, "pool_limit"]);
+    assert.match(refusal.message, /limit of 30 requests an hour\. Stop and report to your owner\. Do not go on another way/);
+  }
+  // What is wrong with the request itself comes first.
+  assert.equal((await fourth.refused("send", { ...more, to: "nobody" })).code, "bot_not_found");
+  assert.equal((await fourth.refused("send", { ...more, to: a.name, conversation_id: "conv_made-up" })).code, "conversation_not_found");
+
+  const [first] = sent;
+  assert.ok(first);
+  await b.reply(first.message_id);
+  assert.equal((await a.readRequest(first.message_id)).reply?.text, "answer");
+  await counted.advance(HOUR);
+  await a.send(b);
+  await fourth.send(a);
+});
+
+test("a repeated request_key and a reply use up nothing, and the repeat still gets its result at the limit", async (t) => {
+  // The requests of the test before no longer count.
+  await counted.advance(HOUR);
+  const [a, b, c] = await addThree(t, counted);
+  const first = await a.send(b, { key: "k" });
+  for (let i = 0; i < 5; i += 1) assert.equal((await a.send(b, { key: "k" })).duplicate, true);
+  await b.reply(first.message_id);
+
+  await askInRing([b, c, a], 29);
+  assert.equal((await b.refused("send", { to: a.name, text: "more", request_key: "31" })).code, "pool_limit");
+  assert.deepEqual(await a.send(b, { key: "k" }), { ...first, duplicate: true });
+});
+
+test("the pool limit comes from the Worker's variables", async (t) => {
+  const [a, b, c] = await addThree(t, strict);
+  await askInRing([a, b, c], 2);
+  const refusal = await c.refused("send", { to: a.name, text: "more", request_key: "3" });
+  assert.equal(refusal.code, "pool_limit");
+  assert.match(refusal.message, /limit of 2 requests/);
 });

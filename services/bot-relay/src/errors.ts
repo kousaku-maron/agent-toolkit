@@ -15,6 +15,7 @@ export const STATUS = {
   body_too_large: 413,
   conversation_limit: 429,
   pair_limit: 429,
+  pool_limit: 429,
   internal: 500,
   not_configured: 503,
 } as const;

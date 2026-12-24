@@ -130,6 +130,9 @@ export class Owner {
   }
 }
 
+/** For a relay that many tests share: within one hour of its clock they send more than the pool limit lets through. */
+export const SHARED_BY_MANY_TESTS = { REQUESTS_PER_POOL_HOUR: "1000" };
+
 /** A test, or a whole file when given node:test's own `after`. */
 export type Scope = { after: (cleanup: () => void | Promise<void>) => void };
 

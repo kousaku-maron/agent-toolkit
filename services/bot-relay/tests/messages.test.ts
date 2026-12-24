@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { addPair, DAY, FakeMuse, HOUR, MINUTE, polling, randomToken, startRelay } from "./harness.ts";
+import { addPair, DAY, FakeMuse, HOUR, MINUTE, polling, randomToken, SHARED_BY_MANY_TESTS, startRelay } from "./harness.ts";
 
-const relay = await startRelay({ after });
+const relay = await startRelay({ after }, { vars: SHARED_BY_MANY_TESTS });
 
 test("the same request_key sends once, and other content with it is refused", async (t) => {
   const { orcaBot, museBot } = await addPair(t, relay);

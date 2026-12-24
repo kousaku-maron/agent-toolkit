@@ -3,9 +3,9 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { after, test } from "node:test";
-import { addPair, DAY, FakeOrca, MINUTE, randomToken, SECOND, startRelay, until, type Bot } from "./harness.ts";
+import { addPair, DAY, FakeOrca, MINUTE, randomToken, SECOND, SHARED_BY_MANY_TESTS, startRelay, until, type Bot } from "./harness.ts";
 
-const relay = await startRelay({ after });
+const relay = await startRelay({ after }, { vars: SHARED_BY_MANY_TESTS });
 
 const lastWake = async (bot: Bot) => (await relay.status(bot)).last_wake?.result;
 const untilLastWake = (bot: Bot, result: string) => until(async () => (await lastWake(bot)) === result, `the wake result "${result}"`);

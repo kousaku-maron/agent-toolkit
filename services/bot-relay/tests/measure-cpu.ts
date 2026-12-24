@@ -46,7 +46,7 @@ type Bot = { name: string; key: string; signal: string };
 
 async function start(): Promise<{ miniflare: Miniflare; url: string; pid: number; adminKey: string }> {
   const adminKey = randomToken();
-  const vars = { REQUESTS_PER_PAIR_HOUR: "1000000" };
+  const vars = { REQUESTS_PER_PAIR_HOUR: "1000000", REQUESTS_PER_POOL_HOUR: "1000000" };
   const miniflare = startMiniflare({ adminKey, encryptionKey: randomToken(), vars, bare: true });
   const url = (await miniflare.ready).origin;
   return { miniflare, url, pid: workerdPid(), adminKey };
