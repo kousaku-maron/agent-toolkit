@@ -194,10 +194,13 @@ changed "the framework: its tests, ubuntu and Bash 3.2" "$FRAMEWORK" "$FRAMEWORK
 changed "framework Markdown: its tests, ubuntu only" "$FRAMEWORK" "" overlays/pstack-out-of-tree/playbooks/wrapper-pr.md
 changed "orca-build: dev/check-repo.sh, ubuntu only" dev/check-repo.sh "" \
   vscode-extensions/orca-build/src/extension.ts
+# The relay's tests and dev/check-repo.sh cost more than one shard's budget.
+UBUNTU_SHARDS=2
 changed "the relay: its tests, ubuntu only" "dev/check-repo.sh services/bot-relay/tests/test-bot-relay.sh" "" \
   services/bot-relay/src/index.ts
 changed "the relay's shell script: its tests, and only dev/check-repo.sh under Bash 3.2" \
   "dev/check-repo.sh services/bot-relay/tests/test-bot-relay.sh" dev/check-repo.sh services/bot-relay/tests/test-bot-relay.sh
+unset UBUNTU_SHARDS
 changed "orca/ and plugins/mstack together: both sets, and Bash 3.2 without orca/'s" \
   "dev/check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh" \
   "$MSTACK" orca/automations/bot-a/README.md plugins/mstack/y
@@ -243,7 +246,11 @@ changed "no change: dev/check-repo.sh, ubuntu only" dev/check-repo.sh ""
 
 # --ubuntu-shard <k>: what the k-th ubuntu job runs.
 shard_of() { printf '%s\n' "$2" | "$REPO/dev/select-tests.sh" --changed --ubuntu-shard "$1"; }
-for k in 1 2 3 4 5; do
+# The first shard holds the relay's tests, which cost the most, and no test that
+# runs shellcheck.
+check "everything, ubuntu job 1 of the 5 shards: its shard, without shellcheck" \
+  "$(printf 'shard=1/5\ntests=%s\nneeds_shellcheck=no' "$ALL")" "$(shard_of 1 newfolder/a)"
+for k in 2 3 4 5; do
   check "everything, ubuntu job $k of the 5 shards: its shard, with shellcheck for dev/check-repo.sh or its part of dev/test-check-repo.sh" \
     "$(printf 'shard=%s\ntests=%s\nneeds_shellcheck=yes' "$k/5" "$ALL")" "$(shard_of "$k" newfolder/a)"
 done
