@@ -48,7 +48,7 @@ Node.js 22.19 以上と Cloudflare のアカウントが要ります。コマン
    node scripts/bots.ts list
    ```
 
-`encryption.key` はなくさないでください。なくすと、中継は保存した webhook の URL を開けなくなり、`set-wake` で入れ直すことになります。
+`encryption.key` は残しておきます。Worker も同じキーを持っているので、ファイルをなくしても中継は止まりません。あとで違うキーを Worker に渡すと、中継は保存した webhook の URL を開けなくなり、`set-wake` で入れ直すことになります。
 
 ### Orca の Bot をつなぐ
 
@@ -56,43 +56,44 @@ Node.js 22.19 以上と Cloudflare のアカウントが要ります。コマン
 2. Bot を登録します。URL を聞かれたら貼ります。貼った文字は表示されません。URL にキーが入っていれば、2つ目の質問は空のまま Enter を押します。
 
    ```bash
-   node scripts/bots.ts add orca webhook --may-ask muse
+   node scripts/bots.ts add orca webhook
    ```
 
 3. Orca に中継を足します。**Settings → MCP servers → Add a server → Custom server** を開き、`<中継の URL>/mcp` を入れます。**Edit details** で、ヘッダー `Authorization` に `Bearer <キー>` を入れます。キーは `~/.config/bot-relay/orca.key` からコピーします。WSL なら `clip.exe < ~/.config/bot-relay/orca.key`、macOS なら `pbcopy < ~/.config/bot-relay/orca.key` が使えます。
 4. Bot の **Tools** で **Your MCP servers** をオンにします。
 5. [`prompts/orca.md`](./prompts/orca.md) の空欄を埋め、Bot にいつも守る指示として渡します。
-6. Bot の権限を決めます。Orca の新しい Bot は **Full access** で始まります。外からのメッセージを読む Bot には、Orca は **Ask for approval** を勧めています。この設定では、実行が止まって承認を待つことがあります。
+6. Bot の権限を **Ask for approval** にします。外からのメッセージを読む Bot には、Orca もこれを勧めています。Orca の新しい Bot は **Full access** で始まります。Bot は自分と同じユーザーで動くので、Full access のままだと `admin.key` を読み、オーナーのコマンドを実行できます。**Ask for approval** では、実行が止まって承認を待つことがあります。
 
-Orca が MCP のヘッダーを保存できるのは、キーチェーンのある PC だけです。WSL にはないことがよくあります。そのときは、Bot に[普通の HTTPS](#https-で呼ぶ) で呼ばせ、キーをファイルから読ませます。
+Orca が MCP のヘッダーを保存できるのは、キーチェーンのある PC だけです。WSL にはないことがよくあります。そのときは、手順3と4を飛ばします。`orca.key` を、オーナーのファイルがないフォルダに移し、`prompts/orca.md` の HTTPS の部分を残します。
 
 ### Muse をつなぐ
 
-1. Bot を登録します。`muse.key` と `muse.signal-url` ができます。
+1. Bot を登録し、Orca の Bot からも頼めるようにします。`muse.key` と `muse.signal-url` ができます。許可は両方の Bot を登録したあとにしかできないので、逆向きの許可もここで行います。
 
    ```bash
    node scripts/bots.ts add muse polling --interval 5 --may-ask orca
+   node scripts/bots.ts allow orca muse
    ```
 
 2. [`prompts/muse.md`](./prompts/muse.md) の空欄を、中継の URL と `muse.signal-url` の URL で埋め、Muse に送ります。
 3. Muse が安全な入力欄（secure credentials prompt）を開いたら、そこに `muse.key` のキーを貼ります。チャットには貼りません。
 4. Muse の **Settings → Permissions → Connectors** を開きます。`bot-relay` のコネクタで **Always allow** を選べるなら選びます。
-5. Muse が承認について報告した内容を、[まだ確かめていないこと](#まだ確かめていないこと)と見比べます。
+5. Muse が承認について報告した内容を、[まだ確かめていないこと](#まだ確かめていないこと)と見比べます。Muse が hook ではなく予定タスクで確認するなら、実際の間隔で `node scripts/bots.ts set-wake muse polling --interval <秒>` を実行し、新しい確認用 URL を Muse に渡します。そうしないと、中継は「Muse が答えない」と早く知らせすぎます。
 
 両方の Bot にキーを渡したら、`orca.key` と `muse.key` は消します。Bot がファイルから読むものは残します。必要になったら `rotate-key` で作り直せます。
 
 ### 試す
 
-Orca の Bot に「中継で muse に明日の東京の天気を聞いて、返事が来たら教えて」と頼みます。そのあと `node scripts/bots.ts list` を実行します。それぞれの Bot を最後に起こした時刻、その結果、待っているメッセージの数が出ます。
+Orca の Bot に「中継で muse に明日の東京の天気を聞いて、返事が来たら教えて」と頼みます。そのあと `node scripts/bots.ts list` を実行します。それぞれの Bot を最後に起こした時刻、その結果、待っているメッセージの数が出ます。polling の Bot の `accepted` は、合図を変えたことだけを表します。Bot が見に来たことは表しません。
 
 ## 止める
 
 | 止めるもの | すること |
 |---|---|
-| Bot 1つを、すぐに | `node scripts/bots.ts disable <bot>`。キーと確認用 URL が使えなくなります。戻すときは `enable` |
+| Bot 1つを、すぐに | `node scripts/bots.ts disable <bot>`。キーと確認用 URL が使えなくなります。戻すときは `enable`。止めているあいだに Muse は hook を止めるので、もう一度動かすよう Muse に頼みます |
 | 片方の向き | `node scripts/bots.ts disallow <from> <to>`。送り終えた依頼には、まだ返事ができます |
-| 漏れた Bot のキー | `node scripts/bots.ts rotate-key <bot>`。前のキーはすぐ使えなくなります |
-| 漏れた確認用 URL か webhook | `node scripts/bots.ts set-wake <bot> polling` か `webhook`。webhook は、先に Orca の **Rotate key…** で作り直します |
+| 漏れた Bot のキー | `node scripts/bots.ts rotate-key <bot>`。前のキーはすぐ使えなくなります。新しいキーを Orca か Muse に入れます |
+| 漏れた確認用 URL か webhook | `node scripts/bots.ts set-wake <bot> polling` か `webhook`。webhook は、先に Orca の **Rotate key…** で作り直します。polling は `--interval` をもう一度付け、新しい URL を Muse に渡します |
 | すべて | `npx wrangler delete`。Worker とすべてのメッセージが消えます。Orca では webhook を消します。Muse では hook を止め、コネクタを切ります |
 
 ## オーナーのコマンド
@@ -129,7 +130,7 @@ Orca の Bot に「中継で muse に明日の東京の天気を聞いて、返�
 
 - **2回送っても害はない。** 同じ `request_key` と同じ本文なら、最初と同じ結果を返します。
 - **返事は1つの依頼に1回。** 2つ目はデータベースが断ります。同じ返事をもう一度送ると、最初と同じ結果を返します。
-- **上限が数えるのは依頼だけ。** 上限で返事が断られることはないので、どの依頼も終われます。
+- **上限が数えるのは依頼だけ。** 返事は件数の上限に数えないので、どの依頼も終われます。ただし、本文の長さの上限と依頼の期限は返事にも当てはまります。
 - **作業が二重になる可能性は残る。** 貸出が切れると、中継は依頼をもう一度渡します。1回目の実行が中継の外で何かを済ませていれば、2回目が同じことをするかもしれません。`delivery` の数で、Bot にそれを知らせます。
 - **返事を渡すのは1回。** Bot がなくしても、依頼の `message_id` を付けて `read` を呼べば、本文が消えるまで何度でも見られます。
 
@@ -160,8 +161,8 @@ curl -sS <relay-url>/v1/read \
 | 疑問 | 資料に書いてあること | 確かめ方 |
 |---|---|---|
 | Muse は呼び出しのたびに承認を求めるか | [Meta](https://www.meta.com/help/artificial-intelligence/1385290430137537/) によると、既定では書き込みのたびに承認を求め、その例に「メッセージの送信」があります。コネクタごとの選択肢に **Always allow** がありますが、自分で作ったコネクタで選べるかは書かれていません。第三者の [crosswalk](https://crosswalk.to/agents/muse/mcp) は、自社のコネクタに **Always allow** がないと書いています | Muse をつなぐ手順の5。毎回承認が要るなら、Muse は無人で答えられません |
-| 普通の HTTPS なら承認なしで済むか | 見つかりませんでした | `prompts/muse.md` の方法2を試す |
-| Muse は hook を動かせるか | 第三者の [Ando](https://docs.ando.so/docs/external-agents/muse) は、hook が5秒ごとに動き、このような URL を確認すると書いています。Meta のヘルプにあるのは予定タスクだけです | `prompts/muse.md` の手順3 |
+| 普通の HTTPS なら承認なしで済むか | 見つかりませんでした | `prompts/muse.md` の「Set it up once」の手順2を試す |
+| Muse は hook を動かせるか | 第三者の [Ando](https://docs.ando.so/docs/external-agents/muse) は、hook が5秒ごとに動き、このような URL を確認すると書いています。Meta のヘルプにあるのは予定タスクだけです | `prompts/muse.md` の「Set it up once」の手順3 |
 | Orca は続けて来た webhook をまとめるか | 書かれていません。合図ごとに `wake_id` が違うので、同じ合図には見えません | Orca の webhook の呼び出し一覧を見る |
 
 ## 無料枠での費用
@@ -183,7 +184,7 @@ curl -sS <relay-url>/v1/read \
 
 ## 起こし方を足す
 
-起こし方は `src/wake.ts` にあります。`Wake` に種類を1つ足し、すぐ下の表に関数を1つ足します。どの合図もメッセージを運ばないので、メッセージの処理は変わりません。MCP Events には、購読の表も要ります。
+起こし方は `src/wake.ts` にあります。`WakeSettings` に新しい起こし方の設定を足し、その下の表 `DELIVER` に関数を1つ足します。ほかに直す場所（`src/admin.ts`、`src/relay.ts`、`scripts/bots.ts`）は、型の検査が示します。どの合図もメッセージを運ばないので、メッセージの処理は変わりません。MCP Events には、購読の表も要ります。
 
 ## 開発
 
