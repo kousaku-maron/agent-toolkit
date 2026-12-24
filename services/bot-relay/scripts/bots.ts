@@ -107,11 +107,11 @@ async function register(op: "add" | "set-wake", rest: string[]): Promise<void> {
 
   const config = readConfig();
   const key = op === "add" ? new PendingFile(`${bot}.key`) : null;
-  const signalUrl = mode === "polling" ? new PendingFile(`${bot}.signal-url`) : null;
+  const signalUrl = mode === "polling" ? new PendingFile(`${bot}.signal-url`, (token) => `${config.url}/signal/${token}`) : null;
   let wake: NewWake;
   if (signalUrl !== null) {
-    const url = signalUrl.prepare(() => `${config.url}/signal/${randomToken()}`);
-    wake = { mode: "polling", intervalSeconds: interval ?? DEFAULT_INTERVAL_SECONDS, signalHash: sha256(url.slice(url.lastIndexOf("/") + 1)) };
+    const signalHash = sha256(signalUrl.prepare(randomToken));
+    wake = { mode: "polling", intervalSeconds: interval ?? DEFAULT_INTERVAL_SECONDS, signalHash };
   } else if (mode === "webhook") {
     if (interval !== undefined) throw new CliError("--interval goes with polling.");
     wake = { mode: "webhook", ...(await askWebhook()) };
@@ -156,14 +156,17 @@ async function list(): Promise<void> {
 
 /**
  * A secret file that becomes the real one only when the relay has taken its hash. When it is not known
- * whether the relay did, the .new file stays, and the next run sends the same secret again.
+ * whether the relay did, the .new file stays, and the next run sends the same secret again. The .new file
+ * holds the bare secret: a URL would keep an address that a later init has corrected.
  */
 class PendingFile {
   readonly path: string;
   readonly #next: string;
+  readonly #format: (secret: string) => string;
 
-  constructor(name: string) {
+  constructor(name: string, format = (secret: string) => secret) {
     this.path = join(DIR, name);
+    this.#format = format;
     this.#next = `${this.path}.new`;
   }
 
@@ -173,7 +176,8 @@ class PendingFile {
   }
 
   accept(): void {
-    renameSync(this.#next, this.path);
+    writePrivate(this.path, this.#format(readFileSync(this.#next, "utf8")));
+    this.discard();
   }
 
   discard(): void {

@@ -138,7 +138,9 @@ test("when the relay's answer is lost, running the command again finishes it", a
   assert.equal(existsSync(owner.file("lost.key")), false);
   await owner.bots(["add", "lost", "polling"]);
   assert.equal(await refusedKey(relay.bot("lost")), false);
-  assert.equal((await fetch(`${relay.url}${new URL(owner.secret("lost.signal-url")).pathname}`)).status, 200);
+  // The first run knew the relay by another address. Its token stays, and the URL has the new address.
+  assert.ok(owner.secret("lost.signal-url").startsWith(`${relay.url}/signal/`));
+  assert.equal((await fetch(owner.secret("lost.signal-url"))).status, 200);
 
   const before = owner.secret("lost.key");
   await loseTheAnswer(["rotate-key", "lost"]);

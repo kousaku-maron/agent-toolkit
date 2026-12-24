@@ -49,10 +49,10 @@ export function buildBundle(): string {
 
 let bundle: string | undefined;
 
-export type RelayOptions = { adminKey: string; encryptionKey: string; vars?: Record<string, string>; persistTo?: string; bare?: boolean };
+export type RelayOptions = { adminKey: string; encryptionKey: string; vars?: Record<string, string>; persistTo?: string; port?: number; bare?: boolean };
 
 /** Runs the shipped bundle. Unless `bare`, tests/worker.ts wraps it with a clock the tests can move. */
-export function startMiniflare({ adminKey, encryptionKey, vars = {}, persistTo, bare = false }: RelayOptions): Miniflare {
+export function startMiniflare({ adminKey, encryptionKey, vars = {}, persistTo, port, bare = false }: RelayOptions): Miniflare {
   bundle ??= process.env.BOT_RELAY_BUNDLE === undefined ? buildBundle() : readFileSync(process.env.BOT_RELAY_BUNDLE, "utf8");
   const shipped = { "src/index.ts": { type: "esm" as const, contents: bundle } };
   const wrapper = {
@@ -62,6 +62,8 @@ export function startMiniflare({ adminKey, encryptionKey, vars = {}, persistTo, 
   const secret = (value: string) => ({ type: "text" as const, value });
   return new Miniflare({
     telemetry: { enabled: false },
+    unsafeTriggerHandlers: true,
+    ...(port === undefined ? {} : { port }),
     ...(persistTo === undefined ? {} : { resourcePersistencePath: persistTo }),
     workers: [
       {
@@ -133,7 +135,7 @@ export type Scope = { after: (cleanup: () => void | Promise<void>) => void };
 
 export type TestRelay = Awaited<ReturnType<typeof startRelay>>;
 
-export async function startRelay(scope: Scope, options: { vars?: Record<string, string>; persist?: boolean } = {}) {
+export async function startRelay(scope: Scope, options: { vars?: Record<string, string>; persist?: boolean; bare?: boolean } = {}) {
   const sandbox = mkdtempSync(join(tmpdir(), "bot-relay-test-"));
   const home = join(sandbox, "home");
   mkdirSync(home);
@@ -141,12 +143,16 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
   // The Worker needs the keys before it has an address, and init needs the address.
   await owner.bots(["init", "http://127.0.0.1:1"]);
   const persistTo = join(sandbox, "state");
-  const miniflare = startMiniflare({
-    adminKey: owner.secret("admin.key"),
-    encryptionKey: owner.secret("encryption.key"),
-    ...(options.vars === undefined ? {} : { vars: options.vars }),
-    ...(options.persist === true ? { persistTo } : {}),
-  });
+  const start = (changes: Partial<RelayOptions> = {}) =>
+    startMiniflare({
+      adminKey: owner.secret("admin.key"),
+      encryptionKey: owner.secret("encryption.key"),
+      ...(options.vars === undefined ? {} : { vars: options.vars }),
+      ...(options.persist === true ? { persistTo } : {}),
+      ...(options.bare === true ? { bare: true } : {}),
+      ...changes,
+    });
+  let miniflare = start();
   scope.after(async () => {
     await miniflare.dispose();
     rmSync(sandbox, { recursive: true, force: true });
@@ -188,6 +194,25 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
       assert.equal(response.status, 204);
     },
 
+    /** Moves the clock and drops the alarm, as the runtime does when an alarm keeps failing. */
+    loseAlarm: async (ms: number): Promise<void> => {
+      const response = await fetch(`${url}/test/lose-alarm?ms=${ms}`);
+      assert.equal(response.status, 204);
+    },
+
+    /** Fires the cron trigger. */
+    cron: async (): Promise<void> => {
+      const response = await fetch(`${url}/cdn-cgi/local/scheduled`);
+      assert.equal(response.status, 200, await response.text());
+    },
+
+    /** Stops the relay and starts it again on what it stored. Needs `persist`. */
+    restart: async (changes: Partial<RelayOptions> = {}): Promise<void> => {
+      await miniflare.dispose();
+      miniflare = start({ port: Number(new URL(url).port), ...changes });
+      await miniflare.ready;
+    },
+
     status: async ({ name }: Bot): Promise<BotStatus> => {
       const result = await admin({ op: "list" });
       const found = "bots" in result ? result.bots.find(({ bot }) => bot === name) : undefined;
@@ -221,7 +246,8 @@ export function randomToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
-const PATIENCE_MS = 20_000;
+// Longer than a webhook timeout and the wait after it together.
+const PATIENCE_MS = 30_000;
 
 /** Waits for a condition the relay reaches on its own. */
 export async function until(condition: () => Promise<boolean>, what = "the expected state"): Promise<void> {

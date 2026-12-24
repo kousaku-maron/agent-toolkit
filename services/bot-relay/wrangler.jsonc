@@ -10,6 +10,8 @@
   "durable_objects": {
     "bindings": [{ "name": "RELAY", "class_name": "Relay" }]
   },
+  // Every 15 minutes, as a safety net. src/index.ts says for what.
+  "triggers": { "crons": ["*/15 * * * *"] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Relay"] }]
   // Limits have defaults in src/limits.ts. Set one here to change it, for example:
   // "vars": { "LEASE_SECONDS": 900 }

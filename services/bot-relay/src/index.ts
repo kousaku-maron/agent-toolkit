@@ -1,4 +1,5 @@
 import { parseAdminCommand } from "./admin.ts";
+import { readCapped } from "./body.ts";
 import { errorBody, RelayError, STATUS, UNAUTHORIZED, unwrap } from "./errors.ts";
 import { readLimits, type Limits } from "./limits.ts";
 import { planMcp } from "./mcp.ts";
@@ -24,11 +25,16 @@ export default {
     response.headers.set("Cache-Control", "no-store");
     return response;
   },
+
+  /** The runtime drops an alarm that keeps failing, and with it every later wake. The cron trigger sets it again. */
+  async scheduled(_controller, env): Promise<void> {
+    await relayOf(env).schedule();
+  },
 } satisfies ExportedHandler<Env>;
 
 async function route(request: Request, env: Env): Promise<Response> {
   const limits = checkConfiguration(env);
-  const relay = env.RELAY.get(env.RELAY.idFromName("relay"));
+  const relay = relayOf(env);
   const { pathname } = new URL(request.url);
   const [, area, name, ...rest] = pathname.split("/");
 
@@ -49,6 +55,10 @@ async function route(request: Request, env: Env): Promise<Response> {
 }
 
 type RelayStub = DurableObjectStub<Relay>;
+
+function relayOf(env: Env): RelayStub {
+  return env.RELAY.get(env.RELAY.idFromName("relay"));
+}
 
 function checkConfiguration(env: Env): Limits {
   if (!env.ADMIN_KEY || !ENCRYPTION_KEY_PATTERN.test(env.ENCRYPTION_KEY ?? "")) {
@@ -115,16 +125,10 @@ function bearer(request: Request): string {
   return key;
 }
 
-/** Counts the bytes as they arrive: Content-Length can be missing or wrong. */
 async function readBody(request: Request): Promise<string> {
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  for await (const chunk of request.body ?? []) {
-    bytes += chunk.byteLength;
-    if (bytes > MAX_BODY_BYTES) throw new RelayError("body_too_large", `The body is over ${MAX_BODY_BYTES} bytes. Send less.`);
-    chunks.push(chunk);
-  }
-  return new Blob(chunks).text();
+  const body = await readCapped(request.body, MAX_BODY_BYTES);
+  if (body === null) throw new RelayError("body_too_large", `The body is over ${MAX_BODY_BYTES} bytes. Send less.`);
+  return body;
 }
 
 function parseJson(text: string): unknown {

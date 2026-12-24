@@ -114,7 +114,7 @@ export class Relay extends DurableObject<Env> {
   }
 
   /** Sets the alarm for the next timer. A send makes its wake due now, so the alarm delivers it at once. */
-  protected async schedule(): Promise<void> {
+  async schedule(): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
     // Nothing may run between reading the timers and setting the alarm, or an older time could win.
     const next = nextTimer(this.#sql);
@@ -198,7 +198,9 @@ function wakeIfUnread(ledger: Ledger, bot: string): void {
 }
 
 function toRecord(result: WakeResult, attempts: number, now: number): WakeRecord {
-  if (result.kind === "accepted") return result;
+  if (result.kind === "accepted") {
+    return { kind: "accepted", result: result.note === undefined ? "accepted" : `accepted, but the receiver says ${result.note}` };
+  }
   if (result.kind === "broken") return { kind: "stopped", result: `broken: ${result.reason}` };
   const delay = RETRY_DELAYS_MS[attempts];
   if (delay === undefined) return { kind: "stopped", result: `gave up: ${result.reason}` };

@@ -4,6 +4,7 @@ import type { CallResult, InboxMessage, InboxResult, ReplyResult, RequestResult,
 import type { Call, ReplyOutcome } from "./tools.ts";
 
 const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 const RELAY_NAME = "relay";
 
 /** What the state machine works with. `wake` records that a bot has something new to read. */
@@ -302,13 +303,16 @@ function messageNotFound(): RelayError {
 /** Applies everything whose time has come. The order matters: expiry beats a lease. */
 export function sweep(ledger: Ledger): void {
   const { sql, now } = ledger;
+  const waiting = new Set(
+    sql.exec<{ name: string }>("SELECT name FROM bots WHERE wake_id IS NOT NULL").toArray().map(({ name }) => name),
+  );
   const expired = sql
     .exec<SweptRow>(`SELECT ${SWEPT_COLUMNS} FROM messages WHERE kind = 'request' AND state IN ('unread', 'leased') AND expires_at <= ?`, now)
     .toArray();
   for (const request of expired) expire(ledger, request);
 
   const due = sql.exec<SweptRow>(`SELECT ${SWEPT_COLUMNS} FROM messages WHERE due_at IS NOT NULL AND due_at <= ?`, now).toArray();
-  for (const message of due) onDue(ledger, message);
+  for (const message of due) onDue(ledger, message, waiting.has(message.recipient));
 
   sql.exec(
     `UPDATE messages SET text = NULL, purge_at = NULL, due_at = NULL, state = CASE state WHEN 'unread' THEN 'expired' ELSE state END
@@ -326,20 +330,29 @@ function expire(ledger: Ledger, request: SweptRow): void {
   notifySender(ledger, request, "expired", `${request.recipient} did not answer this request before it expired. It is closed and can no longer be answered.`);
 }
 
-/** `due_at` is the end of a lease, or the time to wake the recipient of an unread message again. */
-function onDue(ledger: Ledger, message: SweptRow): void {
+/**
+ * `due_at` is the end of a lease, or the time to wake the recipient of an unread message again. A wake
+ * that still waits for its next attempt covers the message, and it uses up no nudge.
+ */
+function onDue(ledger: Ledger, message: SweptRow, wakeWaits: boolean): void {
   const { sql, now, limits } = ledger;
-  if (message.nudges < limits.maxNudges) {
+  if (wakeWaits || message.nudges < limits.maxNudges) {
     sql.exec(
-      "UPDATE messages SET state = 'unread', nudges = nudges + 1, due_at = ? WHERE id = ?",
+      "UPDATE messages SET state = 'unread', nudges = nudges + ?, due_at = ? WHERE id = ?",
+      wakeWaits ? 0 : 1,
       now + nudgeDelay(ledger, message.recipient),
       message.id,
     );
     ledger.wake(message.recipient);
     return;
   }
+  if (message.kind !== "request") {
+    // Nobody else is told about an unread reply or notice, so its recipient is woken until the text is deleted.
+    sql.exec("UPDATE messages SET due_at = ? WHERE id = ?", now + DAY_MS, message.id);
+    ledger.wake(message.recipient);
+    return;
+  }
   sql.exec("UPDATE messages SET state = 'unread', due_at = NULL WHERE id = ?", message.id);
-  if (message.kind !== "request") return;
   const history = message.deliveries === 0 ? "has not read this request" : `has read this request ${message.deliveries} time(s) without answering it`;
   notifySender(
     ledger,

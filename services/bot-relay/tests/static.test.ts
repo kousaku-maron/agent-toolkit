@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { unstable_readConfig as readConfig } from "wrangler";
 import { SCHEMA } from "../src/schema.ts";
 
 /** Every SQL text in a source file, with an interpolated column list replaced by a column. */
@@ -19,4 +21,12 @@ test("no query reads the whole messages table", () => {
     const plan = database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(({ detail }) => String(detail));
     assert.deepEqual(plan.filter((step) => step.startsWith("SCAN messages")), [], sql);
   }
+});
+
+test("the shipped configuration logs no URL and has the cron trigger", () => {
+  const config = readConfig({ config: fileURLToPath(new URL("../wrangler.jsonc", import.meta.url)) });
+  // A log line holds the request URL, and the signal URL is a secret.
+  assert.equal(config.observability?.enabled, false);
+  assert.equal(config.preview_urls, false);
+  assert.deepEqual(config.triggers.crons, ["*/15 * * * *"]);
 });

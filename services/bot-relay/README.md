@@ -84,7 +84,7 @@ After both bots hold their keys, delete `orca.key` and `muse.key`, but keep the 
 
 ### Try it
 
-Ask the Orca bot: "Ask muse for tomorrow's weather in Tokyo through the relay, and tell me the answer when it comes." Then run `node scripts/bots.ts list`. It shows when each bot was last woken, with what result, and how many messages wait. For a polling bot, `accepted` means only that the signal changed. It does not mean that the bot looked.
+Ask the Orca bot: "Ask muse for tomorrow's weather in Tokyo through the relay, and tell me the answer when it comes." Then run `node scripts/bots.ts list`. It shows when each bot was last woken, with what result, and how many messages wait. For a polling bot, `accepted` means only that the signal changed. It does not mean that the bot looked. For Orca, `accepted, but the receiver says paused` means that Orca took the call and started nothing.
 
 ## Stop it
 
@@ -94,6 +94,7 @@ Ask the Orca bot: "Ask muse for tomorrow's weather in Tokyo through the relay, a
 | One direction | `node scripts/bots.ts disallow <from> <to>`. Requests already sent can still be answered |
 | A leaked bot key | `node scripts/bots.ts rotate-key <bot>`. The old key stops at once. Enter the new one in Orca or Muse |
 | A leaked signal URL or webhook | `node scripts/bots.ts set-wake <bot> polling` or `webhook`. For a webhook, first use **Rotate key…** in Orca. For polling, pass `--interval` again and give the new URL to Muse |
+| A leaked owner key | Delete `~/.config/bot-relay/admin.key`, run `init` again, and repeat `npx wrangler secret put ADMIN_KEY`. The old key stops at once |
 | Everything | `npx wrangler delete`. It deletes the Worker with every message. In Orca, delete the webhook. In Muse, stop the hook and disconnect the connector |
 
 ## Owner commands
@@ -128,6 +129,8 @@ A request is `unread`, then `leased` when the recipient reads it, then `answered
 
 To change a value, set the variable under `vars` in `wrangler.jsonc` and deploy again.
 
+- **A reply or a notice is announced until it is read.** After the repeat wake-ups, the relay wakes its recipient once a day until it deletes the text. The bot that replied is not told.
+- **A webhook that hangs holds up the others.** The relay waits up to 10 seconds for it, and the other bots' wake-ups wait too.
 - **Sending twice is safe.** The same `request_key` with the same text returns the first result.
 - **A request gets one reply.** The database refuses a second one. Sending the same reply again returns the first result.
 - **The limits count requests, not replies.** A reply counts toward no limit on the number of messages, so every request can finish. It must still fit the length limit and come before the request expires.
@@ -178,9 +181,9 @@ Nobody has connected the relay to the real Muse or Orca yet. The tests use stand
 | Check of the signal URL, nothing new | 0.8 |
 | First call after a start | 9.5 |
 
-`node tests/measure-cpu.ts` measures them on Linux. It reads the CPU time of the local workerd process before and after 300 calls in a row, 7 times. The number therefore adds up everything in that process: the Worker, the Durable Object, SQLite, and the local proxy. The limit counts the Worker, so its share is smaller. How Cloudflare counts it is not confirmed. If full reads fail there, lower `MESSAGES_PER_READ`.
+`node tests/measure-cpu.ts` measures them on Linux. It reads the CPU time of the local workerd process before and after 300 calls in a row, 7 times. (The full reads run 60 times.) On the same PC under heavy load, every number was about a fifth higher, also for a call that does nothing. The number therefore adds up everything in that process: the Worker, the Durable Object, SQLite, and the local proxy. The limit counts the Worker, so its share is smaller. How Cloudflare counts it is not confirmed. If full reads fail there, lower `MESSAGES_PER_READ`.
 
-**Requests.** The free plan gives [100,000 a day](https://developers.cloudflare.com/durable-objects/platform/pricing/) to Workers and as many to Durable Objects. A bot that checks its signal URL every 5 seconds uses 17,280 of each. Five such bots are the most that fit.
+**Requests.** The free plan gives [100,000 a day](https://developers.cloudflare.com/durable-objects/platform/pricing/) to Workers and as many to Durable Objects. A bot that checks its signal URL every 5 seconds uses 17,280 of each. Five such bots are the most that fit. Anyone who knows the relay's address can use up the same quota with calls that the relay refuses. The relay then stops until 00:00 UTC. Waiting messages stay, and a cron trigger that runs every 15 minutes starts the wake-ups again.
 
 ## Add a way to wake bots
 

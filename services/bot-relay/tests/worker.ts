@@ -10,16 +10,30 @@ export class TestRelay extends Relay {
   }
 
   async advance(ms: number): Promise<void> {
-    this.ctx.storage.kv.put("clock-offset", this.now() - Date.now() + ms);
+    this.#moveClock(ms);
     await this.schedule();
+  }
+
+  /** What is left when the runtime has dropped an alarm that kept failing. */
+  async loseAlarm(ms: number): Promise<void> {
+    this.#moveClock(ms);
+    await this.ctx.storage.deleteAlarm();
+  }
+
+  #moveClock(ms: number): void {
+    this.ctx.storage.kv.put("clock-offset", this.now() - Date.now() + ms);
   }
 }
 
 export default {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname !== "/test/advance") return worker.fetch(request, env as unknown as Env);
-    await env.RELAY.get(env.RELAY.idFromName("relay")).advance(Number(url.searchParams.get("ms")));
+    const relay = env.RELAY.get(env.RELAY.idFromName("relay"));
+    const ms = Number(url.searchParams.get("ms"));
+    if (url.pathname === "/test/advance") await relay.advance(ms);
+    else if (url.pathname === "/test/lose-alarm") await relay.loseAlarm(ms);
+    else return worker.fetch(request, env as unknown as Env);
     return new Response(null, { status: 204 });
   },
+  scheduled: (controller, env) => worker.scheduled(controller, env as unknown as Env),
 } satisfies ExportedHandler<TestEnv>;

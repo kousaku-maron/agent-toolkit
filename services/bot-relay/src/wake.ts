@@ -1,5 +1,10 @@
+import { readCapped } from "./body.ts";
+
 const TIMEOUT_MS = 10_000;
 const MAX_RETRY_AFTER_MS = 3_600_000;
+const MAX_RECEIPT_BYTES = 1024;
+// What Orca answers with 200 when it takes the call but starts no run.
+const NO_RUN_STATUSES = ["ignored", "duplicate", "paused"];
 
 type WakeSettings = {
   webhook: { url: string; bearer: string };
@@ -11,7 +16,7 @@ type WakeMode = keyof WakeSettings;
 export type Wake<M extends WakeMode = WakeMode> = { [K in M]: { mode: K } & WakeSettings[K] }[M];
 
 export type WakeResult =
-  | { kind: "accepted" }
+  | { kind: "accepted"; note?: string }
   | { kind: "retry"; reason: string; afterMs?: number }
   | { kind: "broken"; reason: string };
 
@@ -50,13 +55,24 @@ async function callWebhook({ url, bearer }: Wake<"webhook">, { wakeId, now }: At
     const timedOut = error instanceof Error && error.name === "TimeoutError";
     return { kind: "retry", reason: timedOut ? "timeout" : "network error" };
   }
+  if (response.ok) return { kind: "accepted", ...(await noRunNote(response)) };
   await response.body?.cancel();
   const reason = `HTTP ${response.status}`;
-  if (response.ok) return { kind: "accepted" };
   if (response.status === 408 || response.status === 429 || response.status >= 500) {
     return { kind: "retry", reason, ...retryAfter(response.headers.get("Retry-After"), now) };
   }
   return { kind: "broken", reason };
+}
+
+/** The note is one of the known words, so nothing else the receiver sent reaches the owner's screen. */
+async function noRunNote(response: Response): Promise<{ note?: string }> {
+  try {
+    const receipt = JSON.parse((await readCapped(response.body, MAX_RECEIPT_BYTES)) ?? "null");
+    const note = NO_RUN_STATUSES.find((status) => status === receipt?.status);
+    return note === undefined ? {} : { note };
+  } catch {
+    return {};
+  }
 }
 
 function retryAfter(header: string | null, now: number): { afterMs?: number } {

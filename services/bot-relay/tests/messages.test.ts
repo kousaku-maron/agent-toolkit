@@ -205,10 +205,11 @@ test("a polling bot that looks once an hour is nudged after two hours", async (t
 
 test("a request expires after 24 hours: its sender is told and no answer is taken", async (t) => {
   const { muse, orcaBot, museBot } = await addPair(t, relay);
-  const { message_id } = await museBot.send(orcaBot);
+  const { message_id } = await museBot.send(orcaBot, { key: "asked" });
   await relay.advance(DAY - MINUTE);
-  // The lease this takes would end after the request expires.
-  assert.equal((await orcaBot.read()).messages.length, 1);
+  const [request] = (await orcaBot.read()).messages;
+  assert.ok(request?.kind === "request");
+  assert.equal(request.answer_before, (await museBot.send(orcaBot, { key: "asked" })).expires_at);
 
   await relay.advance(MINUTE);
   await muse.nextSignal();
@@ -218,6 +219,8 @@ test("a request expires after 24 hours: its sender is told and no answer is take
   assert.deepEqual((await orcaBot.read()).messages, []);
   assert.equal((await orcaBot.refused("reply", { message_id, outcome: "done", text: "late" })).code, "expired");
   assert.equal((await museBot.readRequest(message_id)).request.state, "expired");
+  await relay.advance(7 * DAY);
+  assert.equal((await museBot.readRequest(message_id)).request.text, null);
 });
 
 test("text is deleted 7 days after an exchange ends, and a repeated call still gets its first result", async (t) => {

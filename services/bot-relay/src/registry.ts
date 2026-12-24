@@ -149,7 +149,7 @@ export function clearWake(sql: SqlStorage, bot: string): void {
 }
 
 export type WakeRecord =
-  | { kind: "accepted" }
+  | { kind: "accepted"; result: string }
   | { kind: "retry"; result: string; dueAt: number }
   | { kind: "stopped"; result: string };
 
@@ -157,8 +157,7 @@ export type WakeRecord =
 export function recordWake(sql: SqlStorage, { bot, wakeId }: DueWake, now: number, record: WakeRecord): void {
   const current = sql.exec("SELECT 1 FROM bots WHERE name = ? AND wake_id = ?", bot, wakeId).toArray().length > 0;
   if (!current) return;
-  const result = record.kind === "accepted" ? "accepted" : record.result;
-  sql.exec("UPDATE bots SET last_wake_result = ?, last_wake_at = ? WHERE name = ?", result, now, bot);
+  sql.exec("UPDATE bots SET last_wake_result = ?, last_wake_at = ? WHERE name = ?", record.result, now, bot);
   if (record.kind === "accepted") sql.exec("UPDATE bots SET last_accepted_at = ? WHERE name = ?", now, bot);
   if (record.kind === "retry") {
     sql.exec("UPDATE bots SET wake_due_at = ?, wake_attempts = wake_attempts + 1 WHERE name = ?", record.dueAt, bot);

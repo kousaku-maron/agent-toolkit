@@ -84,7 +84,7 @@ Orca が MCP のヘッダーを保存できるのは、キーチェーンのあ�
 
 ### 試す
 
-Orca の Bot に「中継で muse に明日の東京の天気を聞いて、返事が来たら教えて」と頼みます。そのあと `node scripts/bots.ts list` を実行します。それぞれの Bot を最後に起こした時刻、その結果、待っているメッセージの数が出ます。polling の Bot の `accepted` は、合図を変えたことだけを表します。Bot が見に来たことは表しません。
+Orca の Bot に「中継で muse に明日の東京の天気を聞いて、返事が来たら教えて」と頼みます。そのあと `node scripts/bots.ts list` を実行します。それぞれの Bot を最後に起こした時刻、その結果、待っているメッセージの数が出ます。polling の Bot の `accepted` は、合図を変えたことだけを表します。Bot が見に来たことは表しません。Orca の `accepted, but the receiver says paused` は、Orca が呼び出しを受け取ったものの、何も始めなかったことを表します。
 
 ## 止める
 
@@ -94,6 +94,7 @@ Orca の Bot に「中継で muse に明日の東京の天気を聞いて、返�
 | 片方の向き | `node scripts/bots.ts disallow <from> <to>`。送り終えた依頼には、まだ返事ができます |
 | 漏れた Bot のキー | `node scripts/bots.ts rotate-key <bot>`。前のキーはすぐ使えなくなります。新しいキーを Orca か Muse に入れます |
 | 漏れた確認用 URL か webhook | `node scripts/bots.ts set-wake <bot> polling` か `webhook`。webhook は、先に Orca の **Rotate key…** で作り直します。polling は `--interval` をもう一度付け、新しい URL を Muse に渡します |
+| 漏れたオーナーのキー | `~/.config/bot-relay/admin.key` を消し、もう一度 `init` を実行し、`npx wrangler secret put ADMIN_KEY` をやり直します。前のキーはすぐ使えなくなります |
 | すべて | `npx wrangler delete`。Worker とすべてのメッセージが消えます。Orca では webhook を消します。Muse では hook を止め、コネクタを切ります |
 
 ## オーナーのコマンド
@@ -128,6 +129,8 @@ Orca の Bot に「中継で muse に明日の東京の天気を聞いて、返�
 
 値を変えるときは、`wrangler.jsonc` の `vars` に変数を書き、もう一度デプロイします。
 
+- **返事と知らせは、読まれるまで知らせ続ける。** 起こし直しを使い切ったあとも、本文を消すまで1日1回、受け手を起こします。返事をした側には知らせません。
+- **答えない webhook は、ほかの Bot も待たせる。** 中継は最長10秒待ちます。そのあいだ、ほかの Bot を起こすのも待ちます。
 - **2回送っても害はない。** 同じ `request_key` と同じ本文なら、最初と同じ結果を返します。
 - **返事は1つの依頼に1回。** 2つ目はデータベースが断ります。同じ返事をもう一度送ると、最初と同じ結果を返します。
 - **上限が数えるのは依頼だけ。** 返事は件数の上限に数えないので、どの依頼も終われます。ただし、本文の長さの上限と依頼の期限は返事にも当てはまります。
@@ -178,9 +181,9 @@ curl -sS <relay-url>/v1/read \
 | 確認用 URL、新着なし | 0.8 |
 | 起動して最初の呼び出し | 9.5 |
 
-測るコマンドは `node tests/measure-cpu.ts` で、Linux で動きます。手元の workerd のプロセスが使った CPU 時間を、続けて300回呼ぶ前と後で読み、これを7回くり返します。そのため、この値は Worker、Durable Object、SQLite、手元の中継用プロキシの合計です。上限が数えるのは Worker の分なので、実際はこれより小さくなります。Cloudflare がどう数えるかは確かめていません。大きな `read` が失敗するなら、`MESSAGES_PER_READ` を下げます。
+測るコマンドは `node tests/measure-cpu.ts` で、Linux で動きます。手元の workerd のプロセスが使った CPU 時間を、続けて300回（大きな `read` は60回）呼ぶ前と後で読み、これを7回くり返します。同じ PC が混んでいるときは、何もしない呼び出しも含めて、どの値も2割ほど高く出ました。そのため、この値は Worker、Durable Object、SQLite、手元の中継用プロキシの合計です。上限が数えるのは Worker の分なので、実際はこれより小さくなります。Cloudflare がどう数えるかは確かめていません。大きな `read` が失敗するなら、`MESSAGES_PER_READ` を下げます。
 
-**呼び出しの数。** 無料枠は、Worker も Durable Object も[1日10万回](https://developers.cloudflare.com/durable-objects/platform/pricing/)までです。5秒ごとに確認する Bot は、1つでそれぞれ17,280回を使います。そうした Bot は5つが限度です。
+**呼び出しの数。** 無料枠は、Worker も Durable Object も[1日10万回](https://developers.cloudflare.com/durable-objects/platform/pricing/)までです。5秒ごとに確認する Bot は、1つでそれぞれ17,280回を使います。そうした Bot は5つが限度です。中継の URL を知っている人は、断られる呼び出しでも同じ枠を使い切れます。そうなると、中継は 00:00 UTC（日本時間の9時）まで止まります。待っているメッセージは残り、15分ごとに動く cron が、起こす処理を再開させます。
 
 ## 起こし方を足す
 

@@ -3,12 +3,18 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { after, test } from "node:test";
-import { addPair, FakeOrca, MINUTE, SECOND, startRelay, until, type Bot } from "./harness.ts";
+import { addPair, DAY, FakeOrca, MINUTE, randomToken, SECOND, startRelay, until, type Bot } from "./harness.ts";
 
 const relay = await startRelay({ after });
 
 const lastWake = async (bot: Bot) => (await relay.status(bot)).last_wake?.result;
 const untilLastWake = (bot: Bot, result: string) => until(async () => (await lastWake(bot)) === result, `the wake result "${result}"`);
+
+/** Answers the next wake, waits until the relay has written that down, and leaves the message unread. */
+async function answerWake(orca: FakeOrca, bot: Bot, status: number, result: string): Promise<void> {
+  (await orca.nextWake()).response.writeHead(status).end();
+  await untilLastWake(bot, result);
+}
 
 test("a failed webhook is called again with the same wake id", async (t) => {
   const { orca, orcaBot, museBot } = await addPair(t, relay);
@@ -174,4 +180,119 @@ test("a new webhook gets the wake the old one did not take", async (t) => {
   await relay.admin({ op: "set-wake", bot: orcaBot.name, wake: replacement.wake });
   assert.equal((await replacement.nextWake()).headers.authorization, `Bearer ${replacement.bearer}`);
   assert.deepEqual(orca.wakes, []);
+});
+
+test("a dropped alarm is set again by the cron trigger", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  orca.manual = true;
+  await museBot.send(orcaBot);
+  await answerWake(orca, orcaBot, 200, "accepted");
+  await relay.loseAlarm(15 * MINUTE);
+  assert.deepEqual(orca.wakes, []);
+  await relay.cron();
+  (await orca.nextWake()).response.writeHead(200).end();
+});
+
+test("a reply whose receiver was down for hours is announced once a day until its text is deleted", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  const { message_id } = await orcaBot.send(museBot);
+  orca.manual = true;
+  await museBot.reply(message_id);
+  for (let wake = 0; wake < 4; wake += 1) {
+    await answerWake(orca, orcaBot, 401, "broken: HTTP 401");
+    if (wake < 3) await relay.advance(15 * MINUTE);
+  }
+  await relay.advance(15 * MINUTE);
+  await answerWake(orca, orcaBot, 200, "accepted");
+  await relay.advance(DAY);
+  await answerWake(orca, orcaBot, 200, "accepted");
+  assert.equal((await orcaBot.read()).messages.length, 1);
+  await relay.advance(DAY);
+  await relay.quiet(t);
+  assert.deepEqual(orca.wakes, []);
+});
+
+test("a notice that nobody reads is announced again", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  await orcaBot.send(museBot);
+  orca.manual = true;
+  await relay.advance(DAY);
+  await answerWake(orca, orcaBot, 200, "accepted");
+  await relay.advance(15 * MINUTE);
+  await answerWake(orca, orcaBot, 200, "accepted");
+});
+
+test("a wait of an hour that the receiver asks for uses up no nudge, and a longer one is cut to an hour", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  orca.manual = true;
+  await museBot.send(orcaBot);
+  (await orca.nextWake()).response.writeHead(429, { "Retry-After": "86400" }).end();
+  await untilLastWake(orcaBot, "will retry: HTTP 429");
+  for (let quarter = 0; quarter < 3; quarter += 1) await relay.advance(15 * MINUTE);
+  await relay.quiet(t);
+  assert.deepEqual(orca.wakes, []);
+  await relay.advance(15 * MINUTE);
+  await answerWake(orca, orcaBot, 200, "accepted");
+  // Three nudges are left, so the sender hears nothing yet.
+  for (let nudge = 0; nudge < 3; nudge += 1) {
+    await relay.advance(15 * MINUTE);
+    await answerWake(orca, orcaBot, 200, "accepted");
+  }
+  assert.deepEqual((await museBot.read()).messages, []);
+});
+
+test("a call that the receiver took without starting a run says so, and nothing else the receiver sent", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  orca.manual = true;
+  const receive = async (body: string, result: string) => {
+    await museBot.send(orcaBot);
+    (await orca.nextWake()).response.writeHead(200).end(body);
+    await untilLastWake(orcaBot, result);
+    await orcaBot.read();
+  };
+  for (const body of ['{"status":"queued"}', '{"status":"something private"}', `{"status":"paused","padding":"${"x".repeat(2000)}"}`, "not JSON"]) {
+    // In between, so that no result is mistaken for the one before it.
+    await receive('{"callId":"call_x","status":"paused"}', "accepted, but the receiver says paused");
+    await receive(body, "accepted");
+  }
+});
+
+const kept = await startRelay({ after }, { persist: true });
+
+test("a restart keeps a waiting retry, and a changed encryption key is reported", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, kept);
+  const lastResult = async () => (await kept.status(orcaBot)).last_wake?.result;
+  orca.manual = true;
+  await museBot.send(orcaBot);
+  const first = await orca.nextWake();
+  first.response.writeHead(500).end();
+  await until(async () => (await lastResult()) === "will retry: HTTP 500");
+
+  await kept.restart();
+  await kept.advance(10 * SECOND);
+  const second = await orca.nextWake();
+  assert.equal(second.body, first.body);
+  second.response.writeHead(200).end();
+  await until(async () => (await lastResult()) === "accepted");
+
+  await kept.restart({ encryptionKey: randomToken() });
+  await kept.advance(15 * MINUTE);
+  await until(async () => /^broken: .*cannot be decrypted; run set-wake/.test((await lastResult()) ?? ""));
+  assert.deepEqual(orca.wakes, []);
+});
+
+// On the real clock and without tests/worker.ts, whose advance() sets the alarm itself and would hide a relay that does not.
+const shipped = await startRelay({ after }, { bare: true });
+
+test("a webhook that never answers is given up after 10 s and called again 10 s later", async (t) => {
+  const { orca, museBot, orcaBot } = await addPair(t, shipped);
+  orca.manual = true;
+  await museBot.send(orcaBot);
+  const first = await orca.nextWake();
+  const start = Date.now();
+  // Asking for the status in between would set the alarm too.
+  const second = await orca.nextWake();
+  assert.ok(Date.now() - start > 15 * SECOND);
+  assert.equal(second.body, first.body);
+  assert.equal((await shipped.status(orcaBot)).last_wake?.result, "will retry: timeout");
 });
