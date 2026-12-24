@@ -4,10 +4,19 @@
     state.py [--home DIR] claim                                   pending.json -> processing.json, printed
     state.py [--home DIR] route <event key>                       sends a claimed event to the owner, the PR's
                                                                   running worker, or the PR's queued record
-    state.py [--home DIR] next [--agent ID]                        starts the oldest queued PR that is not held
-                                                                  or moving, if a slot is free
-    state.py [--home DIR] started <pr key> --item N --dispatch D  records a running worker's item and dispatch
-    state.py [--home DIR] done <pr key> [--head-sha <sha>]      records worker outcome, deletes record, frees slot
+    state.py [--home DIR] next [--agent ID]                        starts the oldest queued PR that may start, if a
+                                                                  slot is free; outlook.py says which may
+    state.py [--home DIR] started <pr key> --run R --dispatch D [--item N]
+                                                                  records a running worker's dispatch and item;
+                                                                  exit 1 when run R is no longer the PR's worker,
+                                                                  which must then change nothing
+    state.py [--home DIR] done <pr key> [--run R] [--head-sha <sha>]
+                                                                  records worker outcome, deletes record, frees slot;
+                                                                  with --run, only when R is still the PR's worker,
+                                                                  and without --head-sha the worker ended without
+                                                                  a report, so the next precheck queues its PR again
+    state.py [--home DIR] outlook                                 what crazy-diamond will still do on each PR by
+                                                                  itself, for moody-blues; read-only
     state.py [--home DIR] reset-rounds <pr key> [--bucket <bucket>]
                                                                   resets all round counts or one bucket for the PR
     state.py [--home DIR] record-triage --repo <OWNER/REPO> --pr <N> --target-sha <sha>
@@ -69,11 +78,13 @@ import sys
 import crazy_diamond
 import decline_grounds
 import follow_up_item
+import outlook
 import record_fields
 import standing_triage
 import verification_text
 import verifier_questions
 import verifier_triage
+import worker_runs
 from verification_artifacts import list_pr_artifacts
 
 USAGE = __doc__.split("\n\n", 1)[1]
@@ -106,11 +117,21 @@ def read_rounds(state):
 
 
 def route(state, key):
-    events = (crazy_diamond.read_json(state.processing) or {}).get("events", [])
-    ev = next((e for e in events if e["key"] == key), None)
+    processing = crazy_diamond.read_json(state.processing) or {}
+    ev = next((e for e in processing.get("events", []) if e["key"] == key), None)
     if ev is None:
         print(f"{key} is not an event in processing.json", file=sys.stderr)
         return 1
+    code = send(state, {k: v for k, v in ev.items() if k != "routed"})
+    # Last, so that the precheck gives an event of a run that died before this to the next run.
+    ev["routed"] = True
+    crazy_diamond.write_json(state.processing, processing)
+    return code
+
+
+def send(state, ev):
+    """Puts one event where it goes, and prints where that is."""
+    key = ev["key"]
     if ev["kind"] == "hold_expired":
         holds = read_holds(state)
         hid = crazy_diamond.hold_id(ev["hold"]["repo"], ev["hold"]["target"])
@@ -131,6 +152,8 @@ def route(state, key):
                                        "item": None, "dispatch": None, "queued_at": crazy_diamond.now_iso()}
     if all(e["key"] != key for e in record["events"]):
         record["events"].append(ev)
+        if "lost" in record:
+            record["lost"] = record["lost"][-1:]  # new tries, and the next worker still knows that one was lost
     crazy_diamond.write_json(state.workers, workers)
     if record["state"] == crazy_diamond.RUNNING:
         return emit({"to": "worker", "dispatch": record["dispatch"], "item": record["item"], "event": ev})
@@ -149,38 +172,19 @@ def read_quota_before_lock(cfg, home, agent):
 
 
 def next_worker(cfg, state, home, agent=None):
-    """Marks the oldest queued PR that is not blocked running and prints its record, with the head and base
-    the quiet window saw; exit 1 when none is queued, no slot is free, or every queued PR is blocked."""
-    seen = (crazy_diamond.read_json(state.seen) or {}).get("prs") or {}
-    workers = crazy_diamond.live_workers(crazy_diamond.read_json(state.workers, {}) or {}, seen)
-    running = [k for k, r in workers.items() if r["state"] == crazy_diamond.RUNNING]
-    queued = sorted((k for k, r in workers.items() if r["state"] == crazy_diamond.QUEUED), key=lambda k: workers[k]["seq"])
+    """Marks the oldest queued PR that may start running and prints its record, with the head and base the quiet
+    window saw; exit 1 when none is queued, no slot is free, or no queued PR may start."""
+    now = crazy_diamond.utcnow()
+    board = outlook.load(cfg, state, now)
+    workers, heads, queue = board.workers, board.heads, board.queue()
     crazy_diamond.write_json(state.workers, workers)
-    if not queued:
+    if not queue:
         print("no PR is queued", file=sys.stderr)
         return 1
-    if len(running) >= cfg.max_parallel_workers:
-        print(f"all {cfg.max_parallel_workers} worker slots are busy; {len(queued)} queued", file=sys.stderr)
-        return 1
-    heads = (crazy_diamond.read_json(state.heads) or {}).get("prs") or {}
-    holds, rounds_prs, now = read_holds(state), read_rounds(state), crazy_diamond.utcnow()
-    reasons = {}
-    for k in queued:
-        reason = crazy_diamond.blocked(cfg, k, workers[k]["head_ref"], heads.get(k), holds, now)
-        if reason is None:
-            total = crazy_diamond.bucket_count((rounds_prs.get(k) or {}).get("rounds") or {}, "total")
-            if total >= cfg.round_limits.total:
-                reason = f"limited: total {total}/{cfg.round_limits.total}"
-        reasons[k] = reason
-    ready = [k for k in queued if reasons[k] is None]
-    if not ready:
-        held = sum(1 for r in reasons.values() if r.startswith("held:"))
-        limited = sum(1 for r in reasons.values() if r.startswith("limited:"))
-        moving = len(queued) - held - limited
-        msg = f"{len(queued)} queued, none can start: {held} held, {moving} moving"
-        if limited:
-            msg += f", {limited} limited"
-        print(msg, file=sys.stderr)
+    ready = [k for k, blocker in queue if blocker is None]
+    if not ready or board.running() >= cfg.max_parallel_workers:
+        print("\n".join([f"{len(queue)} queued, none can start:"]
+                        + [f"  {k}: {why}" for k, why in board.waiting().items()]), file=sys.stderr)
         return 1
     key = ready[0]
     event_kinds = tuple(e["kind"] for e in workers[key]["events"])
@@ -192,33 +196,43 @@ def next_worker(cfg, state, home, agent=None):
     head = heads.get(key) or {}
     first_ev_sha = ((workers[key].get("events") or [{}])[0].get("pr") or {}).get("head_sha")
     start_head_sha = head.get("head_sha") or first_ev_sha
-    workers[key].update(state=crazy_diamond.RUNNING, started_at=now.isoformat(), start_head_sha=start_head_sha)
+    workers[key].update(state=crazy_diamond.RUNNING, run=worker_runs.new_run(), started_at=now.isoformat(),
+                        start_head_sha=start_head_sha)
     crazy_diamond.write_json(state.workers, workers)
     return emit(dict(workers[key], key=key,
                      **{k: head[k] for k in ("head_sha", "base_ref", "base_sha") if k in head},
                      **worker_launch))
 
 
-def started(state, args):
+def started(state, key, run, dispatch, item):
     workers = crazy_diamond.read_json(state.workers, {}) or {}
-    record = workers.get(args[0])
-    if not record or record["state"] != crazy_diamond.RUNNING:
-        print(f"{args[0]} has no running worker (state.py next starts one)", file=sys.stderr)
+    record = workers.get(key) or {}
+    if record.get("run") != run:
+        print(f"run {run} is not the worker of {key} (state.py next starts one); change nothing", file=sys.stderr)
         return 1
-    record.update(item=int(args[2]), dispatch=args[4])
+    if record["dispatch"] not in (None, dispatch):
+        print(f"run {run} of {key} is dispatch {record['dispatch']}; change nothing", file=sys.stderr)
+        return 1
+    record.update(dispatch=dispatch, item=item or record["item"])
     crazy_diamond.write_json(state.workers, workers)
-    return emit({"key": args[0], "item": record["item"], "dispatch": record["dispatch"]})
+    return emit({"key": key, "item": record["item"], "dispatch": dispatch})
 
 
-def done(cfg, state, key, end_head_sha=None):
+def done(cfg, state, key, run=None, end_head_sha=None):
     workers = crazy_diamond.read_json(state.workers, {}) or {}
-    record = workers.pop(key, None)
+    record = workers.get(key)
     if record is None:
         print(f"{key} has no worker record", file=sys.stderr)
         return 1
-    buckets = set()
-    for ev in record.get("events") or []:
-        buckets |= crazy_diamond.event_buckets(cfg.round_limits, ev)
+    if run is not None and record.get("run") != run:
+        print(f"run {run} is no longer the worker of {key}; its record stays as it is", file=sys.stderr)
+        return 1
+    if run is not None and end_head_sha is None:
+        workers[key] = worker_runs.without_report(record, crazy_diamond.utcnow())
+        crazy_diamond.write_json(state.workers, workers)
+        return emit({"key": key, "item": record.get("item"), "lost": True})
+    del workers[key]
+    buckets = crazy_diamond.record_buckets(cfg.round_limits, record)
     start_head_sha = record.get("start_head_sha") or (
         ((record.get("events") or [{}])[0].get("pr") or {}).get("head_sha")
     )
@@ -620,7 +634,7 @@ def list_log(cmd, args, read):
     return 0
 
 
-def show(state):
+def show(home, state):
     readers = {
         "verifier_triage": verifier_triage.read_log,
         "verifier_questions": lambda _: verifier_questions.fold(*read_logs(state)),
@@ -629,6 +643,10 @@ def show(state):
     for name in crazy_diamond.FILES:
         path = getattr(state, name)
         data[name] = readers.get(name, crazy_diamond.read_json)(path) if os.path.exists(path) else None
+    try:
+        data["waiting"] = outlook.load(crazy_diamond.load_config(home), state, crazy_diamond.utcnow()).waiting()
+    except crazy_diamond.ConfigError as e:
+        data["waiting"] = f"unknown: {e}"
     print(json.dumps(data, ensure_ascii=False, indent=2))
     return 0
 
@@ -688,22 +706,32 @@ def main(argv):
     if cmd == "route" and len(args) == 1:
         with crazy_diamond.locked(state):
             return route(state, args[0])
-    if cmd == "started":
-        if len(args) != 5 or args[1] != "--item" or not args[2].isdigit() or args[3] != "--dispatch" or not args[4]:
-            return crazy_diamond.usage_exit(USAGE)
+    if cmd == "started" and args:
+        usage = "usage: state.py started <pr key> --run <run> --dispatch <id> [--item <N>]"
+        try:
+            opts = parse_required_flags(args[1:], ("--run", "--dispatch"), ("--item",), usage)
+            item = parse_number_flag(opts, "--item") if "--item" in opts else None
+        except ValueError as e:
+            return crazy_diamond.usage_exit(str(e))
         with crazy_diamond.locked(state):
-            return started(state, args)
+            return started(state, args[0], opts["--run"], opts["--dispatch"], item)
     if cmd == "done":
-        if len(args) == 1:
-            pr_key, head_sha = args[0], None
-        elif len(args) == 3 and args[1] == "--head-sha" and args[2].strip():
-            pr_key, head_sha = args[0], args[2].strip()
-        else:
-            return crazy_diamond.usage_exit("usage: state.py done <pr key> [--head-sha <sha>]")
+        usage = "usage: state.py done <pr key> [--run <run>] [--head-sha <sha>]"
+        try:
+            if not args:
+                raise ValueError(usage)
+            opts = parse_flag_values(args[1:], ("--run", "--head-sha"), usage)
+            if not all(value.strip() for value in opts.values()):
+                raise ValueError(usage)
+        except ValueError as e:
+            return crazy_diamond.usage_exit(str(e))
         cfg = load_config(home)
         state = crazy_diamond.State(cfg.state_dir)
         with crazy_diamond.locked(state):
-            return done(cfg, state, pr_key, end_head_sha=head_sha)
+            return done(cfg, state, args[0], opts.get("--run"), opts.get("--head-sha", "").strip() or None)
+    if cmd == "outlook" and not args:
+        cfg = load_config(home)
+        return emit(outlook.report(cfg, crazy_diamond.State(cfg.state_dir), crazy_diamond.utcnow()))
     if cmd == "reset-rounds":
         if len(args) == 1:
             pr_key, bucket = args[0], None
@@ -749,7 +777,7 @@ def main(argv):
         stop = crazy_diamond.read_json(state.stop)
         return 0 if stop and not stop.get("reported") else 1
     if cmd == "show" and not args:
-        return show(state)
+        return show(home, state)
     return crazy_diamond.usage_exit(USAGE)
 
 
