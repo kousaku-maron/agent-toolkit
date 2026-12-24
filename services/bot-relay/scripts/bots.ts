@@ -1,0 +1,349 @@
+import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { text } from "node:stream/consumers";
+import { parseArgs } from "node:util";
+import type { AdminCommand, AdminResult, BotStatus, NewWake } from "../src/admin.ts";
+import { parseWebhookInput } from "./webhook-input.ts";
+
+const HELP = `Manages the bots of a bot-relay. Its files are in ~/.config/bot-relay/.
+
+  init <relay-url>                 Create the admin and encryption keys and print how to give them to the Worker.
+                                   Existing keys stay as they are.
+  add <bot> webhook                Register a bot that a webhook wakes. Asks for the webhook's URL and bearer.
+  add <bot> polling [--interval <seconds>]
+                                   Register a bot that checks a signal URL. The interval (default 60) is how often
+                                   it looks; the relay waits at least twice as long before it wakes the bot again.
+      [--may-ask <bot>]...         Bots this one may send requests to. They must exist.
+  allow <from> <to>                Let <from> send requests to <to>. Replies need no permission.
+  disallow <from> <to>             Take that permission away.
+  rotate-key <bot>                 Replace the bot's key. The old one stops working at once.
+  set-wake <bot> webhook           Replace the webhook. Asks for the URL and bearer.
+  set-wake <bot> polling [--interval <seconds>]
+                                   Change to polling, or replace the signal URL.
+  disable <bot>, enable <bot>      Turn a bot off and on. While off, its key and signal URL do not work.
+  list                             Show every bot, how its last wake went, and what it has not read.
+
+The webhook URL and bearer are asked for without echo, or read as two lines from stdin when it is not a terminal.
+Do not put a key or a URL that holds one in the arguments: other programs can see them.
+`;
+
+const DIR = join(homedir(), ".config", "bot-relay");
+const CONFIG = join(DIR, "config.json");
+const ADMIN_KEY = join(DIR, "admin.key");
+const ENCRYPTION_KEY = join(DIR, "encryption.key");
+const BOT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const DEFAULT_INTERVAL_SECONDS = 60;
+
+/** A failure to show the owner. Its message never repeats an argument or an input: it could be a secret. */
+class CliError extends Error {}
+
+/** The relay read the command and refused it, so it changed nothing. */
+class Refused extends CliError {}
+
+async function main(argv: string[]): Promise<void> {
+  const [command, ...rest] = argv;
+  if (command === undefined || argv.includes("--help") || argv.includes("-h")) return print(HELP.trimEnd());
+  refuseSecrets(command === "init" ? rest.slice(1) : argv);
+
+  switch (command) {
+    case "init":
+      return init(only(rest, 1)[0] ?? "");
+    case "add":
+    case "set-wake":
+      return register(command, rest);
+    case "allow":
+    case "disallow": {
+      const [from = "", to = ""] = only(rest, 2).map(botName);
+      await callRelay({ op: command, from, to });
+      return print(command === "allow" ? `${from} may now ask ${to}.` : `${from} may no longer ask ${to}.`);
+    }
+    case "rotate-key":
+      return rotateKey(botName(only(rest, 1)[0]));
+    case "enable":
+    case "disable": {
+      const bot = botName(only(rest, 1)[0]);
+      await callRelay({ op: command, bot });
+      return print(`${bot} is ${command}d.`);
+    }
+    case "list":
+      only(rest, 0);
+      return list();
+    default:
+      throw new CliError("Unknown command. Run with --help to see the commands.");
+  }
+}
+
+function init(address: string): void {
+  const url = relayUrl(address);
+  mkdirSync(DIR, { recursive: true, mode: 0o700 });
+  chmodSync(DIR, 0o700);
+  writePrivate(CONFIG, `${JSON.stringify({ url })}\n`);
+  for (const path of [ADMIN_KEY, ENCRYPTION_KEY]) {
+    if (!existsSync(path)) writePrivate(path, randomToken());
+  }
+  print(`The relay's address and keys are in ${DIR}. Give the Worker its two secrets:
+
+  npx wrangler secret put ADMIN_KEY < "${ADMIN_KEY}"
+  npx wrangler secret put ENCRYPTION_KEY < "${ENCRYPTION_KEY}"`);
+}
+
+function relayUrl(address: string): string {
+  if (!URL.canParse(address)) throw new CliError("The relay's address is not a valid URL.");
+  const url = new URL(address);
+  const local = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) throw new CliError("The relay's address must start with https://.");
+  if (url.href !== `${url.origin}/`) throw new CliError("Give only the relay's address, such as https://bot-relay.<you>.workers.dev.");
+  return url.origin;
+}
+
+async function register(op: "add" | "set-wake", rest: string[]): Promise<void> {
+  const { positionals, interval, mayAsk } = wakeArguments(rest);
+  const [name, mode] = only(positionals, 2);
+  const bot = botName(name);
+  if (op === "set-wake" && mayAsk.length > 0) throw new CliError("--may-ask goes with add. Use allow for a bot that exists.");
+
+  const config = readConfig();
+  const key = op === "add" ? new PendingFile(`${bot}.key`) : null;
+  const signalUrl = mode === "polling" ? new PendingFile(`${bot}.signal-url`) : null;
+  let wake: NewWake;
+  if (signalUrl !== null) {
+    const url = signalUrl.prepare(() => `${config.url}/signal/${randomToken()}`);
+    wake = { mode: "polling", intervalSeconds: interval ?? DEFAULT_INTERVAL_SECONDS, signalHash: sha256(url.slice(url.lastIndexOf("/") + 1)) };
+  } else if (mode === "webhook") {
+    if (interval !== undefined) throw new CliError("--interval goes with polling.");
+    wake = { mode: "webhook", ...(await askWebhook()) };
+  } else {
+    throw new CliError("Say how the bot is woken: webhook or polling.");
+  }
+
+  const command: AdminCommand =
+    key === null
+      ? { op: "set-wake", bot, wake }
+      : { op: "add", bot, keyHash: sha256(key.prepare(newBotKey)), wake, mayAsk };
+  // The key comes last. A run that stops halfway leaves its .new file, so the next one repeats the same command.
+  await commit(command, signalUrl === null ? [key] : [signalUrl, key]);
+  if (signalUrl === null) rmSync(join(DIR, `${bot}.signal-url`), { force: true });
+
+  print(op === "add" ? `${bot} is registered.` : `${bot} is now woken by ${mode}.`);
+  if (key !== null) print(`Its key is in ${key.path}`);
+  if (signalUrl !== null) print(`Its signal URL is in ${signalUrl.path}`);
+}
+
+async function rotateKey(bot: string): Promise<void> {
+  const key = new PendingFile(`${bot}.key`);
+  await commit({ op: "rotate-key", bot, keyHash: sha256(key.prepare(newBotKey)) }, [key]);
+  print(`${bot} has a new key in ${key.path}\nThe old key no longer works. Give the bot the new one.`);
+}
+
+async function list(): Promise<void> {
+  const result = await callRelay({ op: "list" });
+  if (!("bots" in result)) throw new CliError("The relay's answer holds no list of bots.");
+  if (result.bots.length === 0) return print("There are no bots yet.");
+  const rows = result.bots.map((bot: BotStatus) => [
+    bot.bot,
+    bot.enabled ? "yes" : "no",
+    bot.mode,
+    bot.last_wake === null ? "none yet" : `${bot.last_wake.result} (${bot.last_wake.at})`,
+    String(bot.unread),
+    String(bot.leased),
+    bot.may_ask.join(", ") || "nobody",
+  ]);
+  printTable([["BOT", "ENABLED", "WAKE", "LAST WAKE", "UNREAD", "LEASED", "MAY ASK"], ...rows]);
+}
+
+/**
+ * A secret file that becomes the real one only when the relay has taken its hash. When it is not known
+ * whether the relay did, the .new file stays, and the next run sends the same secret again.
+ */
+class PendingFile {
+  readonly path: string;
+  readonly #next: string;
+
+  constructor(name: string) {
+    this.path = join(DIR, name);
+    this.#next = `${this.path}.new`;
+  }
+
+  prepare(create: () => string): string {
+    if (!existsSync(this.#next)) writePrivate(this.#next, create());
+    return readFileSync(this.#next, "utf8");
+  }
+
+  accept(): void {
+    renameSync(this.#next, this.path);
+  }
+
+  discard(): void {
+    rmSync(this.#next, { force: true });
+  }
+}
+
+async function commit(command: AdminCommand, files: (PendingFile | null)[]): Promise<void> {
+  try {
+    await callRelay(command);
+  } catch (error) {
+    if (error instanceof Refused) for (const file of files) file?.discard();
+    throw error;
+  }
+  for (const file of files) file?.accept();
+}
+
+async function callRelay(command: AdminCommand): Promise<AdminResult> {
+  const { url } = readConfig();
+  let response: Response;
+  let body: unknown;
+  try {
+    response = await fetch(`${url}/admin`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${readFileSync(ADMIN_KEY, "utf8")}`, "Content-Type": "application/json" },
+      body: JSON.stringify(command),
+      redirect: "manual",
+      signal: AbortSignal.timeout(30_000),
+    });
+    body = await response.json();
+  } catch {
+    throw new CliError(`No usable answer came from the relay at ${url}. The key files in use are unchanged. Run the same command again.`);
+  }
+  if (response.ok) return body as AdminResult;
+  const message = errorMessage(body);
+  if (response.status >= 500 || message === null) {
+    throw new CliError(`The relay answered with HTTP ${response.status}. ${message ?? ""} Run the same command again.`);
+  }
+  if (response.status === 401) {
+    throw new CliError("The relay does not know this admin key. Run init again and give the Worker both secrets.");
+  }
+  throw new Refused(message);
+}
+
+function errorMessage(body: unknown): string | null {
+  const error = typeof body === "object" && body !== null && "error" in body ? body.error : null;
+  return typeof error === "object" && error !== null && "message" in error && typeof error.message === "string" ? error.message : null;
+}
+
+async function askWebhook(): Promise<{ url: string; bearer: string }> {
+  const [url = "", bearer = ""] = process.stdin.isTTY
+    ? await askHidden(["Webhook URL: ", "Bearer (leave empty if the URL already holds the key): "])
+    : (await text(process.stdin)).split(/\r?\n/);
+  try {
+    return parseWebhookInput(url, bearer);
+  } catch (error) {
+    throw new CliError(error instanceof Error ? error.message : "The webhook input is not valid.");
+  }
+}
+
+async function askHidden(prompts: string[]): Promise<string[]> {
+  const { stdin, stderr } = process;
+  // Echo goes off before the first prompt and stays off: what is typed or pasted early must not show either.
+  stdin.setRawMode(true).setEncoding("utf8");
+  try {
+    const answers: string[] = [];
+    let ahead = "";
+    for (const prompt of prompts) {
+      stderr.write(prompt);
+      let line: RegExpExecArray | null;
+      while ((line = /^([^\r\n]*)(?:\r\n|\r|\n)/.exec(ahead)) === null) {
+        const [data] = (await once(stdin, "data")) as [string];
+        if (/[\u0003\u0004]/.test(data)) throw new CliError("Stopped.");
+        ahead += data;
+      }
+      ahead = ahead.slice(line[0].length);
+      answers.push(eraseDeleted(line[1] ?? ""));
+      stderr.write("\n");
+    }
+    return answers;
+  } finally {
+    stdin.setRawMode(false).pause();
+  }
+}
+
+/** In raw mode Backspace arrives as a character instead of removing one. */
+function eraseDeleted(typed: string): string {
+  let kept = "";
+  for (const char of typed) kept = char === "\u007f" || char === "\b" ? kept.slice(0, -1) : kept + char;
+  return kept;
+}
+
+function readConfig(): { url: string } {
+  if (!existsSync(CONFIG) || !existsSync(ADMIN_KEY)) throw new CliError("Run init <relay-url> first.");
+  const config: unknown = JSON.parse(readFileSync(CONFIG, "utf8"));
+  if (typeof config !== "object" || config === null || !("url" in config) || typeof config.url !== "string") {
+    throw new CliError(`${CONFIG} is damaged. Run init <relay-url> again.`);
+  }
+  return { url: config.url };
+}
+
+function writePrivate(path: string, content: string): void {
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeFileSync(temporary, content, { mode: 0o600 });
+  renameSync(temporary, path);
+}
+
+function wakeArguments(rest: string[]): { positionals: string[]; interval: number | undefined; mayAsk: string[] } {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: { interval: { type: "string" }, "may-ask": { type: "string", multiple: true } },
+    });
+  } catch {
+    // Node's own message repeats the argument.
+    throw new CliError("One of the options is not known or has no value. Run with --help to see the options.");
+  }
+  const { interval, "may-ask": mayAsk = [] } = parsed.values;
+  if (interval !== undefined && !/^[1-9][0-9]{0,4}$/.test(interval)) throw new CliError("--interval must be a number of seconds, at most a day.");
+  return { positionals: parsed.positionals, interval: interval === undefined ? undefined : Number(interval), mayAsk: mayAsk.map(botName) };
+}
+
+function refuseSecrets(args: string[]): void {
+  if (args.some((arg) => /brk_|orcawh_|:\/\//i.test(arg))) {
+    throw new CliError(
+      "An argument looks like a key or a URL, and other programs can see arguments. Nothing was done. Leave it out: the command asks for what it needs. Change that key if it was real.",
+    );
+  }
+}
+
+function only(args: string[], count: number): string[] {
+  if (args.length !== count) throw new CliError(`This command takes ${count} argument(s). Run with --help to see them.`);
+  return args;
+}
+
+function botName(value: string | undefined): string {
+  if (value === undefined || !BOT_NAME.test(value)) {
+    throw new CliError("A bot name has 1 to 32 characters from a-z, 0-9 and -, and does not start with -.");
+  }
+  return value;
+}
+
+function newBotKey(): string {
+  return `brk_${randomToken()}`;
+}
+
+function randomToken(): string {
+  return randomBytes(32).toString("base64url");
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function print(line: string): void {
+  process.stdout.write(`${line}\n`);
+}
+
+function printTable(rows: string[][]): void {
+  const widths = (rows[0] ?? []).map((_, column) => Math.max(...rows.map((row) => row[column]?.length ?? 0)));
+  for (const row of rows) print(row.map((cell, column) => cell.padEnd(widths[column] ?? 0)).join("  ").trimEnd());
+}
+
+try {
+  await main(process.argv.slice(2));
+} catch (error) {
+  // An error this script did not raise itself could quote a secret, so only its kind is shown.
+  const message = error instanceof CliError ? error.message : `Failed unexpectedly (${error instanceof Error ? error.name : "unknown"}).`;
+  process.stderr.write(`${message}\n`);
+  process.exitCode = 1;
+}
