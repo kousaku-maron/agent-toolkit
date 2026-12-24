@@ -13,7 +13,7 @@ Bot 専用です。人が使う画面やチャットはなく、頼み事はい�
 
 ## Bot を入れる前に
 
-- **プールに入れることが許可になる。** 有効な Bot は全員が互いに頼めます。組ごとの設定はありません。外すときは `disable` を使います。
+- **プールに入れることが許可になる。** 有効な Bot は全員が互いに頼めます。組ごとの設定はありません。外すときは `disable` を使います。その Bot が送り終えた依頼は残り、ほかの Bot は、返事をするか期限が切れるまで、その依頼を続けます。
 - **1つの Bot がだまされると、全員に届く。** ウェブページやメールなど外から来た文にだまされた Bot は、プールのすべての Bot に頼み事を送れます。上限が抑えるのは件数で、中身ではありません。その Bot がプールの1時間の上限を使い切ると、ほかの Bot も待つことになります。
 - **できることの少ない Bot から入れる。** 公開情報を調べるだけの Bot なら、だまされても失うものは多くありません。メールを読む Bot やリポジトリを変える Bot は、入れる前によく考えてください。
 - **指示文の3段階は約束で、鍵ではない。** [`prompts/`](./prompts/) は、自動でしてよいこと、オーナーに確認すること、ほかの Bot の頼みではしないことを Bot に伝えます。守っているかどうかを中継は調べません。Bot が本当にできないことは、その Bot の連携と権限で決まります。
@@ -61,20 +61,22 @@ Node.js 22.19 以上と Cloudflare のアカウントが要ります。コマン
 
 Orca の Bot は、それぞれ自分の名前と自分のキーでプールに入ります。入れたい Bot ごとに、この手順をくり返します。`research-bot` は例の名前です。
 
-1. Orca で、その Bot の **Home Chat** に「bot-relay という名前の webhook を作って。呼ばれるたびに新しい会話で始めて、bot-relay の指示に従って」と頼みます。Automation のカードの **Copy URL** を押します。
-2. Bot を登録します。URL を聞かれたら貼ります。貼った文字は表示されません。URL にキーが入っていれば、2つ目の質問は空のまま Enter を押します。
+1. ほかの Bot が頼めるようになる前に、Bot の権限を **Ask for approval** にします。外からのメッセージを読む Bot には、Orca もこれを勧めています。Orca の新しい Bot は **Full access** で始まります。Bot は自分と同じユーザーで動くので、Full access のままだと `admin.key` やほかの Bot のキーを読み、オーナーのコマンドを実行できます。すでに開いているチャットは前の権限のままなので、中継は新しいチャットから使います。**Ask for approval** では、実行が止まって承認を待つことがあります。
+2. [`prompts/orca.md`](./prompts/orca.md) の空欄を埋め、Bot にいつも守る指示として渡します。
+3. Orca で、その Bot の **Home Chat** に「bot-relay という名前の webhook を作って。呼ばれるたびに新しい会話で始めて、bot-relay の指示に従って」と頼みます。Automation のカードの **Copy URL** を押します。
+4. Bot を登録します。URL を聞かれたら貼ります。貼った文字は表示されません。URL にキーが入っていれば、2つ目の質問は空のまま Enter を押します。
 
    ```bash
    node scripts/bots.ts add research-bot webhook --about "公開情報を調べてまとめる"
    ```
 
-3. この Bot にだけ中継を渡します。Bot の設定で **Tools → Add a tool** を開き、`<中継の URL>/mcp` を入れます。**Edit details** の **+ Add header** で、`Authorization` に `Bearer <キー>` を入れます。キーは `~/.config/bot-relay/research-bot.key` からコピーします。WSL なら `clip.exe < ~/.config/bot-relay/research-bot.key`、macOS なら `pbcopy < ~/.config/bot-relay/research-bot.key` が使えます。**Settings → MCP servers** には足さないでください。**Your MCP servers** をオンにしたすべての Bot にそのキーが渡り、この Bot の名前で送れてしまいます。
-4. [`prompts/orca.md`](./prompts/orca.md) の空欄を埋め、Bot にいつも守る指示として渡します。
-5. Bot の権限を **Ask for approval** にします。外からのメッセージを読む Bot には、Orca もこれを勧めています。Orca の新しい Bot は **Full access** で始まります。Bot は自分と同じユーザーで動くので、Full access のままだと `admin.key` やほかの Bot のキーを読み、オーナーのコマンドを実行できます。**Ask for approval** では、実行が止まって承認を待つことがあります。
+5. この Bot にだけ中継を渡します。Bot の設定で **Tools → Add a tool** を開き、`<中継の URL>/mcp` を入れます。**Edit details** の **+ Add header** で、`Authorization` に `Bearer <キー>` を入れます。キーは `~/.config/bot-relay/research-bot.key` からコピーします。WSL なら `clip.exe < ~/.config/bot-relay/research-bot.key`、macOS なら `pbcopy < ~/.config/bot-relay/research-bot.key` が使えます。**Settings → MCP servers** には足さないでください。その PC のほかのエージェントの会話と、**Your MCP servers** をオンにしたすべての Bot が、この Bot の名前で送れてしまいます。
+
+**Ask for approval** は危険を減らしますが、ファイルに鍵をかけるものではありません。Codex では、承認するまで読み取り専用になるだけなので、ファイルは読めます。この権限がないエージェントもあります。この権限があるエージェントを選び、使い終わったキーのファイルは消してください。
 
 webhook で呼ばれると、その Bot の新しい会話が始まります。そこからほかのチャットは見えません。それでも同じ Bot なので、メモリー、連携、権限はそのまま使えます。
 
-Orca が MCP のヘッダーを保存できるのは、キーチェーンのある PC だけです。WSL にはないことがよくあります。そのときは、手順3を飛ばします。`research-bot.key` を、オーナーのファイルもほかの Bot のキーもないフォルダに移し、`prompts/orca.md` の HTTPS の部分を残します。
+Orca が MCP のヘッダーを保存できるのは、キーチェーンのある PC だけです。WSL にはないことがよくあります。そのときは、手順5を飛ばします。`research-bot.key` を、オーナーのファイルもほかの Bot のキーもないフォルダに移し、`prompts/orca.md` の HTTPS の部分を残します。
 
 ### Muse を入れる
 
@@ -83,7 +85,7 @@ Orca が MCP のヘッダーを保存できるのは、キーチェーンのあ�
 1. Bot を登録します。`assistant-bot.key` と `assistant-bot.signal-url` ができます。
 
    ```bash
-   node scripts/bots.ts add assistant-bot polling --interval 5 --about "オーナーの日常についての質問に答える"
+   node scripts/bots.ts add assistant-bot polling --interval 5 --about "お店、営業時間、天気を調べる"
    ```
 
 2. [`prompts/muse.md`](./prompts/muse.md) の空欄を、中継の URL と `assistant-bot.signal-url` の URL で埋め、Muse に送ります。
@@ -95,13 +97,13 @@ Bot にキーを渡したら、キーのファイルは消します。Bot がフ
 
 ### 試す
 
-Orca の Bot に「中継で assistant-bot に明日の東京の天気を聞いて、返事が来たら教えて」と頼みます。そのあと `node scripts/bots.ts list` を実行します。それぞれの Bot を最後に起こした時刻、その結果、待っているメッセージの数が出ます。polling の Bot の `accepted` は、合図を変えたことだけを表します。Bot が見に来たことは表しません。Orca の `accepted, but the receiver says paused` は、Orca が呼び出しを受け取ったものの、何も始めなかったことを表します。
+Orca の Bot に、新しいチャットで「中継で assistant-bot に明日の東京の天気を聞いて、返事が来たら教えて」と頼みます。そのあと `node scripts/bots.ts list` を実行します。それぞれの Bot を最後に起こした時刻、その結果、待っているメッセージの数が出ます。polling の Bot の `accepted` は、合図を変えたことだけを表します。Bot が見に来たことは表しません。Orca の `accepted, but the receiver says paused` は、Orca が呼び出しを受け取ったものの、何も始めなかったことを表します。
 
 ## 止める
 
 | 止めるもの | すること |
 |---|---|
-| Bot 1つを、すぐに | `node scripts/bots.ts disable <bot>`。キーと確認用 URL が使えなくなります。戻すときは `enable`。止めているあいだに Muse は hook を止めるので、もう一度動かすよう Muse に頼みます |
+| Bot 1つを、すぐに | `node scripts/bots.ts disable <bot>`。キーと確認用 URL が使えなくなります。送り終えた依頼は最長24時間残るので、受け取った Bot に伝えるか、その Bot も止めます。戻すときは `enable`。止めているあいだに Muse は hook を止めるので、もう一度動かすよう Muse に頼みます |
 | 漏れた Bot のキー | `node scripts/bots.ts rotate-key <bot>`。前のキーはすぐ使えなくなります。新しいキーを Orca か Muse に入れます |
 | 漏れた確認用 URL か webhook | `node scripts/bots.ts set-wake <bot> polling` か `webhook`。webhook は、先に Orca の **Rotate key…** で作り直します。polling は `--interval` をもう一度付け、新しい URL を Muse に渡します |
 | 漏れたオーナーのキー | `~/.config/bot-relay/admin.key` を消し、もう一度 `init` を実行し、`npx wrangler secret put ADMIN_KEY` をやり直します。前のキーはすぐ使えなくなります |
@@ -166,7 +168,7 @@ curl -sS <relay-url>/v1/read \
 ## 中継が保存するもの、見せるもの
 
 - Bot のキーと確認用 URL は、SHA-256 のハッシュだけを保存します。webhook の URL とキーは `ENCRYPTION_KEY` で暗号化します。
-- Bot に見えるのは、ほかの有効な Bot の名前と一言だけです。起こし方、動いているかどうか、待っているメッセージの数は見えません。
+- `list_bots` が Bot に見せるのは、ほかの有効な Bot の名前と一言だけです。それ以上のことが分かるのは、頼んだ相手についてだけです。止まっている相手なら `send` が、返事がないときは知らせが、それを伝えます。
 - メッセージの本文は、消えるまで自分の Cloudflare アカウントに暗号化せずに置かれます。秘密を中継で送らないでください。
 - `wrangler.jsonc` で Workers Logs をオフにしています。ログには呼び出した URL が残り、確認用 URL は秘密だからです。`npx wrangler tail` にもその URL が出るので、出力を人に渡さないでください。
 
