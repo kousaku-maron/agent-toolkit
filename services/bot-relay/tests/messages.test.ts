@@ -151,7 +151,7 @@ test("a request nobody reads: 3 nudges, then one notice to its sender", async (t
   // It stays readable. Dropping it once more brings neither a nudge nor a second notice.
   assert.equal((await orcaBot.read()).messages[0]?.message_id, message_id);
   await relay.advance(HOUR);
-  await relay.quiet(t);
+  await relay.quiet();
   assert.deepEqual(orca.wakes, []);
   assert.deepEqual((await museBot.read()).messages, []);
   assert.equal((await orcaBot.read()).messages[0]?.message_id, message_id);
@@ -177,7 +177,7 @@ test("a polling bot that looks once an hour is nudged after two hours", async (t
   await orcaBot.send(museBot);
   await slow.nextSignal();
   await relay.advance(2 * HOUR - MINUTE);
-  await relay.quiet(t);
+  await relay.quiet();
   assert.equal((await slow.look()).status, 304);
   await relay.advance(MINUTE);
   await slow.nextSignal();
@@ -199,7 +199,9 @@ test("a request expires after 24 hours: its sender is told and no answer is take
   assert.deepEqual((await orcaBot.read()).messages, []);
   assert.equal((await orcaBot.refused("reply", { message_id, outcome: "done", text: "late" })).code, "expired");
   assert.equal((await museBot.readRequest(message_id)).request.state, "expired");
+  // The other tests left more messages to delete than one run handles.
   await relay.advance(7 * DAY);
+  await relay.advance(0);
   assert.equal((await museBot.readRequest(message_id)).request.text, null);
 });
 
@@ -252,4 +254,16 @@ test("limits come from the Worker's variables", async (t) => {
   const [request] = (await a.read()).messages;
   assert.ok(request?.kind === "request");
   assert.ok(Date.parse(request.answer_before) - Date.parse(request.sent_at) < 2 * MINUTE);
+});
+
+test("a request that has run out is closed at once, before the cron trigger has written that down", async (t) => {
+  const { orcaBot, museBot } = await addPair(t, relay);
+  const { message_id } = await museBot.send(orcaBot);
+  await relay.moveClock(DAY);
+  assert.deepEqual((await orcaBot.read()).messages, []);
+  assert.equal((await museBot.readRequest(message_id)).request.state, "expired");
+  assert.equal((await orcaBot.refused("reply", { message_id, outcome: "done", text: "late" })).code, "expired");
+  assert.deepEqual((await museBot.read()).messages, []);
+  await relay.advance(0);
+  assert.equal((await museBot.read()).messages[0]?.kind, "notice");
 });

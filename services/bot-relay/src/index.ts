@@ -26,9 +26,10 @@ export default {
     return response;
   },
 
-  /** The runtime drops an alarm that keeps failing, and with it every later wake. The cron trigger sets it again. */
-  async scheduled(_controller, env): Promise<void> {
-    await relayOf(env).schedule();
+  /** Once a minute. A run that fails is not repeated: the next one finds the same work. */
+  async scheduled(controller, env): Promise<void> {
+    controller.noRetry();
+    await relayOf(env).tick();
   },
 } satisfies ExportedHandler<Env>;
 

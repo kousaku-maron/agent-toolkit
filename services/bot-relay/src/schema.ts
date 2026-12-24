@@ -12,14 +12,20 @@ CREATE TABLE IF NOT EXISTS bots (
   signal_hash TEXT UNIQUE,
   signal_version TEXT,
   wake_id TEXT,
+  wake_state TEXT CHECK (wake_state IN ('waiting', 'calling')),
   wake_due_at INTEGER,
   wake_attempts INTEGER NOT NULL DEFAULT 0,
+  wake_hour_start INTEGER NOT NULL DEFAULT 0,
+  wake_hour_count INTEGER NOT NULL DEFAULT 0,
   last_wake_result TEXT,
   last_wake_at INTEGER,
   last_accepted_at INTEGER,
   CHECK ((signal_hash IS NULL) = (signal_version IS NULL)),
-  CHECK ((wake_id IS NULL) = (wake_due_at IS NULL))
+  CHECK ((wake_id IS NULL) = (wake_due_at IS NULL)),
+  CHECK ((wake_id IS NULL) = (wake_state IS NULL))
 );
+
+CREATE INDEX IF NOT EXISTS due_wakes ON bots (wake_due_at) WHERE wake_due_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS messages (
   seq INTEGER PRIMARY KEY,

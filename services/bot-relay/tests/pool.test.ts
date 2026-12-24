@@ -48,7 +48,7 @@ test("a bot that is turned off neither calls the relay nor is asked or woken, un
   const ask = { to: orcaBot.name, text: "hello", request_key: "off" };
   assert.equal((await museBot.refused("send", ask)).code, "recipient_unavailable");
   await relay.advance(15 * MINUTE);
-  await relay.quiet(t);
+  await relay.quiet();
   assert.deepEqual(orca.wakes, []);
 
   await relay.admin({ op: "enable", bot: orcaBot.name });

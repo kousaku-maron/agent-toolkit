@@ -2,13 +2,18 @@ import type { BotStatus, NewWake } from "./admin.ts";
 import { RelayError } from "./errors.ts";
 import { hasUnread } from "./ledger.ts";
 import { randomToken } from "./secrets.ts";
-import type { Wake } from "./wake.ts";
+import { MAX_ATTEMPTS, type Wake } from "./wake.ts";
 
 /** A wake as the database holds it. The webhook's URL and bearer are sealed together. */
 export type StoredWake = { mode: "webhook"; sealed: string } | Wake<"polling">;
 export type PreparedWake = { stored: StoredWake; signalHash: string | null };
 
-export type DueWake = { bot: string; wake: StoredWake; wakeId: string; attempts: number };
+/** One attempt that a run has taken. `attempt` counts from 1. */
+export type DueWake = { bot: string; wake: StoredWake; wakeId: string; attempt: number };
+
+const HOUR_MS = 3_600_000;
+// Far longer than the 10 s a call can take, so a claim never ends while its call still runs.
+const CLAIM_MS = 60_000;
 
 export function findBotByKey(sql: SqlStorage, keyHash: string): string | undefined {
   return sql.exec<{ name: string }>("SELECT name FROM bots WHERE key_hash = ? AND disabled = 0", keyHash).toArray()[0]?.name;
@@ -110,36 +115,73 @@ export function listBots(sql: SqlStorage): BotStatus[] {
 }
 
 /**
- * Records that `bot` must be woken. A wake that waits for its next attempt covers this one too. One
- * whose call is under way does not: the bot may have looked before the new message came.
+ * Records that `bot` must be woken, and returns whether that made a new wake. One that waits for its
+ * next attempt covers this one too. One whose call is under way does not: the bot may have looked
+ * before the new message came.
  */
-export function requestWake(sql: SqlStorage, bot: string, now: number, inFlight: ReadonlySet<string>): void {
-  const [pending] = sql.exec<{ wake_id: string | null }>("SELECT wake_id FROM bots WHERE name = ? AND disabled = 0", bot).toArray();
-  if (pending === undefined) return;
-  if (pending.wake_id !== null && !inFlight.has(pending.wake_id)) return;
-  sql.exec("UPDATE bots SET wake_id = ?, wake_due_at = ?, wake_attempts = 0 WHERE name = ?", randomToken(), now, bot);
+export function requestWake(sql: SqlStorage, bot: string, now: number): boolean {
+  const [pending] = sql.exec<{ wake_state: string | null }>("SELECT wake_state FROM bots WHERE name = ? AND disabled = 0", bot).toArray();
+  if (pending === undefined || pending.wake_state === "waiting") return false;
+  sql.exec("UPDATE bots SET wake_id = ?, wake_state = 'waiting', wake_due_at = ?, wake_attempts = 0 WHERE name = ?", randomToken(), now, bot);
+  return true;
 }
 
-/** The wakes to deliver now. A bot that has read everything in the meantime is left alone. */
-export function takeDueWakes(sql: SqlStorage, now: number): DueWake[] {
+/** The bots whose wake is due, the longest waiting first. */
+export function botsToWake(sql: SqlStorage, now: number, limit: number): string[] {
   return sql
-    .exec<{ name: string; wake: string; wake_id: string; wake_attempts: number }>(
-      "SELECT name, wake, wake_id, wake_attempts FROM bots WHERE wake_id IS NOT NULL AND wake_due_at <= ?",
+    .exec<{ name: string }>("SELECT name FROM bots WHERE wake_due_at IS NOT NULL AND wake_due_at <= ? ORDER BY wake_due_at LIMIT ?", now, limit)
+    .toArray()
+    .map(({ name }) => name);
+}
+
+/**
+ * Takes the bot's due wake for one attempt. The attempt is counted and the wake moved out of reach before
+ * the call starts, so no other run can take it. If the relay stops during the call, the wake is due again
+ * after CLAIM_MS, and a wake that stops the relay every time still runs out of attempts.
+ */
+export function claimWake(sql: SqlStorage, bot: string, now: number, wakesPerHour: number): DueWake | null {
+  const [row] = sql
+    .exec<{ wake: string; wake_id: string; wake_attempts: number; wake_hour_start: number; wake_hour_count: number }>(
+      "SELECT wake, wake_id, wake_attempts, wake_hour_start, wake_hour_count FROM bots WHERE name = ? AND wake_due_at <= ?",
+      bot,
       now,
     )
-    .toArray()
-    .flatMap((row) => {
-      if (!hasUnread(sql, row.name)) {
-        clearWake(sql, row.name);
-        if (row.wake_attempts > 0) sql.exec("UPDATE bots SET last_wake_result = 'not retried: already read', last_wake_at = ? WHERE name = ?", now, row.name);
-        return [];
-      }
-      return [{ bot: row.name, wake: JSON.parse(row.wake), wakeId: row.wake_id, attempts: row.wake_attempts }];
-    });
+    .toArray();
+  if (row === undefined) return null;
+  if (!hasUnread(sql, bot)) {
+    clearWake(sql, bot);
+    if (row.wake_attempts > 0) setResult(sql, bot, "not retried: already read", now);
+    return null;
+  }
+  if (row.wake_attempts >= MAX_ATTEMPTS) {
+    clearWake(sql, bot);
+    setResult(sql, bot, "gave up: the relay stopped during the call", now);
+    return null;
+  }
+  const sameHour = now < row.wake_hour_start + HOUR_MS;
+  if (sameHour && row.wake_hour_count >= wakesPerHour) {
+    sql.exec("UPDATE bots SET wake_state = 'waiting', wake_due_at = ? WHERE name = ?", row.wake_hour_start + HOUR_MS, bot);
+    setResult(sql, bot, `held back: ${wakesPerHour} wakes in an hour`, now);
+    return null;
+  }
+  const attempt = row.wake_attempts + 1;
+  sql.exec(
+    "UPDATE bots SET wake_state = 'calling', wake_due_at = ?, wake_attempts = ?, wake_hour_start = ?, wake_hour_count = ? WHERE name = ?",
+    now + CLAIM_MS,
+    attempt,
+    sameHour ? row.wake_hour_start : now,
+    sameHour ? row.wake_hour_count + 1 : 1,
+    bot,
+  );
+  return { bot, wake: JSON.parse(row.wake), wakeId: row.wake_id, attempt };
 }
 
-export function clearWake(sql: SqlStorage, bot: string): void {
-  sql.exec("UPDATE bots SET wake_id = NULL, wake_due_at = NULL, wake_attempts = 0 WHERE name = ?", bot);
+function clearWake(sql: SqlStorage, bot: string): void {
+  sql.exec("UPDATE bots SET wake_id = NULL, wake_state = NULL, wake_due_at = NULL, wake_attempts = 0 WHERE name = ?", bot);
+}
+
+function setResult(sql: SqlStorage, bot: string, result: string, now: number): void {
+  sql.exec("UPDATE bots SET last_wake_result = ?, last_wake_at = ? WHERE name = ?", result, now, bot);
 }
 
 export type WakeRecord =
@@ -151,10 +193,10 @@ export type WakeRecord =
 export function recordWake(sql: SqlStorage, { bot, wakeId }: DueWake, now: number, record: WakeRecord): void {
   const current = sql.exec("SELECT 1 FROM bots WHERE name = ? AND wake_id = ?", bot, wakeId).toArray().length > 0;
   if (!current) return;
-  sql.exec("UPDATE bots SET last_wake_result = ?, last_wake_at = ? WHERE name = ?", record.result, now, bot);
+  setResult(sql, bot, record.result, now);
   if (record.kind === "accepted") sql.exec("UPDATE bots SET last_accepted_at = ? WHERE name = ?", now, bot);
   if (record.kind === "retry") {
-    sql.exec("UPDATE bots SET wake_due_at = ?, wake_attempts = wake_attempts + 1 WHERE name = ?", record.dueAt, bot);
+    sql.exec("UPDATE bots SET wake_state = 'waiting', wake_due_at = ? WHERE name = ?", record.dueAt, bot);
   } else {
     clearWake(sql, bot);
   }

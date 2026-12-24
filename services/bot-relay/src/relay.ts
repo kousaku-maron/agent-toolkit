@@ -1,11 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import type { AdminCommand, AdminResult, NewWake } from "./admin.ts";
 import { RelayError, UNAUTHORIZED, type Outcome } from "./errors.ts";
-import { apply, contentOf, hasUnread, nextTimer, sweep, type Ledger } from "./ledger.ts";
+import { apply, contentOf, hasUnread, sweep, type Ledger } from "./ledger.ts";
 import { readLimits, type Limits, type LimitVars } from "./limits.ts";
 import {
   addBot,
+  botsToWake,
   changeSignal,
+  claimWake,
   findBotByKey,
   findSignal,
   listBots,
@@ -15,7 +17,6 @@ import {
   setAbout,
   setDisabled,
   setWake,
-  takeDueWakes,
   type DueWake,
   type PreparedWake,
   type StoredWake,
@@ -25,7 +26,7 @@ import type { CallResult } from "./results.ts";
 import { SCHEMA } from "./schema.ts";
 import { importEncryptionKey, open, seal, sha256 } from "./secrets.ts";
 import type { Call } from "./tools.ts";
-import { deliver, type Wake, type WakeResult } from "./wake.ts";
+import { deliver, retryDelay, type Wake, type WakeResult } from "./wake.ts";
 
 export type Env = LimitVars & {
   RELAY: DurableObjectNamespace<Relay>;
@@ -33,17 +34,16 @@ export type Env = LimitVars & {
   ENCRYPTION_KEY?: string;
 };
 
-const SECOND = 1000;
-const MINUTE = 60 * SECOND;
-// After the last one the relay waits for the message's next nudge.
-const RETRY_DELAYS_MS = [10 * SECOND, 30 * SECOND, 2 * MINUTE, 10 * MINUTE];
+// Cloudflare lets one run wait for 6 calls at a time. A seventh would wait in line while its own timeout runs.
+const WAKES_PER_TICK = 6;
+// Of each kind: expired, due, and to delete. A pool at its limit makes at most 90 messages an hour, notices included, so 3000 an hour clears any backlog.
+const MESSAGES_PER_TICK = 50;
 
 /** The one object that owns all state. Everything it changes, it changes in synchronous transactions. */
 export class Relay extends DurableObject<Env> {
   readonly #sql: SqlStorage;
   readonly #limits: Limits;
   #encryptionKey: Promise<CryptoKey> | undefined;
-  readonly #inFlight = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -103,61 +103,52 @@ export class Relay extends DurableObject<Env> {
     });
   }
 
-  override async alarm(): Promise<void> {
-    this.#sweep();
-    await Promise.all(takeDueWakes(this.#sql, this.now()).map((wake) => this.#deliver(wake)));
-    await this.schedule();
+  /**
+   * The cron trigger calls this once a minute. It is the only thing that moves the relay on without a call
+   * from a bot or the owner, and nothing it does can make it run again sooner.
+   */
+  async tick(): Promise<void> {
+    this.ctx.storage.transactionSync(() => sweep(this.#ledger(), MESSAGES_PER_TICK));
+    const wakes = this.#claim(botsToWake(this.#sql, this.now(), WAKES_PER_TICK));
+    await Promise.all(wakes.map((wake) => this.#deliver(wake)));
   }
 
-  /** Sets the alarm for the next timer. A send makes its wake due now, so the alarm delivers it at once. */
-  async schedule(): Promise<void> {
-    const current = await this.ctx.storage.getAlarm();
-    // Nothing may run between reading the timers and setting the alarm, or an older time could win.
-    const next = nextTimer(this.#sql);
-    if (next === null) return;
-    const at = Date.now() + Math.max(0, next - this.now());
-    if (current === null || at !== current) await this.ctx.storage.setAlarm(at);
-  }
-
-  async #operate<T>(operation: (ledger: Ledger) => T): Promise<Outcome<T>> {
-    this.#sweep();
+  /** The wake of an operation gets one attempt behind the answer. The cron trigger makes the others. */
+  #operate<T>(operation: (ledger: Ledger) => T): Outcome<T> {
+    const woken: string[] = [];
     let outcome: Outcome<T>;
     try {
-      outcome = { ok: true, value: this.ctx.storage.transactionSync(() => operation(this.#ledger())) };
+      outcome = { ok: true, value: this.ctx.storage.transactionSync(() => operation(this.#ledger(woken))) };
     } catch (error) {
       if (!(error instanceof RelayError)) throw error;
-      outcome = { ok: false, code: error.code, message: error.message };
+      return { ok: false, code: error.code, message: error.message };
     }
-    await this.schedule();
+    for (const wake of this.#claim(woken)) this.ctx.waitUntil(this.#deliver(wake));
     return outcome;
   }
 
-  /** In a transaction of its own, so an operation that fails does not undo it. */
-  #sweep(): void {
-    const next = nextTimer(this.#sql);
-    if (next === null || next > this.now()) return;
-    this.ctx.storage.transactionSync(() => sweep(this.#ledger()));
-  }
-
-  #ledger(): Ledger {
+  #ledger(woken: string[] = []): Ledger {
     const now = this.now();
     return {
       sql: this.#sql,
       now,
       limits: this.#limits,
-      wake: (bot) => requestWake(this.#sql, bot, now, this.#inFlight),
+      wake: (bot) => {
+        if (requestWake(this.#sql, bot, now)) woken.push(bot);
+      },
     };
+  }
+
+  #claim(bots: string[]): DueWake[] {
+    if (bots.length === 0) return [];
+    const now = this.now();
+    return this.ctx.storage.transactionSync(() => bots.flatMap((bot) => claimWake(this.#sql, bot, now, this.#limits.wakesPerBotHour) ?? []));
   }
 
   /** Other calls run while a webhook is awaited, so the result is written only if the wake is still the same. */
   async #deliver(due: DueWake): Promise<void> {
-    this.#inFlight.add(due.wakeId);
-    try {
-      const result = await this.#attempt(due);
-      recordWake(this.#sql, due, this.now(), toRecord(result, due.attempts, this.now()));
-    } finally {
-      this.#inFlight.delete(due.wakeId);
-    }
+    const result = await this.#attempt(due);
+    recordWake(this.#sql, due, this.now(), toRecord(result, due.attempt, this.now()));
   }
 
   async #attempt(due: DueWake): Promise<WakeResult> {
@@ -193,12 +184,12 @@ function wakeIfUnread(ledger: Ledger, bot: string): void {
   if (hasUnread(ledger.sql, bot)) ledger.wake(bot);
 }
 
-function toRecord(result: WakeResult, attempts: number, now: number): WakeRecord {
+function toRecord(result: WakeResult, attempt: number, now: number): WakeRecord {
   if (result.kind === "accepted") {
     return { kind: "accepted", result: result.note === undefined ? "accepted" : `accepted, but the receiver says ${result.note}` };
   }
   if (result.kind === "broken") return { kind: "stopped", result: `broken: ${result.reason}` };
-  const delay = RETRY_DELAYS_MS[attempts];
-  if (delay === undefined) return { kind: "stopped", result: `gave up: ${result.reason}` };
+  const delay = retryDelay(attempt);
+  if (delay === null) return { kind: "stopped", result: `gave up: ${result.reason}` };
   return { kind: "retry", result: `will retry: ${result.reason}`, dueAt: now + (result.afterMs ?? delay) };
 }

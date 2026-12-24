@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -28,5 +28,14 @@ test("the shipped configuration logs no URL and has the cron trigger", () => {
   // A log line holds the request URL, and the signal URL is a secret.
   assert.equal(config.observability?.enabled, false);
   assert.equal(config.preview_urls, false);
-  assert.deepEqual(config.triggers.crons, ["*/15 * * * *"]);
+  assert.deepEqual(config.triggers.crons, ["* * * * *"]);
+});
+
+test("nothing in the relay can schedule its own next run", () => {
+  const files = readdirSync(new URL("../src/", import.meta.url));
+  assert.ok(files.includes("relay.ts"));
+  for (const file of files) {
+    const source = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /setAlarm|getAlarm|\balarm\s*\(|setTimeout|setInterval/, file);
+  }
 });

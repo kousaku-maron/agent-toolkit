@@ -2,6 +2,10 @@ import { readCapped } from "./body.ts";
 
 const TIMEOUT_MS = 10_000;
 const MAX_RETRY_AFTER_MS = 3_600_000;
+const MINUTE_MS = 60_000;
+// The cron trigger looks once a minute, so a shorter wait gains nothing. Together they end before the message's next nudge.
+const RETRY_DELAYS_MS = [1 * MINUTE_MS, 2 * MINUTE_MS, 3 * MINUTE_MS, 5 * MINUTE_MS];
+export const MAX_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
 const MAX_RECEIPT_BYTES = 1024;
 // What Orca answers with 200 when it takes the call but starts no run.
 const NO_RUN_STATUSES = ["ignored", "duplicate", "paused"];
@@ -79,6 +83,11 @@ function retryAfter(header: string | null, now: number): { afterMs?: number } {
   if (header === null) return {};
   const ms = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - now;
   return Number.isNaN(ms) ? {} : { afterMs: Math.min(Math.max(ms, 0), MAX_RETRY_AFTER_MS) };
+}
+
+/** How long to wait after the given attempt, or null when it was the last. */
+export function retryDelay(attempt: number): number | null {
+  return RETRY_DELAYS_MS[attempt - 1] ?? null;
 }
 
 /** Rejects what the relay could not call safely. The message never repeats the URL. */

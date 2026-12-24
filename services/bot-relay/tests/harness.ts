@@ -136,6 +136,8 @@ export const SHARED_BY_MANY_TESTS = { REQUESTS_PER_POOL_HOUR: "1000" };
 /** A test, or a whole file when given node:test's own `after`. */
 export type Scope = { after: (cleanup: () => void | Promise<void>) => void };
 
+export type Usage = { invocations: Record<string, number>; rowsRead: number; rowsWritten: number; alarm: number | null };
+
 export type TestRelay = Awaited<ReturnType<typeof startRelay>>;
 
 export async function startRelay(scope: Scope, options: { vars?: Record<string, string>; persist?: boolean; bare?: boolean } = {}) {
@@ -173,6 +175,11 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
     return (await response.json()) as AdminResult;
   };
 
+  const control = async (action: string, body?: string): Promise<void> => {
+    const response = await fetch(`${url}/test/${action}`, body === undefined ? {} : { method: "POST", body });
+    assert.equal(response.status, 204, await response.text());
+  };
+
   return {
     url,
     owner,
@@ -191,19 +198,22 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
       return bot;
     },
 
-    /** Moves the relay's clock. Timers that are now due fire on their own. */
-    advance: async (ms: number): Promise<void> => {
-      const response = await fetch(`${url}/test/advance?ms=${ms}`);
-      assert.equal(response.status, 204);
-    },
+    /** Moves the relay's clock and starts one run of the cron job. Its webhook calls may still be under way. */
+    advance: (ms: number) => control(`advance?ms=${ms}`),
 
-    /** Moves the clock and drops the alarm, as the runtime does when an alarm keeps failing. */
-    loseAlarm: async (ms: number): Promise<void> => {
-      const response = await fetch(`${url}/test/lose-alarm?ms=${ms}`);
-      assert.equal(response.status, 204);
-    },
+    /** Moves the relay's clock and runs nothing. */
+    moveClock: (ms: number) => control(`move-clock?ms=${ms}`),
 
-    /** Fires the cron trigger. */
+    /** Returns when no wake is being delivered. */
+    quiet: () => control("quiet"),
+
+    /** Changes the relay's database behind its back. */
+    sql: (statement: string) => control("sql", statement),
+
+    /** What the relay has used since the last call, as Cloudflare bills it. */
+    usage: async (): Promise<Usage> => (await fetch(`${url}/test/usage`)).json() as Promise<Usage>,
+
+    /** Fires the shipped cron trigger and waits for its run to end. */
     cron: async (): Promise<void> => {
       const response = await fetch(`${url}/cdn-cgi/local/scheduled`);
       assert.equal(response.status, 200, await response.text());
@@ -221,22 +231,6 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
       const found = "bots" in result ? result.bots.find(({ bot }) => bot === name) : undefined;
       assert.ok(found, `no bot named ${name}`);
       return found;
-    },
-
-    /**
-     * Returns when every wake due before the call has been delivered. The alarm handles all due wakes in
-     * one run, so once a second, later wake has gone through, the run that held the earlier ones is over.
-     */
-    quiet: async function (t: Scope): Promise<void> {
-      const token = randomToken();
-      const to = await this.addBot(t, polling(token));
-      const from = await this.addBot(t);
-      const watcher = new FakeMuse(`${url}/signal/${token}`);
-      await watcher.nextSignal();
-      for (let round = 0; round < 2; round += 1) {
-        await from.send(to);
-        await watcher.nextSignal();
-      }
     },
   };
 }
@@ -334,10 +328,11 @@ export class FakeOrca {
   readonly wakes: Wake[] = [];
   readonly #server = createServer(async (request, response) => {
     const wake = { path: request.url ?? "", headers: request.headers, body: await text(request), response };
-    if (!this.manual) response.writeHead(200, { "Content-Type": "application/json" }).end('{"callId":"call_x","status":"queued"}');
+    if (!this.manual) response.writeHead(this.status, { "Content-Type": "application/json" }).end('{"callId":"call_x","status":"queued"}');
     this.wakes.push(wake);
   });
   manual = false;
+  status = 200;
 
   static async start(scope: Scope): Promise<FakeOrca> {
     const orca = new FakeOrca();

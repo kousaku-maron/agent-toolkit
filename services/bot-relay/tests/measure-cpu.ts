@@ -4,7 +4,7 @@
  *   npm run measure-cpu
  *
  * It counts everything workerd does for a call: HTTP, the Worker, the Durable Object, SQLite and the
- * alarm a send sets off. So each number is an upper limit for the Worker's share and for the object's.
+ * wake a send sets off. So each number is an upper limit for the Worker's share and for the object's.
  * Miniflare's own proxy Worker is in it too. Passing on a response body costs it about 0.7 ms, which is
  * why the 404, which has a body, costs more than the signal's 304, which has none.
  */
@@ -46,7 +46,7 @@ type Bot = { name: string; key: string; signal: string };
 
 async function start(): Promise<{ miniflare: Miniflare; url: string; pid: number; adminKey: string }> {
   const adminKey = randomToken();
-  const vars = { REQUESTS_PER_PAIR_HOUR: "1000000", REQUESTS_PER_POOL_HOUR: "1000000" };
+  const vars = { REQUESTS_PER_PAIR_HOUR: "1000000", REQUESTS_PER_POOL_HOUR: "1000000", WAKES_PER_BOT_HOUR: "1000000" };
   const miniflare = startMiniflare({ adminKey, encryptionKey: randomToken(), vars, bare: true });
   const url = (await miniflare.ready).origin;
   return { miniflare, url, pid: workerdPid(), adminKey };
@@ -92,7 +92,7 @@ async function measureWarm(): Promise<void> {
     await pause();
     const before = cpuMs(pid);
     for (let index = 0; index < calls; index += 1) await call(index);
-    // The alarm of the last send runs after its answer.
+    // The wake of the last send runs behind its answer.
     await pause();
     results.set(name, [...(results.get(name) ?? []), (cpuMs(pid) - before) / calls]);
   };
@@ -120,6 +120,7 @@ async function measureWarm(): Promise<void> {
       assert.equal(response.status, status);
     };
     await measure("404 (baseline)", CALLS, () => expectStatus(404, `${url}/nothing`));
+    await measure("cron run, idle", CALLS, () => expectStatus(200, `${url}/cdn-cgi/local/scheduled`));
     await measure("signal, 304", CALLS, () => expectStatus(304, signalUrl, { headers: { "If-None-Match": etag } }));
     await measure("initialize", CALLS, () =>
       expectStatus(200, `${url}/mcp`, {
