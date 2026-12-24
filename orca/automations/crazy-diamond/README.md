@@ -21,7 +21,7 @@ Each kind of change has an action, set under `actions` in the config.
 | Kind | Default action | What happens |
 |---|---|---|
 | `conflict` | `fix` | A worker merges the base branch into the PR (merge, not rebase), runs the checks, and pushes. It then propagates the merge bottom-up into any open stacked PRs you authored, checking CI after each push. It aborts and reports when it hits a branch, a cycle, a hold, concurrent work, or a conflict that needs new code or a design decision |
-| `ci_failed` | `fix` | A worker reads the failed logs, fixes the cause, pushes, and propagates to open stacked PRs when it pushes a commit. A failure the PR did not cause (an outage or a flaky test) is only reported |
+| `ci_failed` | `fix` | A worker compares the failed job with earlier runs on the PR and the base branch. It fixes a cause it can tie to the PR, pushes, and propagates to open stacked PRs when it pushes a commit. A failure that is already on the base, or whose cause is unknown, is only reported, with links to the compared runs |
 | `comment` | `triage_fix` | A worker fixes the small, clear requests, answers each comment as [Replies](#replies) sets (by default a draft in your pending review, and a thumbs-up for a comment that only agrees), and propagates to open stacked PRs when it pushes a commit |
 | `verifier` | `triage_fix` | When `verifier_artifacts_dir` is configured and `<owner>__<repo>__<number>__<head_sha>.json` reports `schema_version: 1`, matching `repo`/`pr_number`/`target_sha`, and at least one finding left to handle, one worker gets all of them. A finding is left to handle when it is an unsuppressed `severity: "blocking"` finding with a non-empty `failure_path` under `verdict: "fail"`, or a `severity: "suggestion"` finding nobody has triaged yet, under either verdict. The worker fixes the blocking findings, and decides each suggestion itself: fix it, decline it with [evidence](#declining-a-suggestion), or ask you. It runs checks, pushes once without force-push or PR comments, records each disposition in `verifier-triage.jsonl`, and propagates to open stacked PRs when it pushes a commit. Findings that need your decision become a [question](#questions-to-the-owner) on Needs you |
 
@@ -29,7 +29,7 @@ Each kind takes its own default action or one of these three. Any other value st
 
 - `notify`: the agent puts the change on the PR's Orca item as Needs you and starts no worker. For `verifier`, only an artifact with blocking findings does this; suggestions alone do not call you.
 - `ignore`: the precheck records the change and wakes nobody.
-- `skill:<name>`: a worker runs that project skill on the change, under the same rules, [Replies](#replies) included.
+- `skill:<name>`: a worker runs that project skill on the change, under the same rules, [Replies](#replies) included. For `ci_failed`, it first compares with earlier runs as `fix` does.
 
 For behavior specific to your project, such as handling an AI reviewer's comments, rerunning CI, or assigning reviewers, write a project skill and set the action to `skill:<name>`. Nothing project-specific is built in.
 
