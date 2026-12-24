@@ -306,7 +306,7 @@ webhook で呼ばれると、その Bot の新しい会話が始まります。�
 | polling の Bot が `accepted` で、`UNREAD` が減らない | 確認用 URL の答えは「新着あり」に変わったが、Bot が見に来ていない | Muse に、確認用 URL を見る hook か予定タスクが動いているか聞く |
 | `LEASED` が減らない | Bot が読んだが、返事をしていない | その Bot の会話を開く。承認を待っていれば承認する |
 | `accepted, but the receiver says paused` | Orca は受け取ったが、何も始めなかった | Orca で、その webhook の Automation を再開する |
-| `will retry` か `gave up` | 相手につながらなかった。`gave up` は、この回の再試行を使い切ったという意味 | しばらく待つ。`will retry` は長くても1時間のうちに、`gave up` は次の起こし直しで、また試す |
+| `will retry` か `gave up` | 相手につながらなかった。`gave up` は、この回の再試行を使い切ったという意味 | しばらく待つ。`will retry` は長くても1時間のうちに、`gave up` は次の起こし直しで、また試す。返事がないことを送り主に知らせたあとは、起こし直しは残っていない。つながるようになってから `enable <bot>` を実行する |
 | `held back: 30 wakes in an hour` | その Bot を1時間に30回起こしたので、合図を止めている | 待てば、1時間の区切りで送る。続くなら、Bot が読まずに終わっていないか、頼み合いが続いていないか、会話を見る |
 | `broken: ...` | webhook の URL かキーが違うか、暗号化のキーを変えた | Orca で URL をコピーし直し、`set-wake <bot> webhook` を実行する |
 | Bot が `unauthorized` と言う | キーが違うか、Bot が止まっている | `ENABLED` を見る。`yes` なら `rotate-key <bot>` で作り直し、[新しいキーを渡す](#キーの種類) |

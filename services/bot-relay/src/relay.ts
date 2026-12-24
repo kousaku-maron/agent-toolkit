@@ -76,8 +76,8 @@ export class Relay extends DurableObject<Env> {
     if ("wake" in command) {
       const wake = await this.#prepareWake(command.bot, command.wake);
       return this.#operate((ledger) => {
-        if (command.op === "add") addBot(ledger.sql, command.bot, command.about, command.keyHash, wake);
-        else setWake(ledger.sql, command.bot, wake);
+        if (command.op === "add") addBot(ledger.sql, ledger.now, command.bot, command.about, command.keyHash, wake);
+        else setWake(ledger.sql, ledger.now, command.bot, wake);
         wakeIfUnread(ledger, command.bot);
         return { done: true };
       });
@@ -93,7 +93,7 @@ export class Relay extends DurableObject<Env> {
           break;
         case "enable":
         case "disable":
-          setDisabled(sql, command.bot, command.op === "disable");
+          setDisabled(sql, ledger.now, command.bot, command.op === "disable");
           wakeIfUnread(ledger, command.bot);
           break;
         case "list":
@@ -108,9 +108,12 @@ export class Relay extends DurableObject<Env> {
    * from a bot or the owner, and nothing it does can make it run again sooner.
    */
   async tick(): Promise<void> {
-    sweep(this.#ledger(), MESSAGES_PER_TICK);
-    const wakes = this.#claim(botsToWake(this.#sql, this.now(), WAKES_PER_TICK));
-    await Promise.all(wakes.map((wake) => this.#deliver(wake)));
+    try {
+      sweep(this.#ledger(), MESSAGES_PER_TICK);
+    } finally {
+      const wakes = this.#claim(botsToWake(this.#sql, this.now(), WAKES_PER_TICK));
+      await Promise.all(wakes.map((wake) => this.#deliver(wake)));
+    }
   }
 
   /** The wake of an operation gets one attempt behind the answer. The cron trigger makes the others. */
@@ -140,10 +143,17 @@ export class Relay extends DurableObject<Env> {
     };
   }
 
+  /** Each bot has a transaction of its own, so one whose row is broken keeps no other bot asleep. */
   #claim(bots: string[]): DueWake[] {
-    if (bots.length === 0) return [];
     const now = this.now();
-    return this.ctx.storage.transactionSync(() => bots.flatMap((bot) => claimWake(this.#sql, bot, now, this.#limits.wakesPerBotHour) ?? []));
+    return bots.flatMap((bot) => {
+      try {
+        return this.ctx.storage.transactionSync(() => claimWake(this.#sql, bot, now, this.#limits.wakesPerBotHour)) ?? [];
+      } catch {
+        console.error(`The wake of ${bot} cannot be claimed.`);
+        return [];
+      }
+    });
   }
 
   /** Other calls run while a webhook is awaited, so the result is written only if the wake is still the same. */

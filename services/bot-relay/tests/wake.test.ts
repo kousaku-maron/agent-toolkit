@@ -362,6 +362,42 @@ test("a message that comes during a call that a restart cuts off is announced by
   (await orca.nextWake()).response.writeHead(200).end();
 });
 
+test("no owner command gives a bot a second call while the first one is open", async (t) => {
+  for (const change of ["enable", "set-wake", "disable and enable"] as const) {
+    const { orca, orcaBot, museBot } = await addPair(t, relay);
+    orca.manual = true;
+    await museBot.send(orcaBot);
+    const first = await orca.nextWake();
+    if (change === "set-wake") await relay.admin({ op: "set-wake", bot: orcaBot.name, wake: orca.wake });
+    if (change === "disable and enable") await relay.admin({ op: "disable", bot: orcaBot.name });
+    if (change !== "set-wake") await relay.admin({ op: "enable", bot: orcaBot.name });
+    await museBot.send(orcaBot);
+    await relay.advance(0);
+    assert.deepEqual(orca.wakes, [], change);
+    first.response.writeHead(200).end();
+    await relay.quiet();
+    await relay.advance(0);
+    (await orca.nextWake()).response.writeHead(200).end();
+    await relay.quiet();
+    await relay.advance(MINUTE);
+    await relay.quiet();
+    assert.deepEqual(orca.wakes, [], change);
+  }
+});
+
+test("a bot disabled during a call gets no further one", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  orca.manual = true;
+  await museBot.send(orcaBot);
+  const first = await orca.nextWake();
+  await relay.admin({ op: "disable", bot: orcaBot.name });
+  first.response.writeHead(503).end();
+  await relay.quiet();
+  for (let minute = 0; minute < 5; minute += 1) await relay.advance(MINUTE);
+  await relay.quiet();
+  assert.deepEqual(orca.wakes, []);
+});
+
 test("a wake whose call was cut off by a restart is delivered by the cron trigger", async (t) => {
   const { orca, orcaBot, museBot } = await addPair(t, kept);
   orca.manual = true;

@@ -91,6 +91,37 @@ test("a message that no run can handle stops no other, and is tried only once", 
   assert.equal((await damaged.usage()).rowsWritten, 0);
 });
 
+test("a broken bot, or a text that cannot be deleted, keeps no other bot asleep", async (t) => {
+  const asker = await damaged.addBot(t);
+  const broken = await addWebhookBot(t, damaged, 500);
+  const healthy = await addWebhookBot(t, damaged, 500);
+  const { message_id: kept } = await asker.send(broken.bot);
+  await damaged.quiet();
+  await damaged.sql(`
+    CREATE TRIGGER broken_bot BEFORE UPDATE OF wake_attempts ON bots WHEN NEW.name = '${broken.bot.name}' BEGIN SELECT RAISE(ABORT, 'broken'); END;
+    UPDATE messages SET purge_at = 1 WHERE id = '${kept}';
+    CREATE TRIGGER kept BEFORE UPDATE OF text ON messages WHEN NEW.id = '${kept}' BEGIN SELECT RAISE(ABORT, 'kept'); END;
+  `);
+  await asker.send(healthy.bot);
+  await damaged.quiet();
+  healthy.orca.wakes.length = 0;
+  healthy.orca.status = 200;
+  // The run reports the text it could not delete.
+  await damaged.advance(MINUTE);
+  await assert.rejects(damaged.quiet(), /kept/);
+  await healthy.orca.nextWake();
+  await damaged.sql("DROP TRIGGER kept; DROP TRIGGER broken_bot;");
+});
+
+test("a wake count from the future does not hold a bot back", async (t) => {
+  const asker = await damaged.addBot(t);
+  const { orca, bot } = await addWebhookBot(t, damaged);
+  await damaged.sql(`UPDATE bots SET wake_hour_start = 9e15, wake_hour_count = 30 WHERE name = '${bot.name}'`);
+  await asker.send(bot);
+  await damaged.quiet();
+  assert.equal(orca.wakes.length, 1);
+});
+
 test("a read costs the same however many messages wait", async (t) => {
   const asker = await damaged.addBot(t);
   const reader = await damaged.addBot(t);

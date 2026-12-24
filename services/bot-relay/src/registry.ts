@@ -25,7 +25,7 @@ export function findSignal(sql: SqlStorage, signalHash: string): string | undefi
     .toArray()[0]?.signal_version;
 }
 
-export function addBot(sql: SqlStorage, bot: string, about: string, keyHash: string, wake: PreparedWake): void {
+export function addBot(sql: SqlStorage, now: number, bot: string, about: string, keyHash: string, wake: PreparedWake): void {
   const [existing] = sql.exec<{ key_hash: string }>("SELECT key_hash FROM bots WHERE name = ?", bot).toArray();
   if (existing === undefined) {
     sql.exec(
@@ -38,7 +38,7 @@ export function addBot(sql: SqlStorage, bot: string, about: string, keyHash: str
   } else if (existing.key_hash === keyHash) {
     // The same key means the same command again: its first answer was lost on the way.
     setAbout(sql, bot, about);
-    setWake(sql, bot, wake);
+    setWake(sql, now, bot, wake);
   } else {
     throw new RelayError(
       "bot_exists",
@@ -57,20 +57,20 @@ export function rotateKey(sql: SqlStorage, bot: string, keyHash: string): void {
   sql.exec("UPDATE bots SET key_hash = ? WHERE name = ?", keyHash, bot);
 }
 
-export function setWake(sql: SqlStorage, bot: string, wake: PreparedWake): void {
+export function setWake(sql: SqlStorage, now: number, bot: string, wake: PreparedWake): void {
   checkBot(sql, bot);
   sql.exec("UPDATE bots SET wake = ?, signal_hash = ?, signal_version = ? WHERE name = ?", ...wakeColumns(wake), bot);
-  clearWake(sql, bot);
+  dropWake(sql, bot, now);
 }
 
 function wakeColumns({ stored, signalHash }: PreparedWake): [string, string | null, string | null] {
   return [JSON.stringify(stored), signalHash, signalHash === null ? null : randomToken()];
 }
 
-export function setDisabled(sql: SqlStorage, bot: string, disabled: boolean): void {
+export function setDisabled(sql: SqlStorage, now: number, bot: string, disabled: boolean): void {
   checkBot(sql, bot);
   sql.exec("UPDATE bots SET disabled = ? WHERE name = ?", disabled ? 1 : 0, bot);
-  clearWake(sql, bot);
+  dropWake(sql, bot, now);
 }
 
 function checkBot(sql: SqlStorage, bot: string): void {
@@ -144,14 +144,14 @@ export function botsToWake(sql: SqlStorage, now: number, limit: number): string[
  */
 export function claimWake(sql: SqlStorage, bot: string, now: number, wakesPerHour: number): DueWake | null {
   const [row] = sql
-    .exec<{ wake: string; wake_id: string; wake_attempts: number; wake_hour_start: number; wake_hour_count: number }>(
-      "SELECT wake, wake_id, wake_attempts, wake_hour_start, wake_hour_count FROM bots WHERE name = ? AND wake_due_at <= ?",
+    .exec<{ wake: string; disabled: number; wake_id: string; wake_attempts: number; wake_hour_start: number; wake_hour_count: number }>(
+      "SELECT wake, disabled, wake_id, wake_attempts, wake_hour_start, wake_hour_count FROM bots WHERE name = ? AND wake_due_at <= ?",
       bot,
       now,
     )
     .toArray();
   if (row === undefined) return null;
-  if (!hasUnread(sql, bot, now)) {
+  if (row.disabled === 1 || !hasUnread(sql, bot, now)) {
     if (row.wake_attempts > 0) endWake(sql, bot, now, "not retried: already read");
     else clearWake(sql, bot);
     return null;
@@ -160,7 +160,7 @@ export function claimWake(sql: SqlStorage, bot: string, now: number, wakesPerHou
     endWake(sql, bot, now, "gave up: the relay stopped during the call");
     return null;
   }
-  const sameHour = now < row.wake_hour_start + HOUR_MS;
+  const sameHour = row.wake_hour_start <= now && now < row.wake_hour_start + HOUR_MS;
   if (sameHour && row.wake_hour_count >= wakesPerHour) {
     postponeWake(sql, bot, now, `held back: ${wakesPerHour} wakes in an hour`, row.wake_hour_start + HOUR_MS);
     return null;
@@ -175,6 +175,24 @@ export function claimWake(sql: SqlStorage, bot: string, now: number, wakesPerHou
     bot,
   );
   return { bot, wake: JSON.parse(row.wake), wakeId: row.wake_id, attempt };
+}
+
+/**
+ * Drops the bot's wake after the owner changed the bot. A call that may still be under way cannot be taken
+ * back, so a wake without attempts holds its place until that call ends, as in requestWake.
+ */
+function dropWake(sql: SqlStorage, bot: string, now: number): void {
+  const held = sql
+    .exec(
+      `UPDATE bots SET wake_id = ?, wake_state = 'waiting', wake_attempts = 0
+       WHERE name = ? AND (wake_state = 'calling' OR wake_attempts = 0) AND wake_due_at > ? AND wake_due_at <= ? RETURNING 1`,
+      randomToken(),
+      bot,
+      now,
+      now + CLAIM_MS,
+    )
+    .toArray();
+  if (held.length === 0) clearWake(sql, bot);
 }
 
 function clearWake(sql: SqlStorage, bot: string): void {
