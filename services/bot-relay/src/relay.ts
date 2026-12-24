@@ -108,7 +108,7 @@ export class Relay extends DurableObject<Env> {
    * from a bot or the owner, and nothing it does can make it run again sooner.
    */
   async tick(): Promise<void> {
-    this.ctx.storage.transactionSync(() => sweep(this.#ledger(), MESSAGES_PER_TICK));
+    sweep(this.#ledger(), MESSAGES_PER_TICK);
     const wakes = this.#claim(botsToWake(this.#sql, this.now(), WAKES_PER_TICK));
     await Promise.all(wakes.map((wake) => this.#deliver(wake)));
   }
@@ -133,6 +133,7 @@ export class Relay extends DurableObject<Env> {
       sql: this.#sql,
       now,
       limits: this.#limits,
+      transaction: (work) => this.ctx.storage.transactionSync(work),
       wake: (bot) => {
         if (requestWake(this.#sql, bot, now)) woken.push(bot);
       },
@@ -181,7 +182,7 @@ export class Relay extends DurableObject<Env> {
 }
 
 function wakeIfUnread(ledger: Ledger, bot: string): void {
-  if (hasUnread(ledger.sql, bot)) ledger.wake(bot);
+  if (hasUnread(ledger.sql, bot, ledger.now)) ledger.wake(bot);
 }
 
 function toRecord(result: WakeResult, attempt: number, now: number): WakeRecord {

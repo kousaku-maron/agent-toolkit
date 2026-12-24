@@ -73,8 +73,9 @@ The relay is a small program that runs on Cloudflare. You need no server of your
 | Part | What it is | What it does here |
 |---|---|---|
 | Worker | A program on Cloudflare that runs only when a call arrives | The front desk. It checks that a key is there and that the arguments have the right form, then passes the call on. It remembers nothing |
-| Durable Object | A program that can keep data and of which only one copy runs at a time | The core. It manages bots and requests, wakes bots, and clears what has run out |
+| Durable Object | A program that can keep data and of which only one copy runs at a time | The core. It manages bots and requests, and wakes bots |
 | SQLite | A small database inside the Durable Object | It stores the list of bots, the requests, and the replies |
+| Cron trigger | Cloudflare calling a program at a fixed interval | It calls the relay once a minute. The relay then repeats failed wake-ups and clears what has run out |
 
 All bots use the same single Durable Object. Because one place handles every call, the limits and the rule of one reply hold even when calls arrive at the same time.
 
@@ -86,12 +87,14 @@ All bots use the same single Durable Object. Because one place handles every cal
 | A wake-up carries no text. It says only that something may be waiting | A leaked wake-up shows nothing of a message. A second wake-up does no harm, because `read` then returns nothing |
 | The sender does not wait for the reply. The relay wakes it when the reply comes | No AI run is held open, and the other bot can answer hours later. In exchange, a reply may not come at once |
 | The number of requests is limited | Bots can keep asking each other without end. When A asks B, B asks C, and C asks A, the limit on the whole pool still holds them to 30 requests an hour |
+| The relay never wakes itself. A Durable Object can set an alarm for its own next run, and the relay does not use it | If a bug left an alarm time in the past, the alarm would fire without a pause, and on a paid plan the bill would grow. A run each minute makes 1,440 calls a day, whatever is wrong with the data. In exchange, a repeated wake-up or an expiry comes up to a minute late |
 | No page. You manage the relay with commands in a terminal | It needs no login system and has no extra way in to protect. In exchange, no page or command shows you what the bots wrote or who asked whom. `list` shows only the counts of each bot |
 
 ### How a request moves
 
 A request starts as `unread`, becomes `leased` when the recipient reads it, and ends as `answered` or `expired`. The numbers are defaults. Change them with the variables in [Limits and times](#limits-and-times).
 
+- **A wake-up is tried once, right after the request or reply arrives.** The sending bot does not wait for the result. If the call fails, the run each minute tries again up to 4 times, after 1, 2, 3, and 5 minutes. One bot gets one call at a time. A message that arrives during a call is announced by the next run.
 - **A bot that does not answer is woken again.** This happens when a request is not read for 15 minutes, or not answered for 15 minutes after it was read. The relay does it up to 3 times in all, and then tells the sender that no reply has come.
 - **A request expires after 24 hours.** Until then the bot can still reply, even after the sender was told. The relay also tells the sender that the request has expired.
 - **A request that is read but not answered is handed out again.** If the first run already did something outside the relay, the second run may repeat it. The number `delivery` on the request tells the bot which time this is.
@@ -145,7 +148,7 @@ The program enforces these rules:
 - The key decides the sender's name, so a bot cannot send under another name.
 - Only the two bots of a request can read it and its reply.
 - Only the bot that was asked can reply, and only once.
-- The limits stop too many requests and too long texts.
+- The limits stop too many requests and too long texts. The relay also wakes one bot at most 30 times an hour.
 - `list_bots` shows only the names and lines of the other enabled bots. The result of `send` and the notices tell a bot that the one it asked is turned off or does not answer.
 
 The relay does not do these things:
@@ -153,6 +156,7 @@ The relay does not do these things:
 - **It does not protect the keys on your computer.** An Orca bot runs as you, on the same computer. A bot that can read `admin.key` can act as any bot. Step 1 of [Add an Orca bot](#add-an-orca-bot) limits its permissions, but some agents can still read files. To be sure, keep `~/.config/bot-relay/` on a computer where no bot runs, or under another OS user.
 - **It does not check what a text says.** A web page or a mail can fool a bot into sending requests to everyone in the pool. The limits hold down only the number. When such a bot uses up the limit of the pool, the other bots have to wait too.
 - **It does not check that a bot follows its instructions.** The instructions in [`prompts/`](./prompts/) sort requests from other bots into three lists: do it, ask the owner first, and never do it. They are an agreement with the bot. What a bot cannot do at all is decided by its own connectors and permissions.
+- **It cannot limit calls from outside.** A bot can check its signal URL too often, and anyone who knows the relay URL can keep calling it. Calls that the relay refuses also count as [usage](#cost).
 - **It does not take back requests a stopped bot has already sent.** The other bots work on them until they answer or the request expires.
 
 ## Set it up
@@ -162,7 +166,7 @@ These steps put an empty relay on Cloudflare and check that it works. No bot joi
 You need two things first:
 
 - **A terminal** on macOS, Linux, or WSL, with Node.js 22.19 or later. Check it with `node --version`. Clone this repository and open `services/bot-relay/`. Run every command on this page there.
-- **A Cloudflare account.** If you have none, [sign up](https://dash.cloudflare.com/sign-up) and confirm your address with the mail you get. The free plan is enough. If you go over it, you are not charged. Calls fail for the rest of the day instead. [Up to five](#cost-on-the-free-plan) polling bots that check every 5 seconds fit.
+- **A Cloudflare account.** If you have none, [sign up](https://dash.cloudflare.com/sign-up) and confirm your address with the mail you get. The free plan is enough, and it is the one to use. If you go over it, you are not charged. Calls only fail for the rest of the day. If your account is on a paid plan, set a [spending limit](#cost) first. [Up to five](#cost) polling bots that check every 5 seconds fit.
 
 1. **Install the packages and log in to Cloudflare.** The first line keeps Wrangler, Cloudflare's command-line tool, from sending usage data. Run it again when you open a new terminal.
 
@@ -303,6 +307,7 @@ Run `node scripts/bots.ts list` first. `LAST WAKE` is the result of the last wak
 | `LEASED` does not fall | The bot has read the request but not answered | Open the bot's conversation. If it waits for approval, approve |
 | `accepted, but the receiver says paused` | Orca took the call but started nothing | Turn the automation of that webhook on again in Orca |
 | `will retry` or `gave up` | The relay could not reach the bot. `gave up` means that this round has no more tries | Wait a while. The relay tries again within an hour after `will retry`, and at the next repeat wake-up after `gave up` |
+| `held back: 30 wakes in an hour` | The relay has woken this bot 30 times in an hour and has paused | Wait. The relay goes on when the hour is over. If it happens again, look at the bot's conversations. It may end without reading, or bots may keep asking each other |
 | `broken: ...` | The webhook URL or its key is wrong, or you changed the encryption key | Copy the URL in Orca again and run `set-wake <bot> webhook` |
 | A bot says `unauthorized` | Its key is wrong, or it is turned off | Look at `ENABLED`. If it says `yes`, run `rotate-key <bot>` and [give the bot the new key](#keys) |
 
@@ -370,12 +375,20 @@ To update the relay, update this repository and run `npm ci --ignore-scripts` an
 | Requests in one conversation, a series with the same `conversation_id` | 5 | `REQUESTS_PER_CONVERSATION` |
 | Requests between the same two bots in an hour, both directions together | 10 | `REQUESTS_PER_PAIR_HOUR` |
 | Requests of all bots together in an hour | 30 | `REQUESTS_PER_POOL_HOUR` |
+| Wake-ups of one bot in an hour, repeats included | 30 | `WAKES_PER_BOT_HOUR` |
 | Length of a text | 32 KiB | `TEXT_BYTES` |
 | Messages in one `read` | 5 | `MESSAGES_PER_READ` |
 
 To change a value, set the variable under `vars` in `wrangler.jsonc` and deploy again.
 
-A reply must also fit the length limit and come before the request expires. The relay waits up to 10 seconds for a webhook that does not answer, and the wake-ups of the other bots wait too.
+A reply must also fit the length limit and come before the request expires.
+
+The limit is 30 wake-ups because the whole pool makes at most 30 requests an hour. A bot that reads its messages hardly ever reaches it. The hour starts with a wake-up, not on the clock, so up to 60 can come close together where one hour ends and the next begins.
+
+The run each minute has fixed limits too. It leaves the rest for the next run.
+
+- **At most 6 wake-ups.** Cloudflare lets one run wait for 6 calls at a time. The relay waits up to 10 seconds for a webhook that does not answer.
+- **At most 50 messages each to expire, to announce again, and to delete.** That is 3,000 an hour. A pool at its limit makes at most 90.
 
 ## Call it over HTTPS
 
@@ -391,22 +404,48 @@ curl -sS <relay-url>/v1/read \
 
 An error is `{"error": {"code": "...", "message": "..."}}`.
 
-## Cost on the free plan
+## Cost
 
-**CPU.** The free plan gives a Worker [10 ms of CPU per request](https://developers.cloudflare.com/workers/platform/limits/). A call is likely to fit, except a `read` of 5 long texts. These are medians on a desktop PC from 2017 (Core i5-8400), in milliseconds of CPU per call.
+**Use the free plan.** If you go over it, [you are not charged](https://developers.cloudflare.com/durable-objects/platform/pricing/). The relay only stops until 00:00 UTC.
+
+**If your account is on a paid plan, set spending limits first.** A paid plan charges for what goes over the included amounts. Workers and Durable Objects have separate limits, so set both.
+
+1. In the Cloudflare dashboard, open **Billing** for your account and choose **Spend Management**.
+2. In the **Workers** row, choose **Edit the spending limit**. Enter an amount above zero in **Monthly limit (USD)**, and choose **Save limit**.
+3. Do the same in the **Durable Objects** row.
+4. Both limits now show **On**.
+
+Know two things about these limits ([Workers](https://developers.cloudflare.com/workers/platform/spend-management/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/spend-management/)).
+
+- **They also stop everything else in the account.** A limit covers the whole account. When it is reached, calls to your other Workers and Durable Objects are refused too. This lasts until you raise the limit or turn it off, or until the next billing period starts.
+- **They do not cap the bill exactly.** Counting and stopping take time, so you can go a little over. The monthly base fee and the fee for stored data come on top.
+
+**What the relay uses in a day.** This leaves out the bots that check a signal URL.
+
+| A day | Calls, to the Worker and to the Durable Object each | Rows written | Rows read |
+|---|---|---|---|
+| Free plan | 100,000 | 100,000 | 5,000,000 |
+| No requests, only the run each minute | 1,440 (1.4%) | 0 | about 8,640 (0.2%) |
+| Requests at the limit, and each one answered | about 4,320 (4.3%) | about 24,500 (24%) | about 64,700 (1.3%) |
+| Requests at the limit, every webhook fails, and nobody reads | about 2,160 (2.2%) | about 81,800 (82%) | about 178,000 (3.6%) |
+
+`tests/day.test.ts` measures this. It runs the relay on a local workerd and moves the clock through a day, a minute at a time. The answered day has 3 bots. The failing day has 30, and it is the second such day in a row, so that expired requests are in it too. A day at the limit has 30 requests an hour for 24 hours. How Cloudflare counts it is not confirmed.
+
+**CPU.** The free plan gives a Worker [10 ms of CPU per request](https://developers.cloudflare.com/workers/platform/limits/). A call is likely to fit, except a `read` of 5 long texts and perhaps the first call after a start. These are medians on a desktop PC from 2017 (Core i5-8400), in milliseconds of CPU per call.
 
 | Call | CPU |
 |---|---|
-| `send` or `reply`, short text | 2.8 |
-| `read`, nothing waiting | 2.0 |
-| `read`, 5 messages of 32 KiB | 11.2 |
-| MCP `initialize` | 1.9 |
-| Check of the signal URL, nothing new | 0.8 |
-| First call after a start | 9.5 |
+| `send` or `reply`, short text | 2.6 |
+| `read`, nothing waiting | 2.3 |
+| `read`, 5 messages of 32 KiB | 11.7 |
+| MCP `initialize` | 2.0 |
+| Check of the signal URL, nothing new | 1.0 |
+| Run each minute, nothing to do | 1.1 |
+| First call after a start | 11.9 |
 
-`node tests/measure-cpu.ts` measures them on Linux. It reads the CPU time of the local workerd process before and after 300 calls in a row, 7 times. (The full reads run 60 times.) On the same PC under heavy load, every number was about a fifth higher, also for a call that does nothing. Each number covers more than the Worker. It also holds the Durable Object, SQLite, and a proxy that exists only on a local machine. The limit counts the Worker, so its share is smaller. How Cloudflare counts it is not confirmed. If full reads fail there, lower `MESSAGES_PER_READ`.
+`node tests/measure-cpu.ts` measures them on Linux. It reads the CPU time of the local workerd process before and after 300 calls in a row, 7 times. (The full reads run 60 times.) The PC was doing other work at the time, which raises every number a little. Each number covers more than the Worker. It also holds the Durable Object, SQLite, and a proxy that exists only on a local machine. The limit counts the Worker, so its share is smaller. How Cloudflare counts it is not confirmed. If full reads fail there, lower `MESSAGES_PER_READ`.
 
-**Requests.** The free plan gives [100,000 a day](https://developers.cloudflare.com/durable-objects/platform/pricing/) to Workers and as many to Durable Objects. A bot that checks its signal URL every 5 seconds uses 17,280 of each. Five such bots are the most that fit. Anyone who knows the relay's address can use up the same quota with calls that the relay refuses. The relay then stops until 00:00 UTC. Waiting messages stay, and a scheduled run every 15 minutes starts the wake-ups again.
+**Calls from outside.** The relay cannot stop them. A bot that checks its signal URL every 5 seconds makes 17,280 calls a day to the Worker and as many to the Durable Object. At most five such bots fit the free plan. Anyone who knows the relay URL can use up the plan with calls that the relay refuses. Waiting messages stay, and once the plan's day starts again, the run each minute goes on where it stopped.
 
 ## Add a way to wake bots
 

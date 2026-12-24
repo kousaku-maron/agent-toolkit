@@ -6,6 +6,10 @@ import { after, test } from "node:test";
 import { addPair, DAY, FakeOrca, MINUTE, randomToken, SECOND, SHARED_BY_MANY_TESTS, startRelay, until, type Bot } from "./harness.ts";
 
 const relay = await startRelay({ after }, { vars: SHARED_BY_MANY_TESTS });
+const busy = await startRelay({ after }, { vars: { REQUESTS_PER_POOL_HOUR: "1000", REQUESTS_PER_PAIR_HOUR: "1000" } });
+const kept = await startRelay({ after }, { persist: true });
+// On the real clock, without tests/worker.ts and without a cron run: what a send alone sets off.
+const shipped = await startRelay({ after }, { bare: true });
 
 const lastWake = async (bot: Bot) => (await relay.status(bot)).last_wake?.result;
 const untilLastWake = (bot: Bot, result: string) => until(async () => (await lastWake(bot)) === result, `the wake result "${result}"`);
@@ -121,7 +125,7 @@ test("a request answered while its webhook call hangs is not announced again", a
   assert.deepEqual(orca.wakes, []);
 });
 
-test("a message that comes while a webhook call hangs gets a wake of its own", async (t) => {
+test("a bot gets one call at a time, and messages that come during it share the next one", async (t) => {
   const { orca, orcaBot, museBot } = await addPair(t, relay);
   orca.manual = true;
   await museBot.send(orcaBot, { text: "first" });
@@ -129,12 +133,20 @@ test("a message that comes while a webhook call hangs gets a wake of its own", a
   // The run this call started has already looked, so it will not see the second message.
   assert.equal((await orcaBot.read()).messages.length, 1);
   await museBot.send(orcaBot, { text: "second" });
+  await museBot.send(orcaBot, { text: "third" });
+  await relay.advance(0);
+  assert.deepEqual(orca.wakes, []);
   hanging.response.writeHead(200).end();
+  await relay.quiet();
+  await relay.advance(0);
 
   const next = await orca.nextWake();
   assert.notEqual(next.body, hanging.body);
   next.response.writeHead(200).end();
-  assert.equal((await orcaBot.read()).messages[0]?.text, "second");
+  assert.deepEqual((await orcaBot.read()).messages.map(({ text }) => text), ["second", "third"]);
+  await relay.advance(MINUTE);
+  await relay.quiet();
+  assert.deepEqual(orca.wakes, []);
 });
 
 test("messages that come while a retry waits share its wake", async (t) => {
@@ -168,6 +180,32 @@ test("a bot that is turned off is not woken, and is woken for what it missed whe
 
   await relay.admin({ op: "enable", bot: orcaBot.name });
   (await orca.nextWake()).response.writeHead(200).end();
+});
+
+test("a new webhook gets a wake for a lease that has just ended, before the cron trigger has written that down", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  await museBot.send(orcaBot);
+  for (let nudge = 0; nudge < 3; nudge += 1) {
+    await orcaBot.read();
+    await relay.advance(15 * MINUTE);
+    await relay.quiet();
+  }
+  await orcaBot.read();
+  await relay.moveClock(15 * MINUTE);
+  orca.wakes.length = 0;
+  await relay.admin({ op: "set-wake", bot: orcaBot.name, wake: orca.wake });
+  await orca.nextWake();
+  assert.equal((await orcaBot.read()).messages.length, 1);
+});
+
+test("an expired request wakes nobody", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  await museBot.send(orcaBot);
+  await orca.nextWake();
+  await relay.moveClock(DAY);
+  await relay.admin({ op: "enable", bot: orcaBot.name });
+  await relay.quiet();
+  assert.deepEqual(orca.wakes, []);
 });
 
 test("a new webhook gets the wake the old one did not take", async (t) => {
@@ -226,8 +264,6 @@ test("one run delivers six wakes, and the next one the rest", async (t) => {
   await relay.quiet();
   assert.equal(woken(), 8);
 });
-
-const busy = await startRelay({ after }, { vars: { REQUESTS_PER_POOL_HOUR: "1000", REQUESTS_PER_PAIR_HOUR: "1000" } });
 
 test("a bot gets at most its limit of wakes in an hour, and then the one that was held back", async (t) => {
   const { orca, orcaBot, museBot } = await addPair(t, busy);
@@ -314,7 +350,17 @@ test("a call that the receiver took without starting a run says so, and nothing 
   }
 });
 
-const kept = await startRelay({ after }, { persist: true });
+test("a message that comes during a call that a restart cuts off is announced by the cron trigger", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, kept);
+  orca.manual = true;
+  await museBot.send(orcaBot);
+  await orca.nextWake();
+  await orcaBot.read();
+  await museBot.send(orcaBot);
+  await kept.restart();
+  await kept.advance(MINUTE);
+  (await orca.nextWake()).response.writeHead(200).end();
+});
 
 test("a wake whose call was cut off by a restart is delivered by the cron trigger", async (t) => {
   const { orca, orcaBot, museBot } = await addPair(t, kept);
@@ -370,9 +416,6 @@ test("a restart keeps a waiting retry, and a changed encryption key is reported"
   await until(async () => /^broken: .*cannot be decrypted; run set-wake/.test((await lastResult()) ?? ""));
   assert.deepEqual(orca.wakes, []);
 });
-
-// On the real clock, without tests/worker.ts and without a cron run: what a send alone sets off.
-const shipped = await startRelay({ after }, { bare: true });
 
 test("a sender does not wait for a webhook that never answers, and the call ends after 10 s", async (t) => {
   const { orca, museBot, orcaBot } = await addPair(t, shipped);

@@ -3,6 +3,7 @@ import { after, test } from "node:test";
 import { addPair, DAY, FakeMuse, HOUR, MINUTE, polling, randomToken, SHARED_BY_MANY_TESTS, startRelay } from "./harness.ts";
 
 const relay = await startRelay({ after }, { vars: SHARED_BY_MANY_TESTS });
+const strict = await startRelay({ after }, { vars: { REQUESTS_PER_PAIR_HOUR: "1", LEASE_SECONDS: "60" } });
 
 test("the same request_key sends once, and other content with it is refused", async (t) => {
   const { orcaBot, museBot } = await addPair(t, relay);
@@ -243,8 +244,6 @@ test("bad arguments are refused with what to fix", async (t) => {
   assert.equal((await museBot.refused("read", "{")).code, "invalid_json");
   await museBot.send(orcaBot, { text: "あ".repeat(10_922) });
 });
-
-const strict = await startRelay({ after }, { vars: { REQUESTS_PER_PAIR_HOUR: "1", LEASE_SECONDS: "60" } });
 
 test("limits come from the Worker's variables", async (t) => {
   const a = await strict.addBot(t);

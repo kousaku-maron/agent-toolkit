@@ -5,6 +5,9 @@ import { addPair, FakeOrca, HOUR, MINUTE, polling, randomToken, sha256, startRel
 import { connect } from "./mcp-client.ts";
 
 const relay = await startRelay({ after });
+// With the shipped limits, and only for the tests that count requests.
+const counted = await startRelay({ after });
+const strict = await startRelay({ after }, { vars: { REQUESTS_PER_POOL_HOUR: "2" } });
 
 const sees = async (bot: Bot, other: Bot) => (await bot.listBots()).bots.some(({ name }) => name === other.name);
 
@@ -125,10 +128,6 @@ async function askInRing(bots: Bot[], count: number): Promise<SendResult[]> {
   }
   return sent;
 }
-
-// With the shipped limits, and only for the tests that count requests.
-const counted = await startRelay({ after });
-const strict = await startRelay({ after }, { vars: { REQUESTS_PER_POOL_HOUR: "2" } });
 
 const addThree = async (t: Scope, { addBot }: TestRelay) => [await addBot(t), await addBot(t), await addBot(t)] as const;
 

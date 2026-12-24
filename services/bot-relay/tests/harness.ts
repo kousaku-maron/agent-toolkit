@@ -140,6 +140,10 @@ export type Usage = { invocations: Record<string, number>; rowsRead: number; row
 
 export type TestRelay = Awaited<ReturnType<typeof startRelay>>;
 
+/**
+ * A file starts all its relays before its first test. node:test runs `after` as soon as no known test is
+ * left, which can be while the next relay still starts.
+ */
 export async function startRelay(scope: Scope, options: { vars?: Record<string, string>; persist?: boolean; bare?: boolean } = {}) {
   const sandbox = mkdtempSync(join(tmpdir(), "bot-relay-test-"));
   const home = join(sandbox, "home");

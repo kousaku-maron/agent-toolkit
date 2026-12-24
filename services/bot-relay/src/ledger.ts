@@ -12,6 +12,7 @@ export type Ledger = {
   sql: SqlStorage;
   now: number;
   limits: Limits;
+  transaction: <T>(work: () => T) => T;
   wake: (bot: string) => void;
 };
 
@@ -204,12 +205,22 @@ function checkPairLimit({ sql, now, limits }: Ledger, a: string, b: string): voi
   }
 }
 
+/**
+ * What a bot can read now, given the bot and the time twice. A lease that has just ended counts before a cron
+ * run has written that down. The first condition is the `inbox` index's own, so that a read stops at its limit.
+ */
+const READABLE = `state IN ('unread', 'leased') AND recipient = ? AND (state = 'unread' OR due_at <= ?)
+         AND (expires_at IS NULL OR expires_at > ?)`;
+
 function readInbox({ sql, now, limits }: Ledger, bot: string): InboxResult {
   const rows = sql
     .exec<InboxRow>(
       `SELECT seq, id, kind, conversation_id, sender, in_reply_to, text, outcome, deliveries, expires_at, created_at
-       FROM messages WHERE state = 'unread' AND recipient = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY seq LIMIT ?`,
+       FROM messages
+       WHERE ${READABLE}
+       ORDER BY seq LIMIT ?`,
       bot,
+      now,
       now,
       limits.messagesPerRead + 1,
     )
@@ -323,6 +334,7 @@ function messageNotFound(): RelayError {
 /**
  * Applies what has run out, at most `limit` messages of each kind. The rest waits for the next run. The
  * order matters: expiry beats a lease. Each step moves the time it acted on into the future or removes it.
+ * Each message has a transaction of its own, so one that fails neither stops nor undoes the others.
  */
 export function sweep(ledger: Ledger, limit: number): void {
   const { sql, now } = ledger;
@@ -333,7 +345,7 @@ export function sweep(ledger: Ledger, limit: number): void {
       limit,
     )
     .toArray();
-  for (const request of expired) expire(ledger, request);
+  for (const request of expired) attempt(ledger, request, () => expire(ledger, request));
 
   const due = sql
     .exec<SweptRow>(
@@ -346,7 +358,7 @@ export function sweep(ledger: Ledger, limit: number): void {
     .toArray();
   // Taken before the loop: messages that become due together share one wake, and each uses up a nudge.
   const waiting = due.length === 0 ? new Map<string, number>() : waitingWakes(sql);
-  for (const message of due) onDue(ledger, message, waiting.get(message.recipient));
+  for (const message of due) attempt(ledger, message, () => onDue(ledger, message, waiting.get(message.recipient)));
 
   sql.exec(
     `UPDATE messages SET text = NULL, purge_at = NULL, due_at = NULL, state = CASE state WHEN 'unread' THEN 'expired' ELSE state END
@@ -354,6 +366,19 @@ export function sweep(ledger: Ledger, limit: number): void {
     now,
     limit,
   );
+}
+
+/** A message that no run can handle is closed, or every run would try it again. */
+function attempt({ sql, now, limits, transaction }: Ledger, message: SweptRow, work: () => void): void {
+  try {
+    transaction(work);
+  } catch {
+    sql.exec(
+      "UPDATE messages SET due_at = NULL, purge_at = COALESCE(purge_at, ?), state = CASE kind WHEN 'request' THEN 'expired' ELSE state END WHERE id = ?",
+      now + limits.purgeMs,
+      message.id,
+    );
+  }
 }
 
 function expire(ledger: Ledger, request: SweptRow): void {
@@ -396,7 +421,7 @@ function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): vo
     ledger,
     message,
     "no_answer",
-    `${message.recipient} ${history}, and the relay will not wake it again. It can still answer until ${isoTime(message.expires_at)}.`,
+    `${message.recipient} ${history}. The relay starts no further wake-up for it. It can still answer until ${isoTime(message.expires_at)}.`,
   );
 }
 
@@ -424,13 +449,14 @@ function notifySender(ledger: Ledger, request: SweptRow, reason: NoticeReason, t
 
 /** A polling bot that looks once an hour is not late after 15 minutes. */
 function nudgeDelay({ sql, limits }: Ledger, bot: string): number {
-  return sql
+  const [row] = sql
     .exec<{ delay: number }>(
       "SELECT MAX(?, COALESCE(2000 * json_extract(wake, '$.intervalSeconds'), 0)) AS delay FROM bots WHERE name = ?",
       limits.nudgeDelayMs,
       bot,
     )
-    .one().delay;
+    .toArray();
+  return row?.delay ?? limits.nudgeDelayMs;
 }
 
 /** When each wake that waits is due. */
@@ -439,8 +465,9 @@ function waitingWakes(sql: SqlStorage): Map<string, number> {
   return new Map(rows.toArray().map((row) => [row.name, row.wake_due_at]));
 }
 
-export function hasUnread(sql: SqlStorage, bot: string): boolean {
-  return sql.exec("SELECT 1 FROM messages WHERE state = 'unread' AND recipient = ? LIMIT 1", bot).toArray().length > 0;
+/** Whether `read` would hand the bot anything now. */
+export function hasUnread(sql: SqlStorage, bot: string, now: number): boolean {
+  return sql.exec(`SELECT 1 FROM messages WHERE ${READABLE} LIMIT 1`, bot, now, now).toArray().length > 0;
 }
 
 function isoTime(ms: number): string {

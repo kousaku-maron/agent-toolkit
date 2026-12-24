@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS bots (
   about TEXT NOT NULL,
   key_hash TEXT NOT NULL UNIQUE,
   disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),
-  wake TEXT NOT NULL,
+  wake TEXT NOT NULL CHECK (json_valid(wake)),
   signal_hash TEXT UNIQUE,
   signal_version TEXT,
   wake_id TEXT,
@@ -37,7 +37,6 @@ CREATE TABLE IF NOT EXISTS messages (
   in_reply_to TEXT,
   request_key TEXT,
   content_hash TEXT,
-  text TEXT,
   outcome TEXT CHECK (outcome IN ('done', 'failed', 'declined', 'no_answer', 'expired')),
   state TEXT NOT NULL CHECK (state IN ('unread', 'leased', 'answered', 'read', 'expired')),
   due_at INTEGER,
@@ -46,6 +45,8 @@ CREATE TABLE IF NOT EXISTS messages (
   expires_at INTEGER,
   purge_at INTEGER,
   created_at INTEGER NOT NULL,
+  -- The last column: SQLite walks through a long text to reach whatever comes after it.
+  text TEXT,
   CHECK ((kind = 'request') = (request_key IS NOT NULL)),
   CHECK ((kind = 'request') = (expires_at IS NOT NULL)),
   CHECK ((kind = 'request') = (in_reply_to IS NULL)),
@@ -60,8 +61,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS notice_once ON messages (in_reply_to, outcome)
 CREATE INDEX IF NOT EXISTS conversation_requests ON messages (conversation_id) WHERE kind = 'request';
 CREATE INDEX IF NOT EXISTS pair_requests ON messages (sender, recipient, created_at) WHERE kind = 'request';
 CREATE INDEX IF NOT EXISTS pool_requests ON messages (created_at) WHERE kind = 'request';
-CREATE INDEX IF NOT EXISTS unread ON messages (recipient) WHERE state = 'unread';
-CREATE INDEX IF NOT EXISTS leased ON messages (recipient) WHERE state = 'leased';
+CREATE INDEX IF NOT EXISTS inbox ON messages (recipient) WHERE state IN ('unread', 'leased');
 CREATE INDEX IF NOT EXISTS due ON messages (due_at) WHERE due_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS expiring ON messages (expires_at) WHERE kind = 'request' AND state IN ('unread', 'leased');
 CREATE INDEX IF NOT EXISTS purging ON messages (purge_at) WHERE purge_at IS NOT NULL;

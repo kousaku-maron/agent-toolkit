@@ -27,6 +27,10 @@ async function addWebhookBot(t: Scope, relay: TestRelay, status = 200): Promise<
 }
 
 const idle = await startRelay({ after }, { persist: true });
+const damaged = await startRelay({ after }, { vars: { REQUESTS_PER_PAIR_HOUR: "1000", REQUESTS_PER_POOL_HOUR: "1000" } });
+const troubled = await startRelay({ after });
+const ignored = await startRelay({ after });
+const busy = await startRelay({ after });
 
 test("a run with nothing to do writes no row and reads next to none, also when the object starts cold", async (t) => {
   const { orca, orcaBot, museBot } = await addPair(t, idle);
@@ -54,7 +58,54 @@ test("a run with nothing to do writes no row and reads next to none, also when t
   }
 });
 
-const troubled = await startRelay({ after });
+test("a message that no run can handle stops no other, and is tried only once", async (t) => {
+  const asker = await damaged.addBot(t, polling(randomToken()));
+  // Its row is deleted below, so the end of the test must not disable it.
+  const gone = await damaged.addBot({ after: () => {} }, polling(randomToken()));
+  const { orca, bot } = await addWebhookBot(t, damaged);
+  const { message_id: poison } = await asker.send(bot);
+  await gone.send(bot);
+  for (let request = 0; request < 20; request += 1) await asker.send(bot);
+  await damaged.quiet();
+  await damaged.sql(`
+    CREATE TRIGGER poison BEFORE UPDATE OF nudges ON messages WHEN NEW.id = '${poison}' BEGIN SELECT RAISE(ABORT, 'poison'); END;
+    DELETE FROM bots WHERE name = '${gone.name}';
+  `);
+  orca.wakes.length = 0;
+  await damaged.advance(15 * MINUTE);
+  await damaged.quiet();
+  assert.equal(orca.wakes.length, 1);
+  assert.equal((await asker.readRequest(poison)).request.state, "expired");
+
+  await damaged.usage();
+  await damaged.advance(MINUTE);
+  await damaged.quiet();
+  assert.equal((await damaged.usage()).rowsWritten, 0);
+  // The request of the bot that is gone goes the usual way too.
+  for (let quarter = 0; quarter < 4; quarter += 1) await damaged.advance(15 * MINUTE);
+  await damaged.advance(24 * HOUR);
+  await damaged.quiet();
+  await damaged.usage();
+  await damaged.advance(MINUTE);
+  await damaged.quiet();
+  assert.equal((await damaged.usage()).rowsWritten, 0);
+});
+
+test("a read costs the same however many messages wait", async (t) => {
+  const asker = await damaged.addBot(t);
+  const reader = await damaged.addBot(t);
+  const costOfRead = async (waiting: number) => {
+    for (let request = 0; request < waiting; request += 1) await asker.send(reader);
+    await damaged.usage();
+    await reader.read();
+    return (await damaged.usage()).rowsRead;
+  };
+  const few = await costOfRead(10);
+  const many = await costOfRead(100);
+  t.diagnostic(`rows read by a read: ${few} with 10 waiting, ${many} with about 100`);
+  // The second one also steps over the five messages that the first one lent out.
+  assert.ok(many <= few + 10, `${many} rows read, ${few} with fewer waiting`);
+});
 
 test("a day of broken webhooks, silent bots, a ring and timers stuck in the past stays within its bounds", async (t) => {
   const asker = await troubled.addBot(t, polling(randomToken()));
@@ -109,13 +160,11 @@ test("a day of broken webhooks, silent bots, a ring and timers stuck in the past
   assert.equal(failing.orca.wakes.length, 20);
 });
 
-const ignored = await startRelay({ after });
-
 test("a day at the pool's limit fits the free plan when every webhook fails and nobody reads", async (t) => {
-  const bots = await Promise.all([1, 2, 3].map(() => addWebhookBot(t, ignored, 500)));
+  const bots = await Promise.all(Array.from({ length: 30 }, () => addWebhookBot(t, ignored, 500)));
   const askNext = async (minute: number) => {
     if (minute % (HOUR / MINUTE / REQUESTS_PER_HOUR) !== 0) return;
-    const [asker, next] = [bots[(minute / 2) % 3]?.bot, bots[(minute / 2 + 1) % 3]?.bot];
+    const [asker, next] = [bots[(minute / 2) % 30]?.bot, bots[(minute / 2 + 1) % 30]?.bot];
     assert.ok(asker && next);
     await asker.send(next);
   };
@@ -124,15 +173,13 @@ test("a day at the pool's limit fits the free plan when every webhook fails and 
   for (const { orca } of bots) orca.wakes.length = 0;
   const usage = await runDay(ignored, askNext);
   const wakes = bots.map(({ orca }) => orca.wakes.length);
-  t.diagnostic(`webhook calls: ${wakes.join(", ")}`);
+  t.diagnostic(`webhook calls: ${wakes.reduce((sum, count) => sum + count, 0)}, at most ${Math.max(...wakes)} to one bot`);
   t.diagnostic(`720 calls from outside, ${usage.rowsRead} rows read, ${usage.rowsWritten} rows written`);
   assert.deepEqual(usage.invocations, { tick: MINUTES_PER_DAY, call: 720 });
   for (const count of wakes) assert.ok(count <= MOST_WAKES_PER_DAY, `${count} wakes`);
   assert.ok(usage.rowsWritten < 100_000, `${usage.rowsWritten} rows written`);
   assert.ok(usage.rowsRead < 5_000_000, `${usage.rowsRead} rows read`);
 });
-
-const busy = await startRelay({ after });
 
 test("a day at the pool's limit, with every request answered, fits the free plan", async (t) => {
   const bots = await Promise.all([1, 2, 3].map(() => addWebhookBot(t, busy)));
