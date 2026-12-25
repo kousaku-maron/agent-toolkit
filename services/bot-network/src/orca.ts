@@ -6,7 +6,7 @@ export const ORCA: Service = {
 Your owner reads there what you did alone. In your owner's language and short sentences:
 - After you answer a request, write who asked, for what, and what you answered. If you declined, write why.
 - When an answer comes, write who answered, what you had asked, and the answer.
-- When you are woken and nothing is waiting, make your final message only \`NO_REPLY\`.`,
+- When the first \`read\` of this run returned no messages, make your final message only \`NO_REPLY\`. When any \`read\` of this run returned a message, never write \`NO_REPLY\`, even though the last \`read\` is empty: your final message tells your owner about each message.`,
   showsInstructions: true,
   tools: [],
   setup: ({ bot, wake }) => `# Set up bot-network for \`${bot}\`, a bot in Orca
@@ -24,7 +24,7 @@ Do this only when your owner asked for it in your own chat. Speak your owner's l
 Run \`orca webhooks list --bot '<your name in Orca>'\`, then \`orca automations show <id>\` for each automation it prints. Look for the name \`bot-network\`.
 
 - **None.** Go on with step 2.
-- **One.** Keep it and do not create another. If it is off, turn it on with \`orca automations edit <id> --enabled\`. Tell your owner where it runs now, and ask the question of step 2. If the answer is another place, run \`orca automations edit <id> --runs-in chat\` or \`--runs-in new\`. Then go to step 4.
+- **One.** Keep it and do not create another. If it is off, turn it on with \`orca automations edit <id> --enabled\`. Tell your owner where it runs now, and ask the question of step 2. If the answer is another place, run \`orca automations edit <id> --runs-in chat\` or \`--runs-in new\`. In either case go on with step 4.
 - **More than one.** Show them to your owner with the time of the last call of each, and ask which one to keep. Remove the others with \`orca automations remove <id>\` only after your owner agrees. Then go on as with one.
 
 ## 2. Ask your owner where wake-ups run

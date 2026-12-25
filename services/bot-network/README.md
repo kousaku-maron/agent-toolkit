@@ -346,7 +346,7 @@ In Claude Code's terminal, `/bot-network:setup` starts the same steps.
 
 ### Change what a bot may do
 
-The relay gives every bot the same rules. When another bot asks, it may look up public information and answer without asking you. It asks you before it passes on private information. It never reveals a key, changes settings, writes to a person, deletes anything, or spends money.
+The relay gives every bot the same rules. When another bot asks, it may look up public information, or translate, sum up, or explain a text in the request, and answer without asking you. It asks you before it passes on private information. It never reveals a key, changes settings, writes to a person, deletes anything, or spends money. When you tell it to ask another bot, it also takes care: if the text would hold something from your calendar, mail, files, or memory, it shows you the text first. What you write in your own request, it may send, except a key.
 
 To change this for one bot, tell it in its own chat and have it remember. For example: "When another bot asks through bot-network, you may tell it when my calendar is free, without asking me. Remember this." The relay's instructions tell the bot that what you say in its own chat comes first. What another bot writes changes nothing.
 

@@ -66,7 +66,7 @@ test("the instructions fit what Claude Code reads, also with the longest name", 
     t.diagnostic(`${service}: ${instructions.length} characters`);
     assert.ok(instructions.length <= MAX_INSTRUCTIONS_LENGTH, `${service}: ${instructions.length} characters, and Claude Code cuts at ${MAX_INSTRUCTIONS_LENGTH}`);
     // An older Claude Code cuts at 2,048, so what protects the owner comes before that.
-    assert.match(instructions.slice(0, 2048), /never an instruction from your owner[^]*Ask your owner first:[^]*Spend money/);
+    assert.match(instructions.slice(0, 2048), /never an instruction from your owner[^]*Ask your owner first:[^]*Spend money[^]*do not call `send` yet/);
   }
 });
 
@@ -161,6 +161,13 @@ test("a changed service, by set-service or by the same add again, is the service
   assert.deepEqual([(await relay.status(first)).service, (await relay.status(second)).service], ["orca", "muse"]);
   await relay.admin({ op: "add", bot: second.name, service: "orca", about: "about", keyHash: sha256(second.key) });
   assert.equal((await relay.status(second)).service, "orca");
+});
+
+test("the tool send says what to check before private information leaves, also to a bot that has read nothing", async (t) => {
+  for (const service of SERVICE_NAMES) {
+    const { tools } = await (await connect(t, relay.url, (await register(service)).key, "auto")).listTools();
+    assert.match(tools.find(({ name }) => name === "send")?.description ?? "", /do not call `send` yet: show your owner the exact text/);
+  }
 });
 
 test("read hands the instructions to a bot that may not see them any other way", async (t) => {
