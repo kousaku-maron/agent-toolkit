@@ -28,8 +28,8 @@ test("npm installs bot-network from the clone, it runs from any folder, and npm 
   const owner = new Owner(home, [command]);
   assert.match(await owner.bots(["--help"]), /^ {2}bot-network init <relay-url>$/m);
   assert.ok((await owner.bots(["init", relay.url])).includes(`cd "${realpathSync(ROOT)}"\n`));
-  assert.match(await owner.bots(["add", "installed", "polling", "--about", "helps with tests"]), /installed is registered/);
-  assert.match(await owner.bots(["list"]), /^installed +yes +polling/m);
+  assert.match(await owner.bots(["add", "installed", "muse", "--about", "helps with tests"]), /installed is registered/);
+  assert.match(await owner.bots(["list"]), /^installed +muse +yes +not set/m);
 
   npm("uninstall", "--global", "bot-network");
   assert.deepEqual([readdirSync(join(prefix, "bin")), readdirSync(join(prefix, "lib/node_modules"))], [[], []]);

@@ -1,5 +1,8 @@
 import { readCapped } from "./body.ts";
 
+/** How often a polling bot looks, unless it cannot. A bot uses up 1,440 calls a day of the free plan's 100,000 this way. */
+export const POLLING_INTERVAL_SECONDS = 60;
+
 const TIMEOUT_MS = 10_000;
 const MAX_RETRY_AFTER_MS = 3_600_000;
 const MINUTE_MS = 60_000;
@@ -14,7 +17,7 @@ type WakeSettings = {
   webhook: { url: string; bearer: string };
   polling: { intervalSeconds: number };
 };
-type WakeMode = keyof WakeSettings;
+export type WakeMode = keyof WakeSettings;
 
 /** How a bot learns that it has something to read. The wake never says what, from whom or how much. */
 export type Wake<M extends WakeMode = WakeMode> = { [K in M]: { mode: K } & WakeSettings[K] }[M];

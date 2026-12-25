@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { addPair, FakeOrca, HOUR, MINUTE, polling, randomToken, startRelay, type Bot, type Scope, type TestRelay } from "./harness.ts";
+import { addPair, FakeOrca, HOUR, MINUTE, randomToken, startRelay, type Bot, type Scope, type TestRelay } from "./harness.ts";
 
 const MINUTES_PER_DAY = 1440;
 const WAKES_PER_HOUR = 30;
@@ -59,9 +59,9 @@ test("a run with nothing to do writes no row and reads next to none, also when t
 });
 
 test("a message that no run can handle stops no other, and is tried only once", async (t) => {
-  const asker = await damaged.addBot(t, polling(randomToken()));
+  const asker = await damaged.addBot(t);
   // Its row is deleted below, so the end of the test must not disable it.
-  const gone = await damaged.addBot({ after: () => {} }, polling(randomToken()));
+  const gone = await damaged.addBot({ after: () => {} });
   const { orca, bot } = await addWebhookBot(t, damaged);
   const { message_id: poison } = await asker.send(bot);
   await gone.send(bot);
@@ -139,8 +139,8 @@ test("a read costs the same however many messages wait", async (t) => {
 });
 
 test("a day of broken webhooks, silent bots, a ring and timers stuck in the past stays within its bounds", async (t) => {
-  const asker = await troubled.addBot(t, polling(randomToken()));
-  const silent = await troubled.addBot(t, polling(randomToken()));
+  const asker = await troubled.addBot(t);
+  const silent = await troubled.addBot(t);
   const refusing = await addWebhookBot(t, troubled, 401);
   const failing = await addWebhookBot(t, troubled, 500);
   const stuckWake = await addWebhookBot(t, troubled, 500);

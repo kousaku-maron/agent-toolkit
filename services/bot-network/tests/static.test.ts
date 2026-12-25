@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { unstable_readConfig as readConfig } from "wrangler";
-import { SCHEMA } from "../src/schema.ts";
+import { ADD_SERVICE, SCHEMA } from "../src/schema.ts";
 
 /** Every SQL text in a source file, with the constants of that file filled in. */
 function queriesIn(file: string): string[] {
@@ -22,6 +22,7 @@ function queriesIn(file: string): string[] {
 test("no query reads the whole messages table, or sorts what it finds there", () => {
   const database = new DatabaseSync(":memory:");
   database.exec(SCHEMA);
+  database.exec(ADD_SERVICE);
   const queries = ["ledger.ts", "registry.ts"].flatMap(queriesIn).filter((sql) => sql.includes("messages"));
   assert.ok(queries.length > 15, `found only ${queries.length} queries`);
   for (const sql of queries) {

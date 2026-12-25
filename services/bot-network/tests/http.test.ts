@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { addPair, Bot, polling, randomToken, sha256, startMiniflare, startRelay, type Failure } from "./harness.ts";
+import { addPair, Bot, randomToken, sha256, startMiniflare, startRelay, type Failure } from "./harness.ts";
 
 const relay = await startRelay({ after });
 
@@ -48,11 +48,11 @@ test("the signal answers 304 until something new comes, and then says only that"
 });
 
 test("an unknown signal URL and that of a disabled bot are both 404", async (t) => {
-  const token = randomToken();
-  const bot = await relay.addBot(t, polling(token));
-  assert.equal((await fetch(`${relay.url}/signal/${token}`)).status, 200);
+  const bot = await relay.addBot(t);
+  const signalUrl = await bot.createSignalUrl();
+  assert.equal((await fetch(signalUrl)).status, 200);
   await relay.admin({ op: "disable", bot: bot.name });
-  const disabled = await fetch(`${relay.url}/signal/${token}`);
+  const disabled = await fetch(signalUrl);
   const unknown = await fetch(`${relay.url}/signal/${randomToken()}`);
   assert.deepEqual([disabled.status, unknown.status], [404, 404]);
   assert.equal(await disabled.text(), await unknown.text());
@@ -108,14 +108,19 @@ test("a bot key does not open /admin", async (t) => {
 });
 
 test("/admin refuses what it cannot store safely, without repeating it", async () => {
-  const keyHash = "0".repeat(64);
-  const webhook = (url: string) => ({ op: "add", bot: "x", about: "x", keyHash, wake: { mode: "webhook", url, bearer: "canary-bearer" } });
+  const add = { op: "add", bot: "x", service: "orca", about: "x", keyHash: "0".repeat(64) };
+  const webhook = (url: string) => ({ op: "set-wake", bot: "x", wake: { mode: "webhook", url, bearer: "canary-bearer" } });
   for (const command of [
     webhook("http://hooks.example/canary"),
     webhook("https://user:canary@hooks.example/"),
     webhook("canary"),
-    { ...webhook("https://hooks.example/"), bot: "relay" },
-    { ...webhook("https://hooks.example/"), bot: "Canary" },
+    { op: "set-wake", bot: "x", wake: { mode: "polling", intervalSeconds: 5, signalHash: "canary" } },
+    { ...add, bot: "relay" },
+    { ...add, bot: "Canary" },
+    { ...add, service: "canary" },
+    { ...add, service: "toString" },
+    { ...add, service: undefined },
+    { op: "set-service", bot: "x", service: "canary" },
     { op: "rotate-key", bot: "x", keyHash: "bnk_canary" },
     { op: "set-about", bot: "x", about: "canary\ncanary" },
     { op: "canary" },

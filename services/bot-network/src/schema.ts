@@ -1,4 +1,16 @@
 /**
+ * Adds the service of a bot to the first version's table. That version registered each bot in Orca with a webhook
+ * and each bot in Muse with polling, so the wake tells the service of the bots it stored.
+ */
+export const ADD_SERVICE = `
+ALTER TABLE bots ADD COLUMN service TEXT NOT NULL DEFAULT 'muse';
+UPDATE bots SET service = 'orca' WHERE json_extract(wake, '$.mode') = 'webhook';
+`;
+
+/**
+ * The tables as the first version made them. prepareDatabase in src/registry.ts adds the service of a bot, so that a
+ * new database and an old one become the same.
+ *
  * Every query on `messages` must use one of these indexes: the free plan reads 5M rows a day.
  * SQLite uses a partial index only when the query repeats the index's WHERE terms word for word.
  */
@@ -8,6 +20,7 @@ CREATE TABLE IF NOT EXISTS bots (
   about TEXT NOT NULL,
   key_hash TEXT NOT NULL UNIQUE,
   disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),
+  -- JSON. null until the setup of the bot is finished.
   wake TEXT NOT NULL CHECK (json_valid(wake)),
   signal_hash TEXT UNIQUE,
   signal_version TEXT,

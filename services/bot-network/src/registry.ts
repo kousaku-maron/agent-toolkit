@@ -1,10 +1,12 @@
-import type { BotStatus, NewWake } from "./admin.ts";
+import type { BotStatus } from "./admin.ts";
 import { RelayError } from "./errors.ts";
 import { hasUnread } from "./ledger.ts";
+import { ADD_SERVICE, SCHEMA } from "./schema.ts";
 import { randomToken } from "./secrets.ts";
-import { MAX_ATTEMPTS, type Wake } from "./wake.ts";
+import type { Bot, ServiceName } from "./services.ts";
+import { MAX_ATTEMPTS, type Wake, type WakeMode } from "./wake.ts";
 
-/** A wake as the database holds it. The webhook's URL and bearer are sealed together. */
+/** A wake as the database holds it, in JSON. The webhook's URL and bearer are sealed together. */
 export type StoredWake = { mode: "webhook"; sealed: string } | Wake<"polling">;
 export type PreparedWake = { stored: StoredWake; signalHash: string | null };
 
@@ -15,8 +17,26 @@ const HOUR_MS = 3_600_000;
 // Far longer than the 10 s a call can take, so a claim never ends while its call still runs.
 const CLAIM_MS = 60_000;
 
-export function findBotByKey(sql: SqlStorage, keyHash: string): string | undefined {
-  return sql.exec<{ name: string }>("SELECT name FROM bots WHERE key_hash = ? AND disabled = 0", keyHash).toArray()[0]?.name;
+/** Brings the database to what this version works with, whatever version stored it last. */
+export function prepareDatabase(sql: SqlStorage): void {
+  sql.exec(SCHEMA);
+  if (!hasService(sql)) sql.exec(ADD_SERVICE);
+}
+
+/** Runs at every start, which can be once a minute, so it reads one row and not the list of columns. */
+function hasService(sql: SqlStorage): boolean {
+  try {
+    sql.exec("SELECT service FROM bots LIMIT 1").toArray();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function findBotByKey(sql: SqlStorage, keyHash: string): Bot | undefined {
+  return sql
+    .exec<Bot>("SELECT name, service, json_extract(wake, '$.mode') AS wake FROM bots WHERE key_hash = ? AND disabled = 0", keyHash)
+    .toArray()[0];
 }
 
 export function findSignal(sql: SqlStorage, signalHash: string): string | undefined {
@@ -25,24 +45,19 @@ export function findSignal(sql: SqlStorage, signalHash: string): string | undefi
     .toArray()[0]?.signal_version;
 }
 
-export function addBot(sql: SqlStorage, now: number, bot: string, about: string, keyHash: string, wake: PreparedWake): void {
+/** The bot has no wake yet. Its setup brings one, and until then it neither asks nor is asked. */
+export function addBot(sql: SqlStorage, { bot, service, about, keyHash }: { bot: string; service: ServiceName; about: string; keyHash: string }): void {
   const [existing] = sql.exec<{ key_hash: string }>("SELECT key_hash FROM bots WHERE name = ?", bot).toArray();
   if (existing === undefined) {
-    sql.exec(
-      "INSERT INTO bots (name, about, key_hash, wake, signal_hash, signal_version) VALUES (?, ?, ?, ?, ?, ?)",
-      bot,
-      about,
-      keyHash,
-      ...wakeColumns(wake),
-    );
+    sql.exec("INSERT INTO bots (name, service, about, key_hash, wake) VALUES (?, ?, ?, ?, 'null')", bot, service, about, keyHash);
   } else if (existing.key_hash === keyHash) {
     // The same key means the same command again: its first answer was lost on the way.
     setAbout(sql, bot, about);
-    setWake(sql, now, bot, wake);
+    setService(sql, bot, service);
   } else {
     throw new RelayError(
       "bot_exists",
-      `There is already a bot named ${bot}. Use bot-network rotate-key to change its key, bot-network set-wake to change how it is woken, or bot-network set-about to change what the other bots see about it.`,
+      `There is already a bot named ${bot}. Use bot-network rotate-key to change its key, bot-network set-service to change its service, or bot-network set-about to change what the other bots see about it.`,
     );
   }
 }
@@ -52,6 +67,11 @@ export function setAbout(sql: SqlStorage, bot: string, about: string): void {
   sql.exec("UPDATE bots SET about = ? WHERE name = ?", about, bot);
 }
 
+export function setService(sql: SqlStorage, bot: string, service: ServiceName): void {
+  checkBot(sql, bot);
+  sql.exec("UPDATE bots SET service = ? WHERE name = ?", service, bot);
+}
+
 export function rotateKey(sql: SqlStorage, bot: string, keyHash: string): void {
   checkBot(sql, bot);
   sql.exec("UPDATE bots SET key_hash = ? WHERE name = ?", keyHash, bot);
@@ -59,12 +79,14 @@ export function rotateKey(sql: SqlStorage, bot: string, keyHash: string): void {
 
 export function setWake(sql: SqlStorage, now: number, bot: string, wake: PreparedWake): void {
   checkBot(sql, bot);
-  sql.exec("UPDATE bots SET wake = ?, signal_hash = ?, signal_version = ? WHERE name = ?", ...wakeColumns(wake), bot);
+  sql.exec(
+    "UPDATE bots SET wake = ?, signal_hash = ?, signal_version = ? WHERE name = ?",
+    JSON.stringify(wake.stored),
+    wake.signalHash,
+    wake.signalHash === null ? null : randomToken(),
+    bot,
+  );
   dropWake(sql, bot, now);
-}
-
-function wakeColumns({ stored, signalHash }: PreparedWake): [string, string | null, string | null] {
-  return [JSON.stringify(stored), signalHash, signalHash === null ? null : randomToken()];
 }
 
 export function setDisabled(sql: SqlStorage, now: number, bot: string, disabled: boolean): void {
@@ -82,8 +104,9 @@ function checkBot(sql: SqlStorage, bot: string): void {
 export function listBots(sql: SqlStorage): BotStatus[] {
   type Row = {
     name: string;
+    service: ServiceName;
     disabled: number;
-    mode: NewWake["mode"];
+    mode: WakeMode | null;
     last_wake_result: string | null;
     last_wake_at: number | null;
     last_accepted_at: number | null;
@@ -93,7 +116,7 @@ export function listBots(sql: SqlStorage): BotStatus[] {
   };
   return sql
     .exec<Row>(
-      `SELECT name, disabled, json_extract(wake, '$.mode') AS mode, last_wake_result, last_wake_at, last_accepted_at,
+      `SELECT name, service, disabled, json_extract(wake, '$.mode') AS mode, last_wake_result, last_wake_at, last_accepted_at,
          (SELECT COUNT(*) FROM messages WHERE state IN ('unread', 'leased') AND state = 'unread' AND recipient = name) AS unread,
          (SELECT COUNT(*) FROM messages WHERE state IN ('unread', 'leased') AND state = 'leased' AND recipient = name) AS leased, about
        FROM bots ORDER BY name`,
@@ -101,6 +124,7 @@ export function listBots(sql: SqlStorage): BotStatus[] {
     .toArray()
     .map((row) => ({
       bot: row.name,
+      service: row.service,
       enabled: row.disabled === 0,
       mode: row.mode,
       last_wake:

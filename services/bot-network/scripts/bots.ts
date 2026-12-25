@@ -6,18 +6,18 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
-import type { AdminCommand, AdminResult, BotStatus, NewWake } from "../src/admin.ts";
+import type { AdminCommand, AdminResult, BotStatus } from "../src/admin.ts";
+import { isServiceName, SERVICE_NAMES, type ServiceName } from "../src/services.ts";
 import { parseWebhookInput } from "./webhook-input.ts";
 
+const SERVICE_CHOICE = SERVICE_NAMES.join("|");
 const HELP = `Manages the bots of bot-network, the relay between AI bots. Its files are in ~/.config/bot-network/.
 
   bot-network init <relay-url>
       Create the admin and encryption keys and print how to give them to the Worker. Existing keys stay as they are.
-  bot-network add <bot> webhook --about "<one line>"
-      Register a bot that a webhook wakes. Asks for the webhook's URL and bearer.
-  bot-network add <bot> polling --about "<one line>" [--interval <seconds>]
-      Register a bot that checks a signal URL. The interval (default 60) is how often it looks; the relay waits at
-      least twice as long before it wakes the bot again.
+  bot-network add <bot> ${SERVICE_CHOICE} --about "<one line>"
+      Register a bot and create its key. Name the service it runs in: the relay gives each service its own setup steps.
+      The bot joins the pool when its setup is finished.
       --about says what the bot is good at, in at most 200 characters. Every other bot sees it and can send this bot
       requests.
   bot-network set-about <bot> "<one line>"
@@ -25,14 +25,15 @@ const HELP = `Manages the bots of bot-network, the relay between AI bots. Its fi
   bot-network rotate-key <bot>
       Replace the bot's key. The old one stops working at once.
   bot-network set-wake <bot> webhook
-      Replace the webhook. Asks for the URL and bearer.
-  bot-network set-wake <bot> polling [--interval <seconds>]
-      Change to polling, or replace the signal URL.
+      Set or replace the webhook that wakes the bot. Asks for the URL and bearer.
+  bot-network set-service <bot> ${SERVICE_CHOICE}
+      Correct the service of a bot.
   bot-network disable <bot>
   bot-network enable <bot>
       Turn a bot off and on. While off, its key and signal URL do not work.
   bot-network list
-      Show every bot, how its last wake went, and what it has not read.
+      Show every bot, how it is woken, how its last wake went, and what it has not read. "not set" means that the
+      setup of the bot is not finished.
 
 The webhook URL and bearer are asked for without echo, or read as two lines from stdin when it is not a terminal.
 Do not put a key or a URL that holds one in the arguments: other programs can see them.
@@ -45,7 +46,6 @@ const CONFIG = join(DIR, "config.json");
 const ADMIN_KEY = join(DIR, "admin.key");
 const ENCRYPTION_KEY = join(DIR, "encryption.key");
 const BOT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const DEFAULT_INTERVAL_SECONDS = 60;
 
 /** A failure to show the owner. Its message never repeats an argument or an input: it could be a secret. */
 class CliError extends Error {}
@@ -62,8 +62,15 @@ async function main(argv: string[]): Promise<void> {
     case "init":
       return init(only(rest, 1)[0] ?? "");
     case "add":
+      return add(rest);
     case "set-wake":
-      return register(command, rest);
+      return setWake(rest);
+    case "set-service": {
+      const [name, service] = only(rest, 2);
+      const command = { op: "set-service", bot: botName(name), service: serviceName(service) } as const;
+      await callRelay(command);
+      return print(`${command.bot} is now a bot in ${command.service}. Ask it for the setup of bot-network again.`);
+    }
     case "set-about": {
       const [name, about = ""] = only(rest, 2);
       const bot = botName(name);
@@ -111,42 +118,35 @@ function relayUrl(address: string): string {
   return url.origin;
 }
 
-async function register(op: "add" | "set-wake", rest: string[]): Promise<void> {
-  const { positionals, interval, about } = registerArguments(rest);
-  const [name, mode] = only(positionals, 2);
-  const bot = botName(name);
-  if (op === "set-wake" && about !== undefined) throw new CliError("--about goes with add. Use bot-network set-about for a bot that exists.");
-
-  const config = readConfig();
-  const added = op === "add" ? { about: requiredAbout(about), key: new PendingFile(`${bot}.key`) } : null;
-  const signalUrl = mode === "polling" ? new PendingFile(`${bot}.signal-url`, (token) => `${config.url}/signal/${token}`) : null;
-  let wake: NewWake;
-  if (signalUrl !== null) {
-    const signalHash = sha256(signalUrl.prepare(randomToken));
-    wake = { mode: "polling", intervalSeconds: interval ?? DEFAULT_INTERVAL_SECONDS, signalHash };
-  } else if (mode === "webhook") {
-    if (interval !== undefined) throw new CliError("--interval goes with polling.");
-    wake = { mode: "webhook", ...(await askWebhook()) };
-  } else {
-    throw new CliError("Say how the bot is woken: webhook or polling.");
+async function add(rest: string[]): Promise<void> {
+  const { positionals, about } = addArguments(rest);
+  const [name, serviceInput] = only(positionals, 2);
+  const [bot, service] = [botName(name), serviceName(serviceInput)];
+  if (about === undefined) {
+    throw new CliError('Add --about "<one line>" that says what the bot is good at. The other bots read it to choose whom to ask.');
   }
+  const { url } = readConfig();
+  const key = new PendingFile(`${bot}.key`);
+  // A run that stops halfway leaves its .new file, so the next one repeats the same command.
+  await commit({ op: "add", bot, service, about, keyHash: sha256(key.prepare(newBotKey)) }, key);
+  print(`${bot} is registered as a bot in ${service}.
+Its key is in ${key.path}
+Connect the bot to ${url}/mcp with this key. Then ask it, in its own chat, for the setup of bot-network.
+It joins the pool when the setup is finished.`);
+}
 
-  const command: AdminCommand =
-    added === null
-      ? { op: "set-wake", bot, wake }
-      : { op: "add", bot, about: added.about, keyHash: sha256(added.key.prepare(newBotKey)), wake };
-  // The key comes last. A run that stops halfway leaves its .new file, so the next one repeats the same command.
-  await commit(command, [signalUrl, added?.key ?? null]);
-  if (signalUrl === null) rmSync(join(DIR, `${bot}.signal-url`), { force: true });
-
-  print(op === "add" ? `${bot} is registered.` : `${bot} is now woken by ${mode}.`);
-  if (added !== null) print(`Its key is in ${added.key.path}`);
-  if (signalUrl !== null) print(`Its signal URL is in ${signalUrl.path}`);
+async function setWake(rest: string[]): Promise<void> {
+  const [name, mode] = only(rest, 2);
+  const bot = botName(name);
+  if (mode !== "webhook") throw new CliError("Only webhook goes here. A bot that polls gets its signal URL in its own setup.");
+  readConfig();
+  await callRelay({ op: "set-wake", bot, wake: { mode, ...(await askWebhook()) } });
+  print(`${bot} is now woken by webhook.`);
 }
 
 async function rotateKey(bot: string): Promise<void> {
   const key = new PendingFile(`${bot}.key`);
-  await commit({ op: "rotate-key", bot, keyHash: sha256(key.prepare(newBotKey)) }, [key]);
+  await commit({ op: "rotate-key", bot, keyHash: sha256(key.prepare(newBotKey)) }, key);
   print(`${bot} has a new key in ${key.path}\nThe old key no longer works. Give the bot the new one.`);
 }
 
@@ -156,29 +156,27 @@ async function list(): Promise<void> {
   if (result.bots.length === 0) return print("There are no bots yet.");
   const rows = result.bots.map((bot: BotStatus) => [
     bot.bot,
+    bot.service,
     bot.enabled ? "yes" : "no",
-    bot.mode,
+    bot.mode ?? "not set",
     bot.last_wake === null ? "none yet" : `${bot.last_wake.result} (${bot.last_wake.at})`,
     String(bot.unread),
     String(bot.leased),
     bot.about,
   ]);
-  printTable([["BOT", "ENABLED", "WAKE", "LAST WAKE", "UNREAD", "LEASED", "ABOUT"], ...rows]);
+  printTable([["BOT", "SERVICE", "ENABLED", "WAKE", "LAST WAKE", "UNREAD", "LEASED", "ABOUT"], ...rows]);
 }
 
 /**
  * A secret file that becomes the real one only when the relay has taken its hash. When it is not known
- * whether the relay did, the .new file stays, and the next run sends the same secret again. The .new file
- * holds the bare secret: a URL would keep an address that a later init has corrected.
+ * whether the relay did, the .new file stays, and the next run sends the same secret again.
  */
 class PendingFile {
   readonly path: string;
   readonly #next: string;
-  readonly #format: (secret: string) => string;
 
-  constructor(name: string, format = (secret: string) => secret) {
+  constructor(name: string) {
     this.path = join(DIR, name);
-    this.#format = format;
     this.#next = `${this.path}.new`;
   }
 
@@ -188,8 +186,7 @@ class PendingFile {
   }
 
   accept(): void {
-    writePrivate(this.path, this.#format(readFileSync(this.#next, "utf8")));
-    this.discard();
+    renameSync(this.#next, this.path);
   }
 
   discard(): void {
@@ -197,14 +194,14 @@ class PendingFile {
   }
 }
 
-async function commit(command: AdminCommand, files: (PendingFile | null)[]): Promise<void> {
+async function commit(command: AdminCommand, key: PendingFile): Promise<void> {
   try {
     await callRelay(command);
   } catch (error) {
-    if (error instanceof Refused) for (const file of files) file?.discard();
+    if (error instanceof Refused) key.discard();
     throw error;
   }
-  for (const file of files) file?.accept();
+  key.accept();
 }
 
 async function callRelay(command: AdminCommand): Promise<AdminResult> {
@@ -297,24 +294,19 @@ function writePrivate(path: string, content: string): void {
   renameSync(temporary, path);
 }
 
-function registerArguments(rest: string[]): { positionals: string[]; interval: number | undefined; about: string | undefined } {
-  let parsed;
+function addArguments(rest: string[]): { positionals: string[]; about: string | undefined } {
   try {
-    parsed = parseArgs({ args: rest, allowPositionals: true, options: { interval: { type: "string" }, about: { type: "string" } } });
+    const { positionals, values } = parseArgs({ args: rest, allowPositionals: true, options: { about: { type: "string" } } });
+    return { positionals, about: values.about };
   } catch {
     // Node's own message repeats the argument.
     throw new CliError("One of the options is not known or has no value. Run bot-network --help to see the options.");
   }
-  const { interval, about } = parsed.values;
-  if (interval !== undefined && !/^[1-9][0-9]{0,4}$/.test(interval)) throw new CliError("--interval must be a number of seconds, at most a day.");
-  return { positionals: parsed.positionals, interval: interval === undefined ? undefined : Number(interval), about };
 }
 
-function requiredAbout(about: string | undefined): string {
-  if (about === undefined) {
-    throw new CliError('Add --about "<one line>" that says what the bot is good at. The other bots read it to choose whom to ask.');
-  }
-  return about;
+function serviceName(value: string | undefined): ServiceName {
+  if (!isServiceName(value)) throw new CliError(`Say which service the bot runs in: ${SERVICE_NAMES.join(" or ")}.`);
+  return value;
 }
 
 function refuseSecrets(args: string[]): void {

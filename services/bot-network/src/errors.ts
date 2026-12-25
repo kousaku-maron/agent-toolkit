@@ -11,6 +11,7 @@ export const STATUS = {
   bot_exists: 409,
   recipient_unavailable: 409,
   request_key_reused: 409,
+  setup_unfinished: 409,
   expired: 410,
   body_too_large: 413,
   conversation_limit: 429,
