@@ -47,7 +47,7 @@ from yaml_subset import YamlError, parse_yaml  # noqa: E402
 
 CONFIG_REL = os.path.join("config", "automations", "crazy-diamond.yaml")
 DEFAULT_STATE_DIR = os.path.join("state", "crazy-diamond")
-DEFAULT_MAX_PARALLEL_WORKERS = 2
+DEFAULT_MAX_PARALLEL_WORKERS = 4
 DEFAULT_QUIET_MINUTES = 15
 DEFAULT_ROUND_LIMITS = {
     "conflict": 10,
@@ -103,6 +103,7 @@ MAX_THREAD_COMMENTS = 10
 
 FAILED_CONCLUSIONS = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 FAILED_STATES = {"FAILURE", "ERROR"}
+RUNNING_STATES = {"PENDING", "EXPECTED"}
 AUTH_MARKS = ("gh auth login", "HTTP 401", "Bad credentials")  # read on stderr only: stdout carries review bodies
 
 
@@ -679,6 +680,8 @@ class PR:
     labels: tuple
     failing: tuple   # Check, sorted by name, failing on head_sha
     comments: tuple  # Comment
+    is_fork: bool    # the head branch is in another repository
+    ci_running: bool  # a check on head_sha has not ended
 
     def to_dict(self):
         return {"key": self.key, "repo": self.repo, "number": self.number, "url": self.url, "title": self.title,
@@ -690,11 +693,20 @@ def nodes(value):
     return [n for n in ((value or {}).get("nodes") or []) if n]
 
 
-def _failing(node):
+def _checks(node):
     commits = nodes(node.get("commits"))
     rollup = (commits[-1].get("commit") or {}).get("statusCheckRollup") if commits else None
+    return nodes((rollup or {}).get("contexts"))
+
+
+def _ci_running(node):
+    return any(c.get("status") != "COMPLETED" if c.get("__typename") == "CheckRun" else c.get("state") in RUNNING_STATES
+               for c in _checks(node))
+
+
+def _failing(node):
     found = {}
-    for c in nodes((rollup or {}).get("contexts")):
+    for c in _checks(node):
         if c.get("__typename") == "CheckRun" and c.get("conclusion") in FAILED_CONCLUSIONS:
             found.setdefault(c.get("name", ""), Check(c.get("name", ""), c.get("detailsUrl") or ""))
         elif c.get("__typename") == "StatusContext" and c.get("state") in FAILED_STATES:
@@ -735,7 +747,8 @@ def parse_pr(node):
               head_sha=node.get("headRefOid", ""), base_ref=node.get("baseRefName", ""),
               base_sha=((node.get("baseRef") or {}).get("target") or {}).get("oid") or "",
               labels=tuple(n.get("name", "") for n in nodes(node.get("labels"))),
-              failing=_failing(node), comments=_comments(node))
+              failing=_failing(node), comments=_comments(node), is_fork=bool(node.get("isCrossRepository")),
+              ci_running=_ci_running(node))
 
 
 def is_excluded(cfg, pr):
@@ -1241,6 +1254,11 @@ def event_buckets(round_limits, event):
             for c in detail.get("comments") or []
         }
     return set()
+
+
+def record_buckets(round_limits, record):
+    """The round buckets of every event in a workers.json record."""
+    return {bucket for event in record.get("events") or [] for bucket in event_buckets(round_limits, event)}
 
 
 def bucket_count(rounds, bucket):

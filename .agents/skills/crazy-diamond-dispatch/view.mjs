@@ -11,7 +11,7 @@ const holderText = (v) => ({ idle: "", waiting: ", hold-taker waiting", working:
 
 export const state = (v) => {
   const n = running(v);
-  return `minute ${v.now}: PR ${v.gh.conflict ? "conflicts" : "merges"}, record ${v.rec}, `
+  return `minute ${v.now}: PR ${v.gh.conflict ? "conflicts" : "merges"}, record ${v.rec.st}, `
     + `${n} worker${n === 1 ? "" : "s"}, ${holdText(v)}${holderText(v)}`;
 };
 
@@ -26,14 +26,17 @@ export const step = (action, from, to) => {
     case "PCrash": return "the precheck dies before seen.json";
     case "Claim": return "an agent run claims pending.json";
     case "Route": return "the agent routes an event";
-    case "Next": case "NextWrite": return to.rec === "running" && from.rec !== "running"
+    case "Next": case "NextWrite": return to.rec.st === "running" && from.rec.st !== "running"
       ? "state.py next marks the PR running" : "state.py next starts nothing";
     case "NextRead": return "state.py next reads the state (no lock)";
     case "Start": return "the agent starts a worker";
     case "Finish": return "the agent run finishes";
     case "Done": return "a worker reports and its record is deleted";
     case "SessionCrash": return "an agent session dies";
-    case "StaleDrop": return "the precheck drops a stale processing.json";
+    case "GiveUp": return to.rec.st === "queued" ? "the precheck queues the PR of a lost worker again"
+      : "the precheck gives up after too many lost workers";
+    case "WorkerStarted": return "the worker runs state.py started";
+    case "WorkerCrash": return "the worker dies";
     case "WorkerCheck": return "the worker compares the branch with head_sha";
     case "WorkerPush": return "the worker pushes";
     case "WorkerSkip": return "the worker finds nothing to do";

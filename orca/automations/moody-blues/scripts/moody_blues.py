@@ -5,8 +5,10 @@ directory) and reads <home>/config/automations/moody-blues.yaml.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime
+import fcntl
 import fnmatch
 import json
 import os
@@ -64,7 +66,7 @@ CHECK_TO_SKILL = {
 VALID_SKILLS = ("interrogate", "blast-radius", "thermos")
 DEFAULT_CHECKS = {"interrogate": True, "blast_radius": False, "thermos": False}
 DEFAULT_REQUIRE_CI_GREEN = True
-DEFAULT_MAX_PARALLEL_WORKERS = 1
+DEFAULT_MAX_PARALLEL_WORKERS = 4
 DEFAULT_STATE_DIR = "state/moody-blues"
 DEFAULT_ARTIFACTS_DIR = "state/verifications"
 DEFAULT_PUBLISH_PR_ARTIFACT = False
@@ -87,7 +89,8 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 HTTP_URL_RE = re.compile(r"https?://\S+")
 
-FILES = ("seen", "pending", "processing", "stop", "missing_skills")
+FILES = ("seen", "heads", "workers", "pending", "stop", "missing_skills")
+RUNNING, FAILED = "running", "failed"  # the state of a workers.json record
 
 SKILL_AGENTS = ("claude", "antigravity", "codex")
 
@@ -230,6 +233,7 @@ class PR:
     ci: str  # green | pending | failed | none
     files: tuple
     files_total: int
+    is_fork: bool  # the head branch is in another repository
 
     def to_dict(self, review_mode="full", previous_sha=None):
         return {
@@ -253,8 +257,9 @@ class PR:
 class State:
     dir: str
     seen: str
+    heads: str
+    workers: str
     pending: str
-    processing: str
     stop: str
     missing_skills: str
     lock: str
@@ -264,8 +269,9 @@ class State:
         return cls(
             dir=state_dir,
             seen=os.path.join(state_dir, "seen.json"),
+            heads=os.path.join(state_dir, "heads.json"),
+            workers=os.path.join(state_dir, "workers.json"),
             pending=os.path.join(state_dir, "pending.json"),
-            processing=os.path.join(state_dir, "processing.json"),
             stop=os.path.join(state_dir, "stop.json"),
             missing_skills=os.path.join(state_dir, "missing_skills.json"),
             lock=os.path.join(state_dir, "state.lock"),
@@ -776,6 +782,7 @@ def parse_pr(node):
         ci=ci_status(node),
         files=file_paths,
         files_total=files_total,
+        is_fork=bool(node.get("isCrossRepository")),
     )
 
 
@@ -828,25 +835,35 @@ def graphql(query, variables=None, repo_aliases=None, missing_ok=False):
     return classify(p.returncode, p.stdout, p.stderr, repo_aliases, missing_ok)
 
 
-def fetch_pr_files(repo, number):
-    """Fetches the full changed-file list for a PR via paginated REST API."""
+def gh_api(endpoint, *flags, accept=None, timeout=120):
+    """The body of a GET on the REST API, as bytes."""
     gh = shutil.which("gh")
     if not gh:
         raise GhError("api", "gh is not on PATH; install the GitHub CLI")
-    cmd = [gh, "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{number}/files"]
+    cmd = [gh, "api", *flags, *(["-H", f"Accept: {accept}"] if accept else []), endpoint]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        p = subprocess.run(cmd, capture_output=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise GhError("api", f"cannot run gh: {e}") from None
-    if p.returncode == 4 or (p.returncode != 0 and any(mark in p.stderr for mark in AUTH_MARKS)):
+    if p.returncode == 0:
+        return p.stdout
+    err = p.stderr.decode("utf-8", "replace")
+    if p.returncode == 4 or any(mark in err for mark in AUTH_MARKS):
         raise GhError("auth", "gh is not logged in; run `gh auth login`")
-    if p.returncode != 0:
-        lines = (p.stderr or p.stdout or "").strip().splitlines()
-        raise GhError("api", f"gh exited {p.returncode}: {lines[-1] if lines else 'no output'}")
+    lines = (err or p.stdout.decode("utf-8", "replace")).strip().splitlines()
+    raise GhError("api", f"gh exited {p.returncode}: {lines[-1] if lines else 'no output'}")
+
+
+def gh_api_json(endpoint, *flags, timeout=120):
     try:
-        pages = json.loads(p.stdout)
+        return json.loads(gh_api(endpoint, *flags, timeout=timeout))
     except ValueError:
-        raise GhError("api", f"invalid JSON from gh api for {repo}#{number} files") from None
+        raise GhError("api", f"invalid JSON from gh api for {endpoint}") from None
+
+
+def fetch_pr_files(repo, number):
+    """Fetches the full changed-file list for a PR via paginated REST API."""
+    pages = gh_api_json(f"repos/{repo}/pulls/{number}/files", "--paginate", "--slurp")
     if not isinstance(pages, list):
         raise GhError("api", f"unexpected JSON shape from gh api for {repo}#{number} files")
     items = []
@@ -1236,10 +1253,11 @@ def _created_at(raw, saved):
     return created_at
 
 
-def normalize_artifact(raw, artifacts_dir):
+def normalize_artifact(raw, artifacts_dir, base_sha=None):
     """Checks the input of write-artifact and returns the artifact to save, or raises ArtifactError.
 
     The artifacts of the PR in artifacts_dir give what the input inherits, and the numbers of its findings.
+    base_sha is the head of the PR's base branch that the verification compared with, or None when nobody recorded it.
     """
     if not isinstance(raw, dict):
         raise ArtifactError("artifact must be a JSON object")
@@ -1380,6 +1398,7 @@ def normalize_artifact(raw, artifacts_dir):
         "pr_number": pr_number,
         "pr_title": pr_title,
         "target_sha": target_sha,
+        "base_sha": base_sha,
         "created_at": created_at,
         "skills_run": normalized_skills,
         "verdict": verdict,
@@ -1430,7 +1449,33 @@ def write_artifact_atomic(artifacts_dir, artifact):
     return dest
 
 
+def save_artifact(artifacts_dir, raw, *, base_sha, publish, publish_seconds=30):
+    """Normalizes, saves, and, with publish, publishes an artifact. Returns it with whether it was published."""
+    artifact = normalize_artifact(raw, artifacts_dir, base_sha)
+    write_artifact_atomic(artifacts_dir, artifact)
+    if not publish:
+        return artifact
+    markdown = render_verification_report(
+        artifact, history=list_pr_artifacts(artifacts_dir, artifact["repo"], artifact["pr_number"]))
+    try:
+        publish_pr_artifact(artifact["repo"], artifact["pr_number"], PR_ARTIFACT_IDENTIFIER, markdown,
+                            commit_oid=artifact["target_sha"], timeout=publish_seconds)
+    except PrArtifactError as e:
+        print(f"warning: failed to publish PR artifact: {e}", file=sys.stderr)
+        return dict(artifact, pr_artifact_published=False, pr_artifact_error=str(e))
+    return dict(artifact, pr_artifact_published=True)
+
+
 # ---------------------------------------------------------------- state files
+
+@contextlib.contextmanager
+def locked(state):
+    """Holds <state>/state.lock exclusively: read-modify-write of workers.json and pending.json."""
+    os.makedirs(state.dir, exist_ok=True)
+    with open(state.lock, "a", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
 
 def read_json(path, default=None):
     try:
@@ -1471,6 +1516,12 @@ def remove(path):
         os.remove(path)
     except FileNotFoundError:
         pass
+
+
+def failed_record(record, now):
+    """The workers.json record after a worker on record ended without an artifact for its head."""
+    return {"state": FAILED, "head_sha": record["head_sha"], "failures": record.get("failures", 0) + 1,
+            "failed_at": now.isoformat()}
 
 
 def utcnow():

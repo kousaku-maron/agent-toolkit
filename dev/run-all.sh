@@ -39,13 +39,15 @@ cost_of() {
     overlays/pstack-out-of-tree/tests/test-pre-tool-use.sh) echo 115 8 ;;
     overlays/pstack-out-of-tree/tests/test-guardrail-runner.sh) echo 20 3 ;;
     orca/automations/aerosmith/tests/test-aerosmith.sh) echo 96 2 ;;
-    orca/automations/crazy-diamond/tests/test-crazy-diamond.sh) echo 150 3 ;;
+    orca/automations/crazy-diamond/tests/test-crazy-diamond.sh) echo 270 5 ;;
+    orca/automations/moody-blues/tests/test-moody-blues.sh) echo 86 2 ;;
     orca/automations/hierophant-green/tests/test-hierophant-green.sh) echo 26 1 ;;
+    # Without npm ci. It moves the relay's clock through whole days.
+    services/bot-relay/tests/test-bot-relay.sh) echo 130 1 ;;
     # These wait more than they compute, so the cost is the time they take.
     plugins/mstack/tests/test-image-skills.sh) echo 18 1 ;;
     overlays/pstack-out-of-tree/tests/test-opencode-plugin.sh) echo 12 1 ;;
-    # With npm ci, as on a fresh checkout, and 20s of waiting on a real webhook timeout.
-    services/bot-relay/tests/test-bot-relay.sh) echo 50 1 ;;
+    dev/test-scan-secrets.sh) echo 18 1 ;;
     dev/check-repo.sh) echo 12 1 ;;
     plugins/mstack/tests/test-add-pr-supplements.sh) echo 10 1 ;;
     *) echo 5 1 ;;

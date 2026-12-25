@@ -4,6 +4,7 @@
 Supports:
   - `gh api graphql -f query=... [-f q=...]`
   - `gh api --paginate --slurp repos/<owner>/<repo>/pulls/<number>/files`
+  - `gh api repos/<owner>/<repo>/compare/<a>...<b>?per_page=1`, and the same with the diff media type
   - `gh api --method PUT /repos/<owner>/<repo>/pulls/<number>/artifacts/<identifier> --input -`
 
 The JSON fixture (FAKE_GH_FIXTURE) holds:
@@ -11,6 +12,9 @@ The JSON fixture (FAKE_GH_FIXTURE) holds:
   - "repos": list of existing OWNER/REPO strings
   - "prs": list of GraphQL PullRequest nodes
   - "pr_files": {"OWNER/REPO#N": ["path1", ...]} for paginated REST file calls
+  - "ancestors": {"<commit>": ["<commits it contains>", ...]}
+  - "diffs": {"<base>...<head>": "<diff>"}; a pair it lacks is a 404
+  - "compare_seconds": how long each compare call takes
   - "issue_count": optional override for search.issueCount
   - "fail": optional {"exit", "stdout"?, "stderr"?} returned for every call
 """
@@ -18,6 +22,7 @@ import json
 import os
 import re
 import sys
+import time
 
 
 def main(argv):
@@ -89,6 +94,19 @@ def main(argv):
                 }))
                 return 0
         endpoint = argv[-1]
+        m = re.fullmatch(r"repos/[^/]+/[^/]+/compare/(\w+)\.\.\.(\w+)(\?per_page=1)?", endpoint)
+        if m:
+            time.sleep(fx.get("compare_seconds", 0))
+        if m and m.group(3):
+            print(json.dumps({"status": "ahead" if m.group(1) in fx.get("ancestors", {}).get(m.group(2), []) else "diverged"}))
+            return 0
+        if m:
+            diff = fx.get("diffs", {}).get(f"{m.group(1)}...{m.group(2)}")
+            if diff is None or "Accept: application/vnd.github.diff" not in argv:
+                print("gh: Not Found (HTTP 404)", file=sys.stderr)
+                return 1
+            sys.stdout.write(diff)
+            return 0
         m = re.fullmatch(r"repos/([^/]+/[^/]+)/pulls/(\d+)/files", endpoint)
         if m:
             key = f"{m.group(1)}#{m.group(2)}"

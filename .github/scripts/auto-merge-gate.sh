@@ -47,6 +47,8 @@ write	orca/automations/harvest/scripts/notion_adapter.py
 write	orca/automations/harvest/scripts/precheck.py
 write	orca/automations/harvest/scripts/ledger.py
 write	orca/automations/crazy-diamond/scripts/*
+write	orca/lib/pr_stack.py
+write	orca/lib/worker_runs.py
 write	orca/automations/hierophant-green/scripts/slack_codex.py
 write	orca/automations/hierophant-green/scripts/hierophant.py
 github	.github/*

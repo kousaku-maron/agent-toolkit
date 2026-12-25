@@ -71,11 +71,11 @@ def check(name, conclusion="FAILURE"):
 
 
 def pr_node(number, repo=REPO, sha="sha1", mergeable="MERGEABLE", checks=(), comments=(), reviews=(), threads=(),
-            labels=(), draft=False, head=None, base_sha="base1"):
+            labels=(), draft=False, head=None, base="main", base_sha="base1", fork=False):
     return {
         "number": number, "url": f"https://github.com/{repo}/pull/{number}", "title": f"PR {number}",
-        "isDraft": draft, "mergeable": mergeable, "headRefName": head or f"feature/{number}", "headRefOid": sha,
-        "baseRefName": "main", "baseRef": {"target": {"oid": base_sha}}, "repository": {"nameWithOwner": repo},
+        "isDraft": draft, "isCrossRepository": fork, "mergeable": mergeable, "headRefName": head or f"feature/{number}", "headRefOid": sha,
+        "baseRefName": base, "baseRef": {"target": {"oid": base_sha}}, "repository": {"nameWithOwner": repo},
         "labels": {"nodes": [{"name": n} for n in labels]},
         "commits": {"nodes": [{"commit": {"oid": sha, "statusCheckRollup": {
             "state": "FAILURE" if checks else "SUCCESS", "contexts": {"nodes": list(checks)}}}}]},
@@ -188,7 +188,8 @@ class BotHome(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             rec = json.loads(r.stdout)
             n = len(started) + 1
-            ok = self.run_script("state.py", "started", rec["key"], "--item", str(n), "--dispatch", f"ctx_{n}")
+            ok = self.run_script("state.py", "started", rec["key"], "--run", rec["run"], "--item", str(n),
+                                 "--dispatch", f"ctx_{n}")
             self.assertEqual(ok.returncode, 0, ok.stderr)
             started.append(rec)
 
@@ -714,7 +715,7 @@ class QuietWindow(BotHome):
         self.assertEqual([r["key"] for r in self.start_all()], [f"{REPO}#2"])
         r = self.run_script("state.py", "next")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("1 queued, none can start: 0 held, 1 moving", r.stderr)
+        self.assertIn(f"{REPO}#1: moving: head or base moved at", r.stderr)
         self.settle()
         [rec] = self.start_all()
         self.assertEqual((rec["key"], rec["head_sha"], rec["base_ref"], rec["base_sha"]),
@@ -754,7 +755,7 @@ class Holds(BotHome):
         self.assertEqual(self.hold(REPO, "1", "--for", "1d").returncode, 0)
         self.assertEqual([r["key"] for r in self.start_all()], [f"{REPO}#2"])
         r = self.run_script("state.py", "next")
-        self.assertIn("1 queued, none can start: 1 held, 0 moving", r.stderr)
+        self.assertIn(f"{REPO}#1: held: {REPO} 1 until", r.stderr)
         self.release(REPO, "1")
         self.assertEqual([r["key"] for r in self.start_all()], [f"{REPO}#1"])
 
@@ -1411,7 +1412,7 @@ class RoundLimitsTests(BotHome):
         r = self.run_script("state.py", "next")
         self.assertEqual(r.returncode, 0, r.stderr)
         rec = json.loads(r.stdout)
-        ok = self.run_script("state.py", "started", rec["key"], "--item", "1", "--dispatch", "ctx_1")
+        ok = self.run_script("state.py", "started", rec["key"], "--run", rec["run"], "--dispatch", "ctx_1", "--item", "1")
         self.assertEqual(ok.returncode, 0, ok.stderr)
         return rec
 
@@ -1696,7 +1697,9 @@ class RoundLimitsTests(BotHome):
         }}))
         r = self.run_script("state.py", "next")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("1 queued, none can start: 0 held, 0 moving, 1 limited", r.stderr)
+        self.assertIn(f"{REPO}#2: limited: total 1/1", r.stderr)
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["pr"]["number"], ev["detail"]["blocked_kinds"]), ("limit_reached", 2, ["ci_failed"]))
         self.assert_quiet()
 
     def test_external_push_auto_resets_even_in_quiet_minutes_but_not_while_running(self):
@@ -1872,7 +1875,7 @@ class VerifierTests(BotHome):
         r = self.run_script("state.py", "next")
         self.assertEqual(r.returncode, 0, r.stderr)
         rec = json.loads(r.stdout)
-        ok = self.run_script("state.py", "started", rec["key"], "--item", "1", "--dispatch", "ctx_1")
+        ok = self.run_script("state.py", "started", rec["key"], "--run", rec["run"], "--dispatch", "ctx_1")
         self.assertEqual(ok.returncode, 0, ok.stderr)
         return rec
 
