@@ -298,6 +298,104 @@ matcher_case 0 "a gate that lists the MCP tools by name passes" .claude/settings
 matcher_case 0 "a comma-separated list of the MCP tools passes" .claude/settings.json 'Bash, mcp__github__create_pull_request, mcp__github__update_pull_request, mcp__github__pull_request_review_write, mcp__github__issue_write, mcp__github__add_issue_comment, mcp__github__add_comment_to_pending_review'
 matcher_case 0 "a matcher with JavaScript-only syntax passes" .claude/settings.json 'Bash|mcp__[\\\\w-]+__.*(?:pull_request|issue|pending_review)'
 
+# 15. Files install.sh leaves alone never stop it: the rest is linked, the
+# playbooks are verified, and one list at the end names every file left alone.
+CHECKER="$HOME/.claude/plugins/marketplaces/pstack-claude/plugins/pstack/skills/poteto-mode/scripts/check-playbooks.mjs"
+mkdir -p "$(dirname "$CHECKER")"
+printf 'console.log("ran checker");\nprocess.exitCode = Number(process.env.CHECKER_RC || 0);\n' > "$CHECKER"
+
+# others_linked <wrapper> <playbook>...: every playbook but the named ones is a
+# link, and the named ones still hold what blocked_case wrote.
+others_linked() {
+  local w="$1" pb name
+  shift
+  for pb in "$REPO_ROOT"/playbooks/*.md; do
+    name="${pb##*/}"
+    case " $* " in
+      *" $name "*) [[ ! -L "$w/.agents/playbooks/$name" ]] && grep -qx 'my own playbook' "$w/.agents/playbooks/$name" || return 1 ;;
+      *) [[ "$(readlink "$w/.agents/playbooks/$name")" == "$pb" ]] || return 1 ;;
+    esac
+  done
+}
+
+# summary_names <output> <path>...: the lines after the checker's name exactly
+# these paths as skipped, once each, and the output names no other.
+summary_names() {
+  local out="$1" p
+  shift
+  [[ "$(grep -c '^SKIP: ' "$out")" -eq $# ]] || return 1
+  for p in "$@"; do
+    sed -n '/^ran checker$/,$p' "$out" | grep -Fq "SKIP: $p " || return 1
+  done
+  tail -n 1 "$out" | grep -q '^FAIL: '
+}
+
+# blocked_case <wrapper name> <playbook>...: installs into a new wrapper where
+# each <playbook> is already a regular file. Sets B, BLOCKED, OUT and rc.
+blocked_case() {
+  local name
+  B="$SANDBOX/$1"
+  OUT="$SANDBOX/out-$1.txt"
+  shift
+  BLOCKED=()
+  mkdir -p "$B/.agents/playbooks"
+  printf 'target_repo=app\n' > "$B/.pstack-wrapper"
+  git -C "$B" init -q
+  for name in "$@"; do
+    echo 'my own playbook' > "$B/.agents/playbooks/$name"
+    BLOCKED+=("$B/.agents/playbooks/$name")
+  done
+  "$INSTALL" --wrapper "$B" >"$OUT" 2>&1 && rc=0 || rc=$?
+}
+
+blocked_case blocked-one wrapper-pr.md
+check "one regular file fails the run" test "$rc" -eq 1
+check "one regular file is kept and every other playbook is linked" others_linked "$B" wrapper-pr.md
+check "one regular file is listed after the verification" summary_names "$OUT" "${BLOCKED[@]}"
+
+blocked_case blocked-many wrapper-autopilot.md wrapper-pr.md wrapper-shipping.md
+check "several regular files fail the run" test "$rc" -eq 1
+check "several regular files are kept and every other playbook is linked" others_linked "$B" wrapper-autopilot.md wrapper-pr.md wrapper-shipping.md
+check "several regular files are all listed after the verification" summary_names "$OUT" "${BLOCKED[@]}"
+
+echo "# local edit" >> "$B/scripts/guardrail-runner.sh"
+"$INSTALL" --wrapper "$B" >"$OUT" 2>&1 && rc=0 || rc=$?
+check "a modified shim is in the same list as the regular files" summary_names "$OUT" "$B/scripts/guardrail-runner.sh" "${BLOCKED[@]}"
+
+check "a run that only skipped files names no other error" sh -c "! grep -q 'also failed on the error above' '$OUT'"
+
+CHECKER_RC=3 "$INSTALL" --wrapper "$B" >"$OUT" 2>&1 && rc=0 || rc=$?
+check "a failed verification with regular files keeps its exit code" test "$rc" -eq 3
+check "a failed verification with regular files is named too" grep -q '^FAIL: .*also failed on the error above' "$OUT"
+check "a failed verification still lists every file left alone" summary_names "$OUT" "$B/scripts/guardrail-runner.sh" "${BLOCKED[@]}"
+
+"$INSTALL" --wrapper "$B" --force >"$OUT" 2>&1 && rc=0 || rc=$?
+check "regular files with --force exit 0" test "$rc" -eq 0
+check "regular files with --force are all replaced by links" others_linked "$B"
+check "regular files with --force are backed up" grep -qx 'my own playbook' "$B/.agents/playbooks/wrapper-shipping.md.bak"
+check "a run that skips nothing prints no SKIP or FAIL line" sh -c "! grep -Eq '^(SKIP|FAIL): ' '$OUT'"
+
+CHECKER_RC=1 "$INSTALL" --wrapper "$B" >"$OUT" 2>&1 && rc=0 || rc=$?
+check "a failed verification with nothing skipped fails the run" test "$rc" -eq 1
+
+# Every other kind of file or setting it leaves alone, at once.
+printf '# My notes\n' | tee "$B/AGENTS.md" > "$B/CLAUDE.md"
+printf '{}\n' > "$B/.claude/settings.json"
+with_matcher .codex/hooks.json '^Bash$' > "$B/.codex/hooks.json"
+git -C "$B" config --local core.hooksPath "$SANDBOX/my-hooks"
+rm -r "$B/.agents/playbooks"
+"$INSTALL" --wrapper "$B" >"$OUT" 2>&1 && rc=0 || rc=$?
+check "files and settings only a person can fix fail the run" test "$rc" -eq 1
+check "files and settings only a person can fix leave every playbook linked" others_linked "$B"
+check "files and settings only a person can fix are all listed" summary_names "$OUT" "$B/AGENTS.md" "$B/CLAUDE.md" "$B/.claude/settings.json" "$B/.codex/hooks.json" "$B"
+
+mkdir -p "$SANDBOX/xdg"
+echo mine > "$SANDBOX/xdg/pstack-out-of-tree"
+XDG_CONFIG_HOME="$SANDBOX/xdg" "$INSTALL" >"$SANDBOX/out-tool-link.txt" 2>&1 && rc=0 || rc=$?
+check "a regular file where the tool link goes fails the install" test "$rc" -eq 1
+check "a regular file where the tool link goes is listed" summary_names "$SANDBOX/out-tool-link.txt" "$SANDBOX/xdg/pstack-out-of-tree"
+check "a regular file where the tool link goes is kept" grep -qx mine "$SANDBOX/xdg/pstack-out-of-tree"
+
 if [[ "$FAILURES" -gt 0 ]]; then
   for f in "$SANDBOX"/out*.txt; do echo "--- ${f##*/}"; cat "$f"; done
   echo "test-install-wrapper: $FAILURES failure(s)." >&2
