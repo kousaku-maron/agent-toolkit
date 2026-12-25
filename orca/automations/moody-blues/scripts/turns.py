@@ -40,7 +40,7 @@ SAVED_MARGIN = datetime.timedelta(seconds=1)
 class CrazyDiamond:
     """What crazy-diamond will still do by itself, as its outlook.json said at written_at."""
     written_at: datetime.datetime
-    prs: dict  # {key: {"head_sha", "work", "ci"}}
+    prs: dict  # {key: {"head_sha", "work", "ci"}}, and "work_from" where there is work from that time on
     decided: dict  # {key: {fingerprint: severity}} of the findings somebody declined or asked the owner about
 
 
@@ -65,17 +65,23 @@ def _parse_outlook(text, now):
         if not ok:
             raise ValueError(f"it has another shape: {what}")
 
+    def time(value):
+        """The value as a time with a zone, or None."""
+        try:
+            parsed = datetime.datetime.fromisoformat(value)
+        except (TypeError, ValueError):
+            return None
+        return parsed if parsed.tzinfo else None
+
     refuse_unless(isinstance(data, dict), "it is no object")
     written_at, prs, decided = (data.get(name) for name in ("written_at", "prs", "decided"))
-    try:
-        written_at = datetime.datetime.fromisoformat(written_at)
-    except (TypeError, ValueError):
-        written_at = None
-    refuse_unless(written_at is not None and written_at.tzinfo, "written_at is no time with a zone")
+    written_at = time(written_at)
+    refuse_unless(written_at, "written_at is no time with a zone")
     refuse_unless(isinstance(prs, dict) and all(
         isinstance(pr, dict) and isinstance(pr.get("head_sha"), str) and isinstance(pr.get("ci"), bool)
-        and "work" in pr and isinstance(pr["work"], (str, type(None))) for pr in prs.values()),
-        "prs needs a head_sha, a work, and a ci for each PR")
+        and "work" in pr and isinstance(pr["work"], (str, type(None)))
+        and ("work_from" not in pr or time(pr["work_from"])) for pr in prs.values()),
+        "prs needs a head_sha, a work, and a ci for each PR, and a time in each work_from")
     refuse_unless(isinstance(decided, dict) and all(
         isinstance(found, dict) and all(isinstance(severity, (str, type(None))) for severity in found.values())
         for found in decided.values()), "decided needs a severity for each finding")
@@ -158,6 +164,8 @@ class Turns:
             return "crazy-diamond has not looked at its new head yet"
         if other["work"]:
             return f"crazy-diamond is on it: {other['work']}"
+        if "work_from" in other and self.now >= datetime.datetime.fromisoformat(other["work_from"]):
+            return f"crazy-diamond takes it up from {other['work_from']} on"
         saved_at = self.findings_saved.get(key)
         if saved_at and saved_at > self.crazy.written_at - SAVED_MARGIN:
             return "crazy-diamond has not looked at its verification yet"

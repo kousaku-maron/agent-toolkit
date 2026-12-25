@@ -2,6 +2,7 @@
 
 Runs the real scripts against tests/fake_gh.py and tests/fake_orca.py, as test_crazy_diamond.py does.
 """
+import datetime
 import json
 import os
 import shutil
@@ -10,9 +11,13 @@ import sys
 import unittest
 
 from die_before import KILLED
-from test_crazy_diamond import HERE, REPO, check, minutes_ago, pr_node, running
+from test_crazy_diamond import HERE, REPO, SCRIPTS, check, minutes_ago, pr_node, running
 from test_stack_order import CONFLICT, StackCase, key, stack
 from test_verifier_questions import CRASH, RENAME, SHA1, SHA2, QuestionHome, fp, question, record
+
+sys.path.insert(0, SCRIPTS)
+import crazy_diamond  # noqa: E402
+import outlook  # noqa: E402
 
 LINT_FAILED = {"checks": [check("lint")]}
 
@@ -98,14 +103,58 @@ class EveryCommandWritesItsAnswer(OutlookCase):
     def test_show_prints_it(self):
         self.assertEqual(self.show()["outlook"], self.outlook())
 
-    def test_a_hold_that_ends_within_two_minutes_counts_as_over_only_in_the_file(self):
+    def test_a_held_pr_says_from_when_on_it_has_work(self):
         self.queue(1)
+        self.assertNotIn("work_from", self.outlook()["prs"][key(1)])
         self.state_py("hold", REPO, "1", "--for", "1h")
-        for minutes, work in ((3, None), (1, "it is queued for a worker")):
-            self.edit_state("holds.json", lambda h: h["holds"][f"{REPO} 1"].update(until=minutes_ago(-minutes)))
-            self.command()
-            self.assertEqual(self.work(), work)
-        self.state_py("next", code=1)
+        self.state_py("hold", REPO, "feature/1", "--for", "3h")
+        self.state_py("hold", REPO, "2", "--for", "1h")
+        ends = self.state_file("holds.json")["holds"][f"{REPO} feature/1"]["until"]
+        entry = self.outlook()["prs"][key(1)]
+        self.assertIsNone(entry["work"])
+        self.assertEqual(crazy_diamond.parse_iso(entry["work_from"]), crazy_diamond.parse_iso(ends))
+        self.assertNotIn("work_from", self.outlook()["prs"][key(2)])  # nothing waits for the end of its hold
+
+
+class AnAnswerReadLater(OutlookCase):
+    """moody-blues reads the file up to 90 minutes after its time, and a record may lie there for longer."""
+
+    MINUTES = (0, 1, 29, 31, 59, 61, 89, 91, 179, 181, 359, 361, 419, 421, 1000)
+
+    def test_never_hides_work_that_only_the_time_brought(self):
+        cases = {
+            "nothing": [], "a change": ["change"], "queued": ["change", "route"], "running": ["change", "route", "next"],
+        }
+        holds = {"no hold": [], "a short hold": ["30m"], "a long hold": ["7h"]}
+        came = set()
+        for name, steps in cases.items():
+            for held, lengths in holds.items():
+                with self.subTest(f"{name}, {held}"):
+                    self.setUp()
+                    self.baseline(pr_node(1), pr_node(2))
+                    if "change" in steps:
+                        self.set_prs(pr_node(1, **CONFLICT), pr_node(2))
+                        self.precheck()
+                    if "route" in steps:
+                        self.route_all()
+                    if "next" in steps:
+                        self.state_py("next")
+                    for length in lengths:
+                        self.state_py("hold", REPO, "1", "--for", length, code=3 if name == "running" else 0)
+                    now = crazy_diamond.utcnow()
+                    read = self.answer(now)
+                    for minutes in self.MINUTES:
+                        later = now + datetime.timedelta(minutes=minutes)
+                        if self.answer(later)["work"]:
+                            says = read["work"] or crazy_diamond.parse_iso(read["work_from"]) <= later
+                            self.assertTrue(says, f"{minutes} minutes later")
+                            if not read["work"]:
+                                came.add((name, held))
+        self.assertEqual(came, {("a change", "a short hold"), ("a change", "a long hold"), ("queued", "a short hold")})
+
+    def answer(self, now):
+        cfg = crazy_diamond.load_config(self.home)
+        return outlook.report(cfg, crazy_diamond.State(cfg.state_dir), now)["prs"][key(1)]
 
 
 class TriageCommandsWriteWhatIsDecided(QuestionHome):

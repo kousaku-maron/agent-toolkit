@@ -19,9 +19,6 @@ import pr_stack
 import verifier_questions
 import verifier_triage
 
-# A hold ends with no record changing, and what it held is work from then on. The default precheck writes again every
-# minute, so outlook.json calls a hold over this long before its end.
-HOLD_ENDS_SOON = datetime.timedelta(minutes=2)
 
 # heads.json entry["due"]: checks run and a failure would start a worker, or one already failed and waits.
 CI, CI_FAILED = "ci", "ci_failed"
@@ -124,6 +121,16 @@ class Outlook:
             return "the verifier has findings no agent has taken up yet"
         return None
 
+    def work_from(self, key):
+        """When the PR has coming work although it has none now and no record changes until then, or None. Only the end of
+        a hold does that. Every other answer that depends on the time turns from work to none."""
+        head_ref = (self.workers.get(key) or self.heads.get(key) or {}).get("head_ref") or ""
+        ends = [crazy_diamond.parse_iso(hold["until"]) for hold in self.holds.values()
+                if crazy_diamond.hold_matches(hold, *key.rsplit("#", 1), head_ref)]
+        if not ends or self.now >= max(ends) or self.coming_work(key):
+            return None
+        return max(ends) if dataclasses.replace(self, now=max(ends)).coming_work(key) else None
+
     def ci_may_start_work(self, key):
         """True when checks run on the head and crazy-diamond would start a worker if one fails."""
         head = self.heads.get(key) or {}
@@ -183,12 +190,10 @@ def load(cfg, state, now):
 
 def report(cfg, state, now):
     """What moody-blues asks: {"prs": {key: {"head_sha", "work", "ci"}}, "decided": {key: {fingerprint: severity}}}.
-    decided names the findings somebody declined or asked the owner about, with the severity they had then. A finding
-    said to be fixed is not among them, because only a verification can tell, and neither is one whose question the owner
-    answered with a change."""
+    A PR has "work_from" too when it will have work at that time with no record changing. decided names the findings
+    somebody declined or asked the owner about, with the severity they had then. A finding said to be fixed is not among
+    them, because only a verification can tell, and neither is one whose question the owner answered with a change."""
     board = load(cfg, state, now)
-    board = dataclasses.replace(board, holds={
-        hid: hold for hid, hold in board.holds.items() if crazy_diamond.parse_iso(hold["until"]) > now + HOLD_ENDS_SOON})
     newest = {(f"{e['repo']}#{e['pr_number']}", e["fingerprint"]): e for e in board.triage}
     questions = verifier_questions.fold(verifier_questions.read_log(state.verifier_questions), board.triage)
     to_change = {(f"{q['repo']}#{q['pr_number']}", fingerprint) for q in questions
@@ -198,11 +203,13 @@ def report(cfg, state, now):
         if entry["disposition"] not in (verifier_triage.FIXED, verifier_triage.NOT_TRIAGED) and (
                 key, fingerprint) not in to_change:
             decided.setdefault(key, {})[fingerprint] = entry.get("severity")
-    return {
-        "prs": {key: {"head_sha": head["head_sha"], "work": board.coming_work(key), "ci": board.ci_may_start_work(key)}
-                for key, head in board.heads.items()},
-        "decided": decided,
-    }
+    prs = {}
+    for key, head in board.heads.items():
+        prs[key] = {"head_sha": head["head_sha"], "work": board.coming_work(key), "ci": board.ci_may_start_work(key)}
+        work_from = board.work_from(key)
+        if work_from:
+            prs[key]["work_from"] = work_from.isoformat()
+    return {"prs": prs, "decided": decided}
 
 
 def _write(cfg, state, written_at=None):

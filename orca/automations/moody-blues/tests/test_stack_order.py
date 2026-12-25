@@ -93,6 +93,12 @@ class TurnCase(unittest.TestCase):
         elif os.path.exists(path):
             os.remove(path)
 
+    def edit_outlook(self, change):
+        with open(os.path.join(self.home, OUTLOOK), encoding="utf-8") as f:
+            outlook = json.load(f)
+        change(outlook)
+        self.write_outlook(json.dumps(outlook))
+
     def tick(self, *nodes, **gh):
         """One minute: the precheck, and an agent that starts what it may. Returns the numbers of the PRs that started."""
         self.gh.update(gh)
@@ -233,6 +239,17 @@ class BottomFirst(TurnCase):
         self.crazy({1: True, 2: None})
         self.assertEqual(self.tick(*stack(1, 2, pr1=CI_RUNS)), [])
         self.assertIn("crazy-diamond fixes a failure", self.waiting(2))
+
+    def test_an_upper_pr_waits_from_the_time_on_from_which_crazy_diamond_has_work(self):
+        self.tick(*stack(1, 2))
+        self.verify(1)
+        for work_from, starts in ((ago(seconds=1), []), (ago(minutes=-1), [2])):
+            self.crazy({})
+            self.edit_outlook(lambda o: o["prs"].update(
+                {key(1): {"head_sha": sha(1), "work": None, "ci": False, "work_from": work_from}}))
+            self.assertEqual(self.tick(), starts)
+            if not starts:
+                self.assertIn(f"crazy-diamond takes it up from {work_from} on", self.waiting(2))
 
     def test_an_upper_pr_waits_until_crazy_diamond_has_seen_the_new_head_below(self):
         self.crazy({1: None, 2: None})
@@ -396,6 +413,8 @@ class UnreadableCrazyDiamond(TurnCase):
             "a pr that is null": (shaped(prs={key(1): None}), "prs"), "no head": (pr(head_sha=None), "prs"),
             "no work": (pr(work="left out"), "prs"), "work a flag": (pr(work=True), "prs"),
             "ci a text": (pr(ci="false"), "prs"), "no ci": (pr(ci="left out"), "prs"),
+            "work_from null": (pr(work_from=None), "work_from"), "a number": (pr(work_from=5), "work_from"),
+            "work_from without a zone": (pr(work_from="2026-12-21T10:00:00"), "work_from"),
             "no decided": (shaped(decided="left out"), "decided"),
             "decided a list": (shaped(decided={key(1): []}), "decided"),
             "a severity that is a number": (shaped(decided={key(1): {"f" * 24: 1}}), "decided"),

@@ -108,6 +108,7 @@ Two separate questions decide when a PR gets its worker. `state.py show` prints 
 | Its checks failed and nobody fixes them, or it has no checks | Goes ahead |
 | `exclude` matches it (a draft with `drafts: "true"`, too), `path_globs` does not, or it is in the baseline | Goes ahead |
 | crazy-diamond holds it, is at its round limit, or excludes it | Goes ahead |
+| The time in its `work_from` has passed: crazy-diamond takes it up from then on, although `outlook.json` was written before | Waits |
 | It is merged, closed, somebody else's, in another repository, or not among the 20 PRs of the search | Goes ahead |
 | Any other state that waits, after 6 hours in a row on the same head | Goes ahead |
 
