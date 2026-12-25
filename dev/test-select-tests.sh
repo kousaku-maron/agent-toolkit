@@ -231,7 +231,7 @@ changed "a shell script in a bot's project skill: those tests, and Bash 3.2 with
 changed "a shell script known by its shebang: Bash 3.2 too" \
   "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" \
   "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" .agents/skills/s/run
-UBUNTU_SHARDS=5 BASH32_SHARDS=3 MACOS_SHARDS=2
+UBUNTU_SHARDS=7 BASH32_SHARDS=3 MACOS_SHARDS=2
 for path in dev/run-all.sh .github/workflows/check.yml vscode-extensions/other/a newfolder/a; do
   changed "$path: everything, and Bash 3.2 without orca/'s and the relay's tests" "$ALL" "$BASH32_ALL" orca/lib/lone.py "$path"
 done
@@ -246,15 +246,17 @@ changed "no change: dev/check-repo.sh, ubuntu only" dev/check-repo.sh ""
 
 # --ubuntu-shard <k>: what the k-th ubuntu job runs.
 shard_of() { printf '%s\n' "$2" | "$REPO/dev/select-tests.sh" --changed --ubuntu-shard "$1"; }
-# The first shard holds the relay's tests, which cost the most, and no test that
-# runs shellcheck.
-check "everything, ubuntu job 1 of the 5 shards: its shard, without shellcheck" \
-  "$(printf 'shard=1/5\ntests=%s\nneeds_shellcheck=no' "$ALL")" "$(shard_of 1 newfolder/a)"
-for k in 2 3 4 5; do
-  check "everything, ubuntu job $k of the 5 shards: its shard, with shellcheck for dev/check-repo.sh or its part of dev/test-check-repo.sh" \
-    "$(printf 'shard=%s\ntests=%s\nneeds_shellcheck=yes' "$k/5" "$ALL")" "$(shard_of "$k" newfolder/a)"
+# The first shard holds the relay's tests, which cost the most. It and the last
+# one hold no test that runs shellcheck.
+for k in 1 7; do
+  check "everything, ubuntu job $k of the 7 shards: its shard, without shellcheck" \
+    "$(printf 'shard=%s\ntests=%s\nneeds_shellcheck=no' "$k/7" "$ALL")" "$(shard_of "$k" newfolder/a)"
 done
-check "everything, ubuntu job 6: nothing to run" "$(printf 'shard=\ntests=%s\nneeds_shellcheck=no' "$ALL")" "$(shard_of 6 newfolder/a)"
+for k in 2 3 4 5 6; do
+  check "everything, ubuntu job $k of the 7 shards: its shard, with shellcheck for dev/check-repo.sh or its part of dev/test-check-repo.sh" \
+    "$(printf 'shard=%s\ntests=%s\nneeds_shellcheck=yes' "$k/7" "$ALL")" "$(shard_of "$k" newfolder/a)"
+done
+check "everything, ubuntu job 8: nothing to run" "$(printf 'shard=\ntests=%s\nneeds_shellcheck=no' "$ALL")" "$(shard_of 8 newfolder/a)"
 check "one bot, ubuntu job 1: the one shard, with shellcheck for dev/check-repo.sh" \
   "$(printf 'shard=1/1\ntests=%s\nneeds_shellcheck=yes' "$BOT_A")" "$(shard_of 1 orca/automations/bot-a/README.md)"
 check "one bot, ubuntu job 2: nothing to run" "$(printf 'shard=\ntests=%s\nneeds_shellcheck=no' "$BOT_A")" "$(shard_of 2 orca/automations/bot-a/README.md)"
@@ -299,7 +301,7 @@ check "a pull request run reads the old name of a rename too" "$(outputs "$ORCA_
 # --branch: what the branch, the index, and the work tree change since the
 # branch left origin/main.
 branch() { "$REPO/dev/select-tests.sh" --branch; }
-UBUNTU_SHARDS=5 BASH32_SHARDS=3
+UBUNTU_SHARDS=7 BASH32_SHARDS=3
 check "--branch without origin/main: everything" "$(outputs "$ALL" "$BASH32_ALL")" "$(branch 2> "$SANDBOX/err")"
 check "--branch without origin/main says why" yes "$(grep -q "no commit shared with origin/main" "$SANDBOX/err" && echo yes || echo no)"
 unset UBUNTU_SHARDS BASH32_SHARDS
