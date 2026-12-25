@@ -11,8 +11,13 @@ set -euo pipefail
 #   BASE_SHA=<sha> HEAD_SHA=<sha> .github/scripts/scan-secrets.sh
 #
 # A commit cannot turn the scan off for itself, so to allow a false positive,
-# give both gitleaks commands a --config with an allowlist. The cases covered
-# here follow pstack-claude's .github/workflows/gitleaks.yml.
+# give both gitleaks commands a --config with an allowlist.
+#
+# The git log options and the loop over the files are adapted from pstack-claude,
+# https://github.com/michael-denyer/pstack-claude/blob/6c45794/.github/workflows/gitleaks.yml
+# Copyright (c) 2026 Lauren Tan
+# Copyright (c) 2026 Michael Denyer
+# MIT License, the same terms as LICENSE in this repository.
 
 : "${HEAD_SHA:?}"
 
