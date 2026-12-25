@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS bots (
   CHECK ((wake_id IS NULL) = (wake_state IS NULL))
 );
 
-CREATE INDEX IF NOT EXISTS due_wakes ON bots (wake_due_at) WHERE wake_due_at IS NOT NULL;
+-- A pool has few bots, so a run reads them all. An index on wake_due_at would double what each wake writes.
+DROP INDEX IF EXISTS due_wakes;
 
 CREATE TABLE IF NOT EXISTS messages (
   seq INTEGER PRIMARY KEY,

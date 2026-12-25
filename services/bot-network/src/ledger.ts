@@ -417,7 +417,8 @@ function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): vo
   const { sql, now, limits } = ledger;
   const delay = nudgeDelay(ledger, message.recipient);
   const freeWait = waitingUntil > now + delay;
-  if (freeWait || message.nudges < limits.maxNudges) {
+  const spent = message.kind === "request" && message.deliveries >= mostDeliveries(limits);
+  if (!spent && (freeWait || message.nudges < limits.maxNudges)) {
     sql.exec(
       "UPDATE messages SET state = 'unread', nudges = nudges + ?, due_at = ? WHERE id = ?",
       freeWait ? 0 : 1,
@@ -433,7 +434,8 @@ function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): vo
     ledger.wake(message.recipient);
     return;
   }
-  sql.exec("UPDATE messages SET state = 'unread', due_at = NULL WHERE id = ?", message.id);
+  // A spent request stays leased without an end: read passes it over, and its recipient can still look it up and answer.
+  sql.exec("UPDATE messages SET state = ?, due_at = NULL WHERE id = ?", spent ? "leased" : "unread", message.id);
   const history = message.deliveries === 0 ? "has not read this request" : `has read this request ${message.deliveries} time(s) without answering it`;
   notifySender(
     ledger,
@@ -441,6 +443,15 @@ function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): vo
     "no_answer",
     `${message.recipient} ${history}. The relay starts no further wake-up for it. It can still answer until ${isoTime(message.expires_at)}.`,
   );
+}
+
+/**
+ * How often a request is handed out: once for the first wake and once for each nudge. Without this limit, a bot that
+ * reads and never answers would get the same request about a hundred times before it expires, and the writes for
+ * that go past the free plan.
+ */
+function mostDeliveries({ maxNudges }: Limits): number {
+  return 1 + maxNudges;
 }
 
 function notifySender(ledger: Ledger, request: SweptRow, reason: NoticeReason, text: string): void {
