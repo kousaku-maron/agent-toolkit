@@ -9,10 +9,56 @@ set -euo pipefail
 # push. Needs gitleaks on PATH; install-gitleaks.sh puts it there.
 #
 #   BASE_SHA=<sha> HEAD_SHA=<sha> .github/scripts/scan-secrets.sh
+#
+# A commit cannot turn the scan off for itself, so to allow a false positive,
+# give both gitleaks commands a --config with an allowlist. The cases covered
+# here follow pstack-claude's .github/workflows/gitleaks.yml.
 
 : "${HEAD_SHA:?}"
+
+# Inside .git, gitleaks and git see no .gitleaks.toml, .gitleaksignore or
+# .gitattributes from a commit.
+cd "$(git rev-parse --absolute-git-dir)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+# --text shows files with a NUL byte. --no-renames shows a renamed file whole,
+# since gitleaks may have skipped its old name, such as *.svg. git log leaves
+# out what a merge commit adds unless --diff-merges names a parent.
+log_opts=(--text --no-renames --diff-merges=first-parent)
 if [[ -n "${BASE_SHA:-}" ]] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-  gitleaks git --redact --no-banner --verbose --log-opts="$BASE_SHA..$HEAD_SHA"
+  log_opts+=("$BASE_SHA..$HEAD_SHA")
 else
-  gitleaks git --redact --no-banner --verbose
+  log_opts+=(--full-history --all "$HEAD_SHA")
 fi
+
+# gitleaks reports no leaks when its git log fails or prints an error, so the
+# same git log has to succeed first.
+if ! git log -p -U0 "${log_opts[@]}" 2> "$WORK/stderr" > /dev/null || [[ -s "$WORK/stderr" ]]; then
+  cat "$WORK/stderr" >&2
+  echo "scan-secrets: git log failed, so gitleaks cannot read every commit." >&2
+  exit 1
+fi
+
+# gitleaks finds nothing in UTF-16 or UTF-32 text, so each file with a NUL byte
+# gets a copy of its ASCII text: every run of letters that alternate with one or
+# three NUL bytes, on a line of its own.
+mkdir "$WORK/copies"
+git log --format= --raw --no-abbrev -z --diff-filter=d "${log_opts[@]}" > "$WORK/files"
+while read -r -d '' _ mode _ sha _ && IFS= read -r -d '' path; do
+  if [[ "$path" == *\\ ]]; then
+    echo "scan-secrets: gitleaks skips a file whose name ends in a backslash. Rename it in the commit that adds it: $path" >&2
+    exit 1
+  fi
+  if [[ "$mode" == 160000 ]]; then continue; fi # a submodule has no content here
+  git cat-file blob "$sha" > "$WORK/blob"
+  LC_ALL=C IFS= read -r -d '' _ < "$WORK/blob" || continue
+  echo "scan-secrets: $sha.txt is the text of $path"
+  perl -0777 -ne '
+    for my $nul ("\0", "\0\0\0") {
+      print tr/\0//dr, "\n" for /((?:[\t\r -~]$nul)+)/g, /((?:$nul[\t\r -~])+)/g;
+    }' "$WORK/blob" > "$WORK/copies/$sha.txt"
+done < "$WORK/files"
+
+gitleaks git --ignore-gitleaks-allow --redact --no-banner --verbose --log-opts="${log_opts[*]}"
+gitleaks dir --ignore-gitleaks-allow --redact --no-banner --verbose "$WORK/copies"
