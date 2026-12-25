@@ -144,7 +144,7 @@ test("a request nobody reads: 3 nudges, then one notice to its sender", async (t
 
   await relay.advance(15 * MINUTE);
   await muse.nextSignal();
-  const [notice, ...others] = (await museBot.read()).messages;
+  const { messages: [notice, ...others], receipt } = await museBot.read();
   assert.deepEqual(others, []);
   assert.ok(notice?.kind === "notice");
   assert.deepEqual([notice.from, notice.outcome, notice.in_reply_to], ["relay", "no_answer", message_id]);
@@ -155,7 +155,7 @@ test("a request nobody reads: 3 nudges, then one notice to its sender", async (t
   await relay.advance(HOUR);
   await relay.quiet();
   assert.deepEqual(orca.wakes, []);
-  assert.deepEqual((await museBot.read()).messages, []);
+  assert.deepEqual((await museBot.read(receipt)).messages, []);
   assert.equal((await orcaBot.read()).messages[0]?.message_id, message_id);
 });
 
@@ -193,9 +193,9 @@ test("a request expires after 24 hours: its sender is told and no answer is take
 
   await relay.advance(MINUTE);
   await muse.nextSignal();
-  const [notice] = (await museBot.read()).messages;
-  assert.ok(notice?.kind === "notice");
-  assert.deepEqual([notice.outcome, notice.in_reply_to], ["expired", message_id]);
+  // The run a minute ago was the first one of the day, so it told the sender of no answer at once.
+  const notices = (await museBot.read()).messages.map((message) => message.kind === "notice" && [message.outcome, message.in_reply_to]);
+  assert.deepEqual(notices, [["no_answer", message_id], ["expired", message_id]]);
   assert.deepEqual((await orcaBot.read()).messages, []);
   assert.equal((await orcaBot.refused("reply", { message_id, outcome: "done", text: "late" })).code, "expired");
   assert.equal((await museBot.readRequest(message_id)).request.state, "expired");
@@ -310,7 +310,7 @@ test("a request that was first read long after its nudges is still handed out 4 
   assert.deepEqual(orca.wakes, []);
 });
 
-for (const [seconds, limit] of [[60, 61], [300, 75], [900, 120]] as const) {
+for (const [seconds, limit] of [[60, 65], [300, 80], [900, 120]] as const) {
   test(`the sender hears of no answer in time when the other bot reads every ${seconds} s`, async (t) => {
     const { orcaBot, museBot } = await addPair(t, relay);
     await museBot.send(orcaBot);

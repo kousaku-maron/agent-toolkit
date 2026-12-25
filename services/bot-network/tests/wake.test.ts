@@ -182,18 +182,15 @@ test("a bot that is turned off is not woken, and is woken for what it missed whe
   (await orca.nextWake()).response.writeHead(200).end();
 });
 
-test("a new webhook gets a wake for a lease that has just ended, before the cron trigger has written that down", async (t) => {
+test("a new webhook gets the wake for a lease that has just ended from the next cron run", async (t) => {
   const { orca, orcaBot, museBot } = await addPair(t, relay);
   await museBot.send(orcaBot);
-  for (let nudge = 0; nudge < 3; nudge += 1) {
-    await orcaBot.read();
-    await relay.advance(15 * MINUTE);
-    await relay.quiet();
-  }
   await orcaBot.read();
+  await relay.quiet();
   await relay.moveClock(15 * MINUTE);
   orca.wakes.length = 0;
   await relay.admin({ op: "set-wake", bot: orcaBot.name, wake: orca.wake });
+  await relay.advance(0);
   await orca.nextWake();
   assert.equal((await orcaBot.read()).messages.length, 1);
 });
@@ -299,10 +296,35 @@ test("a reply whose receiver was down for hours is announced once a day until it
   await answerWake(orca, orcaBot, 200, "accepted");
   await relay.advance(DAY);
   await answerWake(orca, orcaBot, 200, "accepted");
-  assert.equal((await orcaBot.read()).messages.length, 1);
+  const { messages, receipt } = await orcaBot.read();
+  assert.equal(messages.length, 1);
+  await orcaBot.read(receipt);
   await relay.advance(DAY);
   await relay.quiet();
   assert.deepEqual(orca.wakes, []);
+});
+
+test("two replies that wait for days share one wake a day, and the older one still comes when only the newer one is confirmed", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  const [first, second] = [await orcaBot.send(museBot), await orcaBot.send(museBot)];
+  await museBot.reply(first.message_id, "older");
+  await museBot.reply(second.message_id, "newer");
+  for (let nudge = 0; nudge < 4; nudge += 1) await relay.advance(15 * MINUTE);
+  await relay.quiet();
+  for (let day = 0; day < 2; day += 1) {
+    orca.wakes.length = 0;
+    await relay.advance(DAY);
+    await relay.quiet();
+    assert.equal(orca.wakes.length, 1);
+  }
+  const { messages, receipt } = await orcaBot.read();
+  assert.deepEqual(messages.map(({ text }) => text), ["older", "newer"]);
+  await orcaBot.read(receipt?.split(",")[1]);
+  orca.wakes.length = 0;
+  await relay.advance(15 * MINUTE);
+  await relay.quiet();
+  assert.equal(orca.wakes.length, 1);
+  assert.deepEqual((await orcaBot.read()).messages.map(({ text }) => text), ["older"]);
 });
 
 test("a notice that nobody reads is announced again", async (t) => {

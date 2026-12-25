@@ -30,6 +30,7 @@ const idle = await startRelay({ after }, { persist: true });
 const damaged = await startRelay({ after }, { vars: { REQUESTS_PER_PAIR_HOUR: "1000", REQUESTS_PER_POOL_HOUR: "1000" } });
 const troubled = await startRelay({ after });
 const ignored = await startRelay({ after });
+const hoarded = await startRelay({ after });
 const busy = await startRelay({ after });
 
 test("a run with nothing to do writes no row and reads next to none, also when the object starts cold", async (t) => {
@@ -54,7 +55,8 @@ test("a run with nothing to do writes no row and reads next to none, also when t
   for (const usage of [warm, cold]) {
     assert.deepEqual(usage.invocations, { tick: 1 });
     assert.equal(usage.rowsWritten, 0);
-    assert.ok(usage.rowsRead <= 10, `${usage.rowsRead} rows read`);
+    // One for each bot, and a few to see that the tables are there. None of them is a message.
+    assert.ok(usage.rowsRead <= 15, `${usage.rowsRead} rows read`);
   }
 });
 
@@ -107,12 +109,12 @@ test("a request that a run cannot handle stops no other, stays open, and is clos
 async function outcomesFor(asker: Bot, request: string): Promise<string[]> {
   const outcomes: string[] = [];
   let receipt: string | undefined;
-  for (let more = true; more; ) {
+  for (;;) {
     const inbox = await asker.read(receipt);
+    if (inbox.messages.length === 0) return outcomes;
     for (const message of inbox.messages) if (message.kind === "notice" && message.in_reply_to === request) outcomes.push(message.outcome);
-    ({ more, receipt } = inbox);
+    ({ receipt } = inbox);
   }
-  return outcomes;
 }
 
 test("a broken bot, or a text that cannot be deleted, keeps no other bot asleep", async (t) => {
@@ -236,6 +238,31 @@ test("a day at the pool's limit fits the free plan when every webhook fails and 
   assert.ok(usage.rowsRead < 5_000_000, `${usage.rowsRead} rows read`);
 });
 
+// The most rows that any day in these tests writes: just before a nudge, each bot takes what waits, and does nothing with it.
+test("a day at the pool's limit fits the free plan when every webhook fails and each bot reads often but never answers or confirms", async (t) => {
+  const bots = await Promise.all(Array.from({ length: 30 }, () => addWebhookBot(t, hoarded, 500)));
+  let calls = 0;
+  const askAndRead = async (minute: number) => {
+    if (minute % (HOUR / MINUTE / REQUESTS_PER_HOUR) === 0) {
+      const [asker, next] = [bots[(minute / 2) % 30]?.bot, bots[(minute / 2 + 1) % 30]?.bot];
+      assert.ok(asker && next);
+      await asker.send(next);
+      calls += 1;
+    }
+    for (const [index, { bot }] of bots.entries()) {
+      if ((minute + index) % 14 !== 0) continue;
+      for (let more = true; more; calls += 1) ({ more } = await bot.read());
+    }
+  };
+  await runDay(hoarded, askAndRead);
+  calls = 0;
+  const usage = await runDay(hoarded, askAndRead);
+  t.diagnostic(`${calls} calls from outside, ${usage.rowsRead} rows read, ${usage.rowsWritten} rows written`);
+  assert.deepEqual(usage.invocations, { tick: MINUTES_PER_DAY, call: calls });
+  assert.ok(usage.rowsWritten < 100_000, `${usage.rowsWritten} rows written`);
+  assert.ok(usage.rowsRead < 5_000_000, `${usage.rowsRead} rows read`);
+});
+
 test("a day at the pool's limit, with every request answered, fits the free plan", async (t) => {
   const bots = await Promise.all([1, 2, 3].map(() => addWebhookBot(t, busy)));
   let calls = 0;
@@ -248,8 +275,11 @@ test("a day at the pool's limit, with every request answered, fits the free plan
     const [request] = (await answerer.read()).messages;
     assert.ok(request);
     await answerer.reply(request.message_id);
-    assert.equal((await asker.read()).messages[0]?.kind, "reply");
-    calls += 4;
+    assert.deepEqual((await answerer.read()).messages, []);
+    const { messages, receipt } = await asker.read();
+    assert.deepEqual(messages.map(({ kind }) => kind), ["reply"]);
+    assert.deepEqual((await asker.read(receipt)).messages, []);
+    calls += 6;
   });
   t.diagnostic(`${calls} calls from outside, ${usage.rowsRead} rows read, ${usage.rowsWritten} rows written`);
   assert.deepEqual(usage.invocations, { tick: MINUTES_PER_DAY, call: calls });

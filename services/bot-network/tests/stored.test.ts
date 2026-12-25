@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { addPair, Bot, randomToken, sha256, startRelay } from "./harness.ts";
+import { addPair, Bot, MINUTE, randomToken, sha256, startRelay } from "./harness.ts";
 
 const relay = await startRelay({ after }, { persist: true });
 
@@ -27,6 +27,48 @@ CREATE TABLE bots (
   CHECK ((wake_id IS NULL) = (wake_due_at IS NULL)),
   CHECK ((wake_id IS NULL) = (wake_state IS NULL))
 );`;
+
+// The table of messages and its indexes from the same version. Do not change them either.
+const FIRST_MESSAGES = `
+CREATE TABLE messages (
+  seq INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK (kind IN ('request', 'reply', 'notice')),
+  conversation_id TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  in_reply_to TEXT,
+  request_key TEXT,
+  content_hash TEXT,
+  outcome TEXT CHECK (outcome IN ('done', 'failed', 'declined', 'no_answer', 'expired')),
+  state TEXT NOT NULL CHECK (state IN ('unread', 'leased', 'answered', 'read', 'expired')),
+  due_at INTEGER,
+  nudges INTEGER NOT NULL DEFAULT 0,
+  deliveries INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER,
+  purge_at INTEGER,
+  created_at INTEGER NOT NULL,
+  -- The last column: SQLite walks through a long text to reach whatever comes after it.
+  text TEXT,
+  CHECK ((kind = 'request') = (request_key IS NOT NULL)),
+  CHECK ((kind = 'request') = (expires_at IS NOT NULL)),
+  CHECK ((kind = 'request') = (in_reply_to IS NULL)),
+  CHECK ((kind = 'request') = (outcome IS NULL)),
+  CHECK (CASE kind WHEN 'request' THEN state <> 'read' ELSE state NOT IN ('leased', 'answered') END),
+  CHECK (due_at IS NULL OR state IN ('unread', 'leased'))
+);
+
+CREATE UNIQUE INDEX request_once ON messages (sender, request_key) WHERE kind = 'request';
+CREATE UNIQUE INDEX reply_once ON messages (in_reply_to) WHERE kind = 'reply';
+CREATE UNIQUE INDEX notice_once ON messages (in_reply_to, outcome) WHERE kind = 'notice';
+CREATE INDEX conversation_requests ON messages (conversation_id) WHERE kind = 'request';
+CREATE INDEX pair_requests ON messages (sender, recipient, created_at) WHERE kind = 'request';
+CREATE INDEX pool_requests ON messages (created_at) WHERE kind = 'request';
+CREATE INDEX inbox ON messages (recipient) WHERE state IN ('unread', 'leased');
+CREATE INDEX due ON messages (due_at) WHERE due_at IS NOT NULL;
+CREATE INDEX expiring ON messages (expires_at) WHERE kind = 'request' AND state IN ('unread', 'leased');
+CREATE INDEX purging ON messages (purge_at) WHERE purge_at IS NOT NULL;
+`;
 
 test("bots that the first version stored keep their key, their wake and their messages, and get their service", async (t) => {
   const { orca, muse, orcaBot, museBot } = await addPair(t, relay);
@@ -65,4 +107,44 @@ test("a bot that the first version adds while the relay is back on it gets its s
   await relay.restart();
   assert.deepEqual([(await relay.status(added.webhook)).service, (await relay.status(added.polling)).service], ["orca", "muse"]);
   assert.equal((await relay.status(corrected)).service, "orca");
+});
+
+test("messages that the first version stored go on where they were", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  const ask = async (text: string) => (await orcaBot.send(museBot, { text })).message_id;
+  const [taken, waiting] = [await ask("answered, and the answer was read"), await ask("answered")];
+  await museBot.read();
+  await museBot.reply(taken, "read");
+  await orcaBot.read((await orcaBot.read()).receipt);
+  await museBot.reply(waiting, "not read");
+  const lent = await ask("lent");
+  await museBot.read();
+  const unread = await ask("unread");
+  await relay.quiet();
+  orca.status = 500;
+  await museBot.send(orcaBot, { text: "its wake waits" });
+  await relay.quiet();
+  orca.wakes.length = 0;
+  await relay.sql(`
+    ALTER TABLE messages RENAME TO current;
+    DROP INDEX request_once; DROP INDEX reply_once; DROP INDEX notice_once; DROP INDEX conversation_requests; DROP INDEX pair_requests;
+    DROP INDEX pool_requests; DROP INDEX due; DROP INDEX expiring; DROP INDEX purging;
+    ${FIRST_MESSAGES}
+    -- That version had no lent replies.
+    UPDATE current SET state = 'read', due_at = NULL WHERE kind <> 'request' AND state = 'leased';
+    INSERT INTO messages SELECT * FROM current;
+    DROP TABLE current;`);
+  await relay.restart();
+
+  orca.status = 200;
+  await relay.advance(MINUTE);
+  await orca.nextWake();
+  const inbox = await orcaBot.read();
+  assert.deepEqual(inbox.messages.map(({ text }) => text), ["not read", "its wake waits"]);
+  assert.equal((await orcaBot.readRequest(taken)).reply?.text, "read");
+  assert.deepEqual((await museBot.read()).messages.map(({ message_id }) => message_id), [unread]);
+  await museBot.reply(lent);
+  // The first version's table did not let a reply be lent, so this shows that the new one took its place.
+  await relay.advance(15 * MINUTE);
+  assert.deepEqual((await orcaBot.read(inbox.receipt)).messages.map(({ kind }) => kind), ["request", "reply"]);
 });
