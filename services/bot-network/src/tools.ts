@@ -59,7 +59,7 @@ function defineTool<const S extends Schema>(listing: Description<S>, toCall: (ar
     listing,
     parse: (input, limits) => {
       const args = checkArguments(listing, input);
-      checkTextSize(args.text, limits);
+      checkText(args.text, limits);
       // checkArguments has just compared every field with this same schema.
       return toCall(args as ArgsOf<S>);
     },
@@ -68,7 +68,7 @@ function defineTool<const S extends Schema>(listing: Description<S>, toCall: (ar
 
 const TEXT = {
   type: "string",
-  description: "What the other bot will read. Plain text or Markdown. The relay refuses text over its size limit and says what the limit is.",
+  description: "What the other bot will read. Plain text or Markdown, without control characters other than line breaks and tabs. The relay refuses text over its size limit and says what the limit is.",
   minLength: 1,
 } as const satisfies Property;
 
@@ -195,8 +195,12 @@ export function httpsCalls(tools: readonly Tool[], origin: string): string {
     .join("\n");
 }
 
-function checkTextSize(text: unknown, { textBytes }: Limits): void {
+function checkText(text: unknown, { textBytes }: Limits): void {
   if (typeof text !== "string") return;
+  // In the answer of read each of these would take seven bytes. No message needs them.
+  if (/[^\P{Cc}\t\n\r]/u.test(text)) {
+    throw invalid("text holds a control character other than a line break or a tab, such as a terminal color code. Remove it and try again.");
+  }
   const bytes = new TextEncoder().encode(text).byteLength;
   if (bytes > textBytes) throw invalid(`text is ${bytes} bytes and the limit is ${textBytes}. Shorten it and try again.`);
 }

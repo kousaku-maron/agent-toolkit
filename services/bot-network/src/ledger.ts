@@ -7,6 +7,7 @@ import type { Call, ReplyOutcome } from "./tools.ts";
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const RELAY_NAME = "relay";
+const encoder = new TextEncoder();
 
 /** What the state machine works with. `wake` records that a bot has something new to read. */
 export type Ledger = {
@@ -242,7 +243,7 @@ function readInbox({ sql, now, limits }: Ledger, bot: string): InboxResult {
       limits.messagesPerRead + 1,
     )
     .toArray();
-  const messages = rows.slice(0, limits.messagesPerRead).map((row): InboxMessage => {
+  const messages = fitting(rows.slice(0, limits.messagesPerRead), limits.readBytes).map((row): InboxMessage => {
     const common = {
       message_id: row.id,
       from: row.sender,
@@ -259,6 +260,19 @@ function readInbox({ sql, now, limits }: Ledger, bot: string): InboxResult {
     return { ...common, kind: "request", answer_before: isoTime(leaseEnd), delivery, text: row.text };
   });
   return { note: NOTE, messages, more: rows.length > messages.length };
+}
+
+/**
+ * The first rows whose texts fit `maxBytes` together, and always at least one. The others stay unread. MCP carries
+ * the messages as JSON inside JSON, where a quotation mark takes four bytes, so that is how a text is measured.
+ */
+function fitting(rows: InboxRow[], maxBytes: number): InboxRow[] {
+  let bytes = 0;
+  const end = rows.findIndex(({ text }, index) => {
+    bytes += encoder.encode(JSON.stringify(JSON.stringify(text))).byteLength;
+    return index > 0 && bytes > maxBytes;
+  });
+  return end === -1 ? rows : rows.slice(0, end);
 }
 
 function readRequest({ sql, now }: Ledger, bot: string, messageId: string): RequestResult {
