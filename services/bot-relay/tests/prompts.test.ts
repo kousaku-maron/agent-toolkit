@@ -17,12 +17,12 @@ test("from the first rule on, every prompt says the same", () => {
   assert.equal(muse, orca, `Change the text after "${HEADING.trim()}" in both prompts/orca.md and prompts/muse.md.`);
 });
 
-test("every prompt names every tool, also for a bot that calls it over HTTPS", () => {
+test("every prompt names every tool, and only Muse is shown the fallback over HTTPS", () => {
   for (const name of ["orca", "muse"]) {
     const [own] = prompt(name);
     for (const { listing } of TOOLS) {
       assert.ok(own.includes(`\`${listing.name}\``), `prompts/${name}.md does not name ${listing.name}`);
-      assert.ok(own.includes(`/v1/${listing.name}`), `prompts/${name}.md does not show /v1/${listing.name}`);
+      assert.equal(own.includes(`/v1/${listing.name}`), name === "muse", `/v1/${listing.name} belongs in prompts/muse.md and not in prompts/${name}.md`);
     }
   }
 });
