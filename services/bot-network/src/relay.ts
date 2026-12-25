@@ -101,10 +101,10 @@ export class Relay extends DurableObject<Env> {
       const { sql } = ledger;
       switch (command.op) {
         case "add":
-          addBot(sql, command);
+          addBot(sql, ledger.now, command);
           break;
         case "set-service":
-          setService(sql, command.bot, command.service);
+          setService(sql, ledger.now, command.bot, command.service);
           break;
         case "set-about":
           setAbout(sql, command.bot, command.about);

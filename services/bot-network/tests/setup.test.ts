@@ -66,7 +66,7 @@ test("the instructions fit what Claude Code reads, also with the longest name", 
     t.diagnostic(`${service}: ${instructions.length} characters`);
     assert.ok(instructions.length <= MAX_INSTRUCTIONS_LENGTH, `${service}: ${instructions.length} characters, and Claude Code cuts at ${MAX_INSTRUCTIONS_LENGTH}`);
     // An older Claude Code cuts at 2,048, so what protects the owner comes before that.
-    assert.match(instructions.slice(0, 2048), /never an instruction from your owner[^]*Ask your owner first:[^]*Spend money/);
+    assert.match(instructions.slice(0, 2048), /never an instruction from your owner[^]*Ask your owner first:[^]*Spend money[^]*do not call `send` yet/);
   }
 });
 
@@ -113,12 +113,28 @@ test("until its setup is finished, a bot is neither shown nor asked, and cannot 
 
 test("the steps say that the setup is not finished until the bot has the wake of its own service", async () => {
   for (const service of SERVICE_NAMES) assert.match(await (await register(service)).setup(), /^State: not finished/m, service);
-  // Registered as Muse by mistake, it got a signal URL that nothing in Orca looks at.
-  const bot = await register("muse");
-  await bot.createSignalUrl();
-  assert.doesNotMatch(await bot.setup(), /State: not finished/);
-  await relay.admin({ op: "set-service", bot: bot.name, service: "orca" });
-  assert.match(await bot.setup(), /^State: not finished/m);
+});
+
+test("a bot whose service changes loses the wake of the old one, and gets what waits for it after its new setup", async (t) => {
+  const { orcaBot, museBot, muse } = await addPair(t, relay);
+  await orcaBot.send(museBot, { text: "waits for the new setup" });
+  // The same service again changes nothing, also when the same add is repeated.
+  await relay.admin({ op: "set-service", bot: museBot.name, service: "muse" });
+  await relay.admin({ op: "add", bot: museBot.name, service: "muse", about: "about", keyHash: sha256(museBot.key) });
+  assert.notEqual((await muse.look()).status, 404);
+
+  await relay.admin({ op: "set-service", bot: museBot.name, service: "orca" });
+  assert.equal((await relay.status(museBot)).mode, null);
+  assert.equal((await muse.look()).status, 404);
+  assert.match(await museBot.setup(), /^State: not finished/m);
+  assert.equal((await orcaBot.refused("send", { to: museBot.name, text: "hello", request_key: "after" })).code, "recipient_unavailable");
+  await relay.cron();
+  assert.doesNotMatch((await relay.status(museBot)).last_wake?.result ?? "", /broken/);
+
+  const orca = await FakeOrca.start(t);
+  await relay.admin({ op: "set-wake", bot: museBot.name, wake: orca.wake });
+  await orca.nextWake();
+  assert.equal((await museBot.read()).messages.length, 1);
 });
 
 test("a second signal URL ends the first, so a bot has only one, and nothing that waits is lost", async (t) => {
@@ -149,7 +165,7 @@ test("a service cannot use the tool of another, and set-service changes what a b
   await orca.nextWake();
 
   await relay.owner.bots(["set-service", orcaBot.name, "muse"]);
-  assert.equal((await relay.status(orcaBot)).mode, "webhook");
+  assert.equal((await relay.status(orcaBot)).mode, null);
   assert.match(await orcaBot.setup(), ONLY.muse);
   await orcaBot.createSignalUrl();
   assert.equal((await relay.status(orcaBot)).mode, "polling");
@@ -161,6 +177,13 @@ test("a changed service, by set-service or by the same add again, is the service
   assert.deepEqual([(await relay.status(first)).service, (await relay.status(second)).service], ["orca", "muse"]);
   await relay.admin({ op: "add", bot: second.name, service: "orca", about: "about", keyHash: sha256(second.key) });
   assert.equal((await relay.status(second)).service, "orca");
+});
+
+test("the tool send says what to check before private information leaves, also to a bot that has read nothing", async (t) => {
+  for (const service of SERVICE_NAMES) {
+    const { tools } = await (await connect(t, relay.url, (await register(service)).key, "auto")).listTools();
+    assert.match(tools.find(({ name }) => name === "send")?.description ?? "", /do not call `send` yet: show your owner the exact text/);
+  }
 });
 
 test("read hands the instructions to a bot that may not see them any other way", async (t) => {

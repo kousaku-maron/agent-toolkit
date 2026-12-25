@@ -1,10 +1,15 @@
-/**
- * Adds the service of a bot to the first version's table. That version registered each bot in Orca with a webhook
- * and each bot in Muse with polling, so the wake tells the service of the bots it stored.
- */
+/** The index holds only the bots that FILL_SERVICE looks for, so that a start does not read the others. */
 export const ADD_SERVICE = `
-ALTER TABLE bots ADD COLUMN service TEXT NOT NULL DEFAULT 'muse';
-UPDATE bots SET service = 'orca' WHERE json_extract(wake, '$.mode') = 'webhook';
+ALTER TABLE bots ADD COLUMN service TEXT;
+CREATE INDEX bots_without_service ON bots (name) WHERE service IS NULL;
+`;
+
+/**
+ * The first version stores no service, also when the relay goes back to it for a while. It registers each bot in Orca
+ * with a webhook and each bot in Muse with polling, so the wake tells the service.
+ */
+export const FILL_SERVICE = `
+UPDATE bots SET service = CASE json_extract(wake, '$.mode') WHEN 'webhook' THEN 'orca' ELSE 'muse' END WHERE service IS NULL;
 `;
 
 /**

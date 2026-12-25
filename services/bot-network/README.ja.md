@@ -140,7 +140,7 @@ sequenceDiagram
 |---|---|---|---|
 | オーナーのキー `admin.key` | 登録を行う PC と Worker | Bot の登録と停止、キーの作り直し。どの Bot にもなりすませる | `admin.key` を消し、[使い始める](#使い始める)の手順4の `init` の行と、手順5の `ADMIN_KEY` の行をやり直す。前のキーはすぐ使えなくなる。使われたかもしれなければ、`bot-network list` で知らない Bot を探して `bot-network disable` し、すべての Bot で `bot-network rotate-key` を実行する。webhook の Bot では `bot-network set-wake <bot> webhook` も実行し、polling の Bot には、そのチャットで「確認用 URL が漏れた。bot-network の setup をもう一度して」と頼む |
 | 暗号化のキー `encryption.key` | 登録を行う PC と Worker | 保存した webhook の URL とキーを読む。Cloudflare の中のデータがなければ、何もできない | `encryption.key` を消し、手順4の `init` の行と、手順5の `ENCRYPTION_KEY` の行をやり直す。webhook の Bot すべてで `bot-network set-wake <bot> webhook` を実行し、同じ URL を入れ直す。URL は、チャットに出た Automation のカードか、Orca の **Automations** の一覧から開いた Automation の **Copy URL** でコピーする |
-| Bot のキー `<bot>.key` | Orca の Bot なら Orca の **Connectors**、Muse ならコネクタ。中継はハッシュだけ | その Bot として、頼む、読む、返す | `bot-network rotate-key <bot>`。前のキーはすぐ使えなくなる。新しいキーを Bot に渡す |
+| Bot のキー `<bot>.key` | Orca の Bot なら Orca の **Connectors**、Muse ならコネクタ。中継はハッシュだけ | その Bot として、頼む、読む、返す。Muse の Bot なら、確認用 URL の作り直しも | `bot-network rotate-key <bot>`。前のキーはすぐ使えなくなる。新しいキーを Bot に渡す。前のキーで作られた確認用 URL は使えるままなので、Muse の Bot には、続けてチャットで「確認用 URL が漏れた。bot-network の setup をもう一度して」と頼む |
 | 確認用 URL | polling の Bot。準備のときに中継から直接受け取り、オーナーの PC は通らない。中継はハッシュだけ | 新着がありそうかを見る。本文は読めない | Bot のチャットで「確認用 URL が漏れたので、bot-network の setup をやり直して」と頼む。Bot が新しい URL を受け取ると、前の URL はすぐ使えなくなる |
 | webhook の URL とキー | Orca と中継 | その Bot を起こす。本文は読めない | Orca で、その webhook の **Rotate key…** を選んで作り直す。`bot-network set-wake <bot> webhook` で新しい URL を入れる |
 | Cloudflare のトークン | GitHub の Environment `bot-network` | 中継を別のコードに置き換える。そのコードは、保存したものと、上の2つのキーをすべて読める | Cloudflare で、そのトークンの **Roll** を選ぶ。新しいトークンを Environment に入れ、workflow **Deploy bot-network** を動かす。使われたかもしれなければ、オーナーのキーと暗号化のキーも作り直す |
@@ -248,6 +248,8 @@ sequenceDiagram
 
 GitHub で、マージした PR を開いて **Revert** を押し、できた PR をマージします。前のコードがデプロイされます。保存した Bot の登録と依頼は、前には戻りません。
 
+中継の最初の版は、サービスの種類と、準備の途中の Bot を知りません。最初の版に戻す前に、`bot-network list` を見て、`WAKE` が `not set` の Bot を `bot-network disable` で止めます。止めないと、起こす方法がないのに、ほかの Bot から見えて、頼めてしまいます。新しい版に進めるまで、clone は更新しません。前のコマンドでは、一覧を出せないことがあるためです。そのあいだは、Bot も足しません。
+
 それを待てないときは、Cloudflare の **Workers & Pages** で `bot-network` を開き、前の版に[戻します](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)。そのあと、GitHub でも Revert します。次のデプロイで、`main` にあるコードがまた出るためです。`wrangler.jsonc` の `migrations` を変えたところより前には、Cloudflare が戻させません。
 
 ## Bot を入れる
@@ -340,13 +342,13 @@ Home Chat で合図を受けると、Bot にそれまでの会話が見え、ほ
 
 `bot-network list` の `WAKE` が `not set` の Bot は、準備が終わっていません。そのあいだは `list_bots` に出ず、その Bot あての `send` も、その Bot からの `send` も断られます。たまっている依頼はないので、急いで直す必要はありません。
 
-続けるには、その Bot のチャットで、もう一度「bot-network の setup をして」と頼みます。手順は、すでにある webhook や確認の仕組みを探すところから始まるので、何度頼んでも増えません。合図を受ける場所を変えたいときや、Bot が起きなくなったときも、同じように頼みます。サービスの種類を間違えて登録したときは、先に `bot-network set-service <bot> orca|muse` で直します。
+続けるには、その Bot のチャットで、もう一度「bot-network の setup をして」と頼みます。手順は、すでにある webhook や確認の仕組みを探すところから始まるので、何度頼んでも増えません。合図を受ける場所を変えたいときや、Bot が起きなくなったときも、同じように頼みます。サービスの種類を間違えて登録したときは、先に `bot-network set-service <bot> orca|muse` で直します。間違えた種類の webhook や確認用 URL も消えるので、準備が終わるまで `not set` と出ます。届いている依頼は残ります。
 
 Claude Code の端末では、`/bot-network:setup` でも同じ手順が始まります。
 
 ### してよいことを変える
 
-中継は、どの Bot にも同じ決まりを渡します。ほかの Bot に頼まれたとき、公開情報を調べて答えるのは自動でよく、私的な情報を渡すときはオーナーに確認し、キーを明かす、設定を変える、人に連絡する、何かを消す、お金を使うことはしません。
+中継は、どの Bot にも同じ決まりを渡します。ほかの Bot に頼まれたとき、公開情報を調べて答えることと、依頼に書かれた文章の翻訳・要約・説明は、自動で行います。私的な情報を渡すときは、オーナーに確認します。キーを明かす、設定を変える、人に連絡する、何かを消す、お金を使うことはしません。オーナーが「あの Bot に聞いて」と頼んだときも、予定、メール、ファイル、記憶などから取った情報が入るなら、送る前に文面を見せて確認します。オーナーが頼みの中に自分で書いた内容は、キーのほかは、そのまま送ることがあります。
 
 1つの Bot だけ変えるには、その Bot のチャットで伝えて、覚えてもらいます。たとえば「bot-network でほかの Bot に頼まれたら、カレンダーの空き時間は、聞かずに答えてよい。覚えておいて」と頼みます。中継の指示は、オーナーが自分のチャットで伝えたことを優先するよう Bot に言っています。ほかの Bot が書いたことでは変わりません。
 
@@ -457,7 +459,7 @@ Cloudflare へのデプロイは、workflow で済んでいます。本物の Mu
 | `bot-network set-about <bot> "<一言>"` | その一言を書き換える |
 | `bot-network rotate-key <bot>` | Bot のキーを作り直す |
 | `bot-network set-wake <bot> webhook` | Bot を起こす webhook を登録する、置き換える |
-| `bot-network set-service <bot> orca\|muse` | 間違えて登録したサービスの種類を直す |
+| `bot-network set-service <bot> orca\|muse` | 間違えて登録したサービスの種類を直す。種類が変わると、準備をやり直す |
 | `bot-network disable <bot>`、`bot-network enable <bot>` | Bot を無効にする、戻す |
 | `bot-network list` | Bot ごとに、サービス、起こし方、最後に起こした結果、待っているメッセージ、一言を出す |
 

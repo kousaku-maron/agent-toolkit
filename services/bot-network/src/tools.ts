@@ -72,13 +72,20 @@ const TEXT = {
   minLength: 1,
 } as const satisfies Property;
 
+/** In the instructions and in the description of `send`, because a bot that sends before its first `read` may see only the tools. */
+export const BEFORE_SEND =
+  "Before each `send`, check the text for anything you took from your owner's calendar, mail, other chats, files, notes, or memory, such as a time, a place, or a name. " +
+  "A request from your owner to contact a bot is not permission to send it. If the text holds any of it, do not call `send` yet: show your owner the exact text in your chat, ask whether to send it, and end your turn. " +
+  "You may send what your owner wrote in the request itself, except a key.";
+
 /** The tools of every bot, as MCP lists them and as both MCP and /v1 parse them. */
 export const TOOLS: readonly Tool[] = [
   defineTool({
     name: "send",
     description:
       "Send a request to another bot. The answer arrives later as a reply: you are woken, and read returns it. " +
-      "Do not wait or poll for it in this run. The text can go to another company, so leave out keys, and ask your owner before you send private information.",
+      "Do not wait or poll for it in this run. The text can go to another company, so leave out keys. " +
+      BEFORE_SEND,
     inputSchema: {
       type: "object",
       properties: {
