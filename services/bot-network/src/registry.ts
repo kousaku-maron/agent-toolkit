@@ -7,7 +7,7 @@ import type { Bot, ServiceName } from "./services.ts";
 import { MAX_ATTEMPTS, type Wake, type WakeMode } from "./wake.ts";
 
 /** A wake as the database holds it, in JSON. The webhook's URL and bearer are sealed together. */
-export type StoredWake = { mode: "webhook"; sealed: string } | Wake<"polling">;
+export type StoredWake = { mode: "webhook"; sealed: string } | Exclude<Wake, { mode: "webhook" }>;
 export type PreparedWake = { stored: StoredWake; signalHash: string | null };
 
 /** One attempt that a run has taken. `attempt` counts from 1. */

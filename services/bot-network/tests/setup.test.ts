@@ -38,6 +38,8 @@ async function toolText(client: Client): Promise<string> {
 /** Everything the relay says to a bot before another bot has written to it. */
 async function toldTo(t: TestContext, bot: Bot, mode: "legacy" | "auto") {
   const client = await connect(t, relay.url, bot.key, mode);
+  assert.deepEqual((await client.listPrompts()).prompts.map(({ name }) => name), ["setup"]);
+  await assert.rejects(client.getPrompt({ name: "other" }), /Unknown prompt/);
   const [prompt, tool] = [await promptText(client), await toolText(client)];
   const tools = await client.listTools();
   return { instructions: client.getInstructions() ?? "", prompt, tool, all: JSON.stringify([client.getInstructions(), prompt, tool, tools]) };
@@ -109,6 +111,16 @@ test("until its setup is finished, a bot is neither shown nor asked, and cannot 
   t.after(async () => void (await relay.admin({ op: "disable", bot: bot.name })));
 });
 
+test("the steps say that the setup is not finished until the bot has the wake of its own service", async () => {
+  for (const service of SERVICE_NAMES) assert.match(await (await register(service)).setup(), /^State: not finished/m, service);
+  // Registered as Muse by mistake, it got a signal URL that nothing in Orca looks at.
+  const bot = await register("muse");
+  await bot.createSignalUrl();
+  assert.doesNotMatch(await bot.setup(), /State: not finished/);
+  await relay.admin({ op: "set-service", bot: bot.name, service: "orca" });
+  assert.match(await bot.setup(), /^State: not finished/m);
+});
+
 test("a second signal URL ends the first, so a bot has only one, and nothing that waits is lost", async (t) => {
   const { muse, orcaBot, museBot } = await addPair(t, relay);
   await orcaBot.send(museBot);
@@ -141,6 +153,14 @@ test("a service cannot use the tool of another, and set-service changes what a b
   assert.match(await orcaBot.setup(), ONLY.muse);
   await orcaBot.createSignalUrl();
   assert.equal((await relay.status(orcaBot)).mode, "polling");
+});
+
+test("a changed service, by set-service or by the same add again, is the service of that bot alone", async () => {
+  const [first, second] = [await register("muse"), await register("muse")];
+  await relay.admin({ op: "set-service", bot: first.name, service: "orca" });
+  assert.deepEqual([(await relay.status(first)).service, (await relay.status(second)).service], ["orca", "muse"]);
+  await relay.admin({ op: "add", bot: second.name, service: "orca", about: "about", keyHash: sha256(second.key) });
+  assert.equal((await relay.status(second)).service, "orca");
 });
 
 test("read hands the instructions to a bot that may not see them any other way", async (t) => {

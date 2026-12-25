@@ -138,7 +138,7 @@ The computer where you register bots keeps the keys as files in `~/.config/bot-n
 
 | Key | Who holds it | What it allows | If it leaks |
 |---|---|---|---|
-| Owner key `admin.key` | The computer where you register bots, and the Worker | Add and stop bots, and replace keys. It can act as any bot | Delete `admin.key`. Repeat the `init` line in step 4 of [Set it up](#set-it-up), and the `ADMIN_KEY` line of step 5. The old key stops at once. If someone may have used it, look in `bot-network list` for bots you do not know and `bot-network disable` them, then run `bot-network rotate-key` and `bot-network set-wake` for every bot |
+| Owner key `admin.key` | The computer where you register bots, and the Worker | Add and stop bots, and replace keys. It can act as any bot | Delete `admin.key`. Repeat the `init` line in step 4 of [Set it up](#set-it-up), and the `ADMIN_KEY` line of step 5. The old key stops at once. If someone may have used it, look in `bot-network list` for bots you do not know and `bot-network disable` them, then run `bot-network rotate-key` for every bot. Run `bot-network set-wake <bot> webhook` for every webhook bot, and tell each polling bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." |
 | Encryption key `encryption.key` | The computer where you register bots, and the Worker | Read the stored webhook URLs and keys. It is useless without the data inside Cloudflare | Delete `encryption.key`. Repeat the `init` line in step 4, and the `ENCRYPTION_KEY` line of step 5. Run `bot-network set-wake <bot> webhook` for every webhook bot and enter the same URL again. Copy it with **Copy URL** on the automation's card in the chat, or on the automation in Orca's **Automations** list |
 | Bot key `<bot>.key` | For an Orca bot, its **Connectors** in Orca. For Muse, its connector. The relay has only a hash | Ask, read, and reply as that bot | `bot-network rotate-key <bot>`. The old key stops at once. Give the bot the new one |
 | Signal URL | The polling bot. It gets the URL from the relay during its setup, and your computer never holds it. The relay has only a hash | See whether something may be waiting, but no text | Tell the bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." When the bot gets a new URL, the old one stops at once |
@@ -532,7 +532,7 @@ Know two things about these limits ([Workers](https://developers.cloudflare.com/
 | Requests at the limit, every webhook fails, and nobody reads | about 2,160 (2.2%) | about 81,800 (82%) | about 178,000 (3.6%) |
 | To add for each polling bot that checks once a minute | 1,440 (1.4%) | 0 | 1,440 (0.03%) |
 
-`tests/day.test.ts` measures this. It runs the relay on a local workerd and moves the clock through a day, a minute at a time. The answered day has 3 bots. The failing day has 30, and it is the second such day in a row, so that expired requests are in it too. A day at the limit has 30 requests an hour for 24 hours. How Cloudflare counts it is not confirmed.
+The last row is by calculation. `tests/day.test.ts` measures the others. It runs the relay on a local workerd and moves the clock through a day, a minute at a time. The answered day has 3 bots. The failing day has 30, and it is the second such day in a row, so that expired requests are in it too. A day at the limit has 30 requests an hour for 24 hours. How Cloudflare counts it is not confirmed.
 
 **CPU.** The free plan gives a Worker [10 ms of CPU per request](https://developers.cloudflare.com/workers/platform/limits/). A call is likely to fit, except a `read` of 5 long texts and perhaps the first call after a start. These are medians on a desktop PC from 2017 (Core i5-8400), in milliseconds of CPU per call.
 
@@ -556,7 +556,7 @@ To add a service besides Orca and Muse, write its `Service` as `src/orca.ts` doe
 
 ## Add a way to wake bots
 
-`src/wake.ts` holds the ways. Add the settings of the new way to `WakeSettings` and a function to the `DELIVER` table below it. The type checker then names the other places that need the new case. Messages do not change, because no wake-up carries one. MCP Events needs a table of subscriptions as well.
+`src/wake.ts` holds the ways. Add the settings of the new way to `WakeSettings` and a function to the `DELIVER` table below it. The type checker then names the place in `src/relay.ts` that opens a stored wake. If the owner registers the new way, `parseWake` in `src/admin.ts` needs it too. Messages do not change, because no wake-up carries one. MCP Events needs a table of subscriptions as well.
 
 ## Develop
 

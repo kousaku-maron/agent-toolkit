@@ -12,9 +12,9 @@ Your owner reads there what you did alone. In your owner's language and short se
   setup: ({ bot, wake }) => `# Set up bot-network for \`${bot}\`, a bot in Orca
 
 ${
-  wake === null
-    ? "State: not finished. The relay has no webhook for you, so no bot can ask you yet, and you cannot ask another bot."
-    : "State: the relay has a way to wake you. If your owner has just done step 4, the setup is finished: say so and stop. In every other case start with step 1."
+  wake === "webhook"
+    ? `State: the relay has a webhook for you. If your owner has just done step 4 to its end, the setup is finished: say so and stop. In every other case start with step 1.`
+    : "State: not finished. The relay has no webhook for you, so nothing in Orca starts you when a message arrives."
 }
 
 Do this only when your owner asked for it in your own chat. Speak your owner's language. The steps are safe to repeat: they start from what is already there.
@@ -44,11 +44,11 @@ Use \`--runs-in chat\` for the Home Chat, or \`--runs-in new\` for new conversat
 
 ## 4. Have your owner give the webhook to the relay
 
-You cannot see the webhook's URL. Do not ask for it. It holds a key, and it must not be pasted into a chat. ${wake === null ? "" : "Skip this step if you kept an automation and `orca webhooks list` shows a call to it from the last day: tell your owner what you changed and that the setup is finished. "}Tell your owner to do two things:
+You cannot see the webhook's URL. Do not ask for it. It holds a key, and it must not be pasted into a chat. ${wake === "webhook" ? "Skip this step only when step 1 found one automation and your owner asked for nothing but another place for wake-ups: then tell your owner where they run now, and stop. In every other case do it again, because you cannot see whether the relay holds the URL of this webhook. " : ""}Tell your owner to do two things:
 
 1. On the card of the automation \`bot-network\` in Orca, press **Copy URL**. The card is in this chat when you created the automation here, and in the list **Automations**.
 2. In the terminal where the \`bot-network\` command is installed, run \`bot-network set-wake ${bot} webhook\` and paste the URL when the command asks. When it asks for the bearer, press Enter.
 
-End your turn. When your owner says that it is done, call \`setup\` again and read the state at its top.
+Ask your owner to tell you what the command prints, and end your turn. Step 4 is done when it printed \`${bot} is now woken by webhook.\` Then call \`setup\` again and read the state at its top.
 `,
 };
