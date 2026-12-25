@@ -176,12 +176,27 @@ class BottomFirst(TurnCase):
         self.assertIn("its checks still run", self.waiting(3))
         self.assertEqual(self.tick(*stack(1, 2, 3)), [1])
 
-    def test_an_upper_pr_waits_for_the_first_check_of_a_new_head_for_ten_minutes(self):
+    def test_an_upper_pr_waits_for_the_first_check_of_a_new_head_until_the_next_precheck(self):
         nodes = stack(1, 2, pr1=NO_CHECKS)
         self.assertEqual(self.tick(*nodes), [])
-        self.edit_state("heads.json", lambda h: h["prs"][key(1)].update(seen_at=ago(minutes=11)))
+        self.edit_state("heads.json", lambda h: h["prs"][key(1)].update(seen_at=ago(seconds=59)))
         self.assertEqual(self.tick(), [2])
         self.assertIn("not green", self.waiting(1))
+
+    def test_a_check_that_appears_later_than_that_costs_one_more_verification_at_most(self):
+        self.tick(*stack(1, 2, pr1=NO_CHECKS))
+        self.edit_state("heads.json", lambda h: h["prs"][key(1)].update(seen_at=ago(minutes=2)))
+        self.assertEqual(self.tick(), [2])
+        self.verify(2)
+        self.assertEqual(self.tick(*stack(1, 2, pr1=CI_RUNS)), [])  # nothing is verified before its checks are green
+        self.assertEqual(self.tick(*stack(1, 2)), [1])
+        self.verify(1)
+        self.assertEqual(self.tick(), [])  # what was saved for PR 2 still holds
+        fixed = stack(1, 2, pr1=dict(CI_RUNS, sha=sha(1, 2)), pr2=dict(sha=sha(2, 2)))
+        self.assertEqual(self.tick(*fixed), [])  # a fix below makes a new head above, which waits its turn
+        self.assertEqual(self.tick(*stack(1, 2, pr1=dict(sha=sha(1, 2)), pr2=dict(sha=sha(2, 2)))), [1])
+        self.verify(1, 2)
+        self.assertEqual(self.tick(), [2])
 
     def test_an_upper_pr_waits_while_crazy_diamond_is_on_a_lower_one(self):
         self.crazy({1: None, 2: None, 3: None})

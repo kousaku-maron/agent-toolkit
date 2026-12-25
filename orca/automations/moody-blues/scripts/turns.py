@@ -24,8 +24,9 @@ MOVES = {READY: "it is verified first", RUNNING: "it is being verified", CI_RUNS
 STOPS = {VERIFIED: "verified at this head", SKIPPED: "never verified at this head (baseline, exclude, or path_globs)",
          CI_STOPS: "its checks are not green"}
 
-# GitHub lists no check on a new commit until the first workflow starts.
-CHECKS_APPEAR = datetime.timedelta(minutes=10)
+# GitHub lists no check on a new commit until the first workflow starts, which takes seconds. Far under the minute
+# between two prechecks, so that the second one that sees the head decides, also when it starts a little early.
+CHECKS_APPEAR = datetime.timedelta(seconds=10)
 # A second and later try of the same head waits this long for each worker that ended without a result.
 RETRY_AFTER = datetime.timedelta(minutes=30)
 
