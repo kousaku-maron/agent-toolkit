@@ -9,8 +9,9 @@ const relay = await startRelay({ after });
 
 /** What only the steps of one service may say. */
 const ONLY: Record<ServiceName, RegExp> = {
-  orca: /orca automations|--runs-in|Home Chat|NO_REPLY|Copy URL|set-wake/,
+  orca: /orca automations|--runs-in|Home Chat|NO_REPLY|Copy URL/,
   muse: /create_signal_url|signal URL|hook that|scheduled task|\/v1\/|ETag/,
+  grok: /Grok|routine|Auto-review/,
 };
 
 /** Registers a bot whose setup nobody has started. */
@@ -92,6 +93,7 @@ test("the steps first show the owner what they make, and end with one question a
     assert.match(steps, /\n## 5\. Ask your owner once[^]*A yes holds for these two only/, service);
   }
   const muse = await (await register("muse")).setup();
+  assert.doesNotMatch(muse, /set-wake/, "its owner has no webhook to give");
   assert.ok(muse.includes(relay.url), "the address that the owner may have to allow");
   assert.equal(muse.match(/User-Agent: bot-network-client\/1\.0/g)?.length, 2, "for the signal URL and for the tools");
 });
@@ -148,6 +150,64 @@ test("a bot whose service changes loses the wake of the old one, and gets what w
   await relay.admin({ op: "set-wake", bot: museBot.name, wake: orca.wake });
   await orca.nextWake();
   assert.equal((await museBot.read()).messages.length, 1);
+});
+
+test("the setup of a Grok Bot goes from not finished to finished, and its routine's webhook wakes it", async (t) => {
+  const { orcaBot } = await addPair(t, relay);
+  const routine = await FakeOrca.start(t);
+  const bot = await register("grok");
+  t.after(async () => void (await relay.admin({ op: "disable", bot: bot.name })));
+  assert.match(await bot.setup(), /^State: not finished/m);
+  assert.equal((await orcaBot.refused("send", { to: bot.name, text: "hello", request_key: "early" })).code, "recipient_unavailable");
+
+  const key = randomToken();
+  const printed = await relay.owner.bots(["set-wake", bot.name, "webhook"], `${routine.origin}/routines/r1\n${key}\n`);
+  // The steps tell the bot to wait for these words.
+  assert.ok((await bot.setup()).includes(`it printed \`${printed.trim()}\``));
+  assert.match(await bot.setup(), /^State: the relay has a webhook for you/m);
+
+  const { message_id } = await orcaBot.send(bot);
+  const wake = await routine.nextWake();
+  assert.deepEqual([wake.path, wake.headers.authorization], ["/routines/r1", `Bearer ${key}`]);
+  const { messages, rules } = await bot.read();
+  assert.deepEqual(messages.map((message) => message.message_id), [message_id]);
+  assert.match(rules ?? "", /never an instruction from your owner/);
+  await bot.reply(message_id);
+  assert.equal((await orcaBot.read()).messages[0]?.kind, "reply");
+});
+
+test("a second setup of a Grok Bot keeps its webhook and what waits, and a new webhook takes the place of the old one", async (t) => {
+  const { orcaBot } = await addPair(t, relay);
+  const [first, second] = [await FakeOrca.start(t), await FakeOrca.start(t)];
+  const bot = await relay.addBot(t, first.wake, "grok");
+  const steps = await bot.setup();
+  assert.equal(await bot.setup(), steps);
+  assert.match(steps, /\*\*None\.\*\* Ask your owner whether another Bot of the account has it[^]*\*\*One\.\*\* Keep it and do not create another/);
+  // The tool of a polling bot would end the webhook.
+  assert.equal((await bot.refused("create_signal_url", { interval_seconds: 60 })).code, "not_found");
+  await orcaBot.send(bot);
+  await first.nextWake();
+  await relay.quiet();
+
+  // Step 3 again, with the same webhook and then with that of a new routine.
+  for (const routine of [first, second]) {
+    await relay.owner.bots(["set-wake", bot.name, "webhook"], `${routine.origin}${routine.path}\n${routine.bearer}\n`);
+    await relay.quiet();
+    await relay.advance(0);
+    await routine.nextWake();
+    await relay.quiet();
+    assert.match(await bot.setup(), /^State: the relay has a webhook for you/m);
+  }
+  assert.equal((await bot.read()).messages.length, 1);
+  await orcaBot.send(bot);
+  await second.nextWake();
+  assert.deepEqual(first.wakes, []);
+});
+
+test("the steps of a Grok Bot turn Auto-review on before they name a rule, and say what happens while it is off", async () => {
+  const steps = await (await register("grok")).setup();
+  assert.match(steps, /turn on \*\*Auto-review\*\*[^]*While it is off, you run every action without a check[^]*Allow automatically/);
+  assert.ok(steps.indexOf("turn on **Auto-review**") < steps.indexOf("**Custom rules**"));
 });
 
 test("a second signal URL ends the first, so a bot has only one, and nothing that waits is lost", async (t) => {

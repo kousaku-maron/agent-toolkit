@@ -1,3 +1,4 @@
+import { GROK } from "./grok.ts";
 import { MUSE } from "./muse.ts";
 import { ORCA } from "./orca.ts";
 import type { PingHelp } from "./ping-help.ts";
@@ -29,7 +30,7 @@ export type Service = {
 };
 
 /** To add a service, write its `Service` in a file of its own and add it here. Nothing else lists the services. */
-export const SERVICES = { orca: ORCA, muse: MUSE } satisfies Record<string, Service>;
+export const SERVICES = { orca: ORCA, muse: MUSE, grok: GROK } satisfies Record<string, Service>;
 export type ServiceName = keyof typeof SERVICES;
 export const SERVICE_NAMES = Object.keys(SERVICES).filter(isServiceName);
 

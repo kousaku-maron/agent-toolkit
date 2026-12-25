@@ -108,7 +108,7 @@ test("a webhook needs a bearer from one of the two lines", async () => {
 test("add asks for the service and --about before it does anything, and set-wake takes only a webhook", async () => {
   for (const [args, message] of [
     [["add", "no-about", "orca"], /Add --about "<one line>" that says what the bot is good at/],
-    [["add", "no-about", "webhook", ...ABOUT], /which service the bot runs in: orca or muse/],
+    [["add", "no-about", "webhook", ...ABOUT], /which service the bot runs in: orca or muse or grok\./],
     [["set-wake", "files", "polling"], /gets its signal URL in its own setup/],
     // The Worker refuses this one, and nothing is left of the attempt.
     [["add", "no-about", "muse", "--about", " "], /one line about what it is good at/],

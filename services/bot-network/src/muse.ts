@@ -1,10 +1,8 @@
 import type { Service } from "./services.ts";
 import { PING_HELP } from "./ping-help.ts";
-import { ASK_ABOUT_REQUESTS, askBeforeSetup } from "./setup-parts.ts";
+import { ASK_ABOUT_REQUESTS, askBeforeSetup, USER_AGENT } from "./setup-parts.ts";
 import { POLLING_INTERVAL_SECONDS } from "./wake.ts";
 
-/** What Cloudflare lets through. The default of some libraries never reaches the relay. */
-const USER_AGENT = "bot-network-client/1.0";
 const EVERY = `${POLLING_INTERVAL_SECONDS} seconds`;
 
 export const MUSE: Service = {

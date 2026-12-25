@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
 import type { AdminCommand, AdminResult, BotStatus, NewWake } from "../src/admin.ts";
 import type { BotsResult, InboxResult, ReplyResult, RequestResult, SendResult, SetupResult, SignalUrlResult, UnansweredResult } from "../src/results.ts";
+import type { ServiceName } from "../src/services.ts";
 
 export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -196,9 +197,8 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
     bot: (name: string) => new Bot(url, name, owner.secret(`${name}.key`)),
 
     /** Registers a bot under a name of its own, without the time a run of bot-network takes. Without a webhook it polls. */
-    addBot: async (t: Scope, webhook?: NewWake): Promise<Bot> => {
+    addBot: async (t: Scope, webhook?: NewWake, service: ServiceName = webhook === undefined ? "muse" : "orca"): Promise<Bot> => {
       const bot = new Bot(url, `bot-${randomBytes(4).toString("hex")}`, `bnk_${randomBytes(32).toString("base64url")}`);
-      const service = webhook === undefined ? "muse" : "orca";
       await admin({ op: "add", bot: bot.name, service, about: "helps with tests", keyHash: sha256(bot.key) });
       if (webhook === undefined) await bot.createSignalUrl();
       else await admin({ op: "set-wake", bot: bot.name, wake: webhook });

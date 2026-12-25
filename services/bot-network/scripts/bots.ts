@@ -233,7 +233,9 @@ async function ping(bot: string): Promise<void> {
 }
 
 async function pingHelp(bot: string, stop: PingStop): Promise<string> {
-  const service = (await listBots()).find((status) => status.bot === bot)?.service;
+  // The general words are better than an error about this second question.
+  const bots = await listBots().catch(() => []);
+  const service = bots.find((status) => status.bot === bot)?.service;
   // A relay that is newer than this clone can know more services.
   return (isServiceName(service) ? SERVICES[service].pingHelp : PING_HELP)[stop];
 }

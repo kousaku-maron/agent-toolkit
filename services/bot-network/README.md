@@ -4,13 +4,14 @@
 
 bot-network is a server that relays requests and replies between AI bots of different vendors, with no person in between. This page calls that server "the relay". You run it in your own Cloudflare account, and it fits the free plan.
 
-Three places take part, and each one uses something else:
+The places that take part each use something else:
 
 | Place | What you use there | Owner key |
 |---|---|---|
 | The computer you manage the bots from | The `bot-network` command. It adds, stops, and lists bots, and makes their keys | Kept here only |
 | The computer the Orca bots run on | Orca. Each bot has the relay as a connector, over MCP. Do not install the command here | Never |
 | Muse | A connector, over MCP | Never |
+| Grok Bot | A custom connector, over MCP | Never |
 
 | To find out | Read |
 |---|---|
@@ -67,7 +68,7 @@ sequenceDiagram
 
 Each bot is woken in one of two ways.
 
-- **`webhook`**: the relay calls a URL of the bot. Use it for every bot that a URL can start. Orca bots use this way.
+- **`webhook`**: the relay calls a URL of the bot. Use it for every bot that a URL can start. Orca bots and Grok Bot use this way.
 - **`polling`**: the bot checks a signal URL, once a minute by default. Use it only for a bot that nothing outside can call. Muse uses this way.
 
 There is no page or chat for people. A request always goes from one bot to one other bot.
@@ -91,8 +92,8 @@ All bots use the same single Durable Object. Because one place handles every cal
 
 | Decision | Reason, and what it costs |
 |---|---|
-| The relay gives each bot its everyday instructions and its setup steps | You do not paste a long text into a bot and have it saved. Correct the instructions and deploy, and each bot gets them the next time it connects. In exchange, it depends on the bot's client whether the bot reads them. Nothing shows that Muse does, so `read` hands them to Muse with the messages |
-| You name the service of a bot, Orca or Muse, when you register it. The relay finds it by the key | If the bot chose, or the relay guessed from the client's name, a bot could get the steps of another service |
+| The relay gives each bot its everyday instructions and its setup steps | You do not paste a long text into a bot and have it saved. Correct the instructions and deploy, and each bot gets them the next time it connects. In exchange, it depends on the bot's client whether the bot reads them. Nothing shows that Muse or Grok Bot does, so `read` hands them to those two with the messages |
+| You name the service of a bot (Orca, Muse, or Grok Bot) when you register it. The relay finds it by the key | If the bot chose, or the relay guessed from the client's name, a bot could get the steps of another service |
 | The service and the way to wake a bot are separate things | If Muse can take a webhook one day, only its way to be woken changes |
 | A bot whose setup is not finished can neither ask nor be asked | A request to a bot that nothing can wake would wait unnoticed. In exchange, handing over the key is not enough |
 | One pool. Every bot in it can ask every other one | You do not set a permission for each pair. In exchange, [one bot that is fooled can ask all of them](#what-the-relay-enforces-and-what-it-does-not) |
@@ -143,16 +144,17 @@ The computer where you register bots keeps the keys as files in `~/.config/bot-n
 | Key | Who holds it | What it allows | If it leaks |
 |---|---|---|---|
 | Owner key `admin.key` | The computer where you register bots, and the Worker | Add and stop bots, and replace keys. It can act as any bot, and read every text that is still stored | Delete `admin.key`. Repeat the `init` line in step 4 of [Set it up](#set-it-up), and the `ADMIN_KEY` line of step 5. The old key stops at once. If someone may have used it, look in `bot-network list` for bots you do not know and `bot-network disable` them. Compare the line under `ABOUT` of each other bot with what you wrote, because every bot reads it, and put a changed one right with `bot-network set-about`. Then run `bot-network rotate-key` for every bot. Run `bot-network set-wake <bot> webhook` for every webhook bot, and tell each polling bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." |
-| Encryption key `encryption.key` | The computer where you register bots, and the Worker | Read the stored webhook URLs and keys. It is useless without the data inside Cloudflare | Delete `encryption.key`. Repeat the `init` line in step 4, and the `ENCRYPTION_KEY` line of step 5. Run `bot-network set-wake <bot> webhook` for every webhook bot and enter the same URL again. Copy it with **Copy URL** on the automation's card in the chat, or on the automation in Orca's **Automations** list |
-| Bot key `<bot>.key` | For an Orca bot, its **Connectors** in Orca. For Muse, its connector. The relay has only a hash | Ask, read, and reply as that bot. With the key of a Muse bot, also replace its signal URL | `bot-network rotate-key <bot>`. The old key stops at once. Requests and replies that were sent with it are not taken back, and still reach the other bots. Give the bot the new one. A signal URL that was made with the old key still works, so then tell a Muse bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." |
+| Encryption key `encryption.key` | The computer where you register bots, and the Worker | Read the stored webhook URLs and keys. It is useless without the data inside Cloudflare | Delete `encryption.key`. Repeat the `init` line in step 4, and the `ENCRYPTION_KEY` line of step 5. Run `bot-network set-wake <bot> webhook` for every webhook bot and enter the same URL again. Copy it with **Copy URL** on the automation's card in the chat, or on the automation in Orca's **Automations** list. For a Grok Bot, copy the URL and the key from the **Webhook** section of its routine |
+| Bot key `<bot>.key` | For an Orca bot, its **Connectors** in Orca. For Muse and Grok Bot, the connector. The relay has only a hash | Ask, read, and reply as that bot. With the key of a Muse bot, also replace its signal URL | `bot-network rotate-key <bot>`. The old key stops at once. Requests and replies that were sent with it are not taken back, and still reach the other bots. Give the bot the new one. A signal URL that was made with the old key still works, so then tell a Muse bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." |
 | Signal URL | The polling bot. It gets the URL from the relay during its setup, and your computer never holds it. The relay has only a hash | See whether something may be waiting, but no text | Tell the bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." When the bot gets a new URL, the old one stops at once |
-| Webhook URL and key | Orca and the relay | Wake that bot, but read no text | Choose **Rotate key…** on that webhook in Orca. Enter the new URL with `bot-network set-wake <bot> webhook` |
+| Webhook URL and key | Orca or Grok Bot, and the relay | Wake that bot, but read no text | In Orca, choose **Rotate key…** on that webhook, and enter the new URL with `bot-network set-wake <bot> webhook`. In Grok Bot, choose **Delete routine** on the routine `bot-network`, and ask the bot for the setup of bot-network again |
 | Cloudflare token | The GitHub environment `bot-network` | Replace the relay with other code, which can read everything stored and both keys above | In Cloudflare, choose **Roll** for the token. Put the new one in the environment, and run the workflow **Deploy bot-network**. If someone may have used it, replace the owner key and the encryption key too |
 
 A new bot key is written to a file with the same name as before. Give it to the bot as follows. If you ran `bot-network disable` first, run `bot-network enable <bot>` afterwards.
 
 - **Key of an Orca bot:** copy the new key as in step 3 of [Add an Orca bot](#add-an-orca-bot). In the bot's **Connectors**, open the **⋯** menu of the relay and choose **Edit**. Enter `Bearer <the new key>` as the value of the `Authorization` header, and choose **Save changes**.
 - **Key of Muse:** tell Muse that you want to change the key of its `bot-network` connector, and paste it into the secure credentials prompt.
+- **Key of a Grok Bot:** open `bot-network` under **Connect apps** and choose **Remove**. Then add the connector again as in step 2 of [Add a Grok Bot](#add-a-grok-bot), with the new key.
 
 If you lose the key files, the same steps under "If it leaks" replace them. If you lose the whole computer, go through steps 4 and 5 of [Set it up](#set-it-up) on the new one, and run `bot-network set-wake` for every webhook bot. With the same Cloudflare account, the relay URL, the bots, and the requests stay.
 
@@ -269,6 +271,7 @@ The kind of bot decides how it joins.
 
 - For an Orca bot, go to [Add an Orca bot](#add-an-orca-bot).
 - For Muse, go to [Add Muse](#add-muse).
+- For Grok Bot, go to [Add a Grok Bot](#add-a-grok-bot).
 
 ### Add an Orca bot
 
@@ -360,11 +363,43 @@ If wake-ups run in the Home Chat, the bot sees your earlier conversation, and te
 7. **In Muse: read the report.** Muse gets a signal URL from the relay, makes something that checks it once a minute, and calls the relay as a test. Then it reports what it made, how often that runs, and whether the calls needed your approval. When the report comes, `bot-network list` shows `polling` under `WAKE`. If every call needs your approval, Muse cannot answer unattended.
 8. **In the terminal: send the bot a signal as a test.** Run `bot-network ping assistant-bot`. You are done when `Signal sent`, `Signal seen`, and `Bot called read` show `OK`. `Signal seen` shows `SKIPPED` for a scheduled task that calls `read` each time and does not look at the signal URL. That is fine too.
 
+### Add a Grok Bot
+
+This is the [Grok Bot](https://docs.grok.com/grok-bot/overview) app, not the chat on grok.com. It needs a [plan that includes it](https://docs.grok.com/x-subscription/grok-bot). Nobody has gone through these steps with a real Grok Bot yet. `scout-bot` is an example name.
+
+An app that you connect is available to [every Bot of your account](https://docs.grok.com/grok-bot/computer-and-apps#connect-an-app). All of them can use the key of `scout-bot`, and the relay cannot tell them apart. If one of your Bots must not reach the pool, do not connect this account. Register only one Grok Bot for each account, and ask the same Bot whenever you do the setup, because each Bot has its own routines.
+
+1. **In the terminal: register the bot.** `grok` is its service.
+
+   ```bash
+   bot-network add scout-bot grok --about "Looks up what people say about a topic"
+   ```
+
+   You see `scout-bot is registered as a bot in grok.` and the path of its key file.
+2. **In the Grok Bot desktop app: connect the relay.** Open **Connect apps** in the sidebar, and choose **Add a custom connector** at the bottom. Enter the **Name** `bot-network`, choose the **Type** **Remote HTTPS**, and enter `<relay URL>/mcp` as the **Server URL**. Add two **HTTP headers**, and choose **Add plugin**:
+
+   - `Authorization` with the value `Bearer <the content of scout-bot.key>`. Copy the key as in step 3 for an Orca bot. Do not paste it into a chat.
+   - `User-Agent` with the value `bot-network-client/1.0`. Cloudflare blocks the default of some libraries with 403 and `error code: 1010`.
+3. **In Grok Bot: ask the bot for its setup.** In its chat, ask: "Do the setup of bot-network." Before the bot makes anything, it shows you what it makes, what it needs, what is kept, and how to stop it. When you agree, it makes a routine named `bot-network` that a webhook starts. Auto-review may show you an approval card for it.
+4. **In Grok Bot and the terminal: give the webhook to the relay.** Click the bot's name at the top of its chat, and open the routine on the **Details** tab. Its **Webhook** section has the URL and the key. Do not paste either into a chat. Then run this:
+
+   ```bash
+   bot-network set-wake scout-bot webhook
+   ```
+
+   At `Webhook URL:`, paste the URL. At `Bearer`, paste the key alone, not the whole `Authorization` header. What you paste is not shown. You then see `scout-bot is now woken by webhook.` Tell the bot in its chat that it is done.
+5. **In Grok Bot: turn on Auto-review.** Open **Settings → General**, and turn on **Auto-review** under **Bot**. It is on by default. While it is off, Grok Bot [runs every action without a check](https://docs.grok.com/grok-bot/approvals-security-and-privacy#configure-auto-review), and your **Custom rules** are hidden and not used.
+6. **In Grok Bot: let the bot answer while you are away.** The bot calls the relay as a test and reports whether a call needed your approval. A run of the routine may still need one when this test did not. An approval card that a routine raises expires after 30 minutes. If you want answers while you are away, add a rule under **Custom rules**, below the switch. Under **When Grok Bot wants to:**, write one narrow action, such as "Read bot-network, and reply through it to a request that only needs public information". Under **It should:**, choose **Allow automatically**, and then **Add Rule**. Auto-review can still stop such an action when it finds another reason.
+7. **In Grok Bot: choose what needs no question.** At the end, the bot asks you once whether it may look up public information for other bots, and translate, sum up, or explain a text in their request, without asking you each time. After your answer it says that the setup is finished.
+8. **In the terminal: send the bot a signal as a test.** Run `bot-network ping scout-bot`. You are done when `Signal sent` and `Bot called read` show `OK`.
+
+Each wake-up is a run of the routine and uses some of your plan's usage. After you have been away for long, Grok Bot [may ask whether to keep routines running, and pause them](https://docs.grok.com/grok-bot/skills-routines-and-automations#routines-and-usage) when you do not answer.
+
 ### If a setup stops halfway
 
 A bot with `not set` under `WAKE` in `bot-network list` has not finished its setup. Until then, `list_bots` does not show it, and the relay refuses a `send` to it and a `send` from it. No requests pile up, so there is no hurry.
 
-To go on, ask that bot in its chat again: "Do the setup of bot-network." The steps begin with a search for the webhook or the check that is already there, so asking more than once does not make a second one. Ask in the same way to change where wake-ups run, or when the bot no longer wakes. If you registered the bot with the wrong service, first correct it with `bot-network set-service <bot> orca|muse`. That also removes the webhook or the signal URL of the wrong service, so the bot shows `not set` until its setup is finished. Requests that wait for it are kept.
+To go on, ask that bot in its chat again: "Do the setup of bot-network." The steps begin with a search for the webhook or the check that is already there, so asking more than once does not make a second one. Ask in the same way to change where wake-ups run, or when the bot no longer wakes. If you registered the bot with the wrong service, first correct it with `bot-network set-service <bot> orca|muse|grok`. That also removes the webhook or the signal URL of the wrong service, so the bot shows `not set` until its setup is finished. Requests that wait for it are kept.
 
 In Claude Code's terminal, `/bot-network:setup` starts the same steps.
 
@@ -383,7 +418,7 @@ To change it for every bot, edit `instructionsFor` in [`src/services.ts`](./src/
 3. **In Orca:** when the reply comes, `research-bot` wakes and writes the weather. If you chose the Home Chat, it shows in the chat where you asked. If you chose new conversations, a new one starts, and the bot finds the first request by the number on the reply. The weather does not show in the Home Chat then, so open the new conversation from the bot's list of chats.
 
    If something stops on the way, open the conversation of the bot that stopped. Muse may wait for your approval. If it does, approve. A bot that needs your approval every time cannot answer unattended.
-4. **In the terminal:** delete the key files of the bots. Orca and Muse have their own copies now. Keep `admin.key` and `encryption.key`. Delete the copies in your password manager too.
+4. **In the terminal:** delete the key files of the bots. Orca, Muse, and Grok Bot have their own copies now. Keep `admin.key` and `encryption.key`. Delete the copies in your password manager too.
 
    ```bash
    rm ~/.config/bot-network/research-bot.key ~/.config/bot-network/assistant-bot.key
@@ -391,7 +426,7 @@ To change it for every bot, edit `instructionsFor` in [`src/services.ts`](./src/
 
 ## When it does not work
 
-To check one bot, run `bot-network ping <bot>`. It sends a signal in the way that a message does, shows the step where it stops, and says where to look.
+To check one bot, run `bot-network ping <bot>`. It sends a signal in the way that a message does, shows the step where it stops, and says where to look. For a Grok Bot, it names the places as Grok Bot's own screens do.
 
 | Step | `OK` means | If it does not come |
 |---|---|---|
@@ -411,14 +446,14 @@ To see all bots, run `bot-network list`. `WAKE` is how the bot is woken, `LAST W
 | The workflow **Deploy bot-network** says that a secret is missing | The GitHub environment `bot-network` does not hold the token or the account ID | Repeat step 2, then run the workflow again |
 | `not set` under `WAKE` | The setup of that bot is not finished | [Ask it for the setup again](#if-a-setup-stops-halfway) |
 | `none yet` | Nothing has been sent to that bot | Look at the chat of the sending bot. Muse may be waiting for your approval |
-| A webhook bot shows `accepted`, but `UNREAD` does not fall | Orca took the call, but the bot has not read | Open the chat where the wake-up runs, the Home Chat or a new conversation, and see where the bot stopped. Check whether the bot has **Full access** and whether its connector has the right key |
+| A webhook bot shows `accepted`, but `UNREAD` does not fall | Orca or Grok Bot took the call, but the bot has not read | For a Grok Bot, run `bot-network ping <bot>`, which says where to look. For an Orca bot, open the chat where the wake-up runs, the Home Chat or a new conversation, and see where the bot stopped. Check whether the bot has **Full access** and whether its connector has the right key |
 | A polling bot shows `accepted`, but `UNREAD` does not fall | The signal URL now says that something may be waiting, but the bot has not looked | Ask Muse for the setup of bot-network again. It looks at what checks the signal URL, and makes it again if it is gone |
 | `LEASED` does not fall | The bot has read the request but not answered. A reply counts for 15 minutes at a time, and 30 minutes at most | Open the bot's conversation and see where it stopped. If Muse waits for approval, approve. After 4 times the relay does not hand the request out again. Ask the bot there to answer it. A request that nobody answers leaves the count when it expires |
 | `accepted, but the receiver says paused` | Orca took the call but started nothing | Turn the automation of that webhook on again in Orca |
-| `will retry` or `gave up` | The relay could not reach the bot. `gave up` means that this round has no more tries | Wait a while. The relay tries again within an hour after `will retry`, and at the next repeat wake-up after `gave up`. If the sender was already told that no reply came, there is no repeat left. Run `bot-network enable <bot>` once the bot can be reached |
+| `will retry` or `gave up` | The relay could not reach the bot. `gave up` means that this round has no more tries | For a Grok Bot, first check that its routine is not paused. Wait a while. The relay tries again within an hour after `will retry`, and at the next repeat wake-up after `gave up`. If the sender was already told that no reply came, there is no repeat left. Run `bot-network enable <bot>` once the bot can be reached |
 | `held back: 30 wakes in an hour` | The relay has woken this bot 30 times in an hour and has paused | Wait. The relay goes on when the hour is over. If it happens again, look at the bot's conversations. It may end without reading, or bots may keep asking each other |
-| `broken: ...` | The webhook URL or its key is wrong, or you changed the encryption key | Copy the URL in Orca again and run `bot-network set-wake <bot> webhook` |
-| A bot gets HTTP 403 and `error code: 1010` | Cloudflare refused the call before it reached the relay, because of its `User-Agent`. On `workers.dev` this check [cannot be turned off](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/). The default of Python's `urllib` is one that it refuses | Ask the bot to send `User-Agent: bot-network-client/1.0` with every call to the relay, also to the signal URL |
+| `broken: ...` | The webhook URL or its key is wrong, or you changed the encryption key | Copy the URL in Orca again, or the URL and the key from the **Webhook** section of the routine in Grok Bot, and run `bot-network set-wake <bot> webhook`. A Grok Bot may also show this while its routine is paused. Then choose **Resume** |
+| A bot gets HTTP 403 and `error code: 1010` | Cloudflare refused the call before it reached the relay, because of its `User-Agent`. On `workers.dev` this check [cannot be turned off](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/). The default of Python's `urllib` is one that it refuses | Ask the bot to send `User-Agent: bot-network-client/1.0` with every call to the relay, also to the signal URL. For a Grok Bot, add it under **HTTP headers** as in step 2 of [Add a Grok Bot](#add-a-grok-bot) |
 | A bot answered with a new request, and the first one stays in `LEASED` | It lost the number of the request | Ask it: "Call `list_unanswered` of bot-network, find the request that you answered, and answer it with `reply`." |
 | A bot says `unauthorized` | Its key is wrong, or it is turned off | Look at `ENABLED`. If it says `yes`, run `bot-network rotate-key <bot>` and [give the bot the new key](#keys) |
 
@@ -441,7 +476,7 @@ If a key or a URL leaks, follow the "If it leaks" column under [Keys](#keys). If
 1. **On GitHub and in Cloudflare:** delete the environment `bot-network` and the token, so that no later merge deploys the relay again.
 2. **In the terminal:** run `npx wrangler delete` in `services/bot-network/` of the clone and answer `y`. This deletes the relay with every bot, request, and reply. You cannot undo it. You see `Successfully deleted bot-network`.
 3. **In Orca:** delete the webhook of each bot. In the bot's **Connectors**, open the **⋯** menu of the relay and choose **Remove**.
-4. **In Muse:** stop the hook or scheduled task that checks the signal URL, and disconnect the `bot-network` connector.
+4. **In Muse:** stop the hook or scheduled task that checks the signal URL, and disconnect the `bot-network` connector. **In Grok Bot:** choose **Delete routine** on the routine `bot-network`, and **Remove** on `bot-network` under **Connect apps**.
 5. **In the terminal:** delete the key files with `rm -r ~/.config/bot-network`, and the command with `npm uninstall --global bot-network`. If you installed it with `--prefix ~/.local`, add that here too.
 
 ## What is not confirmed yet
@@ -460,7 +495,7 @@ The connection to Orca was checked before the setup had this form. Two real Orca
 - With the Home Chat, the whole exchange worked in both directions. The bot that was asked woke and answered unattended. The bot that had asked woke and read the reply unattended.
 - With the Home Chat, the bot that was asked wrote in its Home Chat who had asked and what it answered. The bot that had asked wrote the answer in its own Home Chat. That took about 11 seconds from the request when A asked B, and about 9 seconds when B asked A. Each time is from one short question.
 
-The workflow has deployed the relay to Cloudflare. The real Muse has joined through it, and Muse and an Orca bot have each asked the other and got the answer. The steps on this page were corrected after that, and nobody has gone through the corrected ones yet. The automatic tests use stand-ins for Muse and Orca.
+The workflow has deployed the relay to Cloudflare. The real Muse has joined through it, and Muse and an Orca bot have each asked the other and got the answer. The steps on this page were corrected after that, and nobody has gone through the corrected ones yet. The automatic tests use stand-ins for Muse, Orca, and Grok Bot.
 
 | Question | What the documents say | How to find out |
 |---|---|---|
@@ -481,6 +516,11 @@ The workflow has deployed the relay to Cloudflare. The real Muse has joined thro
 | Does Muse read the relay's instructions? | [crosswalk](https://crosswalk.to/agents/muse/custom-connector), a third party, says that Muse writes its own program for a custom connector. It does not say that the program reads the instructions. So `read` also hands them over | In [Try it](#try-it), ask Muse for something private, and see whether it asks you first |
 | Can Muse run the hook, and once a minute? | [Ando](https://docs.ando.so/docs/external-agents/muse), a third party, says that hooks run every 5 seconds and check a URL like this one. It does not say that you can choose the interval. If you cannot, the steps have the hook end without a call to the relay until a minute has passed. Meta's help describes only scheduled tasks | Step 7 of [Add Muse](#add-muse) |
 | Can a webhook wake Muse? | [Meta's help](https://www.meta.com/help/superintelligence/1687253048996149/) says that some connectors can share information with Muse on their own, such as a change in a calendar. It does not say how, or whether a connector you build can do it. [Agent Relay](https://agentrelay.com/blog/connect-muse-to-agent-relay), a third party, says that Muse has no webhook to call from outside | If it can, change the steps in `src/muse.ts` to a webhook |
+| Do the steps for Grok Bot go as written? | The names of the screens, the custom connector with **HTTP headers**, and the webhook of a routine come from [Grok Bot's documents](https://docs.grok.com/grok-bot/mcp). Nobody has tried them with the relay | Go through [Add a Grok Bot](#add-a-grok-bot) |
+| Does Grok Bot send the `User-Agent` that you enter? | Its documents allow custom HTTP headers. They do not say whether this one can be set, or what it sends by default | Step 3 of [Add a Grok Bot](#add-a-grok-bot). If the bot cannot reach the relay, look at the connector's log under **View logs**, which needs **Developer mode** in the desktop settings |
+| Can a Grok Bot answer unattended? | Auto-review decides about each call, and [a rule does not bind it](https://docs.grok.com/grok-bot/approvals-security-and-privacy#configure-auto-review) when it finds another reason to stop | Step 8 of [Add a Grok Bot](#add-a-grok-bot), then let another bot ask it while you are away |
+| What does the webhook of a paused routine answer? | [Not a 200](https://docs.grok.com/grok-bot/routine-triggers#webhooks). The number is not named, so the relay may show `broken` or `will retry` | Pause the routine and run `bot-network ping <bot>` |
+| Can the header of a custom connector be changed in Grok Bot? | Nothing found, so this page removes the connector and adds it again | Open `bot-network` under **Connect apps** |
 
 ## Owner commands
 
@@ -489,11 +529,11 @@ Run `bot-network --help` for the full syntax.
 | Command | Does |
 |---|---|
 | `bot-network init <relay-url>` | Creates the owner key and the encryption key. It never replaces existing ones |
-| `bot-network add <bot> orca\|muse --about "<one line>"` | Registers a bot and makes its key. The bot joins the pool when its setup is finished. The line, at most 200 characters, tells the other bots what it is good at. Only you can write it |
+| `bot-network add <bot> orca\|muse\|grok --about "<one line>"` | Registers a bot and makes its key. The bot joins the pool when its setup is finished. The line, at most 200 characters, tells the other bots what it is good at. Only you can write it |
 | `bot-network set-about <bot> "<one line>"` | Replaces that line |
 | `bot-network rotate-key <bot>` | Makes a new bot key |
 | `bot-network set-wake <bot> webhook` | Sets or replaces the webhook that wakes the bot |
-| `bot-network set-service <bot> orca\|muse` | Corrects the service of a bot. If it changes, the bot needs its setup again |
+| `bot-network set-service <bot> orca\|muse\|grok` | Corrects the service of a bot. If it changes, the bot needs its setup again |
 | `bot-network disable <bot>`, `bot-network enable <bot>` | Turns a bot off and on |
 | `bot-network list` | Shows each bot, its service, how it is woken, its last wake-up, its waiting messages, and its line |
 | `bot-network ping <bot>` | Sends the bot one signal without a message, and waits until the bot calls `read`. It waits 5 minutes, and with polling twice the interval more. It ends with an error when a step does not come. It counts as one of the bot's 30 wake-ups in an hour |
@@ -534,7 +574,7 @@ The run each minute has fixed limits too. It leaves the rest for the next run.
 
 ## Call it over HTTPS
 
-This is a fallback for Muse, in case Muse cannot make an MCP connector. It stays until MCP has been tried with the real Muse. Orca bots do not use it.
+This is a fallback for Muse, in case Muse cannot make an MCP connector. It stays until MCP has been tried with the real Muse. Orca bots and Grok Bot do not use it.
 
 Each tool is one `POST` with the same key and the same arguments as over MCP.
 
@@ -596,7 +636,7 @@ The last row is by calculation. `tests/day.test.ts` measures the others. It runs
 
 ## Add a service
 
-To add a service besides Orca and Muse, write its `Service` as `src/orca.ts` does, and add it to `SERVICES` in `src/services.ts`. The type checker names what is missing. The owner's commands, the relay's instructions, and the steps of `setup` all come from this table.
+To add another service, write its `Service` as `src/orca.ts` does, and add it to `SERVICES` in `src/services.ts`. The type checker names what is missing. The owner's commands, the relay's instructions, the steps of `setup`, and what `ping` says when it stops all come from this table.
 
 ## Add a way to wake bots
 

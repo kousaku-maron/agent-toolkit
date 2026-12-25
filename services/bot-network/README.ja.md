@@ -4,13 +4,14 @@
 
 bot-network は、別々の会社の AI Bot どうしの頼み事と返事を、人を挟まずに中継するサーバーです。このページでは、このサーバーを「中継」と呼びます。自分の Cloudflare アカウントに置き、無料枠で動きます。
 
-使う場所は3つあり、それぞれで使うものが違います。
+使う場所ごとに、使うものが違います。
 
 | 場所 | そこで使うもの | オーナーのキー |
 |---|---|---|
 | オーナーが Bot を管理する PC | `bot-network` コマンド。Bot の登録、停止、一覧と、キーの発行をする | ここだけに置く |
 | Orca の Bot が動く PC | Orca。各 Bot に、中継をコネクタとして足す（MCP）。コマンドは入れない | 置かない |
 | Muse | コネクタ。MCP でつなぐ | 置かない |
+| Grok Bot | カスタムコネクタ。MCP でつなぐ | 置かない |
 
 | 知りたいこと | 読む節 |
 |---|---|
@@ -67,7 +68,7 @@ sequenceDiagram
 
 合図の届け方は、Bot ごとに2つのうちのどちらかです。
 
-- **`webhook`** では、中継が Bot の URL を呼びます。URL で起こせる Bot は、いつもこちらにします。Orca の Bot はこちらです。
+- **`webhook`** では、中継が Bot の URL を呼びます。URL で起こせる Bot は、いつもこちらにします。Orca の Bot と Grok Bot はこちらです。
 - **`polling`** では、Bot が確認用 URL を定期的に見に来ます。外から呼べない Bot にだけ使います。間隔は、標準で1分です。Muse はこちらです。
 
 人が使う画面やチャットはありません。1つの依頼は、いつも1つの Bot から別の1つの Bot に送ります。
@@ -91,8 +92,8 @@ sequenceDiagram
 
 | 判断 | 理由と、引き換えになること |
 |---|---|
-| ふだんの指示と準備の手順は、中継が Bot に渡す | 長い指示文を Bot に貼って保存させなくてよい。指示を直してデプロイすれば、どの Bot にも、次につないだときから届く。その代わり、指示を読むかどうかは Bot のクライアントしだいになる。読むと確かめられていない Muse には、`read` の結果にも同じ指示を付ける |
-| Bot のサービス（Orca か Muse か）は、登録のときにオーナーが決める。中継はキーでサービスを見分ける | Bot に選ばせたり、クライアントの名前から推測したりすると、別のサービスの手順を渡すことがある |
+| ふだんの指示と準備の手順は、中継が Bot に渡す | 長い指示文を Bot に貼って保存させなくてよい。指示を直してデプロイすれば、どの Bot にも、次につないだときから届く。その代わり、指示を読むかどうかは Bot のクライアントしだいになる。読むと確かめられていない Muse と Grok Bot には、`read` の結果にも同じ指示を付ける |
+| Bot のサービス（Orca、Muse、Grok Bot のどれか）は、登録のときにオーナーが決める。中継はキーでサービスを見分ける | Bot に選ばせたり、クライアントの名前から推測したりすると、別のサービスの手順を渡すことがある |
 | サービスと起こし方は、別のものとして扱う | Muse が webhook を受けられるようになったら、起こし方だけを変えられる |
 | 準備が終わっていない Bot は、頼むことも頼まれることもできない | 起こせない Bot に届いた依頼は、誰も気づかないまま残る。その代わり、キーを渡しただけでは使えない |
 | プール型にする。入れた Bot は全員が互いに頼める | 組ごとに許可を設定する手間がない。その代わり、[1つの Bot がだまされると全員に頼める](#中継が守ること守らないこと) |
@@ -143,16 +144,17 @@ sequenceDiagram
 | キー | 持つのは | できること | 漏れたら |
 |---|---|---|---|
 | オーナーのキー `admin.key` | 登録を行う PC と Worker | Bot の登録と停止、キーの作り直し。どの Bot にもなりすませ、保存中の本文をすべて読める | `admin.key` を消し、[使い始める](#使い始める)の手順4の `init` の行と、手順5の `ADMIN_KEY` の行をやり直す。前のキーはすぐ使えなくなる。使われたかもしれなければ、`bot-network list` で知らない Bot を探して `bot-network disable` する。ほかの Bot の `ABOUT` は、すべての Bot が読む文なので、自分で書いたものと見比べ、変わっていれば `bot-network set-about` で戻す。そのあと、すべての Bot で `bot-network rotate-key` を実行する。webhook の Bot では `bot-network set-wake <bot> webhook` も実行し、polling の Bot には、そのチャットで「確認用 URL が漏れた。bot-network の setup をもう一度して」と頼む |
-| 暗号化のキー `encryption.key` | 登録を行う PC と Worker | 保存した webhook の URL とキーを読む。Cloudflare の中のデータがなければ、何もできない | `encryption.key` を消し、手順4の `init` の行と、手順5の `ENCRYPTION_KEY` の行をやり直す。webhook の Bot すべてで `bot-network set-wake <bot> webhook` を実行し、同じ URL を入れ直す。URL は、チャットに出た Automation のカードか、Orca の **Automations** の一覧から開いた Automation の **Copy URL** でコピーする |
-| Bot のキー `<bot>.key` | Orca の Bot なら Orca の **Connectors**、Muse ならコネクタ。中継はハッシュだけ | その Bot として、頼む、読む、返す。Muse の Bot なら、確認用 URL の作り直しも | `bot-network rotate-key <bot>`。前のキーはすぐ使えなくなる。そのキーで送られた依頼と返事は取り消せず、相手の Bot に届く。新しいキーを Bot に渡す。前のキーで作られた確認用 URL は使えるままなので、Muse の Bot には、続けてチャットで「確認用 URL が漏れた。bot-network の setup をもう一度して」と頼む |
+| 暗号化のキー `encryption.key` | 登録を行う PC と Worker | 保存した webhook の URL とキーを読む。Cloudflare の中のデータがなければ、何もできない | `encryption.key` を消し、手順4の `init` の行と、手順5の `ENCRYPTION_KEY` の行をやり直す。webhook の Bot すべてで `bot-network set-wake <bot> webhook` を実行し、同じ URL を入れ直す。URL は、チャットに出た Automation のカードか、Orca の **Automations** の一覧から開いた Automation の **Copy URL** でコピーする。Grok Bot では、routine の **Webhook** の欄から URL とキーをコピーする |
+| Bot のキー `<bot>.key` | Orca の Bot なら Orca の **Connectors**、Muse と Grok Bot ならコネクタ。中継はハッシュだけ | その Bot として、頼む、読む、返す。Muse の Bot なら、確認用 URL の作り直しも | `bot-network rotate-key <bot>`。前のキーはすぐ使えなくなる。そのキーで送られた依頼と返事は取り消せず、相手の Bot に届く。新しいキーを Bot に渡す。前のキーで作られた確認用 URL は使えるままなので、Muse の Bot には、続けてチャットで「確認用 URL が漏れた。bot-network の setup をもう一度して」と頼む |
 | 確認用 URL | polling の Bot。準備のときに中継から直接受け取り、オーナーの PC は通らない。中継はハッシュだけ | 新着がありそうかを見る。本文は読めない | Bot のチャットで「確認用 URL が漏れたので、bot-network の setup をやり直して」と頼む。Bot が新しい URL を受け取ると、前の URL はすぐ使えなくなる |
-| webhook の URL とキー | Orca と中継 | その Bot を起こす。本文は読めない | Orca で、その webhook の **Rotate key…** を選んで作り直す。`bot-network set-wake <bot> webhook` で新しい URL を入れる |
+| webhook の URL とキー | Orca か Grok Bot と、中継 | その Bot を起こす。本文は読めない | Orca では、その webhook の **Rotate key…** を選んで作り直し、`bot-network set-wake <bot> webhook` で新しい URL を入れる。Grok Bot では、routine `bot-network` の **Delete routine** を選び、Bot にもう一度 bot-network の setup を頼む |
 | Cloudflare のトークン | GitHub の Environment `bot-network` | 中継を別のコードに置き換える。そのコードは、保存したものと、上の2つのキーをすべて読める | Cloudflare で、そのトークンの **Roll** を選ぶ。新しいトークンを Environment に入れ、workflow **Deploy bot-network** を動かす。使われたかもしれなければ、オーナーのキーと暗号化のキーも作り直す |
 
 作り直した Bot のキーは、前と同じ名前のファイルに出ます。次のように Bot に渡します。先に `bot-network disable` で止めていたら、`bot-network enable <bot>` で戻します。
 
 - **Orca の Bot のキー:** [Orca の Bot を入れる](#orca-の-bot-を入れる)の手順3と同じように、新しいキーをコピーします。Bot の **Connectors** で中継の **⋯** メニューから **Edit** を選び、`Authorization` ヘッダーの値に `Bearer <新しいキー>` を入れ、**Save changes** を押します。
 - **Muse のキー:** 「`bot-network` のコネクタのキーを替えたい」と頼み、安全な入力欄に貼ります。
+- **Grok Bot のキー:** **Connect apps** で `bot-network` を開き、**Remove** を選びます。次に、[Grok Bot を入れる](#grok-bot-を入れる)の手順2と同じように、新しいキーでコネクタを足し直します。
 
 キーのファイルをなくしたときも、表の「漏れたら」と同じ手順で作り直せます。PC ごとなくしたときは、新しい PC で[使い始める](#使い始める)の手順4と5を行い、webhook の Bot すべてで `bot-network set-wake` を実行します。同じ Cloudflare アカウントなら、中継の URL、Bot の登録、依頼はそのまま残ります。
 
@@ -269,6 +271,7 @@ GitHub で、マージした PR を開いて **Revert** を押し、できた PR
 
 - Orca の Bot は、[Orca の Bot を入れる](#orca-の-bot-を入れる)に進みます。
 - Muse は、[Muse を入れる](#muse-を入れる)に進みます。
+- Grok Bot は、[Grok Bot を入れる](#grok-bot-を入れる)に進みます。
 
 ### Orca の Bot を入れる
 
@@ -360,11 +363,43 @@ Home Chat で合図を受けると、Bot にそれまでの会話が見え、ほ
 7. **Muse: 報告を読みます。** Muse は、中継から確認用 URL を受け取り、1分ごとに見に行く仕組みを作り、中継を試しに呼びます。そのあと、作った仕組みと間隔、承認が要ったかを報告します。報告が来ると、`bot-network list` の `WAKE` は `polling` になっています。毎回承認が要るなら、Muse は無人で返事ができません。
 8. **端末: Bot に合図を送って試します。** `bot-network ping assistant-bot` を実行します。`Signal sent`、`Signal seen`、`Bot called read` が `OK` なら終わりです。確認用 URL を見ずに毎回 `read` を呼ぶ定期タスクでは、`Signal seen` が `SKIPPED` と出ます。それでも問題ありません。
 
+### Grok Bot を入れる
+
+grok.com のチャットではなく、[Grok Bot](https://docs.grok.com/grok-bot/overview) のアプリです。[使えるプラン](https://docs.grok.com/x-subscription/grok-bot)が要ります。この手順は、まだ誰も本物の Grok Bot で通していません。`scout-bot` は例の名前です。
+
+つないだアプリは、[同じアカウントのすべての Bot](https://docs.grok.com/grok-bot/computer-and-apps#connect-an-app) から使えます。どの Bot も `scout-bot` のキーを使え、中継には見分けがつきません。プールに入れたくない Bot が同じアカウントにいるなら、つなぎません。登録する Grok Bot は、1つのアカウントに1つだけにします。routine は Bot ごとに分かれているので、準備はいつも同じ Bot に頼みます。
+
+1. **端末: Bot を登録します。** `grok` はサービスの種類です。
+
+   ```bash
+   bot-network add scout-bot grok --about "話題についての世の中の声を調べる"
+   ```
+
+   `scout-bot is registered as a bot in grok.` と、キーのファイルの場所が出れば成功です。
+2. **Grok Bot のデスクトップアプリ: 中継をつなぎます。** サイドバーの **Connect apps** を開き、一番下の **Add a custom connector** を選びます。**Name** に `bot-network` と入れ、**Type** は **Remote HTTPS** を選び、**Server URL** に `<中継の URL>/mcp` を入れます。**HTTP headers** に次の2つを足し、**Add plugin** を選びます。
+
+   - `Authorization`。値は `Bearer <scout-bot.key の中身>`。キーのコピーのしかたは、Orca の Bot の手順3と同じです。チャットには貼りません。
+   - `User-Agent`。値は `bot-network-client/1.0`。一部のライブラリの標準の値は、Cloudflare が 403 の `error code: 1010` で止めるためです。
+3. **Grok Bot: 準備を頼みます。** その Bot のチャットで「bot-network の setup をして」と頼みます。Bot は、何かを作る前に、作るもの、必要な権限、保存するもの、止め方を見せます。よいと答えると、webhook で始まる `bot-network` という routine を作ります。このとき、Auto-review が承認カードを出すことがあります。
+4. **Grok Bot と端末: webhook を中継に渡します。** チャットの上にある Bot の名前を押し、**Details** のタブで routine を開きます。**Webhook** の欄に URL とキーがあります。どちらもチャットには貼りません。続けて、次を実行します。
+
+   ```bash
+   bot-network set-wake scout-bot webhook
+   ```
+
+   `Webhook URL:` には URL を貼ります。`Bearer` には、`Authorization` ヘッダーの全体ではなく、キーだけを貼ります。貼った文字は見えません。`scout-bot is now woken by webhook.` と出たら、終わったことを Bot のチャットで伝えます。
+5. **Grok Bot: Auto-review をオンにします。** **Settings → General** を開き、**Bot** の下の **Auto-review** をオンにします。はじめからオンになっています。オフの間、Grok Bot は[どの動作も確認なしで実行し](https://docs.grok.com/grok-bot/approvals-security-and-privacy#configure-auto-review)、**Custom rules** は隠れて使われません。
+6. **Grok Bot: 留守中も返事ができるようにします。** Bot は中継を試しに呼び、承認が要ったかを報告します。このとき承認が要らなくても、routine の実行では要ることがあります。routine が出した承認カードは、30分で期限が切れます。留守中も返事をさせたいなら、スイッチの下の **Custom rules** にルールを足します。**When Grok Bot wants to:** に、「bot-network を読み、公開情報だけで答えられる依頼に返事をする」のような狭い動作を1つ書きます。**It should:** で **Allow automatically** を選び、**Add Rule** を押します。ルールに合う動作でも、Auto-review がほかの理由で止めることはあります。
+7. **Grok Bot: 確認を省く範囲を選びます。** 最後に Bot は、ほかの Bot に頼まれたとき、公開情報の調べものと、渡された文章の翻訳・要約・説明を、毎回は確認せずにしてよいかを一度だけ聞きます。答えると、準備が終わったと言います。
+8. **端末: Bot に合図を送って試します。** `bot-network ping scout-bot` を実行します。`Signal sent` と `Bot called read` が `OK` なら終わりです。
+
+合図のたびに routine が1回動き、プランの使用量を使います。長く留守にすると、Grok Bot は [routine を続けるかを聞き、答えがなければ止めることがあります](https://docs.grok.com/grok-bot/skills-routines-and-automations#routines-and-usage)。
+
 ### 準備が途中で止まったら
 
 `bot-network list` の `WAKE` が `not set` の Bot は、準備が終わっていません。そのあいだは `list_bots` に出ず、その Bot あての `send` も、その Bot からの `send` も断られます。たまっている依頼はないので、急いで直す必要はありません。
 
-続けるには、その Bot のチャットで、もう一度「bot-network の setup をして」と頼みます。手順は、すでにある webhook や確認の仕組みを探すところから始まるので、何度頼んでも増えません。合図を受ける場所を変えたいときや、Bot が起きなくなったときも、同じように頼みます。サービスの種類を間違えて登録したときは、先に `bot-network set-service <bot> orca|muse` で直します。間違えた種類の webhook や確認用 URL も消えるので、準備が終わるまで `not set` と出ます。届いている依頼は残ります。
+続けるには、その Bot のチャットで、もう一度「bot-network の setup をして」と頼みます。手順は、すでにある webhook や確認の仕組みを探すところから始まるので、何度頼んでも増えません。合図を受ける場所を変えたいときや、Bot が起きなくなったときも、同じように頼みます。サービスの種類を間違えて登録したときは、先に `bot-network set-service <bot> orca|muse|grok` で直します。間違えた種類の webhook や確認用 URL も消えるので、準備が終わるまで `not set` と出ます。届いている依頼は残ります。
 
 Claude Code の端末では、`/bot-network:setup` でも同じ手順が始まります。
 
@@ -383,7 +418,7 @@ Claude Code の端末では、`/bot-network:setup` でも同じ手順が始ま�
 3. **Orca の画面:** 返事が来ると、`research-bot` が起きて天気を書きます。Home Chat を選んだなら、頼んだチャットに出ます。新しい会話を選んだなら、新しい会話が始まり、Bot は返事に付いた番号から元の依頼を読み直します。このとき天気は Home Chat には出ないので、Bot のチャットの一覧から新しい会話を開きます。
 
    途中で止まったら、止まっている Bot の会話を開きます。Muse が承認を待っていれば、承認します。毎回承認が要る Bot は、無人では返事ができません。
-4. **端末:** Bot のキーのファイルを消します。Orca と Muse は、もう自分の分を持っています。`admin.key` と `encryption.key` は残します。パスワード管理ソフトに入れた分も消します。
+4. **端末:** Bot のキーのファイルを消します。Orca、Muse、Grok Bot は、もう自分の分を持っています。`admin.key` と `encryption.key` は残します。パスワード管理ソフトに入れた分も消します。
 
    ```bash
    rm ~/.config/bot-network/research-bot.key ~/.config/bot-network/assistant-bot.key
@@ -391,7 +426,7 @@ Claude Code の端末では、`/bot-network:setup` でも同じ手順が始ま�
 
 ## うまくいかないとき
 
-1つの Bot を調べるには、`bot-network ping <bot>` を実行します。メッセージが来たときと同じように合図を送り、どの段階で止まったかと、どこを見るかを出します。
+1つの Bot を調べるには、`bot-network ping <bot>` を実行します。メッセージが来たときと同じように合図を送り、どの段階で止まったかと、どこを見るかを出します。Grok Bot なら、見る場所を Grok Bot の画面の言葉で出します。
 
 | 段階 | `OK` の意味 | `OK` にならないとき |
 |---|---|---|
@@ -411,14 +446,14 @@ ping を送ったときにもう動いていた Bot が `read` を呼んでも�
 | workflow **Deploy bot-network** が、secret がないと言う | GitHub の Environment `bot-network` に、トークンかアカウント ID がない | 手順2をやり直し、workflow をもう一度動かす |
 | `WAKE` が `not set` | その Bot の準備が終わっていない | [もう一度 setup を頼む](#準備が途中で止まったら) |
 | `none yet` | その Bot あてのものがまだない | 送る側の Bot のチャットを見る。Muse なら、送る前に承認を待っていないか確かめる |
-| webhook の Bot が `accepted` で、`UNREAD` が減らない | Orca は受け取ったが、Bot が読んでいない | 合図を受けるチャット（Home Chat か新しい会話）を開き、Bot がどこで止まったかを見る。**Full access** になっているか、コネクタのキーが合っているかを確かめる |
+| webhook の Bot が `accepted` で、`UNREAD` が減らない | Orca か Grok Bot は受け取ったが、Bot が読んでいない | Grok Bot なら、`bot-network ping <bot>` を実行すると、見る場所が出る。Orca の Bot なら、合図を受けるチャット（Home Chat か新しい会話）を開き、Bot がどこで止まったかを見る。**Full access** になっているか、コネクタのキーが合っているかを確かめる |
 | polling の Bot が `accepted` で、`UNREAD` が減らない | 確認用 URL の答えは「新着あり」に変わったが、Bot が見に来ていない | Muse に、もう一度 bot-network の setup を頼む。確認用 URL を見る仕組みを調べ、なければ作り直す |
 | `LEASED` が減らない | Bot が読んだが、返事をしていない。受け取った返事が数に入るのは、1回15分、長くて合計30分 | その Bot の会話を開き、どこで止まったかを見る。Muse が承認を待っていれば承認する。4回渡した依頼は、もう渡さない。その会話で、返事をするよう頼む。誰も答えない依頼は、期限が切れると数から消える |
 | `accepted, but the receiver says paused` | Orca は受け取ったが、何も始めなかった | Orca で、その webhook の Automation を再開する |
-| `will retry` か `gave up` | 相手につながらなかった。`gave up` は、この回の再試行を使い切ったという意味 | しばらく待つ。`will retry` は長くても1時間のうちに、`gave up` は次の起こし直しで、また試す。返事がないことを送り主に知らせたあとは、起こし直しは残っていない。つながるようになってから `bot-network enable <bot>` を実行する |
+| `will retry` か `gave up` | 相手につながらなかった。`gave up` は、この回の再試行を使い切ったという意味 | Grok Bot なら、まず routine が止まっていないかを見る。しばらく待つ。`will retry` は長くても1時間のうちに、`gave up` は次の起こし直しで、また試す。返事がないことを送り主に知らせたあとは、起こし直しは残っていない。つながるようになってから `bot-network enable <bot>` を実行する |
 | `held back: 30 wakes in an hour` | その Bot を1時間に30回起こしたので、合図を止めている | 待てば、1時間の区切りで送る。続くなら、Bot が読まずに終わっていないか、頼み合いが続いていないか、会話を見る |
-| `broken: ...` | webhook の URL かキーが違うか、暗号化のキーを変えた | Orca で URL をコピーし直し、`bot-network set-wake <bot> webhook` を実行する |
-| Bot の呼び出しが HTTP 403 と `error code: 1010` になる | 中継に届く前に、Cloudflare が `User-Agent` を見て断った。`workers.dev` では、この検査を[オフにできない](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)。Python の `urllib` の標準の値は断られる | 確認用 URL も含め、中継へのすべての呼び出しに `User-Agent: bot-network-client/1.0` を付けるよう、Bot に頼む |
+| `broken: ...` | webhook の URL かキーが違うか、暗号化のキーを変えた | Orca の URL か、Grok Bot の routine の **Webhook** の欄にある URL とキーをコピーし直し、`bot-network set-wake <bot> webhook` を実行する。Grok Bot では、routine が止まっている（Paused）ときにも出ることがある。そのときは **Resume** を選ぶ |
+| Bot の呼び出しが HTTP 403 と `error code: 1010` になる | 中継に届く前に、Cloudflare が `User-Agent` を見て断った。`workers.dev` では、この検査を[オフにできない](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)。Python の `urllib` の標準の値は断られる | 確認用 URL も含め、中継へのすべての呼び出しに `User-Agent: bot-network-client/1.0` を付けるよう、Bot に頼む。Grok Bot なら、[Grok Bot を入れる](#grok-bot-を入れる)の手順2のように **HTTP headers** に足す |
 | Bot が新しい依頼で答え、元の依頼が `LEASED` に残る | 依頼の番号をなくした | 「bot-network の `list_unanswered` を呼んで、答えた依頼を探し、`reply` で答えて」と Bot に頼む |
 | Bot が `unauthorized` と言う | キーが違うか、Bot が止まっている | `ENABLED` を見る。`yes` なら `bot-network rotate-key <bot>` で作り直し、[新しいキーを渡す](#キーの種類) |
 
@@ -441,7 +476,7 @@ bot-network disable <bot>
 1. **GitHub と Cloudflare の画面:** Environment `bot-network` とトークンを消します。あとのマージで、中継がまたデプロイされるのを防ぎます。
 2. **端末:** clone の `services/bot-network/` で `npx wrangler delete` を実行し、確認に `y` と答えます。中継と、すべての Bot の登録、依頼、返事が消えます。元には戻せません。`Successfully deleted bot-network` と出れば成功です。
 3. **Orca の画面:** 各 Bot の webhook を消します。Bot の **Connectors** で、中継の **⋯** メニューから **Remove** を選びます。
-4. **Muse:** 確認用 URL を見る hook か予定タスクを止め、`bot-network` のコネクタを切ります。
+4. **Muse:** 確認用 URL を見る hook か予定タスクを止め、`bot-network` のコネクタを切ります。**Grok Bot:** routine `bot-network` の **Delete routine** と、**Connect apps** にある `bot-network` の **Remove** を選びます。
 5. **端末:** `rm -r ~/.config/bot-network` でキーのファイルを、`npm uninstall --global bot-network` でコマンドを消します。`--prefix ~/.local` を付けて入れたなら、ここにも付けます。
 
 ## まだ確かめていないこと
@@ -460,7 +495,7 @@ bot-network disable <bot>
 - Home Chat で受けると、どちらの向きの頼み事も最後まで通った。頼まれた側は無人で起きて答え、頼んだ側は無人で起きて返事を読んだ。
 - Home Chat で受けると、頼まれた側は、誰に頼まれて何と返したかを自分の Home Chat に書いた。頼んだ側は、答えを自分の Home Chat に書いた。頼んでからそこに答えが出るまで、A から B は約11秒、B から A は約9秒だった。どちらも短い質問1件の結果。
 
-Cloudflare へのデプロイは、workflow で済んでいます。本物の Muse もこの中継につながり、Muse と Orca の Bot が、どちらの向きにも頼んで答えを受け取りました。このページの手順は、そのあとで直しました。直した手順は、まだ誰も通していません。自動のテストは、Muse と Orca の代役で行っています。
+Cloudflare へのデプロイは、workflow で済んでいます。本物の Muse もこの中継につながり、Muse と Orca の Bot が、どちらの向きにも頼んで答えを受け取りました。このページの手順は、そのあとで直しました。直した手順は、まだ誰も通していません。自動のテストは、Muse、Orca、Grok Bot の代役で行っています。
 
 | 疑問 | 資料に書いてあること | 確かめ方 |
 |---|---|---|
@@ -481,6 +516,11 @@ Cloudflare へのデプロイは、workflow で済んでいます。本物の Mu
 | Muse は、中継の指示を読むか | 第三者の [crosswalk](https://crosswalk.to/agents/muse/custom-connector) によると、Muse は自作のコネクタのためのプログラムを自分で書きます。指示を読むとは書かれていません。そのため、`read` の結果にも指示を付けています | [動くか試す](#動くか試す)で、Muse への頼み事に私的な情報を求め、オーナーに確認するか見る |
 | Muse は hook を動かせるか。1分ごとにできるか | 第三者の [Ando](https://docs.ando.so/docs/external-agents/muse) は、hook が5秒ごとに動き、このような URL を確認すると書いています。間隔を選べるとは書いていません。選べなければ、前に見てから1分たつまで中継を呼ばずに終わるよう、手順に書いています。Meta のヘルプにあるのは予定タスクだけです | [Muse を入れる](#muse-を入れる)の手順7 |
 | Muse を webhook で起こせるか | [Meta のヘルプ](https://www.meta.com/help/superintelligence/1687253048996149/)には、コネクタの一部は Muse に自分から情報を伝えられるとあります。例はカレンダーの変更で、仕組みと、自作のコネクタで使えるかは書かれていません。第三者の [Agent Relay](https://agentrelay.com/blog/connect-muse-to-agent-relay) は、Muse には外から呼べる webhook がないと書いています | 使えると分かったら、`src/muse.ts` の手順を webhook に変える |
+| Grok Bot の手順はこのとおり進むか | 画面の名前、**HTTP headers** を付けるカスタムコネクタ、routine の webhook は、[Grok Bot の文書](https://docs.grok.com/grok-bot/mcp)で確かめました。中継とつないで試した人は、まだいません | [Grok Bot を入れる](#grok-bot-を入れる)を進める |
+| Grok Bot は、入れた `User-Agent` を送るか | 文書では、自分で決めた HTTP ヘッダーを使えます。`User-Agent` を変えられるか、標準で何を送るかは書かれていません | [Grok Bot を入れる](#grok-bot-を入れる)の手順3。Bot が中継につながらなければ、デスクトップの設定で **Developer mode** をオンにし、**View logs** でコネクタの記録を見る |
+| Grok Bot は、無人で返事ができるか | 呼び出しごとに Auto-review が決めます。ほかに止める理由を見つけると、[ルールがあっても止めます](https://docs.grok.com/grok-bot/approvals-security-and-privacy#configure-auto-review) | [Grok Bot を入れる](#grok-bot-を入れる)の手順8のあと、留守中に別の Bot から頼む |
+| 止めた（Paused）routine の webhook は、何を返すか | [200 以外](https://docs.grok.com/grok-bot/routine-triggers#webhooks)です。番号は書かれていないので、`broken` と `will retry` のどちらになるかは分かりません | routine を止めて、`bot-network ping <bot>` を実行する |
+| Grok Bot で、カスタムコネクタのヘッダーをあとから変えられるか | 見つかりませんでした。そのため、このページではコネクタを消して足し直します | **Connect apps** で `bot-network` を開く |
 
 ## オーナーのコマンド
 
@@ -489,11 +529,11 @@ Cloudflare へのデプロイは、workflow で済んでいます。本物の Mu
 | コマンド | すること |
 |---|---|
 | `bot-network init <中継の URL>` | オーナーのキーと暗号化のキーを作る。あるものは置き換えない |
-| `bot-network add <bot> orca\|muse --about "<一言>"` | Bot を登録し、キーを作る。準備が終わるとプールに入る。一言は200文字までで、得意なことをほかの Bot に伝える。書けるのはオーナーだけ |
+| `bot-network add <bot> orca\|muse\|grok --about "<一言>"` | Bot を登録し、キーを作る。準備が終わるとプールに入る。一言は200文字までで、得意なことをほかの Bot に伝える。書けるのはオーナーだけ |
 | `bot-network set-about <bot> "<一言>"` | その一言を書き換える |
 | `bot-network rotate-key <bot>` | Bot のキーを作り直す |
 | `bot-network set-wake <bot> webhook` | Bot を起こす webhook を登録する、置き換える |
-| `bot-network set-service <bot> orca\|muse` | 間違えて登録したサービスの種類を直す。種類が変わると、準備をやり直す |
+| `bot-network set-service <bot> orca\|muse\|grok` | 間違えて登録したサービスの種類を直す。種類が変わると、準備をやり直す |
 | `bot-network disable <bot>`、`bot-network enable <bot>` | Bot を無効にする、戻す |
 | `bot-network list` | Bot ごとに、サービス、起こし方、最後に起こした結果、待っているメッセージ、一言を出す |
 | `bot-network ping <bot>` | メッセージなしで合図を1回送り、Bot が `read` を呼ぶまで待つ。待つのは5分で、polling なら確認の間隔の2倍を足す。来ない段階があれば、エラーで終わる。1時間30回の合図の上限に、1回として数える |
@@ -534,7 +574,7 @@ Cloudflare へのデプロイは、workflow で済んでいます。本物の Mu
 
 ## HTTPS で呼ぶ
 
-Muse が MCP のコネクタを作れないときの予備です。本物の Muse で MCP を試すまで残します。Orca の Bot は使いません。
+Muse が MCP のコネクタを作れないときの予備です。本物の Muse で MCP を試すまで残します。Orca の Bot と Grok Bot は使いません。
 
 どの道具も、MCP と同じキーと同じ引数の `POST` 1回で呼べます。
 
@@ -596,7 +636,7 @@ curl -sS <relay-url>/v1/read \
 
 ## サービスを足す
 
-Orca と Muse のほかのサービスを足すには、`src/orca.ts` のように、そのサービスの `Service` を1つ書き、`src/services.ts` の `SERVICES` に足します。型の検査が、書き足りないものを示します。登録のコマンド、中継が渡す指示、`setup` の手順は、この表から決まります。
+ほかのサービスを足すには、`src/orca.ts` のように、そのサービスの `Service` を1つ書き、`src/services.ts` の `SERVICES` に足します。型の検査が、書き足りないものを示します。登録のコマンド、中継が渡す指示、`setup` の手順、`ping` が止まったときの案内は、この表から決まります。
 
 ## 起こし方を足す
 
