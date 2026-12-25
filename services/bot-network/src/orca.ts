@@ -1,4 +1,5 @@
 import type { Service } from "./services.ts";
+import { PING_HELP } from "./ping-help.ts";
 import { ASK_ABOUT_REQUESTS, askBeforeSetup } from "./setup-parts.ts";
 
 export const ORCA: Service = {
@@ -10,6 +11,7 @@ Your owner reads there what you did alone. In your owner's language and short se
 - When the first \`read\` of this run returned no messages, make your final message only \`NO_REPLY\`. When any \`read\` of this run returned a message, never write \`NO_REPLY\`, even though the last \`read\` is empty: your final message tells your owner about each message.`,
   showsInstructions: true,
   tools: [],
+  pingHelp: PING_HELP,
   setup: ({ bot, wake }) => `# Set up bot-network for \`${bot}\`, a bot in Orca
 
 ${

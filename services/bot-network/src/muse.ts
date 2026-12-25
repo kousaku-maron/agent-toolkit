@@ -1,4 +1,5 @@
 import type { Service } from "./services.ts";
+import { PING_HELP } from "./ping-help.ts";
 import { ASK_ABOUT_REQUESTS, askBeforeSetup } from "./setup-parts.ts";
 import { POLLING_INTERVAL_SECONDS } from "./wake.ts";
 
@@ -11,6 +12,7 @@ export const MUSE: Service = {
   // Muse writes a client of its own for a custom connector, and nothing says that it reads the server's instructions.
   showsInstructions: false,
   tools: ["create_signal_url"],
+  pingHelp: PING_HELP,
   setup: ({ bot, wake, origin, httpsCalls }) => `# Set up bot-network for \`${bot}\`, a bot in Muse
 
 ${

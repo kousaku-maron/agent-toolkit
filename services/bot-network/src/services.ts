@@ -1,5 +1,6 @@
 import { MUSE } from "./muse.ts";
 import { ORCA } from "./orca.ts";
+import type { PingHelp } from "./ping-help.ts";
 import { BEFORE_SEND, httpsCalls, SERVICE_TOOLS, TOOLS, type ServiceTool, type Tool } from "./tools.ts";
 import type { WakeMode } from "./wake.ts";
 
@@ -22,6 +23,8 @@ export type Service = {
   showsInstructions: boolean;
   /** The tools that only the setup of this service needs. */
   tools: readonly ServiceTool[];
+  /** Names the places to look in as the product's own screens do. */
+  pingHelp: PingHelp;
   setup: (facts: SetupFacts) => string;
 };
 
