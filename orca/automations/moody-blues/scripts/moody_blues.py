@@ -403,11 +403,11 @@ def parse_crazy_diamond_outlook(raw, home, problems):
     """The path of crazy-diamond's outlook.json, or None when it is not set."""
     if raw is None:
         return None
-    if (not isinstance(raw, str) or not raw.strip() or "\x00" in raw or os.path.isabs(raw)
-            or ".." in re.split(r"[/\\]", raw)):
+    path = raw.strip() if isinstance(raw, str) else ""
+    if not path or "\x00" in path or os.path.isabs(path) or ".." in re.split(r"[/\\]", path):
         problems.append(f"crazy_diamond_outlook: must be a path relative to the bot home without '..', not {raw!r}")
         return None
-    return os.path.join(home, raw)
+    return os.path.join(home, path)
 
 
 def parse_config(data, home):

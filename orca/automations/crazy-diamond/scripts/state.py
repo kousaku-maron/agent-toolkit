@@ -768,7 +768,8 @@ def main(argv):
         with outlook.recording(home, state):
             return release(state, *target)
     if cmd == "finish" and not args:
-        crazy_diamond.remove(state.processing)
+        with outlook.recording(home, state):
+            crazy_diamond.remove(state.processing)
         return 0
     if cmd == "ack-stop" and not args:
         return ack_stop(state)

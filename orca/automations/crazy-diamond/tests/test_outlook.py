@@ -66,6 +66,13 @@ class EveryCommandWritesItsAnswer(OutlookCase):
         self.state_py("done", key(1), "--run", run, "--head-sha", "sha1")
         self.assertIsNone(self.work())
 
+    def test_finish_drops_what_was_not_routed(self):
+        self.set_prs(pr_node(1, **CONFLICT), pr_node(2))
+        self.precheck()
+        self.state_py("claim")
+        self.state_py("finish")
+        self.assertIsNone(self.work())
+
     def test_hold_and_release(self):
         self.queue(1)
         self.state_py("hold", REPO, "1", "--for", "1h")

@@ -222,8 +222,9 @@ class ConfigTests(unittest.TestCase):
         for good in ("state/crazy-diamond/outlook.json", "state/crazy..diamond/outlook.json"):
             cfg = self.parse({"repositories": [REPO], "crazy_diamond_outlook": good})
             self.assertEqual(cfg.crazy_diamond_outlook, os.path.join(self.tmp.name, good))
-        for bad in ("", "  ", "/srv/outlook.json", "../outlook.json", "state/../../outlook.json", "state\\..\\x", "a\0b",
-                    ["state/outlook.json"], {"path": "x"}, 7, True):
+        self.assertEqual(self.parse({"repositories": [REPO], "crazy_diamond_outlook": f" {good} "}), cfg)
+        for bad in ("", "  ", "/srv/outlook.json", "../outlook.json", " ../outlook.json",
+                    "state/../../outlook.json", "state\\..\\x", "a\0b", ["state/outlook.json"], {"path": "x"}, 7, True):
             with self.subTest(bad=bad), self.assertRaises(moody_blues.ConfigError) as ctx:
                 self.parse({"repositories": [REPO], "crazy_diamond_outlook": bad})
             self.assertEqual(str(ctx.exception), "crazy_diamond_outlook: must be a path relative to the bot home "
