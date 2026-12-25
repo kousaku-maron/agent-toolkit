@@ -58,38 +58,62 @@ test("a run with nothing to do writes no row and reads next to none, also when t
   }
 });
 
-test("a message that no run can handle stops no other, and is tried only once", async (t) => {
+test("a request that a run cannot handle stops no other, stays open, and is closed at its end with a notice", async (t) => {
   const asker = await damaged.addBot(t);
   // Its row is deleted below, so the end of the test must not disable it.
   const gone = await damaged.addBot({ after: () => {} });
   const { orca, bot } = await addWebhookBot(t, damaged);
   const { message_id: poison } = await asker.send(bot);
+  const { message_id: answered } = await asker.send(bot);
   await gone.send(bot);
   for (let request = 0; request < 20; request += 1) await asker.send(bot);
   await damaged.quiet();
   await damaged.sql(`
-    CREATE TRIGGER poison BEFORE UPDATE OF nudges ON messages WHEN NEW.id = '${poison}' BEGIN SELECT RAISE(ABORT, 'poison'); END;
+    CREATE TRIGGER poison BEFORE UPDATE OF nudges ON messages WHEN NEW.id IN ('${poison}', '${answered}') BEGIN SELECT RAISE(ABORT, 'poison'); END;
     DELETE FROM bots WHERE name = '${gone.name}';
   `);
   orca.wakes.length = 0;
   await damaged.advance(15 * MINUTE);
   await damaged.quiet();
   assert.equal(orca.wakes.length, 1);
-  assert.equal((await asker.readRequest(poison)).request.state, "expired");
+  assert.equal((await asker.readRequest(poison)).request.state, "unread");
+  await bot.reply(answered);
 
   await damaged.usage();
   await damaged.advance(MINUTE);
   await damaged.quiet();
-  assert.equal((await damaged.usage()).rowsWritten, 0);
+  assert.equal((await damaged.usage()).rowsWritten, 0, "it is not tried again every minute");
   // The request of the bot that is gone goes the usual way too.
-  for (let quarter = 0; quarter < 4; quarter += 1) await damaged.advance(15 * MINUTE);
-  await damaged.advance(24 * HOUR);
+  for (let quarter = 0; quarter < 8; quarter += 1) await damaged.advance(15 * MINUTE);
+  assert.deepEqual(await outcomesFor(asker, poison), ["no_answer"]);
+
+  // Closing it fails as well, for a while.
+  await damaged.sql(`CREATE TRIGGER untold BEFORE INSERT ON messages WHEN NEW.in_reply_to = '${poison}' BEGIN SELECT RAISE(ABORT, 'untold'); END`);
+  await damaged.advance(22 * HOUR);
   await damaged.quiet();
+  assert.deepEqual(await outcomesFor(asker, poison), []);
+  assert.equal((await bot.refused("reply", { message_id: poison, outcome: "done", text: "late" })).code, "expired");
   await damaged.usage();
   await damaged.advance(MINUTE);
   await damaged.quiet();
-  assert.equal((await damaged.usage()).rowsWritten, 0);
+  assert.equal((await damaged.usage()).rowsWritten, 0, "it is not tried again every minute");
+  await damaged.sql("DROP TRIGGER untold");
+  await damaged.advance(15 * MINUTE);
+  assert.deepEqual(await outcomesFor(asker, poison), ["expired"]);
+  await damaged.sql("DROP TRIGGER poison");
 });
+
+/** The notices about a request that its sender now gets. */
+async function outcomesFor(asker: Bot, request: string): Promise<string[]> {
+  const outcomes: string[] = [];
+  let receipt: string | undefined;
+  for (let more = true; more; ) {
+    const inbox = await asker.read(receipt);
+    for (const message of inbox.messages) if (message.kind === "notice" && message.in_reply_to === request) outcomes.push(message.outcome);
+    ({ more, receipt } = inbox);
+  }
+  return outcomes;
+}
 
 test("a broken bot, or a text that cannot be deleted, keeps no other bot asleep", async (t) => {
   const asker = await damaged.addBot(t);

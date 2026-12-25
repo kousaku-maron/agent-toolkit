@@ -299,8 +299,8 @@ export class Bot {
     return (await this.#call("send", args)) as SendResult;
   }
 
-  async read(): Promise<InboxResult> {
-    return (await this.#call("read", {})) as InboxResult;
+  async read(receipt?: string): Promise<InboxResult> {
+    return (await this.#call("read", receipt === undefined ? {} : { receipt })) as InboxResult;
   }
 
   async readRequest(id: string): Promise<RequestResult> {

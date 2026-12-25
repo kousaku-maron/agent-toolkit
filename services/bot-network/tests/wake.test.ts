@@ -334,6 +334,21 @@ test("a wait of an hour that the receiver asks for uses up no nudge, and a longe
   assert.deepEqual((await museBot.read()).messages, []);
 });
 
+test("a receiver that keeps asking for an hour delays the notice to the sender by an hour at most", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  orca.manual = true;
+  await museBot.send(orcaBot);
+  let toldAfter = 0;
+  for (let quarter = 1; toldAfter === 0 && quarter <= 4 * 24; quarter += 1) {
+    await relay.advance(15 * MINUTE);
+    await until(async () => (await relay.status(orcaBot)).last_wake !== null || orca.wakes.length > 0);
+    for (const { response } of orca.wakes.splice(0)) response.writeHead(503, { "Retry-After": "3600" }).end();
+    await relay.quiet();
+    if ((await museBot.read()).messages[0]?.kind === "notice") toldAfter = quarter * 15;
+  }
+  assert.ok(toldAfter > 60 && toldAfter <= 120, `told after ${toldAfter} minutes`);
+});
+
 test("a call that the receiver took without starting a run says so, and nothing else the receiver sent", async (t) => {
   const { orca, orcaBot, museBot } = await addPair(t, relay);
   orca.manual = true;
