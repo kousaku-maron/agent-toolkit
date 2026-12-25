@@ -6,7 +6,7 @@ export type ReplyOutcome = (typeof REPLY_OUTCOMES)[number];
 
 export type Call =
   | { tool: "send"; to: string; text: string; requestKey: string; conversationId: string | null }
-  | { tool: "read" }
+  | { tool: "read"; receipt: string | null }
   | { tool: "read_request"; messageId: string }
   | { tool: "reply"; messageId: string; outcome: ReplyOutcome; text: string }
   | { tool: "list_bots" }
@@ -113,17 +113,23 @@ export const TOOLS: readonly Tool[] = [
     description:
       "Without arguments, take your unread messages, oldest first. A request stays yours until its answer_before time: answer it with reply before then, or it is handed out again. " +
       "If delivery is above 1, an earlier run took the request and did not answer, so check what it already did before you act. " +
+      "When the answer has a receipt, give it to your next read: it says that the replies and notices reached you. Without it they come once more, so a reply can come twice, and its delivery is then 2. " +
       "With message_id, look up one request you sent or received, with its reply. That changes nothing.",
     inputSchema: {
       type: "object",
       properties: {
         message_id: { type: "string", description: "The message_id of a request. A reply names its request in in_reply_to.", minLength: 1 },
+        receipt: { type: "string", description: "The receipt of your last read. Leave it out when that had none, and with message_id.", minLength: 1 },
       },
       required: [],
       additionalProperties: false,
     },
     annotations: { title: "Read messages from bots", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-  }, ({ message_id }) => (message_id === undefined ? { tool: "read" } : { tool: "read_request", messageId: message_id })),
+  }, ({ message_id, receipt = null }) => {
+    if (message_id === undefined) return { tool: "read", receipt };
+    if (receipt !== null) throw invalid("read takes message_id or receipt, not both. Give the receipt to a read without message_id.");
+    return { tool: "read_request", messageId: message_id };
+  }),
   defineTool({
     name: "reply",
     description: "Answer a request you received. Each request takes one answer, which closes it.",

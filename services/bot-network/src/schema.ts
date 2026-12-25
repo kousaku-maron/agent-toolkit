@@ -8,13 +8,10 @@ UPDATE bots SET service = 'orca' WHERE json_extract(wake, '$.mode') = 'webhook';
 `;
 
 /**
- * The tables as the first version made them. prepareDatabase in src/registry.ts adds the service of a bot, so that a
+ * The bots as the first version stored them. prepareDatabase in src/registry.ts adds the service of a bot, so that a
  * new database and an old one become the same.
- *
- * Every query on `messages` must use one of these indexes: the free plan reads 5M rows a day.
- * SQLite uses a partial index only when the query repeats the index's WHERE terms word for word.
  */
-export const SCHEMA = `
+const BOTS = `
 CREATE TABLE IF NOT EXISTS bots (
   name TEXT PRIMARY KEY,
   about TEXT NOT NULL,
@@ -37,11 +34,11 @@ CREATE TABLE IF NOT EXISTS bots (
   CHECK ((wake_id IS NULL) = (wake_due_at IS NULL)),
   CHECK ((wake_id IS NULL) = (wake_state IS NULL))
 );
+`;
 
--- A pool has few bots, so a run reads them all. An index on wake_due_at would double what each wake writes.
-DROP INDEX IF EXISTS due_wakes;
-
-CREATE TABLE IF NOT EXISTS messages (
+/** What `messages` looks like. The first version did not let a reply or a notice be `leased`. */
+const MESSAGES = `
+CREATE TABLE messages (
   seq INTEGER PRIMARY KEY,
   id TEXT NOT NULL UNIQUE,
   kind TEXT NOT NULL CHECK (kind IN ('request', 'reply', 'notice')),
@@ -65,17 +62,35 @@ CREATE TABLE IF NOT EXISTS messages (
   CHECK ((kind = 'request') = (expires_at IS NOT NULL)),
   CHECK ((kind = 'request') = (in_reply_to IS NULL)),
   CHECK ((kind = 'request') = (outcome IS NULL)),
-  CHECK (CASE kind WHEN 'request' THEN state <> 'read' ELSE state NOT IN ('leased', 'answered') END),
+  CHECK (CASE kind WHEN 'request' THEN state <> 'read' ELSE state <> 'answered' END),
   CHECK (due_at IS NULL OR state IN ('unread', 'leased'))
 );
+`;
 
+export const TABLES = `${BOTS}${MESSAGES.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS")}`;
+
+/** SQLite cannot change a CHECK, so the messages move to a new table once. Dropping the old one drops its indexes. */
+export const MOVE_MESSAGES = `
+ALTER TABLE messages RENAME TO first_messages;
+${MESSAGES}
+INSERT INTO messages SELECT * FROM first_messages;
+DROP TABLE first_messages;
+`;
+
+/**
+ * Every query on `messages` must use one of these indexes: the free plan reads 5M rows a day.
+ * SQLite uses a partial index only when the query repeats the index's WHERE terms word for word.
+ * `waiting` came last, so prepareDatabase in src/registry.ts takes a database without it for one of the first version.
+ */
+export const INDEXES = `
+-- A pool has few bots, so a run reads them all. An index on wake_due_at would double what each wake writes.
+DROP INDEX IF EXISTS due_wakes;
 CREATE UNIQUE INDEX IF NOT EXISTS request_once ON messages (sender, request_key) WHERE kind = 'request';
 CREATE UNIQUE INDEX IF NOT EXISTS reply_once ON messages (in_reply_to) WHERE kind = 'reply';
 CREATE UNIQUE INDEX IF NOT EXISTS notice_once ON messages (in_reply_to, outcome) WHERE kind = 'notice';
 CREATE INDEX IF NOT EXISTS conversation_requests ON messages (conversation_id) WHERE kind = 'request';
 CREATE INDEX IF NOT EXISTS pair_requests ON messages (sender, recipient, created_at) WHERE kind = 'request';
 CREATE INDEX IF NOT EXISTS pool_requests ON messages (created_at) WHERE kind = 'request';
-DROP INDEX IF EXISTS inbox;
 CREATE INDEX IF NOT EXISTS waiting ON messages (recipient, state) WHERE state IN ('unread', 'leased');
 CREATE INDEX IF NOT EXISTS due ON messages (due_at) WHERE due_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS expiring ON messages (expires_at) WHERE kind = 'request' AND state IN ('unread', 'leased');

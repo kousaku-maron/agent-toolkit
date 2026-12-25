@@ -11,10 +11,11 @@ export type InboxMessage = {
   sent_at: string;
 } & (
   | { kind: "request"; answer_before: string; delivery: number; text: string }
-  | { kind: "reply" | "notice"; in_reply_to: string; outcome: string; text: string }
+  | { kind: "reply" | "notice"; in_reply_to: string; outcome: string; delivery: number; text: string }
 );
 /** `rules` holds the everyday instructions, for a bot that may not see them any other way. */
-export type InboxResult = { note: string; rules?: string; messages: InboxMessage[]; more: boolean };
+/** `receipt` is there when `messages` holds replies or notices. The next read takes it as the proof that they arrived. */
+export type InboxResult = { note: string; rules?: string; messages: InboxMessage[]; more: boolean; receipt?: string };
 export type RequestResult = {
   note: string;
   request: {

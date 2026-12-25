@@ -1,7 +1,7 @@
 import type { BotStatus } from "./admin.ts";
 import { RelayError } from "./errors.ts";
 import { hasUnread } from "./ledger.ts";
-import { ADD_SERVICE, SCHEMA } from "./schema.ts";
+import { ADD_SERVICE, INDEXES, MOVE_MESSAGES, TABLES } from "./schema.ts";
 import { randomToken } from "./secrets.ts";
 import type { Bot, ServiceName } from "./services.ts";
 import { MAX_ATTEMPTS, type Wake, type WakeMode } from "./wake.ts";
@@ -19,14 +19,16 @@ const CLAIM_MS = 60_000;
 
 /** Brings the database to what this version works with, whatever version stored it last. */
 export function prepareDatabase(sql: SqlStorage): void {
-  sql.exec(SCHEMA);
-  if (!hasService(sql)) sql.exec(ADD_SERVICE);
+  sql.exec(TABLES);
+  if (!works(sql, "SELECT service FROM bots LIMIT 1")) sql.exec(ADD_SERVICE);
+  if (!works(sql, "SELECT 1 FROM messages INDEXED BY waiting WHERE state IN ('unread', 'leased') AND recipient = ''")) sql.exec(MOVE_MESSAGES);
+  sql.exec(INDEXES);
 }
 
-/** Runs at every start, which can be once a minute, so it reads one row and not the list of columns. */
-function hasService(sql: SqlStorage): boolean {
+/** Runs at every start, which can be once a minute, so it reads one row at most, and not the list of columns or indexes. */
+function works(sql: SqlStorage, query: string): boolean {
   try {
-    sql.exec("SELECT service FROM bots LIMIT 1").toArray();
+    sql.exec(query).toArray();
     return true;
   } catch {
     return false;

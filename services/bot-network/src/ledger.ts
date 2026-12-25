@@ -84,7 +84,7 @@ export function apply(ledger: Ledger, bot: Bot, call: MessageCall, contentHash: 
     case "send":
       return send(ledger, bot, call, contentHash);
     case "read": {
-      const inbox = readInbox(ledger, bot.name);
+      const inbox = readInbox(ledger, bot.name, call.receipt);
       return serviceOf(bot).showsInstructions || inbox.messages.length === 0 ? inbox : { rules: instructionsFor(bot), ...inbox };
     }
     case "read_request":
@@ -231,7 +231,8 @@ function checkPairLimit({ sql, now, limits }: Ledger, a: string, b: string): voi
  */
 const READABLE = `state IN ('unread', 'leased') AND state = 'unread' AND recipient = ? AND (expires_at IS NULL OR expires_at > ?)`;
 
-function readInbox({ sql, now, limits }: Ledger, bot: string): InboxResult {
+function readInbox({ sql, now, limits }: Ledger, bot: string, receipt: string | null): InboxResult {
+  if (receipt !== null) confirm(sql, bot, receipt.split(",", limits.messagesPerRead));
   const rows = sql
     .exec<InboxRow>(
       `SELECT seq, id, kind, conversation_id, sender, in_reply_to, text, outcome, deliveries, expires_at, created_at
@@ -250,16 +251,35 @@ function readInbox({ sql, now, limits }: Ledger, bot: string): InboxResult {
       conversation_id: row.conversation_id,
       sent_at: isoTime(row.created_at),
     };
-    if (row.kind !== "request") {
-      sql.exec("UPDATE messages SET state = 'read', due_at = NULL WHERE seq = ?", row.seq);
-      return { ...common, kind: row.kind, in_reply_to: row.in_reply_to, outcome: row.outcome, text: row.text };
-    }
-    const leaseEnd = Math.min(now + limits.leaseMs, row.expires_at);
+    const leaseEnd = Math.min(now + limits.leaseMs, row.kind === "request" ? row.expires_at : Infinity);
     const delivery = row.deliveries + 1;
     sql.exec("UPDATE messages SET state = 'leased', deliveries = ?, due_at = ? WHERE seq = ?", delivery, leaseEnd, row.seq);
-    return { ...common, kind: "request", answer_before: isoTime(leaseEnd), delivery, text: row.text };
+    return row.kind === "request"
+      ? { ...common, kind: "request", answer_before: isoTime(leaseEnd), delivery, text: row.text }
+      : { ...common, kind: row.kind, in_reply_to: row.in_reply_to, outcome: row.outcome, delivery, text: row.text };
   });
-  return { note: NOTE, messages, more: rows.length > messages.length };
+  const toConfirm = messages.filter(({ kind }) => kind !== "request").map(({ message_id }) => message_id);
+  return {
+    note: NOTE,
+    messages,
+    more: rows.length > messages.length,
+    ...(toConfirm.length === 0 ? {} : { receipt: toConfirm.join(",") }),
+  };
+}
+
+/**
+ * The replies and notices that a bot confirms do not come again, also when their lease has just ended. What it was
+ * never given stays, and so does what belongs to another bot.
+ */
+function confirm(sql: SqlStorage, bot: string, ids: string[]): void {
+  for (const id of ids) {
+    sql.exec(
+      `UPDATE messages SET state = 'read', due_at = NULL
+       WHERE id = ? AND recipient = ? AND kind <> 'request' AND state IN ('unread', 'leased') AND deliveries > 0`,
+      id,
+      bot,
+    );
+  }
 }
 
 /**
@@ -392,7 +412,7 @@ export function sweep(ledger: Ledger, limit: number): void {
   for (const message of due) attempt(ledger, message, () => onDue(ledger, message, waiting.get(message.recipient)));
 
   sql.exec(
-    `UPDATE messages SET text = NULL, purge_at = NULL, due_at = NULL, state = CASE state WHEN 'unread' THEN 'expired' ELSE state END
+    `UPDATE messages SET text = NULL, purge_at = NULL, due_at = NULL, state = CASE WHEN state IN ('unread', 'leased') THEN 'expired' ELSE state END
      WHERE seq IN (SELECT seq FROM messages WHERE purge_at IS NOT NULL AND purge_at <= ? ORDER BY purge_at LIMIT ?)`,
     now,
     limit,
@@ -430,7 +450,11 @@ function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): vo
   const { sql, now, limits } = ledger;
   const delay = nudgeDelay(ledger, message.recipient);
   const freeWait = waitingUntil > now + delay;
-  const spent = message.kind === "request" && message.deliveries >= mostDeliveries(limits);
+  const spent = message.deliveries >= mostDeliveries(message.kind, limits);
+  if (spent && message.kind !== "request") {
+    sql.exec("UPDATE messages SET state = 'read', due_at = NULL WHERE id = ?", message.id);
+    return;
+  }
   if (!spent && (freeWait || message.nudges < limits.maxNudges)) {
     sql.exec(
       "UPDATE messages SET state = 'unread', nudges = nudges + ?, due_at = ? WHERE id = ?",
@@ -459,12 +483,13 @@ function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): vo
 }
 
 /**
- * How often a request is handed out: once for the first wake and once for each nudge. Without this limit, a bot that
- * reads and never answers would get the same request about a hundred times before it expires, and the writes for
- * that go past the free plan.
+ * How often a message is handed out. A request: once for the first wake and once for each nudge. Without this limit,
+ * a bot that reads and never answers would get the same request about a hundred times before it expires, and the
+ * writes for that go past the free plan. A reply or a notice: once more when no receipt came, because the answer of
+ * read can get lost. A bot that never sends a receipt then sees each one twice, and not more often.
  */
-function mostDeliveries({ maxNudges }: Limits): number {
-  return 1 + maxNudges;
+function mostDeliveries(kind: string, { maxNudges }: Limits): number {
+  return kind === "request" ? 1 + maxNudges : 2;
 }
 
 function notifySender(ledger: Ledger, request: SweptRow, reason: NoticeReason, text: string): void {
