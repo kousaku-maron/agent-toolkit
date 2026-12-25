@@ -21,7 +21,9 @@ export const step = (action, from, to) => {
     case "Tick": return "a minute passes";
     case "BaseMoves": return "the base branch moves";
     case "OtherPush": return "someone without a hold pushes to the PR";
-    case "PRead": return "the precheck reads GitHub and writes heads.json";
+    case "PRead": return from.rec.st === "moved" && to.rec.st !== "moved"
+      ? `the precheck reads the new head and ${to.rec.st === "queued" ? "queues the PR again" : "drops its record"}`
+      : "the precheck reads GitHub and writes heads.json";
     case "PWriteSeen": return "the precheck writes seen.json";
     case "PCrash": return "the precheck dies before seen.json";
     case "Claim": return "an agent run claims pending.json";
@@ -31,14 +33,15 @@ export const step = (action, from, to) => {
     case "NextRead": return "state.py next reads the state (no lock)";
     case "Start": return "the agent starts a worker";
     case "Finish": return "the agent run finishes";
-    case "Done": return "a worker reports and its record is deleted";
+    case "Done": return to.rec.st === "moved" ? "a worker reports that the head moved, and its record waits for the precheck"
+      : "a worker reports and its record is deleted";
     case "SessionCrash": return "an agent session dies";
     case "GiveUp": return to.rec.st === "queued" ? "the precheck queues the PR of a lost worker again"
       : "the precheck gives up after too many lost workers";
     case "WorkerStarted": return "the worker runs state.py started";
     case "WorkerCrash": return "the worker dies";
     case "WorkerCheck": return "the worker compares the branch with head_sha";
-    case "WorkerPush": return "the worker pushes";
+    case "WorkerPush": return to.gh.head === from.gh.head ? "the worker's push is rejected" : "the worker pushes";
     case "WorkerSkip": return "the worker finds nothing to do";
     case "Hold": case "HoldCheck": return to.holder.st === "waiting" ? "hold exits 3: a worker is running" : "hold succeeds";
     case "HoldWrite": return "hold writes holds.json (no lock)";
