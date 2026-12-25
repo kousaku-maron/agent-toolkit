@@ -45,6 +45,7 @@ cost_of() {
     # These wait more than they compute, so the cost is the time they take.
     plugins/mstack/tests/test-image-skills.sh) echo 18 1 ;;
     overlays/pstack-out-of-tree/tests/test-opencode-plugin.sh) echo 12 1 ;;
+    dev/test-scan-secrets.sh) echo 18 1 ;;
     dev/check-repo.sh) echo 12 1 ;;
     plugins/mstack/tests/test-add-pr-supplements.sh) echo 10 1 ;;
     *) echo 5 1 ;;
