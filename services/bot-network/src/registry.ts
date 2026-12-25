@@ -259,19 +259,28 @@ export type WakeRecord =
   | { kind: "retry"; result: string; dueAt: number }
   | { kind: "stopped"; result: string };
 
-/** Writes an attempt's result, unless another wake has taken its place since. That one waited for this call to end. */
+/**
+ * Writes an attempt's result, unless another wake has taken its place since. That one waited for this call to end.
+ * An accepted wake is the most frequent result, so one UPDATE writes all of it, with the new signal of a polling bot.
+ */
 export function recordWake(sql: SqlStorage, { bot, wakeId }: DueWake, now: number, record: WakeRecord): void {
   const current = sql.exec("SELECT 1 FROM bots WHERE name = ? AND wake_id = ?", bot, wakeId).toArray().length > 0;
   if (!current) {
     sql.exec("UPDATE bots SET wake_due_at = ? WHERE name = ? AND wake_state = 'waiting' AND wake_attempts = 0 AND wake_due_at > ?", now, bot, now);
   } else if (record.kind === "retry") {
     postponeWake(sql, bot, now, record.result, record.dueAt);
+  } else if (record.kind === "accepted") {
+    sql.exec(
+      `UPDATE bots SET last_wake_result = ?, last_wake_at = ?, last_accepted_at = ?, signal_version = iif(signal_version IS NULL, NULL, ?),
+         wake_id = NULL, wake_state = NULL, wake_due_at = NULL, wake_attempts = 0
+       WHERE name = ?`,
+      record.result,
+      now,
+      now,
+      randomToken(),
+      bot,
+    );
   } else {
-    if (record.kind === "accepted") sql.exec("UPDATE bots SET last_accepted_at = ? WHERE name = ?", now, bot);
     endWake(sql, bot, now, record.result);
   }
-}
-
-export function changeSignal(sql: SqlStorage, { bot, wakeId }: DueWake): void {
-  sql.exec("UPDATE bots SET signal_version = ? WHERE name = ? AND wake_id = ?", randomToken(), bot, wakeId);
 }

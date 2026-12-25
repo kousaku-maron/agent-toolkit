@@ -72,7 +72,8 @@ Most(m) == IF m[2] = "req" THEN 1 + MaxNudges ELSE 2
 NudgeUntil(m) == msg[m].end - (IF m[2] = "req" THEN Expiry ELSE Purge) + (1 + MaxNudges) * (NudgeDelay + Lease)
 \* The order in which the relay writes the messages for one sender, as seq. TwoCrossed has two senders.
 Rank(m) == CASE m[2] = "no_answer" -> 1 [] m[2] = "expired" -> 2 [] OTHER -> 3
-Newer(m) == \E n \in Ids : n[2] # "req" /\ Rcpt(n) = Rcpt(m) /\ msg[n].st = "unread" /\ Rank(n) > Rank(m)
+\* A newer unread message stands in for one that was never handed out.
+StoodInFor(m) == msg[m].del = 0 /\ \E n \in Ids : n[2] # "req" /\ Rcpt(n) = Rcpt(m) /\ msg[n].st = "unread" /\ Rank(n) > Rank(m)
 
 \* requestWake: a waiting wake covers this one, a call under way does not.
 Wake(b) ==
@@ -176,8 +177,8 @@ SweepDue(m) ==
        THEN /\ msg' = [msg EXCEPT ![m] = [@ EXCEPT !.st = "unread", !.nud = IF free THEN @ ELSE @ + 1, !.due = next]]
             /\ Wake(Rcpt(m))
        ELSE IF ~req
-       THEN /\ msg' = [msg EXCEPT ![m] = [@ EXCEPT !.st = "unread", !.due = IF Newer(m) THEN Never ELSE now + Day]]
-            /\ IF Newer(m) THEN UNCHANGED <<wst, att, wdue>> ELSE Wake(Rcpt(m))
+       THEN /\ msg' = [msg EXCEPT ![m] = [@ EXCEPT !.st = "unread", !.due = IF StoodInFor(m) THEN Never ELSE now + Day]]
+            /\ IF StoodInFor(m) THEN UNCHANGED <<wst, att, wdue>> ELSE Wake(Rcpt(m))
        ELSE LET quiet == [msg EXCEPT ![m] = [@ EXCEPT !.st = IF spent THEN "leased" ELSE "unread", !.due = Never]]
                 n == <<m[1], "no_answer">>
             IN IF msg[n].st = "none"

@@ -535,12 +535,12 @@ Know two things about these limits ([Workers](https://developers.cloudflare.com/
 |---|---|---|---|
 | Free plan | 100,000 | 100,000 | 5,000,000 |
 | No requests, only the run each minute | 1,440 (1.4%) | 0 | about 8,640 (0.2%), and 1,440 for each bot |
-| Requests at the limit, and each one answered | about 5,760 (5.8%) | about 21,600 (22%) | about 71,900 (1.4%) |
-| Requests at the limit, every webhook fails, and nobody reads | about 2,160 (2.2%) | about 60,100 (60%) | about 244,000 (4.9%) |
-| Requests at the limit, every webhook fails, and each bot reads every 200 minutes but never answers or confirms | about 3,400 (3.4%) | about 82,200 (82%) | about 308,000 (6.2%) |
+| Requests at the limit, and each one answered | about 5,760 (5.8%) | about 20,200 (20%) | about 70,500 (1.4%) |
+| Requests at the limit, every webhook fails, and nobody reads | about 2,160 (2.2%) | about 60,100 (60%) | about 243,000 (4.9%) |
+| Requests at the limit, and 60 polling bots that each read every 330 minutes but never answer or confirm | about 3,360 (3.4%) | about 90,600 (91%) | about 391,000 (7.8%) |
 | To add for each polling bot that checks once a minute | 1,440 (1.4%) | 0 | 1,440 (0.03%) |
 
-The last row is by calculation. `tests/day.test.ts` measures the others. It runs the relay on a local workerd and moves the clock through a day, a minute at a time. The answered day has 3 bots. The failing days have 30. The one where nobody reads is the second such day in a row, so that expired requests are in it too. The one where bots read is the fourth, with texts deleted after one day instead of 7, so that as many messages end as start. Of all the days tried, it writes the most. With 240 bots it writes about 85,200 rows. A day at the limit has 30 requests an hour for 24 hours. How Cloudflare counts it is not confirmed.
+The last row is by calculation. `tests/day.test.ts` measures the others. It runs the relay on a local workerd and moves the clock through a day, a minute at a time. The answered day has 3 bots. The day of failing webhooks has 30, and it is the second such day in a row, so that expired requests are in it too. The day without answers is the fourth in a row, with texts deleted after one day instead of 7, so that as many messages end as start. Of all the days tried, this kind writes the most, and more bots add little: 240 bots write about 93,300 rows. A day at the limit has 30 requests an hour for 24 hours. How Cloudflare counts it is not confirmed.
 
 **CPU.** The free plan gives a Worker [10 ms of CPU per request](https://developers.cloudflare.com/workers/platform/limits/). A call is likely to fit, except perhaps the first call after a start, and a `read` with the `message_id` of a request when it and its reply are both close to 32 KiB. These are medians on a desktop PC from 2017 (Core i5-8400), in milliseconds of CPU per call.
 

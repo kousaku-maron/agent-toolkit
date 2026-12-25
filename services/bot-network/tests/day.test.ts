@@ -239,23 +239,27 @@ test("a day at the pool's limit fits the free plan when every webhook fails and 
   assert.ok(usage.rowsRead < 5_000_000, `${usage.rowsRead} rows read`);
 });
 
-for (const { name, headers, readEvery, relay } of [
-  // Each bot uses up all nudges and then all deliveries, which writes the most rows of all the days tried.
-  { name: "every webhook fails and each bot reads every 200 minutes but never answers or confirms", headers: {}, readEvery: 200, relay: hoarded },
-  { name: "every webhook asks to wait an hour and nobody reads", headers: { "Retry-After": "3600" }, readEvery: Infinity, relay: putOff },
+const putOffForAnHour = async (t: Scope) => {
+  const { bot, orca } = await addWebhookBot(t, putOff, 503);
+  orca.headers = { "Retry-After": "3600" };
+  return bot;
+};
+for (const { name, relay, count, addBot, readEvery } of [
+  // Each bot uses up all nudges and then all deliveries, which writes the most rows of all the days tried. More bots add little.
+  { name: "60 polling bots read every 330 minutes but never answer or confirm", relay: hoarded, count: 60, addBot: (t: Scope) => hoarded.addBot(t), readEvery: 330 },
+  { name: "every webhook asks to wait an hour and nobody reads", relay: putOff, count: 30, addBot: putOffForAnHour, readEvery: Infinity },
 ]) {
   test(`a day at the pool's limit fits the free plan when ${name}`, async (t) => {
-    const bots = await Promise.all(Array.from({ length: 30 }, () => addWebhookBot(t, relay, 500)));
-    for (const { orca } of bots) orca.headers = headers;
+    const bots = await Promise.all(Array.from({ length: count }, () => addBot(t)));
     let calls = 0;
     const askAndRead = async (minute: number) => {
       if (minute % (HOUR / MINUTE / REQUESTS_PER_HOUR) === 0) {
-        const [asker, next] = [bots[(minute / 2) % 30]?.bot, bots[(minute / 2 + 1) % 30]?.bot];
+        const [asker, next] = [bots[(minute / 2) % count], bots[(minute / 2 + 1) % count]];
         assert.ok(asker && next);
         await asker.send(next);
         calls += 1;
       }
-      for (const [index, { bot }] of bots.entries()) {
+      for (const [index, bot] of bots.entries()) {
         if ((minute + index + 1) % readEvery !== 0) continue;
         for (let more = true; more; calls += 1) ({ more } = await bot.read());
       }
@@ -266,7 +270,7 @@ for (const { name, headers, readEvery, relay } of [
     const usage = await runDay(relay, askAndRead);
     t.diagnostic(`${calls} calls from outside, ${usage.rowsRead} rows read, ${usage.rowsWritten} rows written`);
     assert.deepEqual(usage.invocations, { tick: MINUTES_PER_DAY, call: calls });
-    assert.ok(usage.rowsWritten < 90_000, `${usage.rowsWritten} rows written`);
+    assert.ok(usage.rowsWritten < 100_000, `${usage.rowsWritten} rows written`);
     assert.ok(usage.rowsRead < 5_000_000, `${usage.rowsRead} rows read`);
   });
 }

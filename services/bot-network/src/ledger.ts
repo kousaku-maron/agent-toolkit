@@ -487,11 +487,12 @@ function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): vo
   if (message.kind !== "request") {
     // Nobody else is told about an unread reply or notice, so its recipient is woken until the text is deleted. The
     // newest one does that for all: read hands out the older ones first. A week of them would else use up the free plan.
-    const newer = sql
+    // One that was handed out and not confirmed comes again at once.
+    const stoodInFor = message.deliveries === 0 && sql
       .exec("SELECT 1 FROM messages WHERE state = 'unread' AND recipient = ? AND seq > ? AND kind <> 'request' LIMIT 1", message.recipient, message.seq)
-      .toArray();
-    sql.exec("UPDATE messages SET state = 'unread', due_at = ? WHERE id = ?", newer.length > 0 ? null : now + DAY_MS, message.id);
-    if (newer.length === 0) ledger.wake(message.recipient);
+      .toArray().length > 0;
+    sql.exec("UPDATE messages SET state = 'unread', due_at = ? WHERE id = ?", stoodInFor ? null : now + DAY_MS, message.id);
+    if (!stoodInFor) ledger.wake(message.recipient);
     return;
   }
   // A spent request stays leased without an end: read passes it over, and its recipient can still look it up and answer.

@@ -320,6 +320,18 @@ test("a request that waits unread does not stop the daily wake for an older repl
   assert.equal(orca.wakes.length, 1);
 });
 
+test("old replies whose read got lost come again after the lease, also when a newer one still waits unread", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  for (let exchange = 0; exchange < 6; exchange += 1) await museBot.reply((await orcaBot.send(museBot)).message_id, `answer ${exchange}`);
+  for (let nudge = 0; nudge < 9; nudge += 1) await relay.advance(15 * MINUTE);
+  assert.deepEqual((await orcaBot.read()).messages.length, 5);
+  await relay.quiet();
+  orca.wakes.length = 0;
+  await relay.advance(15 * MINUTE);
+  await orca.nextWake();
+  assert.deepEqual((await orcaBot.read()).messages.map(({ text }) => text), [0, 1, 2, 3, 4].map((exchange) => `answer ${exchange}`));
+});
+
 test("two replies that wait for days share one wake a day, and the older one still comes when only the newer one is confirmed", async (t) => {
   const { orca, orcaBot, museBot } = await addPair(t, relay);
   const [first, second] = [await orcaBot.send(museBot), await orcaBot.send(museBot)];
