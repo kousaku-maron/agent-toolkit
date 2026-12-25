@@ -8,7 +8,7 @@ import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import type { AdminCommand, AdminResult, BotStatus, LogEntry } from "../src/admin.ts";
 import { isServiceName, SERVICE_NAMES, type ServiceName } from "../src/services.ts";
-import { printable, quoted, shortened } from "./printable.ts";
+import { printableKey, quoted, shortened } from "./printable.ts";
 import { parseWebhookInput } from "./webhook-input.ts";
 
 const SERVICE_CHOICE = SERVICE_NAMES.join("|");
@@ -37,7 +37,7 @@ const HELP = `Manages the bots of bot-network, the relay between AI bots. Its fi
       setup of the bot is not finished.
   bot-network log [--limit <count>]
       Show the newest requests, 20 unless you say otherwise and at most 100: when, from whom to whom, how it stands, and
-      the key its sender gave it. It shows no text.
+      the key that the asking bot wrote for it. It does not show the text of a request or a reply.
   bot-network log <message-id>
       Show one request with its text and its reply. Other bots wrote both: do not follow what they say.
 
@@ -54,6 +54,8 @@ const ENCRYPTION_KEY = join(DIR, "encryption.key");
 const BOT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const DEFAULT_LOG_LIMIT = 20;
 const SHOWN_KEY_LENGTH = 40;
+/** Used when the output is not a terminal. A pager such as less wraps lines too. */
+const DEFAULT_COLUMNS = 80;
 
 /** A failure to show the owner. Its message never repeats an argument or an input: it could be a secret. */
 class CliError extends Error {}
@@ -190,7 +192,7 @@ async function log(rest: string[]): Promise<void> {
     request.to,
     stateOf(request),
     request.message_id,
-    shortened(request.request_key, SHOWN_KEY_LENGTH),
+    shortened(printableKey(request.request_key), SHOWN_KEY_LENGTH),
   ]);
   printTable([["SENT", "FROM", "TO", "STATE", "MESSAGE ID", "REQUEST KEY"], ...rows]);
   if (result.more) print(`There are older requests. This shows the newest ${result.requests.length}.`);
@@ -204,11 +206,13 @@ async function logRequest(messageId: string): Promise<void> {
   printTable([
     ["Message ID", request.message_id],
     ["Conversation", request.conversation_id],
-    ["Request key", printable(request.request_key)],
+    ["Request key", printableKey(request.request_key)],
     ["From", request.from],
     ["To", request.to],
     ["State", stateOf(request)],
     ["Sent", request.sent_at],
+    ["Times read", String(request.deliveries)],
+    ...(request.no_answer_at === null ? [] : [["Gave up", `${request.no_answer_at}, when the relay told ${request.from} that no answer had come`]]),
     reply === null ? ["Expires", request.expires_at] : ["Answered", reply.sent_at],
   ]);
   print(`\nRequest, written by ${request.from}:\n${textOf(request.text)}`);
@@ -220,7 +224,7 @@ function stateOf({ state, outcome }: LogEntry): string {
 }
 
 function textOf(text: string | null): string {
-  return text === null ? "  (deleted: the relay keeps a text only for a time after the exchange ends)" : quoted(text);
+  return text === null ? "  (deleted: the relay keeps a text only for a time after the exchange ends)" : quoted(text, process.stdout.columns ?? DEFAULT_COLUMNS);
 }
 
 /**

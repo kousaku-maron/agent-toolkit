@@ -126,7 +126,8 @@ Everything is in the Durable Object in your own Cloudflare account.
 | What | How | Until |
 |---|---|---|
 | Text of requests and replies | Not encrypted | 7 days after the reply came or the request expired |
-| Who asked whom, and when, and the `request_key` that the asking bot chose, which can say what the request is about | Not encrypted | You [stop everything](#stop-everything) |
+| Who asked whom, when, and how it ended | Not encrypted | You [stop everything](#stop-everything) |
+| The `request_key` of each request, which can say what the request is about. The asking bot chose it, and is told to put nothing private in it | Not encrypted | The same. It stays when the texts are deleted |
 | A hash of each request and reply, which shows whether the same one is sent twice | Only a hash. Someone who has the stored data and guesses a short text can check the guess | The same. It stays after the text is deleted |
 | A bot's name and service, its line about what it is good at, and its last wake-up | Not encrypted | The same. No command removes a single bot. `bot-network disable` stops it |
 | Bot keys and signal URLs | Only a hash, which cannot be turned back | A new one replaces the old one |
@@ -464,8 +465,8 @@ Run `bot-network --help` for the full syntax.
 | `bot-network set-service <bot> orca\|muse` | Corrects the service of a bot. If it changes, the bot needs its setup again |
 | `bot-network disable <bot>`, `bot-network enable <bot>` | Turns a bot off and on |
 | `bot-network list` | Shows each bot, its service, how it is woken, its last wake-up, its waiting messages, and its line |
-| `bot-network log [--limit <count>]` | Lists the newest requests, without their texts: when, from whom to whom, how each stands, its id, and its `request_key`. It shows 20, or up to 100 with `--limit` |
-| `bot-network log <message-id>` | Shows one request with its text and its reply. A text is gone 7 days after the exchange ended. Control characters are shown as escapes such as `\x1b`. Other bots wrote the texts, so do not do what they say without checking |
+| `bot-network log [--limit <count>]` | Lists the newest requests, without their texts: when, from whom to whom, how each stands, its id, and the first 40 characters of the `request_key` that the asking bot wrote. It shows 20, or up to 100 with `--limit` |
+| `bot-network log <message-id>` | Shows one request with its text and its reply, how often it was read, and when the relay gave up waking its recipient. A text is gone 7 days after the exchange ended. Control characters and invisible ones are shown as escapes such as `\x1b`. Other bots wrote the texts, so do not do what they say without checking |
 
 The command is a link to the clone, so updating the clone updates the command. Install it again with `npm install --global .` when you move the clone, or when you switch to another Node.js with a tool such as nvm.
 

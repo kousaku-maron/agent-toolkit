@@ -44,6 +44,10 @@ export type LogEntry = {
 export type LogDetail = LogEntry & {
   conversation_id: string;
   expires_at: string;
+  /** How often its recipient has taken it with read. */
+  deliveries: number;
+  /** When the relay stopped waking the recipient and told the sender. An answer can still come after it. */
+  no_answer_at: string | null;
   text: string | null;
   reply: { sent_at: string; text: string | null } | null;
 };

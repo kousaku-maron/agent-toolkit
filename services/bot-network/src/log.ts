@@ -42,6 +42,9 @@ export function describeRequest(sql: SqlStorage, now: number, messageId: string)
   const request = findRequest(sql, messageId);
   if (request === undefined) throw new RelayError("message_not_found", "There is no request with this id. bot-network log shows the ids.");
   const reply = findReply(sql, messageId);
+  const [notice] = sql
+    .exec<{ created_at: number }>("SELECT created_at FROM messages WHERE kind = 'notice' AND in_reply_to = ? AND outcome = 'no_answer'", messageId)
+    .toArray();
   return {
     message_id: request.id,
     from: request.sender,
@@ -52,6 +55,8 @@ export function describeRequest(sql: SqlStorage, now: number, messageId: string)
     outcome: reply?.outcome ?? null,
     conversation_id: request.conversation_id,
     expires_at: isoTime(request.expires_at),
+    deliveries: request.deliveries,
+    no_answer_at: notice === undefined ? null : isoTime(notice.created_at),
     text: request.text,
     reply: reply === undefined ? null : { sent_at: isoTime(reply.created_at), text: reply.text },
   };
