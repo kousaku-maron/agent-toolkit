@@ -35,9 +35,9 @@ type RequestRow = {
   created_at: number;
 };
 
-type SweptRequest = Pick<RequestRow, "id" | "conversation_id" | "sender" | "recipient" | "nudges" | "deliveries" | "expires_at"> & { kind: "request" };
+type SweptRequest = Pick<RequestRow, "id" | "conversation_id" | "sender" | "recipient" | "nudges" | "deliveries" | "expires_at" | "created_at"> & { kind: "request" };
 type SweptRow = SweptRequest | (Omit<SweptRequest, "kind" | "expires_at"> & { kind: "reply" | "notice"; expires_at: null });
-const SWEPT_COLUMNS = "id, kind, conversation_id, sender, recipient, nudges, deliveries, expires_at";
+const SWEPT_COLUMNS = "id, kind, conversation_id, sender, recipient, nudges, deliveries, expires_at, created_at";
 
 type AnswerRow = {
   id: string;
@@ -454,6 +454,8 @@ function expire(ledger: Ledger, request: SweptRequest): void {
  * `due_at` is the end of a lease, or the time to wake the recipient of an unread message again. A wake that
  * already waits serves as this one. It uses up a nudge like any other, or a receiver that keeps failing would
  * have its messages put off all day. Only a longer wait, which the receiver or the hourly limit asked for, is free.
+ * However long such waits are, the sender of a request hears of no answer by the time that four unread waits and
+ * four leases take together.
  */
 function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): void {
   const { sql, now, limits } = ledger;
@@ -464,11 +466,12 @@ function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): vo
     sql.exec("UPDATE messages SET state = 'read', due_at = NULL WHERE id = ?", message.id);
     return;
   }
-  if (!spent && (freeWait || message.nudges < limits.maxNudges)) {
+  const tellBy = message.kind === "request" ? message.created_at + (1 + limits.maxNudges) * (delay + limits.leaseMs) : Infinity;
+  if (!spent && now < tellBy && (freeWait || message.nudges < limits.maxNudges)) {
     sql.exec(
       "UPDATE messages SET state = 'unread', nudges = nudges + ?, due_at = ? WHERE id = ?",
       freeWait ? 0 : 1,
-      Math.min(Math.max(now, waitingUntil) + delay, message.expires_at ?? Infinity),
+      Math.min(Math.max(now, waitingUntil) + delay, tellBy, message.expires_at ?? Infinity),
       message.id,
     );
     ledger.wake(message.recipient);
