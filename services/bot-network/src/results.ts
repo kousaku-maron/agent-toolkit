@@ -30,7 +30,9 @@ export type RequestResult = {
   };
   reply: { message_id: string; outcome: string; sent_at: string; text: string | null } | null;
 };
+/** `more` says that there are older ones. */
+export type UnansweredResult = { note: string; requests: { message_id: string; from: string; sent_at: string; expires_at: string; delivery: number }[]; more: boolean };
 export type BotsResult = { bots: { name: string; about: string }[] };
 export type SetupResult = { steps: string };
 export type SignalUrlResult = { signal_url: string };
-export type CallResult = SendResult | InboxResult | RequestResult | ReplyResult | BotsResult | SetupResult | SignalUrlResult;
+export type CallResult = SendResult | InboxResult | RequestResult | ReplyResult | UnansweredResult | BotsResult | SetupResult | SignalUrlResult;

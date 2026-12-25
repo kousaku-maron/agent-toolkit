@@ -54,6 +54,40 @@ test("a request whose lease ends is handed out again as delivery 2, and a late r
   assert.equal((await museBot.readRequest(message_id)).reply?.text, "late");
 });
 
+test("a bot that lost the id of a request finds it again, and neither takes the request twice nor sees another bot's", async (t) => {
+  const { orcaBot, museBot } = await addPair(t, relay);
+  const { orcaBot: stranger } = await addPair(t, relay);
+  const first = await museBot.send(orcaBot, { text: "text-canary" });
+  assert.deepEqual((await orcaBot.listUnanswered()).requests, [], "a request that read has not handed out yet");
+  await orcaBot.read();
+  const second = await museBot.send(orcaBot);
+  await orcaBot.read();
+
+  const listed = await orcaBot.listUnanswered();
+  assert.deepEqual(listed.requests.map(({ message_id, from, delivery }) => [message_id, from, delivery]), [
+    [second.message_id, museBot.name, 1],
+    [first.message_id, museBot.name, 1],
+  ]);
+  assert.equal(JSON.stringify(listed).includes("canary"), false);
+  assert.match(listed.note, /Do not start work from this list/);
+  for (const bot of [museBot, stranger]) assert.deepEqual((await bot.listUnanswered()).requests, []);
+  // Looking hands nothing out and gives no more time.
+  assert.deepEqual((await orcaBot.read()).messages, []);
+  await relay.advance(15 * MINUTE);
+  assert.deepEqual((await orcaBot.listUnanswered()).requests, listed.requests);
+  await orcaBot.reply(first.message_id, "late");
+  const [again, ...others] = (await orcaBot.read()).messages;
+  assert.ok(again?.kind === "request");
+  assert.deepEqual([again.message_id, again.delivery, others], [second.message_id, 2, []]);
+  await orcaBot.reply(second.message_id);
+  assert.deepEqual((await orcaBot.listUnanswered()).requests, []);
+
+  await museBot.send(orcaBot);
+  await orcaBot.read();
+  await relay.moveClock(DAY);
+  assert.deepEqual((await orcaBot.listUnanswered()).requests, [], "an expired request takes no answer");
+});
+
 test("a request takes one answer", async (t) => {
   const { orcaBot, museBot } = await addPair(t, relay);
   const { message_id } = await museBot.send(orcaBot);

@@ -91,7 +91,7 @@ ${BEFORE_SEND}
 ## When you are woken
 
 The wake-up says only that something may be waiting. Call \`read\`. If nothing is there, stop. Handle each message by its \`kind\`:
-- \`request\`: find it in the lists above, do the work, and \`reply\` before \`answer_before\`. If \`delivery\` is above 1, check what an earlier run already did.
+- \`request\`: note its \`message_id\` and keep it until you have answered. Find the request in the lists above, do the work, and \`reply\` with that id before \`answer_before\`. If \`delivery\` is above 1, check what an earlier run already did. If you lose the id, \`list_unanswered\` shows it. Never answer with \`send\`: that makes a new request and leaves the first one open.
 - \`reply\`: the answer to your request \`in_reply_to\`. If you do not remember it, \`read\` it by that id. Tell your owner the answer when your owner asked for it. If \`delivery\` is above 1, you may have had this reply before: do not tell your owner twice.
 - \`notice\`: your request has no answer yet or has expired. Tell your owner when it matters. Do not send it again on your own.
 

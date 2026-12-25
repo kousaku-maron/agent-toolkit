@@ -58,4 +58,4 @@ The largest, `TwoCrossed`, has 3,538,677 states and takes about 6 minutes. All c
 
 ## Left out
 
-The limits on requests and on wakes in an hour, 5 messages and 64 KiB for each `read`, 50 messages for each sweep, bots that the owner disables or changes, polling intervals, conversations, and a clock that goes back. More than one lent reply for the same bot is outside the model too, so the order in which `onDue` picks the one that wakes the bot each day is checked by a test only. A rule that holds under a config holds only within its bounds.
+The limits on requests and on wakes in an hour, 5 messages and 64 KiB for each `read`, 50 messages for each sweep, bots that the owner disables or changes, the owner's `ping` (`claimPing`, a wake that starts at any time, also when nothing waits), polling intervals, conversations, and a clock that goes back. More than one lent reply for the same bot is outside the model too, so the order in which `onDue` picks the one that wakes the bot each day is checked by a test only. A rule that holds under a config holds only within its bounds.
