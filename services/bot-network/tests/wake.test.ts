@@ -449,7 +449,7 @@ test("a restart keeps a waiting retry, and a changed encryption key is reported"
 
   await kept.restart({ encryptionKey: randomToken() });
   await kept.advance(15 * MINUTE);
-  await until(async () => /^broken: .*cannot be decrypted; run set-wake/.test((await lastResult()) ?? ""));
+  await until(async () => /^broken: .*cannot be decrypted; run bot-network set-wake/.test((await lastResult()) ?? ""));
   assert.deepEqual(orca.wakes, []);
 });
 

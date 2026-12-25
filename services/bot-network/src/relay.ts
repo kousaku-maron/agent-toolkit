@@ -167,7 +167,7 @@ export class Relay extends DurableObject<Env> {
     try {
       wake = await this.#openWake(due.bot, due.wake);
     } catch {
-      return { kind: "broken", reason: "the stored webhook cannot be decrypted; run set-wake" };
+      return { kind: "broken", reason: "the stored webhook cannot be decrypted; run bot-network set-wake" };
     }
     return deliver(wake, { wakeId: due.wakeId, now: this.now(), changeSignal: () => changeSignal(this.#sql, due) });
   }

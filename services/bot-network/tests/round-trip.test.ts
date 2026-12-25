@@ -5,7 +5,7 @@ import type { InboxResult, ReplyResult, SendResult } from "../src/results.ts";
 import { FakeMuse, FakeOrca, startRelay } from "./harness.ts";
 import { connect } from "./mcp-client.ts";
 
-// Everything here goes the way the owner and the two bots go: bots.ts registers them, Orca speaks MCP, Muse /v1.
+// Everything here goes the way the owner and the two bots go: bot-network registers them, Orca speaks MCP, Muse /v1.
 const relay = await startRelay({ after });
 const orca = await FakeOrca.start({ after });
 await relay.owner.bots(["add", "orca", "webhook", "--about", "knows the pull requests"], `${orca.origin}${orca.path}/${orca.bearer}\n`);

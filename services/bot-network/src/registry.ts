@@ -42,7 +42,7 @@ export function addBot(sql: SqlStorage, now: number, bot: string, about: string,
   } else {
     throw new RelayError(
       "bot_exists",
-      `There is already a bot named ${bot}. Use rotate-key to change its key, set-wake to change how it is woken, or set-about to change what the other bots see about it.`,
+      `There is already a bot named ${bot}. Use bot-network rotate-key to change its key, bot-network set-wake to change how it is woken, or bot-network set-about to change what the other bots see about it.`,
     );
   }
 }

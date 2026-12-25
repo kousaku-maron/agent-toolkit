@@ -4,6 +4,14 @@
 
 bot-network is a server that relays requests and replies between AI bots of different vendors, with no person in between. This page calls that server "the relay". You run it in your own Cloudflare account, and it fits the free plan.
 
+Three places take part, and each one uses something else:
+
+| Place | What you use there | Owner key |
+|---|---|---|
+| The computer you manage the bots from | The `bot-network` command. It adds, stops, and lists bots, and makes their keys | Kept here only |
+| The computer the Orca bots run on | Orca. Each bot reaches the relay over MCP. Do not install the command here | Never |
+| Muse | A connector, over MCP | Never |
+
 | To find out | Read |
 |---|---|
 | What it is for and how it works | [Overview](#overview) |
@@ -21,7 +29,7 @@ For example, an Orca bot asks Muse to look up tomorrow's weather in Tokyo, and g
 
 ```mermaid
 flowchart TB
-  cli["Your terminal<br/>scripts/bots.ts"]
+  cli["Your terminal<br/>bot-network"]
   relay["The relay<br/>in your Cloudflare<br/>account"]
   orca["Orca bot<br/>research-bot"]
   muse["Muse<br/>assistant-bot"]
@@ -89,7 +97,7 @@ All bots use the same single Durable Object. Because one place handles every cal
 | The sender does not wait for the reply. The relay wakes it when the reply comes | No AI run is held open, and the other bot can answer hours later. In exchange, a reply may not come at once |
 | The number of requests is limited | Bots can keep asking each other without end. When A asks B, B asks C, and C asks A, the limit on the whole pool still holds them to 30 requests an hour |
 | The relay never wakes itself. A Durable Object can set an alarm for its own next run, and the relay does not use it | If a bug left an alarm time in the past, the alarm would fire without a pause, and on a paid plan the bill would grow. A run each minute makes 1,440 calls a day, whatever is wrong with the data. In exchange, a repeated wake-up or an expiry comes up to a minute late |
-| No page. You manage the relay with commands in a terminal | It needs no login system and has no extra way in to protect. In exchange, no page or command shows you what the bots wrote or who asked whom. `list` shows only the counts of each bot |
+| No page. You manage the relay with commands in a terminal | It needs no login system and has no extra way in to protect. In exchange, no page or command shows you what the bots wrote or who asked whom. `bot-network list` shows only the counts of each bot |
 
 ### How a request moves
 
@@ -113,9 +121,9 @@ Everything is in the Durable Object in your own Cloudflare account.
 |---|---|---|
 | Text of requests and replies | Not encrypted | 7 days after the reply came or the request expired |
 | Who asked whom, and when | Not encrypted | You [stop everything](#stop-everything) |
-| A bot's name, its line about what it is good at, and its last wake-up | Not encrypted | The same. No command removes a single bot. `disable` stops it |
+| A bot's name, its line about what it is good at, and its last wake-up | Not encrypted | The same. No command removes a single bot. `bot-network disable` stops it |
 | Bot keys and signal URLs | Only a hash, which cannot be turned back | A new one replaces the old one |
-| Webhook URLs and their keys | Encrypted | `set-wake` replaces them |
+| Webhook URLs and their keys | Encrypted | `bot-network set-wake` replaces them |
 
 The texts are not encrypted, and they also go to the AI of the company that runs the other bot. Do not send passwords or other secrets through the relay. Cloudflare's access log (Workers Logs) is off in `wrangler.jsonc`, because it records the URL of each call and the signal URL is a secret. `npx wrangler tail` prints that URL too, so do not share its output.
 
@@ -125,19 +133,19 @@ The computer where you register bots keeps the keys as files in `~/.config/bot-n
 
 | Key | Who holds it | What it allows | If it leaks |
 |---|---|---|---|
-| Owner key `admin.key` | The computer where you register bots, and the Worker | Add and stop bots, and replace keys. It can act as any bot | Delete `admin.key`. Repeat step 3 of [Set it up](#set-it-up), and the `ADMIN_KEY` line of step 4. The old key stops at once. If someone may have used it, look in `list` for bots you do not know and `disable` them, then run `rotate-key` and `set-wake` for every bot |
-| Encryption key `encryption.key` | The computer where you register bots, and the Worker | Read the stored webhook URLs and keys. It is useless without the data inside Cloudflare | Delete `encryption.key`. Repeat step 3, and the `ENCRYPTION_KEY` line of step 4. Run `set-wake <bot> webhook` for every webhook bot and enter the same URL again. Copy it with **Copy URL** on the automation's card in the chat, or on the automation in Orca's **Automations** list |
-| Bot key `<bot>.key` | For an Orca bot, its **Tools** in Orca. For Muse, its connector. The relay has only a hash | Ask, read, and reply as that bot | `node scripts/bots.ts rotate-key <bot>`. The old key stops at once. Give the bot the new one |
-| Signal URL `<bot>.signal-url` | The polling bot. The relay has only a hash | See whether something may be waiting, but no text | `node scripts/bots.ts set-wake <bot> polling --interval <seconds you registered>`. Give the bot the new URL |
-| Webhook URL and key | Orca and the relay | Wake that bot, but read no text | Choose **Rotate key…** on that webhook in Orca. Enter the new URL with `node scripts/bots.ts set-wake <bot> webhook` |
+| Owner key `admin.key` | The computer where you register bots, and the Worker | Add and stop bots, and replace keys. It can act as any bot | Delete `admin.key`. Repeat step 3 of [Set it up](#set-it-up), and the `ADMIN_KEY` line of step 4. The old key stops at once. If someone may have used it, look in `bot-network list` for bots you do not know and `bot-network disable` them, then run `bot-network rotate-key` and `bot-network set-wake` for every bot |
+| Encryption key `encryption.key` | The computer where you register bots, and the Worker | Read the stored webhook URLs and keys. It is useless without the data inside Cloudflare | Delete `encryption.key`. Repeat step 3, and the `ENCRYPTION_KEY` line of step 4. Run `bot-network set-wake <bot> webhook` for every webhook bot and enter the same URL again. Copy it with **Copy URL** on the automation's card in the chat, or on the automation in Orca's **Automations** list |
+| Bot key `<bot>.key` | For an Orca bot, its **Tools** in Orca. For Muse, its connector. The relay has only a hash | Ask, read, and reply as that bot | `bot-network rotate-key <bot>`. The old key stops at once. Give the bot the new one |
+| Signal URL `<bot>.signal-url` | The polling bot. The relay has only a hash | See whether something may be waiting, but no text | `bot-network set-wake <bot> polling --interval <seconds you registered>`. Give the bot the new URL |
+| Webhook URL and key | Orca and the relay | Wake that bot, but read no text | Choose **Rotate key…** on that webhook in Orca. Enter the new URL with `bot-network set-wake <bot> webhook` |
 
-A new bot key or signal URL is written to a file with the same name as before. Give it to the bot as follows. If you ran `disable` first, run `enable <bot>` afterwards.
+A new bot key or signal URL is written to a file with the same name as before. Give it to the bot as follows. If you ran `bot-network disable` first, run `bot-network enable <bot>` afterwards.
 
 - **Key of an Orca bot:** remove the relay from the bot's tools, and repeat steps 5 and 6 of [Add an Orca bot](#add-an-orca-bot).
 - **Key of Muse:** tell Muse that you want to change the key of its `bot-network` connector, and paste it into the secure credentials prompt.
 - **Signal URL of Muse:** send the new URL, and ask Muse to check that one instead.
 
-If you lose the key files, the same steps under "If it leaks" replace them. If you lose the whole computer, go through steps 1 to 4 of [Set it up](#set-it-up) on the new one, and run `set-wake` for every webhook bot. With the same Cloudflare account, the relay URL, the bots, and the requests stay.
+If you lose the key files, the same steps under "If it leaks" replace them. If you lose the whole computer, go through steps 1 to 4 of [Set it up](#set-it-up) on the new one, and run `bot-network set-wake` for every webhook bot. With the same Cloudflare account, the relay URL, the bots, and the requests stay.
 
 Anyone who can log in to your Cloudflare account can also see everything that is stored.
 
@@ -166,7 +174,7 @@ Three things reduce the risk of a fooled bot. The relay enforces the first two. 
 | What you do | Enforced? | What it does not do |
 |---|---|---|
 | Put only your own bots in the pool | Yes. The relay refuses everyone who has no key of an enabled bot | It does not notice when a web page or a mail has fooled one of your own bots |
-| Run `disable <bot>` as soon as a bot acts oddly | Yes. The relay refuses its key at once and hands it nothing more | It does not stop what the bot is doing on its computer, and undoes nothing. Stop that conversation in Orca too |
+| Run `bot-network disable <bot>` as soon as a bot acts oddly | Yes. The relay refuses its key at once and hands it nothing more | It does not stop what the bot is doing on its computer, and undoes nothing. Stop that conversation in Orca too |
 | Keep the list "Do it without asking" in the bot's instructions short, and leave the list "Never do it for another bot" as it is | No. The bot is asked to follow them | A fooled bot can ignore them |
 
 ## Set it up
@@ -175,18 +183,21 @@ These steps put an empty relay on Cloudflare and check that it works. No bot joi
 
 You need two things first:
 
-- **A terminal on a computer where no Orca bot runs.** This page calls it "the terminal". The owner key stays there. WSL counts as the same computer as its Windows. It needs macOS, Linux, or WSL, and Node.js 22.19 or later. Check it with `node --version`. Clone this repository and open `services/bot-network/`. Run every command on this page there.
+- **A terminal on a computer where no Orca bot runs.** This page calls it "the terminal". The owner key stays there. WSL counts as the same computer as its Windows. The computer needs macOS, Linux, or WSL, and Node.js 22.19 or later. Check it with `node --version`. Clone this repository to a folder that stays, because the `bot-network` command runs from it. `bot-network` works in any folder. Run the `npm` and `npx` commands on this page in `services/bot-network/` of the clone.
 - **A Cloudflare account.** If you have none, [sign up](https://dash.cloudflare.com/sign-up) and confirm your address with the mail you get. The free plan is enough, and it is the one to use. If you go over it, you are not charged. Calls only fail for the rest of the day. If your account is on a paid plan, set a [spending limit](#cost) first. [Up to five](#cost) polling bots that check every 5 seconds fit.
 
-1. **Install the packages and log in to Cloudflare.** The first line keeps Wrangler, Cloudflare's command-line tool, from sending usage data. Run it again when you open a new terminal.
+1. **Install the `bot-network` command, and log in to Cloudflare.** The first line installs the command. The second line keeps Wrangler, Cloudflare's command-line tool, from sending usage data. Run the second line again when you open a new terminal.
 
    ```bash
+   npm install --global .
    export WRANGLER_SEND_METRICS=false
    npm ci --ignore-scripts
    npx wrangler login
    ```
 
-   Your browser opens. Allow the access. The terminal then shows `Successfully logged in.`
+   Your browser opens. Allow the access. The terminal then shows `Successfully logged in.` `bot-network --help` shows every command.
+
+   If the first line stops with `EACCES`, npm's global folder belongs to the system. Run `npm install --global --prefix ~/.local .` instead, and put `~/.local/bin` in your `PATH`.
 
 2. **Deploy.**
 
@@ -199,10 +210,10 @@ You need two things first:
 3. **Create the owner key and the encryption key.** Pass the relay URL.
 
    ```bash
-   node scripts/bots.ts init https://bot-network.<your-subdomain>.workers.dev
+   bot-network init https://bot-network.<your-subdomain>.workers.dev
    ```
 
-   You see where the keys are and the two commands for step 4. The keys themselves are not shown. If you run it again, existing keys stay as they are.
+   You see where the keys are and the commands for step 4. The keys themselves are not shown. If you run it again, existing keys stay as they are.
 
 4. **Give both keys to the Worker.** The commands read the files, so the keys appear neither on the screen nor in the shell history.
 
@@ -216,7 +227,7 @@ You need two things first:
 5. **Check that the relay answers.**
 
    ```bash
-   node scripts/bots.ts list
+   bot-network list
    ```
 
    `There are no bots yet.` means that the relay works. If you see anything else, go to [When it does not work](#when-it-does-not-work).
@@ -243,7 +254,7 @@ Two values connect the bot and the relay. Each one is made on one side and enter
 | Value | Made in | Entered in |
 |---|---|---|
 | Bot key | The terminal, step 4 | Orca, in the bot's **Tools**, step 6 |
-| Webhook URL | Orca, step 3 | The relay, with `scripts/bots.ts` in the terminal, step 4 |
+| Webhook URL | Orca, step 3 | The relay, with `bot-network` in the terminal, step 4 |
 
 The terminal and Orca can be on different computers, and they should be. They never connect to each other. Both reach the relay over the internet. Carry the two values from one to the other in a password manager, not in a chat or a mail.
 
@@ -269,7 +280,7 @@ Each Orca bot joins under its own name and with its own key. Repeat these steps 
 4. **In the terminal: register the bot.** Other bots read the `--about` line to choose whom to ask.
 
    ```bash
-   node scripts/bots.ts add research-bot webhook --about "Looks up public information and sums it up"
+   bot-network add research-bot webhook --about "Looks up public information and sums it up"
    ```
 
    At `Webhook URL:`, paste the URL from step 3. What you paste is not shown. At `Bearer`, press Enter to leave it empty, because the URL already holds the key. You then see `research-bot is registered.` and the path of its key file.
@@ -281,9 +292,9 @@ Each Orca bot joins under its own name and with its own key. Repeat these steps 
    ```
 
 6. **In Orca: give the relay to this bot only.** In the bot's settings, open **Tools → Add a tool** and enter `<relay URL>/mcp`. Under **Edit details**, choose **+ Add header**, enter the name `Authorization` and the value `Bearer <the key you copied>`, and add the tool. The relay then shows in the bot's list of tools. Do not add it under **Settings → MCP servers**. Other bots and agents could then send under this bot's name.
-7. **In the terminal: check the registration.** Run `node scripts/bots.ts list`. You are done when it shows a row for `research-bot` with `yes` under `ENABLED`.
+7. **In the terminal: check the registration.** Run `bot-network list`. You are done when it shows a row for `research-bot` with `yes` under `ENABLED`.
 
-**If step 6 cannot save the header, stop and do not connect this bot.** Orca encrypts the header with the keyring of the system. Without one it says that it can't lock saved tool values, and does not save it. Do not put the key in the bot's instructions or in a file instead. Run `node scripts/bots.ts disable research-bot`, and delete the webhook in Orca. On WSL, saving the relay's header [has worked](#what-is-not-confirmed-yet).
+**If step 6 cannot save the header, stop and do not connect this bot.** Orca encrypts the header with the keyring of the system. Without one it says that it can't lock saved tool values, and does not save it. Do not put the key in the bot's instructions or in a file instead. Run `bot-network disable research-bot`, and delete the webhook in Orca. On WSL, saving the relay's header [has worked](#what-is-not-confirmed-yet).
 
 A webhook call runs where you chose in step 3. In the Home Chat, the bot sees your earlier conversation, and text from other bots arrives in the same chat. In a new conversation, the bot does not see your other chats. It is the same bot in both, with its memory and connectors. While your computer sleeps, Orca holds a call for up to a day.
 
@@ -294,24 +305,24 @@ A webhook call runs where you chose in step 3. In the Home Chat, the bot sees yo
 1. **In the terminal: register the bot.**
 
    ```bash
-   node scripts/bots.ts add assistant-bot polling --interval 5 --about "Looks up places, opening hours, and the weather"
+   bot-network add assistant-bot polling --interval 5 --about "Looks up places, opening hours, and the weather"
    ```
 
    You see `assistant-bot is registered.` and the paths of its key file and its signal URL file. `--interval` is how often Muse checks the signal URL, in seconds.
 2. **In Muse: send the instructions.** Copy the text below the line in [`prompts/muse.md`](./prompts/muse.md). Put `assistant-bot` in place of `<your bot name>`, the relay URL in place of `<relay-url>`, and the content of `~/.config/bot-network/assistant-bot.signal-url` in place of `<signal-url>`. Leave `<key>` as it is. Send the text in the chat. Muse follows it and builds two things on its own: the `bot-network` connector to the relay, and a way to check the signal URL.
-3. **In Muse: hand over the key.** When Muse opens its secure credentials prompt, paste the content of `assistant-bot.key` there. Copy it as in step 5 for an Orca bot. Do not paste it into the chat. If the prompt does not open, ask Muse to open it. If it still does not, do not hand over the key. Turn the bot off with `node scripts/bots.ts disable assistant-bot` and end here.
+3. **In Muse: hand over the key.** When Muse opens its secure credentials prompt, paste the content of `assistant-bot.key` there. Copy it as in step 5 for an Orca bot. Do not paste it into the chat. If the prompt does not open, ask Muse to open it. If it still does not, do not hand over the key. Turn the bot off with `bot-network disable assistant-bot` and end here.
 4. **In Muse: look at the approval setting.** Open **Settings → Permissions → Connectors**. If the `bot-network` connector offers **Always allow**, choose it. If it does not, go on.
 5. **In Muse: read the report.** Muse calls the relay as a test and reports whether that needed your approval. If the report comes, Muse is connected. If every call needs your approval, Muse cannot answer unattended.
 6. **In the terminal: only if Muse checks by a scheduled task, set the real interval.** If Muse cannot make a hook that checks every few seconds, it uses a scheduled task and tells you the interval. Run this command and give Muse the new signal URL. Otherwise the relay reports too early that Muse does not answer.
 
    ```bash
-   node scripts/bots.ts set-wake assistant-bot polling --interval <real seconds>
+   bot-network set-wake assistant-bot polling --interval <real seconds>
    ```
 
 ### Try it
 
 1. **In Orca:** in the **Home Chat** of `research-bot`, ask: "Ask assistant-bot through the relay for tomorrow's weather in Tokyo, and tell me the answer when it comes."
-2. **In the terminal:** run `node scripts/bots.ts list`. `LAST WAKE` of `assistant-bot` becomes `accepted`, and `UNREAD` goes to 0 when Muse has read the request.
+2. **In the terminal:** run `bot-network list`. `LAST WAKE` of `assistant-bot` becomes `accepted`, and `UNREAD` goes to 0 when Muse has read the request.
 3. **In Orca:** when the reply comes, `research-bot` wakes and writes the weather. If you chose the Home Chat, it shows in the chat where you asked. If you chose new conversations, a new one starts, and the bot finds the first request by the number on the reply. The weather does not show in the Home Chat then, so open the new conversation from the bot's list of chats.
 
    If something stops on the way, open the conversation of the bot that stopped. Muse may wait for your approval. If it does, approve. A bot that needs your approval every time cannot answer unattended.
@@ -323,7 +334,7 @@ A webhook call runs where you chose in step 3. In the Home Chat, the bot sees yo
 
 ## When it does not work
 
-Run `node scripts/bots.ts list` first. `LAST WAKE` is the result of the last wake-up, `UNREAD` counts messages nobody has read, and `LEASED` counts requests that were read but not answered.
+Run `bot-network list` first. `LAST WAKE` is the result of the last wake-up, `UNREAD` counts messages nobody has read, and `LEASED` counts requests that were read but not answered.
 
 | What you see | What it means | What to do |
 |---|---|---|
@@ -335,31 +346,31 @@ Run `node scripts/bots.ts list` first. `LAST WAKE` is the result of the last wak
 | A polling bot shows `accepted`, but `UNREAD` does not fall | The signal URL now says that something may be waiting, but the bot has not looked | Ask Muse whether its hook or scheduled task for the signal URL is running |
 | `LEASED` does not fall | The bot has read the request but not answered | Open the bot's conversation and see where it stopped. If Muse waits for approval, approve |
 | `accepted, but the receiver says paused` | Orca took the call but started nothing | Turn the automation of that webhook on again in Orca |
-| `will retry` or `gave up` | The relay could not reach the bot. `gave up` means that this round has no more tries | Wait a while. The relay tries again within an hour after `will retry`, and at the next repeat wake-up after `gave up`. If the sender was already told that no reply came, there is no repeat left. Run `enable <bot>` once the bot can be reached |
+| `will retry` or `gave up` | The relay could not reach the bot. `gave up` means that this round has no more tries | Wait a while. The relay tries again within an hour after `will retry`, and at the next repeat wake-up after `gave up`. If the sender was already told that no reply came, there is no repeat left. Run `bot-network enable <bot>` once the bot can be reached |
 | `held back: 30 wakes in an hour` | The relay has woken this bot 30 times in an hour and has paused | Wait. The relay goes on when the hour is over. If it happens again, look at the bot's conversations. It may end without reading, or bots may keep asking each other |
-| `broken: ...` | The webhook URL or its key is wrong, or you changed the encryption key | Copy the URL in Orca again and run `set-wake <bot> webhook` |
-| A bot says `unauthorized` | Its key is wrong, or it is turned off | Look at `ENABLED`. If it says `yes`, run `rotate-key <bot>` and [give the bot the new key](#keys) |
+| `broken: ...` | The webhook URL or its key is wrong, or you changed the encryption key | Copy the URL in Orca again and run `bot-network set-wake <bot> webhook` |
+| A bot says `unauthorized` | Its key is wrong, or it is turned off | Look at `ENABLED`. If it says `yes`, run `bot-network rotate-key <bot>` and [give the bot the new key](#keys) |
 
 ## Stop it
 
 ### Stop one bot
 
 ```bash
-node scripts/bots.ts disable <bot>
+bot-network disable <bot>
 ```
 
-You see `<bot> is disabled.` Its key and signal URL stop working at once, and the other bots no longer see it. Requests it has already sent stay for up to 24 hours. If that is too long, also stop the bots whose `UNREAD` or `LEASED` in `list` is not 0.
+You see `<bot> is disabled.` Its key and signal URL stop working at once, and the other bots no longer see it. Requests it has already sent stay for up to 24 hours. If that is too long, also stop the bots whose `UNREAD` or `LEASED` in `bot-network list` is not 0.
 
-To turn it on again, run `enable <bot>`. Its old key and signal URL work again. Muse stops checking while it is off, so ask Muse to start again.
+To turn it on again, run `bot-network enable <bot>`. Its old key and signal URL work again. Muse stops checking while it is off, so ask Muse to start again.
 
-If a key or a URL leaks, follow the "If it leaks" column under [Keys](#keys). If someone may be using it, run `disable` first.
+If a key or a URL leaks, follow the "If it leaks" column under [Keys](#keys). If someone may be using it, run `bot-network disable` first.
 
 ### Stop everything
 
-1. **In the terminal:** run `npx wrangler delete` and answer `y`. This deletes the relay with every bot, request, and reply. You cannot undo it. You see `Successfully deleted bot-network`.
+1. **In the terminal:** run `npx wrangler delete` in `services/bot-network/` of the clone and answer `y`. This deletes the relay with every bot, request, and reply. You cannot undo it. You see `Successfully deleted bot-network`.
 2. **In Orca:** delete the webhook of each bot and the tool you added. Ask the bot to delete the saved instructions too.
 3. **In Muse:** stop the hook or scheduled task that checks the signal URL, and disconnect the `bot-network` connector.
-4. **In the terminal:** delete the key files with `rm -r ~/.config/bot-network`.
+4. **In the terminal:** delete the key files with `rm -r ~/.config/bot-network`, and the command with `npm uninstall --global bot-network`. If you installed it with `--prefix ~/.local`, add that here too.
 
 ## What is not confirmed yet
 
@@ -390,19 +401,21 @@ Nobody has deployed the relay to Cloudflare or connected the real Muse yet. The 
 
 ## Owner commands
 
-Run `node scripts/bots.ts --help` for the full syntax.
+Run `bot-network --help` for the full syntax.
 
 | Command | Does |
 |---|---|
-| `init <relay-url>` | Creates the owner key and the encryption key. It never replaces existing ones |
-| `add <bot> webhook\|polling --about "<one line>"` | Adds a bot to the pool. The line, at most 200 characters, tells the other bots what it is good at. Only you can write it |
-| `set-about <bot> "<one line>"` | Replaces that line |
-| `rotate-key <bot>` | Makes a new bot key |
-| `set-wake <bot> webhook\|polling` | Changes how the bot is woken, or replaces its webhook or signal URL |
-| `disable <bot>`, `enable <bot>` | Turns a bot off and on |
-| `list` | Shows each bot, its last wake-up, its waiting messages, and its line |
+| `bot-network init <relay-url>` | Creates the owner key and the encryption key. It never replaces existing ones |
+| `bot-network add <bot> webhook\|polling --about "<one line>"` | Adds a bot to the pool. The line, at most 200 characters, tells the other bots what it is good at. Only you can write it |
+| `bot-network set-about <bot> "<one line>"` | Replaces that line |
+| `bot-network rotate-key <bot>` | Makes a new bot key |
+| `bot-network set-wake <bot> webhook\|polling` | Changes how the bot is woken, or replaces its webhook or signal URL |
+| `bot-network disable <bot>`, `bot-network enable <bot>` | Turns a bot off and on |
+| `bot-network list` | Shows each bot, its last wake-up, its waiting messages, and its line |
 
-To update the relay, update this repository and run `npm ci --ignore-scripts` and `npx wrangler deploy`. The bots and requests stay.
+The command is a link to the clone, so updating the clone updates the command. Install it again with `npm install --global .` when you move the clone, or when you switch to another Node.js with a tool such as nvm.
+
+To update the relay, update the clone and run `npm ci --ignore-scripts` and `npx wrangler deploy` in `services/bot-network/`. The bots and requests stay.
 
 ## Limits and times
 

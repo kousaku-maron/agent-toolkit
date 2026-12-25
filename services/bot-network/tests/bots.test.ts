@@ -28,7 +28,7 @@ test("the files are private, and init keeps existing keys", async () => {
   for (const name of readdirSync(owner.file(""))) assert.equal(statSync(owner.file(name)).mode & 0o777, 0o600, name);
 });
 
-test("nothing leaks: not from the wake, the signal, the database file or bots.ts", async () => {
+test("nothing leaks: not from the wake, the signal, the database file or the command", async () => {
   await owner.bots(["add", "leak-orca", "webhook", ...ABOUT], `${orca.origin}${orca.path}\n${orca.bearer}\n`);
   await owner.bots(["add", "leak-muse", "polling", ...ABOUT]);
   const [orcaBot, museBot] = [relay.bot("leak-orca"), relay.bot("leak-muse")];
@@ -58,7 +58,7 @@ test("nothing leaks: not from the wake, the signal, the database file or bots.ts
   await owner.bots(["list"]);
   secrets.push(owner.secret("leak-muse.key"));
   const output = owner.output.join("");
-  for (const secret of secrets) assert.equal(output.includes(secret), false, "bots.ts printed a secret");
+  for (const secret of secrets) assert.equal(output.includes(secret), false, "bot-network printed a secret");
 });
 
 test("a secret in the arguments stops the command and is not repeated", async () => {
@@ -100,7 +100,7 @@ test("add asks for --about before it does anything, and set-wake names set-about
   for (const [args, message] of [
     [["add", "no-about", "webhook"], /Add --about "<one line>" that says what the bot is good at/],
     [["add", "no-about", "polling"], /Add --about "<one line>" that says what the bot is good at/],
-    [["set-wake", "files", "polling", ...ABOUT], /Use set-about/],
+    [["set-wake", "files", "polling", ...ABOUT], /Use bot-network set-about/],
     // The Worker refuses this one, and nothing is left of the attempt.
     [["add", "no-about", "polling", "--about", " "], /one line about what it is good at/],
   ] as const) {
@@ -116,7 +116,7 @@ test("adding a bot twice keeps the first and names the commands to use", async (
   const key = owner.secret("twice.key");
   const { code, stderr } = await owner.run(["add", "twice", "polling", ...ABOUT]);
   assert.equal(code, 1);
-  assert.match(stderr, /rotate-key .* set-wake/);
+  assert.match(stderr, /bot-network rotate-key .* bot-network set-wake/);
   assert.equal(owner.secret("twice.key"), key);
   assert.equal(existsSync(owner.file("twice.key.new")), false);
   assert.equal(await refusedKey(relay.bot("twice")), false);

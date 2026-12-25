@@ -63,7 +63,7 @@ function relayOf(env: Env): RelayStub {
 
 function checkConfiguration(env: Env): Limits {
   if (!env.ADMIN_KEY || !ENCRYPTION_KEY_PATTERN.test(env.ENCRYPTION_KEY ?? "")) {
-    throw new RelayError("not_configured", "The owner must set the secrets ADMIN_KEY and ENCRYPTION_KEY. bots.ts init prints how.");
+    throw new RelayError("not_configured", "The owner must set the secrets ADMIN_KEY and ENCRYPTION_KEY. bot-network init prints how.");
   }
   try {
     return readLimits(env);

@@ -1,36 +1,45 @@
+#!/usr/bin/env node
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import type { AdminCommand, AdminResult, BotStatus, NewWake } from "../src/admin.ts";
 import { parseWebhookInput } from "./webhook-input.ts";
 
-const HELP = `Manages the bots of a bot-network. Its files are in ~/.config/bot-network/.
+const HELP = `Manages the bots of bot-network, the relay between AI bots. Its files are in ~/.config/bot-network/.
 
-  init <relay-url>                 Create the admin and encryption keys and print how to give them to the Worker.
-                                   Existing keys stay as they are.
-  add <bot> webhook --about "<one line>"
-                                   Register a bot that a webhook wakes. Asks for the webhook's URL and bearer.
-  add <bot> polling --about "<one line>" [--interval <seconds>]
-                                   Register a bot that checks a signal URL. The interval (default 60) is how often
-                                   it looks; the relay waits at least twice as long before it wakes the bot again.
-                                   --about says what the bot is good at, in at most 200 characters. Every other bot
-                                   sees it and can send this bot requests.
-  set-about <bot> "<one line>"     Replace what the other bots see about the bot.
-  rotate-key <bot>                 Replace the bot's key. The old one stops working at once.
-  set-wake <bot> webhook           Replace the webhook. Asks for the URL and bearer.
-  set-wake <bot> polling [--interval <seconds>]
-                                   Change to polling, or replace the signal URL.
-  disable <bot>, enable <bot>      Turn a bot off and on. While off, its key and signal URL do not work.
-  list                             Show every bot, how its last wake went, and what it has not read.
+  bot-network init <relay-url>
+      Create the admin and encryption keys and print how to give them to the Worker. Existing keys stay as they are.
+  bot-network add <bot> webhook --about "<one line>"
+      Register a bot that a webhook wakes. Asks for the webhook's URL and bearer.
+  bot-network add <bot> polling --about "<one line>" [--interval <seconds>]
+      Register a bot that checks a signal URL. The interval (default 60) is how often it looks; the relay waits at
+      least twice as long before it wakes the bot again.
+      --about says what the bot is good at, in at most 200 characters. Every other bot sees it and can send this bot
+      requests.
+  bot-network set-about <bot> "<one line>"
+      Replace what the other bots see about the bot.
+  bot-network rotate-key <bot>
+      Replace the bot's key. The old one stops working at once.
+  bot-network set-wake <bot> webhook
+      Replace the webhook. Asks for the URL and bearer.
+  bot-network set-wake <bot> polling [--interval <seconds>]
+      Change to polling, or replace the signal URL.
+  bot-network disable <bot>
+  bot-network enable <bot>
+      Turn a bot off and on. While off, its key and signal URL do not work.
+  bot-network list
+      Show every bot, how its last wake went, and what it has not read.
 
 The webhook URL and bearer are asked for without echo, or read as two lines from stdin when it is not a terminal.
 Do not put a key or a URL that holds one in the arguments: other programs can see them.
 `;
 
+/** The clone this command runs from, also when it is called through the link that npm installed. */
+const SERVICE = dirname(import.meta.dirname);
 const DIR = join(homedir(), ".config", "bot-network");
 const CONFIG = join(DIR, "config.json");
 const ADMIN_KEY = join(DIR, "admin.key");
@@ -73,7 +82,7 @@ async function main(argv: string[]): Promise<void> {
       only(rest, 0);
       return list();
     default:
-      throw new CliError("Unknown command. Run with --help to see the commands.");
+      throw new CliError("Unknown command. Run bot-network --help to see the commands.");
   }
 }
 
@@ -85,8 +94,10 @@ function init(address: string): void {
   for (const path of [ADMIN_KEY, ENCRYPTION_KEY]) {
     if (!existsSync(path)) writePrivate(path, randomToken());
   }
-  print(`The relay's address and keys are in ${DIR}. Give the Worker its two secrets:
+  print(`The relay's address and keys are in ${DIR}. Give the Worker its two secrets. Wrangler is in
+the folder of the service, so run it there:
 
+  cd "${SERVICE}"
   npx wrangler secret put ADMIN_KEY < "${ADMIN_KEY}"
   npx wrangler secret put ENCRYPTION_KEY < "${ENCRYPTION_KEY}"`);
 }
@@ -104,7 +115,7 @@ async function register(op: "add" | "set-wake", rest: string[]): Promise<void> {
   const { positionals, interval, about } = registerArguments(rest);
   const [name, mode] = only(positionals, 2);
   const bot = botName(name);
-  if (op === "set-wake" && about !== undefined) throw new CliError("--about goes with add. Use set-about for a bot that exists.");
+  if (op === "set-wake" && about !== undefined) throw new CliError("--about goes with add. Use bot-network set-about for a bot that exists.");
 
   const config = readConfig();
   const added = op === "add" ? { about: requiredAbout(about), key: new PendingFile(`${bot}.key`) } : null;
@@ -218,7 +229,7 @@ async function callRelay(command: AdminCommand): Promise<AdminResult> {
     throw new CliError(`The relay answered with HTTP ${response.status}. ${message ?? ""} Run the same command again.`);
   }
   if (response.status === 401) {
-    throw new CliError("The relay does not know this admin key. Run init again and give the Worker both secrets.");
+    throw new CliError("The relay does not know this admin key. Run bot-network init again and give the Worker both secrets.");
   }
   throw new Refused(message);
 }
@@ -272,10 +283,10 @@ function eraseDeleted(typed: string): string {
 }
 
 function readConfig(): { url: string } {
-  if (!existsSync(CONFIG) || !existsSync(ADMIN_KEY)) throw new CliError("Run init <relay-url> first.");
+  if (!existsSync(CONFIG) || !existsSync(ADMIN_KEY)) throw new CliError("Run bot-network init <relay-url> first.");
   const config: unknown = JSON.parse(readFileSync(CONFIG, "utf8"));
   if (typeof config !== "object" || config === null || !("url" in config) || typeof config.url !== "string") {
-    throw new CliError(`${CONFIG} is damaged. Run init <relay-url> again.`);
+    throw new CliError(`${CONFIG} is damaged. Run bot-network init <relay-url> again.`);
   }
   return { url: config.url };
 }
@@ -292,7 +303,7 @@ function registerArguments(rest: string[]): { positionals: string[]; interval: n
     parsed = parseArgs({ args: rest, allowPositionals: true, options: { interval: { type: "string" }, about: { type: "string" } } });
   } catch {
     // Node's own message repeats the argument.
-    throw new CliError("One of the options is not known or has no value. Run with --help to see the options.");
+    throw new CliError("One of the options is not known or has no value. Run bot-network --help to see the options.");
   }
   const { interval, about } = parsed.values;
   if (interval !== undefined && !/^[1-9][0-9]{0,4}$/.test(interval)) throw new CliError("--interval must be a number of seconds, at most a day.");
@@ -315,7 +326,7 @@ function refuseSecrets(args: string[]): void {
 }
 
 function only(args: string[], count: number): string[] {
-  if (args.length !== count) throw new CliError(`This command takes ${count} argument(s). Run with --help to see them.`);
+  if (args.length !== count) throw new CliError(`This command takes ${count} argument(s). Run bot-network --help to see them.`);
   return args;
 }
 

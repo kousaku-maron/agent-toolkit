@@ -14,7 +14,7 @@ import { Miniflare } from "miniflare";
 import type { AdminCommand, AdminResult, BotStatus, NewWake } from "../src/admin.ts";
 import type { BotsResult, InboxResult, ReplyResult, RequestResult, SendResult } from "../src/results.ts";
 
-const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 export const SECOND = 1000;
 export const MINUTE = 60 * SECOND;
@@ -89,13 +89,15 @@ export function startMiniflare({ adminKey, encryptionKey, vars = {}, persistTo, 
 
 export type Run = { code: number | null; stdout: string; stderr: string };
 
-/** The owner's machine: scripts/bots.ts with a HOME of its own. */
+/** The owner's machine: the bot-network command with a HOME of its own, run from that HOME. */
 export class Owner {
   readonly home: string;
+  readonly #command: string[];
   readonly output: string[] = [];
 
-  constructor(home: string) {
+  constructor(home: string, command = [process.execPath, join(ROOT, "scripts/bots.ts")]) {
     this.home = home;
+    this.#command = command;
   }
 
   file(name: string): string {
@@ -107,16 +109,16 @@ export class Owner {
   }
 
   run(args: string[], input = ""): Promise<Run> {
-    return this.#run([process.execPath, join(ROOT, "scripts/bots.ts"), ...args], input);
+    return this.#run([...this.#command, ...args], input);
   }
 
   /** Types each line of `input` at a prompt. `stdout` is what the terminal showed. */
   runInTerminal(args: string[], input: string): Promise<Run> {
-    return this.#run(["python3", join(ROOT, "tests/type-in-terminal.py"), process.execPath, join(ROOT, "scripts/bots.ts"), ...args], input);
+    return this.#run(["python3", join(ROOT, "tests/type-in-terminal.py"), ...this.#command, ...args], input);
   }
 
   async #run([command = "", ...args]: string[], input: string): Promise<Run> {
-    const child = spawn(command, args, { env: { PATH: process.env.PATH, HOME: this.home } });
+    const child = spawn(command, args, { cwd: this.home, env: { PATH: process.env.PATH, HOME: this.home } });
     child.stdin.end(input);
     const [stdout, stderr, [code]] = await Promise.all([text(child.stdout), text(child.stderr), once(child, "close")]);
     this.output.push(stdout, stderr);
@@ -125,7 +127,7 @@ export class Owner {
 
   async bots(args: string[], input = ""): Promise<string> {
     const { code, stdout, stderr } = await this.run(args, input);
-    assert.equal(code, 0, `bots.ts ${args.join(" ")} failed: ${stderr}`);
+    assert.equal(code, 0, `bot-network ${args.join(" ")} failed: ${stderr}`);
     return stdout;
   }
 }
@@ -190,10 +192,10 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
     persistTo,
     admin,
 
-    /** A bot that bots.ts registered. */
+    /** A bot that bot-network registered. */
     bot: (name: string) => new Bot(url, name, owner.secret(`${name}.key`)),
 
-    /** Registers a bot under a name of its own, without the time a bots.ts run takes. */
+    /** Registers a bot under a name of its own, without the time a run of bot-network takes. */
     addBot: async (t: Scope, wake: NewWake = polling(randomToken())): Promise<Bot> => {
       const bot = new Bot(url, `bot-${randomBytes(4).toString("hex")}`, `bnk_${randomBytes(32).toString("base64url")}`);
       await admin({ op: "add", bot: bot.name, about: "helps with tests", keyHash: sha256(bot.key), wake });

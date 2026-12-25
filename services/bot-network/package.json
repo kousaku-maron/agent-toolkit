@@ -8,8 +8,10 @@
   "engines": {
     "node": ">=22.19"
   },
+  "bin": {
+    "bot-network": "scripts/bots.ts"
+  },
   "scripts": {
-    "bots": "node scripts/bots.ts",
     "deploy": "wrangler deploy",
     "typecheck": "tsc && tsc -p tsconfig.node.json",
     "test": "./tests/test-bot-network.sh",

@@ -4,6 +4,14 @@
 
 bot-network は、別々の会社の AI Bot どうしの頼み事と返事を、人を挟まずに中継するサーバーです。このページでは、このサーバーを「中継」と呼びます。自分の Cloudflare アカウントに置き、無料枠で動きます。
 
+使う場所は3つあり、それぞれで使うものが違います。
+
+| 場所 | そこで使うもの | オーナーのキー |
+|---|---|---|
+| オーナーが Bot を管理する PC | `bot-network` コマンド。Bot の登録、停止、一覧と、キーの発行をする | ここだけに置く |
+| Orca の Bot が動く PC | Orca。各 Bot が MCP で中継につなぐ。コマンドは入れない | 置かない |
+| Muse | コネクタ。MCP でつなぐ | 置かない |
+
 | 知りたいこと | 読む節 |
 |---|---|
 | 何のためのものか、どう動くか | [全体像](#全体像) |
@@ -21,7 +29,7 @@ bot-network は、別々の会社の AI Bot どうしの頼み事と返事を、
 
 ```mermaid
 flowchart TB
-  cli["オーナーの端末<br/>scripts/bots.ts"]
+  cli["オーナーの端末<br/>bot-network"]
   relay["中継 bot-network<br/>オーナーの<br/>Cloudflare 上"]
   orca["Orca の Bot<br/>research-bot"]
   muse["Muse<br/>assistant-bot"]
@@ -89,7 +97,7 @@ sequenceDiagram
 | 送った Bot は返事を待たない。返事が来たら合図で起こす | AI の実行を長く止めておかずに済み、相手が数時間後に答えてもよい。その代わり、すぐに返事が来るとは限らない |
 | 依頼の件数に上限を置く | Bot どうしは、終わらずに頼み合うことがある。A が B に、B が C に、C が A に頼む輪も、プール全体で1時間30件に抑えられる |
 | 自分で自分を起こさない。Durable Object には、次に動く時刻を自分で予約するアラームという機能があるが、使わない | 予約が過去のまま残る誤りがあると、アラームは休みなく動き続け、有料プランでは請求が膨らむ。1分ごとの定期実行なら、データがどう壊れても1日1,440回で済む。その代わり、合図のやり直しと期限の処理は最大1分遅れる |
-| 画面を作らない。オーナーは端末のコマンドで管理する | ログインの仕組みが要らず、守る入口が増えない。その代わり、やり取りの本文や、誰が誰に頼んだかを、オーナーが見る画面もコマンドもない。`list` で分かるのは、Bot ごとの件数だけ |
+| 画面を作らない。オーナーは端末のコマンドで管理する | ログインの仕組みが要らず、守る入口が増えない。その代わり、やり取りの本文や、誰が誰に頼んだかを、オーナーが見る画面もコマンドもない。`bot-network list` で分かるのは、Bot ごとの件数だけ |
 
 ### 依頼の進み方
 
@@ -113,9 +121,9 @@ sequenceDiagram
 |---|---|---|
 | 依頼と返事の本文 | 暗号化しない | 返事が来るか期限が切れてから7日後 |
 | 誰が誰にいつ頼んだか | 暗号化しない | [すべてをやめる](#すべてをやめる)とき |
-| Bot の名前、得意なことの一言、最後に起こした結果 | 暗号化しない | 同上。Bot を1つだけ消すコマンドはなく、`disable` で止める |
+| Bot の名前、得意なことの一言、最後に起こした結果 | 暗号化しない | 同上。Bot を1つだけ消すコマンドはなく、`bot-network disable` で止める |
 | Bot のキーと確認用 URL | ハッシュだけ。元の値には戻せない | 作り直すと、前のものは使えなくなる |
-| webhook の URL とキー | 暗号化する | `set-wake` で置き換えたとき |
+| webhook の URL とキー | 暗号化する | `bot-network set-wake` で置き換えたとき |
 
 本文は暗号化しません。相手の Bot を動かす会社の AI にも渡ります。パスワードなどの秘密を中継で送らないでください。Cloudflare のアクセスログ（Workers Logs）は `wrangler.jsonc` でオフにしています。ログには呼び出した URL が残り、確認用 URL は秘密だからです。`npx wrangler tail` にもその URL が出るので、出力を人に渡さないでください。
 
@@ -125,19 +133,19 @@ sequenceDiagram
 
 | キー | 持つのは | できること | 漏れたら |
 |---|---|---|---|
-| オーナーのキー `admin.key` | 登録を行う PC と Worker | Bot の登録と停止、キーの作り直し。どの Bot にもなりすませる | `admin.key` を消し、[使い始める](#使い始める)の手順3と、手順4の `ADMIN_KEY` の行をやり直す。前のキーはすぐ使えなくなる。使われたかもしれなければ、`list` で知らない Bot を探して `disable` し、すべての Bot で `rotate-key` と `set-wake` を実行する |
-| 暗号化のキー `encryption.key` | 登録を行う PC と Worker | 保存した webhook の URL とキーを読む。Cloudflare の中のデータがなければ、何もできない | `encryption.key` を消し、手順3と、手順4の `ENCRYPTION_KEY` の行をやり直す。webhook の Bot すべてで `set-wake <bot> webhook` を実行し、同じ URL を入れ直す。URL は、チャットに出た Automation のカードか、Orca の **Automations** の一覧から開いた Automation の **Copy URL** でコピーする |
-| Bot のキー `<bot>.key` | Orca の Bot なら Orca の **Tools**、Muse ならコネクタ。中継はハッシュだけ | その Bot として、頼む、読む、返す | `node scripts/bots.ts rotate-key <bot>`。前のキーはすぐ使えなくなる。新しいキーを Bot に渡す |
-| 確認用 URL `<bot>.signal-url` | polling の Bot。中継はハッシュだけ | 新着がありそうかを見る。本文は読めない | `node scripts/bots.ts set-wake <bot> polling --interval <登録したときの秒数>`。新しい URL を Bot に渡す |
-| webhook の URL とキー | Orca と中継 | その Bot を起こす。本文は読めない | Orca で、その webhook の **Rotate key…** を選んで作り直す。`node scripts/bots.ts set-wake <bot> webhook` で新しい URL を入れる |
+| オーナーのキー `admin.key` | 登録を行う PC と Worker | Bot の登録と停止、キーの作り直し。どの Bot にもなりすませる | `admin.key` を消し、[使い始める](#使い始める)の手順3と、手順4の `ADMIN_KEY` の行をやり直す。前のキーはすぐ使えなくなる。使われたかもしれなければ、`bot-network list` で知らない Bot を探して `bot-network disable` し、すべての Bot で `bot-network rotate-key` と `bot-network set-wake` を実行する |
+| 暗号化のキー `encryption.key` | 登録を行う PC と Worker | 保存した webhook の URL とキーを読む。Cloudflare の中のデータがなければ、何もできない | `encryption.key` を消し、手順3と、手順4の `ENCRYPTION_KEY` の行をやり直す。webhook の Bot すべてで `bot-network set-wake <bot> webhook` を実行し、同じ URL を入れ直す。URL は、チャットに出た Automation のカードか、Orca の **Automations** の一覧から開いた Automation の **Copy URL** でコピーする |
+| Bot のキー `<bot>.key` | Orca の Bot なら Orca の **Tools**、Muse ならコネクタ。中継はハッシュだけ | その Bot として、頼む、読む、返す | `bot-network rotate-key <bot>`。前のキーはすぐ使えなくなる。新しいキーを Bot に渡す |
+| 確認用 URL `<bot>.signal-url` | polling の Bot。中継はハッシュだけ | 新着がありそうかを見る。本文は読めない | `bot-network set-wake <bot> polling --interval <登録したときの秒数>`。新しい URL を Bot に渡す |
+| webhook の URL とキー | Orca と中継 | その Bot を起こす。本文は読めない | Orca で、その webhook の **Rotate key…** を選んで作り直す。`bot-network set-wake <bot> webhook` で新しい URL を入れる |
 
-作り直した Bot のキーと確認用 URL は、前と同じ名前のファイルに出ます。次のように Bot に渡します。先に `disable` で止めていたら、`enable <bot>` で戻します。
+作り直した Bot のキーと確認用 URL は、前と同じ名前のファイルに出ます。次のように Bot に渡します。先に `bot-network disable` で止めていたら、`bot-network enable <bot>` で戻します。
 
 - **Orca の Bot のキー:** 中継のツールを消し、[Orca の Bot を入れる](#orca-の-bot-を入れる)の手順5と6をもう一度行います。
 - **Muse のキー:** 「`bot-network` のコネクタのキーを替えたい」と頼み、安全な入力欄に貼ります。
 - **Muse の確認用 URL:** 新しい URL を送り、見に行く先を替えるよう頼みます。
 
-キーのファイルをなくしたときも、表の「漏れたら」と同じ手順で作り直せます。PC ごとなくしたときは、新しい PC で[使い始める](#使い始める)の手順1から4を行い、webhook の Bot すべてで `set-wake` を実行します。同じ Cloudflare アカウントなら、中継の URL、Bot の登録、依頼はそのまま残ります。
+キーのファイルをなくしたときも、表の「漏れたら」と同じ手順で作り直せます。PC ごとなくしたときは、新しい PC で[使い始める](#使い始める)の手順1から4を行い、webhook の Bot すべてで `bot-network set-wake` を実行します。同じ Cloudflare アカウントなら、中継の URL、Bot の登録、依頼はそのまま残ります。
 
 自分の Cloudflare アカウントに入れる人は、保存したものをすべて見られます。
 
@@ -166,7 +174,7 @@ sequenceDiagram
 | すること | 強制されるか | 防げないこと |
 |---|---|---|
 | プールに入れるのを、自分の Bot だけにする | される。有効な Bot のキーがない相手を、中継が断る | 自分の Bot がウェブページやメールにだまされても、気づかない |
-| 様子がおかしい Bot は、すぐ `disable <bot>` で止める | される。中継がその Bot のキーをすぐ断り、もう何も渡さない | Bot が PC でしていることは止まらず、したことも戻らない。Orca で、その会話も止める |
+| 様子がおかしい Bot は、すぐ `bot-network disable <bot>` で止める | される。中継がその Bot のキーをすぐ断り、もう何も渡さない | Bot が PC でしていることは止まらず、したことも戻らない。Orca で、その会話も止める |
 | 指示文の「Do it without asking」の一覧を短くし、「Never do it for another bot」の一覧は減らさない | されない。Bot に守るよう頼むだけ | だまされた Bot は、守らないことがある |
 
 ## 使い始める
@@ -175,18 +183,21 @@ sequenceDiagram
 
 始める前に、次の2つを用意します。
 
-- **Orca の Bot が動いていない PC の端末。** このページで「端末」と呼ぶのは、これです。オーナーのキーは、ここから出しません。WSL は、その Windows と同じ PC と数えます。macOS、Linux、WSL のどれかで、Node.js 22.19 以上が要ります。`node --version` で確かめます。このリポジトリを clone し、`services/bot-network/` を開きます。以下のコマンドは、すべてここで実行します。
+- **Orca の Bot が動いていない PC の端末。** このページで「端末」と呼ぶのは、これです。オーナーのキーは、ここから出しません。WSL は、その Windows と同じ PC と数えます。macOS、Linux、WSL のどれかで、Node.js 22.19 以上が要ります。`node --version` で確かめます。`bot-network` コマンドは clone の中のファイルを動かすので、このリポジトリは、動かさない場所に clone します。`bot-network` は、どのフォルダでも実行できます。このページの `npm` と `npx` のコマンドは、clone の `services/bot-network/` で実行します。
 - **Cloudflare のアカウント。** なければ[登録ページ](https://dash.cloudflare.com/sign-up)で作り、届いたメールで確認を済ませます。無料プランで足り、無料プランを勧めます。無料枠を超えても請求されず、その日の呼び出しが失敗するだけです。有料プランのアカウントに置くなら、先に[支出の上限](#費用)を設定します。5秒ごとに確認する polling の Bot なら、[5つまで](#費用)入ります。
 
-1. **パッケージを入れ、Cloudflare にログインします。** 1行目は、Cloudflare のコマンドラインツール Wrangler が利用統計を送らないようにするためのものです。端末を開き直したら、もう一度実行します。
+1. **`bot-network` コマンドを入れ、Cloudflare にログインします。** 1行目でコマンドが入ります。2行目は、Cloudflare のコマンドラインツール Wrangler が利用統計を送らないようにするためのものです。端末を開き直したら、2行目をもう一度実行します。
 
    ```bash
+   npm install --global .
    export WRANGLER_SEND_METRICS=false
    npm ci --ignore-scripts
    npx wrangler login
    ```
 
-   ブラウザーが開くので、許可します。端末に `Successfully logged in.` と出れば成功です。
+   ブラウザーが開くので、許可します。端末に `Successfully logged in.` と出れば成功です。コマンドの一覧は `bot-network --help` に出ます。
+
+   1行目が `EACCES` で止まったら、npm の共通フォルダがシステムのものです。代わりに `npm install --global --prefix ~/.local .` を実行し、`~/.local/bin` を `PATH` に入れます。
 
 2. **デプロイします。**
 
@@ -199,10 +210,10 @@ sequenceDiagram
 3. **オーナーのキーと暗号化のキーを作ります。** 中継の URL を渡します。
 
    ```bash
-   node scripts/bots.ts init https://bot-network.<サブドメイン>.workers.dev
+   bot-network init https://bot-network.<サブドメイン>.workers.dev
    ```
 
-   キーの置き場所と、手順4で使う2つのコマンドが出ます。キーそのものは画面に出ません。もう一度実行しても、すでにあるキーは変わりません。
+   キーの置き場所と、手順4で使うコマンドが出ます。キーそのものは画面に出ません。もう一度実行しても、すでにあるキーは変わりません。
 
 4. **2つのキーを Worker に渡します。** コマンドがファイルから読むので、キーは画面にもシェルの履歴にも残りません。
 
@@ -216,7 +227,7 @@ sequenceDiagram
 5. **中継が答えることを確かめます。**
 
    ```bash
-   node scripts/bots.ts list
+   bot-network list
    ```
 
    `There are no bots yet.` と出れば、中継は動いています。ほかの文が出たら、[うまくいかないとき](#うまくいかないとき)を見ます。
@@ -243,7 +254,7 @@ Bot と中継をつなぐ値は2つです。それぞれ、片方で作り、も
 | 値 | 作る場所 | 入れる場所 |
 |---|---|---|
 | Bot のキー | 端末。手順4 | Orca。その Bot の **Tools**。手順6 |
-| webhook の URL | Orca。手順3 | 中継。端末の `scripts/bots.ts` で入れる。手順4 |
+| webhook の URL | Orca。手順3 | 中継。端末の `bot-network` で入れる。手順4 |
 
 端末と Orca は別の PC でよく、別にすることを勧めます。2つの PC が直接つながることはなく、どちらもインターネット越しに中継を呼ぶだけです。2つの値は、チャットやメールではなく、パスワード管理ソフトで渡します。
 
@@ -269,7 +280,7 @@ Orca の Bot は、それぞれ自分の名前と自分のキーで入ります�
 4. **端末: Bot を登録します。** `--about` は、ほかの Bot が頼む相手を選ぶときに読む一言です。
 
    ```bash
-   node scripts/bots.ts add research-bot webhook --about "公開情報を調べてまとめる"
+   bot-network add research-bot webhook --about "公開情報を調べてまとめる"
    ```
 
    `Webhook URL:` と聞かれたら、手順3の URL を貼ります。貼った文字は見えません。次に `Bearer` と聞かれます。キーは URL に入っているので、空のまま Enter を押します。`research-bot is registered.` と、キーのファイルの場所が出れば成功です。
@@ -281,9 +292,9 @@ Orca の Bot は、それぞれ自分の名前と自分のキーで入ります�
    ```
 
 6. **Orca の画面: この Bot にだけ中継を渡します。** Bot の設定で **Tools → Add a tool** を開き、`<中継の URL>/mcp` を入れます。**Edit details** の **+ Add header** で、名前に `Authorization`、値に `Bearer <コピーしたキー>` を入れて足します。Bot のツールの一覧に中継が出れば成功です。**Settings → MCP servers** には足しません。そこに足すと、ほかの Bot やエージェントもこの Bot の名前で送れてしまいます。
-7. **端末: 登録を確かめます。** `node scripts/bots.ts list` に `research-bot` の行が出て、`ENABLED` が `yes` なら終わりです。
+7. **端末: 登録を確かめます。** `bot-network list` に `research-bot` の行が出て、`ENABLED` が `yes` なら終わりです。
 
-**手順6でヘッダーを保存できなければ、この Bot はつながずに止めます。** Orca は、ヘッダーをシステムの鍵置き場（keyring）で暗号化します。鍵置き場がない PC では、can't lock saved tool values という文を出して保存を断ります。代わりに、キーを Bot の指示やファイルに書いてはいけません。`node scripts/bots.ts disable research-bot` を実行し、Orca の webhook を消します。WSL では、中継のヘッダーを[保存できました](#まだ確かめていないこと)。
+**手順6でヘッダーを保存できなければ、この Bot はつながずに止めます。** Orca は、ヘッダーをシステムの鍵置き場（keyring）で暗号化します。鍵置き場がない PC では、can't lock saved tool values という文を出して保存を断ります。代わりに、キーを Bot の指示やファイルに書いてはいけません。`bot-network disable research-bot` を実行し、Orca の webhook を消します。WSL では、中継のヘッダーを[保存できました](#まだ確かめていないこと)。
 
 webhook で呼ばれると、Bot は手順3で選んだ場所で動きます。Home Chat では、Bot にそれまでの会話が見え、ほかの Bot が書いた文も同じチャットに入ります。新しい会話からは、ほかのチャットは見えません。どちらも同じ Bot なので、メモリーと連携はそのまま使えます。PC が眠っているあいだの呼び出しは、Orca が最長1日預かります。
 
@@ -294,24 +305,24 @@ webhook で呼ばれると、Bot は手順3で選んだ場所で動きます。H
 1. **端末: Bot を登録します。**
 
    ```bash
-   node scripts/bots.ts add assistant-bot polling --interval 5 --about "お店、営業時間、天気を調べる"
+   bot-network add assistant-bot polling --interval 5 --about "お店、営業時間、天気を調べる"
    ```
 
    `assistant-bot is registered.` と、キーと確認用 URL のファイルの場所が出れば成功です。`--interval` は、Muse が確認用 URL を見に来る間隔（秒）です。
 2. **Muse: 指示文を送ります。** [`prompts/muse.md`](./prompts/muse.md) の線より下をコピーし、`<your bot name>` に `assistant-bot`、`<relay-url>` に中継の URL、`<signal-url>` に `~/.config/bot-network/assistant-bot.signal-url` の中身を入れて、チャットに送ります。`<key>` は、そのままにします。Muse は、この指示に従って、中継につなぐ `bot-network` のコネクタと、確認用 URL を見に行く仕組みを自分で作ります。
-3. **Muse: キーを渡します。** Muse が安全な入力欄（secure credentials prompt）を開いたら、`assistant-bot.key` の中身をそこに貼ります。コピーのしかたは、Orca の Bot の手順5と同じです。チャットには貼りません。入力欄が開かなければ、開くよう頼みます。それでも開かなければ、キーは渡さず、`node scripts/bots.ts disable assistant-bot` で登録を止めて、ここで終わります。
+3. **Muse: キーを渡します。** Muse が安全な入力欄（secure credentials prompt）を開いたら、`assistant-bot.key` の中身をそこに貼ります。コピーのしかたは、Orca の Bot の手順5と同じです。チャットには貼りません。入力欄が開かなければ、開くよう頼みます。それでも開かなければ、キーは渡さず、`bot-network disable assistant-bot` で登録を止めて、ここで終わります。
 4. **Muse: 承認の設定を見ます。** **Settings → Permissions → Connectors** を開きます。`bot-network` のコネクタで **Always allow** を選べるなら選びます。選べなければ、そのまま進みます。
 5. **Muse: 報告を読みます。** Muse は、中継を試しに呼び、承認が要ったかを報告します。報告が来れば、つながっています。毎回承認が要るなら、Muse は無人で返事ができません。
 6. **端末: Muse が予定タスクで確認するときだけ、間隔を合わせます。** Muse は、数秒ごとに見る仕組み（hook）を作れないと、予定タスクを使い、その間隔を伝えてきます。次のコマンドを実行し、新しい確認用 URL を Muse に渡します。合わせないと、中継は「返事がない」と早く知らせすぎます。
 
    ```bash
-   node scripts/bots.ts set-wake assistant-bot polling --interval <実際の秒数>
+   bot-network set-wake assistant-bot polling --interval <実際の秒数>
    ```
 
 ### 動くか試す
 
 1. **Orca の画面:** `research-bot` の **Home Chat** で「中継で assistant-bot に明日の東京の天気を聞いて、返事が来たら教えて」と頼みます。
-2. **端末:** `node scripts/bots.ts list` を実行します。`assistant-bot` の `LAST WAKE` が `accepted` になり、Muse が読むと `UNREAD` が0になります。
+2. **端末:** `bot-network list` を実行します。`assistant-bot` の `LAST WAKE` が `accepted` になり、Muse が読むと `UNREAD` が0になります。
 3. **Orca の画面:** 返事が来ると、`research-bot` が起きて天気を書きます。Home Chat を選んだなら、頼んだチャットに出ます。新しい会話を選んだなら、新しい会話が始まり、Bot は返事に付いた番号から元の依頼を読み直します。このとき天気は Home Chat には出ないので、Bot のチャットの一覧から新しい会話を開きます。
 
    途中で止まったら、止まっている Bot の会話を開きます。Muse が承認を待っていれば、承認します。毎回承認が要る Bot は、無人では返事ができません。
@@ -323,7 +334,7 @@ webhook で呼ばれると、Bot は手順3で選んだ場所で動きます。H
 
 ## うまくいかないとき
 
-まず `node scripts/bots.ts list` を実行します。`LAST WAKE` は中継が最後に合図を送った結果、`UNREAD` は読まれていない数、`LEASED` は読んだまま返事がない数です。
+まず `bot-network list` を実行します。`LAST WAKE` は中継が最後に合図を送った結果、`UNREAD` は読まれていない数、`LEASED` は読んだまま返事がない数です。
 
 | 見えるもの | 意味 | すること |
 |---|---|---|
@@ -335,31 +346,31 @@ webhook で呼ばれると、Bot は手順3で選んだ場所で動きます。H
 | polling の Bot が `accepted` で、`UNREAD` が減らない | 確認用 URL の答えは「新着あり」に変わったが、Bot が見に来ていない | Muse に、確認用 URL を見る hook か予定タスクが動いているか聞く |
 | `LEASED` が減らない | Bot が読んだが、返事をしていない | その Bot の会話を開き、どこで止まったかを見る。Muse が承認を待っていれば承認する |
 | `accepted, but the receiver says paused` | Orca は受け取ったが、何も始めなかった | Orca で、その webhook の Automation を再開する |
-| `will retry` か `gave up` | 相手につながらなかった。`gave up` は、この回の再試行を使い切ったという意味 | しばらく待つ。`will retry` は長くても1時間のうちに、`gave up` は次の起こし直しで、また試す。返事がないことを送り主に知らせたあとは、起こし直しは残っていない。つながるようになってから `enable <bot>` を実行する |
+| `will retry` か `gave up` | 相手につながらなかった。`gave up` は、この回の再試行を使い切ったという意味 | しばらく待つ。`will retry` は長くても1時間のうちに、`gave up` は次の起こし直しで、また試す。返事がないことを送り主に知らせたあとは、起こし直しは残っていない。つながるようになってから `bot-network enable <bot>` を実行する |
 | `held back: 30 wakes in an hour` | その Bot を1時間に30回起こしたので、合図を止めている | 待てば、1時間の区切りで送る。続くなら、Bot が読まずに終わっていないか、頼み合いが続いていないか、会話を見る |
-| `broken: ...` | webhook の URL かキーが違うか、暗号化のキーを変えた | Orca で URL をコピーし直し、`set-wake <bot> webhook` を実行する |
-| Bot が `unauthorized` と言う | キーが違うか、Bot が止まっている | `ENABLED` を見る。`yes` なら `rotate-key <bot>` で作り直し、[新しいキーを渡す](#キーの種類) |
+| `broken: ...` | webhook の URL かキーが違うか、暗号化のキーを変えた | Orca で URL をコピーし直し、`bot-network set-wake <bot> webhook` を実行する |
+| Bot が `unauthorized` と言う | キーが違うか、Bot が止まっている | `ENABLED` を見る。`yes` なら `bot-network rotate-key <bot>` で作り直し、[新しいキーを渡す](#キーの種類) |
 
 ## 止める
 
 ### Bot を1つ止める
 
 ```bash
-node scripts/bots.ts disable <bot>
+bot-network disable <bot>
 ```
 
-`<bot> is disabled.` と出ます。その Bot のキーと確認用 URL はすぐ使えなくなり、ほかの Bot からも見えなくなります。送り終えた依頼は最長24時間残るので、急ぐときは、`list` の `UNREAD` か `LEASED` が0でない Bot も止めます。
+`<bot> is disabled.` と出ます。その Bot のキーと確認用 URL はすぐ使えなくなり、ほかの Bot からも見えなくなります。送り終えた依頼は最長24時間残るので、急ぐときは、`bot-network list` の `UNREAD` か `LEASED` が0でない Bot も止めます。
 
-戻すときは `enable <bot>` を実行します。前のキーと確認用 URL が、また使えます。Muse は、止めているあいだに確認をやめるので、もう一度始めるよう頼みます。
+戻すときは `bot-network enable <bot>` を実行します。前のキーと確認用 URL が、また使えます。Muse は、止めているあいだに確認をやめるので、もう一度始めるよう頼みます。
 
-キーや URL が漏れたときは、[キーの種類](#キーの種類)の表の「漏れたら」のとおりにします。悪用されていそうなら、先に `disable` で止めます。
+キーや URL が漏れたときは、[キーの種類](#キーの種類)の表の「漏れたら」のとおりにします。悪用されていそうなら、先に `bot-network disable` で止めます。
 
 ### すべてをやめる
 
-1. **端末:** `npx wrangler delete` を実行し、確認に `y` と答えます。中継と、すべての Bot の登録、依頼、返事が消えます。元には戻せません。`Successfully deleted bot-network` と出れば成功です。
+1. **端末:** clone の `services/bot-network/` で `npx wrangler delete` を実行し、確認に `y` と答えます。中継と、すべての Bot の登録、依頼、返事が消えます。元には戻せません。`Successfully deleted bot-network` と出れば成功です。
 2. **Orca の画面:** 各 Bot の webhook と、足したツールを消します。保存させた指示も、消すよう Bot に頼みます。
 3. **Muse:** 確認用 URL を見る hook か予定タスクを止め、`bot-network` のコネクタを切ります。
-4. **端末:** `rm -r ~/.config/bot-network` で、キーのファイルを消します。
+4. **端末:** `rm -r ~/.config/bot-network` でキーのファイルを、`npm uninstall --global bot-network` でコマンドを消します。`--prefix ~/.local` を付けて入れたなら、ここにも付けます。
 
 ## まだ確かめていないこと
 
@@ -390,19 +401,21 @@ Cloudflare へのデプロイと、本物の Muse への接続は、まだ誰も
 
 ## オーナーのコマンド
 
-書き方の全体は `node scripts/bots.ts --help` に出ます。
+書き方の全体は `bot-network --help` に出ます。
 
 | コマンド | すること |
 |---|---|
-| `init <中継の URL>` | オーナーのキーと暗号化のキーを作る。あるものは置き換えない |
-| `add <bot> webhook\|polling --about "<一言>"` | Bot をプールに入れる。一言は200文字までで、得意なことをほかの Bot に伝える。書けるのはオーナーだけ |
-| `set-about <bot> "<一言>"` | その一言を書き換える |
-| `rotate-key <bot>` | Bot のキーを作り直す |
-| `set-wake <bot> webhook\|polling` | 起こし方を変える。webhook や確認用 URL の作り直しにも使う |
-| `disable <bot>`、`enable <bot>` | Bot を無効にする、戻す |
-| `list` | Bot ごとに、最後に起こした結果、待っているメッセージ、一言を出す |
+| `bot-network init <中継の URL>` | オーナーのキーと暗号化のキーを作る。あるものは置き換えない |
+| `bot-network add <bot> webhook\|polling --about "<一言>"` | Bot をプールに入れる。一言は200文字までで、得意なことをほかの Bot に伝える。書けるのはオーナーだけ |
+| `bot-network set-about <bot> "<一言>"` | その一言を書き換える |
+| `bot-network rotate-key <bot>` | Bot のキーを作り直す |
+| `bot-network set-wake <bot> webhook\|polling` | 起こし方を変える。webhook や確認用 URL の作り直しにも使う |
+| `bot-network disable <bot>`、`bot-network enable <bot>` | Bot を無効にする、戻す |
+| `bot-network list` | Bot ごとに、最後に起こした結果、待っているメッセージ、一言を出す |
 
-中継を新しくするときは、このリポジトリを更新し、`npm ci --ignore-scripts` と `npx wrangler deploy` を実行します。Bot の登録と依頼は残ります。
+コマンドは clone へのリンクなので、clone を更新すればコマンドも新しくなります。clone を動かしたときと、nvm などで Node.js を切り替えたときは、`npm install --global .` で入れ直します。
+
+中継を新しくするときは、clone を更新し、`services/bot-network/` で `npm ci --ignore-scripts` と `npx wrangler deploy` を実行します。Bot の登録と依頼は残ります。
 
 ## 上限と時間
 
