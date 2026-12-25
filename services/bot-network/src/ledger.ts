@@ -35,7 +35,8 @@ type RequestRow = {
   created_at: number;
 };
 
-type SweptRow = Pick<RequestRow, "id" | "conversation_id" | "sender" | "recipient" | "nudges" | "deliveries" | "expires_at"> & { kind: string };
+type SweptRequest = Pick<RequestRow, "id" | "conversation_id" | "sender" | "recipient" | "nudges" | "deliveries" | "expires_at"> & { kind: "request" };
+type SweptRow = SweptRequest | (Omit<SweptRequest, "kind" | "expires_at"> & { kind: "reply" | "notice"; expires_at: null });
 const SWEPT_COLUMNS = "id, kind, conversation_id, sender, recipient, nudges, deliveries, expires_at";
 
 type AnswerRow = {
@@ -138,7 +139,7 @@ function send(ledger: Ledger, { name: sender, wake }: Bot, call: Extract<Call, {
     call.requestKey,
     contentHash,
     call.text,
-    now + nudgeDelay(ledger, call.to),
+    Math.min(now + nudgeDelay(ledger, call.to), request.expires_at),
     request.expires_at,
     now,
   );
@@ -385,13 +386,16 @@ function messageNotFound(): RelayError {
 /**
  * Applies what has run out, at most `limit` messages of each kind. The rest waits for the next run. The
  * order matters: expiry beats a lease. Each step moves the time it acted on into the future or removes it.
+ * An open request's due_at is never after expires_at, unless a run could not close it and waits to try again.
  * Each message has a transaction of its own, so one that fails neither stops nor undoes the others.
  */
 export function sweep(ledger: Ledger, limit: number): void {
   const { sql, now } = ledger;
   const expired = sql
-    .exec<SweptRow>(
-      `SELECT ${SWEPT_COLUMNS} FROM messages WHERE kind = 'request' AND state IN ('unread', 'leased') AND expires_at <= ? ORDER BY expires_at LIMIT ?`,
+    .exec<SweptRequest>(
+      `SELECT ${SWEPT_COLUMNS} FROM messages WHERE kind = 'request' AND state IN ('unread', 'leased') AND expires_at <= ?
+         AND (due_at IS NULL OR due_at <= ?) ORDER BY expires_at LIMIT ?`,
+      now,
       now,
       limit,
     )
@@ -419,20 +423,25 @@ export function sweep(ledger: Ledger, limit: number): void {
   );
 }
 
-/** A message that no run can handle is closed, or every run would try it again. */
+/**
+ * A message that this run cannot handle stays as it is and waits for a later one, or every run would try it again.
+ * Closing it here would leave the sender of a request without an answer and without a notice.
+ */
 function attempt({ sql, now, limits, transaction }: Ledger, message: SweptRow, work: () => void): void {
   try {
     transaction(work);
   } catch {
-    sql.exec(
-      "UPDATE messages SET due_at = NULL, purge_at = COALESCE(purge_at, ?), state = CASE kind WHEN 'request' THEN 'expired' ELSE state END WHERE id = ?",
-      now + limits.purgeMs,
-      message.id,
-    );
+    const ended = message.expires_at === null || message.expires_at <= now;
+    const later = now + limits.nudgeDelayMs;
+    try {
+      sql.exec("UPDATE messages SET due_at = ? WHERE id = ?", ended ? later : Math.min(later, message.expires_at), message.id);
+    } catch {
+      console.error(`The message ${message.id} can be neither handled nor put off.`);
+    }
   }
 }
 
-function expire(ledger: Ledger, request: SweptRow): void {
+function expire(ledger: Ledger, request: SweptRequest): void {
   ledger.sql.exec(
     "UPDATE messages SET state = 'expired', due_at = NULL, purge_at = ? WHERE id = ?",
     ledger.now + ledger.limits.purgeMs,
@@ -459,7 +468,7 @@ function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): vo
     sql.exec(
       "UPDATE messages SET state = 'unread', nudges = nudges + ?, due_at = ? WHERE id = ?",
       freeWait ? 0 : 1,
-      Math.max(now, waitingUntil) + delay,
+      Math.min(Math.max(now, waitingUntil) + delay, message.expires_at ?? Infinity),
       message.id,
     );
     ledger.wake(message.recipient);
@@ -488,11 +497,11 @@ function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): vo
  * writes for that go past the free plan. A reply or a notice: once more when no receipt came, because the answer of
  * read can get lost. A bot that never sends a receipt then sees each one twice, and not more often.
  */
-function mostDeliveries(kind: string, { maxNudges }: Limits): number {
+function mostDeliveries(kind: SweptRow["kind"], { maxNudges }: Limits): number {
   return kind === "request" ? 1 + maxNudges : 2;
 }
 
-function notifySender(ledger: Ledger, request: SweptRow, reason: NoticeReason, text: string): void {
+function notifySender(ledger: Ledger, request: SweptRequest, reason: NoticeReason, text: string): void {
   const { sql, now, limits } = ledger;
   // The notice_once index drops a second no_answer, when a request is read and dropped again after the first.
   const added = sql

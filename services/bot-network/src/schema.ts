@@ -74,6 +74,8 @@ export const MOVE_MESSAGES = `
 ALTER TABLE messages RENAME TO first_messages;
 ${MESSAGES}
 INSERT INTO messages SELECT * FROM first_messages;
+-- src/ledger.ts takes a later time for a request that it could not close.
+UPDATE messages SET due_at = expires_at WHERE due_at > expires_at;
 DROP TABLE first_messages;
 `;
 
