@@ -1,0 +1,9 @@
+{
+  // The admin CLI and the tests run in Node, whose globals differ from the Workers runtime's.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["scripts", "tests"],
+  "exclude": ["tests/worker.ts"]
+}

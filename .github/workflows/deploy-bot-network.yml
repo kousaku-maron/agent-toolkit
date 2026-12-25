@@ -1,0 +1,83 @@
+name: Deploy bot-network
+
+# Deploys the relay (services/bot-network/) to Cloudflare when a change to it, or
+# to this file, reaches main. "Set it up" in its README says what the owner does
+# once before that. auto-merge-gate.sh holds every such change for the owner, and
+# an Auto-merge would start no push workflow anyway.
+#
+# It never runs for a pull request. The Cloudflare token is in the GitHub
+# environment bot-network, which only main may use, and only the Deploy step
+# gets it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - services/bot-network/**
+      - .github/workflows/deploy-bot-network.yml
+  workflow_dispatch:
+
+permissions: {}
+
+# One run at a time, and never stopped halfway. By default GitHub keeps one
+# waiting run, so a rerun of an old run would cancel the newest one. With
+# "queue: max" all wait, and scripts/deploy.ts skips a commit that main has
+# moved past.
+# The branch is in the name so that a run started by hand on another branch
+# cannot take the place of one of main.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  test:
+    name: Test bot-network
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # to check out the code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      # Installs with npm ci --ignore-scripts, checks the types, and runs the tests.
+      - run: ./services/bot-network/tests/test-bot-network.sh
+
+  deploy:
+    name: Deploy bot-network
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: bot-network
+    permissions:
+      contents: read # to check out the code
+    defaults:
+      run:
+        working-directory: services/bot-network
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      # Without --workspaces=false, a package.json in a parent folder could bring its own lockfile.
+      - run: npm ci --ignore-scripts --workspaces=false --no-audit --no-fund
+      - name: Deploy
+        id: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/deploy.ts
+      - name: Check that the relay answers and refuses calls without a key
+        if: steps.deploy.outputs.url != ''
+        env:
+          RELAY_URL: ${{ steps.deploy.outputs.url }}
+        run: node scripts/check-deployed.ts

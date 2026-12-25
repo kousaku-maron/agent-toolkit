@@ -18,11 +18,11 @@ To run every check and test:
 ./dev/run-all.sh
 ```
 
-This runs the checks in `dev/`, the tests that span the repository in `dev/test-*.sh`, and every component's tests in `<component>/tests/test-*.sh`, such as the framework's in `overlays/pstack-out-of-tree/tests/`. It does not build or test `vscode-extensions/orca-build/`, which has [npm commands of its own](./vscode-extensions/orca-build/README.md#development). `.github/workflows/orca-build.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
+This runs the checks in `dev/`, the tests that span the repository in `dev/test-*.sh`, and every component's tests in `<component>/tests/test-*.sh`, such as the framework's in `overlays/pstack-out-of-tree/tests/`. The relay's test, `services/bot-network/tests/test-bot-network.sh`, needs Node.js 22.19 or later and installs its npm packages on the first run. `run-all.sh` does not build or test `vscode-extensions/orca-build/`, which has [npm commands of its own](./vscode-extensions/orca-build/README.md#development). `.github/workflows/orca-build.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
 
 ## CI
 
-`.github/workflows/check.yml` runs the entry points split into shards: one job per shard runs `./dev/run-all.sh --shard <k>/<n>`. Each merge to `main` and the daily run at 03:00 JST run every entry point on Ubuntu and on macOS, except the tests under `orca/`, which run only on Ubuntu because the bots run only on Linux. A pull request never runs macOS. It runs `dev/check-repo.sh` and only the tests of the components it changes on Ubuntu, and for some changes the same tests, but those under `orca/`, in a `bash:3.2` container on Ubuntu (`.github/scripts/run-bash32.sh`), so the Bash 3.2 that macOS ships runs them. `dev/select-tests.sh` decides:
+`.github/workflows/check.yml` runs the entry points split into shards: one job per shard runs `./dev/run-all.sh --shard <k>/<n>`. Each merge to `main` and the daily run at 03:00 JST run every entry point on Ubuntu and on macOS, except the tests under `orca/`, which run only on Ubuntu because the bots run only on Linux. A pull request never runs macOS. It runs `dev/check-repo.sh` and only the tests of the components it changes on Ubuntu, and for some changes the same tests, but those under `orca/` and `services/bot-network/`, in a `bash:3.2` container on Ubuntu (`.github/scripts/run-bash32.sh`), so the Bash 3.2 that macOS ships runs them. The relay's tests start workerd, which does not run in that container. `dev/select-tests.sh` decides:
 
 | A pull request that changes | Runs | Bash 3.2 |
 |---|---|---|
@@ -38,6 +38,7 @@ This runs the checks in `dev/`, the tests that span the repository in `dev/test-
 | `plugins/mstack/` | its tests and `dev/test-marketplace.sh` | runs, except for Markdown |
 | `plugins/README.md`, `plugins/README.ja.md`, `.claude-plugin/marketplace.json` | `dev/test-marketplace.sh` | skipped |
 | `vscode-extensions/orca-build/` | `dev/check-repo.sh` only | skipped |
+| `services/bot-network/` | its tests | skipped |
 | `dev/japanese-allowlist.txt` | `dev/test-check-repo.sh` | skipped |
 | any other Markdown file, `.agents/capture/` | `dev/check-repo.sh` only | skipped |
 | any other file, such as `dev/`, `.github/`, or a file at the root | every entry point | runs |
@@ -63,12 +64,13 @@ A macOS shard that never got a runner did not fail: GitHub often has no macOS ru
 
 `.github/workflows/auto-merge.yml` turns on GitHub's Auto-merge for two kinds of pull request and labels them `auto-merge`. GitHub then merges once the checks that the `main` ruleset (`.github/rulesets/main.json`) requires have passed. On any other pull request, and after a push that takes one out of these kinds, it turns Auto-merge off. It runs only in this repository and does nothing for wrappers.
 
-- Dependabot's patch and minor updates to this repository's own actions and to the npm packages of `vscode-extensions/orca-build/`. Major updates are left for a person.
-- The owner's ready pull requests to `main`, at any size, that add, edit, rename, or remove no held file. `HELD` in `.github/scripts/auto-merge-gate.sh` lists the held files in three groups, and the gate's notice names each held file with its group:
+- Dependabot's patch and minor updates to this repository's own actions and to the npm packages of `vscode-extensions/orca-build/`. Major updates, and every update that touches a file of the `deploy` group below, are left for a person.
+- The owner's ready pull requests to `main`, at any size, that add, edit, rename, or remove no held file. `HELD` in `.github/scripts/auto-merge-gate.sh` lists the held files in four groups, and the gate's notice names each held file with its group:
   - `hook`: everything under `overlays/pstack-out-of-tree/` but its Markdown and `tests/`. `install.sh` links the framework into `~/.config` and wires its hooks into every wrapper, so a merged change runs for every agent on the machine.
   - `write`: the code and agent instructions that write to the team's Notion, GitHub, or Slack as the owner. These are the connector transport (`orca/lib/codex_connector/`, `orca/lib/notion_codex.py`), every bot skill (`orca/automations/*/skills/`), the Notion adapters of `aerosmith` and `harvest`, the files the `harvest-status-writes` and `crazy-diamond-dispatch` models check (`harvest`'s `precheck.py` and `ledger.py`, all of `crazy-diamond/scripts/`), and `hierophant-green`'s Slack post (`slack_codex.py`, `hierophant.py`).
+  - `deploy`: everything under `services/bot-network/`, and `.github/workflows/deploy-bot-network.yml`. A merge to `main` deploys the relay to Cloudflare, so the merge is the owner's approval. An update of an action that this workflow uses changes the file too, so it waits as well.
   - `github`: everything under `.github/`: the gate itself, CI, and the ruleset.
 
 A pull request with the `no-auto-merge` label is never auto-merged. Adding the label to one that already has Auto-merge on turns it off, and removing the label decides again. Create the label once in the repository's labels page before you use it.
 
-Auto-merge merges with `GITHUB_TOKEN`, and GitHub starts no push workflow for that. So `.github/workflows/main-tests.yml` runs each time a workflow with a required check completes on a pull request, waits up to 3 minutes for the merge, and starts `check.yml` on `main` (`.github/scripts/start-main-tests.sh`). It starts nothing when Auto-merge did not merge the pull request or when the head of `main` has a run already, and it fails when it cannot start the run. The other workflows that run on a push to `main`, `security.yml` and `orca-build.yml`, do not run after such a merge.
+Auto-merge merges with `GITHUB_TOKEN`, and GitHub starts no push workflow for that. So `.github/workflows/main-tests.yml` runs each time a workflow with a required check completes on a pull request, waits up to 3 minutes for the merge, and starts `check.yml` on `main` (`.github/scripts/start-main-tests.sh`). It starts nothing when Auto-merge did not merge the pull request or when the head of `main` has a run already, and it fails when it cannot start the run. The other workflows that run on a push to `main`, `security.yml`, `orca-build.yml`, and `deploy-bot-network.yml`, do not run after such a merge. For `deploy-bot-network.yml` that changes nothing, because Auto-merge never merges a file that starts it.

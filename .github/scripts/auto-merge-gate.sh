@@ -8,7 +8,8 @@ set -euo pipefail
 # On (with the auto-merge label) for:
 # - Dependabot's patch and minor updates (UPDATE_TYPE, from
 #   dependabot/fetch-metadata; empty when it could not verify the update) whose
-#   commits are all verified Dependabot commits.
+#   commits are all verified Dependabot commits, and that touch no file of
+#   HELD's deploy group.
 # - The owner's changes that touch no file HELD lists, at any size.
 # Both must come from a branch of $REPO, target main, be ready for review, and
 # lack the no-auto-merge label. Any other pull request has Auto-merge turned off
@@ -34,6 +35,12 @@ LABEL="auto-merge"
 #   GitHub, or Slack as the owner: the connector transport, each write
 #   adapter, the code the harvest-status-writes and crazy-diamond-dispatch
 #   models check, hierophant-green's post gate, and every bot skill.
+# - deploy: a merge to main deploys the relay (deploy-bot-network.yml), so what
+#   ends up on Cloudflare is decided by the merge. This group holds Dependabot's
+#   updates too. The workflow is in it because it runs with the Cloudflare
+#   token. Nothing else outside services/bot-network/ reaches the deployed
+#   code: the workflow and deploy.ts name the lockfile's folder and the config,
+#   so no package.json or wrangler.json in a parent folder takes their place.
 # - github: the gate itself, CI, and the ruleset.
 HELD="
 pass	overlays/pstack-out-of-tree/tests/*
@@ -51,6 +58,8 @@ write	orca/lib/pr_stack.py
 write	orca/lib/worker_runs.py
 write	orca/automations/hierophant-green/scripts/slack_codex.py
 write	orca/automations/hierophant-green/scripts/hierophant.py
+deploy	services/bot-network/*
+deploy	.github/workflows/deploy-bot-network.yml
 github	.github/*
 "
 
@@ -77,11 +86,12 @@ held_group() {
   done
 }
 
-# owner_files_reason: why the owner's files keep Auto-merge off, or nothing.
+# held_files_reason [<group>]: why the changed files keep Auto-merge off, or
+# nothing. With <group>, only that group's files do.
 # A rename counts both its old and its new path. The file list stops at 3000
 # files, so its length is checked against the pull request's own count.
-owner_files_reason() {
-  local list listed=0 held="" status path previous p group
+held_files_reason() {
+  local only="${1:-}" list listed=0 held="" status path previous p group
   list=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --jq '.[] | [.status, .filename, .previous_filename // ""] | @tsv') \
     || { echo "GitHub did not list the files."; return; }
   while IFS="$(printf '\t')" read -r status path previous; do
@@ -90,7 +100,7 @@ owner_files_reason() {
     for p in "$path" "$previous"; do
       [ -n "$p" ] || continue
       held_group "$p"
-      [ -z "$group" ] || held="$held$group: $status $p"$'\n'
+      [ -z "$group" ] || [ "$group" != "${only:-$group}" ] || held="$held$group: $status $p"$'\n'
     done
   done <<EOT
 $list
@@ -138,11 +148,14 @@ elif [ "$opted_out" = true ]; then
   reason="It has the no-auto-merge label."
 elif [ "$author" = "dependabot[bot]" ]; then
   case "$UPDATE_TYPE" in
-    version-update:semver-patch | version-update:semver-minor) reason=$(dependabot_commits_reason) ;;
+    version-update:semver-patch | version-update:semver-minor)
+      reason=$(dependabot_commits_reason)
+      [ -n "$reason" ] || reason=$(held_files_reason deploy)
+      ;;
     *) reason="Dependabot update type '$UPDATE_TYPE' is not a verified patch or minor update." ;;
   esac
 elif [ "$author" = "$OWNER" ]; then
-  reason=$(owner_files_reason)
+  reason=$(held_files_reason)
 else
   reason="$author is neither the owner nor Dependabot."
 fi

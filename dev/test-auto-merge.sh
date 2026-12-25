@@ -153,7 +153,7 @@ $3"
   want=$(printf '%s\n' "$3" | awk -F'\t' -v g="$1" -v only="${4:-}" 'NF {
     for (i = 2; i <= NF; i++) if (only == "" || $i == only) print g ": " $1 " " $i }')
   missing=$(printf '%s\n' "$want" | while IFS= read -r line; do printf '%s\n' "$OUT" | grep -qxF "$line" || echo "$line"; done)
-  extra=$(printf '%s\n' "$OUT" | grep -E '^(hook|write|github): ' | grep -vxF "$want" || true)
+  extra=$(printf '%s\n' "$OUT" | grep -E '^(hook|write|deploy|github): ' | grep -vxF "$want" || true)
   if [ -n "$missing" ] || [ -n "$extra" ]; then GOT="notice missing [$missing] extra [$extra]"; fi
   report off "held list ($1): $2"
 }
@@ -177,6 +177,10 @@ hold write "crazy-diamond's dispatch" "$(f modified orca/automations/crazy-diamo
 hold write "hierophant-green's Slack post" "$(f modified orca/automations/hierophant-green/scripts/slack_codex.py; f modified orca/automations/hierophant-green/scripts/hierophant.py)"
 hold write "a held file renamed out of the list" "$(f renamed orca/lib/notion_free.py orca/lib/notion_codex.py)" orca/lib/notion_codex.py
 hold write "a free file renamed into the list" "$(f renamed orca/lib/notion_codex.py orca/lib/other.py)" orca/lib/notion_codex.py
+hold deploy "the relay's code" "$(f modified services/bot-network/src/relay.ts)"
+hold deploy "the relay's packages and README" "$(f modified services/bot-network/package-lock.json; f modified services/bot-network/README.md)"
+hold deploy "a file moved out of the relay" "$(f renamed dev/relay.ts services/bot-network/src/relay.ts)" services/bot-network/src/relay.ts
+hold deploy "the workflow that deploys the relay" "$(f modified .github/workflows/deploy-bot-network.yml)"
 hold github "a workflow" "$(f modified .github/workflows/check.yml)"
 hold github "the ruleset" "$(f modified .github/rulesets/main.json)"
 hold github "the gate itself" "$(f modified .github/scripts/auto-merge-gate.sh)"
@@ -225,6 +229,15 @@ AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-major expect o
 AUTO=1 AUTHOR='dependabot[bot]' expect off "Dependabot: an update fetch-metadata could not verify" "$WORKFLOW"
 AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch OTHER_COMMITS=def456 expect off "Dependabot: a later commit by someone else" "$WORKFLOW"
 AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch OPTED_OUT=true expect off "Dependabot: the no-auto-merge label" "$WORKFLOW"
+# A merge deploys the relay, so its updates wait for the owner at any size.
+RELAY_LOCK="$(f modified services/bot-network/package-lock.json)"
+for size in patch minor; do
+  AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE="version-update:semver-$size" expect off "Dependabot: a $size update of the relay" "$RELAY_LOCK"
+  AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE="version-update:semver-$size" expect off "Dependabot: a $size update of an action that the deploy workflow uses" "$WORKFLOW
+$(f modified .github/workflows/deploy-bot-network.yml)"
+  AUTHOR='dependabot[bot]' UPDATE_TYPE="version-update:semver-$size" expect none "Dependabot: a $size update of the relay never turns Auto-merge on" "$RELAY_LOCK"
+done
+AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch COUNT=2 expect off "Dependabot: a file list cut short by GitHub" "$WORKFLOW"
 AUTO=1 UPDATE_TYPE=version-update:semver-patch expect off "the owner: an update type does not release a held file" "$WORKFLOW"
 
 # What the gate writes.

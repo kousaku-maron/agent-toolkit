@@ -39,3 +39,26 @@ updates:
         update-types: ["version-update:semver-major"]
     commit-message:
       prefix: orca-build
+
+  # The relay's npm packages. miniflare and the workers types follow the
+  # wrangler version, so they move together.
+  - package-ecosystem: npm
+    directory: /services/bot-network
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      bot-network-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      bot-network-major:
+        patterns: ["*"]
+        update-types: [major]
+    ignore:
+      # Updated by hand, together with engines.node in
+      # services/bot-network/package.json.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+    commit-message:
+      prefix: bot-network

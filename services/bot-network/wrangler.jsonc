@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bot-network",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-17",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Invocation logs record the request URL, and a polling bot's signal URL is a secret.
+  "observability": { "enabled": false },
+  "durable_objects": {
+    "bindings": [{ "name": "RELAY", "class_name": "Relay" }]
+  },
+  // Once a minute. The relay never wakes itself: only this run retries a wake or lets a request expire.
+  "triggers": { "crons": ["* * * * *"] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Relay"] }]
+  // Limits have defaults in src/limits.ts. Set one here to change it, for example:
+  // "vars": { "LEASE_SECONDS": 900 }
+}

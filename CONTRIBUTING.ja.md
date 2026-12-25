@@ -18,11 +18,11 @@
 ./dev/run-all.sh
 ```
 
-`dev/` にある検査と、`dev/test-*.sh` にあるリポジトリ全体のテストと、`<部品>/tests/test-*.sh` にある各部品のテスト（たとえば `overlays/pstack-out-of-tree/tests/` にあるフレームワークのテスト）が動きます。`vscode-extensions/orca-build/` のビルドとテストは含みません。[そちらの npm のコマンド](./vscode-extensions/orca-build/README.ja.md#開発)を使ってください。CI では `.github/workflows/orca-build.yml` がすべての PR で動き、`vscode-extensions/orca-build/` が変わったときにこれらを実行して、`.vsix` を成果物として残します。
+`dev/` にある検査と、`dev/test-*.sh` にあるリポジトリ全体のテストと、`<部品>/tests/test-*.sh` にある各部品のテスト（たとえば `overlays/pstack-out-of-tree/tests/` にあるフレームワークのテスト）が動きます。中継のテスト `services/bot-network/tests/test-bot-network.sh` には Node.js 22.19 以上が要り、最初の実行で npm パッケージを入れます。`vscode-extensions/orca-build/` のビルドとテストは含みません。[そちらの npm のコマンド](./vscode-extensions/orca-build/README.ja.md#開発)を使ってください。CI では `.github/workflows/orca-build.yml` がすべての PR で動き、`vscode-extensions/orca-build/` が変わったときにこれらを実行して、`.vsix` を成果物として残します。
 
 ## CI
 
-`.github/workflows/check.yml` は、テストをシャードに分けて実行します。シャードごとのジョブが `./dev/run-all.sh --shard <k>/<n>` を実行します。`main` へのマージのたびと、毎日 03:00（日本時間）の定期実行では、Ubuntu と macOS ですべてのテストを実行します。ただし `orca/` の下のテストは Ubuntu でだけ実行します。Bot は Linux でしか動かないためです。PR では macOS を実行しません。`dev/select-tests.sh` が決めるとおり、Ubuntu で `dev/check-repo.sh` と、変わった部品のテストだけを実行します。変更によっては、同じテスト（`orca/` の下を除く）を Ubuntu の `bash:3.2` コンテナでも実行し（`.github/scripts/run-bash32.sh`）、macOS に入っている Bash 3.2 で確かめます。
+`.github/workflows/check.yml` は、テストをシャードに分けて実行します。シャードごとのジョブが `./dev/run-all.sh --shard <k>/<n>` を実行します。`main` へのマージのたびと、毎日 03:00（日本時間）の定期実行では、Ubuntu と macOS ですべてのテストを実行します。ただし `orca/` の下のテストは Ubuntu でだけ実行します。Bot は Linux でしか動かないためです。PR では macOS を実行しません。`dev/select-tests.sh` が決めるとおり、Ubuntu で `dev/check-repo.sh` と、変わった部品のテストだけを実行します。変更によっては、同じテスト（`orca/` と `services/bot-network/` の下を除く）を Ubuntu の `bash:3.2` コンテナでも実行し（`.github/scripts/run-bash32.sh`）、macOS に入っている Bash 3.2 で確かめます。中継のテストは workerd を起動しますが、このコンテナでは workerd が動きません。
 
 | PR が変えるもの | 実行するもの | Bash 3.2 |
 |---|---|---|
@@ -38,6 +38,7 @@
 | `plugins/mstack/` | そのテストと `dev/test-marketplace.sh` | Markdown 以外なら実行する |
 | `plugins/README.md`、`plugins/README.ja.md`、`.claude-plugin/marketplace.json` | `dev/test-marketplace.sh` | 飛ばす |
 | `vscode-extensions/orca-build/` | `dev/check-repo.sh` だけ | 飛ばす |
+| `services/bot-network/` | そのテスト | 飛ばす |
 | `dev/japanese-allowlist.txt` | `dev/test-check-repo.sh` | 飛ばす |
 | それ以外の Markdown、`.agents/capture/` | `dev/check-repo.sh` だけ | 飛ばす |
 | それ以外のファイル（`dev/`、`.github/`、リポジトリ直下のファイルなど） | すべてのテスト | 実行する |
@@ -63,12 +64,13 @@ runner に一度も割り当たらなかった macOS のシャードは、失敗
 
 `.github/workflows/auto-merge.yml` は、次の 2 種類の PR で GitHub の Auto-merge をオンにし、`auto-merge` ラベルを付けます。マージは、`main` の ruleset（`.github/rulesets/main.json`）が求めるチェックが通ったあとに GitHub が行います。ほかの PR と、push で次の条件から外れた PR では Auto-merge をオフにします。このリポジトリの中だけで動き、wrapper には関係しません。
 
-- このリポジトリ自身の actions と `vscode-extensions/orca-build/` の npm パッケージに対する Dependabot の patch・minor 更新。major 更新は人がマージします。
-- オーナーが `main` に出した、ドラフトでない PR のうち、止めるファイル（held file）を追加・変更・名前変更・削除しないもの。大きさは問いません。止めるファイルは `.github/scripts/auto-merge-gate.sh` の `HELD` に 3 つのグループで並んでおり、ゲートの notice は当たったファイルをグループの名前つきで示します。
+- このリポジトリ自身の actions と `vscode-extensions/orca-build/` の npm パッケージに対する Dependabot の patch・minor 更新。major 更新と、下の `deploy` グループのファイルに触れる更新は、人がマージします。
+- オーナーが `main` に出した、ドラフトでない PR のうち、止めるファイル（held file）を追加・変更・名前変更・削除しないもの。大きさは問いません。止めるファイルは `.github/scripts/auto-merge-gate.sh` の `HELD` に 4 つのグループで並んでおり、ゲートの notice は当たったファイルをグループの名前つきで示します。
   - `hook`: `overlays/pstack-out-of-tree/` の下の、Markdown と `tests/` 以外すべて。`install.sh` がフレームワークを `~/.config` にリンクし、その hook を各 wrapper に登録するので、マージした変更はこの PC のすべてのエージェントで動きます。
   - `write`: オーナーの名前でチームの Notion・GitHub・Slack に書くコードとエージェントへの指示。コネクタとの通信（`orca/lib/codex_connector/`、`orca/lib/notion_codex.py`）、すべての bot のスキル（`orca/automations/*/skills/`）、`aerosmith` と `harvest` の Notion アダプタ、`harvest-status-writes` と `crazy-diamond-dispatch` のモデルが確かめるファイル（`harvest` の `precheck.py` と `ledger.py`、`crazy-diamond/scripts/` のすべて）、`hierophant-green` の Slack への投稿（`slack_codex.py`、`hierophant.py`）です。
+  - `deploy`: `services/bot-network/` の下すべてと、`.github/workflows/deploy-bot-network.yml`。`main` へのマージで中継が Cloudflare にデプロイされるので、マージがオーナーの承認になります。このワークフローが使う action の更新も、このファイルを変えるので止まります。
   - `github`: `.github/` の下すべて。ゲート自身、CI、ruleset です。
 
 `no-auto-merge` ラベルを付けた PR は自動ではマージされません。Auto-merge がすでにオンの PR に付けるとオフになり、外すと改めて判定します。使う前に、リポジトリのラベルのページでこのラベルを一度作ってください。
 
-Auto-merge は `GITHUB_TOKEN` でマージするので、GitHub は push のワークフローを起動しません。そこで `.github/workflows/main-tests.yml` が、必須のチェックを持つワークフローが PR で終わるたびに動き、マージを最大 3 分待って、`main` で `check.yml` を起動します（`.github/scripts/start-main-tests.sh`）。Auto-merge がマージしなかったときと、`main` の先頭にもう実行があるときは起動しません。起動できなかったときは失敗します。`main` への push で動くほかのワークフロー（`security.yml` と `orca-build.yml`）は、このマージのあとには動きません。
+Auto-merge は `GITHUB_TOKEN` でマージするので、GitHub は push のワークフローを起動しません。そこで `.github/workflows/main-tests.yml` が、必須のチェックを持つワークフローが PR で終わるたびに動き、マージを最大 3 分待って、`main` で `check.yml` を起動します（`.github/scripts/start-main-tests.sh`）。Auto-merge がマージしなかったときと、`main` の先頭にもう実行があるときは起動しません。起動できなかったときは失敗します。`main` への push で動くほかのワークフロー（`security.yml`、`orca-build.yml`、`deploy-bot-network.yml`）は、このマージのあとには動きません。`deploy-bot-network.yml` を起動するファイルは Auto-merge の対象にならないので、これで困ることはありません。

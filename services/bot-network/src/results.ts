@@ -1,0 +1,32 @@
+/** What the tools return, as the JSON a bot reads. */
+
+export type RequestState = "unread" | "leased" | "answered" | "expired";
+
+export type SendResult = { message_id: string; conversation_id: string; expires_at: string; duplicate: boolean };
+export type ReplyResult = { message_id: string; in_reply_to: string; conversation_id: string; duplicate: boolean };
+export type InboxMessage = {
+  message_id: string;
+  from: string;
+  conversation_id: string;
+  sent_at: string;
+} & (
+  | { kind: "request"; answer_before: string; delivery: number; text: string }
+  | { kind: "reply" | "notice"; in_reply_to: string; outcome: string; text: string }
+);
+export type InboxResult = { note: string; messages: InboxMessage[]; more: boolean };
+export type RequestResult = {
+  note: string;
+  request: {
+    message_id: string;
+    from: string;
+    to: string;
+    conversation_id: string;
+    sent_at: string;
+    expires_at: string;
+    state: RequestState;
+    text: string | null;
+  };
+  reply: { message_id: string; outcome: string; sent_at: string; text: string | null } | null;
+};
+export type BotsResult = { bots: { name: string; about: string }[] };
+export type CallResult = SendResult | InboxResult | RequestResult | ReplyResult | BotsResult;
