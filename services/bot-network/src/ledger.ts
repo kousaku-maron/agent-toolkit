@@ -6,6 +6,8 @@ import type { Call, ReplyOutcome } from "./tools.ts";
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
+/** How long a message that a run could not handle waits for the next try. */
+const RETRY_MS = 15 * 60_000;
 const RELAY_NAME = "relay";
 const encoder = new TextEncoder();
 
@@ -21,6 +23,7 @@ export type Ledger = {
 type NoticeReason = "no_answer" | "expired";
 
 type RequestRow = {
+  seq: number;
   id: string;
   conversation_id: string;
   sender: string;
@@ -35,9 +38,9 @@ type RequestRow = {
   created_at: number;
 };
 
-type SweptRequest = Pick<RequestRow, "id" | "conversation_id" | "sender" | "recipient" | "nudges" | "deliveries" | "expires_at" | "created_at"> & { kind: "request" };
+type SweptRequest = Pick<RequestRow, "seq" | "id" | "conversation_id" | "sender" | "recipient" | "nudges" | "deliveries" | "expires_at" | "created_at"> & { kind: "request" };
 type SweptRow = SweptRequest | (Omit<SweptRequest, "kind" | "expires_at"> & { kind: "reply" | "notice"; expires_at: null });
-const SWEPT_COLUMNS = "id, kind, conversation_id, sender, recipient, nudges, deliveries, expires_at, created_at";
+const SWEPT_COLUMNS = "seq, id, kind, conversation_id, sender, recipient, nudges, deliveries, expires_at, created_at";
 
 type AnswerRow = {
   id: string;
@@ -228,9 +231,9 @@ function checkPairLimit({ sql, now, limits }: Ledger, a: string, b: string): voi
 /**
  * What a bot can read now, given the bot and the time. A lease that has ended waits for the next cron run, which
  * counts it: a bot that reads often would otherwise take the request again each time before it is counted, and the
- * sender would never hear that no answer came. The first condition is the `waiting` index's own.
+ * sender would never hear that no answer came.
  */
-const READABLE = `state IN ('unread', 'leased') AND state = 'unread' AND recipient = ? AND (expires_at IS NULL OR expires_at > ?)`;
+const READABLE = `state = 'unread' AND recipient = ? AND (expires_at IS NULL OR expires_at > ?)`;
 
 function readInbox({ sql, now, limits }: Ledger, bot: string, receipt: string | null): InboxResult {
   if (receipt !== null) confirm(sql, bot, receipt.split(",", limits.messagesPerRead));
@@ -386,7 +389,7 @@ function messageNotFound(): RelayError {
 /**
  * Applies what has run out, at most `limit` messages of each kind. The rest waits for the next run. The
  * order matters: expiry beats a lease. Each step moves the time it acted on into the future or removes it.
- * An open request's due_at is never after expires_at, unless a run could not close it and waits to try again.
+ * A request that has run out and still has a due_at within the next RETRY_MS is one that a run could not close.
  * Each message has a transaction of its own, so one that fails neither stops nor undoes the others.
  */
 export function sweep(ledger: Ledger, limit: number): void {
@@ -394,9 +397,10 @@ export function sweep(ledger: Ledger, limit: number): void {
   const expired = sql
     .exec<SweptRequest>(
       `SELECT ${SWEPT_COLUMNS} FROM messages WHERE kind = 'request' AND state IN ('unread', 'leased') AND expires_at <= ?
-         AND (due_at IS NULL OR due_at <= ?) ORDER BY expires_at LIMIT ?`,
+         AND (due_at IS NULL OR due_at NOT BETWEEN ? AND ?) ORDER BY expires_at LIMIT ?`,
       now,
-      now,
+      now + 1,
+      now + RETRY_MS,
       limit,
     )
     .toArray();
@@ -427,12 +431,12 @@ export function sweep(ledger: Ledger, limit: number): void {
  * A message that this run cannot handle stays as it is and waits for a later one, or every run would try it again.
  * Closing it here would leave the sender of a request without an answer and without a notice.
  */
-function attempt({ sql, now, limits, transaction }: Ledger, message: SweptRow, work: () => void): void {
+function attempt({ sql, now, transaction }: Ledger, message: SweptRow, work: () => void): void {
   try {
     transaction(work);
   } catch {
     const ended = message.expires_at === null || message.expires_at <= now;
-    const later = now + limits.nudgeDelayMs;
+    const later = now + RETRY_MS;
     try {
       sql.exec("UPDATE messages SET due_at = ? WHERE id = ?", ended ? later : Math.min(later, message.expires_at), message.id);
     } catch {
@@ -478,9 +482,13 @@ function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): vo
     return;
   }
   if (message.kind !== "request") {
-    // Nobody else is told about an unread reply or notice, so its recipient is woken until the text is deleted.
-    sql.exec("UPDATE messages SET due_at = ? WHERE id = ?", now + DAY_MS, message.id);
-    ledger.wake(message.recipient);
+    // Nobody else is told about an unread reply or notice, so its recipient is woken until the text is deleted. The
+    // newest one does that for all: read hands out the older ones first. A week of them would else use up the free plan.
+    const newer = sql
+      .exec("SELECT 1 FROM messages WHERE state = 'unread' AND recipient = ? AND seq > ? AND kind <> 'request' LIMIT 1", message.recipient, message.seq)
+      .toArray();
+    sql.exec("UPDATE messages SET state = 'unread', due_at = ? WHERE id = ?", newer.length > 0 ? null : now + DAY_MS, message.id);
+    if (newer.length === 0) ledger.wake(message.recipient);
     return;
   }
   // A spent request stays leased without an end: read passes it over, and its recipient can still look it up and answer.

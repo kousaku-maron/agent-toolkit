@@ -79,26 +79,27 @@ export const MOVE_MESSAGES = `
 ALTER TABLE messages RENAME TO first_messages;
 ${MESSAGES}
 INSERT INTO messages SELECT * FROM first_messages;
--- src/ledger.ts takes a later time for a request that it could not close.
-UPDATE messages SET due_at = expires_at WHERE due_at > expires_at;
 DROP TABLE first_messages;
 `;
 
 /**
  * Every query on `messages` must use one of these indexes: the free plan reads 5M rows a day.
  * SQLite uses a partial index only when the query repeats the index's WHERE terms word for word.
- * `waiting` came last, so prepareDatabase in src/registry.ts takes a database without it for one of the first version.
+ * The first version has no index `unread`, so prepareDatabase in src/registry.ts takes a database without it for one of the first version.
  */
 export const INDEXES = `
 -- A pool has few bots, so a run reads them all. An index on wake_due_at would double what each wake writes.
 DROP INDEX IF EXISTS due_wakes;
+-- The first version makes both again when the relay goes back to it for a while.
+DROP INDEX IF EXISTS inbox;
 CREATE UNIQUE INDEX IF NOT EXISTS request_once ON messages (sender, request_key) WHERE kind = 'request';
 CREATE UNIQUE INDEX IF NOT EXISTS reply_once ON messages (in_reply_to) WHERE kind = 'reply';
 CREATE UNIQUE INDEX IF NOT EXISTS notice_once ON messages (in_reply_to, outcome) WHERE kind = 'notice';
 CREATE INDEX IF NOT EXISTS conversation_requests ON messages (conversation_id) WHERE kind = 'request';
 CREATE INDEX IF NOT EXISTS pair_requests ON messages (sender, recipient, created_at) WHERE kind = 'request';
 CREATE INDEX IF NOT EXISTS pool_requests ON messages (created_at) WHERE kind = 'request';
-CREATE INDEX IF NOT EXISTS waiting ON messages (recipient, state) WHERE state IN ('unread', 'leased');
+CREATE INDEX IF NOT EXISTS unread ON messages (recipient) WHERE state = 'unread';
+CREATE INDEX IF NOT EXISTS leased ON messages (recipient) WHERE state = 'leased';
 CREATE INDEX IF NOT EXISTS due ON messages (due_at) WHERE due_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS expiring ON messages (expires_at) WHERE kind = 'request' AND state IN ('unread', 'leased');
 CREATE INDEX IF NOT EXISTS purging ON messages (purge_at) WHERE purge_at IS NOT NULL;

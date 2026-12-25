@@ -22,7 +22,7 @@ export function prepareDatabase(sql: SqlStorage): void {
   sql.exec(TABLES);
   if (!works(sql, "SELECT service FROM bots LIMIT 1")) sql.exec(ADD_SERVICE);
   sql.exec(FILL_SERVICE);
-  if (!works(sql, "SELECT 1 FROM messages INDEXED BY waiting WHERE state IN ('unread', 'leased') AND recipient = ''")) sql.exec(MOVE_MESSAGES);
+  if (!works(sql, "SELECT 1 FROM messages INDEXED BY unread WHERE state = 'unread' AND recipient = ''")) sql.exec(MOVE_MESSAGES);
   sql.exec(INDEXES);
 }
 
@@ -129,8 +129,8 @@ export function listBots(sql: SqlStorage): BotStatus[] {
   return sql
     .exec<Row>(
       `SELECT name, service, disabled, json_extract(wake, '$.mode') AS mode, last_wake_result, last_wake_at, last_accepted_at,
-         (SELECT COUNT(*) FROM messages WHERE state IN ('unread', 'leased') AND state = 'unread' AND recipient = name) AS unread,
-         (SELECT COUNT(*) FROM messages WHERE state IN ('unread', 'leased') AND state = 'leased' AND recipient = name) AS leased, about
+         (SELECT COUNT(*) FROM messages WHERE state = 'unread' AND recipient = name) AS unread,
+         (SELECT COUNT(*) FROM messages WHERE state = 'leased' AND recipient = name) AS leased, about
        FROM bots ORDER BY name`,
     )
     .toArray()
