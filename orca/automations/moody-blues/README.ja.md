@@ -52,6 +52,7 @@ orca/automations/moody-blues/install.sh ~/.orca/bots/<bot> --bot "<ボットの�
 | `max_parallel_workers` | `4` | 同時に動かす検証ワーカー数（`1` 以上）。安全弁。[次に検証する PR](#次に検証する-pr) を見る |
 | `state_dir` | `state/moody-blues` | ボットホームからの相対パスでの状態ディレクトリ |
 | `artifacts_dir` | `state/verifications` | ボットホームからの相対パスでの不変証跡 JSON 保存先 |
+| `crazy_diamond_outlook` | 未設定（moody-blues だけで動く） | 同じ PR を扱う [crazy-diamond](../crazy-diamond/README.ja.md#moody-blues-が読むもの) の `outlook.json` のパス。ボットホームからの相対パス（例: `state/crazy-diamond/outlook.json`）。[次に検証する PR](#次に検証する-pr) を見る |
 | `publish_pr_artifact` | `false` | `true` にすると、`state.py write-artifact` が Markdown の `verification-report` を `gh api` で GitHub Pull Request Artifacts に公開する |
 | `worker_models` | 引き継ぎ | 任意の `default` 専用モデル上書き（`aerosmith` と同じ形式） |
 
@@ -100,18 +101,28 @@ PR に worker が付く時期は、2 つの別々の判断で決まる。`state.
 |---|---|
 | CI が実行中。または、新しい head にまだ CI が 1 つもなく、見つけてから 10 秒以内 | 待つ |
 | 検証中。または、これから検証される | 待つ |
-| crazy-diamond が、新しい head をまだ見ていないか、指摘、コメント、コンフリクト、CI の失敗をこれから扱うか、直している最中 | 待つ |
+| crazy-diamond が、新しい head か、保存したばかりの指摘をまだ見ていないか、指摘、コメント、コンフリクト、CI の失敗をこれから扱うか、直している最中 | 待つ |
 | CI が実行中で、失敗すれば crazy-diamond が直す | 待つ |
+| `crazy_diamond_outlook` を設定してあるのに、[読めない](#crazy-diamond-の状態が読めないとき) | 6 時間を過ぎても待つ |
 | 検証済みで、残っているのがオーナーの答えだけ | 進む |
 | CI が失敗していて、誰も直さない。または、CI がない | 進む |
 | `exclude` に当たる（`drafts: "true"` のときの draft も）、`path_globs` に合わない、または baseline にある | 進む |
 | crazy-diamond で hold 中、ラウンド上限に達した、または除外されている | 進む |
 | マージ済み、閉じている、ほかの人の PR、別のリポジトリ、または検索で返る 20 件に入っていない | 進む |
-| 待つはずの状態が、head が同じまま続けて 6 時間を過ぎた | 進む |
+| そのほかの待つ状態が、head が同じまま続けて 6 時間を過ぎた | 進む |
 
-crazy-diamond の状態は、同じボットにある [crazy-diamond](../crazy-diamond/README.ja.md) の `state.py outlook` から読む。crazy-diamond がないか、止まっているか、答えないときは、それなしで進む。単独の PR、別々のスタック、同じベースブランチから分かれた PR は、互いに待たない。輪になって積まれた PR も互いに待たない。fork からの PR は、どの PR の下にもないものとして扱う。
+crazy-diamond の状態は、`crazy_diamond_outlook` に書いたファイルから読む。crazy-diamond のプログラムは何も動かさない。設定がなければ、crazy-diamond のために待つ PR はない。単独の PR、別々のスタック、同じベースブランチから分かれた PR は、互いに待たない。輪になって積まれた PR も互いに待たない。fork からの PR は、どの PR の下にもないものとして扱う。
 
 **枠が空いているか。** `max_parallel_workers` は、PC の負荷と利用枠を守る安全弁で、順番を決めるものではない。始めてよいのに枠がない PR は、列に残る。worker が 1 つ終われば、ほかの worker を待たずに、次の precheck がいちばん長く待った PR を始める。1 つの PR に worker が 2 つ付くことはない。
+
+### crazy-diamond の状態が読めないとき
+
+`crazy_diamond_outlook` を設定してあるのに、ファイルがない、JSON でない、形が違う、または書かれてから 90 分を過ぎているとき。crazy-diamond がこのあと何をするか分からないので、次のようにする。
+
+- 下に open な PR がある PR は、ファイルが読めるようになるまで待つ。理由は `waiting` に出る。ほかの PR はいつもどおり検証する。
+- 前の指摘について誰かの判断があるときだけ[引き継げる](#結果の引き継ぎ) PR も待つ。worker も始めない。
+- 少しの間読めなかっただけなら、待つ時間の 6 時間は数え直さない。30 分読めなかったら、crazy-diamond を待つ時間は最初から数え直す。
+- 続けて 30 分読めなければ、エージェントが `state/moody-blues/outlook_unreadable.json` に紐づく item を Needs you にする。知らせるのは、読めなくなるたびに 1 回だけ。crazy-diamond をまた動かすか、設定を消して moody-blues だけで動かす。
 
 ### 結果を出さずに終わった worker
 
@@ -125,7 +136,7 @@ worker を始めるたびに、別の `run` の id が付く。worker は最初�
 
 - 前回の証跡に `base_sha` があり、その `target_sha` が新しい head の祖先である。
 - PR 自身の差分（GitHub の `<base>...<head>`）が、2 つの head で 1 バイトも違わない。行番号も含む。差分のファイル数は、PR のファイル数と同じである。
-- 前回の head でまだ残っているかもしれない指摘のすべてについて、crazy-diamond の記録にある最新の判断が、見送りか、オーナーへの質問である。古い回の指摘で、その後どの回も解決を確かめていないものも含む。`fixed`（直した）は、検証しないと分からないので、判断に数えない。提案への判断は、同じ指摘が `blocking` で挙がったときには使わない。crazy-diamond がなければ、こうした指摘のある PR は引き継がない。
+- 前回の head でまだ残っているかもしれない指摘のすべてについて、crazy-diamond の記録にある最新の判断が、見送りか、オーナーへの質問である。古い回の指摘で、その後どの回も解決を確かめていないものも含む。`fixed`（直した）は、検証しないと分からないので、判断に数えない。提案への判断は、同じ指摘が `blocking` で挙がったときには使わない。crazy-diamond がなければ、こうした指摘のある PR は引き継がない。crazy-diamond の状態が読めない間は、こうした PR は待つ。
 
 それ以外は、GitHub が答えないときも含めて、worker がその head を検証する。理由は `heads.json` の `needs_worker` に残る。保存する証跡は、クリーンなベースブランチマージのときに worker が書くもの（`"skills_run": []`）と同じで、過去の指摘はすべて `not_checked` になる。公開の仕方も同じ。1 回の実行で比べるのは 15 秒までで、残りは次の実行に回す。
 
@@ -303,14 +314,14 @@ python3 scripts/moody-blues/precheck.py --home . [--agent ID] [--skills-home DIR
 `state/moody-blues/seen.json` が存在しない初回実行では、除外対象・CI 未完了・`path_globs` 不一致も含むすべての open PR の現在の `head_sha` を ISO8601 UTC の `baseline_at` とともに `seen.json` に記録し、`baseline: recorded <N> PRs; only new PRs or new commits from now on wake the agent` を出力してエージェントを起こさずに終了コード `1` で終わる。
 
 - `pstack` スキルの事前実在チェックは baseline 記録より先に走る。スキルが欠けている間は `missing_skills` を報告するだけで `seen.json` は書かないため、スキル導入後の初回実行で正しく baseline が刻まれる。
-- `--dry-run` を付けると `seen.json`・`pending.json`・`missing_skills.json`・`stop.json` の書き込みや削除を行わない。
+- `--dry-run` を付けると `seen.json`・`pending.json`・`missing_skills.json`・`outlook_unreadable.json`・`stop.json` の書き込みや削除を行わない。
 - 2 回目以降の実行では、`head_sha` が `seen.json` と一致する PR は `exclude`・`require_ci_green`・`path_globs` の設定が変わってもスキップされる。新規 PR と `head_sha` が進んだ既存 PR は通常どおり検証候補として扱われる。
 - `head_sha` が進んだエントリは `seen.json` から整理され、全 open PR が取得できたとき（`issueCount <= 20`）はクローズ済み PR も整理される。`seen.json` ファイルと `baseline_at` は常に残るため、2 回目以降に初回 baseline へ逆戻りすることはない。
 - `crazy-diamond` と同じく、GraphQL 1 回の取得対象は初回 baseline・2 回目以降ともに更新順の上位 20 件（`MAX_PRS = 20`）まで。
 
 | 終了コード | 意味 |
 |---|---|
-| 0 | 対象 PR を見つけ、`state/moody-blues/pending.json` を書いた（`--dry-run` 時は対象 PR あり） |
+| 0 | 検証する PR と空き枠があるか、足りないスキルや読めない `outlook.json` を知らせる必要があり、`state/moody-blues/pending.json` を書いた（`--dry-run` 時は、書くはずだった） |
 | 1 | 対象なし、空き枠なし、実行中（`pending.json` ができてから 15 分以内）、または初回 baseline を記録した |
 | 2 | 使い方の誤り |
 | 10 | 設定エラー、`seen.json` の形式不正、またはリポジトリが見つからない／読めない |
@@ -329,6 +340,7 @@ python3 scripts/moody-blues/state.py --home . done <OWNER/REPO#N> --run <run>
 python3 scripts/moody-blues/state.py --home . ack-stop
 python3 scripts/moody-blues/state.py --home . unreported-stop
 python3 scripts/moody-blues/state.py --home . ack-missing-skills
+python3 scripts/moody-blues/state.py --home . ack-outlook-unreadable
 python3 scripts/moody-blues/state.py --home . show
 python3 scripts/moody-blues/state.py --home . write-artifact [--run R] [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
 python3 scripts/moody-blues/state.py --home . list-artifacts [--repo OWNER/REPO] [--pr NUMBER]
@@ -336,13 +348,13 @@ python3 scripts/moody-blues/state.py --home . earlier-findings <OWNER/REPO> <PR_
 python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUMBER> <SHA>
 ```
 
-`next` は、`pending.json` の先頭の PR を `workers.json` で実行中にし、worker に渡す内容を出力する。PR が残っていないか、枠がなければ `1` で終わる。`started` は worker の dispatch を記録し、`done` は記録を消す。`<run>` がもうその PR の worker でなければ、どちらも何も変えずに `1` で終わる。
+`next` は、`pending.json` の先頭の PR を `workers.json` で実行中にし、worker に渡す内容を出力する。PR が残っていないか、枠がなければ `1` で終わる。`pending.json` に `outlook_unreadable` があれば、`ack-outlook-unreadable` で伝えたことを記録するまで、それだけを出力する。`started` は worker の dispatch を記録し、`done` は記録を消す。`<run>` がもうその PR の worker でなければ、どちらも何も変えずに `1` で終わる。
 
 `write-artifact` は `--input-file` または stdin から JSON を読み、正規化して原子的に保存し、最終 JSON を出力する。成功は `0`、既存ファイルありは `3`、検証・パス・IO エラーは `1`、使い方エラーは `2`。
 
 `publish_pr_artifact: true` のとき、`write-artifact` は先にローカル JSON を保存してから `orca/lib/pr_artifact.py` 経由で `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` を `gh api` で呼び出し、下に書くレポートを公開する。公開に失敗してもローカル証跡は削除せず、stderr に警告を出して JSON 出力へ `"pr_artifact_published": false` と `"pr_artifact_error"` を含め、終了コード `0` で終わる。成功時は `"pr_artifact_published": true` を含める。`false` のときは `gh` を呼ばない。
 
-レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、結果、今の本番への影響、リリース前に確かめること、設計どおりでも利用者のお金に損が出る動き（すべて）、この PR でできるようになること（例 1 つ）、指摘（マージを止めるものが先）、過去の指摘（番号順にすべて、[見つけたときの内容](#過去の指摘)）、今回と過去の検証の表を載せる。最初の行には過去の指摘の件数も書き、マージを止めるものが残っているか確かめていなければ、そのことも書く。お金の行は、`spec.exceptions` のうち `money_loss` がある行で、それぞれ `when` と `money_loss` を並べる。指摘ではないので、判定にも件数にも入れない。crazy-diamond も入っていれば、エージェントは `write-artifact` の後に [`publish-triage`](../crazy-diamond/README.ja.md#公開するレポート) を動かし、同じコミットに仕分けも出す。各指摘の場所と再現は折りたたむ。`spec.exceptions` と `spec.decisions` の残り、`checked`、`unchecked` は、レポートに出さない。
+レポートは日本語で書く（`orca/lib/verification_text.py`）。順に、結果、今の本番への影響、リリース前に確かめること、設計どおりでも利用者のお金に損が出る動き（すべて）、この PR でできるようになること（例 1 つ）、指摘（マージを止めるものが先）、過去の指摘（番号順にすべて、[見つけたときの内容](#過去の指摘)）、今回と過去の検証の表を載せる。最初の行には過去の指摘の件数も書き、マージを止めるものが残っているか確かめていなければ、そのことも書く。お金の行は、`spec.exceptions` のうち `money_loss` がある行で、それぞれ `when` と `money_loss` を並べる。指摘ではないので、判定にも件数にも入れない。証跡を読む crazy-diamond があれば、同じコミットに[自分のレポート](../crazy-diamond/README.ja.md#公開するレポート)を公開する。各指摘の場所と再現は折りたたむ。`spec.exceptions` と `spec.decisions` の残り、`checked`、`unchecked` は、レポートに出さない。
 
 ## Automation を有効にする
 

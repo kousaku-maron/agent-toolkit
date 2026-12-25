@@ -446,6 +446,13 @@ _MOODY_BLUES_FIELDS: tuple[SettingFieldSpec, ...] = (
         min_value=1,
     ),
     SettingFieldSpec(
+        key="crazy_diamond_outlook",
+        group="general",
+        field_type="string",
+        default="",
+        empty_removes_key=True,
+    ),
+    SettingFieldSpec(
         key="publish_pr_artifact",
         group="general",
         field_type="bool",

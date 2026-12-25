@@ -10,8 +10,6 @@ import dataclasses
 import datetime
 import json
 import os
-import subprocess
-import sys
 
 import moody_blues
 import pr_stack
@@ -29,28 +27,90 @@ STOPS = {VERIFIED: "verified at this head", SKIPPED: "never verified at this hea
 CHECKS_APPEAR = datetime.timedelta(seconds=10)
 # A second and later try of the same head waits this long for each worker that ended without a result.
 RETRY_AFTER = datetime.timedelta(minutes=30)
+# As long as crazy-diamond itself takes to call its own records dead: a run of its agent keeps its precheck away for an
+# hour at most.
+STALE_AFTER = datetime.timedelta(minutes=90)
+# A crash or a restart of crazy-diamond heals at its next precheck, or when the run of its agent ends.
+TELL_AFTER = datetime.timedelta(minutes=30)
+# written_at has whole seconds, and the clock of the file system runs a little behind.
+SAVED_MARGIN = datetime.timedelta(seconds=1)
 
-CRAZY_DIAMOND_SECONDS = 10
+
+@dataclasses.dataclass(frozen=True)
+class CrazyDiamond:
+    """What crazy-diamond will still do by itself, as its outlook.json said at written_at."""
+    written_at: datetime.datetime
+    prs: dict  # {key: {"head_sha", "work", "ci"}}
+    decided: dict  # {key: {fingerprint: severity}} of the findings somebody declined or asked the owner about
 
 
-def read_crazy_diamond(home):
-    """What crazy-diamond on this bot will still do by itself ({"prs", "decided"}, from its `state.py outlook`), or None
-    when it is not installed or does not answer."""
-    script = os.path.join(home, "scripts", "crazy-diamond", "state.py")
-    config = os.path.join(home, "config", "automations", "crazy-diamond.yaml")
-    if not (os.path.exists(script) and os.path.exists(config)):
+@dataclasses.dataclass(frozen=True)
+class Unreadable:
+    """Nobody knows what crazy-diamond will do. It has no prs, so that it cannot pass for one with nothing to do."""
+    why: str
+    since: datetime.datetime
+
+    def is_long(self, now):
+        return now >= self.since + TELL_AFTER
+
+
+def _parse_outlook(text, now):
+    """The CrazyDiamond in the text of outlook.json. Raises ValueError saying what is wrong with it."""
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise ValueError(f"it is not JSON: {e}") from None
+
+    def refuse_unless(ok, what):
+        if not ok:
+            raise ValueError(f"it has another shape: {what}")
+
+    refuse_unless(isinstance(data, dict), "it is no object")
+    written_at, prs, decided = (data.get(name) for name in ("written_at", "prs", "decided"))
+    try:
+        written_at = datetime.datetime.fromisoformat(written_at)
+    except (TypeError, ValueError):
+        written_at = None
+    refuse_unless(written_at is not None and written_at.tzinfo, "written_at is no time with a zone")
+    refuse_unless(isinstance(prs, dict) and all(
+        isinstance(pr, dict) and isinstance(pr.get("head_sha"), str) and isinstance(pr.get("ci"), bool)
+        and "work" in pr and isinstance(pr["work"], (str, type(None))) for pr in prs.values()),
+        "prs needs a head_sha, a work, and a ci for each PR")
+    refuse_unless(isinstance(decided, dict) and all(
+        isinstance(found, dict) and all(isinstance(severity, (str, type(None))) for severity in found.values())
+        for found in decided.values()), "decided needs a severity for each finding")
+    if abs(now - written_at) > STALE_AFTER:
+        raise ValueError(f"it was written at {written_at.isoformat()}, "
+                         f"over {STALE_AFTER.seconds // 60} minutes away from now")
+    return CrazyDiamond(written_at, prs, decided)
+
+
+def read_crazy_diamond(path, now):
+    """The CrazyDiamond in outlook.json, an Unreadable, or None when path is None: no crazy-diamond works on these PRs."""
+    if path is None:
         return None
     try:
-        r = subprocess.run([sys.executable, script, "--home", home, "outlook"], capture_output=True, text=True,
-                           encoding="utf-8", timeout=CRAZY_DIAMOND_SECONDS)
-        answer = json.loads(r.stdout)
-        if r.returncode == 0 and isinstance(answer.get("prs"), dict) and isinstance(answer.get("decided"), dict):
-            return answer
-        why = r.stderr.strip()
-    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired) as e:
+        with open(path, encoding="utf-8") as f:
+            return _parse_outlook(f.read(), now)
+    except FileNotFoundError:
+        why = "it is missing"
+    except OSError as e:
+        why = f"it cannot be opened: {e.strerror}"
+    except ValueError as e:
         why = str(e)
-    print(f"warning: going on without crazy-diamond, whose state.py outlook failed: {why}", file=sys.stderr)
-    return None
+    return Unreadable(why, since=now)
+
+
+def findings_saved_at(artifacts_dir, pr):
+    """When the artifact of the PR's head was saved, or None when there is none or it has no finding."""
+    path = moody_blues.artifact_path(artifacts_dir, pr.repo, pr.number, pr.head_sha)
+    try:
+        # ctime is set by the rename that made the file visible, and mtime by the last write before it.
+        saved_at = datetime.datetime.fromtimestamp(os.stat(path).st_ctime, datetime.timezone.utc)
+        artifact = moody_blues.read_json(path)
+    except (OSError, ValueError):
+        return None
+    return saved_at if isinstance(artifact, dict) and artifact.get("findings") else None
 
 
 def standing(cfg, pr, *, seen_sha, record, seen_at, now, fetch_files=moody_blues.fetch_pr_files):
@@ -74,40 +134,59 @@ def standing(cfg, pr, *, seen_sha, record, seen_at, now, fetch_files=moody_blues
 
 @dataclasses.dataclass
 class Turns:
-    """prs, standings, records (workers.json), and heads (heads.json) are by PR key. crazy is read_crazy_diamond's prs."""
+    """prs, standings, records (workers.json), heads (heads.json), findings_saved (findings_saved_at), and undecided
+    are by PR key. crazy is what read_crazy_diamond returns. undecided has the findings of earlier runs that only an
+    unreadable crazy-diamond can say somebody decided on."""
     prs: dict
     standings: dict
     records: dict
     heads: dict
-    crazy: dict
+    crazy: CrazyDiamond | Unreadable | None
+    findings_saved: dict
+    undecided: dict
     now: datetime.datetime
 
     def __post_init__(self):
         self.below = pr_stack.below({key: (None if pr.is_fork else pr.head_ref, pr.base_ref)
                                      for key, pr in self.prs.items()})
 
-    def _moves(self, key):
-        """Why the PR is expected to change without a person, or None."""
-        if self.standings[key] in MOVES:
-            return MOVES[self.standings[key]]
-        other = self.crazy.get(key)
+    def _crazy_diamond_moves(self, key):
+        """Why crazy-diamond is expected to change the PR without a person, or None."""
+        other = self.crazy.prs.get(key) if self.crazy else None
         if other is None:
             return None
         if other["head_sha"] != self.prs[key].head_sha:
             return "crazy-diamond has not looked at its new head yet"
         if other["work"]:
             return f"crazy-diamond is on it: {other['work']}"
+        saved_at = self.findings_saved.get(key)
+        if saved_at and saved_at > self.crazy.written_at - SAVED_MARGIN:
+            return "crazy-diamond has not looked at its verification yet"
         return "its checks still run, and crazy-diamond fixes a failure" if other["ci"] else None
 
     def note_moves(self):
-        """Puts on each heads.json entry why the PR is expected to change, and since when it has been without a break."""
+        """Puts on each heads.json entry why the PR is expected to change, and since when it has been without a break.
+        While crazy-diamond is unreadable, a reason only it can give stays as it was, so that a file that is gone for a
+        moment does not start the wait again. After a long time nobody knows whether the reason lasted, so it goes."""
         for key, head in self.heads.items():
-            why = self._moves(key)
+            why = MOVES.get(self.standings[key])
+            if why is None and isinstance(self.crazy, Unreadable):
+                if self.crazy.is_long(self.now):
+                    head["moves"] = None
+                continue
+            why = why or self._crazy_diamond_moves(key)
             since = (head["moves"] or {}).get("since") or self.now.isoformat()
             head["moves"] = why and {"why": why, "since": since}
 
     def blocker(self, key):
         """Why the PR cannot be verified now although its own state allows it, or None."""
+        if isinstance(self.crazy, Unreadable):
+            unknown = f"crazy-diamond's outlook.json cannot be read: {self.crazy.why}"
+            if self.below[key]:
+                return f"stacked: waits for {', '.join(sorted(self.below[key]))} below it: {unknown}"
+            if key in self.undecided:
+                return (f"carry-over: somebody may have decided on findings of earlier runs, "
+                        f"{', '.join(self.undecided[key])}, and {unknown}")
         for lower in sorted(self.below[key]):
             moves = self.heads[lower]["moves"]
             if moves and self.now < datetime.datetime.fromisoformat(moves["since"]) + pr_stack.WAIT_LIMIT:

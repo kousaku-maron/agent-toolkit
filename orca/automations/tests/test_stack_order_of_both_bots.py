@@ -1,6 +1,7 @@
-"""Tests that moody-blues waits for the real crazy-diamond on one bot, and that the two never wait for each other.
+"""Tests that moody-blues waits for the real crazy-diamond, and that the two never wait for each other.
 
-Each bot runs its own scripts, its own fake gh, and its own fake orca, in one home."""
+Each bot runs its own scripts, its own fake gh, and its own fake orca, in a home of its own. Only the files that connect
+them go across: crazy-diamond's outlook.json and moody-blues' artifacts."""
 import importlib.util
 import json
 import os
@@ -37,13 +38,8 @@ class BothBots(unittest.TestCase):
             bot.setUp()
         self.shas = {n: sha(n) for n in NUMBERS}
         self.crazy.baseline(*self.crazy_prs())
-        for rel, target in (("scripts/crazy-diamond", os.path.join(AUTOMATIONS, "crazy-diamond", "scripts")),
-                            ("state/crazy-diamond", self.crazy.state),
-                            ("config/automations/crazy-diamond.yaml",
-                             os.path.join(self.crazy.home, "config", "automations", "crazy-diamond.yaml"))):
-            path = os.path.join(self.moody.home, rel)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            os.symlink(target, path)
+        self.moody.write_outlook(None)
+        os.symlink(os.path.join(self.crazy.state, "outlook.json"), os.path.join(self.moody.home, moody.OUTLOOK))
 
     def crazy_prs(self, **nodes):
         return crazy.stack(*NUMBERS, **{f"pr{n}": {"sha": self.shas[n], **nodes.get(f"pr{n}", {})} for n in NUMBERS})
@@ -56,7 +52,7 @@ class BothBots(unittest.TestCase):
     def moody_tick(self, **nodes):
         started = self.moody.tick(*moody.stack(*NUMBERS, **{f"pr{n}": {"sha": self.shas[n], **nodes.get(f"pr{n}", {})}
                                                             for n in NUMBERS}))
-        self.assertNotIn("going on without crazy-diamond", self.moody.stderr)
+        self.assertNotIn("cannot be read", self.moody.stderr)
         return started
 
     def verify(self, number):
@@ -79,6 +75,18 @@ class BothBots(unittest.TestCase):
         for number in (2, 3):
             self.assertEqual(self.moody_tick(), [number])
             self.verify(number)
+
+    def test_findings_hold_the_pr_above_also_before_crazy_diamond_has_run_again(self):
+        self.crazy.config(verifier_artifacts_dir="state/verifications")
+        self.assertEqual(self.moody_tick(), [1])
+        self.moody.verify(1, findings=[moody.make_finding()])
+        self.assertEqual(self.moody_tick(), [])
+        self.assertIn("crazy-diamond has not looked at its verification yet", self.moody.waiting(2))
+        self.assertEqual(self.crazy_tick(), [1])
+        self.assertEqual(self.moody_tick(), [])
+        self.assertIn("crazy-diamond is on it: a worker runs on it", self.moody.waiting(2))
+        self.crazy.done(1, self.shas[1])  # it left the finding to the owner
+        self.assertEqual(self.moody_tick(), [2])
 
     def test_a_held_pr_below_stops_neither_bot(self):
         os.makedirs(os.path.join(self.moody.home, "state", "verifications"), exist_ok=True)

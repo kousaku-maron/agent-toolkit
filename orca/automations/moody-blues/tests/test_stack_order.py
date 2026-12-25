@@ -15,6 +15,7 @@ SETTLED = {"state": "succeeded", "stage": "settled", "liveness": "exited"}
 CI_RUNS = {"contexts": [check_run("ci", None, status="IN_PROGRESS")], "rollup_state": "PENDING"}
 CI_FAILED = {"contexts": [check_run("ci", "FAILURE")], "rollup_state": "FAILURE"}
 NO_CHECKS = {"contexts": [], "has_rollup": False}
+OUTLOOK = os.path.join("state", "crazy-diamond", "outlook.json")
 
 
 def key(number, repo=REPO):
@@ -47,16 +48,20 @@ class TurnCase(unittest.TestCase):
         os.symlink(os.path.join(HERE, "fake_orca.py"), os.path.join(self.bin, "orca"))
         self.orca_file = os.path.join(self.home, "orca.json")
         self.orca()
+        self.reads_crazy = False
         self.config()
         self.seed_seen()
         self.gh = {}
+        self.told = []  # what the owner heard of outlook.json
 
     def run_script(self, name, *args, **kwargs):
         return test_moody_blues.PrecheckAndStateTests.run_script(
             self, name, *args, extra_env={"FAKE_ORCA": self.orca_file}, **kwargs)
 
     def config(self, *lines):
-        self.write_config("\n".join([f"repositories:\n  - {REPO}\n  - {OTHER_REPO}", *lines]) + "\n")
+        self.lines = lines
+        names = [f"crazy_diamond_outlook: {json.dumps(OUTLOOK)}"] if self.reads_crazy else []
+        self.write_config("\n".join([f"repositories:\n  - {REPO}\n  - {OTHER_REPO}", *names, *lines]) + "\n")
 
     def orca(self, **workers):
         with open(self.orca_file, "w", encoding="utf-8") as f:
@@ -69,29 +74,39 @@ class TurnCase(unittest.TestCase):
         except FileNotFoundError:
             return []
 
-    def crazy(self, prs=None, decided=None, script=None):
-        """Installs a crazy-diamond whose `state.py outlook` prints this. prs is {number: work, True for ci, or None}."""
-        if script is None:
-            entries = {key(n): {"head_sha": sha(n), "work": why if isinstance(why, str) else None, "ci": why is True}
-                       for n, why in (prs or {}).items()}
-            script = f"import json\nprint(json.dumps({({'prs': entries, 'decided': decided or {}})!r}))\n"
-        for rel, text in (("scripts/crazy-diamond/state.py", script), ("config/automations/crazy-diamond.yaml", "")):
-            path = os.path.join(self.home, rel)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+    def crazy(self, prs=None, decided=None, **fields):
+        """crazy-diamond wrote this, later than anything the test saved before. prs is {number: work, True for ci, or
+        None}."""
+        entries = {key(n): {"head_sha": sha(n), "work": why if isinstance(why, str) else None, "ci": why is True}
+                   for n, why in (prs or {}).items()}
+        self.write_outlook(json.dumps({"written_at": ago(seconds=-2), "prs": entries, "decided": decided or {}, **fields}))
+
+    def write_outlook(self, text):
+        """What is in outlook.json, or None for no file, with the setting that names it."""
+        self.reads_crazy = True
+        self.config(*self.lines)
+        path = os.path.join(self.home, OUTLOOK)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if text is not None:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
+        elif os.path.exists(path):
+            os.remove(path)
 
     def tick(self, *nodes, **gh):
         """One minute: the precheck, and an agent that starts what it may. Returns the numbers of the PRs that started."""
-        if nodes:
-            self.gh["prs"] = list(nodes)
         self.gh.update(gh)
-        with open(self.fixture, "w", encoding="utf-8") as f:
-            json.dump({"viewer": "alice", "repos": [REPO, OTHER_REPO], **self.gh}, f)
-        r = self.run_script("precheck.py")
+        r = self.precheck(*nodes)
         self.assertIn(r.returncode, (0, 1), r.stderr)
         self.stderr = r.stderr
         return [self.numbered(record["key"]) for record in self.start_all()] if r.returncode == 0 else []
+
+    def precheck(self, *nodes, flags=()):
+        if nodes:
+            self.gh["prs"] = list(nodes)
+        with open(self.fixture, "w", encoding="utf-8") as f:
+            json.dump({"viewer": "alice", "repos": [REPO, OTHER_REPO], **self.gh}, f)
+        return self.run_script("precheck.py", *flags)
 
     def numbered(self, pr_key):
         repo, number = pr_key.split("#")
@@ -101,6 +116,10 @@ class TurnCase(unittest.TestCase):
         started = []
         while (r := self.run_script("state.py", "next")).returncode == 0:
             record = json.loads(r.stdout)
+            if "outlook_unreadable" in record:
+                self.told.append(record["outlook_unreadable"])
+                self.assertEqual(self.run_script("state.py", "ack-outlook-unreadable").returncode, 0)
+                continue
             self.started(record["key"], record["run"], f"ctx_{record['run']}")
             started.append(record)
         self.assertEqual(r.returncode, 1, r.stderr)
@@ -283,14 +302,9 @@ class NobodyWaitsForever(TurnCase):
         self.age_moves(1, hours=6, minutes=1)
         self.assertEqual(self.tick(), [2])
 
-    def test_a_crazy_diamond_that_is_off_does_not_answer_or_does_not_watch_the_pr(self):
-        for number, script in ((1, "print('{\"prs\": {}, \"decided\": {}}')"), (11, "raise SystemExit(10)"),
-                               (21, "print('[]')")):
-            with self.subTest(script):
-                self.crazy(script=script)
-                nodes = stack(number, number + 1, **{f"pr{number}": CI_FAILED})
-                self.assertEqual(self.tick(*nodes), [number + 1])
-                self.assertEqual("without crazy-diamond" in self.stderr, number != 1)
+    def test_a_lower_pr_crazy_diamond_does_not_watch(self):
+        self.crazy({})
+        self.assertEqual(self.tick(*stack(1, 2, pr1=CI_FAILED)), [2])
 
     def test_prs_stacked_in_a_circle(self):
         nodes = [pr_node(1, sha=sha(1), base="feature/2"), pr_node(2, sha=sha(2), base="feature/1")]
@@ -299,6 +313,207 @@ class NobodyWaitsForever(TurnCase):
     def test_a_fork_branch_with_the_name_of_the_base_is_not_below(self):
         nodes = stack(1, 2, pr1=dict(CI_RUNS, fork=True))
         self.assertEqual(self.tick(*nodes), [2])
+
+
+class WhatCrazyDiamondHasNotSeen(TurnCase):
+    """moody-blues has verified PR 1, and outlook.json is from before or after that."""
+
+    def verified_then(self, *, written, **fields):
+        self.tick(*stack(1, 2))
+        self.verify(1, **fields)
+        self.crazy({1: None, 2: None}, written_at=ago(seconds=-2) if written == "after" else ago(minutes=1))
+
+    def test_findings_saved_after_it_was_written_hold_the_upper_pr(self):
+        for severity in ("blocking", "suggestion"):
+            with self.subTest(severity):
+                self.setUp()
+                self.verified_then(written="before", findings=[make_finding(severity=severity)])
+                self.assertEqual(self.tick(), [])
+                self.assertIn("crazy-diamond has not looked at its verification yet", self.waiting(2))
+                self.crazy({1: None, 2: None})
+                self.assertEqual(self.tick(), [2])
+
+    def test_a_verification_without_findings_does_not(self):
+        self.verified_then(written="before")
+        self.assertEqual(self.tick(), [2])
+
+    def test_findings_of_a_baseline_pr_verified_by_hand_do_too(self):
+        self.seed_seen({key(1): sha(1)})
+        self.tick(*stack(1, 2, pr2=CI_RUNS))
+        self.write_artifact(1, findings=[make_finding()])
+        self.crazy({1: None, 2: None}, written_at=ago(minutes=1))
+        self.assertEqual(self.tick(*stack(1, 2)), [])
+
+    def test_that_wait_ends_after_six_hours_too(self):
+        self.verified_then(written="before", findings=[make_finding()])
+        self.assertEqual(self.tick(), [])
+        self.age_moves(1, hours=6, minutes=1)
+        self.assertEqual(self.tick(), [2])
+
+
+class UnreadableCrazyDiamond(TurnCase):
+    """PR 1 was there before moody-blues, so only crazy-diamond could still change it."""
+
+    def setUp(self):
+        super().setUp()
+        self.seed_seen({key(1): sha(1)})
+
+    def record(self):
+        try:
+            return self.state_json("outlook_unreadable.json")
+        except FileNotFoundError:
+            return None
+
+    def blackout_since(self, **delta):
+        self.edit_state("outlook_unreadable.json", lambda r: r.update(since=ago(**delta)))
+
+    def test_without_the_setting_moody_blues_works_alone_also_when_a_file_lies_there(self):
+        for text in ("not JSON", json.dumps({"written_at": ago(seconds=1), "decided": {}, "prs": {
+                key(1): {"head_sha": sha(1), "work": "a worker runs on it", "ci": False}}})):
+            with self.subTest(text):
+                self.setUp()
+                self.write_outlook(text)
+                self.reads_crazy = False
+                self.config()
+                self.assertEqual(self.tick(*stack(1, 2)), [2])
+                self.assertIsNone(self.record())
+
+    def test_a_stacked_pr_waits_and_the_others_go_on(self):
+        def shaped(**changes):
+            whole = {"written_at": ago(seconds=1), "decided": {key(1): {"f" * 24: None}},
+                     "prs": {key(1): {"head_sha": sha(1), "work": None, "ci": False}}}
+            return json.dumps({k: v for k, v in {**whole, **changes}.items() if v != "left out"})
+
+        def pr(**changes):
+            entry = {"head_sha": sha(1), "work": None, "ci": False, **changes}
+            return shaped(prs={key(1): {k: v for k, v in entry.items() if v != "left out"}})
+
+        cases = {
+            "missing": (None, "it is missing"), "empty": ("", "not JSON"), "cut off": ('{"written_at": ', "not JSON"),
+            "a list": ("[]", "no object"), "no time": (shaped(written_at="left out"), "written_at"),
+            "a time without a zone": (shaped(written_at="2026-12-21T10:00:00"), "written_at"),
+            "no prs": (shaped(prs="left out"), "prs"), "prs a list": (shaped(prs=[]), "prs"),
+            "a pr that is null": (shaped(prs={key(1): None}), "prs"), "no head": (pr(head_sha=None), "prs"),
+            "no work": (pr(work="left out"), "prs"), "work a flag": (pr(work=True), "prs"),
+            "ci a text": (pr(ci="false"), "prs"), "no ci": (pr(ci="left out"), "prs"),
+            "no decided": (shaped(decided="left out"), "decided"),
+            "decided a list": (shaped(decided={key(1): []}), "decided"),
+            "a severity that is a number": (shaped(decided={key(1): {"f" * 24: 1}}), "decided"),
+            "old": (shaped(written_at=ago(minutes=91)), "over 90 minutes"),
+            "from the future": (shaped(written_at=ago(minutes=-92)), "over 90 minutes"),
+        }
+        def may_start(text):
+            """The PRs in pending.json, and what PR 2 waits for."""
+            self.write_outlook(text)
+            r = self.precheck(*stack(1, 2, 3), *stack(5, 6), pr_node(7, sha=sha(7)))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            os.remove(os.path.join(self.home, "state", "moody-blues", "pending.json"))
+            return ([pr["number"] for pr in json.loads(r.stdout)["prs"]],
+                    self.state_json("heads.json")["prs"][key(2)]["waiting"])
+
+        for name, (text, why) in cases.items():
+            with self.subTest(name):
+                numbers, waiting = may_start(text)
+                self.assertEqual(numbers, [5, 7])
+                self.assertIn(f"waits for {key(1)} below it: crazy-diamond's outlook.json cannot be read", waiting)
+                self.assertIn(why, waiting)
+        for text in (shaped(), shaped(written_at=ago(minutes=89))):
+            self.assertEqual(may_start(text)[0], [2, 5, 7])
+
+    def test_it_waits_longer_than_six_hours(self):
+        self.write_outlook(None)
+        self.assertEqual(self.tick(*stack(1, 2)), [])
+        self.blackout_since(hours=7)
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(self.tick(), [])
+
+    def test_the_owner_hears_of_it_once_after_thirty_minutes_with_the_prs_that_may_start(self):
+        self.write_outlook(None)
+        self.assertEqual(self.tick(*stack(1, 2)), [])
+        self.blackout_since(minutes=29)
+        self.assertEqual((self.tick(), self.told), ([], []))
+        self.blackout_since(minutes=31)
+        since = self.record()["since"]
+        self.assertEqual(self.precheck(*stack(1, 2), pr_node(7, sha=sha(7))).returncode, 0)
+        told = {"outlook_unreadable": {"since": since, "why": "it is missing", "path": os.path.join(self.home, OUTLOOK)}}
+        for _ in range(2):  # an agent that died before the ack is told again
+            self.assertEqual(json.loads(self.run_script("state.py", "next").stdout), told)
+        self.assertEqual([r["key"] for r in self.start_all()], [key(7)])
+        self.assertEqual(self.told, [told["outlook_unreadable"]])
+        self.write_outlook("not JSON")
+        self.assertEqual((self.tick(), len(self.told)), ([], 1))
+        self.assertEqual((self.record()["since"], self.record()["reported"]), (since, True))
+        self.assertIn("not JSON", self.record()["why"])
+
+    def test_an_agent_that_never_acks_leaves_it_for_the_next_one(self):
+        self.write_outlook(None)
+        self.tick(*stack(1, 2))
+        self.blackout_since(minutes=31)
+        self.assertEqual(self.precheck().returncode, 0)
+        pending = os.path.join(self.home, "state", "moody-blues", "pending.json")
+        os.utime(pending, (os.path.getmtime(pending) - 16 * 60,) * 2)
+        self.assertEqual((self.tick(), len(self.told)), ([], 1))
+
+    def test_the_owner_hears_of_the_next_time_too(self):
+        self.write_outlook(None)
+        self.tick(*stack(1, 2))
+        for times in (1, 2):
+            self.blackout_since(minutes=31)
+            self.tick()
+            self.assertEqual(len(self.told), times)
+            self.crazy({1: "a worker runs on it"})
+            self.tick()
+            self.assertIsNone(self.record())
+            self.write_outlook(None)
+            self.tick()
+        self.reads_crazy = False
+        self.config()
+        self.assertEqual(self.tick(), [2])
+        self.assertIsNone(self.record())
+
+    def test_a_moment_without_the_file_does_not_start_the_six_hours_again_and_a_long_time_does(self):
+        self.crazy({1: "a worker runs on it"})
+        self.assertEqual(self.tick(*stack(1, 2)), [])
+        self.age_moves(1, hours=6, minutes=1)
+        self.write_outlook(None)
+        self.assertEqual(self.tick(), [])
+        self.crazy({1: "a worker runs on it"})
+        self.assertEqual(self.precheck(flags=["--dry-run"]).returncode, 0)  # PR 2 would start
+        self.write_outlook(None)
+        self.tick()
+        self.blackout_since(minutes=31)
+        self.tick()
+        self.crazy({1: "a worker runs on it"})
+        self.assertEqual(self.tick(), [])
+        self.assertIn("a worker runs on it", self.waiting(2))
+
+    def test_what_moody_blues_itself_does_on_the_lower_pr_still_counts(self):
+        self.write_outlook(None)
+        self.assertEqual(self.tick(*stack(5, 6)), [5])
+        self.age_moves(5, hours=6, minutes=1)
+        self.blackout_since(minutes=31)
+        self.tick()
+        self.crazy({5: None, 6: None})
+        self.assertEqual(self.tick(), [6])
+
+    def test_a_dry_run_writes_nothing(self):
+        def files():
+            state = os.path.join(self.home, "state", "moody-blues")
+            return {name: self.state_json(name) for name in os.listdir(state) if name != "state.lock"}
+
+        self.write_outlook(None)
+        before = files()
+        self.assertEqual(self.precheck(*stack(1, 2), flags=["--dry-run"]).returncode, 1)
+        self.assertEqual(files(), before)
+        self.tick()
+        self.blackout_since(minutes=31)
+        before = files()
+        r = self.precheck(flags=["--dry-run"])
+        self.assertEqual((r.returncode, json.loads(r.stdout)["prs"]), (0, []))
+        self.assertIn("missing", json.loads(r.stdout)["outlook_unreadable"]["why"])
+        self.crazy({1: None})
+        self.precheck(flags=["--dry-run"])
+        self.assertEqual(files(), before)
 
 
 class SideBySide(TurnCase):
@@ -627,11 +842,41 @@ class CarryOver(TurnCase):
 
     def test_a_dry_run_carries_nothing_over(self):
         self.first_head(1)
-        self.gh["prs"] = [self.move()]
-        with open(self.fixture, "w", encoding="utf-8") as f:
-            json.dump({"viewer": "alice", "repos": [REPO, OTHER_REPO], **self.gh}, f)
-        self.assertEqual(self.run_script("precheck.py", "--dry-run").returncode, 0)
+        self.assertEqual(self.precheck(self.move(), flags=["--dry-run"]).returncode, 0)
         self.assertIsNone(self.artifact(1, 2))
+
+    def test_while_nobody_can_say_who_decided_on_a_finding_the_pr_waits_and_then_is_carried_over(self):
+        self.first_head(1, findings=[make_finding()])
+        self.write_outlook(None)
+        self.assertEqual(self.tick(self.move(new=diff("a.py", text="+two"))), [])  # also not for another reason
+        self.assertEqual(self.tick(self.move()), [])
+        self.assertIsNone(self.artifact(1, 2))
+        self.assertIn("carry-over: somebody may have decided on findings of earlier runs, F1", self.waiting(1))
+        self.assertIsNone(self.state_json("heads.json")["prs"][key(1)]["needs_worker"])
+        self.crazy({1: None}, decided={key(1): {moody_blues.finding_fingerprint(make_finding()): "blocking"}})
+        self.assertEqual(self.tick(), [])
+        self.assertIsNotNone(self.artifact(1, 2))
+
+    def test_a_finding_nobody_decided_on_gets_its_worker_once_that_can_be_read(self):
+        self.first_head(1, findings=[make_finding()])
+        self.write_outlook(None)
+        self.assertEqual(self.tick(self.move()), [])
+        self.crazy({1: None})
+        self.assert_needs_a_worker("nobody has decided on findings of earlier runs: F1", self.move())
+
+    def test_a_worker_whose_reason_was_known_before_starts_while_crazy_diamond_is_unreadable(self):
+        self.first_head(1, findings=[make_finding()])
+        self.crazy({1: None})
+        self.assertEqual(self.tick(self.move()), [1])
+        self.write_outlook(None)
+        self.edit_state("workers.json", lambda w: w.clear())
+        self.assertEqual(self.tick(), [1])
+
+    def test_without_an_open_finding_the_file_does_not_matter(self):
+        self.write_outlook(None)
+        self.first_head(1)
+        self.assertEqual(self.tick(self.move()), [])
+        self.assertIsNotNone(self.artifact(1, 2))
 
 
 if __name__ == "__main__":

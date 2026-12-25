@@ -25,6 +25,8 @@ max_parallel_workers: 4         # Default 4. Only a safety valve for the compute
                                 # verified at the same time follows from how they are stacked
 state_dir: "state/moody-blues"
 artifacts_dir: "state/verifications"
+# crazy_diamond_outlook: "state/crazy-diamond/outlook.json"  # Optional. What crazy-diamond will still do on each PR.
+                                # Relative to bot home; omitted when no crazy-diamond works on these PRs
 publish_pr_artifact: false      # Default false. true publishes verification-report to GitHub PR Artifacts via gh api
 
 # worker_models:                # Optional: default only (same as aerosmith)

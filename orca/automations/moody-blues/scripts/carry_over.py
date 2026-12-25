@@ -28,6 +28,13 @@ def _undecided(cfg, pr, previous, decided):
             and decided.get(e.fingerprint) not in ("blocking", e.finding.get("severity"))]
 
 
+def maybe_decided(cfg, pr):
+    """The ids of the findings of earlier runs that keep the PR from being carried over unless somebody decided on
+    them."""
+    previous = moody_blues.resolve_previous_artifact(cfg.artifacts_dir, pr.repo, pr.number, pr.head_sha)
+    return _undecided(cfg, pr, previous, {}) if previous else []
+
+
 def _check(cfg, pr, previous, decided, stop_at):
     def left():
         return max(1, stop_at - time.monotonic())

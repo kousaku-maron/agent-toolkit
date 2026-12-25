@@ -216,6 +216,18 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.artifacts_dir, os.path.join(self.tmp.name, "state/verifications"))
         self.assertFalse(cfg.publish_pr_artifact)
         self.assertEqual(cfg.worker_models, {})
+        self.assertIsNone(cfg.crazy_diamond_outlook)
+
+    def test_crazy_diamond_outlook_is_a_path_inside_the_bot_home(self):
+        for good in ("state/crazy-diamond/outlook.json", "state/crazy..diamond/outlook.json"):
+            cfg = self.parse({"repositories": [REPO], "crazy_diamond_outlook": good})
+            self.assertEqual(cfg.crazy_diamond_outlook, os.path.join(self.tmp.name, good))
+        for bad in ("", "  ", "/srv/outlook.json", "../outlook.json", "state/../../outlook.json", "state\\..\\x", "a\0b",
+                    ["state/outlook.json"], {"path": "x"}, 7, True):
+            with self.subTest(bad=bad), self.assertRaises(moody_blues.ConfigError) as ctx:
+                self.parse({"repositories": [REPO], "crazy_diamond_outlook": bad})
+            self.assertEqual(str(ctx.exception), "crazy_diamond_outlook: must be a path relative to the bot home "
+                                                 f"without '..', not {bad!r}")
 
     def test_repositories_required_and_validated(self):
         for bad in ({}, {"repositories": []}, {"repositories": ["invalid"]}, {"repositories": ["../app"]}, {"repositories": ["org/.."]}):

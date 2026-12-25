@@ -174,6 +174,7 @@ export const UI = {
         require_ci_green: 'CI 成功後に検証',
         path_globs: '対象パス',
         artifacts_dir: '検証結果の保存先',
+        crazy_diamond_outlook: 'crazy-diamond の状態の読み込み元',
       },
     }
     const table = perAutomation[automationName]

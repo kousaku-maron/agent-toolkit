@@ -10,6 +10,10 @@ an immutable artifact already exists for the PR's current head_sha. turns.py the
 verified now: a stack goes from the bottom up. A PR whose own diff is the verified one gets its artifact here,
 without a worker (carry_over.py). The others go to pending.json when a worker slot is free.
 
+What crazy-diamond will still do on the PRs is in the file `crazy_diamond_outlook` names. While that cannot be read, the
+PRs it matters for wait. <state>/outlook_unreadable.json says since when, and after 30 minutes pending.json has
+`outlook_unreadable`, next to the PRs that may start (maybe none), until `state.py ack-outlook-unreadable`.
+
 It asks Orca about the workers that workers.json says run (worker_runs.py), so that a worker that died holds neither a
 slot nor its PR.
 
@@ -26,10 +30,11 @@ nobody (exit 1). On subsequent runs, PRs whose head_sha matches <state>/seen.jso
 while new PRs and PRs whose head_sha moved are evaluated normally. --dry-run skips writing or
 removing state files.
 
-Exit codes: 0 wrote pending.json (with --dry-run: PRs would be selected); 1 nothing to do, busy, or
+Exit codes: 0 wrote pending.json (with --dry-run: it would be written); 1 nothing to do, busy, or
 baseline recorded; 2 usage; 10 config; 11 gh auth; 12 GitHub API or gh failure. A stop (10 and up) is
 printed as `stopped (<code> <kind>): <message>` and written to <state>/stop.json.
 """
+import dataclasses
 import datetime
 import json
 import os
@@ -152,7 +157,24 @@ def track_heads(prev_heads, prs, now):
     return heads
 
 
-def take_turns(cfg, prs, seen_prs, workers, heads, home, now, *, carry):
+def track_unreadable(state, crazy, path, now, *, dry_run):
+    """(crazy, what the owner has to hear or None). An Unreadable gets the time since which it has been so without a
+    break, from outlook_unreadable.json."""
+    with moody_blues.locked(state):
+        if not isinstance(crazy, turns.Unreadable):
+            if not dry_run:
+                moody_blues.remove(state.outlook_unreadable)
+            return crazy, None
+        print(f"warning: crazy-diamond's {path} cannot be read: {crazy.why}", file=sys.stderr)
+        known = moody_blues.read_json(state.outlook_unreadable) or {"since": now.isoformat(), "reported": False}
+        crazy = dataclasses.replace(crazy, since=datetime.datetime.fromisoformat(known["since"]))
+        told = {"since": known["since"], "why": crazy.why, "path": path}
+        if not dry_run:
+            moody_blues.write_json(state.outlook_unreadable, {**told, "reported": known["reported"]})
+    return crazy, told if crazy.is_long(now) and not known["reported"] else None
+
+
+def take_turns(cfg, prs, seen_prs, workers, heads, crazy, now, *, carry):
     """The Turns of this run, after every PR that may be verified now and can do without a worker got its artifact. With
     carry False nothing is compared or saved. heads gets why each PR that was compared needs a worker."""
     by_key = {pr.key: pr for pr in prs}
@@ -160,8 +182,15 @@ def take_turns(cfg, prs, seen_prs, workers, heads, home, now, *, carry):
         key: turns.standing(cfg, pr, seen_sha=seen_prs.get(key), record=workers.get(key),
                             seen_at=datetime.datetime.fromisoformat(heads[key]["seen_at"]), now=now)
         for key, pr in by_key.items()}
-    crazy = turns.read_crazy_diamond(home) or {"prs": {}, "decided": {}}
-    board = turns.Turns(prs=by_key, standings=standings, records=workers, heads=heads, crazy=crazy["prs"], now=now)
+    decided, findings_saved, undecided = {}, {}, {}
+    if isinstance(crazy, turns.CrazyDiamond):
+        decided = crazy.decided
+        findings_saved = {key: turns.findings_saved_at(cfg.artifacts_dir, pr) for key, pr in by_key.items()}
+    elif isinstance(crazy, turns.Unreadable):
+        undecided = {key: ids for key, pr in by_key.items() if standings[key] == turns.READY
+                     and heads[key]["needs_worker"] is None and (ids := carry_over.maybe_decided(cfg, pr))}
+    board = turns.Turns(prs=by_key, standings=standings, records=workers, heads=heads, crazy=crazy,
+                        findings_saved=findings_saved, undecided=undecided, now=now)
     board.note_moves()
     compared, stop_at = 0, time.monotonic() + CARRY_OVER_SECONDS
     while carry:
@@ -169,7 +198,7 @@ def take_turns(cfg, prs, seen_prs, workers, heads, home, now, *, carry):
         if key is None or (compared and time.monotonic() > stop_at):
             break
         compared += 1
-        why = carry_over.carry_over(cfg, by_key[key], crazy["decided"].get(key) or {}, stop_at)
+        why = carry_over.carry_over(cfg, by_key[key], decided.get(key) or {}, stop_at)
         if why and compared > 1 and time.monotonic() > stop_at:
             break  # it got no fair share of the time, and is the first in the next run
         heads[key]["needs_worker"] = why
@@ -297,7 +326,9 @@ def run(cfg, state, home, agent=None, skills_home=None, dry_run=False):
             if not dry_run:
                 moody_blues.write_json(state.workers, workers)
         heads = track_heads((moody_blues.read_json(state.heads) or {}).get("prs") or {}, prs, now)
-        board = take_turns(cfg, prs, seen_prs, workers, heads, home, now, carry=not dry_run)
+        path = cfg.crazy_diamond_outlook
+        crazy, unreadable = track_unreadable(state, turns.read_crazy_diamond(path, now), path, now, dry_run=dry_run)
+        board = take_turns(cfg, prs, seen_prs, workers, heads, crazy, now, carry=not dry_run)
         ready = [by_key[key] for key in board.ready() if dry_run or heads[key]["needs_worker"]]
     except moody_blues.GhError as e:
         raise Stop(e.kind, e.message) from None
@@ -313,14 +344,15 @@ def run(cfg, state, home, agent=None, skills_home=None, dry_run=False):
         if pruned_seen != seen_prs:
             moody_blues.write_json(state.seen, {"baseline_at": baseline_at, "prs": pruned_seen})
 
-    if not ready or free_slots <= 0:
+    starting = ready if free_slots > 0 else []
+    if not starting and not unreadable:
         if not dry_run:
             moody_blues.remove(state.pending)
         print(f"nothing to do: {len(ready)} PRs may be verified, {max(0, free_slots)} worker slots are free")
         return 1
 
     prs_payload = []
-    for pr in ready:
+    for pr in starting:
         review_mode, previous_sha = moody_blues.resolve_review_mode(
             cfg.artifacts_dir, pr.repo, pr.number, pr.head_sha
         )
@@ -339,6 +371,7 @@ def run(cfg, state, home, agent=None, skills_home=None, dry_run=False):
         "skills": list(cfg.enabled_skills()),
         "artifacts_dir": cfg.artifacts_dir,
         "max_parallel_workers": cfg.max_parallel_workers,
+        **({"outlook_unreadable": unreadable} if unreadable else {}),
         **worker_launch,
     }
     if not dry_run:

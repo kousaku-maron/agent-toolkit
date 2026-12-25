@@ -1681,6 +1681,7 @@ class VerificationSettingsApiTest(BotConfigApiFixtureTest):
                 "max_parallel_workers": 3,
                 "state_dir": "state/mb",
                 "artifacts_dir": "state/results",
+                "crazy_diamond_outlook": "state/crazy-diamond/outlook.json",
                 "publish_pr_artifact": True,
             },
         )
@@ -1697,6 +1698,7 @@ class VerificationSettingsApiTest(BotConfigApiFixtureTest):
         self.assertEqual(cfg.max_parallel_workers, 3)
         self.assertEqual(cfg.state_dir, os.path.join(self.bot, "state/mb"))
         self.assertEqual(cfg.artifacts_dir, os.path.join(self.bot, "state/results"))
+        self.assertEqual(cfg.crazy_diamond_outlook, os.path.join(self.bot, "state/crazy-diamond/outlook.json"))
         self.assertTrue(cfg.publish_pr_artifact)
 
         text = _read(self.mb_path)
@@ -1739,6 +1741,15 @@ class VerificationSettingsApiTest(BotConfigApiFixtureTest):
         self.assertEqual(_read(self.mb_path), MOODY_BLUES_SAMPLE + "path_globs: # only these\n")
         self.assertEqual(moody_blues.load_config(self.bot).path_globs, ())
 
+    def test_moody_blues_clears_crazy_diamond_outlook_back_to_working_alone(self) -> None:
+        code, res = self.save("moody-blues", {"crazy_diamond_outlook": "state/crazy-diamond/outlook.json"})
+        self.assertEqual(code, 0, res)
+        code, res = self.save("moody-blues", {"crazy_diamond_outlook": ""})
+        self.assertEqual(code, 0, res)
+        self.assertNotIn("crazy_diamond_outlook", parse_yaml(_read(self.mb_path)))
+        self.assertIsNone(moody_blues.load_config(self.bot).crazy_diamond_outlook)
+        self.assertEqual(self.entry("moody-blues")["settings"]["crazy_diamond_outlook"], "")
+
     def test_moody_blues_refuses_what_moody_blues_refuses(self) -> None:
         for patch in (
             {"repositories": []},
@@ -1749,6 +1760,8 @@ class VerificationSettingsApiTest(BotConfigApiFixtureTest):
             {"max_parallel_workers": 0},
             {"state_dir": ""},
             {"artifacts_dir": " "},
+            {"crazy_diamond_outlook": "/srv/outlook.json"},
+            {"crazy_diamond_outlook": "../other-bot/state/crazy-diamond/outlook.json"},
             {"publish_pr_artifact": "true"},
             {"checks.unknown": True},
         ):
