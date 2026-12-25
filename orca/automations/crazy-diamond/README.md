@@ -12,7 +12,7 @@ Like the stand Crazy Diamond, which restores what is broken, it fixes your broke
 - The Automation's agent wakes only when there is a change. It follows `skills/crazy-diamond/SKILL.md` and gives each change to the PR's worker, one worker per PR.
 - PRs stacked on each other are fixed from the bottom up. PRs that are not in one stack are fixed at the same time. See [Which PR starts](#which-pr-starts). At most `max_parallel_workers` workers (default 4) run at once. A change on a PR whose worker is running goes to that worker.
 - Workers push only to the PR's own head branch, or to your own open stacked PR's head branch when propagating a change upward, and never force-push. By default they write replies as drafts in your pending review, and you submit it. `replies` in the config lets them post some replies as ordinary comments. They never submit, approve, or request changes on a review, and never open, merge, or close a PR.
-- A worker starts only on a PR whose head and base have not moved for `quiet_minutes` (default 15), and only while no one holds the PR. A worker that finds the branch moved since the precheck looked, or whose push is rejected, stops and reports instead of working on top of someone else. See [Keeping crazy-diamond off a PR](#keeping-crazy-diamond-off-a-pr).
+- A worker starts on the next precheck after a change, and only while no one holds the PR. A CI failure first waits until no check runs on the head any more, for 6 hours at most, so that one worker gets all failures. A worker that finds that someone else pushed to the PR stops instead of working on top of them, and the next worker does the open work on the new head. See [Keeping crazy-diamond off a PR](#keeping-crazy-diamond-off-a-pr).
 
 ## Actions
 
@@ -106,9 +106,9 @@ Omitted keys default to `10` (`conflict`), `10` (`ci_failed`), `5` (`comment.mac
 
 - **Counting:** Only a worker run that moves the PR's head commit (`end_head_sha != start_head_sha`) counts. When a worker reports without pushing, no bucket increments and `last_worker_head_sha` is updated. When one worker handles several event kinds together, each unique bucket increments by 1 and `total` increments by 1. When `state.py done` is called without `--head-sha`, the run is stored as `pending_round` and resolved on the next precheck.
 - **Independent override quotas:** Comments from an author listed in `comment.overrides` count only against `comment.override:<login>`, not `comment.human` or `comment.machine`. If one author reaches their override limit while another author comments (or CI fails) on the same tick, only the limited author's comments are held back and reported as `limit_reached`; the remaining events still start a worker.
-- **What happens at the limit:** Blocked events stay unrecorded in `seen.json`, and the precheck emits one `limit_reached` event (`action: "notify"`, omitting `worker_model` and `worker_start_args`) per bucket until the bucket is reset. `total` stops all worker-starting events for the PR and also skips the PR in `state.py next`; a change that was already queued stays queued, and the same event names it. Round limits do not apply to `notify` or `ignore` actions, and `limit_reached` is never emitted while a PR is excluded, held, or in `quiet_minutes`.
+- **What happens at the limit:** Blocked events stay unrecorded in `seen.json`, and the precheck emits one `limit_reached` event (`action: "notify"`, omitting `worker_model` and `worker_start_args`) per bucket until the bucket is reset. `total` stops all worker-starting events for the PR and also skips the PR in `state.py next`; a change that was already queued stays queued, and the same event names it. Round limits do not apply to `notify` or `ignore` actions, and `limit_reached` is never emitted while a PR is excluded or held.
 - **Verifier suggestions:** A round that handles only suggestions counts toward the same `verifier` limit as one that fixes blocking findings. When only suggestions are waiting at the `verifier` or `total` limit, the precheck does not notify you and emits no `limit_reached`. It records each one once in `verifier-triage.jsonl` as `not_triaged`. They start a worker after a manual reset, while the PR is still at that commit; on a later commit, only if the verifier reports them again. A blocking finding at the limit still notifies you.
-- **Auto-reset on external push:** When the precheck sees a new `head_sha` that differs from `last_worker_head_sha` and no worker is running on the PR, all counts, `limit_notified`, and `last_worker_head_sha` reset automatically, even during `quiet_minutes`. Comments alone do not reset counts.
+- **Auto-reset on external push:** When the precheck sees a new `head_sha` that differs from `last_worker_head_sha` and no worker is running on the PR, all counts, `limit_notified`, and `last_worker_head_sha` reset automatically. Comments alone do not reset counts. How often a worker stopped because [someone else pushed](#keeping-crazy-diamond-off-a-pr) is counted apart from the rounds, and a push does not reset it.
 - **Manual reset:**
 
 ```bash
@@ -289,7 +289,6 @@ Edit `<bot home>/config/automations/crazy-diamond.yaml`. The comments in `config
 | `round_limits` | `10 / 10 / 5 / 10 / 2 / 20` | Max worker pushes per PR before notifying you on the PR's item. See [Round limits](#round-limits) |
 | `worker_models` | inherit | Optional model and effort overrides for workers, automation-wide or per event kind. See [Worker models](#worker-models) |
 | `max_parallel_workers` | 4 | Workers running at once, as a safety valve. See [Which PR starts](#which-pr-starts) |
-| `quiet_minutes` | 15 | A PR's changes wake the agent only after its head and base have not moved for this many minutes. `0` wakes it at once |
 | `state_dir` | `state/crazy-diamond` | Where the state files go, relative to the bot's home |
 
 An excluded PR is still tracked: its changes are recorded and wake nobody, so removing an exclusion later does not replay them.
@@ -318,18 +317,19 @@ When it stops with 10 or above, the reason stays in `state/crazy-diamond/stop.js
 
 Two separate questions decide when a queued PR gets its worker. `state.py show` prints the answer for each queued PR under `waiting`.
 
-**May it start?** This depends only on the PR and on the PRs of its stack. PR B is stacked on PR A when A's head branch is B's base branch, in one repository. A PR does not start while it is held, while its head or base moved within `quiet_minutes`, or at its round limit. It also does not start while a PR below it, at any depth, still gets work from crazy-diamond:
+**May it start?** This depends only on the PR and on the PRs of its stack. PR B is stacked on PR A when A's head branch is B's base branch, in one repository. A PR does not start while it is held or at its round limit. It also does not start while a PR below it, at any depth, still gets work from crazy-diamond:
 
 | State of the lower PR | The upper PR |
 |---|---|
-| It is queued for a worker, also when it waits for a free slot or for `quiet_minutes` | Waits, for 6 hours at most |
+| It is queued for a worker, also when it waits for a free slot, or for the next precheck after someone else pushed | Waits, for 6 hours at most |
 | A worker runs on it | Waits, for 6 hours at most |
-| It has a change or verifier findings that no agent has taken up yet | Waits, for 6 hours at most while the PR never gets still |
+| It has a change or verifier findings that no agent has taken up yet | Waits |
+| One of its checks failed, and others still run | Waits, for 6 hours at most |
 | It is held | Goes ahead |
 | It is at its round limit | Goes ahead |
 | An owner's answer or a `notify` change is all that is left | Goes ahead |
 | `exclude` matches it, or the action for its change is `ignore` | Goes ahead |
-| Its checks still run, or they failed and a worker already reported on them | Goes ahead |
+| Its checks still run and none failed, or they failed and a worker already reported on them | Goes ahead |
 | Its last 3 workers in a row were lost, or one was at the round limit | Goes ahead |
 | It is merged or closed, or not among the 20 PRs of the search | Goes ahead |
 
@@ -349,11 +349,9 @@ Each start has its own `run` id. A worker's first step is `state.py started` wit
 
 ## Keeping crazy-diamond off a PR
 
-Two things keep a crazy-diamond worker off a PR that someone else is fixing.
+A hold keeps crazy-diamond off a PR that someone else is working on. Without one, a worker can start a minute after a push. It then stops as soon as it sees another push.
 
-**The quiet window.** While a PR's head commit, base branch, or base commit has moved within the last `quiet_minutes`, the precheck keeps the PR's changes for later and `state.py next` does not start its worker. Someone who is landing a stack of PRs pushes every few minutes, so the window covers them without any step on their side. When the PR has been still for `quiet_minutes`, the changes that are still there wake the agent as usual. A conflict that was resolved in the meantime wakes nobody.
-
-**A hold.** A person or another worker who is about to work on your PRs can hold them. A hold lives only in `state/crazy-diamond/holds.json` in the bot's home, so nobody else sees it on GitHub. While it lasts, the held PRs wake no worker, as in the quiet window. A hold names one repository and either a PR number or a glob on the PR's head branch, and it always has an end time.
+**A hold.** A person or another worker who is about to work on your PRs can hold them. A hold lives only in `state/crazy-diamond/holds.json` in the bot's home, so nobody else sees it on GitHub. While it lasts, no worker starts on the held PRs, and the precheck keeps their changes for later. A conflict that was resolved in the meantime wakes nobody. A hold names one repository and either a PR number or a glob on the PR's head branch, and it always has an end time.
 
 ```bash
 cd ~/.orca/bots/<bot>
@@ -369,7 +367,17 @@ python3 scripts/crazy-diamond/state.py --home . release example-org/example-app 
 - `hold` exits 2 for a repository that is not in `repositories`, and for a missing or bad `--for`.
 - A hold that reaches its end time without a `release` is removed, and the agent writes that once on an Orca item linked to `state/crazy-diamond/holds.json`. From then on the PRs are handled as usual, so a conflict that is still there gets a worker.
 
-When you give another worker a task on your PRs, put both steps in its spec: hold first, with the bot's home as `--home`, and release last, also when the work fails. `python3 scripts/crazy-diamond/state.py --home . show` prints the holds and when each PR last moved.
+When you give another worker a task on your PRs, put both steps in its spec: hold first, with the bot's home as `--home`, and release last, also when the work fails. `python3 scripts/crazy-diamond/state.py --home . show` prints the holds.
+
+**When someone pushes anyway.** A worker compares the PR's head branch with the commit it was started for before it changes anything, and with the commit it built on right before each push. When someone else pushed, it takes back its own unpushed work, stops, and reports. It never pulls and pushes again, and never force-pushes. The agent then runs `state.py done --moved`, and the first precheck that reads the PR after that queues it again in its old place, with the changes that are still there:
+
+| Change the stopped worker had | On the new head |
+|---|---|
+| Comments | Start a worker again. It skips those already answered |
+| A conflict | Starts a worker again, unless GitHub says that the PR can be merged |
+| CI failures and verifier findings | Start a worker again only when they are about the new head. Those of the old commit are dropped, because the new one has checks and a verification of its own |
+
+When none is left, the PR leaves the queue. The exception is a PR whose earlier worker [ended without a report](#a-worker-that-ends-without-a-report): it keeps its changes, because that worker's push may still have to go up into the PRs above. After 3 workers in a row that a push stopped, also when new changes came in between, the PR leaves the queue and the agent turns its Orca item Needs you.
 
 ## What one call reads
 
@@ -423,6 +431,8 @@ A hold that ran out is an event with `"kind": "hold_expired"`, `"action": "notif
 
 When `<bot home>/bot.json` exists or `--agent` is passed, each event that starts a worker (one with `pr` and an `action` other than `notify`) also carries `worker_model` (`{"agent", "model", "effort", "source"}`) and `worker_start_args` (a list such as `["--agent", "claude", "--model", "...", "--effort", "..."]`). `hold_expired` and `notify` events omit them. `state.py next` emits the same two fields for the worker it starts without storing them in `workers.json`.
 
+In a `ci_failed` event, `failed` has every check that failed on the head, and `new` the names of those no event had yet. While checks run, failures wait for the others, so one event has them all. When a check is still running 6 hours after checks were first seen running on that head, the failures fire without it, and each later one fires at once.
+
 `detail` is `{}` for `conflict`, `{"sha", "artifact", "verdict", "blocking": [{"fingerprint", "file", "line", "summary", "failure_path"}], "suggestions": [...]}` for `verifier` (`artifact` is relative to the bot's home, `verdict` is the artifact's own, and `suggestions` items have the same keys as `blocking` items), and for `comment` it is `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`. `type` is `issue_comment`, `review`, or `review_comment`. `class` is `machine` or `human`, and `replies` is `{"needs_owner", "wont_fix", "fixed", "agree"}`, each `post`, `draft`, `react`, or `none`, with `overrides` applied. Comment bodies are not copied; the worker reads them with `gh`.
 
 ## State files
@@ -432,9 +442,9 @@ All in `state/crazy-diamond/`.
 | File | Written by | Holds |
 |---|---|---|
 | `seen.json` | the precheck only | Each open PR's last mergeable state, reported CI failures for its head commit, comments seen, and last processed verifier artifact SHA |
-| `heads.json` | the precheck only | Each open PR's head commit, base branch, and base commit, and when the precheck saw them change last. Also its head branch, whether `exclude` matches it, and what may still start a worker on it (`due`). The precheck writes it before `pending.json` |
+| `heads.json` | the precheck only | Each open PR's head commit, base branch, base commit, and head branch, whether `exclude` matches it, since when checks run on the head without a break (`checks_since`), and `due`: `ci` while checks run and a failure would start a worker, `ci_failed` when one already failed and waits for the others. The precheck writes it before `workers.json` and `pending.json` |
 | `holds.json` | `state.py hold` and `release`; `route` removes a hold that ran out | The holds and their end times |
-| `workers.json` | `state.py`; the precheck queues the PR of a lost worker again | One record per PR with a worker: `queued` or `running`, its events, its item, its `run` and dispatch, its `start_head_sha`, when Orca was asked about it, and its lost workers |
+| `workers.json` | `state.py`; the precheck queues the PR of a lost worker, or of one that someone else's push stopped, again | One record per PR with a worker: `queued`, `running`, or `moved` (someone else pushed, and no precheck has read the new head yet), its events, its item, its `run` and dispatch, its `start_head_sha`, when Orca was asked about it, its lost workers, and in `moved` the workers in a row that a push stopped |
 | `rounds.json` | `state.py` and the precheck | Per-PR worker push counts by bucket, `total`, `last_worker_head_sha`, `limit_notified`, and any unresolved `pending_round` |
 | `pending.json` | the precheck | The events of one run, waiting for the agent |
 | `processing.json` | `state.py claim` | The events the agent is working on, each marked `routed` once it is. The precheck gives the others of a run that died to the next run |
@@ -445,6 +455,8 @@ All in `state/crazy-diamond/`.
 | `state.lock` | `state.py` and the precheck | A lock that serializes updates to `workers.json`, `holds.json`, `rounds.json`, `verifier-questions.jsonl`, `verifier-triage.jsonl`, and `triage-reports.json` |
 
 When a worker finishes, run `python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N> --run <run> --head-sha <ending head sha>` to record the outcome and free its slot. Leave out `--head-sha` only when the worker ended without a report: the next precheck then queues its PR again. To free a slot by hand and drop the record, leave out both.
+
+Add `--moved` to `--run` and `--head-sha` when the worker stopped because someone else pushed to the PR's own head branch. It prints `"retry": true` when the next precheck queues the PR again. For the third such worker in a row it prints `"retry": false`, with the stops in `moved` and the `kinds` of change that are left, and deletes the record.
 
 `state.py outlook` prints what crazy-diamond will still do on each PR by itself. [moody-blues](../moody-blues/README.md) reads it to verify a stack from the bottom up.
 
