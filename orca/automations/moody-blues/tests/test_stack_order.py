@@ -323,6 +323,13 @@ class NobodyWaitsForever(TurnCase):
         self.crazy({})
         self.assertEqual(self.tick(*stack(1, 2, pr1=CI_FAILED)), [2])
 
+    def test_a_lower_pr_newer_than_what_crazy_diamond_last_read(self):
+        self.crazy({}, written_at=ago(minutes=1))
+        self.assertEqual(self.tick(*stack(1, 2, pr1=CI_FAILED)), [])
+        self.assertIn("crazy-diamond has not looked at it yet", self.waiting(2))
+        self.crazy({})
+        self.assertEqual(self.tick(), [2])
+
     def test_prs_stacked_in_a_circle(self):
         nodes = [pr_node(1, sha=sha(1), base="feature/2"), pr_node(2, sha=sha(2), base="feature/1")]
         self.assertEqual(self.tick(*nodes), [1, 2])
@@ -900,6 +907,16 @@ class CarryOver(TurnCase):
         self.assertEqual(self.tick(self.move()), [1])
         self.write_outlook(None)
         self.edit_state("workers.json", lambda w: w.clear())
+        self.assertEqual(self.tick(), [1])
+
+    def test_a_pr_that_waited_for_the_file_starts_without_it_once_it_is_known_to_need_a_worker(self):
+        self.first_head(1, findings=[make_finding()])
+        self.write_outlook(None)
+        self.assertEqual(self.tick(self.move()), [])
+        self.crazy({1: None})
+        self.assertEqual(self.precheck().returncode, 0)
+        os.remove(os.path.join(self.home, "state", "moody-blues", "pending.json"))
+        self.write_outlook(None)
         self.assertEqual(self.tick(), [1])
 
     def test_without_an_open_finding_the_file_does_not_matter(self):

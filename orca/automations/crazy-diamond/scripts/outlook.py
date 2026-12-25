@@ -4,7 +4,7 @@ It decides which queued PR may start: the bottom of a stack first, and nothing t
 above it. moody-blues reads the same from outlook.json, so both bots wait for the same reasons.
 
 outlook.json is gone while the records change. Only a precheck that read GitHub through to its end creates it, and
-everything else only renews one that is there. So a process that is killed at any point leaves either no file or one that
+a command writes it again only when it was there. So a process that is killed at any point leaves either no file or one that
 is true, never a file that says "no work" after work came. Python standard library only.
 """
 from __future__ import annotations
@@ -12,7 +12,6 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime
-import os
 
 import crazy_diamond
 import pr_stack
@@ -121,15 +120,23 @@ class Outlook:
             return "the verifier has findings no agent has taken up yet"
         return None
 
+    def work_left(self, key):
+        """coming_work, or a change that a hold kept from being recorded, once the hold is over. The next precheck
+        records it, and until then no worker can start on it."""
+        why, head = self.coming_work(key), self.heads.get(key) or {}
+        if why or not head.get("held_change") or self._blocked(key, head["head_ref"] or "") or self._limited(key):
+            return why
+        return "it has a change from the time of a hold"
+
     def work_from(self, key):
-        """When the PR has coming work although it has none now and no record changes until then, or None. Only the end of
+        """When the PR has work left although it has none now and no record changes until then, or None. Only the end of
         a hold does that. Every other answer that depends on the time turns from work to none."""
         head_ref = (self.workers.get(key) or self.heads.get(key) or {}).get("head_ref") or ""
         ends = [crazy_diamond.parse_iso(hold["until"]) for hold in self.holds.values()
                 if crazy_diamond.hold_matches(hold, *key.rsplit("#", 1), head_ref)]
-        if not ends or self.now >= max(ends) or self.coming_work(key):
+        if not ends or self.now >= max(ends) or self.work_left(key):
             return None
-        return max(ends) if dataclasses.replace(self, now=max(ends)).coming_work(key) else None
+        return max(ends) if dataclasses.replace(self, now=max(ends)).work_left(key) else None
 
     def ci_may_start_work(self, key):
         """True when checks run on the head and crazy-diamond would start a worker if one fails."""
@@ -205,36 +212,29 @@ def report(cfg, state, now):
             decided.setdefault(key, {})[fingerprint] = entry.get("severity")
     prs = {}
     for key, head in board.heads.items():
-        prs[key] = {"head_sha": head["head_sha"], "work": board.coming_work(key), "ci": board.ci_may_start_work(key)}
+        prs[key] = {"head_sha": head["head_sha"], "work": board.work_left(key), "ci": board.ci_may_start_work(key)}
         work_from = board.work_from(key)
         if work_from:
             prs[key]["work_from"] = work_from.isoformat()
     return {"prs": prs, "decided": decided}
 
 
-def _write(cfg, state, written_at=None):
+def _write(cfg, state, written_at):
     """Writes outlook.json from the state files as they are. Call it under state.lock."""
-    now = crazy_diamond.utcnow()  # before anything is read: what is saved later is newer than written_at
-    crazy_diamond.write_json(state.outlook, {"written_at": written_at or now.isoformat(), **report(cfg, state, now)})
+    crazy_diamond.write_json(state.outlook, {"written_at": written_at, **report(cfg, state, crazy_diamond.utcnow())})
 
 
-def create(cfg, state):
-    """For a precheck that read GitHub and wrote all its files."""
+def create(cfg, state, began):
+    """For a precheck that read GitHub and wrote all its files. began is from before it read anything, so that whatever
+    it did not see yet is newer than written_at."""
     with crazy_diamond.locked(state):
-        _write(cfg, state)
+        _write(cfg, state, began.isoformat())
 
 
 def withdraw(state):
     """For a precheck that is about to write its first file."""
     with crazy_diamond.locked(state):
         crazy_diamond.remove(state.outlook)
-
-
-def renew(cfg, state):
-    """For a precheck that an agent's run keeps from its work: the records are as complete as the file was, if it is there."""
-    with crazy_diamond.locked(state):
-        if os.path.exists(state.outlook):
-            _write(cfg, state)
 
 
 @contextlib.contextmanager

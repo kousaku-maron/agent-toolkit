@@ -102,22 +102,30 @@ class BothBots(unittest.TestCase):
         self.assertEqual(self.moody_tick(), [2])
 
     def test_a_hold_that_ends_without_another_crazy_diamond_precheck_stops_the_pr_above(self):
-        self.assertEqual(self.moody_tick(), [1])
-        self.verify(1)
-        self.crazy.set_prs(*self.crazy_prs(pr1=crazy.CONFLICT))
-        self.assertEqual(self.crazy.precheck().returncode, 0)
-        self.crazy.route_all()
-        r = self.crazy.run_script("state.py", "hold", moody.REPO, "1", "--for", "1h")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        until = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0) + datetime.timedelta(seconds=2)
-        self.crazy.edit_state("holds.json", lambda h: h["holds"][f"{moody.REPO} 1"].update(until=until.isoformat()))
-        self.crazy.command()
-        before = self.crazy.outlook()
-        self.assertIsNone(before["prs"][key(1)]["work"])
-        time.sleep(3)
-        self.assertEqual(self.moody_tick(), [])
-        self.assertIn("crazy-diamond takes it up from", self.moody.waiting(2))
-        self.assertEqual(self.crazy.outlook(), before)
+        for change_came in ("before the hold", "during the hold"):
+            with self.subTest(change_came):
+                self.setUp()
+                self.assertEqual(self.moody_tick(), [1])
+                self.verify(1)
+                if change_came == "before the hold":
+                    self.crazy.set_prs(*self.crazy_prs(pr1=crazy.CONFLICT))
+                    self.assertEqual(self.crazy.precheck().returncode, 0)
+                    self.crazy.route_all()
+                r = self.crazy.run_script("state.py", "hold", moody.REPO, "1", "--for", "1h")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                if change_came == "during the hold":
+                    self.assertEqual(self.crazy_tick(pr1=crazy.CONFLICT), [])
+                until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=3)).replace(microsecond=0)
+                self.crazy.edit_state(
+                    "holds.json", lambda h: h["holds"][f"{moody.REPO} 1"].update(until=until.isoformat()))
+                self.crazy.command()
+                before = self.crazy.outlook()
+                self.assertIsNone(before["prs"][key(1)]["work"])
+                time.sleep(3)
+                self.assertEqual(self.moody_tick(), [])
+                self.assertIn("crazy-diamond takes it up from", self.moody.waiting(2))
+                self.assertEqual(self.crazy.outlook(), before)
+                self.assertEqual(self.crazy_tick(pr1=crazy.CONFLICT), [1])
 
     def test_a_fix_that_failed_is_verified_again_after_a_merge_of_the_base_branch(self):
         self.crazy.config(verifier_artifacts_dir="state/verifications", round_limits={"verifier": 1})

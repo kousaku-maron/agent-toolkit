@@ -11,7 +11,7 @@ import sys
 import unittest
 
 from die_before import KILLED
-from test_crazy_diamond import HERE, REPO, SCRIPTS, check, minutes_ago, pr_node, running
+from test_crazy_diamond import HERE, REPO, SCRIPTS, check, comment, minutes_ago, pr_node, running
 from test_stack_order import CONFLICT, StackCase, key, stack
 from test_verifier_questions import CRASH, RENAME, SHA1, SHA2, QuestionHome, fp, question, record
 
@@ -115,6 +115,35 @@ class EveryCommandWritesItsAnswer(OutlookCase):
         self.assertEqual(crazy_diamond.parse_iso(entry["work_from"]), crazy_diamond.parse_iso(ends))
         self.assertNotIn("work_from", self.outlook()["prs"][key(2)])  # nothing waits for the end of its hold
 
+    def test_a_held_pr_says_so_too_of_a_change_that_came_during_the_hold(self):
+        changes = {"conflict": CONFLICT, "ci": LINT_FAILED, "comment": {"comments": [comment("C1", body="rename this")]}}
+        for name, change in changes.items():
+            for end in ("release", "its time"):
+                with self.subTest(name, end=end):
+                    self.setUp()
+                    self.state_py("hold", REPO, "1", "--for", "1h")
+                    self.set_prs(pr_node(1, **change), pr_node(2))
+                    self.assert_quiet()
+                    entry = self.outlook()["prs"][key(1)]
+                    self.assertIsNone(entry["work"])
+                    until = self.state_file("holds.json")["holds"][f"{REPO} 1"]["until"]
+                    self.assertEqual(crazy_diamond.parse_iso(entry["work_from"]), crazy_diamond.parse_iso(until))
+                    if end == "release":
+                        self.state_py("release", REPO, "1")
+                    else:
+                        self.edit_state("holds.json", lambda h: h["holds"][f"{REPO} 1"].update(until=minutes_ago(1)))
+                        self.command()
+                    self.assertEqual(self.work(), "it has a change from the time of a hold")
+                    self.assertEqual(self.precheck().returncode, 0)
+                    self.assertEqual(self.work(), "it has a change no agent has taken up yet")
+
+    def test_a_held_pr_whose_change_starts_no_worker_has_none(self):
+        self.config(actions={"conflict": "notify"})
+        self.state_py("hold", REPO, "1", "--for", "1h")
+        self.set_prs(pr_node(1, **CONFLICT), pr_node(2))
+        self.precheck()
+        self.assertNotIn("work_from", self.outlook()["prs"][key(1)])
+
 
 class AnAnswerReadLater(OutlookCase):
     """moody-blues reads the file up to 90 minutes after its time, and a record may lie there for longer."""
@@ -216,15 +245,12 @@ class WhoCreatesIt(OutlookCase):
         self.assert_quiet()
         self.assertIsNone(self.work())
 
-    def test_a_busy_precheck_only_renews_it(self):
+    def test_a_busy_precheck_leaves_its_time_as_it_did_not_look(self):
         self.set_prs(pr_node(1, **CONFLICT), pr_node(2))
         self.precheck()
         before = self.make_old()
         self.assertEqual(self.precheck().returncode, 1)
-        self.assertGreater(self.outlook()["written_at"], before["written_at"])
-        os.remove(self.path())
-        self.assertEqual(self.precheck().returncode, 1)
-        self.assertIsNone(self.outlook())
+        self.assertEqual(self.outlook(), before)
 
     def test_a_precheck_that_github_fails_lets_it_get_old(self):
         before = self.make_old()

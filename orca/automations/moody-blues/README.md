@@ -101,7 +101,7 @@ Two separate questions decide when a PR gets its worker. `state.py show` prints 
 |---|---|
 | Its checks run, or its head is new and has had no check for less than 10 seconds | Waits |
 | It is being verified, or is itself next | Waits |
-| crazy-diamond has not looked at its new head or at the findings just saved for it yet, has findings, a comment, a conflict, or a failed check to handle, or is fixing it | Waits |
+| crazy-diamond has not looked at it, at its new head, or at the findings just saved for it yet, has findings, a comment, a conflict, or a failed check to handle, or is fixing it | Waits |
 | Its checks still run, and crazy-diamond would fix a failure | Waits |
 | `crazy_diamond_outlook` is set and [cannot be read](#when-the-state-of-crazy-diamond-cannot-be-read) | Waits, also after 6 hours |
 | It is verified, and only the owner's answer is left | Goes ahead |
@@ -118,7 +118,7 @@ moody-blues reads the crazy-diamond states from the file `crazy_diamond_outlook`
 
 ### When the state of crazy-diamond cannot be read
 
-`crazy_diamond_outlook` is set, and the file is missing, is not JSON, has another shape, or was written over 90 minutes ago. Then nobody knows what crazy-diamond will still do:
+`crazy_diamond_outlook` is set, and the file is missing, is not JSON, has another shape, or no precheck of crazy-diamond has written it for 90 minutes. Then nobody knows what crazy-diamond will still do:
 
 - A PR with an open PR below it waits until the file can be read. `waiting` says why. The other PRs are verified as usual.
 - A PR waits too when it could be [carried over](#carrying-a-result-over) only if somebody decided on its earlier findings. No worker starts on it.
@@ -137,7 +137,7 @@ A PR that takes in its base branch gets a new head with nothing new to verify. T
 
 - The previous artifact has a `base_sha`, and its `target_sha` is an ancestor of the new head.
 - The PR's own diff (`<base>...<head>`, from GitHub) is the same byte for byte at both heads, line numbers included, and names as many files as the PR has.
-- For every finding that may still be wrong at the previous head, also one of an older run that no later run saw solved, the newest decision in crazy-diamond's records declines it or asks the owner about it. `fixed` is no such decision, because only a verification can tell. A decision on a suggestion does not cover the same finding raised as `blocking`. Without crazy-diamond, a PR with such findings is never carried over. While its state cannot be read, such a PR waits.
+- For every finding that may still be wrong at the previous head, also one of an older run that no later run saw solved, the newest decision in crazy-diamond's records declines it or asks the owner about it. `fixed` is no such decision, because only a verification can tell. A decision on a suggestion does not cover the same finding raised as `blocking`. Without crazy-diamond, a PR with such findings is never carried over. While its state cannot be read, a PR waits when only this rule is open.
 
 In every other case, also when GitHub does not answer, a worker verifies the head. `needs_worker` in `heads.json` says why. The artifact is the one a worker writes for a clean base-branch merge (`"skills_run": []`), with every earlier finding as `not_checked`, and it is published the same way. One run spends at most 15 seconds on comparing and goes on in the next one.
 

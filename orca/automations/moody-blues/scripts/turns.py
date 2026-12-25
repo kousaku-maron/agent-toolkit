@@ -27,13 +27,14 @@ STOPS = {VERIFIED: "verified at this head", SKIPPED: "never verified at this hea
 CHECKS_APPEAR = datetime.timedelta(seconds=10)
 # A second and later try of the same head waits this long for each worker that ended without a result.
 RETRY_AFTER = datetime.timedelta(minutes=30)
-# written_at is from the last precheck of crazy-diamond, which runs every minute by default. A run of its agent keeps the
-# precheck away for an hour at most.
+# written_at is from the last precheck of crazy-diamond that read GitHub. It runs every minute by default, and a run of its
+# agent keeps it away for 75 minutes at most: 15 until the run starts, and 60 from then on.
 STALE_AFTER = datetime.timedelta(minutes=90)
 # A crash or a restart of crazy-diamond heals at its next precheck, or when the run of its agent ends.
 TELL_AFTER = datetime.timedelta(minutes=30)
 # written_at has whole seconds, and the clock of the file system runs a little behind.
 SAVED_MARGIN = datetime.timedelta(seconds=1)
+NOT_WATCHED = {"work": None, "ci": False}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -86,7 +87,7 @@ def _parse_outlook(text, now):
         isinstance(found, dict) and all(isinstance(severity, (str, type(None))) for severity in found.values())
         for found in decided.values()), "decided needs a severity for each finding")
     if abs(now - written_at) > STALE_AFTER:
-        raise ValueError(f"it was written at {written_at.isoformat()}, "
+        raise ValueError(f"the last crazy-diamond precheck that wrote it is from {written_at.isoformat()}, "
                          f"over {STALE_AFTER.seconds // 60} minutes away from now")
     return CrazyDiamond(written_at, prs, decided)
 
@@ -157,17 +158,25 @@ class Turns:
 
     def _crazy_diamond_moves(self, key):
         """Why crazy-diamond is expected to change the PR without a person, or None."""
-        other = self.crazy.prs.get(key) if self.crazy else None
-        if other is None:
+        if self.crazy is None:
             return None
-        if other["head_sha"] != self.prs[key].head_sha:
+
+        def is_news(at):
+            return at > self.crazy.written_at - SAVED_MARGIN
+
+        other = self.crazy.prs.get(key)
+        if other is None:
+            if is_news(datetime.datetime.fromisoformat(self.heads[key]["seen_at"])):
+                return "crazy-diamond has not looked at it yet"
+            other = NOT_WATCHED
+        elif other["head_sha"] != self.prs[key].head_sha:
             return "crazy-diamond has not looked at its new head yet"
         if other["work"]:
             return f"crazy-diamond is on it: {other['work']}"
         if "work_from" in other and self.now >= datetime.datetime.fromisoformat(other["work_from"]):
             return f"crazy-diamond takes it up from {other['work_from']} on"
         saved_at = self.findings_saved.get(key)
-        if saved_at and saved_at > self.crazy.written_at - SAVED_MARGIN:
+        if saved_at and is_news(saved_at):
             return "crazy-diamond has not looked at its verification yet"
         return "its checks still run, and crazy-diamond fixes a failure" if other["ci"] else None
 
@@ -191,7 +200,7 @@ class Turns:
             unknown = f"crazy-diamond's outlook.json cannot be read: {self.crazy.why}"
             if self.below[key]:
                 return f"stacked: waits for {', '.join(sorted(self.below[key]))} below it: {unknown}"
-            if self.heads[key].get("maybe_decided"):
+            if self.heads[key]["needs_worker"] is None and self.heads[key].get("maybe_decided"):
                 return (f"carry-over: somebody may have decided on findings of earlier runs, "
                         f"{', '.join(self.heads[key]['maybe_decided'])}, and {unknown}")
         for lower in sorted(self.below[key]):
