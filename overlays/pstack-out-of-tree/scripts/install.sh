@@ -40,6 +40,24 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+SKIPPED=()
+
+# Records what this run leaves for a person to fix, so the rest still runs.
+# report_skipped lists it at exit, also when a later step fails.
+skip() {
+  SKIPPED+=("$1")
+}
+
+report_skipped() {
+  local rc=$?
+  [[ "${#SKIPPED[@]}" -gt 0 ]] || return 0
+  printf 'SKIP: %s\n' "${SKIPPED[@]}" >&2
+  echo "FAIL: Some files or settings were not updated. Review the SKIP lines above: most are fixed by rerunning with --force, and the rest name the edit to make." >&2
+  [[ "$rc" -eq 0 ]] || { echo "FAIL: The run also failed on the error above the SKIP lines, so a later step may not have run. Fix it and rerun." >&2; exit "$rc"; }
+  exit 1
+}
+trap report_skipped EXIT
+
 link_safe() {
   local src="$1"
   local dst="$2"
@@ -53,16 +71,13 @@ link_safe() {
       ln -s "$src" "$dst"
       echo "Backed up ${dst}.bak and linked: $dst -> $src"
     else
-      echo "SKIP: $dst exists and is not a symlink (pass --force to replace)." >&2
-      return 1
+      skip "$dst exists and is not a symlink (pass --force to replace)."
     fi
   else
     ln -s "$src" "$dst"
     echo "Linked: $dst -> $src"
   fi
 }
-
-SYNC_SKIPPED="0"
 
 sync_wrapper_shims() {
   local src name dst
@@ -76,8 +91,7 @@ sync_wrapper_shims() {
     fi
     if [[ -e "$dst" ]]; then
       if [[ "$FORCE" != "1" ]]; then
-        echo "SKIP: $dst differs from wrapper-template/scripts/$name (pass --force to replace)." >&2
-        SYNC_SKIPPED="1"
+        skip "$dst differs from wrapper-template/scripts/$name (pass --force to replace)."
         continue
       fi
       mv "$dst" "${dst}.bak"
@@ -114,8 +128,7 @@ sync_wrapper_agents() {
   local tmp target suffix want_sum new_begin begins ends have_sum stored
   target="$(awk -F= '/^[[:space:]]*target_repo[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' "$WRAPPER_DIR/.pstack-wrapper")"
   if [[ -z "$target" ]]; then
-    echo "SKIP: target_repo is not set in $WRAPPER_DIR/.pstack-wrapper; AGENTS.md not synced." >&2
-    SYNC_SKIPPED="1"
+    skip "target_repo is not set in $WRAPPER_DIR/.pstack-wrapper; AGENTS.md not synced."
     return 0
   fi
   tmp="$(mktemp -d)"
@@ -136,8 +149,7 @@ sync_wrapper_agents() {
   begins="$(agents_marker_count "$AGENTS_BEGIN" "$file")"
   ends="$(agents_marker_count "$AGENTS_END" "$file")"
   if [[ "$begins" != "1" || "$ends" != "1" ]]; then
-    echo "SKIP: $file must contain exactly one '$AGENTS_BEGIN' line and one '$AGENTS_END' line. Fix the markers by hand (for a file with neither, add both at the top), then rerun with --force." >&2
-    SYNC_SKIPPED="1"
+    skip "$file must contain exactly one '$AGENTS_BEGIN' line and one '$AGENTS_END' line. Fix the markers by hand (for a file with neither, add both at the top), then rerun with --force."
     rm -rf "$tmp"
     return 0
   fi
@@ -155,8 +167,7 @@ sync_wrapper_agents() {
     agents_write_block "$file" "$new_begin" "$tmp/want"
     echo "Backed up ${file}.bak and replaced the locally edited managed block in $file"
   else
-    echo "SKIP: the managed block in $file was edited locally (pass --force to replace it; move your changes into Project Notes first)." >&2
-    SYNC_SKIPPED="1"
+    skip "the managed block in $file was edited locally (pass --force to replace it; move your changes into Project Notes first)."
   fi
   rm -rf "$tmp"
 }
@@ -172,8 +183,7 @@ sync_wrapper_claude_bridge() {
     return 0
   fi
   grep -Eq '^@AGENTS\.md[[:space:]]*$' "$file" && return 0
-  echo "SKIP: $file does not import @AGENTS.md, so Claude Code never reads AGENTS.md. Add an '@AGENTS.md' line to it by hand." >&2
-  SYNC_SKIPPED="1"
+  skip "$file does not import @AGENTS.md, so Claude Code never reads AGENTS.md. Add an '@AGENTS.md' line to it by hand."
 }
 
 # The matcher of each entry in hook file $1 that registers the pre-tool-use
@@ -246,11 +256,10 @@ check_gate_matcher() {
     "${prefix}"issue_write "${prefix}"add_issue_comment "${prefix}"add_comment_to_pending_review; do
     if ! printf '%s\n' "$have" | matcher_covers "$tool" "$match"; then
       if [[ "$tool" == invoke_subagent ]]; then
-        echo "SKIP: $file runs scripts/agent-hooks/pre-tool-use only for \"$(printf '%s' "$have" | tr '\n' ' ')\", so the gate never sees invoke_subagent Workspace modes. Set that entry's matcher to \"$(gate_matchers "$src")\" by hand." >&2
+        skip "$file runs scripts/agent-hooks/pre-tool-use only for \"$(printf '%s' "$have" | tr '\n' ' ')\", so the gate never sees invoke_subagent Workspace modes. Set that entry's matcher to \"$(gate_matchers "$src")\" by hand."
       else
-        echo "SKIP: $file runs scripts/agent-hooks/pre-tool-use only for \"$(printf '%s' "$have" | tr '\n' ' ')\", so the gate never sees pull request and issue text sent through MCP tools. Set that entry's matcher to \"$(gate_matchers "$src")\" by hand." >&2
+        skip "$file runs scripts/agent-hooks/pre-tool-use only for \"$(printf '%s' "$have" | tr '\n' ' ')\", so the gate never sees pull request and issue text sent through MCP tools. Set that entry's matcher to \"$(gate_matchers "$src")\" by hand."
       fi
-      SYNC_SKIPPED="1"
       return 0
     fi
   done
@@ -273,8 +282,7 @@ sync_wrapper_hook_file() {
     check_gate_matcher "$file" "$src"
     return 0
   fi
-  echo "SKIP: $file does not register$missing, so the wrapper rules those hooks enforce are not enforced for this harness. Add the matching entries from wrapper-template/$rel by hand." >&2
-  SYNC_SKIPPED="1"
+  skip "$file does not register$missing, so the wrapper rules those hooks enforce are not enforced for this harness. Add the matching entries from wrapper-template/$rel by hand."
 }
 
 install_wrapper_git_hooks() {
@@ -288,8 +296,7 @@ install_wrapper_git_hooks() {
     if [[ -d "$current" && "$(CDPATH='' cd -- "$current" && pwd -P)" == "$(CDPATH='' cd -- "$hooks_dir" && pwd -P)" ]]; then
       :
     elif [[ "$FORCE" != "1" ]]; then
-      echo "SKIP: $WRAPPER_DIR already sets core.hooksPath=$current (pass --force to point it at $hooks_dir)." >&2
-      SYNC_SKIPPED="1"
+      skip "$WRAPPER_DIR already sets core.hooksPath=$current (pass --force to point it at $hooks_dir)."
       return 0
     fi
   fi
@@ -441,9 +448,4 @@ elif [[ "$CHECK_ONLY" == "1" ]]; then
   exit 1
 else
   print_pstack_note
-fi
-
-if [[ "$SYNC_SKIPPED" == "1" ]]; then
-  echo "FAIL: Some wrapper files or settings were not updated. Review the SKIP lines above: most are fixed by rerunning with --force, and the rest name the edit to make." >&2
-  exit 1
 fi
