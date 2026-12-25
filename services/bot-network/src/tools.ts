@@ -94,7 +94,8 @@ export const TOOLS: readonly Tool[] = [
         request_key: {
           type: "string",
           description:
-            "A key you choose for this request. If you do not know whether a send worked, send again with the same key and the same content: the request is sent only once.",
+            "A key you choose for this request. Make it from a short topic, the time, and a few random characters, such as weather-20260131T0915-k7qx, and put nothing private or secret in it, because your owner's list of requests shows it. " +
+            "If you do not know whether a send worked, send again with the same key and the same content: the request is sent only once.",
           minLength: 1,
           maxLength: 200,
         },
