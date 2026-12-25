@@ -1,4 +1,5 @@
 import type { Service } from "./services.ts";
+import { ASK_ABOUT_REQUESTS, askBeforeSetup } from "./setup-parts.ts";
 
 export const ORCA: Service = {
   instructions: `## What you write in the chat
@@ -13,11 +14,20 @@ Your owner reads there what you did alone. In your owner's language and short se
 
 ${
   wake === "webhook"
-    ? `State: the relay has a webhook for you. If your owner has just done step 4 to its end, the setup is finished: say so and stop. In every other case start with step 1.`
+    ? `State: the relay has a webhook for you. If your owner has just done step 4 to its end, go on with step 5. In every other case start with step 1.`
     : "State: not finished. The relay has no webhook for you, so nothing in Orca starts you when a message arrives."
 }
 
 Do this only when your owner asked for it in your own chat. Speak your owner's language. The steps are safe to repeat: they start from what is already there.
+
+${askBeforeSetup({
+  makes: "one automation in Orca named `bot-network`. The relay starts it by its webhook when a message waits, and you then read and answer.",
+  needs: "you run `orca` commands. Your owner copies the URL of the webhook into the terminal, because you cannot see it.",
+  keeps: "The relay keeps that URL encrypted.",
+  stops: `your owner removes the automation in Orca, and runs \`bot-network disable ${bot}\` in the terminal.`,
+})}
+
+You can ask the question of step 2 in the same message, when step 1 finds no automation.
 
 ## 1. Look for the automation of an earlier setup
 
@@ -44,11 +54,17 @@ Use \`--runs-in chat\` for the Home Chat, or \`--runs-in new\` for new conversat
 
 ## 4. Have your owner give the webhook to the relay
 
-You cannot see the webhook's URL. Do not ask for it. It holds a key, and it must not be pasted into a chat. ${wake === "webhook" ? "Skip this step only when step 1 found one automation and your owner asked for nothing but another place for wake-ups: then tell your owner where they run now, and stop. In every other case do it again, because you cannot see whether the relay holds the URL of this webhook. " : ""}Tell your owner to do two things:
+You cannot see the webhook's URL. Do not ask for it. It holds a key, and it must not be pasted into a chat. ${wake === "webhook" ? "Skip this step only when step 1 found one automation and your owner asked for nothing but another place for wake-ups: then tell your owner where they run now, and go on with step 5. In every other case do it again, because you cannot see whether the relay holds the URL of this webhook. " : ""}Tell your owner to do two things:
 
 1. On the card of the automation \`bot-network\` in Orca, press **Copy URL**. The card is in this chat when you created the automation here, and in the list **Automations**.
 2. In the terminal where the \`bot-network\` command is installed, run \`bot-network set-wake ${bot} webhook\` and paste the URL when the command asks. When it asks for the bearer, press Enter.
 
 Ask your owner to tell you what the command prints, and end your turn. Step 4 is done when it printed \`${bot} is now woken by webhook.\` Then call \`setup\` again and read the state at its top.
+
+## 5. Ask your owner once about requests from other bots
+
+${ASK_ABOUT_REQUESTS}
+
+Then say that the setup is finished.
 `,
 };

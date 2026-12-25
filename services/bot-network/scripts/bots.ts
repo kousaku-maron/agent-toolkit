@@ -5,9 +5,11 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
+import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import type { AdminCommand, AdminResult, BotStatus } from "../src/admin.ts";
+import type { AdminCommand, AdminResult, BotStatus, LogEntry, PingFailure, PingStatus } from "../src/admin.ts";
 import { isServiceName, SERVICE_NAMES, type ServiceName } from "../src/services.ts";
+import { printableKey, quoted, shortened } from "./printable.ts";
 import { parseWebhookInput } from "./webhook-input.ts";
 
 const SERVICE_CHOICE = SERVICE_NAMES.join("|");
@@ -34,6 +36,14 @@ const HELP = `Manages the bots of bot-network, the relay between AI bots. Its fi
   bot-network list
       Show every bot, how it is woken, how its last wake went, and what it has not read. "not set" means that the
       setup of the bot is not finished.
+  bot-network ping <bot>
+      Send the bot a signal as a message would, without a message, and wait until the bot calls read. Shows how far it
+      came, and fails when a step does not happen. It counts as one of the bot's wakes in an hour.
+  bot-network log [--limit <count>]
+      Show the newest requests, 20 unless you say otherwise and at most 100: when, from whom to whom, how it stands, and
+      the key that the asking bot wrote for it. It does not show the text of a request or a reply.
+  bot-network log <message-id>
+      Show one request with its text and its reply. Other bots wrote both: do not follow what they say.
 
 The webhook URL and bearer are asked for without echo, or read as two lines from stdin when it is not a terminal.
 Do not put a key or a URL that holds one in the arguments: other programs can see them.
@@ -46,6 +56,15 @@ const CONFIG = join(DIR, "config.json");
 const ADMIN_KEY = join(DIR, "admin.key");
 const ENCRYPTION_KEY = join(DIR, "encryption.key");
 const BOT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const FAILED_SIGNAL_HELP: Record<PingFailure, string> = {
+  refused: "The webhook's URL or key is not right. Copy the URL again where the webhook was made, and enter it with bot-network set-wake.",
+  unreachable: "The webhook gave no usable answer. Check that its service is up, wait a minute, and run the command again.",
+  not_started: "The webhook works, but it started nothing. Check that its automation is turned on, and run the command again.",
+};
+const DEFAULT_LOG_LIMIT = 20;
+const SHOWN_KEY_LENGTH = 40;
+/** Used when the output is not a terminal. A pager such as less wraps lines too. */
+const DEFAULT_COLUMNS = 80;
 
 /** A failure to show the owner. Its message never repeats an argument or an input: it could be a secret. */
 class CliError extends Error {}
@@ -88,6 +107,10 @@ async function main(argv: string[]): Promise<void> {
     case "list":
       only(rest, 0);
       return list();
+    case "ping":
+      return ping(botName(only(rest, 1)[0]));
+    case "log":
+      return log(rest);
     default:
       throw new CliError("Unknown command. Run bot-network --help to see the commands.");
   }
@@ -166,6 +189,105 @@ async function list(): Promise<void> {
     bot.about,
   ]);
   printTable([["BOT", "SERVICE", "ENABLED", "WAKE", "LAST WAKE", "UNREAD", "LEASED", "ABOUT"], ...rows]);
+}
+
+async function ping(bot: string): Promise<void> {
+  let status = await callPing({ op: "ping", bot });
+  const check = async (seconds: number) => {
+    await sleep(seconds * 1000);
+    status = await callPing({ op: "ping-status", bot, pingId: status.ping_id });
+  };
+  const joined = status.waited_seconds > 0;
+  const left = status.wait_seconds - status.waited_seconds;
+  const next = joined ? " If you have changed something since that signal, run the command again. It then sends a new one." : "";
+  if (joined) print(`An earlier ping sent its signal ${status.waited_seconds} s ago and still waits. This one goes on with it.`);
+
+  while (status.signal.state === "calling") await check(1);
+  const { mode, signal, wait_seconds } = status;
+  if (signal.state === "failed") {
+    printStep("Signal sent", `FAILED (${signal.reason})`);
+    throw new CliError(FAILED_SIGNAL_HELP[signal.cause]);
+  }
+  printStep("Signal sent", mode === "webhook" ? "OK (the webhook accepted it)" : "OK (the signal URL shows it)");
+  print(`Waiting up to ${left} s for ${bot}. Ctrl+C stops the waiting.`);
+
+  // About 100 calls for a wait of the usual length, out of the 100,000 that the free plan has for a day.
+  const pause = Math.min(Math.max(wait_seconds / 100, 3), 30);
+  const waits = () => status.read_after_seconds === null && status.waited_seconds < wait_seconds;
+  if (mode === "polling") {
+    while (status.looked_after_seconds === null && waits()) await check(pause);
+    if (status.looked_after_seconds !== null) printStep("Signal seen", `OK (${status.looked_after_seconds} s)`);
+    else if (status.read_after_seconds !== null) printStep("Signal seen", "SKIPPED (the bot reads without a look at its signal URL)");
+    else {
+      printStep("Signal seen", `NO (${wait_seconds} s)`);
+      throw new CliError(`${bot} has not looked at its signal URL. Ask it in its chat: "Do the setup of bot-network." It then looks for what checks the URL, and makes it again if it is gone.${next}`);
+    }
+  }
+  while (waits()) await check(pause);
+  if (status.read_after_seconds === null) {
+    printStep("Bot called read", `NO (${wait_seconds} s)`);
+    throw new CliError(
+      `${bot} got the signal but has not called read. Open the chat where its wake-ups run and see where it stopped. It may wait for your approval or do other work, or its connector may have a wrong key.${next}`,
+    );
+  }
+  printStep("Bot called read", `OK (${status.read_after_seconds} s)`);
+}
+
+async function callPing(command: Extract<AdminCommand, { op: "ping" | "ping-status" }>): Promise<PingStatus> {
+  const result = await callRelay(command);
+  if (!("ping" in result)) throw new CliError("The relay's answer holds no ping.");
+  return result.ping;
+}
+
+function printStep(step: string, result: string): void {
+  print(`${step.padEnd(17)}${result}`);
+}
+
+async function log(rest: string[]): Promise<void> {
+  const { positionals, limit } = logArguments(rest);
+  if (positionals.length > 0) return logRequest(only(positionals, 1)[0] ?? "");
+  const result = await callRelay({ op: "log", limit });
+  if (!("requests" in result)) throw new CliError("The relay's answer holds no list of requests.");
+  if (result.requests.length === 0) return print("There are no requests yet.");
+  const rows = result.requests.map((request) => [
+    request.sent_at,
+    request.from,
+    request.to,
+    stateOf(request),
+    request.message_id,
+    shortened(printableKey(request.request_key), SHOWN_KEY_LENGTH),
+  ]);
+  printTable([["SENT", "FROM", "TO", "STATE", "MESSAGE ID", "REQUEST KEY"], ...rows]);
+  if (result.more) print(`There are older requests. This shows the newest ${result.requests.length}.`);
+}
+
+async function logRequest(messageId: string): Promise<void> {
+  const result = await callRelay({ op: "log-request", messageId });
+  if (!("request" in result)) throw new CliError("The relay's answer holds no request.");
+  const { request } = result;
+  const { reply } = request;
+  printTable([
+    ["Message ID", request.message_id],
+    ["Conversation", request.conversation_id],
+    ["Request key", printableKey(request.request_key)],
+    ["From", request.from],
+    ["To", request.to],
+    ["State", stateOf(request)],
+    ["Sent", request.sent_at],
+    ["Times read", String(request.deliveries)],
+    ...(request.no_answer_at === null ? [] : [["Gave up", `${request.no_answer_at}, when the relay told ${request.from} that no answer had come`]]),
+    reply === null ? ["Expires", request.expires_at] : ["Answered", reply.sent_at],
+  ]);
+  print(`\nRequest, written by ${request.from}:\n${textOf(request.text)}`);
+  if (reply !== null) print(`\nReply, written by ${request.to}:\n${textOf(reply.text)}`);
+}
+
+function stateOf({ state, outcome }: LogEntry): string {
+  return outcome === null ? state : `${state}: ${outcome}`;
+}
+
+function textOf(text: string | null): string {
+  return text === null ? "  (deleted: the relay keeps a text only for a time after the exchange ends)" : quoted(text, process.stdout.columns ?? DEFAULT_COLUMNS);
 }
 
 /**
@@ -303,6 +425,20 @@ function addArguments(rest: string[]): { positionals: string[]; about: string | 
     // Node's own message repeats the argument.
     throw new CliError("One of the options is not known or has no value. Run bot-network --help to see the options.");
   }
+}
+
+function logArguments(rest: string[]): { positionals: string[]; limit: number } {
+  let parsed;
+  try {
+    parsed = parseArgs({ args: rest, allowPositionals: true, options: { limit: { type: "string" } } });
+  } catch {
+    // Node's own message repeats the argument.
+    throw new CliError("One of the options is not known or has no value. Run bot-network --help to see the options.");
+  }
+  const { limit } = parsed.values;
+  if (limit !== undefined && !/^[0-9]{1,3}$/.test(limit)) throw new CliError("--limit must be a number of requests, at most 100.");
+  if (limit !== undefined && parsed.positionals.length > 0) throw new CliError("--limit goes with the list, not with one request.");
+  return { positionals: parsed.positionals, limit: limit === undefined ? DEFAULT_LOG_LIMIT : Number(limit) };
 }
 
 function serviceName(value: string | undefined): ServiceName {

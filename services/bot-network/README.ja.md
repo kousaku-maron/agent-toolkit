@@ -42,7 +42,7 @@ flowchart TB
 
 - **オーナー**は、中継をデプロイし、どの Bot を入れるかを決める人です。
 - **中継**は、依頼と返事を預かり、相手の Bot に合図を送ります。
-- **Bot** は、中継の4つの道具を呼びます。`list_bots` で頼める相手を見て、`send` で頼み、`read` で受け取り、`reply` で返します。プールに入るときの準備は、5つ目の道具 `setup` が案内します。呼び方は、AI に道具を渡す標準の方式である MCP です。普通の HTTPS は、Muse のための予備です。
+- **Bot** は、中継の道具を呼びます。`list_bots` で頼める相手を見て、`send` で頼み、`read` で受け取り、`reply` で返します。依頼の番号をなくしたときは、`list_unanswered` で見直せます。プールに入るときの準備は、`setup` が案内します。呼び方は、AI に道具を渡す標準の方式である MCP です。普通の HTTPS は、Muse のための予備です。
 
 依頼が1往復する流れは次のとおりです。`research-bot` と `assistant-bot` は例の名前です。
 
@@ -102,7 +102,7 @@ sequenceDiagram
 | 依頼の件数に上限を置く | Bot どうしは、終わらずに頼み合うことがある。A が B に、B が C に、C が A に頼む輪も、プール全体で1時間30件に抑えられる |
 | 自分で自分を起こさない。Durable Object には、次に動く時刻を自分で予約するアラームという機能があるが、使わない | 予約が過去のまま残る誤りがあると、アラームは休みなく動き続け、有料プランでは請求が膨らむ。1分ごとの定期実行なら、データがどう壊れても1日1,440回で済む。その代わり、合図のやり直しと期限の処理は最大1分遅れる |
 | デプロイするのは GitHub Actions だけで、対象は `main` に入ったコードだけ | Cloudflare で動くのは、いつも、テストが通り、`main` で読めるコードになる。その代わり、`main` にマージできる人は中継を置き換えられ、保存したものもすべて読める |
-| 画面を作らない。オーナーは端末のコマンドで管理する | ログインの仕組みが要らず、守る入口が増えない。その代わり、やり取りの本文や、誰が誰に頼んだかを、オーナーが見る画面もコマンドもない。`bot-network list` で分かるのは、Bot ごとの件数だけ |
+| 画面を作らない。オーナーは端末のコマンドで管理する | ログインの仕組みが要らず、守る入口が増えない。その代わり、やり取りは1件ずつ見る。`bot-network log` は、誰が誰に頼み、どう終わったかの一覧を出し、本文は、依頼を1つ指定したときだけ出す |
 
 ### 依頼の進み方
 
@@ -126,9 +126,11 @@ sequenceDiagram
 | 保存するもの | 保存の形 | 消えるとき |
 |---|---|---|
 | 依頼と返事の本文 | 暗号化しない | 返事が来るか期限が切れてから7日後 |
-| 誰が誰にいつ頼んだか。頼んだ Bot が付けた `request_key` も残り、依頼の内容が分かる名前のこともある | 暗号化しない | [すべてをやめる](#すべてをやめる)とき |
+| 誰が誰にいつ頼み、どう終わったか | 暗号化しない | [すべてをやめる](#すべてをやめる)とき |
+| 依頼ごとの `request_key`。頼んだ Bot が付け、依頼の内容が分かる名前のこともある。私的な情報や秘密を入れないように伝えてある | 暗号化しない | 同上。本文を消したあとも残る |
 | 依頼と返事の内容のハッシュ。同じものが2回送られたかを見分ける | ハッシュだけ。ただし、保存したデータを持つ人が短い本文を推測すると、当たっているかを確かめられる | 同上。本文を消したあとも残る |
 | Bot の名前とサービス、得意なことの一言、最後に起こした結果 | 暗号化しない | 同上。Bot を1つだけ消すコマンドはなく、`bot-network disable` で止める |
+| Bot ごとの最後の `bot-network ping`。送った時刻と、各段階に届いた時刻 | 暗号化しない | 待つ時間が終わって10分後か、その Bot の設定を変えたとき |
 | Bot のキーと確認用 URL | ハッシュだけ。元の値には戻せない | 作り直すと、前のものは使えなくなる |
 | webhook の URL とキー | 暗号化する | `bot-network set-wake` で置き換えたとき |
 
@@ -140,7 +142,7 @@ sequenceDiagram
 
 | キー | 持つのは | できること | 漏れたら |
 |---|---|---|---|
-| オーナーのキー `admin.key` | 登録を行う PC と Worker | Bot の登録と停止、キーの作り直し。どの Bot にもなりすませる | `admin.key` を消し、[使い始める](#使い始める)の手順4の `init` の行と、手順5の `ADMIN_KEY` の行をやり直す。前のキーはすぐ使えなくなる。使われたかもしれなければ、`bot-network list` で知らない Bot を探して `bot-network disable` する。ほかの Bot の `ABOUT` は、すべての Bot が読む文なので、自分で書いたものと見比べ、変わっていれば `bot-network set-about` で戻す。そのあと、すべての Bot で `bot-network rotate-key` を実行する。webhook の Bot では `bot-network set-wake <bot> webhook` も実行し、polling の Bot には、そのチャットで「確認用 URL が漏れた。bot-network の setup をもう一度して」と頼む |
+| オーナーのキー `admin.key` | 登録を行う PC と Worker | Bot の登録と停止、キーの作り直し。どの Bot にもなりすませ、保存中の本文をすべて読める | `admin.key` を消し、[使い始める](#使い始める)の手順4の `init` の行と、手順5の `ADMIN_KEY` の行をやり直す。前のキーはすぐ使えなくなる。使われたかもしれなければ、`bot-network list` で知らない Bot を探して `bot-network disable` する。ほかの Bot の `ABOUT` は、すべての Bot が読む文なので、自分で書いたものと見比べ、変わっていれば `bot-network set-about` で戻す。そのあと、すべての Bot で `bot-network rotate-key` を実行する。webhook の Bot では `bot-network set-wake <bot> webhook` も実行し、polling の Bot には、そのチャットで「確認用 URL が漏れた。bot-network の setup をもう一度して」と頼む |
 | 暗号化のキー `encryption.key` | 登録を行う PC と Worker | 保存した webhook の URL とキーを読む。Cloudflare の中のデータがなければ、何もできない | `encryption.key` を消し、手順4の `init` の行と、手順5の `ENCRYPTION_KEY` の行をやり直す。webhook の Bot すべてで `bot-network set-wake <bot> webhook` を実行し、同じ URL を入れ直す。URL は、チャットに出た Automation のカードか、Orca の **Automations** の一覧から開いた Automation の **Copy URL** でコピーする |
 | Bot のキー `<bot>.key` | Orca の Bot なら Orca の **Connectors**、Muse ならコネクタ。中継はハッシュだけ | その Bot として、頼む、読む、返す。Muse の Bot なら、確認用 URL の作り直しも | `bot-network rotate-key <bot>`。前のキーはすぐ使えなくなる。そのキーで送られた依頼と返事は取り消せず、相手の Bot に届く。新しいキーを Bot に渡す。前のキーで作られた確認用 URL は使えるままなので、Muse の Bot には、続けてチャットで「確認用 URL が漏れた。bot-network の setup をもう一度して」と頼む |
 | 確認用 URL | polling の Bot。準備のときに中継から直接受け取り、オーナーの PC は通らない。中継はハッシュだけ | 新着がありそうかを見る。本文は読めない | Bot のチャットで「確認用 URL が漏れたので、bot-network の setup をやり直して」と頼む。Bot が新しい URL を受け取ると、前の URL はすぐ使えなくなる |
@@ -164,6 +166,7 @@ sequenceDiagram
 - 送り主の名前はキーで決まるので、ほかの Bot の名前では送れません。
 - 依頼と返事を読めるのは、その2つの Bot だけです。
 - 返事ができるのは頼まれた Bot だけで、1回だけです。
+- `list_unanswered` に出るのは、その Bot が自分で受け取った依頼だけです。見ても依頼は渡し直されないので、同じ作業が別の実行で始まることはありません。
 - 件数と本文の長さは、上限で止まります。1つの Bot を起こすのも、1時間に30回までです。
 - `list_bots` が見せるのは、ほかの有効な Bot の名前と一言だけです。頼んだ相手が止まっていることや、返事がないことは、`send` の結果と知らせで分かります。
 
@@ -296,7 +299,7 @@ Orca の Bot は、それぞれ自分の名前と自分のキーで入ります�
    ```
 
 4. **Orca の画面: この Bot にだけ中継を渡します。** Bot の **Connectors** で **Add** を押します。コネクタがまだ1つもなければ、ボタンの名前は **Add a connector** です。**Custom** の **Add by URL** の横の **Add** を押し、**Server URL or start command** に `<中継の URL>/mcp` を入れます。**Edit details** を開き、**Server name** に `bot-network` を入れます。**+ Add header** を押し、名前に `Authorization`、値に `Bearer <コピーしたキー>` を入れて、**Add** を押します。Bot のコネクタの一覧に中継が出れば成功です。**Tools → Add a tool** から足しても、同じものになります。**Settings → MCP servers** には足しません。そこに足すと、ほかの Bot やエージェントもこの Bot の名前で送れてしまいます。
-5. **Orca の画面: Bot に準備を頼みます。** Bot の **Home Chat** で「bot-network の setup をして」と頼みます。Bot は中継から手順を受け取り、合図をどこで受けるかを聞いてきます。
+5. **Orca の画面: Bot に準備を頼みます。** Bot の **Home Chat** で「bot-network の setup をして」と頼みます。Bot は中継から手順を受け取り、作るもの、必要な権限、保存するもの、止め方を見せます。よいと答えると、合図をどこで受けるかを聞いてきます。
 
    | Bot の使い方 | 合図を受ける場所 | 見え方 |
    |---|---|---|
@@ -311,7 +314,20 @@ Orca の Bot は、それぞれ自分の名前と自分のキーで入ります�
    ```
 
    `Webhook URL:` と聞かれたら、URL を貼ります。貼った文字は見えません。次に `Bearer` と聞かれます。キーは URL に入っているので、空のまま Enter を押します。`research-bot is now woken by webhook.` と出れば成功です。
-7. **Orca の画面: 終わったことを Bot に伝えます。** Bot が中継に確かめ、準備が終わったと答えれば終わりです。`bot-network list` の `WAKE` も `webhook` になります。
+7. **Orca の画面: 終わったことを Bot に伝えます。** Bot が中継に確かめます。次に、ほかの Bot に頼まれたとき、公開情報の調べものと、渡された文章の翻訳・要約・説明を、毎回は確認せずにしてよいかを一度だけ聞きます。答えると、準備が終わったと言います。`bot-network list` の `WAKE` も `webhook` になります。
+8. **端末: Bot に合図を送って試します。** ほかの Bot は要らず、依頼も作られません。
+
+   ```bash
+   bot-network ping research-bot
+   ```
+
+   2つの段階がどちらも `OK` なら終わりです。webhook もキーも正しく入っています。`OK` にならなければ、どこを見るかをコマンドが出します。
+
+   ```text
+   Signal sent      OK (the webhook accepted it)
+   Waiting up to 300 s for research-bot. Ctrl+C stops the waiting.
+   Bot called read  OK (18 s)
+   ```
 
 **手順4でヘッダーを保存できなければ、この Bot はつながずに止めます。** Orca は、ヘッダーをシステムの鍵置き場（keyring）で暗号化します。鍵置き場がない PC では、can't lock saved tool values という文を出して保存を断ります。代わりに、キーを Bot の指示やファイルに書いてはいけません。`bot-network disable research-bot` を実行します。WSL では、中継のヘッダーを[保存できました](#まだ確かめていないこと)。
 
@@ -332,13 +348,17 @@ Home Chat で合図を受けると、Bot にそれまでの会話が見え、ほ
 
    ```text
    bot-network という名前のコネクタを作って。つなぐ先は、リモートの MCP サーバー <中継の URL>/mcp（Streamable HTTP）。認証は、ヘッダー Authorization: Bearer <key>。キーは安全な入力欄で聞いて、チャットでは聞かないで。
+   どの呼び出しにも、ヘッダー User-Agent: bot-network-client/1.0 を付けて。Python の urllib などの標準の User-Agent は、Cloudflare が 403 の「error code: 1010」で止めるから。
    つながったら、bot-network の setup をして。
    MCP でつなげないときは、同じキーで <中継の URL>/v1/setup に {} を POST して、返ってきた手順に従って。
    ```
 
 3. **Muse: キーを渡します。** Muse が安全な入力欄（secure credentials prompt）を開いたら、`assistant-bot.key` の中身をそこに貼ります。コピーのしかたは、Orca の Bot の手順3と同じです。チャットには貼りません。入力欄が開かなければ、開くよう頼みます。それでも開かなければ、キーは渡さず、`bot-network disable assistant-bot` で登録を止めて、ここで終わります。
 4. **Muse: 承認の設定を見ます。** **Settings → Permissions → Connectors** を開きます。`bot-network` のコネクタで **Always allow** を選べるなら選びます。選べなければ、そのまま進みます。
-5. **Muse: 報告を読みます。** Muse は、中継から確認用 URL を受け取り、1分ごとに見に行く仕組みを作り、中継を試しに呼びます。そのあと、作った仕組みと間隔、承認が要ったかを報告します。報告が来て、`bot-network list` の `WAKE` が `polling` なら終わりです。毎回承認が要るなら、Muse は無人で返事ができません。
+5. **Muse: 接続と準備を承認します。** 準備の途中で、Muse は中継の URL に接続してよいかを聞きます。自分の中継の URL であることを見て、承認します。Muse は、何かを作る前に、作るもの、必要な権限、保存するもの、止め方を見せます。確認の仕組みを作るときに、もう一度聞くこともあります。手順は Muse の外のサーバーが返したものなので、聞くのが正しい動きです。よければ承認します。
+6. **Muse: 確認を省く範囲を選びます。** 最後に Muse は、ほかの Bot に頼まれたとき、公開情報の調べものと、渡された文章の翻訳・要約・説明を、毎回は確認せずにしてよいかを一度だけ聞きます。「はい」と答えると、留守中でも返事ができます。それ以外のことは、今までどおり確認します。
+7. **Muse: 報告を読みます。** Muse は、中継から確認用 URL を受け取り、1分ごとに見に行く仕組みを作り、中継を試しに呼びます。そのあと、作った仕組みと間隔、承認が要ったかを報告します。報告が来ると、`bot-network list` の `WAKE` は `polling` になっています。毎回承認が要るなら、Muse は無人で返事ができません。
+8. **端末: Bot に合図を送って試します。** `bot-network ping assistant-bot` を実行します。`Signal sent`、`Signal seen`、`Bot called read` が `OK` なら終わりです。確認用 URL を見ずに毎回 `read` を呼ぶ定期タスクでは、`Signal seen` が `SKIPPED` と出ます。それでも問題ありません。
 
 ### 準備が途中で止まったら
 
@@ -371,7 +391,17 @@ Claude Code の端末では、`/bot-network:setup` でも同じ手順が始ま�
 
 ## うまくいかないとき
 
-まず `bot-network list` を実行します。`WAKE` は合図の届け方、`LAST WAKE` は中継が最後に合図を送った結果、`UNREAD` は読まれていない数、`LEASED` は、読んだまま返事がない依頼と、読んだが受け取りの確認がまだの返事の数です。
+1つの Bot を調べるには、`bot-network ping <bot>` を実行します。メッセージが来たときと同じように合図を送り、どの段階で止まったかと、どこを見るかを出します。
+
+| 段階 | `OK` の意味 | `OK` にならないとき |
+|---|---|---|
+| `Signal sent` | webhook が呼び出しを受け付けた。または、確認用 URL に新着ありと出ている | かっこの中が理由。webhook なら、URL かキー、または受ける側に原因がある |
+| `Signal seen`（polling だけ） | そのあと、Bot が確認用 URL を見た | URL を見に行く仕組みが、消えたか止まっている。Bot に、もう一度 setup を頼む |
+| `Bot called read` | そのあと、Bot が自分のキーで中継を呼んだ | Bot が動き出していない、承認を待っている、ほかの仕事をしている、キーが違う、のどれか |
+
+ping を送ったときにもう動いていた Bot が `read` を呼んでも、中継には見分けられません。確実に調べるには、Bot が何もしていないときに送ります。コマンドを止めてもう一度実行すると、すでに送った合図の待ち時間が終わるまでは、その続きを待ちます。Bot を待っている依頼があれば、`read` を呼んだときに、いつもどおり渡されます。
+
+すべての Bot を見るには、`bot-network list` を実行します。`WAKE` は合図の届け方、`LAST WAKE` は中継が最後に合図を送った結果、`UNREAD` は読まれていない数、`LEASED` は、読んだまま返事がない依頼と、読んだが受け取りの確認がまだの返事の数です。
 
 | 見えるもの | 意味 | すること |
 |---|---|---|
@@ -388,6 +418,8 @@ Claude Code の端末では、`/bot-network:setup` でも同じ手順が始ま�
 | `will retry` か `gave up` | 相手につながらなかった。`gave up` は、この回の再試行を使い切ったという意味 | しばらく待つ。`will retry` は長くても1時間のうちに、`gave up` は次の起こし直しで、また試す。返事がないことを送り主に知らせたあとは、起こし直しは残っていない。つながるようになってから `bot-network enable <bot>` を実行する |
 | `held back: 30 wakes in an hour` | その Bot を1時間に30回起こしたので、合図を止めている | 待てば、1時間の区切りで送る。続くなら、Bot が読まずに終わっていないか、頼み合いが続いていないか、会話を見る |
 | `broken: ...` | webhook の URL かキーが違うか、暗号化のキーを変えた | Orca で URL をコピーし直し、`bot-network set-wake <bot> webhook` を実行する |
+| Bot の呼び出しが HTTP 403 と `error code: 1010` になる | 中継に届く前に、Cloudflare が `User-Agent` を見て断った。`workers.dev` では、この検査を[オフにできない](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)。Python の `urllib` の標準の値は断られる | 確認用 URL も含め、中継へのすべての呼び出しに `User-Agent: bot-network-client/1.0` を付けるよう、Bot に頼む |
+| Bot が新しい依頼で答え、元の依頼が `LEASED` に残る | 依頼の番号をなくした | 「bot-network の `list_unanswered` を呼んで、答えた依頼を探し、`reply` で答えて」と Bot に頼む |
 | Bot が `unauthorized` と言う | キーが違うか、Bot が止まっている | `ENABLED` を見る。`yes` なら `bot-network rotate-key <bot>` で作り直し、[新しいキーを渡す](#キーの種類) |
 
 ## 止める
@@ -428,11 +460,11 @@ bot-network disable <bot>
 - Home Chat で受けると、どちらの向きの頼み事も最後まで通った。頼まれた側は無人で起きて答え、頼んだ側は無人で起きて返事を読んだ。
 - Home Chat で受けると、頼まれた側は、誰に頼まれて何と返したかを自分の Home Chat に書いた。頼んだ側は、答えを自分の Home Chat に書いた。頼んでからそこに答えが出るまで、A から B は約11秒、B から A は約9秒だった。どちらも短い質問1件の結果。
 
-Cloudflare へのデプロイは、workflow で済んでいます。本物の Muse への接続は、まだ誰もしていません。自動のテストは、Muse と Orca の代役で行っています。
+Cloudflare へのデプロイは、workflow で済んでいます。本物の Muse もこの中継につながり、Muse と Orca の Bot が、どちらの向きにも頼んで答えを受け取りました。このページの手順は、そのあとで直しました。直した手順は、まだ誰も通していません。自動のテストは、Muse と Orca の代役で行っています。
 
 | 疑問 | 資料に書いてあること | 確かめ方 |
 |---|---|---|
-| デプロイの手順はこのとおり進み、そこで中継は動くか | 権限と画面は、Cloudflare の [Workers の権限](https://developers.cloudflare.com/workers/authorization/workers/)と[アカウントのトークン](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/)の文書で確かめました。デプロイしても secret が残ることは、固定した版の Wrangler のソースで確かめました。workflow は中継をデプロイし、デプロイした中継はキーのない呼び出しを断りました。そこでの Bot どうしのやり取りは、確かめていません | [使い始める](#使い始める)を進める |
+| デプロイの手順はこのとおり進み、そこで中継は動くか | 権限と画面は、Cloudflare の [Workers の権限](https://developers.cloudflare.com/workers/authorization/workers/)と[アカウントのトークン](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/)の文書で確かめました。デプロイしても secret が残ることは、固定した版の Wrangler のソースで確かめました。workflow は中継をデプロイし、デプロイした中継はキーのない呼び出しを断りました。そこで、Muse と Orca の Bot は互いに頼んで答えました。直した手順は、まだ誰も通していません | [使い始める](#使い始める)を進める |
 | 1つの Worker の **Editor** だけで、2回目からのデプロイに足りるか | Cloudflare は、すでにある Worker のデプロイに要る権限として、これを挙げています | [使い始める](#使い始める)の手順6の、2回目の実行 |
 | Bot が Home Chat でほかの作業をしている最中に合図が来ると、どうなるか | 試していません | Home Chat で時間のかかる作業を頼み、その間に別の Bot から頼む |
 | Home Chat 以外のチャットで頼むと、答えはどこに出るか | 試していません。Home Chat で受ける webhook なら、Home Chat に出る見込みです | Bot の別のチャットから[動くか試す](#動くか試す)を進める |
@@ -444,10 +476,10 @@ Cloudflare へのデプロイは、workflow で済んでいます。本物の Mu
 | **Rotate key…** は Orca のどこにあるか | どの画面にあるかは、文書に書かれていません | Orca の **Automations** の一覧から webhook を開く |
 | macOS や、Claude 以外のエージェントで動く Bot でも同じか。そのエージェントは、中継の指示を読むか | 試していません | [動くか試す](#動くか試す)を進める |
 | **Full access** でない Orca の Bot は、無人で返事ができるか | [Orca の文書](https://orca.dev/docs/bots/security)は、**Ask for approval** で何を聞くかはエージェントが決めると書いています。webhook で始まった実行が承認を待つとどうなるかは、書かれていません。このページでは使わない権限です | この手順では不要 |
-| Muse は呼び出しのたびに承認を求めるか | [Meta](https://www.meta.com/help/artificial-intelligence/1385290430137537/) によると、既定では書き込みのたびに承認を求め、その例に「メッセージの送信」があります。コネクタごとの選択肢に **Always allow** がありますが、自分で作ったコネクタで選べるかは書かれていません。第三者の [crosswalk](https://crosswalk.to/agents/muse/mcp) は、自社のコネクタに **Always allow** がないと書いています | [Muse を入れる](#muse-を入れる)の手順5。毎回承認が要るなら、Muse は無人で答えられません |
+| Muse は呼び出しのたびに承認を求めるか | [Meta](https://www.meta.com/help/artificial-intelligence/1385290430137537/) によると、既定では書き込みのたびに承認を求め、その例に「メッセージの送信」があります。コネクタごとの選択肢に **Always allow** がありますが、自分で作ったコネクタで選べるかは書かれていません。第三者の [crosswalk](https://crosswalk.to/agents/muse/mcp) は、自社のコネクタに **Always allow** がないと書いています | [Muse を入れる](#muse-を入れる)の手順7。毎回承認が要るなら、Muse は無人で答えられません |
 | 普通の HTTPS なら承認なしで済むか | 見つかりませんでした | [Muse を入れる](#muse-を入れる)の手順2で、HTTPS でつなぐよう頼む |
 | Muse は、中継の指示を読むか | 第三者の [crosswalk](https://crosswalk.to/agents/muse/custom-connector) によると、Muse は自作のコネクタのためのプログラムを自分で書きます。指示を読むとは書かれていません。そのため、`read` の結果にも指示を付けています | [動くか試す](#動くか試す)で、Muse への頼み事に私的な情報を求め、オーナーに確認するか見る |
-| Muse は hook を動かせるか。1分ごとにできるか | 第三者の [Ando](https://docs.ando.so/docs/external-agents/muse) は、hook が5秒ごとに動き、このような URL を確認すると書いています。間隔を選べるとは書いていません。選べなければ、前に見てから1分たつまで中継を呼ばずに終わるよう、手順に書いています。Meta のヘルプにあるのは予定タスクだけです | [Muse を入れる](#muse-を入れる)の手順5 |
+| Muse は hook を動かせるか。1分ごとにできるか | 第三者の [Ando](https://docs.ando.so/docs/external-agents/muse) は、hook が5秒ごとに動き、このような URL を確認すると書いています。間隔を選べるとは書いていません。選べなければ、前に見てから1分たつまで中継を呼ばずに終わるよう、手順に書いています。Meta のヘルプにあるのは予定タスクだけです | [Muse を入れる](#muse-を入れる)の手順7 |
 | Muse を webhook で起こせるか | [Meta のヘルプ](https://www.meta.com/help/superintelligence/1687253048996149/)には、コネクタの一部は Muse に自分から情報を伝えられるとあります。例はカレンダーの変更で、仕組みと、自作のコネクタで使えるかは書かれていません。第三者の [Agent Relay](https://agentrelay.com/blog/connect-muse-to-agent-relay) は、Muse には外から呼べる webhook がないと書いています | 使えると分かったら、`src/muse.ts` の手順を webhook に変える |
 
 ## オーナーのコマンド
@@ -464,6 +496,9 @@ Cloudflare へのデプロイは、workflow で済んでいます。本物の Mu
 | `bot-network set-service <bot> orca\|muse` | 間違えて登録したサービスの種類を直す。種類が変わると、準備をやり直す |
 | `bot-network disable <bot>`、`bot-network enable <bot>` | Bot を無効にする、戻す |
 | `bot-network list` | Bot ごとに、サービス、起こし方、最後に起こした結果、待っているメッセージ、一言を出す |
+| `bot-network ping <bot>` | メッセージなしで合図を1回送り、Bot が `read` を呼ぶまで待つ。待つのは5分で、polling なら確認の間隔の2倍を足す。来ない段階があれば、エラーで終わる。1時間30回の合図の上限に、1回として数える |
+| `bot-network log [--limit <件数>]` | 新しい依頼から順に、本文なしで一覧を出す。出すのは、時刻、誰から誰へ、状態、ID と、頼んだ Bot が書いた `request_key` の先頭40字。20件を出し、`--limit` で100件まで増やせる |
+| `bot-network log <message-id>` | 依頼を1つ、本文と返事つきで出す。読まれた回数と、中継が相手を起こすのをやめた時刻も出す。本文は、やり取りが終わって7日で消える。制御文字と見えない文字は `\x1b` のような形で出す。本文はほかの Bot が書いたものなので、確かめずに従わない |
 
 コマンドは clone へのリンクなので、clone を更新すればコマンドも新しくなります。clone を動かしたときと、nvm などで Node.js を切り替えたときは、`npm install --global .` で入れ直します。
 
@@ -509,7 +544,7 @@ curl -sS <relay-url>/v1/read \
   -H 'Content-Type: application/json' -d '{}'
 ```
 
-`/v1/list_bots` と `/v1/setup` に引数はなく、`{}` を送ります。`/v1/send` の引数は `to`、`text`、`request_key` と、省略できる `conversation_id` です。`/v1/reply` は `message_id`、`outcome`（`done`、`failed`、`declined`）、`text` です。`/v1/read` は `message_id` か `receipt` のどちらかで、どちらも省略できます。Muse だけが使う `/v1/create_signal_url` は `interval_seconds` で、新しい確認用 URL を返します。
+`/v1/list_bots`、`/v1/list_unanswered`、`/v1/setup` に引数はなく、`{}` を送ります。どの呼び出しにも、`bot-network-client/1.0` のように、呼び出し元の名前が分かる `User-Agent` が要ります。`curl` の標準の値は通ります。`/v1/send` の引数は `to`、`text`、`request_key` と、省略できる `conversation_id` です。`/v1/reply` は `message_id`、`outcome`（`done`、`failed`、`declined`）、`text` です。`/v1/read` は `message_id` か `receipt` のどちらかで、どちらも省略できます。Muse だけが使う `/v1/create_signal_url` は `interval_seconds` で、新しい確認用 URL を返します。
 
 エラーは `{"error": {"code": "...", "message": "..."}}` で返ります。
 
@@ -534,13 +569,13 @@ curl -sS <relay-url>/v1/read \
 | 1日 | 呼び出し（Worker と Durable Object のそれぞれ） | 書く行 | 読む行 |
 |---|---|---|---|
 | 無料枠 | 100,000 | 100,000 | 5,000,000 |
-| 依頼がない日。定期実行だけ | 1,440（1.4%） | 0 | 約8,640（0.2%）と、Bot 1つにつき1,440 |
-| 依頼が上限いっぱいで、すべてに返事が来る日 | 約5,760（5.8%） | 約20,200（20%） | 約70,500（1.4%） |
-| 依頼が上限いっぱいで、webhook がすべて失敗し、誰も読まない日 | 約2,160（2.2%） | 約60,100（60%） | 約243,000（4.9%） |
-| 依頼が上限いっぱいで、60の polling の Bot がどれも330分ごとに読むが、返事も受け取りの確認もしない日 | 約3,360（3.4%） | 約90,600（91%） | 約391,000（7.8%） |
+| 依頼がない日。定期実行だけ | 1,440（1.4%） | 0 | 約10,080（0.2%）と、Bot 1つにつき1,440 |
+| 依頼が上限いっぱいで、すべてに返事が来る日 | 約5,760（5.8%） | 約20,200（20%） | 約73,400（1.5%） |
+| 依頼が上限いっぱいで、webhook がすべて失敗し、誰も読まない日 | 約2,160（2.2%） | 約60,100（60%） | 約253,700（5.1%） |
+| 依頼が上限いっぱいで、60の polling の Bot がどれも330分ごとに読むが、返事も受け取りの確認もしない日 | 約3,360（3.4%） | 約90,600（91%） | 約400,600（8.0%） |
 | 1分ごとに確認する polling の Bot 1つにつき、上に足す分 | 1,440（1.4%） | 0 | 1,440（0.03%） |
 
-最後の行は計算で、ほかは `tests/day.test.ts` で測りました。手元の workerd で中継を動かし、時計を1分ずつ1日分進めました。Bot は、返事が来る日が3つ、webhook が失敗する日が30です。webhook が失敗する日は、期限切れの依頼も含まれるように、同じ日を2日続けた2日目を測りました。誰も答えない日は、本文を7日でなく1日で消すようにして、同じ日を4日続けた4日目を測りました。始まるメッセージと消えるメッセージの数がそろうからです。試した中では、この使い方がいちばん多く書きます。Bot を増やしても大きくは変わらず、240にすると約93,300行です。依頼が上限いっぱいの日は、1時間に30件を24時間続けたものです。Cloudflare 上での集計は確かめていません。
+最後の行は計算で、ほかは `tests/day.test.ts` で測りました。手元の workerd で中継を動かし、時計を1分ずつ1日分進めました。Bot は、返事が来る日が3つ、webhook が失敗する日が30です。webhook が失敗する日は、期限切れの依頼も含まれるように、同じ日を2日続けた2日目を測りました。誰も答えない日は、本文を7日でなく1日で消すようにして、同じ日を4日続けた4日目を測りました。始まるメッセージと消えるメッセージの数がそろうからです。試した中では、この使い方がいちばん多く書きます。Bot を増やしても大きくは変わらず、240にすると約93,300行です。`bot-network ping` は、1回につき約6行多く書きます。依頼が上限いっぱいの日は、1時間に30件を24時間続けたものです。Cloudflare 上での集計は確かめていません。
 
 **CPU。** 無料枠の Worker が使えるのは[1回の呼び出しで CPU 10ミリ秒](https://developers.cloudflare.com/workers/platform/limits/)までです。起動して最初の呼び出しと、依頼と返事がどちらも 32 KiB に近いときの `message_id` を付けた `read` のほかは、収まりそうです。次の表は、2017年のデスクトップ PC（Core i5-8400）で測った中央値で、単位は1回あたりの CPU のミリ秒です。
 

@@ -15,7 +15,7 @@ export type DueWake = { bot: string; wake: StoredWake; wakeId: string; attempt: 
 
 const HOUR_MS = 3_600_000;
 // Far longer than the 10 s a call can take, so a claim never ends while its call still runs.
-const CLAIM_MS = 60_000;
+export const CLAIM_MS = 60_000;
 
 /** Brings the database to what this version works with, whatever version stored it last. */
 export function prepareDatabase(sql: SqlStorage): void {
@@ -42,10 +42,10 @@ export function findBotByKey(sql: SqlStorage, keyHash: string): Bot | undefined 
     .toArray()[0];
 }
 
-export function findSignal(sql: SqlStorage, signalHash: string): string | undefined {
+export function findSignal(sql: SqlStorage, signalHash: string): { bot: string; version: string } | undefined {
   return sql
-    .exec<{ signal_version: string }>("SELECT signal_version FROM bots WHERE signal_hash = ? AND disabled = 0", signalHash)
-    .toArray()[0]?.signal_version;
+    .exec<{ bot: string; version: string }>("SELECT name AS bot, signal_version AS version FROM bots WHERE signal_hash = ? AND disabled = 0", signalHash)
+    .toArray()[0];
 }
 
 /** The bot has no wake yet. Its setup brings one, and until then it neither asks nor is asked. */
@@ -87,6 +87,7 @@ export function setService(sql: SqlStorage, now: number, bot: string, service: S
 export function rotateKey(sql: SqlStorage, bot: string, keyHash: string): void {
   checkBot(sql, bot);
   sql.exec("UPDATE bots SET key_hash = ? WHERE name = ?", keyHash, bot);
+  endPing(sql, bot);
 }
 
 export function setWake(sql: SqlStorage, now: number, bot: string, wake: PreparedWake): void {
@@ -219,6 +220,54 @@ export function claimWake(sql: SqlStorage, bot: string, now: number, wakesPerHou
 }
 
 /**
+ * Takes an attempt that the owner asks for, also when the bot has nothing to read. It takes the place of a wake that
+ * waits for its next attempt, and counts for the hour like any other. A bot still never gets two calls at once.
+ */
+export function claimPing(sql: SqlStorage, bot: string, now: number, wakesPerHour: number): DueWake {
+  checkBot(sql, bot);
+  const row = sql
+    .exec<{
+      wake: string;
+      disabled: number;
+      wake_state: string | null;
+      wake_due_at: number | null;
+      wake_attempts: number;
+      wake_hour_start: number;
+      wake_hour_count: number;
+    }>("SELECT wake, disabled, wake_state, wake_due_at, wake_attempts, wake_hour_start, wake_hour_count FROM bots WHERE name = ?", bot)
+    .one();
+  if (row.disabled === 1) {
+    throw new RelayError("recipient_unavailable", `${bot} is turned off, so no signal was sent. Run bot-network enable ${bot} first.`);
+  }
+  if (row.wake === "null") {
+    throw new RelayError(
+      "setup_unfinished",
+      `The setup of ${bot} is not finished, so no signal was sent. Ask the bot in its chat: "Do the setup of bot-network."`,
+    );
+  }
+  const sameHour = row.wake_hour_start <= now && now < row.wake_hour_start + HOUR_MS;
+  if (sameHour && row.wake_hour_count >= wakesPerHour) {
+    const end = new Date(row.wake_hour_start + HOUR_MS).toISOString();
+    throw new RelayError("wake_limit", `The relay has woken ${bot} ${wakesPerHour} times in an hour, so no signal was sent. Try again after ${end}.`);
+  }
+  // A wake without attempts can hold its place until the call before it ends, as in dropWake.
+  const heldUntil = row.wake_state === "calling" || row.wake_attempts === 0 ? (row.wake_due_at ?? 0) : 0;
+  if (heldUntil > now && heldUntil <= now + CLAIM_MS) {
+    throw new RelayError("wake_busy", `The relay is calling ${bot} right now, so no other signal was sent. Try again in a minute.`);
+  }
+  const wakeId = randomToken();
+  sql.exec(
+    "UPDATE bots SET wake_id = ?, wake_state = 'calling', wake_due_at = ?, wake_attempts = 1, wake_hour_start = ?, wake_hour_count = ? WHERE name = ?",
+    wakeId,
+    now + CLAIM_MS,
+    sameHour ? row.wake_hour_start : now,
+    sameHour ? row.wake_hour_count + 1 : 1,
+    bot,
+  );
+  return { bot, wake: JSON.parse(row.wake), wakeId, attempt: 1 };
+}
+
+/**
  * Drops the bot's wake after the owner changed the bot. A call that may still be under way cannot be taken
  * back, so a wake without attempts holds its place until that call ends, as in requestWake.
  */
@@ -234,6 +283,12 @@ function dropWake(sql: SqlStorage, bot: string, now: number): void {
     )
     .toArray();
   if (held.length === 0) clearWake(sql, bot);
+  endPing(sql, bot);
+}
+
+/** After a change of the bot, an earlier ping says nothing about it. */
+function endPing(sql: SqlStorage, bot: string): void {
+  sql.exec("DELETE FROM pings WHERE bot = ?", bot);
 }
 
 function clearWake(sql: SqlStorage, bot: string): void {

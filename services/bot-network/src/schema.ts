@@ -72,7 +72,23 @@ CREATE TABLE messages (
 );
 `;
 
-export const TABLES = `${BOTS}${MESSAGES.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS")}`;
+/** The newest ping of each bot, until it is old. A stopped relay forgets what it holds in memory, and an idle one stops within seconds. */
+const PINGS = `
+CREATE TABLE IF NOT EXISTS pings (
+  bot TEXT PRIMARY KEY,
+  -- The wake_id of its signal.
+  id TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  ends_at INTEGER NOT NULL,
+  -- JSON. NULL while the signal is on its way.
+  signal TEXT CHECK (json_valid(signal)),
+  looked_at INTEGER,
+  read_at INTEGER
+) WITHOUT ROWID;
+`;
+
+export const TABLES = `${BOTS}${MESSAGES.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS")}${PINGS}`;
 
 /** SQLite cannot change a CHECK, so the messages move to a new table once. Dropping the old one drops its indexes. */
 export const MOVE_MESSAGES = `

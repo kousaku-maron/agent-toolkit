@@ -1,5 +1,7 @@
 import { RelayError } from "./errors.ts";
+import type { RequestState } from "./results.ts";
 import { isServiceName, SERVICE_NAMES, type ServiceName } from "./services.ts";
+import type { ReplyOutcome } from "./tools.ts";
 import { checkWebhookUrl, type Wake, type WakeMode } from "./wake.ts";
 
 /** A wake that the owner registers. A bot that polls gets its signal URL itself, from create_signal_url. */
@@ -12,7 +14,11 @@ export type AdminCommand =
   | { op: "rotate-key"; bot: string; keyHash: string }
   | { op: "set-wake"; bot: string; wake: NewWake }
   | { op: "enable" | "disable"; bot: string }
-  | { op: "list" };
+  | { op: "list" }
+  | { op: "log"; limit: number }
+  | { op: "log-request"; messageId: string }
+  | { op: "ping"; bot: string }
+  | { op: "ping-status"; bot: string; pingId: string };
 
 export type BotStatus = {
   bot: string;
@@ -26,12 +32,53 @@ export type BotStatus = {
   leased: number;
   about: string;
 };
-export type AdminResult = { bots: BotStatus[] } | { done: true };
+/** One request as the owner's list shows it. It never holds a text. */
+export type LogEntry = {
+  message_id: string;
+  from: string;
+  to: string;
+  /** What the sender calls the request. Its bot wrote it. */
+  request_key: string;
+  sent_at: string;
+  state: RequestState;
+  outcome: ReplyOutcome | null;
+};
+export type LogDetail = LogEntry & {
+  conversation_id: string;
+  expires_at: string;
+  /** How often its recipient has taken it with read. */
+  deliveries: number;
+  /** When the relay stopped waking the recipient and told the sender. An answer can still come after it. */
+  no_answer_at: string | null;
+  text: string | null;
+  reply: { sent_at: string; text: string | null } | null;
+};
+/** Why a signal starts no run: the receiver turned it down, gave no usable answer, or took it and does nothing. */
+export type PingFailure = "refused" | "unreachable" | "not_started";
+/** How far a ping has come. The times count from its start. */
+export type PingStatus = {
+  ping_id: string;
+  mode: WakeMode;
+  signal: { state: "calling" | "accepted" } | { state: "failed"; cause: PingFailure; reason: string };
+  /** When the bot got the signal from its signal URL. Always null for a webhook. */
+  looked_after_seconds: number | null;
+  read_after_seconds: number | null;
+  waited_seconds: number;
+  /** How long to wait for the bot. */
+  wait_seconds: number;
+};
+export type AdminResult =
+  | { bots: BotStatus[] }
+  | { requests: LogEntry[]; more: boolean }
+  | { request: LogDetail }
+  | { ping: PingStatus }
+  | { done: true };
 
 const BOT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const MAX_BEARER_LENGTH = 4096;
 const MAX_ABOUT_LENGTH = 200;
+const MAX_LOG_LIMIT = 100;
 
 export function parseAdminCommand(input: unknown): AdminCommand {
   const command = fields(input);
@@ -57,6 +104,16 @@ export function parseAdminCommand(input: unknown): AdminCommand {
       return { op: command.op, bot: botName(command.bot) };
     case "list":
       return { op: "list" };
+    case "log":
+      return { op: "log", limit: logLimit(command.limit) };
+    case "log-request":
+      if (typeof command.messageId !== "string") throw invalid("The command needs the id of a request.");
+      return { op: "log-request", messageId: command.messageId };
+    case "ping":
+      return { op: "ping", bot: botName(command.bot) };
+    case "ping-status":
+      if (typeof command.pingId !== "string") throw invalid("The command needs the id of a ping.");
+      return { op: "ping-status", bot: botName(command.bot), pingId: command.pingId };
     default:
       throw invalid("The command is not one the relay knows.");
   }
@@ -104,6 +161,13 @@ function aboutLine(input: unknown): string {
     throw invalid(`A bot needs one line about what it is good at: 1 to ${MAX_ABOUT_LENGTH} characters, without line breaks.`);
   }
   return line;
+}
+
+function logLimit(input: unknown): number {
+  if (typeof input !== "number" || !Number.isInteger(input) || input < 1 || input > MAX_LOG_LIMIT) {
+    throw invalid(`The log shows 1 to ${MAX_LOG_LIMIT} requests at a time.`);
+  }
+  return input;
 }
 
 function hash(input: unknown): string {

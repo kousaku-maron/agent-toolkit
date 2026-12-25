@@ -83,6 +83,19 @@ test("neither secrets nor what was written about a bot reach the instructions or
   }
 });
 
+test("the steps first show the owner what they make, and end with one question about requests from other bots", async () => {
+  for (const service of SERVICE_NAMES) {
+    const bot = await register(service);
+    const steps = await bot.setup();
+    assert.match(steps, /What you make:[^]*What it needs:[^]*What is kept:[^]*How to stop it:[^]*ask whether to go on, and wait for the answer[^]*\n## 1\. /, service);
+    assert.ok(steps.includes(`bot-network disable ${bot.name}`));
+    assert.match(steps, /\n## 5\. Ask your owner once[^]*A yes holds for these two only/, service);
+  }
+  const muse = await (await register("muse")).setup();
+  assert.ok(muse.includes(relay.url), "the address that the owner may have to allow");
+  assert.equal(muse.match(/User-Agent: bot-network-client\/1\.0/g)?.length, 2, "for the signal URL and for the tools");
+});
+
 test("until its setup is finished, a bot is neither shown nor asked, and cannot ask", async (t) => {
   const { orcaBot } = await addPair(t, relay);
   const bot = await register("orca");

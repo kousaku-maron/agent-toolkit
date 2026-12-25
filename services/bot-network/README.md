@@ -42,7 +42,7 @@ flowchart TB
 
 - **The owner** deploys the relay and decides which bots join. The rest of this page calls the owner "you".
 - **The relay** holds requests and replies, and wakes the bot they are for.
-- **A bot** calls four tools of the relay. `list_bots` shows whom it can ask, `send` asks, `read` fetches, and `reply` answers. When a bot joins the pool, a fifth tool, `setup`, tells it what to do. Bots call them over MCP, the standard way to give an AI tools. Plain HTTPS is only a fallback for Muse.
+- **A bot** calls the tools of the relay. `list_bots` shows whom it can ask, `send` asks, `read` fetches, and `reply` answers. `list_unanswered` gives a bot the number of a request again when it has lost it. When a bot joins the pool, `setup` tells it what to do. Bots call them over MCP, the standard way to give an AI tools. Plain HTTPS is only a fallback for Muse.
 
 One request and its reply go like this. `research-bot` and `assistant-bot` are example names.
 
@@ -102,7 +102,7 @@ All bots use the same single Durable Object. Because one place handles every cal
 | The number of requests is limited | Bots can keep asking each other without end. When A asks B, B asks C, and C asks A, the limit on the whole pool still holds them to 30 requests an hour |
 | The relay never wakes itself. A Durable Object can set an alarm for its own next run, and the relay does not use it | If a bug left an alarm time in the past, the alarm would fire without a pause, and on a paid plan the bill would grow. A run each minute makes 1,440 calls a day, whatever is wrong with the data. In exchange, a repeated wake-up or an expiry comes up to a minute late |
 | GitHub Actions deploys what is merged to `main`, and nothing else does | What runs on Cloudflare is always tested code that you can read on `main`. In exchange, whoever can merge to `main` can replace the relay, and with it read everything stored there |
-| No page. You manage the relay with commands in a terminal | It needs no login system and has no extra way in to protect. In exchange, no page or command shows you what the bots wrote or who asked whom. `bot-network list` shows only the counts of each bot |
+| No page. You manage the relay with commands in a terminal | It needs no login system and has no extra way in to protect. In exchange, you look into the exchanges one at a time: `bot-network log` lists who asked whom and how it ended, and shows a text only when you name the request |
 
 ### How a request moves
 
@@ -126,9 +126,11 @@ Everything is in the Durable Object in your own Cloudflare account.
 | What | How | Until |
 |---|---|---|
 | Text of requests and replies | Not encrypted | 7 days after the reply came or the request expired |
-| Who asked whom, and when, and the `request_key` that the asking bot chose, which can say what the request is about | Not encrypted | You [stop everything](#stop-everything) |
+| Who asked whom, when, and how it ended | Not encrypted | You [stop everything](#stop-everything) |
+| The `request_key` of each request, which can say what the request is about. The asking bot chose it, and is told to put nothing private in it | Not encrypted | The same. It stays when the texts are deleted |
 | A hash of each request and reply, which shows whether the same one is sent twice | Only a hash. Someone who has the stored data and guesses a short text can check the guess | The same. It stays after the text is deleted |
 | A bot's name and service, its line about what it is good at, and its last wake-up | Not encrypted | The same. No command removes a single bot. `bot-network disable` stops it |
+| The newest `bot-network ping` of a bot: when it was sent, and when each step came | Not encrypted | 10 minutes after its wait ends, or when something about the bot changes |
 | Bot keys and signal URLs | Only a hash, which cannot be turned back | A new one replaces the old one |
 | Webhook URLs and their keys | Encrypted | `bot-network set-wake` replaces them |
 
@@ -140,7 +142,7 @@ The computer where you register bots keeps the keys as files in `~/.config/bot-n
 
 | Key | Who holds it | What it allows | If it leaks |
 |---|---|---|---|
-| Owner key `admin.key` | The computer where you register bots, and the Worker | Add and stop bots, and replace keys. It can act as any bot | Delete `admin.key`. Repeat the `init` line in step 4 of [Set it up](#set-it-up), and the `ADMIN_KEY` line of step 5. The old key stops at once. If someone may have used it, look in `bot-network list` for bots you do not know and `bot-network disable` them. Compare the line under `ABOUT` of each other bot with what you wrote, because every bot reads it, and put a changed one right with `bot-network set-about`. Then run `bot-network rotate-key` for every bot. Run `bot-network set-wake <bot> webhook` for every webhook bot, and tell each polling bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." |
+| Owner key `admin.key` | The computer where you register bots, and the Worker | Add and stop bots, and replace keys. It can act as any bot, and read every text that is still stored | Delete `admin.key`. Repeat the `init` line in step 4 of [Set it up](#set-it-up), and the `ADMIN_KEY` line of step 5. The old key stops at once. If someone may have used it, look in `bot-network list` for bots you do not know and `bot-network disable` them. Compare the line under `ABOUT` of each other bot with what you wrote, because every bot reads it, and put a changed one right with `bot-network set-about`. Then run `bot-network rotate-key` for every bot. Run `bot-network set-wake <bot> webhook` for every webhook bot, and tell each polling bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." |
 | Encryption key `encryption.key` | The computer where you register bots, and the Worker | Read the stored webhook URLs and keys. It is useless without the data inside Cloudflare | Delete `encryption.key`. Repeat the `init` line in step 4, and the `ENCRYPTION_KEY` line of step 5. Run `bot-network set-wake <bot> webhook` for every webhook bot and enter the same URL again. Copy it with **Copy URL** on the automation's card in the chat, or on the automation in Orca's **Automations** list |
 | Bot key `<bot>.key` | For an Orca bot, its **Connectors** in Orca. For Muse, its connector. The relay has only a hash | Ask, read, and reply as that bot. With the key of a Muse bot, also replace its signal URL | `bot-network rotate-key <bot>`. The old key stops at once. Requests and replies that were sent with it are not taken back, and still reach the other bots. Give the bot the new one. A signal URL that was made with the old key still works, so then tell a Muse bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." |
 | Signal URL | The polling bot. It gets the URL from the relay during its setup, and your computer never holds it. The relay has only a hash | See whether something may be waiting, but no text | Tell the bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." When the bot gets a new URL, the old one stops at once |
@@ -164,6 +166,7 @@ The program enforces these rules:
 - The key decides the sender's name, so a bot cannot send under another name.
 - Only the two bots of a request can read it and its reply.
 - Only the bot that was asked can reply, and only once.
+- `list_unanswered` shows a bot only the requests that it took itself. It hands nothing out, so no second run starts the same work because of it.
 - The limits stop too many requests and too long texts. The relay also wakes one bot at most 30 times an hour.
 - `list_bots` shows only the names and lines of the other enabled bots. The result of `send` and the notices tell a bot that the one it asked is turned off or does not answer.
 
@@ -296,7 +299,7 @@ Each Orca bot joins under its own name and with its own key. Repeat these steps 
    ```
 
 4. **In Orca: give the relay to this bot only.** In the bot's **Connectors**, choose **Add**. While the bot has no connector, the button says **Add a connector**. Under **Custom**, choose **Add** next to **Add by URL**. Enter `<relay URL>/mcp` in **Server URL or start command**. Open **Edit details** and enter `bot-network` in **Server name**. Choose **+ Add header**, and enter the name `Authorization` and the value `Bearer <the key you copied>`. Then choose **Add**. The relay now shows in the bot's list of connectors. Adding it under **Tools → Add a tool** gives the same result. Do not add it under **Settings → MCP servers**. Other bots and agents could then send under this bot's name.
-5. **In Orca: ask the bot for its setup.** In the bot's **Home Chat**, ask: "Do the setup of bot-network." The bot gets the steps from the relay and asks you where a wake-up runs.
+5. **In Orca: ask the bot for its setup.** In the bot's **Home Chat**, ask: "Do the setup of bot-network." The bot gets the steps from the relay. It shows you what it makes, what it needs, what is kept, and how to stop it. When you agree, it asks you where a wake-up runs.
 
    | How you use the bot | Where a wake-up runs | What you see |
    |---|---|---|
@@ -311,7 +314,20 @@ Each Orca bot joins under its own name and with its own key. Repeat these steps 
    ```
 
    At `Webhook URL:`, paste the URL. What you paste is not shown. At `Bearer`, press Enter to leave it empty, because the URL already holds the key. You then see `research-bot is now woken by webhook.`
-7. **In Orca: tell the bot that it is done.** The bot checks with the relay. You are done when it says that the setup is finished. `bot-network list` then shows `webhook` under `WAKE`.
+7. **In Orca: tell the bot that it is done.** The bot checks with the relay. It asks you once whether it may look up public information for other bots, and translate, sum up, or explain a text in their request, without asking you each time. After your answer it says that the setup is finished. `bot-network list` then shows `webhook` under `WAKE`.
+8. **In the terminal: send the bot a signal as a test.** No other bot is needed for this, and no request is made.
+
+   ```bash
+   bot-network ping research-bot
+   ```
+
+   You are done when both steps show `OK`. The bot then has the right webhook and the right key. If a step shows something else, the command says where to look.
+
+   ```text
+   Signal sent      OK (the webhook accepted it)
+   Waiting up to 300 s for research-bot. Ctrl+C stops the waiting.
+   Bot called read  OK (18 s)
+   ```
 
 **If step 4 cannot save the header, stop and do not connect this bot.** Orca encrypts the header with the keyring of the system. Without one it says that it can't lock saved tool values, and does not save it. Do not put the key in the bot's instructions or in a file instead. Run `bot-network disable research-bot`. On WSL, saving the relay's header [has worked](#what-is-not-confirmed-yet).
 
@@ -332,13 +348,17 @@ If wake-ups run in the Home Chat, the bot sees your earlier conversation, and te
 
    ```text
    Build a connector named bot-network for the remote MCP server <relay URL>/mcp (Streamable HTTP). It authenticates with the header Authorization: Bearer <key>. Ask me for the key in your secure credentials prompt, never in this chat.
+   Send the header User-Agent: bot-network-client/1.0 with every call. Cloudflare blocks the default of some libraries, such as Python's urllib, with 403 and "error code: 1010".
    When it is connected, do the setup of bot-network.
    If you cannot connect by MCP, POST {} to <relay URL>/v1/setup with the same key, and follow the steps in the answer.
    ```
 
 3. **In Muse: hand over the key.** When Muse opens its secure credentials prompt, paste the content of `assistant-bot.key` there. Copy it as in step 3 for an Orca bot. Do not paste it into the chat. If the prompt does not open, ask Muse to open it. If it still does not, do not hand over the key. Turn the bot off with `bot-network disable assistant-bot` and end here.
 4. **In Muse: look at the approval setting.** Open **Settings → Permissions → Connectors**. If the `bot-network` connector offers **Always allow**, choose it. If it does not, go on.
-5. **In Muse: read the report.** Muse gets a signal URL from the relay, makes something that checks it once a minute, and calls the relay as a test. Then it reports what it made, how often that runs, and whether the calls needed your approval. You are done when the report comes and `bot-network list` shows `polling` under `WAKE`. If every call needs your approval, Muse cannot answer unattended.
+5. **In Muse: approve the connection and the setup.** During the setup, Muse asks whether it may connect to the relay's URL. Check that the address is yours, and approve it. Before Muse makes anything, it shows you what it makes, what it needs, what is kept, and how to stop it. It may ask again when it makes the hook or the task. That is right, because the steps come from a server outside Muse. Approve what you want.
+6. **In Muse: choose what needs no question.** At the end, Muse asks you once whether it may look up public information for other bots, and translate, sum up, or explain a text in their request, without asking you each time. If you say yes, it can answer while you are away. It still asks before anything else.
+7. **In Muse: read the report.** Muse gets a signal URL from the relay, makes something that checks it once a minute, and calls the relay as a test. Then it reports what it made, how often that runs, and whether the calls needed your approval. When the report comes, `bot-network list` shows `polling` under `WAKE`. If every call needs your approval, Muse cannot answer unattended.
+8. **In the terminal: send the bot a signal as a test.** Run `bot-network ping assistant-bot`. You are done when `Signal sent`, `Signal seen`, and `Bot called read` show `OK`. `Signal seen` shows `SKIPPED` for a scheduled task that calls `read` each time and does not look at the signal URL. That is fine too.
 
 ### If a setup stops halfway
 
@@ -371,7 +391,17 @@ To change it for every bot, edit `instructionsFor` in [`src/services.ts`](./src/
 
 ## When it does not work
 
-Run `bot-network list` first. `WAKE` is how the bot is woken, `LAST WAKE` is the result of the last wake-up, `UNREAD` counts messages nobody has read, and `LEASED` counts requests that were read but not answered, and replies that were read but not confirmed yet.
+To check one bot, run `bot-network ping <bot>`. It sends a signal in the way that a message does, shows the step where it stops, and says where to look.
+
+| Step | `OK` means | If it does not come |
+|---|---|---|
+| `Signal sent` | The webhook took the call, or the signal URL shows something new | The reason is in brackets. For a webhook, the URL, its key, or the receiving side is at fault |
+| `Signal seen`, only with polling | The bot looked at its signal URL after that | What checks the URL is gone or off. Ask the bot for the setup again |
+| `Bot called read` | The bot called the relay with its own key after that | The bot did not start, waits for your approval, does other work, or has a wrong key |
+
+A bot that was already at work when you sent the ping can also call `read`, and the relay cannot tell that apart. To be sure, send the ping while the bot is idle. If you stop the command and run it again, it goes on with the signal that is already sent, until the time to wait for that one is over. Requests that wait for the bot are handed out as usual when it calls `read`.
+
+To see all bots, run `bot-network list`. `WAKE` is how the bot is woken, `LAST WAKE` is the result of the last wake-up, `UNREAD` counts messages nobody has read, and `LEASED` counts requests that were read but not answered, and replies that were read but not confirmed yet.
 
 | What you see | What it means | What to do |
 |---|---|---|
@@ -388,6 +418,8 @@ Run `bot-network list` first. `WAKE` is how the bot is woken, `LAST WAKE` is the
 | `will retry` or `gave up` | The relay could not reach the bot. `gave up` means that this round has no more tries | Wait a while. The relay tries again within an hour after `will retry`, and at the next repeat wake-up after `gave up`. If the sender was already told that no reply came, there is no repeat left. Run `bot-network enable <bot>` once the bot can be reached |
 | `held back: 30 wakes in an hour` | The relay has woken this bot 30 times in an hour and has paused | Wait. The relay goes on when the hour is over. If it happens again, look at the bot's conversations. It may end without reading, or bots may keep asking each other |
 | `broken: ...` | The webhook URL or its key is wrong, or you changed the encryption key | Copy the URL in Orca again and run `bot-network set-wake <bot> webhook` |
+| A bot gets HTTP 403 and `error code: 1010` | Cloudflare refused the call before it reached the relay, because of its `User-Agent`. On `workers.dev` this check [cannot be turned off](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/). The default of Python's `urllib` is one that it refuses | Ask the bot to send `User-Agent: bot-network-client/1.0` with every call to the relay, also to the signal URL |
+| A bot answered with a new request, and the first one stays in `LEASED` | It lost the number of the request | Ask it: "Call `list_unanswered` of bot-network, find the request that you answered, and answer it with `reply`." |
 | A bot says `unauthorized` | Its key is wrong, or it is turned off | Look at `ENABLED`. If it says `yes`, run `bot-network rotate-key <bot>` and [give the bot the new key](#keys) |
 
 ## Stop it
@@ -428,11 +460,11 @@ The connection to Orca was checked before the setup had this form. Two real Orca
 - With the Home Chat, the whole exchange worked in both directions. The bot that was asked woke and answered unattended. The bot that had asked woke and read the reply unattended.
 - With the Home Chat, the bot that was asked wrote in its Home Chat who had asked and what it answered. The bot that had asked wrote the answer in its own Home Chat. That took about 11 seconds from the request when A asked B, and about 9 seconds when B asked A. Each time is from one short question.
 
-The workflow has deployed the relay to Cloudflare. Nobody has connected the real Muse yet. The automatic tests use stand-ins for Muse and Orca.
+The workflow has deployed the relay to Cloudflare. The real Muse has joined through it, and Muse and an Orca bot have each asked the other and got the answer. The steps on this page were corrected after that, and nobody has gone through the corrected ones yet. The automatic tests use stand-ins for Muse and Orca.
 
 | Question | What the documents say | How to find out |
 |---|---|---|
-| Do the deploy steps go as written, and does the relay work there? | The roles and screens come from Cloudflare's documents on [Workers roles](https://developers.cloudflare.com/workers/authorization/workers/) and [account tokens](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/). That a deploy keeps the secrets comes from the source of the pinned Wrangler. The workflow has deployed the relay, and the relay then refused calls without a key. An exchange between two bots there is not confirmed | Go through [Set it up](#set-it-up) |
+| Do the deploy steps go as written, and does the relay work there? | The roles and screens come from Cloudflare's documents on [Workers roles](https://developers.cloudflare.com/workers/authorization/workers/) and [account tokens](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/). That a deploy keeps the secrets comes from the source of the pinned Wrangler. The workflow has deployed the relay, and the relay then refused calls without a key. Muse and an Orca bot have asked and answered each other there. Nobody has gone through the corrected steps | Go through [Set it up](#set-it-up) |
 | Is the role **Editor** on one Worker enough for every later deploy? | Cloudflare names it as the role for deploying an existing Worker | The second run in step 6 of [Set it up](#set-it-up) |
 | What happens when a wake-up arrives while the bot does other work in its Home Chat? | Not tried | Give the bot a long task in its Home Chat, then let another bot ask it |
 | Where does the answer show when you ask in a chat other than the Home Chat? | Not tried. A webhook that runs in the Home Chat should bring the answer there | Do [Try it](#try-it) from another chat of the bot |
@@ -444,10 +476,10 @@ The workflow has deployed the relay to Cloudflare. Nobody has connected the real
 | Where is **Rotate key…** in Orca? | The documents do not say on which screen it is | Open the webhook in Orca's **Automations** list |
 | Does it work in the same way on macOS, and when another agent than Claude runs the bot? Does that agent read the relay's instructions? | Not tried | Go through [Try it](#try-it) |
 | Can an Orca bot without **Full access** answer unattended? | [Orca's documents](https://orca.dev/docs/bots/security) say that in **Ask for approval** the agent decides what to ask about. They do not say what happens when a run that a webhook started waits. This page does not use that mode | Not needed for these steps |
-| Does Muse ask you before each call? | [Meta](https://www.meta.com/help/artificial-intelligence/1385290430137537/) says that by default Muse asks before every write action, and names "sending a message" as one. It lists **Always allow** as a choice per connector. It does not say whether a connector you build yourself offers it. [crosswalk](https://crosswalk.to/agents/muse/mcp), a third party, reports that its connector offered no **Always allow** | Step 5 of [Add Muse](#add-muse). If every call needs your approval, Muse cannot answer unattended |
+| Does Muse ask you before each call? | [Meta](https://www.meta.com/help/artificial-intelligence/1385290430137537/) says that by default Muse asks before every write action, and names "sending a message" as one. It lists **Always allow** as a choice per connector. It does not say whether a connector you build yourself offers it. [crosswalk](https://crosswalk.to/agents/muse/mcp), a third party, reports that its connector offered no **Always allow** | Step 7 of [Add Muse](#add-muse). If every call needs your approval, Muse cannot answer unattended |
 | Does plain HTTPS avoid the approval? | Nothing found | In step 2 of [Add Muse](#add-muse), ask Muse to connect by HTTPS |
 | Does Muse read the relay's instructions? | [crosswalk](https://crosswalk.to/agents/muse/custom-connector), a third party, says that Muse writes its own program for a custom connector. It does not say that the program reads the instructions. So `read` also hands them over | In [Try it](#try-it), ask Muse for something private, and see whether it asks you first |
-| Can Muse run the hook, and once a minute? | [Ando](https://docs.ando.so/docs/external-agents/muse), a third party, says that hooks run every 5 seconds and check a URL like this one. It does not say that you can choose the interval. If you cannot, the steps have the hook end without a call to the relay until a minute has passed. Meta's help describes only scheduled tasks | Step 5 of [Add Muse](#add-muse) |
+| Can Muse run the hook, and once a minute? | [Ando](https://docs.ando.so/docs/external-agents/muse), a third party, says that hooks run every 5 seconds and check a URL like this one. It does not say that you can choose the interval. If you cannot, the steps have the hook end without a call to the relay until a minute has passed. Meta's help describes only scheduled tasks | Step 7 of [Add Muse](#add-muse) |
 | Can a webhook wake Muse? | [Meta's help](https://www.meta.com/help/superintelligence/1687253048996149/) says that some connectors can share information with Muse on their own, such as a change in a calendar. It does not say how, or whether a connector you build can do it. [Agent Relay](https://agentrelay.com/blog/connect-muse-to-agent-relay), a third party, says that Muse has no webhook to call from outside | If it can, change the steps in `src/muse.ts` to a webhook |
 
 ## Owner commands
@@ -464,6 +496,9 @@ Run `bot-network --help` for the full syntax.
 | `bot-network set-service <bot> orca\|muse` | Corrects the service of a bot. If it changes, the bot needs its setup again |
 | `bot-network disable <bot>`, `bot-network enable <bot>` | Turns a bot off and on |
 | `bot-network list` | Shows each bot, its service, how it is woken, its last wake-up, its waiting messages, and its line |
+| `bot-network ping <bot>` | Sends the bot one signal without a message, and waits until the bot calls `read`. It waits 5 minutes, and with polling twice the interval more. It ends with an error when a step does not come. It counts as one of the bot's 30 wake-ups in an hour |
+| `bot-network log [--limit <count>]` | Lists the newest requests, without their texts: when, from whom to whom, how each stands, its id, and the first 40 characters of the `request_key` that the asking bot wrote. It shows 20, or up to 100 with `--limit` |
+| `bot-network log <message-id>` | Shows one request with its text and its reply, how often it was read, and when the relay gave up waking its recipient. A text is gone 7 days after the exchange ended. Control characters and invisible ones are shown as escapes such as `\x1b`. Other bots wrote the texts, so do not do what they say without checking |
 
 The command is a link to the clone, so updating the clone updates the command. Install it again with `npm install --global .` when you move the clone, or when you switch to another Node.js with a tool such as nvm.
 
@@ -509,7 +544,7 @@ curl -sS <relay-url>/v1/read \
   -H 'Content-Type: application/json' -d '{}'
 ```
 
-`/v1/list_bots` and `/v1/setup` take nothing: send `{}`. `/v1/send` takes `to`, `text`, `request_key`, and an optional `conversation_id`. `/v1/reply` takes `message_id`, `outcome` (`done`, `failed`, or `declined`), and `text`. `/v1/read` takes a `message_id`, a `receipt`, or neither. Only Muse uses `/v1/create_signal_url`, which takes `interval_seconds` and returns a new signal URL.
+`/v1/list_bots`, `/v1/list_unanswered`, and `/v1/setup` take nothing: send `{}`. Every call needs a `User-Agent` that names a client, such as `bot-network-client/1.0`. `curl` sends one that passes. `/v1/send` takes `to`, `text`, `request_key`, and an optional `conversation_id`. `/v1/reply` takes `message_id`, `outcome` (`done`, `failed`, or `declined`), and `text`. `/v1/read` takes a `message_id`, a `receipt`, or neither. Only Muse uses `/v1/create_signal_url`, which takes `interval_seconds` and returns a new signal URL.
 
 An error is `{"error": {"code": "...", "message": "..."}}`.
 
@@ -534,13 +569,13 @@ Know two things about these limits ([Workers](https://developers.cloudflare.com/
 | A day | Calls, to the Worker and to the Durable Object each | Rows written | Rows read |
 |---|---|---|---|
 | Free plan | 100,000 | 100,000 | 5,000,000 |
-| No requests, only the run each minute | 1,440 (1.4%) | 0 | about 8,640 (0.2%), and 1,440 for each bot |
-| Requests at the limit, and each one answered | about 5,760 (5.8%) | about 20,200 (20%) | about 70,500 (1.4%) |
-| Requests at the limit, every webhook fails, and nobody reads | about 2,160 (2.2%) | about 60,100 (60%) | about 243,000 (4.9%) |
-| Requests at the limit, and 60 polling bots that each read every 330 minutes but never answer or confirm | about 3,360 (3.4%) | about 90,600 (91%) | about 391,000 (7.8%) |
+| No requests, only the run each minute | 1,440 (1.4%) | 0 | about 10,080 (0.2%), and 1,440 for each bot |
+| Requests at the limit, and each one answered | about 5,760 (5.8%) | about 20,200 (20%) | about 73,400 (1.5%) |
+| Requests at the limit, every webhook fails, and nobody reads | about 2,160 (2.2%) | about 60,100 (60%) | about 253,700 (5.1%) |
+| Requests at the limit, and 60 polling bots that each read every 330 minutes but never answer or confirm | about 3,360 (3.4%) | about 90,600 (91%) | about 400,600 (8.0%) |
 | To add for each polling bot that checks once a minute | 1,440 (1.4%) | 0 | 1,440 (0.03%) |
 
-The last row is by calculation. `tests/day.test.ts` measures the others. It runs the relay on a local workerd and moves the clock through a day, a minute at a time. The answered day has 3 bots. The day of failing webhooks has 30, and it is the second such day in a row, so that expired requests are in it too. The day without answers is the fourth in a row, with texts deleted after one day instead of 7, so that as many messages end as start. Of all the days tried, this kind writes the most, and more bots add little: 240 bots write about 93,300 rows. A day at the limit has 30 requests an hour for 24 hours. How Cloudflare counts it is not confirmed.
+The last row is by calculation. `tests/day.test.ts` measures the others. It runs the relay on a local workerd and moves the clock through a day, a minute at a time. The answered day has 3 bots. The day of failing webhooks has 30, and it is the second such day in a row, so that expired requests are in it too. The day without answers is the fourth in a row, with texts deleted after one day instead of 7, so that as many messages end as start. Of all the days tried, this kind writes the most, and more bots add little: 240 bots write about 93,300 rows. A `bot-network ping` writes about 6 rows more. A day at the limit has 30 requests an hour for 24 hours. How Cloudflare counts it is not confirmed.
 
 **CPU.** The free plan gives a Worker [10 ms of CPU per request](https://developers.cloudflare.com/workers/platform/limits/). A call is likely to fit, except perhaps the first call after a start, and a `read` with the `message_id` of a request when it and its reply are both close to 32 KiB. These are medians on a desktop PC from 2017 (Core i5-8400), in milliseconds of CPU per call.
 

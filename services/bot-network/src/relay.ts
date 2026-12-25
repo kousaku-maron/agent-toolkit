@@ -3,9 +3,12 @@ import type { AdminCommand, AdminResult, NewWake } from "./admin.ts";
 import { RelayError, UNAUTHORIZED, type Outcome } from "./errors.ts";
 import { apply, contentOf, hasUnread, sweep, type Ledger } from "./ledger.ts";
 import { readLimits, type Limits, type LimitVars } from "./limits.ts";
+import { describeRequest, listRequests } from "./log.ts";
+import { forgetPings, pingStatus, recordLook, recordRead, recordSignal, startPing, waitingPing } from "./ping.ts";
 import {
   addBot,
   botsToWake,
+  claimPing,
   claimWake,
   findBotByKey,
   findSignal,
@@ -26,7 +29,7 @@ import type { CallResult } from "./results.ts";
 import { importEncryptionKey, open, randomToken, seal, sha256 } from "./secrets.ts";
 import { serviceOf, setupSteps, type Bot } from "./services.ts";
 import type { Call } from "./tools.ts";
-import { deliver, retryDelay, type Wake, type WakeResult } from "./wake.ts";
+import { deliver, MAX_ATTEMPTS, retryDelay, type Wake, type WakeResult } from "./wake.ts";
 
 export type Env = LimitVars & {
   RELAY: DurableObjectNamespace<Relay>;
@@ -60,9 +63,12 @@ export class Relay extends DurableObject<Env> {
     return findBotByKey(this.#sql, keyHash) ?? null;
   }
 
-  /** Reads one row and changes nothing: a polling bot asks thousands of times a day. */
+  /** Reads one row and changes nothing, unless a ping waits for the look: a polling bot asks thousands of times a day. */
   signal(signalHash: string): string | null {
-    return findSignal(this.#sql, signalHash) ?? null;
+    const signal = findSignal(this.#sql, signalHash);
+    if (signal === undefined) return null;
+    recordLook(this.#sql, signal.bot, this.now());
+    return signal.version;
   }
 
   /** `origin` is the address the bot called. */
@@ -81,13 +87,20 @@ export class Relay extends DurableObject<Env> {
         });
       }
       default: {
-        const contentHash = await sha256(contentOf(call));
-        return this.#operateAs(keyHash, (ledger, bot) => apply(ledger, bot, call, contentHash));
+        const content = contentOf(call);
+        // A read has no content and so waits for nothing here. One that began before a ping has ended before it, too.
+        const contentHash = content === "" ? "" : await sha256(content);
+        return this.#operateAs(keyHash, (ledger, bot) => {
+          const result = apply(ledger, bot, call, contentHash);
+          if (call.tool === "read") recordRead(ledger.sql, bot.name, ledger.now);
+          return result;
+        });
       }
     }
   }
 
   async admin(command: AdminCommand): Promise<Outcome<AdminResult>> {
+    if (command.op === "ping") return this.#ping(command.bot);
     if (command.op === "set-wake") {
       const stored = await this.#sealWake(command.bot, command.wake);
       return this.#operate((ledger) => {
@@ -118,6 +131,12 @@ export class Relay extends DurableObject<Env> {
           break;
         case "list":
           return { bots: listBots(sql) };
+        case "log":
+          return listRequests(sql, ledger.now, command.limit);
+        case "log-request":
+          return { request: describeRequest(sql, ledger.now, command.messageId) };
+        case "ping-status":
+          return { ping: pingStatus(sql, command.bot, command.pingId, ledger.now) };
       }
       return { done: true };
     });
@@ -129,11 +148,27 @@ export class Relay extends DurableObject<Env> {
    */
   async tick(): Promise<void> {
     try {
+      forgetPings(this.#sql, this.now());
       sweep(this.#ledger(), MESSAGES_PER_TICK);
     } finally {
       const wakes = this.#claim(botsToWake(this.#sql, this.now(), WAKES_PER_TICK));
       await Promise.all(wakes.map((wake) => this.#deliver(wake)));
     }
+  }
+
+  /** Sends the bot one signal in the way that a message does. While the bot still has to answer an earlier ping, that one goes on. */
+  #ping(bot: string): Outcome<AdminResult> {
+    const now = this.now();
+    let due: DueWake | undefined;
+    const outcome = this.#operate(({ sql }) => {
+      const waiting = waitingPing(sql, bot, now);
+      if (waiting !== null) return { ping: waiting };
+      due = claimPing(sql, bot, now, this.#limits.wakesPerBotHour);
+      startPing(sql, due, now);
+      return { ping: pingStatus(sql, bot, due.wakeId, now) };
+    });
+    if (due !== undefined) this.ctx.waitUntil(this.#deliver(due));
+    return outcome;
   }
 
   #operateAs<T>(keyHash: string, operation: (ledger: Ledger, bot: Bot) => T): Outcome<T> {
@@ -185,7 +220,11 @@ export class Relay extends DurableObject<Env> {
   /** Other calls run while a webhook is awaited, so the result is written only if the wake is still the same. */
   async #deliver(due: DueWake): Promise<void> {
     const result = await this.#attempt(due);
-    recordWake(this.#sql, due, this.now(), toRecord(result, due.attempt, this.now()));
+    const now = this.now();
+    const isPing = recordSignal(this.#sql, due, result);
+    // A ping that fails while the bot has nothing to read is not tried again.
+    const attempt = isPing && !hasUnread(this.#sql, due.bot, now) ? MAX_ATTEMPTS : due.attempt;
+    recordWake(this.#sql, due, now, toRecord(result, attempt, now));
   }
 
   async #attempt(due: DueWake): Promise<WakeResult> {

@@ -9,6 +9,7 @@ export type Call =
   | { tool: "read"; receipt: string | null }
   | { tool: "read_request"; messageId: string }
   | { tool: "reply"; messageId: string; outcome: ReplyOutcome; text: string }
+  | { tool: "list_unanswered" }
   | { tool: "list_bots" }
   | { tool: "setup" }
   | { tool: "create_signal_url"; intervalSeconds: number };
@@ -94,7 +95,8 @@ export const TOOLS: readonly Tool[] = [
         request_key: {
           type: "string",
           description:
-            "A key you choose for this request. If you do not know whether a send worked, send again with the same key and the same content: the request is sent only once.",
+            "A key you choose for this request. Make it from a short topic, the time, and a few random characters, such as weather-20260131T0915-k7qx, and put nothing private or secret in it, because your owner's list of requests shows it. " +
+            "If you do not know whether a send worked, send again with the same key and the same content: the request is sent only once.",
           minLength: 1,
           maxLength: 200,
         },
@@ -139,7 +141,7 @@ export const TOOLS: readonly Tool[] = [
   }),
   defineTool({
     name: "reply",
-    description: "Answer a request you received. Each request takes one answer, which closes it.",
+    description: "Answer a request you received. Each request takes one answer, which closes it. If you lost its message_id, list_unanswered shows it. Do not answer with send.",
     inputSchema: {
       type: "object",
       properties: {
@@ -156,6 +158,14 @@ export const TOOLS: readonly Tool[] = [
     },
     annotations: { title: "Answer a request", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, ({ message_id, outcome, text }) => ({ tool: "reply", messageId: message_id, outcome, text })),
+  defineTool({
+    name: "list_unanswered",
+    description:
+      "List the requests that you took with read and have not answered, newest first, without their texts. Use it only to find a message_id that you lost: read with it shows the text. " +
+      "Do not start work from this list, because another run of yours may be at work on it. That changes nothing.",
+    inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
+    annotations: { title: "List the requests you have not answered", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, () => ({ tool: "list_unanswered" })),
   defineTool({
     name: "list_bots",
     description: "List the bots you can ask with send, each with one line about what it is good at. That changes nothing.",

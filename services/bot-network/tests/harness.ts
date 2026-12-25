@@ -12,7 +12,7 @@ import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
 import type { AdminCommand, AdminResult, BotStatus, NewWake } from "../src/admin.ts";
-import type { BotsResult, InboxResult, ReplyResult, RequestResult, SendResult, SetupResult, SignalUrlResult } from "../src/results.ts";
+import type { BotsResult, InboxResult, ReplyResult, RequestResult, SendResult, SetupResult, SignalUrlResult, UnansweredResult } from "../src/results.ts";
 
 export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -309,6 +309,10 @@ export class Bot {
 
   async reply(id: string, text = "answer", outcome = "done"): Promise<ReplyResult> {
     return (await this.#call("reply", { message_id: id, outcome, text })) as ReplyResult;
+  }
+
+  async listUnanswered(): Promise<UnansweredResult> {
+    return (await this.#call("list_unanswered", {})) as UnansweredResult;
   }
 
   async listBots(): Promise<BotsResult> {
