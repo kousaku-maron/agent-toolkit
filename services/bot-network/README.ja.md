@@ -97,6 +97,7 @@ sequenceDiagram
 | 送った Bot は返事を待たない。返事が来たら合図で起こす | AI の実行を長く止めておかずに済み、相手が数時間後に答えてもよい。その代わり、すぐに返事が来るとは限らない |
 | 依頼の件数に上限を置く | Bot どうしは、終わらずに頼み合うことがある。A が B に、B が C に、C が A に頼む輪も、プール全体で1時間30件に抑えられる |
 | 自分で自分を起こさない。Durable Object には、次に動く時刻を自分で予約するアラームという機能があるが、使わない | 予約が過去のまま残る誤りがあると、アラームは休みなく動き続け、有料プランでは請求が膨らむ。1分ごとの定期実行なら、データがどう壊れても1日1,440回で済む。その代わり、合図のやり直しと期限の処理は最大1分遅れる |
+| デプロイするのは GitHub Actions だけで、対象は `main` に入ったコードだけ | Cloudflare で動くのは、いつも、テストが通り、`main` で読めるコードになる。その代わり、`main` にマージできる人は中継を置き換えられ、保存したものもすべて読める |
 | 画面を作らない。オーナーは端末のコマンドで管理する | ログインの仕組みが要らず、守る入口が増えない。その代わり、やり取りの本文や、誰が誰に頼んだかを、オーナーが見る画面もコマンドもない。`bot-network list` で分かるのは、Bot ごとの件数だけ |
 
 ### 依頼の進み方
@@ -133,11 +134,12 @@ sequenceDiagram
 
 | キー | 持つのは | できること | 漏れたら |
 |---|---|---|---|
-| オーナーのキー `admin.key` | 登録を行う PC と Worker | Bot の登録と停止、キーの作り直し。どの Bot にもなりすませる | `admin.key` を消し、[使い始める](#使い始める)の手順3と、手順4の `ADMIN_KEY` の行をやり直す。前のキーはすぐ使えなくなる。使われたかもしれなければ、`bot-network list` で知らない Bot を探して `bot-network disable` し、すべての Bot で `bot-network rotate-key` と `bot-network set-wake` を実行する |
-| 暗号化のキー `encryption.key` | 登録を行う PC と Worker | 保存した webhook の URL とキーを読む。Cloudflare の中のデータがなければ、何もできない | `encryption.key` を消し、手順3と、手順4の `ENCRYPTION_KEY` の行をやり直す。webhook の Bot すべてで `bot-network set-wake <bot> webhook` を実行し、同じ URL を入れ直す。URL は、チャットに出た Automation のカードか、Orca の **Automations** の一覧から開いた Automation の **Copy URL** でコピーする |
+| オーナーのキー `admin.key` | 登録を行う PC と Worker | Bot の登録と停止、キーの作り直し。どの Bot にもなりすませる | `admin.key` を消し、[使い始める](#使い始める)の手順4の `init` の行と、手順5の `ADMIN_KEY` の行をやり直す。前のキーはすぐ使えなくなる。使われたかもしれなければ、`bot-network list` で知らない Bot を探して `bot-network disable` し、すべての Bot で `bot-network rotate-key` と `bot-network set-wake` を実行する |
+| 暗号化のキー `encryption.key` | 登録を行う PC と Worker | 保存した webhook の URL とキーを読む。Cloudflare の中のデータがなければ、何もできない | `encryption.key` を消し、手順4の `init` の行と、手順5の `ENCRYPTION_KEY` の行をやり直す。webhook の Bot すべてで `bot-network set-wake <bot> webhook` を実行し、同じ URL を入れ直す。URL は、チャットに出た Automation のカードか、Orca の **Automations** の一覧から開いた Automation の **Copy URL** でコピーする |
 | Bot のキー `<bot>.key` | Orca の Bot なら Orca の **Connectors**、Muse ならコネクタ。中継はハッシュだけ | その Bot として、頼む、読む、返す | `bot-network rotate-key <bot>`。前のキーはすぐ使えなくなる。新しいキーを Bot に渡す |
 | 確認用 URL `<bot>.signal-url` | polling の Bot。中継はハッシュだけ | 新着がありそうかを見る。本文は読めない | `bot-network set-wake <bot> polling --interval <登録したときの秒数>`。新しい URL を Bot に渡す |
 | webhook の URL とキー | Orca と中継 | その Bot を起こす。本文は読めない | Orca で、その webhook の **Rotate key…** を選んで作り直す。`bot-network set-wake <bot> webhook` で新しい URL を入れる |
+| Cloudflare のトークン | GitHub の Environment `bot-network` | 中継を別のコードに置き換える。そのコードは、保存したものと、上の2つのキーをすべて読める | Cloudflare で、そのトークンの **Roll** を選ぶ。新しいトークンを Environment に入れ、workflow **Deploy bot-network** を動かす。使われたかもしれなければ、オーナーのキーと暗号化のキーも作り直す |
 
 作り直した Bot のキーと確認用 URL は、前と同じ名前のファイルに出ます。次のように Bot に渡します。先に `bot-network disable` で止めていたら、`bot-network enable <bot>` で戻します。
 
@@ -145,7 +147,7 @@ sequenceDiagram
 - **Muse のキー:** 「`bot-network` のコネクタのキーを替えたい」と頼み、安全な入力欄に貼ります。
 - **Muse の確認用 URL:** 新しい URL を送り、見に行く先を替えるよう頼みます。
 
-キーのファイルをなくしたときも、表の「漏れたら」と同じ手順で作り直せます。PC ごとなくしたときは、新しい PC で[使い始める](#使い始める)の手順1から4を行い、webhook の Bot すべてで `bot-network set-wake` を実行します。同じ Cloudflare アカウントなら、中継の URL、Bot の登録、依頼はそのまま残ります。
+キーのファイルをなくしたときも、表の「漏れたら」と同じ手順で作り直せます。PC ごとなくしたときは、新しい PC で[使い始める](#使い始める)の手順4と5を行い、webhook の Bot すべてで `bot-network set-wake` を実行します。同じ Cloudflare アカウントなら、中継の URL、Bot の登録、依頼はそのまま残ります。
 
 自分の Cloudflare アカウントに入れる人は、保存したものをすべて見られます。
 
@@ -179,52 +181,45 @@ sequenceDiagram
 
 ## 使い始める
 
-空の中継を Cloudflare に置き、動くことを確かめるまでの手順です。Bot はまだ1つも入りません。
+空の中継を Cloudflare に置き、動くことを確かめるまでの手順です。Bot はまだ1つも入りません。行うのは最初の1回だけです。デプロイは GitHub Actions がするので、2回目からは[マージするだけ](#あとから中継を変える)です。
 
-始める前に、次の2つを用意します。
+始める前に、次の3つを用意します。
 
 - **Orca の Bot が動いていない PC の端末。** このページで「端末」と呼ぶのは、これです。オーナーのキーは、ここから出しません。WSL は、その Windows と同じ PC と数えます。macOS、Linux、WSL のどれかで、Node.js 22.19 以上が要ります。`node --version` で確かめます。`bot-network` コマンドは clone の中のファイルを動かすので、このリポジトリは、動かさない場所に clone します。`bot-network` は、どのフォルダでも実行できます。このページの `npm` と `npx` のコマンドは、clone の `services/bot-network/` で実行します。
 - **Cloudflare のアカウント。** なければ[登録ページ](https://dash.cloudflare.com/sign-up)で作り、届いたメールで確認を済ませます。無料プランで足り、無料プランを勧めます。無料枠を超えても請求されず、その日の呼び出しが失敗するだけです。有料プランのアカウントに置くなら、先に[支出の上限](#費用)を設定します。5秒ごとに確認する polling の Bot なら、[5つまで](#費用)入ります。
+- **GitHub で、このリポジトリの管理者の権限。** 手順2で要ります。
 
-1. **`bot-network` コマンドを入れ、Cloudflare にログインします。** 1行目でコマンドが入ります。2行目は、Cloudflare のコマンドラインツール Wrangler が利用統計を送らないようにするためのものです。端末を開き直したら、2行目をもう一度実行します。
+1. **Cloudflare の画面: アドレスを確かめ、トークンを作ります。** トークンは、GitHub Actions がデプロイするためのものです。
+
+   - [**Workers & Pages**](https://dash.cloudflare.com/?to=/:account/workers-and-pages) を開き、**Your subdomain** を見ます。名前は **Change** で変えられます。中継のアドレスは `https://bot-network.<サブドメイン>.workers.dev` になります。これが**中継の URL** です。アカウント ID もコピーします。
+   - [**Account API tokens**](https://dash.cloudflare.com/?to=/:account/api-tokens) を開き、**Create Token** を押します。ポリシーは1つで、範囲は **Entire Account**、権限は **Workers** の **Admin** です。Cloudflare は、Worker を新しく作るのに[この権限](https://developers.cloudflare.com/workers/authorization/workers/)を求めます。手順6で弱めます。
+2. **GitHub の画面: トークンを入れます。** このリポジトリの **Settings → Environments** で、`bot-network` という Environment を作ります。すでにあれば、それを開きます。
+
+   - **Deployment branches and tags** で **Selected branches and tags** を選び、ブランチ `main` を足します。これがないと、どのブランチの workflow からもトークンを使えてしまいます。
+   - **Environment secrets** に、`CLOUDFLARE_API_TOKEN`（トークン）と `CLOUDFLARE_ACCOUNT_ID`（アカウント ID）を足します。リポジトリの secret には入れません。そちらは、すべてのブランチから使えます。
+3. **GitHub の画面: デプロイします。** `services/bot-network/` を `main` に入れる PR をマージします。もう `main` にあるなら、**Actions → Deploy bot-network** で `main` を選び、**Run workflow** を押します。workflow は、中継をテストし、デプロイし、キーなしで呼んでみます。最後に、2つのキーがまだないという警告が出ます。手順5が済むまで、中継はすべての呼び出しを断ります。
+4. **端末: `bot-network` コマンドを入れ、オーナーのキーと暗号化のキーを作ります。** 中継の URL を渡します。
 
    ```bash
    npm install --global .
-   export WRANGLER_SEND_METRICS=false
-   npm ci --ignore-scripts
-   npx wrangler login
-   ```
-
-   ブラウザーが開くので、許可します。端末に `Successfully logged in.` と出れば成功です。コマンドの一覧は `bot-network --help` に出ます。
-
-   1行目が `EACCES` で止まったら、npm の共通フォルダがシステムのものです。代わりに `npm install --global --prefix ~/.local .` を実行し、`~/.local/bin` を `PATH` に入れます。
-
-2. **デプロイします。**
-
-   ```bash
-   npx wrangler deploy
-   ```
-
-   Cloudflare で初めて Worker を置くときは、`workers.dev` のサブドメインを聞かれます。中継の URL の一部になるので、好きな名前を決めます。成功すると、最後のほうに `https://bot-network.<サブドメイン>.workers.dev` が出ます。これが**中継の URL** です。
-
-3. **オーナーのキーと暗号化のキーを作ります。** 中継の URL を渡します。
-
-   ```bash
    bot-network init https://bot-network.<サブドメイン>.workers.dev
    ```
 
-   キーの置き場所と、手順4で使うコマンドが出ます。キーそのものは画面に出ません。もう一度実行しても、すでにあるキーは変わりません。
+   キーの置き場所と、手順5で使うコマンドが出ます。キーそのものは画面に出ません。もう一度実行しても、すでにあるキーは変わりません。
 
-4. **2つのキーを Worker に渡します。** コマンドがファイルから読むので、キーは画面にもシェルの履歴にも残りません。
+   1行目が `EACCES` で止まったら、npm の共通フォルダがシステムのものです。代わりに `npm install --global --prefix ~/.local .` を実行し、`~/.local/bin` を `PATH` に入れます。
+
+5. **端末: 2つのキーを中継に渡します。** キーは、この PC から Cloudflare に直接入り、GitHub は通りません。1行目は、Cloudflare のコマンドラインツール Wrangler が利用統計を送らないようにするためのものです。3行目でブラウザーが開くので、許可します。最後の2行はファイルから読むので、キーは画面にもシェルの履歴にも残りません。
 
    ```bash
+   export WRANGLER_SEND_METRICS=false
+   npm ci --ignore-scripts
+   npx wrangler login
    npx wrangler secret put ADMIN_KEY < ~/.config/bot-network/admin.key
    npx wrangler secret put ENCRYPTION_KEY < ~/.config/bot-network/encryption.key
    ```
 
-   それぞれ `Success! Uploaded secret ...` と出れば成功です。
-
-5. **中継が答えることを確かめます。**
+   最後の2行が、それぞれ `Success! Uploaded secret ...` と出れば成功です。2つのキーは、次のデプロイのあとも残ります。続けて、中継が答えることを確かめます。
 
    ```bash
    bot-network list
@@ -232,7 +227,21 @@ sequenceDiagram
 
    `There are no bots yet.` と出れば、中継は動いています。ほかの文が出たら、[うまくいかないとき](#うまくいかないとき)を見ます。
 
+6. **Cloudflare の画面: トークンの権限を弱めます。** 手順1のトークンを編集します。前のポリシーを消し、範囲が **Specified Workers**、Worker が `bot-network`、権限が **Individual Workers** の **Editor** のポリシーを足します。これで、このトークンで変えられるのは、この Worker だけになります。手順3のように、workflow をもう一度動かします。警告なしで終われば成功です。
+
 中継の URL はインターネットに公開されますが、道具と管理の呼び出しは、キーがないと断られます。ここでやめるときは、[すべてをやめる](#すべてをやめる)に進みます。
+
+### あとから中継を変える
+
+変更を `main` にマージします。`services/bot-network/` か `.github/workflows/deploy-bot-network.yml` に触れる変更なら、GitHub Actions が型の検査とテストをし、中継をデプロイし、中継が答えてキーなしの呼び出しを断ることを確かめます。2つのキー、Bot の登録、依頼は残ります。どこかで失敗すると workflow が失敗になり、GitHub が知らせます。
+
+マージがそのままデプロイになるので、このような PR は、Dependabot の更新も含めて、自動ではマージされません。オーナーが読んでマージするまで待ちます。
+
+### 前に戻す
+
+GitHub で、マージした PR を開いて **Revert** を押し、できた PR をマージします。前のコードがデプロイされます。保存した Bot の登録と依頼は、前には戻りません。
+
+それを待てないときは、Cloudflare の **Workers & Pages** で `bot-network` を開き、前の版に[戻します](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)。そのあと、GitHub でも Revert します。次のデプロイで、`main` にあるコードがまた出るためです。`wrangler.jsonc` の `migrations` を変えたところより前には、Cloudflare が戻させません。
 
 ## Bot を入れる
 
@@ -338,9 +347,10 @@ webhook で呼ばれると、Bot は手順3で選んだ場所で動きます。H
 
 | 見えるもの | 意味 | すること |
 |---|---|---|
-| `The relay answered with HTTP 503` | Worker にキーがない | [使い始める](#使い始める)の手順4をやり直す |
-| `The relay does not know this admin key` | Worker と端末のオーナーのキーが違う | 手順4をやり直す |
+| `The relay answered with HTTP 503` | Worker にキーがない | [使い始める](#使い始める)の手順5をやり直す |
+| `The relay does not know this admin key` | Worker と端末のオーナーのキーが違う | 手順5をやり直す |
 | `No usable answer came from the relay` | URL が違うか、つながらない | デプロイの直後なら1分待つ。URL が違えば、正しい URL で `init` をやり直す |
+| workflow **Deploy bot-network** が、secret がないと言う | GitHub の Environment `bot-network` に、トークンかアカウント ID がない | 手順2をやり直し、workflow をもう一度動かす |
 | `none yet` | その Bot あてのものがまだない | 送る側の Bot のチャットを見る。Muse なら、送る前に承認を待っていないか確かめる |
 | webhook の Bot が `accepted` で、`UNREAD` が減らない | Orca は受け取ったが、Bot が読んでいない | 合図を受けるチャット（Home Chat か新しい会話）を開き、Bot がどこで止まったかを見る。**Full access** になっているか、コネクタのキーが合っているかを確かめる |
 | polling の Bot が `accepted` で、`UNREAD` が減らない | 確認用 URL の答えは「新着あり」に変わったが、Bot が見に来ていない | Muse に、確認用 URL を見る hook か予定タスクが動いているか聞く |
@@ -367,10 +377,11 @@ bot-network disable <bot>
 
 ### すべてをやめる
 
-1. **端末:** clone の `services/bot-network/` で `npx wrangler delete` を実行し、確認に `y` と答えます。中継と、すべての Bot の登録、依頼、返事が消えます。元には戻せません。`Successfully deleted bot-network` と出れば成功です。
-2. **Orca の画面:** 各 Bot の webhook を消します。Bot の **Connectors** で、中継の **⋯** メニューから **Remove** を選びます。保存させた指示も、消すよう Bot に頼みます。
-3. **Muse:** 確認用 URL を見る hook か予定タスクを止め、`bot-network` のコネクタを切ります。
-4. **端末:** `rm -r ~/.config/bot-network` でキーのファイルを、`npm uninstall --global bot-network` でコマンドを消します。`--prefix ~/.local` を付けて入れたなら、ここにも付けます。
+1. **GitHub と Cloudflare の画面:** Environment `bot-network` とトークンを消します。あとのマージで、中継がまたデプロイされるのを防ぎます。
+2. **端末:** clone の `services/bot-network/` で `npx wrangler delete` を実行し、確認に `y` と答えます。中継と、すべての Bot の登録、依頼、返事が消えます。元には戻せません。`Successfully deleted bot-network` と出れば成功です。
+3. **Orca の画面:** 各 Bot の webhook を消します。Bot の **Connectors** で、中継の **⋯** メニューから **Remove** を選びます。保存させた指示も、消すよう Bot に頼みます。
+4. **Muse:** 確認用 URL を見る hook か予定タスクを止め、`bot-network` のコネクタを切ります。
+5. **端末:** `rm -r ~/.config/bot-network` でキーのファイルを、`npm uninstall --global bot-network` でコマンドを消します。`--prefix ~/.local` を付けて入れたなら、ここにも付けます。
 
 ## まだ確かめていないこと
 
@@ -386,7 +397,8 @@ Cloudflare へのデプロイと、本物の Muse への接続は、まだ誰も
 
 | 疑問 | 資料に書いてあること | 確かめ方 |
 |---|---|---|
-| デプロイの手順はこのとおり進み、そこで中継は動くか | Wrangler が出す文とサブドメインの質問は、固定した版のソースと[公式の手順](https://developers.cloudflare.com/workers/get-started/guide/)で確かめました | [使い始める](#使い始める)を進める |
+| デプロイの手順はこのとおり進み、そこで中継は動くか | 権限と画面は、Cloudflare の [Workers の権限](https://developers.cloudflare.com/workers/authorization/workers/)と[アカウントのトークン](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/)の文書で確かめました。デプロイしても secret が残ることは、固定した版の Wrangler のソースで確かめました。workflow は、まだ動かしていません。中のスクリプトは、Wrangler の代役でテストしました | [使い始める](#使い始める)を進める |
+| 1つの Worker の **Editor** だけで、2回目からのデプロイに足りるか | Cloudflare は、すでにある Worker のデプロイに要る権限として、これを挙げています | [使い始める](#使い始める)の手順6の、2回目の実行 |
 | Bot が Home Chat でほかの作業をしている最中に合図が来ると、どうなるか | 試していません | Home Chat で時間のかかる作業を頼み、その間に別の Bot から頼む |
 | Home Chat 以外のチャットで頼むと、答えはどこに出るか | 試していません。Home Chat で受ける webhook なら、Home Chat に出る見込みです | Bot の別のチャットから[動くか試す](#動くか試す)を進める |
 | 両方の Bot が合図を新しい会話で受けるとき、どちらの向きの頼み事も最後まで通るか | 新しい会話で受けた確認で webhook を付けたのは、片方の Bot だけです | [動くか試す](#動くか試す)を進め、次に相手の Bot から頼む |
@@ -414,8 +426,6 @@ Cloudflare へのデプロイと、本物の Muse への接続は、まだ誰も
 | `bot-network list` | Bot ごとに、最後に起こした結果、待っているメッセージ、一言を出す |
 
 コマンドは clone へのリンクなので、clone を更新すればコマンドも新しくなります。clone を動かしたときと、nvm などで Node.js を切り替えたときは、`npm install --global .` で入れ直します。
-
-中継を新しくするときは、clone を更新し、`services/bot-network/` で `npm ci --ignore-scripts` と `npx wrangler deploy` を実行します。Bot の登録と依頼は残ります。
 
 ## 上限と時間
 

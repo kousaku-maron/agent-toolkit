@@ -97,6 +97,7 @@ All bots use the same single Durable Object. Because one place handles every cal
 | The sender does not wait for the reply. The relay wakes it when the reply comes | No AI run is held open, and the other bot can answer hours later. In exchange, a reply may not come at once |
 | The number of requests is limited | Bots can keep asking each other without end. When A asks B, B asks C, and C asks A, the limit on the whole pool still holds them to 30 requests an hour |
 | The relay never wakes itself. A Durable Object can set an alarm for its own next run, and the relay does not use it | If a bug left an alarm time in the past, the alarm would fire without a pause, and on a paid plan the bill would grow. A run each minute makes 1,440 calls a day, whatever is wrong with the data. In exchange, a repeated wake-up or an expiry comes up to a minute late |
+| GitHub Actions deploys what is merged to `main`, and nothing else does | What runs on Cloudflare is always tested code that you can read on `main`. In exchange, whoever can merge to `main` can replace the relay, and with it read everything stored there |
 | No page. You manage the relay with commands in a terminal | It needs no login system and has no extra way in to protect. In exchange, no page or command shows you what the bots wrote or who asked whom. `bot-network list` shows only the counts of each bot |
 
 ### How a request moves
@@ -133,11 +134,12 @@ The computer where you register bots keeps the keys as files in `~/.config/bot-n
 
 | Key | Who holds it | What it allows | If it leaks |
 |---|---|---|---|
-| Owner key `admin.key` | The computer where you register bots, and the Worker | Add and stop bots, and replace keys. It can act as any bot | Delete `admin.key`. Repeat step 3 of [Set it up](#set-it-up), and the `ADMIN_KEY` line of step 4. The old key stops at once. If someone may have used it, look in `bot-network list` for bots you do not know and `bot-network disable` them, then run `bot-network rotate-key` and `bot-network set-wake` for every bot |
-| Encryption key `encryption.key` | The computer where you register bots, and the Worker | Read the stored webhook URLs and keys. It is useless without the data inside Cloudflare | Delete `encryption.key`. Repeat step 3, and the `ENCRYPTION_KEY` line of step 4. Run `bot-network set-wake <bot> webhook` for every webhook bot and enter the same URL again. Copy it with **Copy URL** on the automation's card in the chat, or on the automation in Orca's **Automations** list |
+| Owner key `admin.key` | The computer where you register bots, and the Worker | Add and stop bots, and replace keys. It can act as any bot | Delete `admin.key`. Repeat the `init` line in step 4 of [Set it up](#set-it-up), and the `ADMIN_KEY` line of step 5. The old key stops at once. If someone may have used it, look in `bot-network list` for bots you do not know and `bot-network disable` them, then run `bot-network rotate-key` and `bot-network set-wake` for every bot |
+| Encryption key `encryption.key` | The computer where you register bots, and the Worker | Read the stored webhook URLs and keys. It is useless without the data inside Cloudflare | Delete `encryption.key`. Repeat the `init` line in step 4, and the `ENCRYPTION_KEY` line of step 5. Run `bot-network set-wake <bot> webhook` for every webhook bot and enter the same URL again. Copy it with **Copy URL** on the automation's card in the chat, or on the automation in Orca's **Automations** list |
 | Bot key `<bot>.key` | For an Orca bot, its **Connectors** in Orca. For Muse, its connector. The relay has only a hash | Ask, read, and reply as that bot | `bot-network rotate-key <bot>`. The old key stops at once. Give the bot the new one |
 | Signal URL `<bot>.signal-url` | The polling bot. The relay has only a hash | See whether something may be waiting, but no text | `bot-network set-wake <bot> polling --interval <seconds you registered>`. Give the bot the new URL |
 | Webhook URL and key | Orca and the relay | Wake that bot, but read no text | Choose **Rotate key…** on that webhook in Orca. Enter the new URL with `bot-network set-wake <bot> webhook` |
+| Cloudflare token | The GitHub environment `bot-network` | Replace the relay with other code, which can read everything stored and both keys above | In Cloudflare, choose **Roll** for the token. Put the new one in the environment, and run the workflow **Deploy bot-network**. If someone may have used it, replace the owner key and the encryption key too |
 
 A new bot key or signal URL is written to a file with the same name as before. Give it to the bot as follows. If you ran `bot-network disable` first, run `bot-network enable <bot>` afterwards.
 
@@ -145,7 +147,7 @@ A new bot key or signal URL is written to a file with the same name as before. G
 - **Key of Muse:** tell Muse that you want to change the key of its `bot-network` connector, and paste it into the secure credentials prompt.
 - **Signal URL of Muse:** send the new URL, and ask Muse to check that one instead.
 
-If you lose the key files, the same steps under "If it leaks" replace them. If you lose the whole computer, go through steps 1 to 4 of [Set it up](#set-it-up) on the new one, and run `bot-network set-wake` for every webhook bot. With the same Cloudflare account, the relay URL, the bots, and the requests stay.
+If you lose the key files, the same steps under "If it leaks" replace them. If you lose the whole computer, go through steps 4 and 5 of [Set it up](#set-it-up) on the new one, and run `bot-network set-wake` for every webhook bot. With the same Cloudflare account, the relay URL, the bots, and the requests stay.
 
 Anyone who can log in to your Cloudflare account can also see everything that is stored.
 
@@ -179,52 +181,45 @@ Three things reduce the risk of a fooled bot. The relay enforces the first two. 
 
 ## Set it up
 
-These steps put an empty relay on Cloudflare and check that it works. No bot joins yet.
+These steps put an empty relay on Cloudflare and check that it works. No bot joins yet. You do them once. GitHub Actions deploys the relay, so after that [a merge is enough](#change-the-relay-later).
 
-You need two things first:
+You need three things first:
 
 - **A terminal on a computer where no Orca bot runs.** This page calls it "the terminal". The owner key stays there. WSL counts as the same computer as its Windows. The computer needs macOS, Linux, or WSL, and Node.js 22.19 or later. Check it with `node --version`. Clone this repository to a folder that stays, because the `bot-network` command runs from it. `bot-network` works in any folder. Run the `npm` and `npx` commands on this page in `services/bot-network/` of the clone.
 - **A Cloudflare account.** If you have none, [sign up](https://dash.cloudflare.com/sign-up) and confirm your address with the mail you get. The free plan is enough, and it is the one to use. If you go over it, you are not charged. Calls only fail for the rest of the day. If your account is on a paid plan, set a [spending limit](#cost) first. [Up to five](#cost) polling bots that check every 5 seconds fit.
+- **Admin rights on this repository on GitHub.** Step 2 needs them.
 
-1. **Install the `bot-network` command, and log in to Cloudflare.** The first line installs the command. The second line keeps Wrangler, Cloudflare's command-line tool, from sending usage data. Run the second line again when you open a new terminal.
+1. **In Cloudflare: look up the address and create a token.** The token lets GitHub Actions deploy.
+
+   - Open [**Workers & Pages**](https://dash.cloudflare.com/?to=/:account/workers-and-pages) and find **Your subdomain**. **Change** gives it another name. The relay's address becomes `https://bot-network.<your-subdomain>.workers.dev`. This is the **relay URL**. Copy the account ID too.
+   - Open [**Account API tokens**](https://dash.cloudflare.com/?to=/:account/api-tokens) and choose **Create Token**. Give it one policy with the scope **Entire Account** and the role **Admin** for **Workers**. Cloudflare asks for [this role](https://developers.cloudflare.com/workers/authorization/workers/) to create a Worker. Step 6 takes it back.
+2. **On GitHub: store the token.** In this repository, open **Settings → Environments** and create the environment `bot-network`. If it is there already, open it.
+
+   - Under **Deployment branches and tags**, choose **Selected branches and tags** and add the branch `main`. Without this rule, a workflow on any branch could use the token.
+   - Under **Environment secrets**, add `CLOUDFLARE_API_TOKEN` with the token and `CLOUDFLARE_ACCOUNT_ID` with the account ID. Do not add them as repository secrets, which every branch can use.
+3. **On GitHub: deploy.** Merge the pull request that brings `services/bot-network/` to `main`. If it is there already, open **Actions → Deploy bot-network** and choose **Run workflow** on `main`. The run tests the relay, deploys it, and calls it without a key. It ends with a warning that the two keys are not set. Until step 5, the relay refuses every call.
+4. **In the terminal: install the `bot-network` command, and create the owner key and the encryption key.** Pass the relay URL.
 
    ```bash
    npm install --global .
-   export WRANGLER_SEND_METRICS=false
-   npm ci --ignore-scripts
-   npx wrangler login
-   ```
-
-   Your browser opens. Allow the access. The terminal then shows `Successfully logged in.` `bot-network --help` shows every command.
-
-   If the first line stops with `EACCES`, npm's global folder belongs to the system. Run `npm install --global --prefix ~/.local .` instead, and put `~/.local/bin` in your `PATH`.
-
-2. **Deploy.**
-
-   ```bash
-   npx wrangler deploy
-   ```
-
-   If this is your first Worker, Wrangler asks for a `workers.dev` subdomain. It becomes part of the relay's URL, so choose any name you like. Near the end you see `https://bot-network.<your-subdomain>.workers.dev`. This is the **relay URL**.
-
-3. **Create the owner key and the encryption key.** Pass the relay URL.
-
-   ```bash
    bot-network init https://bot-network.<your-subdomain>.workers.dev
    ```
 
-   You see where the keys are and the commands for step 4. The keys themselves are not shown. If you run it again, existing keys stay as they are.
+   You see where the keys are and the commands for step 5. The keys themselves are not shown. If you run it again, existing keys stay as they are.
 
-4. **Give both keys to the Worker.** The commands read the files, so the keys appear neither on the screen nor in the shell history.
+   If the first line stops with `EACCES`, npm's global folder belongs to the system. Run `npm install --global --prefix ~/.local .` instead, and put `~/.local/bin` in your `PATH`.
+
+5. **In the terminal: give both keys to the relay.** They go from this computer to Cloudflare and never to GitHub. The first line keeps Wrangler, Cloudflare's command-line tool, from sending usage data. The third line opens your browser. Allow the access. The last two lines read the files, so the keys appear neither on the screen nor in the shell history.
 
    ```bash
+   export WRANGLER_SEND_METRICS=false
+   npm ci --ignore-scripts
+   npx wrangler login
    npx wrangler secret put ADMIN_KEY < ~/.config/bot-network/admin.key
    npx wrangler secret put ENCRYPTION_KEY < ~/.config/bot-network/encryption.key
    ```
 
-   Each one ends with `Success! Uploaded secret ...`.
-
-5. **Check that the relay answers.**
+   Each of the last two ends with `Success! Uploaded secret ...`. Later deploys keep both keys. Then check that the relay answers.
 
    ```bash
    bot-network list
@@ -232,7 +227,21 @@ You need two things first:
 
    `There are no bots yet.` means that the relay works. If you see anything else, go to [When it does not work](#when-it-does-not-work).
 
+6. **In Cloudflare: narrow the token.** Edit the token from step 1. Remove its policy, and add one with the scope **Specified Workers**, the Worker `bot-network`, and the role **Editor** for **Individual Workers**. The token can then change this Worker and no other. Run the workflow once more as in step 3. It ends without a warning.
+
 The relay URL is public, but the relay refuses tool and owner calls without a key. To give up here, go to [Stop everything](#stop-everything).
+
+### Change the relay later
+
+Merge the change to `main`. When it touches `services/bot-network/` or `.github/workflows/deploy-bot-network.yml`, GitHub Actions checks the types, runs the tests, deploys the relay, and checks that it answers and refuses calls without a key. The keys, the bots, and the requests stay. If a step fails, the run fails, and GitHub tells you.
+
+Because a merge deploys, such a pull request is never merged on its own, Dependabot's updates included. It waits for you to read and merge it.
+
+### Go back
+
+On GitHub, open the merged pull request, choose **Revert**, and merge the new pull request. That deploys the earlier code. The stored bots and requests do not go back.
+
+If you cannot wait for that, open `bot-network` under **Workers & Pages** in Cloudflare and [roll back](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) to an earlier version there. Then revert on GitHub too, because the next deploy brings back what is on `main`. Cloudflare refuses a rollback past a change of the `migrations` in `wrangler.jsonc`.
 
 ## Add bots
 
@@ -338,9 +347,10 @@ Run `bot-network list` first. `LAST WAKE` is the result of the last wake-up, `UN
 
 | What you see | What it means | What to do |
 |---|---|---|
-| `The relay answered with HTTP 503` | The Worker has no keys | Repeat step 4 of [Set it up](#set-it-up) |
-| `The relay does not know this admin key` | The Worker and your computer have different owner keys | Repeat step 4 |
+| `The relay answered with HTTP 503` | The Worker has no keys | Repeat step 5 of [Set it up](#set-it-up) |
+| `The relay does not know this admin key` | The Worker and your computer have different owner keys | Repeat step 5 |
 | `No usable answer came from the relay` | The URL is wrong, or there is no connection | Right after a deploy, wait a minute. If the URL is wrong, run `init` again with the right one |
+| The workflow **Deploy bot-network** says that a secret is missing | The GitHub environment `bot-network` does not hold the token or the account ID | Repeat step 2, then run the workflow again |
 | `none yet` | Nothing has been sent to that bot | Look at the chat of the sending bot. Muse may be waiting for your approval |
 | A webhook bot shows `accepted`, but `UNREAD` does not fall | Orca took the call, but the bot has not read | Open the chat where the wake-up runs, the Home Chat or a new conversation, and see where the bot stopped. Check whether the bot has **Full access** and whether its connector has the right key |
 | A polling bot shows `accepted`, but `UNREAD` does not fall | The signal URL now says that something may be waiting, but the bot has not looked | Ask Muse whether its hook or scheduled task for the signal URL is running |
@@ -367,10 +377,11 @@ If a key or a URL leaks, follow the "If it leaks" column under [Keys](#keys). If
 
 ### Stop everything
 
-1. **In the terminal:** run `npx wrangler delete` in `services/bot-network/` of the clone and answer `y`. This deletes the relay with every bot, request, and reply. You cannot undo it. You see `Successfully deleted bot-network`.
-2. **In Orca:** delete the webhook of each bot. In the bot's **Connectors**, open the **⋯** menu of the relay and choose **Remove**. Ask the bot to delete the saved instructions too.
-3. **In Muse:** stop the hook or scheduled task that checks the signal URL, and disconnect the `bot-network` connector.
-4. **In the terminal:** delete the key files with `rm -r ~/.config/bot-network`, and the command with `npm uninstall --global bot-network`. If you installed it with `--prefix ~/.local`, add that here too.
+1. **On GitHub and in Cloudflare:** delete the environment `bot-network` and the token, so that no later merge deploys the relay again.
+2. **In the terminal:** run `npx wrangler delete` in `services/bot-network/` of the clone and answer `y`. This deletes the relay with every bot, request, and reply. You cannot undo it. You see `Successfully deleted bot-network`.
+3. **In Orca:** delete the webhook of each bot. In the bot's **Connectors**, open the **⋯** menu of the relay and choose **Remove**. Ask the bot to delete the saved instructions too.
+4. **In Muse:** stop the hook or scheduled task that checks the signal URL, and disconnect the `bot-network` connector.
+5. **In the terminal:** delete the key files with `rm -r ~/.config/bot-network`, and the command with `npm uninstall --global bot-network`. If you installed it with `--prefix ~/.local`, add that here too.
 
 ## What is not confirmed yet
 
@@ -386,7 +397,8 @@ Nobody has deployed the relay to Cloudflare or connected the real Muse yet. The 
 
 | Question | What the documents say | How to find out |
 |---|---|---|
-| Do the deploy steps go as written, and does the relay work there? | Wrangler's messages and its question about the subdomain come from the source of the pinned version and the [official guide](https://developers.cloudflare.com/workers/get-started/guide/) | Go through [Set it up](#set-it-up) |
+| Do the deploy steps go as written, and does the relay work there? | The roles and screens come from Cloudflare's documents on [Workers roles](https://developers.cloudflare.com/workers/authorization/workers/) and [account tokens](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/). That a deploy keeps the secrets comes from the source of the pinned Wrangler. The workflow has not run yet. Its scripts were tested with a stand-in for Wrangler | Go through [Set it up](#set-it-up) |
+| Is the role **Editor** on one Worker enough for every later deploy? | Cloudflare names it as the role for deploying an existing Worker | The second run in step 6 of [Set it up](#set-it-up) |
 | What happens when a wake-up arrives while the bot does other work in its Home Chat? | Not tried | Give the bot a long task in its Home Chat, then let another bot ask it |
 | Where does the answer show when you ask in a chat other than the Home Chat? | Not tried. A webhook that runs in the Home Chat should bring the answer there | Do [Try it](#try-it) from another chat of the bot |
 | Does a whole exchange work in both directions when both bots start new conversations? | Only one of the two bots had a webhook in the check with new conversations | Go through [Try it](#try-it), then let the other bot ask |
@@ -414,8 +426,6 @@ Run `bot-network --help` for the full syntax.
 | `bot-network list` | Shows each bot, its last wake-up, its waiting messages, and its line |
 
 The command is a link to the clone, so updating the clone updates the command. Install it again with `npm install --global .` when you move the clone, or when you switch to another Node.js with a tool such as nvm.
-
-To update the relay, update the clone and run `npm ci --ignore-scripts` and `npx wrangler deploy` in `services/bot-network/`. The bots and requests stay.
 
 ## Limits and times
 

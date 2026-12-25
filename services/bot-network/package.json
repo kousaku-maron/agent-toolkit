@@ -12,7 +12,6 @@
     "bot-network": "scripts/bots.ts"
   },
   "scripts": {
-    "deploy": "wrangler deploy",
     "typecheck": "tsc && tsc -p tsconfig.node.json",
     "test": "./tests/test-bot-network.sh",
     "measure-cpu": "node tests/measure-cpu.ts"
