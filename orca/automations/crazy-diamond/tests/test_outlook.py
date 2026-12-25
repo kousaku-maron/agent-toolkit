@@ -30,16 +30,9 @@ class OutlookCase(StackCase):
         return r
 
     def make_old(self):
-        """Gives outlook.json a time no writer would, so that a new one shows."""
+        """Gives outlook.json an earlier time, so that a new one shows."""
         self.edit_state("outlook.json", lambda o: o.update(written_at=minutes_ago(30)))
         return self.outlook()
-
-    def silence(self, minutes):
-        """No precheck has run for that long."""
-        for name in ("heads.json", "pending.json", "processing.json"):
-            path = os.path.join(self.state, name)
-            if os.path.exists(path):
-                os.utime(path, (os.path.getmtime(path) - minutes * 60,) * 2)
 
     def queue(self, *numbers):
         """Queues these PRs, and starts none."""
@@ -92,8 +85,7 @@ class EveryCommandWritesItsAnswer(OutlookCase):
     def test_a_command_that_fails_puts_the_file_back(self):
         before = self.make_old()
         self.state_py("route", "no such event", code=1)
-        self.assertNotEqual(self.outlook()["written_at"], before["written_at"])
-        self.assertEqual(self.outlook()["prs"], before["prs"])
+        self.assertEqual(self.outlook(), before)
 
     def test_a_config_that_breaks_leaves_no_file_until_the_precheck_can_read_it(self):
         self.config(actions={"conflict": "merge_base"})
@@ -175,24 +167,21 @@ class WhoCreatesIt(OutlookCase):
         self.assert_quiet()
         self.assertIsNone(self.work())
 
-    def test_a_precheck_that_is_busy_or_that_github_fails_only_renews_it(self):
-        def busy():
-            self.set_prs(pr_node(1, **CONFLICT), pr_node(2))
-            self.precheck()
+    def test_a_busy_precheck_only_renews_it(self):
+        self.set_prs(pr_node(1, **CONFLICT), pr_node(2))
+        self.precheck()
+        before = self.make_old()
+        self.assertEqual(self.precheck().returncode, 1)
+        self.assertGreater(self.outlook()["written_at"], before["written_at"])
+        os.remove(self.path())
+        self.assertEqual(self.precheck().returncode, 1)
+        self.assertIsNone(self.outlook())
 
-        def github_fails():
-            self.set_prs(fail={"exit": 1, "stderr": "HTTP 502"})
-
-        for name, prepare, code in (("busy", busy, 1), ("github", github_fails, 12)):
-            with self.subTest(name):
-                self.setUp()
-                prepare()
-                before = self.make_old()
-                self.assertEqual(self.precheck().returncode, code)
-                self.assertGreater(self.outlook()["written_at"], before["written_at"])
-                os.remove(self.path())
-                self.assertEqual(self.precheck().returncode, code)
-                self.assertIsNone(self.outlook())
+    def test_a_precheck_that_github_fails_lets_it_get_old(self):
+        before = self.make_old()
+        self.set_prs(fail={"exit": 1, "stderr": "HTTP 502"})
+        self.assertEqual(self.precheck().returncode, 12)
+        self.assertEqual(self.outlook(), before)
 
     def test_a_precheck_whose_config_is_broken_lets_it_get_old(self):
         before = self.make_old()
@@ -200,12 +189,17 @@ class WhoCreatesIt(OutlookCase):
         self.assertEqual(self.precheck().returncode, 10)
         self.assertEqual(self.outlook(), before)
 
-    def test_a_command_removes_it_when_no_precheck_has_run_for_ninety_minutes(self):
-        self.silence(89)
-        self.command()
-        self.assertIsNotNone(self.outlook())
-        self.silence(2)
-        self.command()
+    def test_a_command_writes_the_new_answer_with_the_time_of_the_last_precheck(self):
+        self.queue(1)
+        before = self.make_old()
+        self.state_py("hold", REPO, "1", "--for", "1h")
+        self.assertIsNone(self.work())
+        self.assertEqual(self.outlook()["written_at"], before["written_at"])
+
+    def test_a_command_works_on_with_a_broken_file_and_leaves_none(self):
+        with open(self.path(), "w", encoding="utf-8") as f:
+            f.write('{"written')
+        self.state_py("hold", REPO, "1", "--for", "1h")
         self.assertIsNone(self.outlook())
 
 

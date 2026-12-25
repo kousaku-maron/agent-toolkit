@@ -13,16 +13,12 @@ import contextlib
 import dataclasses
 import datetime
 import os
-import time
 
 import crazy_diamond
 import pr_stack
 import verifier_questions
 import verifier_triage
 
-# The precheck writes at least one of these on every run, and a run keeps the next precheck away for an hour at most.
-SIGNS_OF_LIFE = ("heads", "pending", "processing")
-DEAD_AFTER_SECONDS = 90 * 60
 # A hold ends with no record changing, and what it held is work from then on. The default precheck writes again every
 # minute, so outlook.json calls a hold over this long before its end.
 HOLD_ENDS_SOON = datetime.timedelta(minutes=2)
@@ -59,16 +55,6 @@ def unrouted_events(state):
     pending = (crazy_diamond.read_json(state.pending) or {}).get("events", [])
     claimed = (crazy_diamond.read_json(state.processing) or {}).get("events", [])
     return [*pending, *(e for e in claimed if not e.get("routed"))]
-
-
-def is_alive(state):
-    """False when no precheck has run for so long that the state files say nothing about what comes next."""
-    def written(path):
-        try:
-            return os.path.getmtime(path)
-        except FileNotFoundError:
-            return 0
-    return time.time() - max(written(getattr(state, name)) for name in SIGNS_OF_LIFE) < DEAD_AFTER_SECONDS
 
 
 @dataclasses.dataclass(frozen=True)
@@ -219,14 +205,10 @@ def report(cfg, state, now):
     }
 
 
-def _write(cfg, state):
-    """Writes outlook.json from the state files as they are. Call it under state.lock. When no precheck runs any more, it
-    removes the file instead: a command must not make old records look new."""
-    if not is_alive(state):
-        crazy_diamond.remove(state.outlook)
-        return
+def _write(cfg, state, written_at=None):
+    """Writes outlook.json from the state files as they are. Call it under state.lock."""
     now = crazy_diamond.utcnow()  # before anything is read: what is saved later is newer than written_at
-    crazy_diamond.write_json(state.outlook, {"written_at": now.isoformat(), **report(cfg, state, now)})
+    crazy_diamond.write_json(state.outlook, {"written_at": written_at or now.isoformat(), **report(cfg, state, now)})
 
 
 def create(cfg, state):
@@ -242,7 +224,7 @@ def withdraw(state):
 
 
 def renew(cfg, state):
-    """For a precheck that changes no record: they are as complete as they were when the file was written, if it is there."""
+    """For a precheck that an agent's run keeps from its work: the records are as complete as the file was, if it is there."""
     with crazy_diamond.locked(state):
         if os.path.exists(state.outlook):
             _write(cfg, state)
@@ -251,13 +233,17 @@ def renew(cfg, state):
 @contextlib.contextmanager
 def recording(home, state):
     """Holds state.lock, as crazy_diamond.locked does, while a command changes a record that outlook.json is made from. A
-    file that was there comes back at the end, also after an exception, but not when the config cannot be read."""
+    file that was there comes back at the end, also after an exception, but not when the config cannot be read. It keeps
+    its written_at: a command says nothing about whether the precheck still runs."""
     with crazy_diamond.locked(state):
-        was_there = os.path.exists(state.outlook)
+        try:
+            written_at = (crazy_diamond.read_json(state.outlook) or {}).get("written_at")
+        except ValueError:
+            written_at = None
         crazy_diamond.remove(state.outlook)
         try:
             yield
         finally:
-            if was_there:
+            if written_at:
                 with contextlib.suppress(crazy_diamond.ConfigError):
-                    _write(crazy_diamond.load_config(home), state)
+                    _write(crazy_diamond.load_config(home), state, written_at)

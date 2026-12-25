@@ -783,7 +783,7 @@ def main(argv):
     agent, rest = crazy_diamond.agent_arg(rest)
     if rest:
         return crazy_diamond.usage_exit("usage: precheck.py [--home DIR] [--agent ID]")
-    cfg, state = None, crazy_diamond.State(os.path.join(home, crazy_diamond.DEFAULT_STATE_DIR))
+    state = crazy_diamond.State(os.path.join(home, crazy_diamond.DEFAULT_STATE_DIR))
     try:
         try:
             cfg = crazy_diamond.load_config(home)
@@ -793,8 +793,6 @@ def main(argv):
         code = run(cfg, state, home, agent=agent)
     except Stop as e:
         record_stop(state, e)
-        if cfg:
-            outlook.renew(cfg, state)
         line = f"stopped ({e.code} {e.kind}): {e.message}"
         print(line)
         print(line, file=sys.stderr)

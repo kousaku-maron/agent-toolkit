@@ -27,8 +27,8 @@ STOPS = {VERIFIED: "verified at this head", SKIPPED: "never verified at this hea
 CHECKS_APPEAR = datetime.timedelta(seconds=10)
 # A second and later try of the same head waits this long for each worker that ended without a result.
 RETRY_AFTER = datetime.timedelta(minutes=30)
-# As long as crazy-diamond itself takes to call its own records dead: a run of its agent keeps its precheck away for an
-# hour at most.
+# written_at is from the last precheck of crazy-diamond, which runs every minute by default. A run of its agent keeps the
+# precheck away for an hour at most.
 STALE_AFTER = datetime.timedelta(minutes=90)
 # A crash or a restart of crazy-diamond heals at its next precheck, or when the run of its agent ends.
 TELL_AFTER = datetime.timedelta(minutes=30)

@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sys
+import time
 import unittest
 
 AUTOMATIONS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -82,6 +83,7 @@ class BothBots(unittest.TestCase):
         self.moody.verify(1, findings=[moody.make_finding()])
         self.assertEqual(self.moody_tick(), [])
         self.assertIn("crazy-diamond has not looked at its verification yet", self.moody.waiting(2))
+        time.sleep(2)  # written_at has whole seconds, and moody-blues leaves one more
         self.assertEqual(self.crazy_tick(), [1])
         self.assertEqual(self.moody_tick(), [])
         self.assertIn("crazy-diamond is on it: a worker runs on it", self.moody.waiting(2))
