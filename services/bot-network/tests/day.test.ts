@@ -30,7 +30,8 @@ const idle = await startRelay({ after }, { persist: true });
 const damaged = await startRelay({ after }, { vars: { REQUESTS_PER_PAIR_HOUR: "1000", REQUESTS_PER_POOL_HOUR: "1000" } });
 const troubled = await startRelay({ after });
 const ignored = await startRelay({ after });
-const hoarded = await startRelay({ after });
+const hoarded = await startRelay({ after }, { vars: { PURGE_SECONDS: "86400" } });
+const putOff = await startRelay({ after }, { vars: { PURGE_SECONDS: "86400" } });
 const busy = await startRelay({ after });
 
 test("a run with nothing to do writes no row and reads next to none, also when the object starts cold", async (t) => {
@@ -238,30 +239,37 @@ test("a day at the pool's limit fits the free plan when every webhook fails and 
   assert.ok(usage.rowsRead < 5_000_000, `${usage.rowsRead} rows read`);
 });
 
-// The most rows that any day in these tests writes: just before a nudge, each bot takes what waits, and does nothing with it.
-test("a day at the pool's limit fits the free plan when every webhook fails and each bot reads often but never answers or confirms", async (t) => {
-  const bots = await Promise.all(Array.from({ length: 30 }, () => addWebhookBot(t, hoarded, 500)));
-  let calls = 0;
-  const askAndRead = async (minute: number) => {
-    if (minute % (HOUR / MINUTE / REQUESTS_PER_HOUR) === 0) {
-      const [asker, next] = [bots[(minute / 2) % 30]?.bot, bots[(minute / 2 + 1) % 30]?.bot];
-      assert.ok(asker && next);
-      await asker.send(next);
-      calls += 1;
-    }
-    for (const [index, { bot }] of bots.entries()) {
-      if ((minute + index) % 14 !== 0) continue;
-      for (let more = true; more; calls += 1) ({ more } = await bot.read());
-    }
-  };
-  await runDay(hoarded, askAndRead);
-  calls = 0;
-  const usage = await runDay(hoarded, askAndRead);
-  t.diagnostic(`${calls} calls from outside, ${usage.rowsRead} rows read, ${usage.rowsWritten} rows written`);
-  assert.deepEqual(usage.invocations, { tick: MINUTES_PER_DAY, call: calls });
-  assert.ok(usage.rowsWritten < 100_000, `${usage.rowsWritten} rows written`);
-  assert.ok(usage.rowsRead < 5_000_000, `${usage.rowsRead} rows read`);
-});
+for (const { name, headers, readEvery, relay } of [
+  // Each bot uses up all nudges and then all deliveries, which writes the most rows of all the days tried.
+  { name: "every webhook fails and each bot reads every 200 minutes but never answers or confirms", headers: {}, readEvery: 200, relay: hoarded },
+  { name: "every webhook asks to wait an hour and nobody reads", headers: { "Retry-After": "3600" }, readEvery: Infinity, relay: putOff },
+]) {
+  test(`a day at the pool's limit fits the free plan when ${name}`, async (t) => {
+    const bots = await Promise.all(Array.from({ length: 30 }, () => addWebhookBot(t, relay, 500)));
+    for (const { orca } of bots) orca.headers = headers;
+    let calls = 0;
+    const askAndRead = async (minute: number) => {
+      if (minute % (HOUR / MINUTE / REQUESTS_PER_HOUR) === 0) {
+        const [asker, next] = [bots[(minute / 2) % 30]?.bot, bots[(minute / 2 + 1) % 30]?.bot];
+        assert.ok(asker && next);
+        await asker.send(next);
+        calls += 1;
+      }
+      for (const [index, { bot }] of bots.entries()) {
+        if ((minute + index + 1) % readEvery !== 0) continue;
+        for (let more = true; more; calls += 1) ({ more } = await bot.read());
+      }
+    };
+    // Texts are deleted after a day here, so the fourth day is like every later one: as many messages end as start.
+    for (let day = 1; day < 4; day += 1) await runDay(relay, askAndRead);
+    calls = 0;
+    const usage = await runDay(relay, askAndRead);
+    t.diagnostic(`${calls} calls from outside, ${usage.rowsRead} rows read, ${usage.rowsWritten} rows written`);
+    assert.deepEqual(usage.invocations, { tick: MINUTES_PER_DAY, call: calls });
+    assert.ok(usage.rowsWritten < 90_000, `${usage.rowsWritten} rows written`);
+    assert.ok(usage.rowsRead < 5_000_000, `${usage.rowsRead} rows read`);
+  });
+}
 
 test("a day at the pool's limit, with every request answered, fits the free plan", async (t) => {
   const bots = await Promise.all([1, 2, 3].map(() => addWebhookBot(t, busy)));

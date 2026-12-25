@@ -128,9 +128,13 @@ export function listBots(sql: SqlStorage): BotStatus[] {
   };
   return sql
     .exec<Row>(
-      `SELECT name, service, disabled, json_extract(wake, '$.mode') AS mode, last_wake_result, last_wake_at, last_accepted_at,
+      `WITH lent AS (
+         SELECT recipient FROM messages WHERE kind = 'request' AND purge_at IS NULL AND text IS NOT NULL AND state = 'leased'
+         UNION ALL SELECT recipient FROM messages WHERE due_at IS NOT NULL AND kind <> 'request' AND state = 'leased'
+       )
+       SELECT name, service, disabled, json_extract(wake, '$.mode') AS mode, last_wake_result, last_wake_at, last_accepted_at,
          (SELECT COUNT(*) FROM messages WHERE state = 'unread' AND recipient = name) AS unread,
-         (SELECT COUNT(*) FROM messages WHERE state = 'leased' AND recipient = name) AS leased, about
+         (SELECT COUNT(*) FROM lent WHERE recipient = name) AS leased, about
        FROM bots ORDER BY name`,
     )
     .toArray()

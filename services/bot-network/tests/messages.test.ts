@@ -5,6 +5,7 @@ import { addPair, DAY, FakeMuse, HOUR, MINUTE, SECOND, SHARED_BY_MANY_TESTS, sta
 
 const relay = await startRelay({ after }, { vars: SHARED_BY_MANY_TESTS });
 const strict = await startRelay({ after }, { vars: { REQUESTS_PER_PAIR_HOUR: "1", LEASE_SECONDS: "60" } });
+const brief = await startRelay({ after }, { vars: { EXPIRY_SECONDS: "1200" } });
 
 test("the same request_key sends once, and other content with it is refused", async (t) => {
   const { orcaBot, museBot } = await addPair(t, relay);
@@ -383,6 +384,51 @@ test("a receipt counts only for the replies and notices that this bot was given"
   await relay.advance(15 * MINUTE);
   assert.deepEqual((await orcaBot.read()).messages.map(({ kind }) => kind), ["reply"]);
   assert.equal((await orcaBot.refused("read", { message_id, receipt: "x" })).code, "invalid_arguments");
+});
+
+test("a receipt neither closes a request nor takes away a reply that was never handed out", async (t) => {
+  const { orcaBot, museBot } = await addPair(t, relay);
+  const { message_id } = await museBot.send(orcaBot);
+  await orcaBot.read();
+  assert.deepEqual((await orcaBot.read(message_id)).messages, []);
+  assert.equal((await orcaBot.readRequest(message_id)).request.state, "leased");
+  const answer = await orcaBot.reply(message_id);
+  assert.deepEqual((await museBot.read(answer.message_id)).messages.map(({ kind }) => kind), ["reply"]);
+});
+
+test("a receipt with spaces after its commas counts for each message in it", async (t) => {
+  const { orcaBot, museBot } = await addPair(t, relay);
+  for (const { message_id } of [await museBot.send(orcaBot), await museBot.send(orcaBot)]) await orcaBot.reply(message_id);
+  const { messages, receipt } = await museBot.read();
+  assert.equal(messages.length, 2);
+  await museBot.read(receipt?.replace(",", ", "));
+  assert.equal((await relay.status(museBot)).leased, 0);
+});
+
+test("a request that expires before its next wake-up is closed on time", async (t) => {
+  const { orcaBot, museBot } = await addPair(t, brief);
+  await museBot.createSignalUrl(900);
+  // The nudge of one comes 5 minutes before the end, and that of the other would come 10 minutes after it.
+  await orcaBot.send(museBot);
+  await museBot.send(orcaBot);
+  await brief.advance(15 * MINUTE);
+  await brief.advance(5 * MINUTE);
+  for (const bot of [orcaBot, museBot]) {
+    const outcomes = (await bot.read()).messages.map((message) => message.kind === "notice" && message.outcome);
+    assert.deepEqual(outcomes, ["expired"]);
+  }
+});
+
+test("a reply that was handed out when its text is deleted is no longer lent", async (t) => {
+  const { orcaBot, museBot } = await addPair(t, relay);
+  const { message_id } = await museBot.send(orcaBot);
+  await orcaBot.reply(message_id);
+  await relay.advance(7 * DAY - MINUTE);
+  await relay.advance(0);
+  assert.equal((await museBot.read()).messages.length, 1);
+  await relay.advance(2 * MINUTE);
+  assert.equal((await relay.status(museBot)).leased, 0);
+  assert.deepEqual((await museBot.read()).messages, []);
 });
 
 test("text keeps line breaks and tabs, and other control characters are refused with what to do", async (t) => {

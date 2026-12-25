@@ -10,7 +10,7 @@ import { ADD_SERVICE, INDEXES, TABLES } from "../src/schema.ts";
 function queriesIn(file: string): string[] {
   const source = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
   const constants = new Map([...source.matchAll(/^const (\w+) =\s+(["`])([^"`]*)\2;/gm)].map(([, name, , value]) => [name, value]));
-  return [...source.matchAll(/(["`])((?:SELECT|INSERT|UPDATE|DELETE)\s[^"`]*)\1/g)].map(([, , sql = ""]) =>
+  return [...source.matchAll(/(["`])((?:WITH|SELECT|INSERT|UPDATE|DELETE)\s[^"`]*)\1/g)].map(([, , sql = ""]) =>
     sql.replaceAll(/\$\{(\w+)\}/g, (_, name: string) => {
       const value = constants.get(name);
       assert.ok(value, `${file} has no constant ${name}`);
@@ -25,9 +25,10 @@ test("no query reads the whole messages table, or sorts what it finds there", ()
   database.exec(ADD_SERVICE);
   const queries = ["ledger.ts", "registry.ts"].flatMap(queriesIn).filter((sql) => sql.includes("messages"));
   assert.ok(queries.length > 15, `found only ${queries.length} queries`);
+  // The index open_requests holds only the open requests.
   for (const sql of queries) {
     const plan = database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(({ detail }) => String(detail));
-    assert.deepEqual(plan.filter((step) => /^SCAN messages|TEMP B-TREE/.test(step)), [], sql);
+    assert.deepEqual(plan.filter((step) => /^SCAN messages(?! USING INDEX open_requests)|TEMP B-TREE/.test(step)), [], sql);
   }
 });
 

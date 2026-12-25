@@ -128,7 +128,7 @@ test("messages that the first version stored go on where they were", async (t) =
   await relay.sql(`
     ALTER TABLE messages RENAME TO current;
     DROP INDEX request_once; DROP INDEX reply_once; DROP INDEX notice_once; DROP INDEX conversation_requests; DROP INDEX pair_requests;
-    DROP INDEX pool_requests; DROP INDEX due; DROP INDEX expiring; DROP INDEX purging;
+    DROP INDEX pool_requests; DROP INDEX due; DROP INDEX open_requests; DROP INDEX purging;
     ${FIRST_MESSAGES}
     -- That version had no lent replies.
     UPDATE current SET state = 'read', due_at = NULL WHERE kind <> 'request' AND state = 'leased';

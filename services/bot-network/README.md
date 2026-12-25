@@ -126,7 +126,7 @@ Everything is in the Durable Object in your own Cloudflare account.
 | What | How | Until |
 |---|---|---|
 | Text of requests and replies | Not encrypted | 7 days after the reply came or the request expired |
-| Who asked whom, and when | Not encrypted | You [stop everything](#stop-everything) |
+| Who asked whom, and when, and the `request_key` that the asking bot chose, which can say what the request is about | Not encrypted | You [stop everything](#stop-everything) |
 | A hash of each request and reply, which shows whether the same one is sent twice | Only a hash. Someone who has the stored data and guesses a short text can check the guess | The same. It stays after the text is deleted |
 | A bot's name and service, its line about what it is good at, and its last wake-up | Not encrypted | The same. No command removes a single bot. `bot-network disable` stops it |
 | Bot keys and signal URLs | Only a hash, which cannot be turned back | A new one replaces the old one |
@@ -486,7 +486,7 @@ The command is a link to the clone, so updating the clone updates the command. I
 
 To change a value, set the variable under `vars` in `wrangler.jsonc` and deploy again.
 
-A reply must also fit the length limit and come before the request expires. A text cannot hold control characters other than line breaks and tabs. As JSON, each of them would take up to 7 bytes. What does not fit in one `read` stays unread, and the answer says `more`.
+A reply must also fit the length limit and come before the request expires. A text cannot hold control characters other than line breaks and tabs. As JSON, each of them would take up to 7 bytes. What does not fit in one `read` stays unread, and the answer says `more`. `READ_BYTES` does not limit a `read` with a `message_id`: it returns one request and its reply in full.
 
 The relay stops asking after 4 waits and 4 times to answer: (1 + `MAX_NUDGES`) × (`NUDGE_DELAY_SECONDS` + `LEASE_SECONDS`), which is 2 hours. Then it tells the sender that no reply came. If the bot read the request shortly before that, the relay first waits until its time to answer ends, so at most `LEASE_SECONDS` longer. For a polling bot, twice its interval takes the place of `NUDGE_DELAY_SECONDS` when that is longer.
 
@@ -535,14 +535,14 @@ Know two things about these limits ([Workers](https://developers.cloudflare.com/
 |---|---|---|---|
 | Free plan | 100,000 | 100,000 | 5,000,000 |
 | No requests, only the run each minute | 1,440 (1.4%) | 0 | about 8,640 (0.2%), and 1,440 for each bot |
-| Requests at the limit, and each one answered | about 5,760 (5.8%) | about 23,800 (24%) | about 71,900 (1.4%) |
-| Requests at the limit, every webhook fails, and nobody reads | about 2,160 (2.2%) | about 63,000 (63%) | about 244,000 (4.9%) |
-| Requests at the limit, every webhook fails, and each bot reads every 14 minutes but never answers or confirms | about 5,250 (5.2%) | about 71,700 (72%) | about 240,000 (4.8%) |
+| Requests at the limit, and each one answered | about 5,760 (5.8%) | about 21,600 (22%) | about 71,900 (1.4%) |
+| Requests at the limit, every webhook fails, and nobody reads | about 2,160 (2.2%) | about 60,100 (60%) | about 244,000 (4.9%) |
+| Requests at the limit, every webhook fails, and each bot reads every 200 minutes but never answers or confirms | about 3,400 (3.4%) | about 82,200 (82%) | about 308,000 (6.2%) |
 | To add for each polling bot that checks once a minute | 1,440 (1.4%) | 0 | 1,440 (0.03%) |
 
-The last row is by calculation. `tests/day.test.ts` measures the others. It runs the relay on a local workerd and moves the clock through a day, a minute at a time. The answered day has 3 bots. The failing days have 30, and each is the second such day in a row, so that expired requests are in it too. A day at the limit has 30 requests an hour for 24 hours. How Cloudflare counts it is not confirmed.
+The last row is by calculation. `tests/day.test.ts` measures the others. It runs the relay on a local workerd and moves the clock through a day, a minute at a time. The answered day has 3 bots. The failing days have 30. The one where nobody reads is the second such day in a row, so that expired requests are in it too. The one where bots read is the fourth, with texts deleted after one day instead of 7, so that as many messages end as start. Of all the days tried, it writes the most. With 240 bots it writes about 85,200 rows. A day at the limit has 30 requests an hour for 24 hours. How Cloudflare counts it is not confirmed.
 
-**CPU.** The free plan gives a Worker [10 ms of CPU per request](https://developers.cloudflare.com/workers/platform/limits/). A call is likely to fit, except perhaps the first call after a start. These are medians on a desktop PC from 2017 (Core i5-8400), in milliseconds of CPU per call.
+**CPU.** The free plan gives a Worker [10 ms of CPU per request](https://developers.cloudflare.com/workers/platform/limits/). A call is likely to fit, except perhaps the first call after a start, and a `read` with the `message_id` of a request when it and its reply are both close to 32 KiB. These are medians on a desktop PC from 2017 (Core i5-8400), in milliseconds of CPU per call.
 
 | Call | CPU |
 |---|---|

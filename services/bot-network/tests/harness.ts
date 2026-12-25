@@ -342,11 +342,12 @@ export class FakeOrca {
   readonly wakes: Wake[] = [];
   readonly #server = createServer(async (request, response) => {
     const wake = { path: request.url ?? "", headers: request.headers, body: await text(request), response };
-    if (!this.manual) response.writeHead(this.status, { "Content-Type": "application/json" }).end('{"callId":"call_x","status":"queued"}');
+    if (!this.manual) response.writeHead(this.status, { "Content-Type": "application/json", ...this.headers }).end('{"callId":"call_x","status":"queued"}');
     this.wakes.push(wake);
   });
   manual = false;
   status = 200;
+  headers: Record<string, string> = {};
 
   static async start(scope: Scope): Promise<FakeOrca> {
     const orca = new FakeOrca();

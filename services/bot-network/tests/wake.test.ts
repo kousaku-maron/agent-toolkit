@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { after, test } from "node:test";
-import { addPair, DAY, FakeOrca, MINUTE, randomToken, SECOND, SHARED_BY_MANY_TESTS, startRelay, until, type Bot } from "./harness.ts";
+import { addPair, DAY, FakeOrca, HOUR, MINUTE, randomToken, SECOND, SHARED_BY_MANY_TESTS, startRelay, until, type Bot } from "./harness.ts";
 
 const relay = await startRelay({ after }, { vars: SHARED_BY_MANY_TESTS });
 const busy = await startRelay({ after }, { vars: { REQUESTS_PER_POOL_HOUR: "1000", REQUESTS_PER_PAIR_HOUR: "1000" } });
@@ -302,6 +302,22 @@ test("a reply whose receiver was down for hours is announced once a day until it
   await relay.advance(DAY);
   await relay.quiet();
   assert.deepEqual(orca.wakes, []);
+});
+
+test("a request that waits unread does not stop the daily wake for an older reply", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  const { message_id } = await orcaBot.send(museBot);
+  await museBot.reply(message_id);
+  await museBot.send(orcaBot);
+  for (let nudge = 0; nudge < 4; nudge += 1) await relay.advance(15 * MINUTE);
+  await relay.quiet();
+  orca.wakes.length = 0;
+  await relay.advance(23 * HOUR);
+  await relay.quiet();
+  assert.equal(orca.wakes.length, 0);
+  await relay.advance(HOUR);
+  await relay.quiet();
+  assert.equal(orca.wakes.length, 1);
 });
 
 test("two replies that wait for days share one wake a day, and the older one still comes when only the newer one is confirmed", async (t) => {

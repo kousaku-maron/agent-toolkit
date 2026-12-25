@@ -236,7 +236,7 @@ function checkPairLimit({ sql, now, limits }: Ledger, a: string, b: string): voi
 const READABLE = `state = 'unread' AND recipient = ? AND (expires_at IS NULL OR expires_at > ?)`;
 
 function readInbox({ sql, now, limits }: Ledger, bot: string, receipt: string | null): InboxResult {
-  if (receipt !== null) confirm(sql, bot, receipt.split(",", limits.messagesPerRead));
+  if (receipt !== null) confirm(sql, bot, receipt.split(/,\s*/, limits.messagesPerRead));
   const rows = sql
     .exec<InboxRow>(
       `SELECT seq, id, kind, conversation_id, sender, in_reply_to, text, outcome, deliveries, expires_at, created_at
@@ -389,14 +389,15 @@ function messageNotFound(): RelayError {
 /**
  * Applies what has run out, at most `limit` messages of each kind. The rest waits for the next run. The
  * order matters: expiry beats a lease. Each step moves the time it acted on into the future or removes it.
- * A request that has run out and still has a due_at within the next RETRY_MS is one that a run could not close.
+ * A request that has run out and still has a due_at within the next RETRY_MS is one that a run could not close. One
+ * from an earlier version can look the same, and then closes up to RETRY_MS late.
  * Each message has a transaction of its own, so one that fails neither stops nor undoes the others.
  */
 export function sweep(ledger: Ledger, limit: number): void {
   const { sql, now } = ledger;
   const expired = sql
     .exec<SweptRequest>(
-      `SELECT ${SWEPT_COLUMNS} FROM messages WHERE kind = 'request' AND state IN ('unread', 'leased') AND expires_at <= ?
+      `SELECT ${SWEPT_COLUMNS} FROM messages WHERE kind = 'request' AND purge_at IS NULL AND text IS NOT NULL AND state IN ('unread', 'leased') AND expires_at <= ?
          AND (due_at IS NULL OR due_at NOT BETWEEN ? AND ?) ORDER BY expires_at LIMIT ?`,
       now,
       now + 1,
@@ -458,8 +459,10 @@ function expire(ledger: Ledger, request: SweptRequest): void {
  * `due_at` is the end of a lease, or the time to wake the recipient of an unread message again. A wake that
  * already waits serves as this one. It uses up a nudge like any other, or a receiver that keeps failing would
  * have its messages put off all day. Only a longer wait, which the receiver or the hourly limit asked for, is free.
- * However long such waits are, the sender of a request hears of no answer by the time that four unread waits and
- * four leases take together, or at the end of a lease that began before that.
+ * However long such waits are, nudges end after the time that four unread waits and four leases take together. A
+ * lease that began before that still runs to its end. Then the sender of a request hears of no answer, and a reply
+ * or a notice goes on with one wake a day. Without this end, a receiver that keeps asking for an hour would have
+ * all its replies put off each hour until their texts are deleted.
  */
 function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): void {
   const { sql, now, limits } = ledger;
@@ -470,12 +473,12 @@ function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): vo
     sql.exec("UPDATE messages SET state = 'read', due_at = NULL WHERE id = ?", message.id);
     return;
   }
-  const tellBy = message.kind === "request" ? message.created_at + (1 + limits.maxNudges) * (delay + limits.leaseMs) : Infinity;
-  if (!spent && now < tellBy && (freeWait || message.nudges < limits.maxNudges)) {
+  const nudgeUntil = message.created_at + (1 + limits.maxNudges) * (delay + limits.leaseMs);
+  if (!spent && now < nudgeUntil && (freeWait || message.nudges < limits.maxNudges)) {
     sql.exec(
       "UPDATE messages SET state = 'unread', nudges = nudges + ?, due_at = ? WHERE id = ?",
       freeWait ? 0 : 1,
-      Math.min(Math.max(now, waitingUntil) + delay, tellBy, message.expires_at ?? Infinity),
+      Math.min(Math.max(now, waitingUntil) + delay, nudgeUntil, message.expires_at ?? Infinity),
       message.id,
     );
     ledger.wake(message.recipient);
