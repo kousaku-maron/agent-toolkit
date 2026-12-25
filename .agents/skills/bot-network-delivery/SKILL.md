@@ -26,7 +26,7 @@ description: bot-network の中継が、依頼を黙って消さないか、1つ
 | `NoLateAnswer` | No reply is taken after `expires_at`, also before cron has written the expiry down |
 | `ClosedIsTold` | The relay closes a request only together with a reply or an `expired` notice |
 | `HandedAtMost` | A request is handed out at most once more than there are nudges, and a reply or a notice at most twice |
-| `ToldInTime` | The sender of an open request has a `no_answer` notice by `tellBy` in `onDue`, or at the end of a lease that began before it |
+| `ToldInTime` | The sender of an open request has a `no_answer` notice by `nudgeUntil` in `onDue`, or at the end of a lease that began before it |
 | `RequestEnds` | Every request ends as `answered` or `expired` |
 | `SenderLearns` | The sender's bot receives the reply or the `expired` notice through `read` without arguments |
 
@@ -47,7 +47,7 @@ Unless the table says otherwise, a config has a lease, a nudge delay, and a day 
 | `SweepThrows` | The sweep of one message throws |
 | `Told` | An expiry of 6 steps, so that a request outlives its nudges. Bots also read when nothing woke them, and a receiver asks for waits of up to 3 steps, twice. `SenderLearns` is not checked, because such a wait is as long as the purge here |
 | `NoKeyCheck`, `NoReplyCheck`, `NoExpiryCheck`, `StoredExpiryCheck`, `SilentExpiry` | `Base` with one rule of the code removed, to prove that the model notices |
-| `ReadHandsOutEnded`, `NoCap`, `NoTellBy` | `Told` with one rule removed |
+| `ReadHandsOutEnded`, `NoCap`, `NudgesGoOn` | `Told` with one rule removed |
 | `NoReceipt`, `ThrowCloses` | `LostRead` and `SweepThrows` with one rule removed |
 
 The largest, `TwoCrossed`, has 3,528,677 states and takes about 6 minutes. All configs together take about 20 minutes on a busy machine.

@@ -30,7 +30,7 @@ CONSTANTS
     ExpiryTells,    \* expire
     CronEndsLease,  \* READABLE: a lease that has ended waits for the sweep
     Caps,           \* mostDeliveries
-    TellBy,         \* tellBy in onDue
+    NudgesEnd,      \* nudgeUntil in onDue
     Receipts,       \* readInbox lends a reply until confirm. FALSE: it is read as soon as it is handed out
     ThrowKeepsOpen  \* attempt puts the message off. FALSE: it closes the message
 
@@ -68,8 +68,8 @@ RanOut(r) == Open(<<r, "req">>) /\ Req(r).end <= now
 New(end) == [st |-> "unread", due |-> now + NudgeDelay, nud |-> 0, del |-> 0, end |-> end]
 \* mostDeliveries
 Most(m) == IF m[2] = "req" THEN 1 + MaxNudges ELSE 2
-\* tellBy in onDue: created_at of a request is Expiry before its end
-TellTime(r) == Req(r).end - Expiry + (1 + MaxNudges) * (NudgeDelay + Lease)
+\* nudgeUntil in onDue. The end of an open message is Expiry or Purge after its created_at.
+NudgeUntil(m) == msg[m].end - (IF m[2] = "req" THEN Expiry ELSE Purge) + (1 + MaxNudges) * (NudgeDelay + Lease)
 \* The order in which the relay writes the messages for one sender, as seq. TwoCrossed has two senders.
 Rank(m) == CASE m[2] = "no_answer" -> 1 [] m[2] = "expired" -> 2 [] OTHER -> 3
 Newer(m) == \E n \in Ids : n[2] # "req" /\ Rcpt(n) = Rcpt(m) /\ msg[n].st = "unread" /\ Rank(n) > Rank(m)
@@ -166,13 +166,13 @@ SweepDue(m) ==
         waits == IF wst[Rcpt(m)] = "waiting" THEN Max(now, wdue[Rcpt(m)]) ELSE now
         free == waits > now + NudgeDelay
         spent == Caps /\ msg[m].del >= Most(m)
-        tellBy == IF req /\ TellBy THEN TellTime(m[1]) ELSE Never
-        next == Min(waits + NudgeDelay, Min(tellBy, IF req THEN msg[m].end ELSE Never))
+        until == IF NudgesEnd THEN NudgeUntil(m) ELSE Never
+        next == Min(waits + NudgeDelay, Min(until, IF req THEN msg[m].end ELSE Never))
     IN
     /\ Due(m)
     /\ IF spent /\ ~req
        THEN msg' = [msg EXCEPT ![m] = [@ EXCEPT !.st = "read", !.due = Never]] /\ UNCHANGED <<wst, att, wdue>>
-       ELSE IF ~spent /\ now < tellBy /\ (free \/ msg[m].nud < MaxNudges)
+       ELSE IF ~spent /\ now < until /\ (free \/ msg[m].nud < MaxNudges)
        THEN /\ msg' = [msg EXCEPT ![m] = [@ EXCEPT !.st = "unread", !.nud = IF free THEN @ ELSE @ + 1, !.due = next]]
             /\ Wake(Rcpt(m))
        ELSE IF ~req
@@ -297,9 +297,9 @@ ClosedIsTold == \A r \in Reqs :
 
 \* No message is handed out more often than mostDeliveries allows.
 HandedAtMost == \A m \in Ids : msg[m].del <= Most(m)
-\* The sender of a request that stays open hears of no answer by TellTime, or at the end of a lease that began before it.
+\* The sender of a request that stays open hears of no answer by NudgeUntil, or at the end of a lease that began before it.
 ToldInTime == \A r \in Reqs :
-    Prompt /\ Open(<<r, "req">>) /\ now > TellTime(r) + Lease => msg[<<r, "no_answer">>].st # "none"
+    Prompt /\ Open(<<r, "req">>) /\ now > NudgeUntil(<<r, "req">>) + Lease => msg[<<r, "no_answer">>].st # "none"
 
 \* Every request ends, answered or expired.
 RequestEnds == \A r \in Reqs : rows[r] > 0 ~> Req(r).st \in {"answered", "expired"}
