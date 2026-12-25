@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""A fake `orca` for the tests, first on PATH. It knows `orca bot item show <number> --json [--after <event id>]` only, and
-prints 50 events a call, oldest first, with the cursor of the rest, as Orca does.
+"""A fake `orca` for the tests, first on PATH. It knows two commands. `orca bot item show <number> --json
+[--after <event id>]` prints 50 events a call, oldest first, with the cursor of the rest, as Orca does. `orca orchestration
+worker-show --dispatch <id> --json` prints the worker.
 
     FAKE_ORCA=orca.json orca bot item show 7 --json
 
-The file, when there is one, holds "items" ({"7": {"item": {...}, "events": [...]}}, in the shape Orca prints them) and
+The file, when there is one, holds "items" ({"7": {"item": {...}, "events": [...]}}, in the shape Orca prints them),
+"workers" ({"ctx_1": {"state": "ready", "stage": "input_accepted", "liveness": "live"}}; an id it lacks was never known), and
 "fail" ({"exit", "stdout"?, "stderr"?}, returned for every call). Each call is appended to <file>.log. A call while
 someone holds $FAKE_ORCA_LOCK fails: the precheck waits for that lock.
 """
@@ -32,6 +34,14 @@ def main(argv):
         sys.stdout.write(fx["fail"].get("stdout", ""))
         sys.stderr.write(fx["fail"].get("stderr", ""))
         return fx["fail"]["exit"]
+    if argv[:3] == ["orchestration", "worker-show", "--dispatch"] and argv[4:] == ["--json"]:
+        worker = fx.get("workers", {}).get(argv[3])
+        if worker is None:
+            print(json.dumps({"ok": False, "error": {"code": "dispatch_not_found",
+                                                     "message": f"Worker Dispatch {argv[3]} was not found."}}))
+            return 1
+        print(json.dumps({"ok": True, "result": {"dispatchId": argv[3], **worker}}))
+        return 0
     if argv[:3] != ["bot", "item", "show"] or argv[4:5] != ["--json"] or argv[5:6] not in ([], ["--after"]):
         print(f"fake orca: unsupported {argv}", file=sys.stderr)
         return 2

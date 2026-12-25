@@ -17,6 +17,9 @@ worker, it publishes the verification-triage on that commit (standing_triage.py)
 A PR that is held (state.py hold) or whose head or base moved within quiet_minutes wakes nobody: its changes
 stay unrecorded and fire on the first run after it settles. A hold that has run out becomes a hold_expired event.
 
+It asks Orca about the workers that workers.json says run (worker_runs.py). The PR of a worker that ended without its
+report handled is queued again, and after too many of them it goes to the owner as a worker_lost event.
+
 Exit codes: 0 wrote pending.json; 1 nothing to do, busy, or baseline recorded; 2 usage; 10 config;
 11 gh auth; 12 GitHub API or gh failure. A stop (10 and up) is printed as `stopped (<code> <kind>): <message>`
 and written to <state>/stop.json.
@@ -29,8 +32,10 @@ import sys
 import time
 
 import crazy_diamond
+import outlook
 import standing_triage
 import verifier_triage
+import worker_runs
 
 BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
@@ -39,7 +44,7 @@ STOP_CODES = {"config": 10, "auth": 11, "api": 12}
 
 AUTHOR = "author { __typename login }"
 PR_FIELDS = f"""
-      number url title isDraft mergeable headRefName headRefOid baseRefName baseRef {{ target {{ oid }} }}
+      number url title isDraft isCrossRepository mergeable headRefName headRefOid baseRefName baseRef {{ target {{ oid }} }}
       repository {{ nameWithOwner }}
       labels(first: 20) {{ nodes {{ name }} }}
       commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state
@@ -90,8 +95,81 @@ def track_heads(prev_heads, prs, now):
         entry = {"head_sha": pr.head_sha, "base_ref": pr.base_ref, "base_sha": pr.base_sha}
         prev = prev_heads.get(pr.key) or {}
         same = all(prev.get(k) == v for k, v in entry.items())
-        heads[pr.key] = dict(entry, moved_at=prev["moved_at"] if same else now.isoformat())
+        heads[pr.key] = dict(entry, moved_at=prev["moved_at"] if same else now.isoformat(),
+                             head_ref=None if pr.is_fork else pr.head_ref)
     return heads
+
+
+def add_due(cfg, prs, heads, prev_heads, waiting, rounds_prs, now):
+    """Puts on each heads.json entry what outlook.py cannot see in the other files: whether the PR is excluded, and what
+    may start a worker later. waiting is the PRs whose change starts a worker as soon as the PR is still."""
+    for pr in prs:
+        entry, why = heads[pr.key], None
+        excluded = crazy_diamond.is_excluded(cfg, pr)
+        rounds = (rounds_prs.get(pr.key) or {}).get("rounds") or {}
+        prev = prev_heads.get(pr.key) or {}
+        prev_due = prev.get("due")
+        # On UNKNOWN GitHub is still working out whether the conflict is there.
+        if pr.key in waiting or (pr.mergeable == "UNKNOWN" and not excluded and prev_due
+                                 and prev_due["why"] == outlook.QUIET):
+            why = outlook.QUIET
+        elif (pr.ci_running and not excluded
+              and cfg.actions["ci_failed"] not in (crazy_diamond.IGNORE, crazy_diamond.NOTIFY)
+              and crazy_diamond.bucket_count(rounds, "ci_failed") < cfg.round_limits.ci_failed):
+            why = outlook.CI
+        same = prev_due and prev_due["why"] == why and prev["head_sha"] == entry["head_sha"]
+        entry.update(excluded=excluded,
+                     due=why and {"why": why, "since": prev_due["since"] if same else now.isoformat()})
+
+
+def queue_again(record, why, now):
+    """The record of a lost worker, back in its place in the queue."""
+    kept = {k: v for k, v in record.items()
+            if k not in ("run", "started_at", "asked_at", "silent_since", "ended_at", "start_head_sha")}
+    return dict(kept, state=crazy_diamond.QUEUED, dispatch=None, queued_at=now.isoformat(),
+                lost=[*record.get("lost", []), {"dispatch": record["dispatch"], "at": now.isoformat(), "why": why}])
+
+
+def check_workers(cfg, workers, rounds_prs, answers, now):
+    """Puts the PR of each lost worker back in the queue, in workers and rounds_prs."""
+    for key, record in workers.items():
+        if record["state"] != crazy_diamond.RUNNING:
+            continue
+        workers[key], why = worker_runs.check(record, answers, now)
+        if why is None:
+            continue
+        workers[key] = queue_again(record, why, now)
+        # As after `state.py done` without a head: reconcile_rounds_for_pr counts the round if the worker pushed.
+        rounds_prs[key] = crazy_diamond.record_worker_completion(
+            rounds_prs.get(key), record.get("start_head_sha"), None,
+            crazy_diamond.record_buckets(cfg.round_limits, record))
+        print(f"queued again: {key}: {why}")
+
+
+def limited_in_queue(cfg, workers, prs, rounds_prs):
+    """The limit_reached events of queued PRs that reached the total limit after their changes were routed, which plan
+    never sees again. The record keeps its place until the limit is reset. Notes each in rounds_prs as told. As in plan,
+    suggestions alone tell nobody."""
+    events = []
+    for pr in prs:
+        record, entry = workers.get(pr.key), rounds_prs[pr.key]
+        if (not record or record["state"] != crazy_diamond.QUEUED or record.get("lost")
+                or "total" in entry["limit_notified"] or not outlook.round_limit(cfg, entry)):
+            continue
+        if all(e["kind"] == "verifier" and not e["detail"]["blocking"] for e in record["events"]):
+            continue
+        entry["limit_notified"]["total"] = pr.head_sha
+        events.append(event(pr, "limit_reached", crazy_diamond.NOTIFY, f"total:{pr.head_sha}", {
+            "bucket": "total", "count": crazy_diamond.bucket_count(entry["rounds"], "total"),
+            "limit": cfg.round_limits.total, "head_sha": pr.head_sha,
+            "blocked_kinds": sorted({e["kind"] for e in record["events"]})}))
+    return events
+
+
+def worker_lost_event(key, record):
+    return {"key": f"{key}:worker_lost:{record['lost'][-1]['at']}", "kind": "worker_lost",
+            "action": crazy_diamond.NOTIFY, "pr": record["events"][0]["pr"],
+            "detail": {"lost": record["lost"], "kinds": sorted({e["kind"] for e in record["events"]})}}
 
 
 def expired_holds(holds, now):
@@ -449,12 +527,10 @@ def age(path):
 
 
 def busy(state):
-    """True while a run holds processing.json or is about to claim pending.json; drops a stale processing.json."""
+    """True while a run holds processing.json or is about to claim pending.json."""
     processing = age(state.processing)
-    if processing is not None:
-        if processing < BUSY_PROCESSING_SECONDS:
-            return True
-        crazy_diamond.remove(state.processing)
+    if processing is not None and processing < BUSY_PROCESSING_SECONDS:
+        return True
     pending = age(state.pending)
     return pending is not None and pending < BUSY_PENDING_SECONDS
 
@@ -469,6 +545,9 @@ def run(cfg, state, home, agent=None):
     except crazy_diamond.ConfigError as e:
         raise Stop("config", str(e)) from None
     now = crazy_diamond.utcnow()
+    running_records = [r for r in (crazy_diamond.read_json(state.workers, {}) or {}).values()
+                       if r["state"] == crazy_diamond.RUNNING]
+    answers = worker_runs.ask_orca(running_records, now)
     query, q, aliases = search_query(cfg)
     try:
         data = crazy_diamond.graphql(query, {"q": q}, repo_aliases=aliases)
@@ -499,27 +578,29 @@ def run(cfg, state, home, agent=None):
                 )[0]
                 for pr in prs
             }
-        blocked = {pr.key for pr in prs if crazy_diamond.blocked(cfg, pr.key, pr.head_ref, heads[pr.key], holds, now)}
-        events, new_seen, new_notified, leftovers = plan(
-            cfg,
-            data["viewer"]["login"],
-            seen.get("prs") or {},
-            prs,
-            blocked,
-            round_limits=cfg.round_limits,
-            rounds_prs=reconciled_snapshot,
-            verifier_artifacts=verifier_artifacts,
-        )
+        reasons = {pr.key: crazy_diamond.blocked(cfg, pr.key, pr.head_ref, heads[pr.key], holds, now) for pr in prs}
+
+        def plan_without(blocked):
+            return plan(cfg, data["viewer"]["login"], seen.get("prs") or {}, prs, blocked, round_limits=cfg.round_limits,
+                        rounds_prs=reconciled_snapshot, verifier_artifacts=verifier_artifacts)
+
+        blocked = {key for key, reason in reasons.items() if reason}
+        events, new_seen, new_notified, leftovers = plan_without(blocked)
+        once_still, *_ = plan_without({key for key in blocked if reasons[key].startswith("held:")})
+        waiting = {e["pr"]["key"] for e in once_still if outlook.starts_worker(e)} & blocked
+        add_due(cfg, prs, heads, prev_heads, waiting, reconciled_snapshot, now)
         add_replies(cfg.replies, events)
         confirm_missing(cfg, seen.get("prs") or {}, new_seen)
     except crazy_diamond.GhError as e:
         raise Stop(e.kind, e.message) from None
-    heads = {**prev_heads, **heads}  # a PR the search missed that is still open keeps its entry
+    # A PR the search missed that is still open keeps its entry, but no precheck turns a change on it into an event.
+    heads = {**{key: dict(head, excluded=True, due=None) for key, head in prev_heads.items()}, **heads}
     events += expired_holds(holds, now)
 
     with crazy_diamond.locked(state):
         raw_workers = crazy_diamond.read_json(state.workers, {}) or {}
         rounds_prs = (crazy_diamond.read_json(state.rounds) or {}).get("prs") or {}
+        check_workers(cfg, raw_workers, rounds_prs, answers, now)
         reconciled_prs = dict(rounds_prs)
         reconcile_actions = {}
         for pr in prs:
@@ -542,9 +623,12 @@ def run(cfg, state, home, agent=None):
                     notified[bucket] = head_sha
                 else:
                     dropped_limit_events.add((pr_key, bucket))
+        may_tell = [pr for pr in prs if pr.key not in blocked and not heads[pr.key]["excluded"]]
+        events += limited_in_queue(cfg, raw_workers, may_tell, reconciled_prs)
         reconciled_prs = {k: v for k, v in reconciled_prs.items() if k in new_seen}
         crazy_diamond.write_json(state.rounds, {"prs": reconciled_prs})
         workers = crazy_diamond.live_workers(raw_workers, new_seen)
+        crazy_diamond.write_json(state.workers, workers)
         record_leftovers(cfg, state, verifier_artifacts, prs, leftovers, reconciled_prs)
 
     if dropped_limit_events:
@@ -556,7 +640,13 @@ def run(cfg, state, home, agent=None):
             )
         ]
 
-    stale = (crazy_diamond.read_json(state.pending) or {}).get("events", [])
+    # Also those of a run that died between its claim and its last route
+    stale = outlook.unrouted_events(state)
+    # A new change gives the PR new tries, with the events of the lost workers.
+    with_new = {e["pr"]["key"] for e in [*events, *stale] if outlook.starts_worker(e)}
+    given_up = {key: worker_lost_event(key, r) for key, r in workers.items()
+                if key not in with_new and outlook.given_up(cfg, r, reconciled_prs.get(key))}
+    events += given_up.values()
     keys = {e["key"] for e in events}
 
     def keep_stale(ev):
@@ -571,14 +661,11 @@ def run(cfg, state, home, agent=None):
 
     events = [e for e in stale if keep_stale(e)] + events
 
-    running = sum(1 for r in workers.values() if r.get("state") == crazy_diamond.RUNNING)
-    queued = {k: r for k, r in workers.items() if r.get("state") == crazy_diamond.QUEUED}
-    ready = [
-        k for k, r in queued.items()
-        if not crazy_diamond.blocked(cfg, k, r["head_ref"], heads.get(k), holds, now)
-        and crazy_diamond.bucket_count((reconciled_prs.get(k) or {}).get("rounds") or {}, "total")
-        < cfg.round_limits.total
-    ]
+    queued = {k: r for k, r in workers.items() if r["state"] == crazy_diamond.QUEUED}
+    board = outlook.Outlook(
+        cfg=cfg, workers=workers, heads=heads, seen=new_seen, holds=holds, rounds=reconciled_prs, events=events,
+        triage=triage_entries, now=now)
+    running, ready = board.running(), [key for key, blocker in board.queue() if blocker is None]
     startable = min(len(ready), max(0, cfg.max_parallel_workers - running))
     seen = dict(seen, prs=new_seen)
     # heads.json first: a crash before seen.json must not leave state.py next gating on an older moved_at
@@ -586,6 +673,7 @@ def run(cfg, state, home, agent=None):
     if not events and not startable:
         crazy_diamond.write_json(state.seen, seen)
         crazy_diamond.remove(state.pending)
+        crazy_diamond.remove(state.processing)
         publish_standing(cfg, state, prs, new_seen)
         print("nothing to do")
         return 1
@@ -612,6 +700,12 @@ def run(cfg, state, home, agent=None):
                                    "workers": {"running": running, "queued": len(queued),
                                                "max": cfg.max_parallel_workers, "startable": startable}})
     crazy_diamond.write_json(state.seen, seen)  # after pending.json: a crash in between repeats events, never loses them
+    crazy_diamond.remove(state.processing)
+    if given_up:
+        with crazy_diamond.locked(state):
+            kept = crazy_diamond.read_json(state.workers, {})
+            crazy_diamond.write_json(state.workers, {k: r for k, r in kept.items()
+                                                     if not (k in given_up and r == workers[k])})
     publish_standing(cfg, state, prs, new_seen)
     print(f"pending: {len(events)} events, {startable} queued to start -> {state.pending}")
     return 0

@@ -23,7 +23,8 @@ from crazy_diamond import (
     safe_path_part,
 )
 
-DISPOSITIONS = ("fixed", NEEDS_HUMAN, "wontfix", "false_positive", FOLLOW_UP, NOT_TRIAGED)
+FIXED = "fixed"
+DISPOSITIONS = (FIXED, NEEDS_HUMAN, "wontfix", "false_positive", FOLLOW_UP, NOT_TRIAGED)
 ACTORS = ("worker", "owner", PRECHECK)
 REQUIRED_KEYS = (
     "schema_version",

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Model-checks CrazyDiamond.tla with TLC under each config in configs/, one
-# rule at a time where a rule breaks, and compares every verdict with
-# expected.tsv. Exit 0: every verdict is the expected one. Exit 1: a verdict
-# changed, or TLC failed. Each broken rule prints its path as the TLC action
-# names, in order.
+# Model-checks CrazyDiamondStack.tla (configs/Stack*.cfg) and CrazyDiamond.tla
+# (the others) with TLC under each config in configs/, one rule at a time where
+# a rule breaks, and compares every verdict with expected.tsv. Exit 0: every
+# verdict is the expected one. Exit 1: a verdict changed, or TLC failed. Each
+# broken rule prints its path as the TLC action names, in order.
 #
 #   check.sh [CONFIG ...]    (default: every config, such as Base or NoLock)
 #
@@ -67,9 +67,10 @@ rules() {
 # tlc NAME CFG INVARIANTS PROPERTY: runs TLC once; prints the verdict line
 # "holds", "breaks RULE", or "error", and leaves the output in $WORK/NAME.out
 tlc() {
-  local name="$1" cfg="$2" invariants="$3" property="$4" dir="$WORK/$1"
+  local name="$1" cfg="$2" invariants="$3" property="$4" dir="$WORK/$1" module=CrazyDiamond
+  case "$name" in Stack*) module=CrazyDiamondStack ;; esac
   mkdir -p "$dir"
-  cp "$SKILL_DIR/CrazyDiamond.tla" "$dir/"
+  cp "$SKILL_DIR/$module.tla" "$dir/"
   sed -e '/^INVARIANTS/,$d' -e '/^PROPERTIES/,$d' "$cfg" > "$dir/run.cfg"
   if [[ -n "$invariants" ]]; then
     printf 'INVARIANTS\n' >> "$dir/run.cfg"
@@ -79,7 +80,7 @@ tlc() {
     printf 'PROPERTIES\n    %s\n' "$property" >> "$dir/run.cfg"
   fi
   (cd "$dir" && java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -config run.cfg -workers "${TLC_WORKERS:-auto}" \
-    -metadir "$dir/states" CrazyDiamond.tla > "$WORK/$name.out" 2>&1) || true
+    -metadir "$dir/states" "$module.tla" > "$WORK/$name.out" 2>&1) || true
   local out="$WORK/$name.out" broken
   if grep -q "No error has been found" "$out"; then
     echo holds
