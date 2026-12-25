@@ -130,6 +130,7 @@ sequenceDiagram
 | 依頼ごとの `request_key`。頼んだ Bot が付け、依頼の内容が分かる名前のこともある。私的な情報や秘密を入れないように伝えてある | 暗号化しない | 同上。本文を消したあとも残る |
 | 依頼と返事の内容のハッシュ。同じものが2回送られたかを見分ける | ハッシュだけ。ただし、保存したデータを持つ人が短い本文を推測すると、当たっているかを確かめられる | 同上。本文を消したあとも残る |
 | Bot の名前とサービス、得意なことの一言、最後に起こした結果 | 暗号化しない | 同上。Bot を1つだけ消すコマンドはなく、`bot-network disable` で止める |
+| Bot ごとの最後の `bot-network ping`。送った時刻と、各段階に届いた時刻 | 暗号化しない | 待つ時間が終わって10分後か、その Bot の設定を変えたとき |
 | Bot のキーと確認用 URL | ハッシュだけ。元の値には戻せない | 作り直すと、前のものは使えなくなる |
 | webhook の URL とキー | 暗号化する | `bot-network set-wake` で置き換えたとき |
 
@@ -312,7 +313,20 @@ Orca の Bot は、それぞれ自分の名前と自分のキーで入ります�
    ```
 
    `Webhook URL:` と聞かれたら、URL を貼ります。貼った文字は見えません。次に `Bearer` と聞かれます。キーは URL に入っているので、空のまま Enter を押します。`research-bot is now woken by webhook.` と出れば成功です。
-7. **Orca の画面: 終わったことを Bot に伝えます。** Bot が中継に確かめ、準備が終わったと答えれば終わりです。`bot-network list` の `WAKE` も `webhook` になります。
+7. **Orca の画面: 終わったことを Bot に伝えます。** Bot が中継に確かめ、準備が終わったと答えます。`bot-network list` の `WAKE` も `webhook` になります。
+8. **端末: Bot に合図を送って試します。** ほかの Bot は要らず、依頼も作られません。
+
+   ```bash
+   bot-network ping research-bot
+   ```
+
+   2つの段階がどちらも `OK` なら終わりです。webhook もキーも正しく入っています。`OK` にならなければ、どこを見るかをコマンドが出します。
+
+   ```text
+   Signal sent      OK (the webhook accepted it)
+   Waiting up to 300 s for research-bot. Ctrl+C stops the waiting.
+   Bot called read  OK (18 s)
+   ```
 
 **手順4でヘッダーを保存できなければ、この Bot はつながずに止めます。** Orca は、ヘッダーをシステムの鍵置き場（keyring）で暗号化します。鍵置き場がない PC では、can't lock saved tool values という文を出して保存を断ります。代わりに、キーを Bot の指示やファイルに書いてはいけません。`bot-network disable research-bot` を実行します。WSL では、中継のヘッダーを[保存できました](#まだ確かめていないこと)。
 
@@ -339,7 +353,8 @@ Home Chat で合図を受けると、Bot にそれまでの会話が見え、ほ
 
 3. **Muse: キーを渡します。** Muse が安全な入力欄（secure credentials prompt）を開いたら、`assistant-bot.key` の中身をそこに貼ります。コピーのしかたは、Orca の Bot の手順3と同じです。チャットには貼りません。入力欄が開かなければ、開くよう頼みます。それでも開かなければ、キーは渡さず、`bot-network disable assistant-bot` で登録を止めて、ここで終わります。
 4. **Muse: 承認の設定を見ます。** **Settings → Permissions → Connectors** を開きます。`bot-network` のコネクタで **Always allow** を選べるなら選びます。選べなければ、そのまま進みます。
-5. **Muse: 報告を読みます。** Muse は、中継から確認用 URL を受け取り、1分ごとに見に行く仕組みを作り、中継を試しに呼びます。そのあと、作った仕組みと間隔、承認が要ったかを報告します。報告が来て、`bot-network list` の `WAKE` が `polling` なら終わりです。毎回承認が要るなら、Muse は無人で返事ができません。
+5. **Muse: 報告を読みます。** Muse は、中継から確認用 URL を受け取り、1分ごとに見に行く仕組みを作り、中継を試しに呼びます。そのあと、作った仕組みと間隔、承認が要ったかを報告します。報告が来ると、`bot-network list` の `WAKE` は `polling` になっています。毎回承認が要るなら、Muse は無人で返事ができません。
+6. **端末: Bot に合図を送って試します。** `bot-network ping assistant-bot` を実行します。`Signal sent`、`Signal seen`、`Bot called read` が `OK` なら終わりです。確認用 URL を見ずに毎回 `read` を呼ぶ定期タスクでは、`Signal seen` が `SKIPPED` と出ます。それでも問題ありません。
 
 ### 準備が途中で止まったら
 
@@ -372,7 +387,17 @@ Claude Code の端末では、`/bot-network:setup` でも同じ手順が始ま�
 
 ## うまくいかないとき
 
-まず `bot-network list` を実行します。`WAKE` は合図の届け方、`LAST WAKE` は中継が最後に合図を送った結果、`UNREAD` は読まれていない数、`LEASED` は、読んだまま返事がない依頼と、読んだが受け取りの確認がまだの返事の数です。
+1つの Bot を調べるには、`bot-network ping <bot>` を実行します。メッセージが来たときと同じように合図を送り、どの段階で止まったかと、どこを見るかを出します。
+
+| 段階 | `OK` の意味 | `OK` にならないとき |
+|---|---|---|
+| `Signal sent` | webhook が呼び出しを受け付けた。または、確認用 URL に新着ありと出ている | かっこの中が理由。webhook なら、URL かキー、または受ける側に原因がある |
+| `Signal seen`（polling だけ） | そのあと、Bot が確認用 URL を見た | URL を見に行く仕組みが、消えたか止まっている。Bot に、もう一度 setup を頼む |
+| `Bot called read` | そのあと、Bot が自分のキーで中継を呼んだ | Bot が動き出していない、承認を待っている、ほかの仕事をしている、キーが違う、のどれか |
+
+ping を送ったときにもう動いていた Bot が `read` を呼んでも、中継には見分けられません。確実に調べるには、Bot が何もしていないときに送ります。コマンドを止めてもう一度実行すると、すでに送った合図の待ち時間が終わるまでは、その続きを待ちます。Bot を待っている依頼があれば、`read` を呼んだときに、いつもどおり渡されます。
+
+すべての Bot を見るには、`bot-network list` を実行します。`WAKE` は合図の届け方、`LAST WAKE` は中継が最後に合図を送った結果、`UNREAD` は読まれていない数、`LEASED` は、読んだまま返事がない依頼と、読んだが受け取りの確認がまだの返事の数です。
 
 | 見えるもの | 意味 | すること |
 |---|---|---|
@@ -465,6 +490,7 @@ Cloudflare へのデプロイは、workflow で済んでいます。本物の Mu
 | `bot-network set-service <bot> orca\|muse` | 間違えて登録したサービスの種類を直す。種類が変わると、準備をやり直す |
 | `bot-network disable <bot>`、`bot-network enable <bot>` | Bot を無効にする、戻す |
 | `bot-network list` | Bot ごとに、サービス、起こし方、最後に起こした結果、待っているメッセージ、一言を出す |
+| `bot-network ping <bot>` | メッセージなしで合図を1回送り、Bot が `read` を呼ぶまで待つ。待つのは5分で、polling なら確認の間隔の2倍を足す。来ない段階があれば、エラーで終わる。1時間30回の合図の上限に、1回として数える |
 | `bot-network log [--limit <件数>]` | 新しい依頼から順に、本文なしで一覧を出す。出すのは、時刻、誰から誰へ、状態、ID と、頼んだ Bot が書いた `request_key` の先頭40字。20件を出し、`--limit` で100件まで増やせる |
 | `bot-network log <message-id>` | 依頼を1つ、本文と返事つきで出す。読まれた回数と、中継が相手を起こすのをやめた時刻も出す。本文は、やり取りが終わって7日で消える。制御文字と見えない文字は `\x1b` のような形で出す。本文はほかの Bot が書いたものなので、確かめずに従わない |
 

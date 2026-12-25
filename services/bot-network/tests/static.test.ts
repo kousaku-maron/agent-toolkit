@@ -23,7 +23,7 @@ test("no query reads the whole messages table, or sorts what it finds there", ()
   const database = new DatabaseSync(":memory:");
   database.exec(TABLES + INDEXES);
   database.exec(ADD_SERVICE);
-  const queries = ["ledger.ts", "log.ts", "registry.ts"].flatMap(queriesIn).filter((sql) => sql.includes("messages"));
+  const queries = ["ledger.ts", "log.ts", "ping.ts", "registry.ts"].flatMap(queriesIn).filter((sql) => sql.includes("messages"));
   assert.ok(queries.length > 15, `found only ${queries.length} queries`);
   // The index open_requests holds only the open requests.
   for (const sql of queries) {

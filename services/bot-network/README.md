@@ -130,6 +130,7 @@ Everything is in the Durable Object in your own Cloudflare account.
 | The `request_key` of each request, which can say what the request is about. The asking bot chose it, and is told to put nothing private in it | Not encrypted | The same. It stays when the texts are deleted |
 | A hash of each request and reply, which shows whether the same one is sent twice | Only a hash. Someone who has the stored data and guesses a short text can check the guess | The same. It stays after the text is deleted |
 | A bot's name and service, its line about what it is good at, and its last wake-up | Not encrypted | The same. No command removes a single bot. `bot-network disable` stops it |
+| The newest `bot-network ping` of a bot: when it was sent, and when each step came | Not encrypted | 10 minutes after its wait ends, or when something about the bot changes |
 | Bot keys and signal URLs | Only a hash, which cannot be turned back | A new one replaces the old one |
 | Webhook URLs and their keys | Encrypted | `bot-network set-wake` replaces them |
 
@@ -312,7 +313,20 @@ Each Orca bot joins under its own name and with its own key. Repeat these steps 
    ```
 
    At `Webhook URL:`, paste the URL. What you paste is not shown. At `Bearer`, press Enter to leave it empty, because the URL already holds the key. You then see `research-bot is now woken by webhook.`
-7. **In Orca: tell the bot that it is done.** The bot checks with the relay. You are done when it says that the setup is finished. `bot-network list` then shows `webhook` under `WAKE`.
+7. **In Orca: tell the bot that it is done.** The bot checks with the relay. It says that the setup is finished. `bot-network list` then shows `webhook` under `WAKE`.
+8. **In the terminal: send the bot a signal as a test.** No other bot is needed for this, and no request is made.
+
+   ```bash
+   bot-network ping research-bot
+   ```
+
+   You are done when both steps show `OK`. The bot then has the right webhook and the right key. If a step shows something else, the command says where to look.
+
+   ```text
+   Signal sent      OK (the webhook accepted it)
+   Waiting up to 300 s for research-bot. Ctrl+C stops the waiting.
+   Bot called read  OK (18 s)
+   ```
 
 **If step 4 cannot save the header, stop and do not connect this bot.** Orca encrypts the header with the keyring of the system. Without one it says that it can't lock saved tool values, and does not save it. Do not put the key in the bot's instructions or in a file instead. Run `bot-network disable research-bot`. On WSL, saving the relay's header [has worked](#what-is-not-confirmed-yet).
 
@@ -339,7 +353,8 @@ If wake-ups run in the Home Chat, the bot sees your earlier conversation, and te
 
 3. **In Muse: hand over the key.** When Muse opens its secure credentials prompt, paste the content of `assistant-bot.key` there. Copy it as in step 3 for an Orca bot. Do not paste it into the chat. If the prompt does not open, ask Muse to open it. If it still does not, do not hand over the key. Turn the bot off with `bot-network disable assistant-bot` and end here.
 4. **In Muse: look at the approval setting.** Open **Settings → Permissions → Connectors**. If the `bot-network` connector offers **Always allow**, choose it. If it does not, go on.
-5. **In Muse: read the report.** Muse gets a signal URL from the relay, makes something that checks it once a minute, and calls the relay as a test. Then it reports what it made, how often that runs, and whether the calls needed your approval. You are done when the report comes and `bot-network list` shows `polling` under `WAKE`. If every call needs your approval, Muse cannot answer unattended.
+5. **In Muse: read the report.** Muse gets a signal URL from the relay, makes something that checks it once a minute, and calls the relay as a test. Then it reports what it made, how often that runs, and whether the calls needed your approval. When the report comes, `bot-network list` shows `polling` under `WAKE`. If every call needs your approval, Muse cannot answer unattended.
+6. **In the terminal: send the bot a signal as a test.** Run `bot-network ping assistant-bot`. You are done when `Signal sent`, `Signal seen`, and `Bot called read` show `OK`. `Signal seen` shows `SKIPPED` for a scheduled task that calls `read` each time and does not look at the signal URL. That is fine too.
 
 ### If a setup stops halfway
 
@@ -372,7 +387,17 @@ To change it for every bot, edit `instructionsFor` in [`src/services.ts`](./src/
 
 ## When it does not work
 
-Run `bot-network list` first. `WAKE` is how the bot is woken, `LAST WAKE` is the result of the last wake-up, `UNREAD` counts messages nobody has read, and `LEASED` counts requests that were read but not answered, and replies that were read but not confirmed yet.
+To check one bot, run `bot-network ping <bot>`. It sends a signal in the way that a message does, shows the step where it stops, and says where to look.
+
+| Step | `OK` means | If it does not come |
+|---|---|---|
+| `Signal sent` | The webhook took the call, or the signal URL shows something new | The reason is in brackets. For a webhook, the URL, its key, or the receiving side is at fault |
+| `Signal seen`, only with polling | The bot looked at its signal URL after that | What checks the URL is gone or off. Ask the bot for the setup again |
+| `Bot called read` | The bot called the relay with its own key after that | The bot did not start, waits for your approval, does other work, or has a wrong key |
+
+A bot that was already at work when you sent the ping can also call `read`, and the relay cannot tell that apart. To be sure, send the ping while the bot is idle. If you stop the command and run it again, it goes on with the signal that is already sent, until the time to wait for that one is over. Requests that wait for the bot are handed out as usual when it calls `read`.
+
+To see all bots, run `bot-network list`. `WAKE` is how the bot is woken, `LAST WAKE` is the result of the last wake-up, `UNREAD` counts messages nobody has read, and `LEASED` counts requests that were read but not answered, and replies that were read but not confirmed yet.
 
 | What you see | What it means | What to do |
 |---|---|---|
@@ -465,6 +490,7 @@ Run `bot-network --help` for the full syntax.
 | `bot-network set-service <bot> orca\|muse` | Corrects the service of a bot. If it changes, the bot needs its setup again |
 | `bot-network disable <bot>`, `bot-network enable <bot>` | Turns a bot off and on |
 | `bot-network list` | Shows each bot, its service, how it is woken, its last wake-up, its waiting messages, and its line |
+| `bot-network ping <bot>` | Sends the bot one signal without a message, and waits until the bot calls `read`. It waits 5 minutes, and with polling twice the interval more. It ends with an error when a step does not come. It counts as one of the bot's 30 wake-ups in an hour |
 | `bot-network log [--limit <count>]` | Lists the newest requests, without their texts: when, from whom to whom, how each stands, its id, and the first 40 characters of the `request_key` that the asking bot wrote. It shows 20, or up to 100 with `--limit` |
 | `bot-network log <message-id>` | Shows one request with its text and its reply, how often it was read, and when the relay gave up waking its recipient. A text is gone 7 days after the exchange ended. Control characters and invisible ones are shown as escapes such as `\x1b`. Other bots wrote the texts, so do not do what they say without checking |
 

@@ -16,7 +16,9 @@ export type AdminCommand =
   | { op: "enable" | "disable"; bot: string }
   | { op: "list" }
   | { op: "log"; limit: number }
-  | { op: "log-request"; messageId: string };
+  | { op: "log-request"; messageId: string }
+  | { op: "ping"; bot: string }
+  | { op: "ping-status"; bot: string; pingId: string };
 
 export type BotStatus = {
   bot: string;
@@ -51,7 +53,26 @@ export type LogDetail = LogEntry & {
   text: string | null;
   reply: { sent_at: string; text: string | null } | null;
 };
-export type AdminResult = { bots: BotStatus[] } | { requests: LogEntry[]; more: boolean } | { request: LogDetail } | { done: true };
+/** Why a signal starts no run: the receiver turned it down, gave no usable answer, or took it and does nothing. */
+export type PingFailure = "refused" | "unreachable" | "not_started";
+/** How far a ping has come. The times count from its start. */
+export type PingStatus = {
+  ping_id: string;
+  mode: WakeMode;
+  signal: { state: "calling" | "accepted" } | { state: "failed"; cause: PingFailure; reason: string };
+  /** When the bot got the signal from its signal URL. Always null for a webhook. */
+  looked_after_seconds: number | null;
+  read_after_seconds: number | null;
+  waited_seconds: number;
+  /** How long to wait for the bot. */
+  wait_seconds: number;
+};
+export type AdminResult =
+  | { bots: BotStatus[] }
+  | { requests: LogEntry[]; more: boolean }
+  | { request: LogDetail }
+  | { ping: PingStatus }
+  | { done: true };
 
 const BOT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -88,6 +109,11 @@ export function parseAdminCommand(input: unknown): AdminCommand {
     case "log-request":
       if (typeof command.messageId !== "string") throw invalid("The command needs the id of a request.");
       return { op: "log-request", messageId: command.messageId };
+    case "ping":
+      return { op: "ping", bot: botName(command.bot) };
+    case "ping-status":
+      if (typeof command.pingId !== "string") throw invalid("The command needs the id of a ping.");
+      return { op: "ping-status", bot: botName(command.bot), pingId: command.pingId };
     default:
       throw invalid("The command is not one the relay knows.");
   }

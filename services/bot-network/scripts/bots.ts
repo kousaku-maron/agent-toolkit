@@ -5,8 +5,9 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
+import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import type { AdminCommand, AdminResult, BotStatus, LogEntry } from "../src/admin.ts";
+import type { AdminCommand, AdminResult, BotStatus, LogEntry, PingFailure, PingStatus } from "../src/admin.ts";
 import { isServiceName, SERVICE_NAMES, type ServiceName } from "../src/services.ts";
 import { printableKey, quoted, shortened } from "./printable.ts";
 import { parseWebhookInput } from "./webhook-input.ts";
@@ -35,6 +36,9 @@ const HELP = `Manages the bots of bot-network, the relay between AI bots. Its fi
   bot-network list
       Show every bot, how it is woken, how its last wake went, and what it has not read. "not set" means that the
       setup of the bot is not finished.
+  bot-network ping <bot>
+      Send the bot a signal as a message would, without a message, and wait until the bot calls read. Shows how far it
+      came, and fails when a step does not happen. It counts as one of the bot's wakes in an hour.
   bot-network log [--limit <count>]
       Show the newest requests, 20 unless you say otherwise and at most 100: when, from whom to whom, how it stands, and
       the key that the asking bot wrote for it. It does not show the text of a request or a reply.
@@ -52,6 +56,11 @@ const CONFIG = join(DIR, "config.json");
 const ADMIN_KEY = join(DIR, "admin.key");
 const ENCRYPTION_KEY = join(DIR, "encryption.key");
 const BOT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const FAILED_SIGNAL_HELP: Record<PingFailure, string> = {
+  refused: "The webhook's URL or key is not right. Copy the URL again where the webhook was made, and enter it with bot-network set-wake.",
+  unreachable: "The webhook gave no usable answer. Check that its service is up, wait a minute, and run the command again.",
+  not_started: "The webhook works, but it started nothing. Check that its automation is turned on, and run the command again.",
+};
 const DEFAULT_LOG_LIMIT = 20;
 const SHOWN_KEY_LENGTH = 40;
 /** Used when the output is not a terminal. A pager such as less wraps lines too. */
@@ -98,6 +107,8 @@ async function main(argv: string[]): Promise<void> {
     case "list":
       only(rest, 0);
       return list();
+    case "ping":
+      return ping(botName(only(rest, 1)[0]));
     case "log":
       return log(rest);
     default:
@@ -178,6 +189,58 @@ async function list(): Promise<void> {
     bot.about,
   ]);
   printTable([["BOT", "SERVICE", "ENABLED", "WAKE", "LAST WAKE", "UNREAD", "LEASED", "ABOUT"], ...rows]);
+}
+
+async function ping(bot: string): Promise<void> {
+  let status = await callPing({ op: "ping", bot });
+  const check = async (seconds: number) => {
+    await sleep(seconds * 1000);
+    status = await callPing({ op: "ping-status", bot, pingId: status.ping_id });
+  };
+  const joined = status.waited_seconds > 0;
+  const left = status.wait_seconds - status.waited_seconds;
+  const next = joined ? " If you have changed something since that signal, run the command again. It then sends a new one." : "";
+  if (joined) print(`An earlier ping sent its signal ${status.waited_seconds} s ago and still waits. This one goes on with it.`);
+
+  while (status.signal.state === "calling") await check(1);
+  const { mode, signal, wait_seconds } = status;
+  if (signal.state === "failed") {
+    printStep("Signal sent", `FAILED (${signal.reason})`);
+    throw new CliError(FAILED_SIGNAL_HELP[signal.cause]);
+  }
+  printStep("Signal sent", mode === "webhook" ? "OK (the webhook accepted it)" : "OK (the signal URL shows it)");
+  print(`Waiting up to ${left} s for ${bot}. Ctrl+C stops the waiting.`);
+
+  // About 100 calls for a wait of the usual length, out of the 100,000 that the free plan has for a day.
+  const pause = Math.min(Math.max(wait_seconds / 100, 3), 30);
+  const waits = () => status.read_after_seconds === null && status.waited_seconds < wait_seconds;
+  if (mode === "polling") {
+    while (status.looked_after_seconds === null && waits()) await check(pause);
+    if (status.looked_after_seconds !== null) printStep("Signal seen", `OK (${status.looked_after_seconds} s)`);
+    else if (status.read_after_seconds !== null) printStep("Signal seen", "SKIPPED (the bot reads without a look at its signal URL)");
+    else {
+      printStep("Signal seen", `NO (${wait_seconds} s)`);
+      throw new CliError(`${bot} has not looked at its signal URL. Ask it in its chat: "Do the setup of bot-network." It then looks for what checks the URL, and makes it again if it is gone.${next}`);
+    }
+  }
+  while (waits()) await check(pause);
+  if (status.read_after_seconds === null) {
+    printStep("Bot called read", `NO (${wait_seconds} s)`);
+    throw new CliError(
+      `${bot} got the signal but has not called read. Open the chat where its wake-ups run and see where it stopped. It may wait for your approval or do other work, or its connector may have a wrong key.${next}`,
+    );
+  }
+  printStep("Bot called read", `OK (${status.read_after_seconds} s)`);
+}
+
+async function callPing(command: Extract<AdminCommand, { op: "ping" | "ping-status" }>): Promise<PingStatus> {
+  const result = await callRelay(command);
+  if (!("ping" in result)) throw new CliError("The relay's answer holds no ping.");
+  return result.ping;
+}
+
+function printStep(step: string, result: string): void {
+  print(`${step.padEnd(17)}${result}`);
 }
 
 async function log(rest: string[]): Promise<void> {

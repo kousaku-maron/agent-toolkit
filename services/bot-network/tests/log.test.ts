@@ -81,8 +81,10 @@ test("a bot's key opens neither the list nor one request", async (t) => {
 test("control characters from a bot reach the terminal only as escapes", async (t) => {
   const { orcaBot, museBot } = await addPair(t, relay);
   const attack = "\x1b]0;owned\x07\x1b[2J\x9b31m\r\u202egnp.exe\nState         answered: done";
-  const { message_id } = await museBot.send(orcaBot, { text: attack, key: `k\n\x1b[31m\u202e${"x".repeat(100)}` });
-  await orcaBot.reply(message_id, attack);
+  const { message_id } = await museBot.send(orcaBot, { key: `k\n\x1b[31m\u202e${"x".repeat(100)}` });
+  await orcaBot.reply(message_id);
+  // The relay refuses such a text now. The first version stored it.
+  await relay.sql(`UPDATE messages SET text = '${attack}' WHERE '${message_id}' IN (id, in_reply_to)`);
   const list = await relay.owner.bots(["log"]);
   const one = await relay.owner.bots(["log", message_id]);
   for (const output of [list, one]) assert.doesNotMatch(output, /[^\n\P{Cc}]|\p{Cf}/u);

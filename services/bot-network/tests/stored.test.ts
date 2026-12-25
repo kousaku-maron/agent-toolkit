@@ -73,6 +73,7 @@ CREATE INDEX purging ON messages (purge_at) WHERE purge_at IS NOT NULL;
 test("bots that the first version stored keep their key, their wake and their messages, and get their service", async (t) => {
   const { orca, muse, orcaBot, museBot } = await addPair(t, relay);
   await relay.sql(`
+    DROP TABLE pings;
     DROP INDEX bots_without_service;
     ALTER TABLE bots RENAME TO current;
     ALTER TABLE current DROP COLUMN service;
@@ -95,6 +96,8 @@ test("bots that the first version stored keep their key, their wake and their me
   assert.equal((await orca.nextWake()).headers.authorization, `Bearer ${orca.bearer}`);
   await relay.restart();
   assert.equal((await orcaBot.read()).messages[0]?.kind, "reply");
+  await relay.admin({ op: "ping", bot: orcaBot.name });
+  await orca.nextWake();
 });
 
 test("a bot that the first version adds while the relay is back on it gets its service at the next start", async () => {
