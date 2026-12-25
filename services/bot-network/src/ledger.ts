@@ -224,11 +224,11 @@ function checkPairLimit({ sql, now, limits }: Ledger, a: string, b: string): voi
 }
 
 /**
- * What a bot can read now, given the bot and the time twice. A lease that has just ended counts before a cron
- * run has written that down. The first condition is the `inbox` index's own, so that a read stops at its limit.
+ * What a bot can read now, given the bot and the time. A lease that has ended waits for the next cron run, which
+ * counts it: a bot that reads often would otherwise take the request again each time before it is counted, and the
+ * sender would never hear that no answer came. The first condition is the `waiting` index's own.
  */
-const READABLE = `state IN ('unread', 'leased') AND recipient = ? AND (state = 'unread' OR due_at <= ?)
-         AND (expires_at IS NULL OR expires_at > ?)`;
+const READABLE = `state IN ('unread', 'leased') AND state = 'unread' AND recipient = ? AND (expires_at IS NULL OR expires_at > ?)`;
 
 function readInbox({ sql, now, limits }: Ledger, bot: string): InboxResult {
   const rows = sql
@@ -238,7 +238,6 @@ function readInbox({ sql, now, limits }: Ledger, bot: string): InboxResult {
        WHERE ${READABLE}
        ORDER BY seq LIMIT ?`,
       bot,
-      now,
       now,
       limits.messagesPerRead + 1,
     )
@@ -496,7 +495,7 @@ function waitingWakes(sql: SqlStorage): Map<string, number> {
 
 /** Whether `read` would hand the bot anything now. */
 export function hasUnread(sql: SqlStorage, bot: string, now: number): boolean {
-  return sql.exec(`SELECT 1 FROM messages WHERE ${READABLE} LIMIT 1`, bot, now, now).toArray().length > 0;
+  return sql.exec(`SELECT 1 FROM messages WHERE ${READABLE} LIMIT 1`, bot, now).toArray().length > 0;
 }
 
 function isoTime(ms: number): string {

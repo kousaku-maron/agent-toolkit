@@ -75,7 +75,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS notice_once ON messages (in_reply_to, outcome)
 CREATE INDEX IF NOT EXISTS conversation_requests ON messages (conversation_id) WHERE kind = 'request';
 CREATE INDEX IF NOT EXISTS pair_requests ON messages (sender, recipient, created_at) WHERE kind = 'request';
 CREATE INDEX IF NOT EXISTS pool_requests ON messages (created_at) WHERE kind = 'request';
-CREATE INDEX IF NOT EXISTS inbox ON messages (recipient) WHERE state IN ('unread', 'leased');
+DROP INDEX IF EXISTS inbox;
+CREATE INDEX IF NOT EXISTS waiting ON messages (recipient, state) WHERE state IN ('unread', 'leased');
 CREATE INDEX IF NOT EXISTS due ON messages (due_at) WHERE due_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS expiring ON messages (expires_at) WHERE kind = 'request' AND state IN ('unread', 'leased');
 CREATE INDEX IF NOT EXISTS purging ON messages (purge_at) WHERE purge_at IS NOT NULL;
