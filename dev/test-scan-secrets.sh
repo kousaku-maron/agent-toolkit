@@ -135,7 +135,7 @@ expect found "a file .gitattributes marks -diff"
 start
 echo "* -" > .gitattributes
 echo "aws = $KEY" > k.txt
-commit
+commit 2> /dev/null # git warns about the file
 expect found "a malformed .gitattributes"
 
 start
@@ -145,7 +145,7 @@ commit
 git switch -q main
 echo main > main.txt
 commit
-git merge -q --no-commit --no-ff side > /dev/null
+git merge -q --no-commit --no-ff side > /dev/null 2>&1
 echo "aws = $KEY" > k.txt
 commit
 expect found "a key added in a merge commit"
