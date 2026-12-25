@@ -28,6 +28,7 @@ type RequestRow = {
   conversation_id: string;
   sender: string;
   recipient: string;
+  request_key: string;
   content_hash: string;
   text: string | null;
   state: RequestState;
@@ -46,7 +47,7 @@ type AnswerRow = {
   id: string;
   content_hash: string | null;
   text: string | null;
-  outcome: ReplyOutcome | NoticeReason;
+  outcome: ReplyOutcome;
   created_at: number;
 };
 
@@ -369,16 +370,16 @@ function listOthers({ sql }: Ledger, bot: string): BotsResult {
   };
 }
 
-function findRequest(sql: SqlStorage, id: string): RequestRow | undefined {
+export function findRequest(sql: SqlStorage, id: string): RequestRow | undefined {
   return sql.exec<RequestRow>("SELECT * FROM messages WHERE kind = 'request' AND id = ?", id).toArray()[0];
 }
 
 /** A request runs out at `expires_at`, also when no run of the cron trigger has written that down yet. */
-function stateAt({ state, expires_at }: RequestRow, now: number): RequestState {
+export function stateAt({ state, expires_at }: Pick<RequestRow, "state" | "expires_at">, now: number): RequestState {
   return (state === "unread" || state === "leased") && expires_at <= now ? "expired" : state;
 }
 
-function findReply(sql: SqlStorage, requestId: string): AnswerRow | undefined {
+export function findReply(sql: SqlStorage, requestId: string): AnswerRow | undefined {
   return sql.exec<AnswerRow>("SELECT * FROM messages WHERE kind = 'reply' AND in_reply_to = ?", requestId).toArray()[0];
 }
 
@@ -561,6 +562,6 @@ export function hasUnread(sql: SqlStorage, bot: string, now: number): boolean {
   return sql.exec(`SELECT 1 FROM messages WHERE ${READABLE} LIMIT 1`, bot, now).toArray().length > 0;
 }
 
-function isoTime(ms: number): string {
+export function isoTime(ms: number): string {
   return new Date(ms).toISOString();
 }

@@ -3,6 +3,7 @@ import type { AdminCommand, AdminResult, NewWake } from "./admin.ts";
 import { RelayError, UNAUTHORIZED, type Outcome } from "./errors.ts";
 import { apply, contentOf, hasUnread, sweep, type Ledger } from "./ledger.ts";
 import { readLimits, type Limits, type LimitVars } from "./limits.ts";
+import { describeRequest, listRequests } from "./log.ts";
 import {
   addBot,
   botsToWake,
@@ -118,6 +119,10 @@ export class Relay extends DurableObject<Env> {
           break;
         case "list":
           return { bots: listBots(sql) };
+        case "log":
+          return listRequests(sql, ledger.now, command.limit);
+        case "log-request":
+          return { request: describeRequest(sql, ledger.now, command.messageId) };
       }
       return { done: true };
     });

@@ -214,7 +214,7 @@ test("list also shows the answer of the first version, which knows no services",
 
 test("--help documents every command", async () => {
   const help = await owner.bots(["--help"]);
-  for (const command of ["init", "add", "set-about", "rotate-key", "set-wake", "set-service", "disable", "enable", "list"]) {
+  for (const command of ["init", "add", "set-about", "rotate-key", "set-wake", "set-service", "disable", "enable", "list", "log"]) {
     assert.match(help, new RegExp(`\\b${command}\\b`));
   }
 });

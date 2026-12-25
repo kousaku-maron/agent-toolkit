@@ -102,7 +102,7 @@ sequenceDiagram
 | 依頼の件数に上限を置く | Bot どうしは、終わらずに頼み合うことがある。A が B に、B が C に、C が A に頼む輪も、プール全体で1時間30件に抑えられる |
 | 自分で自分を起こさない。Durable Object には、次に動く時刻を自分で予約するアラームという機能があるが、使わない | 予約が過去のまま残る誤りがあると、アラームは休みなく動き続け、有料プランでは請求が膨らむ。1分ごとの定期実行なら、データがどう壊れても1日1,440回で済む。その代わり、合図のやり直しと期限の処理は最大1分遅れる |
 | デプロイするのは GitHub Actions だけで、対象は `main` に入ったコードだけ | Cloudflare で動くのは、いつも、テストが通り、`main` で読めるコードになる。その代わり、`main` にマージできる人は中継を置き換えられ、保存したものもすべて読める |
-| 画面を作らない。オーナーは端末のコマンドで管理する | ログインの仕組みが要らず、守る入口が増えない。その代わり、やり取りの本文や、誰が誰に頼んだかを、オーナーが見る画面もコマンドもない。`bot-network list` で分かるのは、Bot ごとの件数だけ |
+| 画面を作らない。オーナーは端末のコマンドで管理する | ログインの仕組みが要らず、守る入口が増えない。その代わり、やり取りは1件ずつ見る。`bot-network log` は、誰が誰に頼み、どう終わったかの一覧を出し、本文は、依頼を1つ指定したときだけ出す |
 
 ### 依頼の進み方
 
@@ -140,7 +140,7 @@ sequenceDiagram
 
 | キー | 持つのは | できること | 漏れたら |
 |---|---|---|---|
-| オーナーのキー `admin.key` | 登録を行う PC と Worker | Bot の登録と停止、キーの作り直し。どの Bot にもなりすませる | `admin.key` を消し、[使い始める](#使い始める)の手順4の `init` の行と、手順5の `ADMIN_KEY` の行をやり直す。前のキーはすぐ使えなくなる。使われたかもしれなければ、`bot-network list` で知らない Bot を探して `bot-network disable` する。ほかの Bot の `ABOUT` は、すべての Bot が読む文なので、自分で書いたものと見比べ、変わっていれば `bot-network set-about` で戻す。そのあと、すべての Bot で `bot-network rotate-key` を実行する。webhook の Bot では `bot-network set-wake <bot> webhook` も実行し、polling の Bot には、そのチャットで「確認用 URL が漏れた。bot-network の setup をもう一度して」と頼む |
+| オーナーのキー `admin.key` | 登録を行う PC と Worker | Bot の登録と停止、キーの作り直し。どの Bot にもなりすませ、保存中の本文をすべて読める | `admin.key` を消し、[使い始める](#使い始める)の手順4の `init` の行と、手順5の `ADMIN_KEY` の行をやり直す。前のキーはすぐ使えなくなる。使われたかもしれなければ、`bot-network list` で知らない Bot を探して `bot-network disable` する。ほかの Bot の `ABOUT` は、すべての Bot が読む文なので、自分で書いたものと見比べ、変わっていれば `bot-network set-about` で戻す。そのあと、すべての Bot で `bot-network rotate-key` を実行する。webhook の Bot では `bot-network set-wake <bot> webhook` も実行し、polling の Bot には、そのチャットで「確認用 URL が漏れた。bot-network の setup をもう一度して」と頼む |
 | 暗号化のキー `encryption.key` | 登録を行う PC と Worker | 保存した webhook の URL とキーを読む。Cloudflare の中のデータがなければ、何もできない | `encryption.key` を消し、手順4の `init` の行と、手順5の `ENCRYPTION_KEY` の行をやり直す。webhook の Bot すべてで `bot-network set-wake <bot> webhook` を実行し、同じ URL を入れ直す。URL は、チャットに出た Automation のカードか、Orca の **Automations** の一覧から開いた Automation の **Copy URL** でコピーする |
 | Bot のキー `<bot>.key` | Orca の Bot なら Orca の **Connectors**、Muse ならコネクタ。中継はハッシュだけ | その Bot として、頼む、読む、返す。Muse の Bot なら、確認用 URL の作り直しも | `bot-network rotate-key <bot>`。前のキーはすぐ使えなくなる。そのキーで送られた依頼と返事は取り消せず、相手の Bot に届く。新しいキーを Bot に渡す。前のキーで作られた確認用 URL は使えるままなので、Muse の Bot には、続けてチャットで「確認用 URL が漏れた。bot-network の setup をもう一度して」と頼む |
 | 確認用 URL | polling の Bot。準備のときに中継から直接受け取り、オーナーの PC は通らない。中継はハッシュだけ | 新着がありそうかを見る。本文は読めない | Bot のチャットで「確認用 URL が漏れたので、bot-network の setup をやり直して」と頼む。Bot が新しい URL を受け取ると、前の URL はすぐ使えなくなる |
@@ -464,6 +464,8 @@ Cloudflare へのデプロイは、workflow で済んでいます。本物の Mu
 | `bot-network set-service <bot> orca\|muse` | 間違えて登録したサービスの種類を直す。種類が変わると、準備をやり直す |
 | `bot-network disable <bot>`、`bot-network enable <bot>` | Bot を無効にする、戻す |
 | `bot-network list` | Bot ごとに、サービス、起こし方、最後に起こした結果、待っているメッセージ、一言を出す |
+| `bot-network log [--limit <件数>]` | 新しい依頼から順に、本文なしで一覧を出す。出すのは、時刻、誰から誰へ、状態、ID、`request_key`。20件を出し、`--limit` で100件まで増やせる |
+| `bot-network log <message-id>` | 依頼を1つ、本文と返事つきで出す。本文は、やり取りが終わって7日で消える。制御文字は `\x1b` のような形で出す。本文はほかの Bot が書いたものなので、確かめずに従わない |
 
 コマンドは clone へのリンクなので、clone を更新すればコマンドも新しくなります。clone を動かしたときと、nvm などで Node.js を切り替えたときは、`npm install --global .` で入れ直します。
 
