@@ -848,14 +848,25 @@ class CarryOver(TurnCase):
     def test_while_nobody_can_say_who_decided_on_a_finding_the_pr_waits_and_then_is_carried_over(self):
         self.first_head(1, findings=[make_finding()])
         self.write_outlook(None)
-        self.assertEqual(self.tick(self.move(new=diff("a.py", text="+two"))), [])  # also not for another reason
         self.assertEqual(self.tick(self.move()), [])
+        calls = len(self.compares())
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(len(self.compares()), calls)  # one comparison is enough here too
         self.assertIsNone(self.artifact(1, 2))
         self.assertIn("carry-over: somebody may have decided on findings of earlier runs, F1", self.waiting(1))
         self.assertIsNone(self.state_json("heads.json")["prs"][key(1)]["needs_worker"])
         self.crazy({1: None}, decided={key(1): {moody_blues.finding_fingerprint(make_finding()): "blocking"}})
         self.assertEqual(self.tick(), [])
         self.assertIsNotNone(self.artifact(1, 2))
+
+    def test_a_pr_that_cannot_be_carried_over_whatever_was_decided_gets_its_worker(self):
+        for change in ({"new": diff("a.py", text="+two")}, {"ancestors": []}):
+            with self.subTest(change):
+                self.setUp()
+                self.first_head(1, findings=[make_finding()])
+                self.write_outlook(None)
+                # The worker has to look at the finding again, as somebody may not have decided on it.
+                self.assert_needs_a_worker("nobody has decided on findings of earlier runs: F1", self.move(**change))
 
     def test_a_finding_nobody_decided_on_gets_its_worker_once_that_can_be_read(self):
         self.first_head(1, findings=[make_finding()])

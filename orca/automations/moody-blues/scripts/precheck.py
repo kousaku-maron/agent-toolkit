@@ -182,15 +182,12 @@ def take_turns(cfg, prs, seen_prs, workers, heads, crazy, now, *, carry):
         key: turns.standing(cfg, pr, seen_sha=seen_prs.get(key), record=workers.get(key),
                             seen_at=datetime.datetime.fromisoformat(heads[key]["seen_at"]), now=now)
         for key, pr in by_key.items()}
-    decided, findings_saved, undecided = {}, {}, {}
+    decided, findings_saved = {}, {}
     if isinstance(crazy, turns.CrazyDiamond):
         decided = crazy.decided
         findings_saved = {key: turns.findings_saved_at(cfg.artifacts_dir, pr) for key, pr in by_key.items()}
-    elif isinstance(crazy, turns.Unreadable):
-        undecided = {key: ids for key, pr in by_key.items() if standings[key] == turns.READY
-                     and heads[key]["needs_worker"] is None and (ids := carry_over.maybe_decided(cfg, pr))}
     board = turns.Turns(prs=by_key, standings=standings, records=workers, heads=heads, crazy=crazy,
-                        findings_saved=findings_saved, undecided=undecided, now=now)
+                        findings_saved=findings_saved, now=now)
     board.note_moves()
     compared, stop_at = 0, time.monotonic() + CARRY_OVER_SECONDS
     while carry:
@@ -198,7 +195,12 @@ def take_turns(cfg, prs, seen_prs, workers, heads, crazy, now, *, carry):
         if key is None or (compared and time.monotonic() > stop_at):
             break
         compared += 1
-        why = carry_over.carry_over(cfg, by_key[key], decided.get(key) or {}, stop_at)
+        try:
+            why = carry_over.carry_over(cfg, by_key[key], None if isinstance(crazy, turns.Unreadable)
+                                        else decided.get(key) or {}, stop_at)
+        except carry_over.MaybeDecided as e:
+            heads[key]["maybe_decided"] = e.findings
+            continue
         if why and compared > 1 and time.monotonic() > stop_at:
             break  # it got no fair share of the time, and is the first in the next run
         heads[key]["needs_worker"] = why

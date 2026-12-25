@@ -134,16 +134,15 @@ def standing(cfg, pr, *, seen_sha, record, seen_at, now, fetch_files=moody_blues
 
 @dataclasses.dataclass
 class Turns:
-    """prs, standings, records (workers.json), heads (heads.json), findings_saved (findings_saved_at), and undecided
-    are by PR key. crazy is what read_crazy_diamond returns. undecided has the findings of earlier runs that only an
-    unreadable crazy-diamond can say somebody decided on."""
+    """prs, standings, records (workers.json), heads (heads.json), and findings_saved (findings_saved_at) are by PR
+    key. crazy is what read_crazy_diamond returns. An entry of heads has maybe_decided once the PR could be carried over
+    but for these findings of earlier runs, and only an unreadable crazy-diamond could say that somebody decided on them."""
     prs: dict
     standings: dict
     records: dict
     heads: dict
     crazy: CrazyDiamond | Unreadable | None
     findings_saved: dict
-    undecided: dict
     now: datetime.datetime
 
     def __post_init__(self):
@@ -184,9 +183,9 @@ class Turns:
             unknown = f"crazy-diamond's outlook.json cannot be read: {self.crazy.why}"
             if self.below[key]:
                 return f"stacked: waits for {', '.join(sorted(self.below[key]))} below it: {unknown}"
-            if key in self.undecided:
+            if self.heads[key].get("maybe_decided"):
                 return (f"carry-over: somebody may have decided on findings of earlier runs, "
-                        f"{', '.join(self.undecided[key])}, and {unknown}")
+                        f"{', '.join(self.heads[key]['maybe_decided'])}, and {unknown}")
         for lower in sorted(self.below[key]):
             moves = self.heads[lower]["moves"]
             if moves and self.now < datetime.datetime.fromisoformat(moves["since"]) + pr_stack.WAIT_LIMIT:

@@ -61,7 +61,7 @@ If `next` prints `missing_skills` instead (`{"agent", "skills", "searched"}`), o
 If `next` prints only `outlook_unreadable` (`{"why", "since", "path"}`), moody-blues has not been able to read crazy-diamond's state for 30 minutes:
 
 1. Find or create the Orca item linked to `$PWD/state/moody-blues/outlook_unreadable.json`.
-2. Set it to `--status needs-you`. Name the `path`, the `why`, and since when. Say that PRs stacked on another PR wait until the file can be read, and that the other PRs are still verified. Ask what to do (`--ask '<one question>?' --option 'crazy-diamond runs again' --option 'Remove crazy_diamond_outlook from config/automations/moody-blues.yaml, so that moody-blues works alone'`).
+2. Set it to `--status needs-you`. Name the `path`, the `why`, and since when. Say that until the file can be read, PRs stacked on another PR wait, and so do PRs that only took in their base branch while earlier findings are open. The other PRs are still verified. Ask what to do (`--ask '<one question>?' --option 'crazy-diamond runs again' --option 'Remove crazy_diamond_outlook from config/automations/moody-blues.yaml, so that moody-blues works alone'`).
 3. Run `python3 S/state.py ack-outlook-unreadable`, and go on with `next`. The PRs that may start come after it.
 
 ## 2. When a worker reports
