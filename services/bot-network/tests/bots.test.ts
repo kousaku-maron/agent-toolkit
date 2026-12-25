@@ -196,6 +196,22 @@ test("list shows each bot's state", async () => {
   assert.match(lines.find((line) => line.startsWith("shown-new")) ?? "", /muse +yes +not set +none yet +0 +0 +is not set up$/);
 });
 
+test("list also shows the answer of the first version, which knows no services", async (t) => {
+  const old = createServer((_, response) => {
+    const bot = { bot: "stored-bot", enabled: true, last_wake: null, last_accepted_at: null, unread: 0, leased: 0, about: "is stored" };
+    response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ bots: [{ ...bot, mode: "webhook" }, { ...bot, bot: "half-bot", mode: null }] }));
+  }).listen(0, "127.0.0.1");
+  await once(old, "listening");
+  t.after(async () => {
+    old.close();
+    await owner.bots(["init", relay.url]);
+  });
+  await owner.bots(["init", `http://127.0.0.1:${(old.address() as AddressInfo).port}`]);
+  const lines = (await owner.bots(["list"])).split("\n");
+  assert.match(lines.find((line) => line.startsWith("stored-bot")) ?? "", /- +yes +webhook/);
+  assert.match(lines.find((line) => line.startsWith("half-bot")) ?? "", /- +yes +not set/);
+});
+
 test("--help documents every command", async () => {
   const help = await owner.bots(["--help"]);
   for (const command of ["init", "add", "set-about", "rotate-key", "set-wake", "set-service", "disable", "enable", "list"]) {

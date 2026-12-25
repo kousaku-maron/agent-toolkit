@@ -1,7 +1,7 @@
 import type { BotStatus } from "./admin.ts";
 import { RelayError } from "./errors.ts";
 import { hasUnread } from "./ledger.ts";
-import { ADD_SERVICE, SCHEMA } from "./schema.ts";
+import { ADD_SERVICE, FILL_SERVICE, SCHEMA } from "./schema.ts";
 import { randomToken } from "./secrets.ts";
 import type { Bot, ServiceName } from "./services.ts";
 import { MAX_ATTEMPTS, type Wake, type WakeMode } from "./wake.ts";
@@ -21,6 +21,7 @@ const CLAIM_MS = 60_000;
 export function prepareDatabase(sql: SqlStorage): void {
   sql.exec(SCHEMA);
   if (!hasService(sql)) sql.exec(ADD_SERVICE);
+  sql.exec(FILL_SERVICE);
 }
 
 /** Runs at every start, which can be once a minute, so it reads one row and not the list of columns. */
@@ -46,14 +47,14 @@ export function findSignal(sql: SqlStorage, signalHash: string): string | undefi
 }
 
 /** The bot has no wake yet. Its setup brings one, and until then it neither asks nor is asked. */
-export function addBot(sql: SqlStorage, { bot, service, about, keyHash }: { bot: string; service: ServiceName; about: string; keyHash: string }): void {
+export function addBot(sql: SqlStorage, now: number, { bot, service, about, keyHash }: { bot: string; service: ServiceName; about: string; keyHash: string }): void {
   const [existing] = sql.exec<{ key_hash: string }>("SELECT key_hash FROM bots WHERE name = ?", bot).toArray();
   if (existing === undefined) {
     sql.exec("INSERT INTO bots (name, service, about, key_hash, wake) VALUES (?, ?, ?, ?, 'null')", bot, service, about, keyHash);
   } else if (existing.key_hash === keyHash) {
     // The same key means the same command again: its first answer was lost on the way.
     setAbout(sql, bot, about);
-    setService(sql, bot, service);
+    setService(sql, now, bot, service);
   } else {
     throw new RelayError(
       "bot_exists",
@@ -67,9 +68,18 @@ export function setAbout(sql: SqlStorage, bot: string, about: string): void {
   sql.exec("UPDATE bots SET about = ? WHERE name = ?", about, bot);
 }
 
-export function setService(sql: SqlStorage, bot: string, service: ServiceName): void {
+/** Another service cannot use the wake of the one before, so the setup of the bot starts anew. Its messages wait for that. */
+export function setService(sql: SqlStorage, now: number, bot: string, service: ServiceName): void {
   checkBot(sql, bot);
-  sql.exec("UPDATE bots SET service = ? WHERE name = ?", service, bot);
+  const changed = sql
+    .exec(
+      "UPDATE bots SET service = ?, wake = 'null', signal_hash = NULL, signal_version = NULL WHERE name = ? AND service <> ? RETURNING 1",
+      service,
+      bot,
+      service,
+    )
+    .toArray();
+  if (changed.length > 0) dropWake(sql, bot, now);
 }
 
 export function rotateKey(sql: SqlStorage, bot: string, keyHash: string): void {
@@ -142,10 +152,11 @@ export function listBots(sql: SqlStorage): BotStatus[] {
  * Records that `bot` must be woken, and returns whether it can be done now. A wake that waits for its next
  * attempt covers this one too. One whose call is under way does not: the bot may have looked before the new
  * message came. The new wake then waits for that call to end, so a bot never gets two calls at once.
+ * A bot whose setup is not finished cannot be woken. The end of its setup asks for the wake.
  */
 export function requestWake(sql: SqlStorage, bot: string, now: number): boolean {
   const [pending] = sql
-    .exec<{ wake_state: string | null; wake_due_at: number | null }>("SELECT wake_state, wake_due_at FROM bots WHERE name = ? AND disabled = 0", bot)
+    .exec<{ wake_state: string | null; wake_due_at: number | null }>("SELECT wake_state, wake_due_at FROM bots WHERE name = ? AND disabled = 0 AND wake <> 'null'", bot)
     .toArray();
   if (pending === undefined || pending.wake_state === "waiting") return false;
   const dueAt = Math.max(now, pending.wake_due_at ?? now);
@@ -175,7 +186,7 @@ export function claimWake(sql: SqlStorage, bot: string, now: number, wakesPerHou
     )
     .toArray();
   if (row === undefined) return null;
-  if (row.disabled === 1 || !hasUnread(sql, bot, now)) {
+  if (row.disabled === 1 || row.wake === "null" || !hasUnread(sql, bot, now)) {
     if (row.wake_attempts > 0) endWake(sql, bot, now, "not retried: already read");
     else clearWake(sql, bot);
     return null;

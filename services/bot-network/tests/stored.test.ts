@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { addPair, startRelay } from "./harness.ts";
+import { addPair, Bot, randomToken, sha256, startRelay } from "./harness.ts";
 
 const relay = await startRelay({ after }, { persist: true });
 
@@ -31,6 +31,7 @@ CREATE TABLE bots (
 test("bots that the first version stored keep their key, their wake and their messages, and get their service", async (t) => {
   const { orca, muse, orcaBot, museBot } = await addPair(t, relay);
   await relay.sql(`
+    DROP INDEX bots_without_service;
     ALTER TABLE bots RENAME TO current;
     ALTER TABLE current DROP COLUMN service;
     ${FIRST_BOTS}
@@ -52,4 +53,16 @@ test("bots that the first version stored keep their key, their wake and their me
   assert.equal((await orca.nextWake()).headers.authorization, `Bearer ${orca.bearer}`);
   await relay.restart();
   assert.equal((await orcaBot.read()).messages[0]?.kind, "reply");
+});
+
+test("a bot that the first version adds while the relay is back on it gets its service at the next start", async () => {
+  const added = { webhook: new Bot(relay.url, "added-orca", `bnk_${randomToken()}`), polling: new Bot(relay.url, "added-muse", `bnk_${randomToken()}`) };
+  const corrected = new Bot(relay.url, "corrected", `bnk_${randomToken()}`);
+  await relay.admin({ op: "add", bot: corrected.name, service: "orca", about: "about", keyHash: sha256(corrected.key) });
+  for (const [mode, bot] of Object.entries(added)) {
+    await relay.sql(`INSERT INTO bots (name, about, key_hash, wake) VALUES ('${bot.name}', 'about', '${sha256(bot.key)}', '{"mode":"${mode}"}')`);
+  }
+  await relay.restart();
+  assert.deepEqual([(await relay.status(added.webhook)).service, (await relay.status(added.polling)).service], ["orca", "muse"]);
+  assert.equal((await relay.status(corrected)).service, "orca");
 });

@@ -156,7 +156,8 @@ async function list(): Promise<void> {
   if (result.bots.length === 0) return print("There are no bots yet.");
   const rows = result.bots.map((bot: BotStatus) => [
     bot.bot,
-    bot.service,
+    // A relay that went back to the first version does not know services.
+    bot.service ?? "-",
     bot.enabled ? "yes" : "no",
     bot.mode ?? "not set",
     bot.last_wake === null ? "none yet" : `${bot.last_wake.result} (${bot.last_wake.at})`,

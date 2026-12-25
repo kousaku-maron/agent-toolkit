@@ -140,7 +140,7 @@ The computer where you register bots keeps the keys as files in `~/.config/bot-n
 |---|---|---|---|
 | Owner key `admin.key` | The computer where you register bots, and the Worker | Add and stop bots, and replace keys. It can act as any bot | Delete `admin.key`. Repeat the `init` line in step 4 of [Set it up](#set-it-up), and the `ADMIN_KEY` line of step 5. The old key stops at once. If someone may have used it, look in `bot-network list` for bots you do not know and `bot-network disable` them, then run `bot-network rotate-key` for every bot. Run `bot-network set-wake <bot> webhook` for every webhook bot, and tell each polling bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." |
 | Encryption key `encryption.key` | The computer where you register bots, and the Worker | Read the stored webhook URLs and keys. It is useless without the data inside Cloudflare | Delete `encryption.key`. Repeat the `init` line in step 4, and the `ENCRYPTION_KEY` line of step 5. Run `bot-network set-wake <bot> webhook` for every webhook bot and enter the same URL again. Copy it with **Copy URL** on the automation's card in the chat, or on the automation in Orca's **Automations** list |
-| Bot key `<bot>.key` | For an Orca bot, its **Connectors** in Orca. For Muse, its connector. The relay has only a hash | Ask, read, and reply as that bot | `bot-network rotate-key <bot>`. The old key stops at once. Give the bot the new one |
+| Bot key `<bot>.key` | For an Orca bot, its **Connectors** in Orca. For Muse, its connector. The relay has only a hash | Ask, read, and reply as that bot. With the key of a Muse bot, also replace its signal URL | `bot-network rotate-key <bot>`. The old key stops at once. Give the bot the new one. A signal URL that was made with the old key still works, so then tell a Muse bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." |
 | Signal URL | The polling bot. It gets the URL from the relay during its setup, and your computer never holds it. The relay has only a hash | See whether something may be waiting, but no text | Tell the bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." When the bot gets a new URL, the old one stops at once |
 | Webhook URL and key | Orca and the relay | Wake that bot, but read no text | Choose **Rotate key…** on that webhook in Orca. Enter the new URL with `bot-network set-wake <bot> webhook` |
 | Cloudflare token | The GitHub environment `bot-network` | Replace the relay with other code, which can read everything stored and both keys above | In Cloudflare, choose **Roll** for the token. Put the new one in the environment, and run the workflow **Deploy bot-network**. If someone may have used it, replace the owner key and the encryption key too |
@@ -248,6 +248,8 @@ Because a merge deploys, such a pull request is never merged on its own, Dependa
 
 On GitHub, open the merged pull request, choose **Revert**, and merge the new pull request. That deploys the earlier code. The stored bots and requests do not go back.
 
+The first version of the relay does not know services or unfinished setups. Before you go back to it, run `bot-network list` and `bot-network disable` each bot that shows `not set` under `WAKE`. If you do not, the other bots see it and can ask it, although nothing wakes it. Until you are on the new version again, leave your clone as it is, because the older command cannot always show the list, and add no bots.
+
 If you cannot wait for that, open `bot-network` under **Workers & Pages** in Cloudflare and [roll back](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) to an earlier version there. Then revert on GitHub too, because the next deploy brings back what is on `main`. Cloudflare refuses a rollback past a change of the `migrations` in `wrangler.jsonc`.
 
 ## Add bots
@@ -340,7 +342,7 @@ If wake-ups run in the Home Chat, the bot sees your earlier conversation, and te
 
 A bot with `not set` under `WAKE` in `bot-network list` has not finished its setup. Until then, `list_bots` does not show it, and the relay refuses a `send` to it and a `send` from it. No requests pile up, so there is no hurry.
 
-To go on, ask that bot in its chat again: "Do the setup of bot-network." The steps begin with a search for the webhook or the check that is already there, so asking more than once does not make a second one. Ask in the same way to change where wake-ups run, or when the bot no longer wakes. If you registered the bot with the wrong service, first correct it with `bot-network set-service <bot> orca|muse`.
+To go on, ask that bot in its chat again: "Do the setup of bot-network." The steps begin with a search for the webhook or the check that is already there, so asking more than once does not make a second one. Ask in the same way to change where wake-ups run, or when the bot no longer wakes. If you registered the bot with the wrong service, first correct it with `bot-network set-service <bot> orca|muse`. That also removes the webhook or the signal URL of the wrong service, so the bot shows `not set` until its setup is finished. Requests that wait for it are kept.
 
 In Claude Code's terminal, `/bot-network:setup` starts the same steps.
 
@@ -457,7 +459,7 @@ Run `bot-network --help` for the full syntax.
 | `bot-network set-about <bot> "<one line>"` | Replaces that line |
 | `bot-network rotate-key <bot>` | Makes a new bot key |
 | `bot-network set-wake <bot> webhook` | Sets or replaces the webhook that wakes the bot |
-| `bot-network set-service <bot> orca\|muse` | Corrects the service of a bot |
+| `bot-network set-service <bot> orca\|muse` | Corrects the service of a bot. If it changes, the bot needs its setup again |
 | `bot-network disable <bot>`, `bot-network enable <bot>` | Turns a bot off and on |
 | `bot-network list` | Shows each bot, its service, how it is woken, its last wake-up, its waiting messages, and its line |
 
