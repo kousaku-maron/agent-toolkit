@@ -109,7 +109,7 @@ All bots use the same single Durable Object. Because one place handles every cal
 A request starts as `unread`, becomes `leased` when the recipient reads it, and ends as `answered` or `expired`. The numbers are defaults. Change them with the variables in [Limits and times](#limits-and-times).
 
 - **A wake-up is tried once, right after the request or reply arrives.** The sending bot does not wait for the result. If the call fails, the run each minute tries again up to 4 times, after 1, 2, 3, and 5 minutes. One bot gets one call at a time. A message that arrives during a call is announced by the next run.
-- **A bot that does not answer is woken again.** This happens when a request is not read for 15 minutes, or not answered for 15 minutes after it was read. The relay does it up to 3 times in all, and then tells the sender that no reply has come. With the default times the sender hears this within 2 hours, also when the receiver keeps asking for a longer wait.
+- **A bot that does not answer is woken again.** This happens when a request is not read for 15 minutes, or not answered for 15 minutes after it was read. The relay does it up to 3 times in all, and then tells the sender that no reply has come. With the default times the sender hears this within about 2 hours and 15 minutes, also when the receiver keeps asking for a longer wait.
 - **A request expires after 24 hours.** Until then the bot can still reply, even after the sender was told. The relay also tells the sender that the request has expired.
 - **A request that is read but not answered is handed out again.** If the first run already did something outside the relay, the second run may repeat it. The number `delivery` on the request tells the bot which time this is. A request is handed out at most 4 times. After that, the bot can still look it up by its `message_id` and answer until it expires.
 - **A notice arrives like a reply.** The relay wakes the sending bot, and `read` hands out the notice.
@@ -488,7 +488,7 @@ To change a value, set the variable under `vars` in `wrangler.jsonc` and deploy 
 
 A reply must also fit the length limit and come before the request expires. A text cannot hold control characters other than line breaks and tabs. As JSON, each of them would take up to 7 bytes. What does not fit in one `read` stays unread, and the answer says `more`.
 
-The sender hears that no reply came at the latest after 4 waits and 4 times to answer: (1 + `MAX_NUDGES`) × (`NUDGE_DELAY_SECONDS` + `LEASE_SECONDS`), which is 2 hours. For a polling bot, twice its interval takes the place of `NUDGE_DELAY_SECONDS` when that is longer.
+The relay stops asking after 4 waits and 4 times to answer: (1 + `MAX_NUDGES`) × (`NUDGE_DELAY_SECONDS` + `LEASE_SECONDS`), which is 2 hours. Then it tells the sender that no reply came. If the bot read the request shortly before that, the relay first waits until its time to answer ends, so at most `LEASE_SECONDS` longer. For a polling bot, twice its interval takes the place of `NUDGE_DELAY_SECONDS` when that is longer.
 
 The limit is 30 wake-ups because the whole pool makes at most 30 requests an hour. A bot that reads its messages hardly ever reaches it. The hour starts with a wake-up, not on the clock, so up to 60 can come close together where one hour ends and the next begins.
 

@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS bots (
 );
 `;
 
-/** What `messages` looks like. The first version did not let a reply or a notice be `leased`. */
+/** What `messages` looks like. The versions before did not let a reply or a notice be `leased`. */
 const MESSAGES = `
 CREATE TABLE messages (
   seq INTEGER PRIMARY KEY,
@@ -85,12 +85,12 @@ DROP TABLE first_messages;
 /**
  * Every query on `messages` must use one of these indexes: the free plan reads 5M rows a day.
  * SQLite uses a partial index only when the query repeats the index's WHERE terms word for word.
- * The first version has no index `unread`, so prepareDatabase in src/registry.ts takes a database without it for one of the first version.
+ * The versions before have no index `unread`, so prepareDatabase in src/registry.ts takes a database without it for one of theirs.
  */
 export const INDEXES = `
 -- A pool has few bots, so a run reads them all. An index on wake_due_at would double what each wake writes.
 DROP INDEX IF EXISTS due_wakes;
--- The first version makes both again when the relay goes back to it for a while.
+-- An earlier version makes both again when the relay goes back to it for a while.
 DROP INDEX IF EXISTS inbox;
 CREATE UNIQUE INDEX IF NOT EXISTS request_once ON messages (sender, request_key) WHERE kind = 'request';
 CREATE UNIQUE INDEX IF NOT EXISTS reply_once ON messages (in_reply_to) WHERE kind = 'reply';

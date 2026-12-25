@@ -459,7 +459,7 @@ function expire(ledger: Ledger, request: SweptRequest): void {
  * already waits serves as this one. It uses up a nudge like any other, or a receiver that keeps failing would
  * have its messages put off all day. Only a longer wait, which the receiver or the hourly limit asked for, is free.
  * However long such waits are, the sender of a request hears of no answer by the time that four unread waits and
- * four leases take together.
+ * four leases take together, or at the end of a lease that began before that.
  */
 function onDue(ledger: Ledger, message: SweptRow, waitingUntil = ledger.now): void {
   const { sql, now, limits } = ledger;
