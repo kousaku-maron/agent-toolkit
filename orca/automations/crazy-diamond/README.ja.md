@@ -453,13 +453,23 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 | `verifier-questions.jsonl` | `state.py` の `record-round` と `answer-question` | オーナーへの質問と答え（追記専用） |
 | `verifier-triage.jsonl` | `state.py` の `record-round`・`answer-question`・`record-triage`。`not_triaged` の行は precheck | verifier 指摘の判断結果（追記専用）。`precheck.py` では、オーナー承認済みの `wontfix`、`false_positive`、`follow_up` が該当する `blocking` 指摘を抑制し、`not_triaged` 以外のどの行も該当する `suggestion` 指摘を止める |
 | `triage-reports.json` | precheck と `state.py publish-triage` | PR ごとに、worker なしで最後に公開したレポートのコミットと、もとにしたログのハッシュ |
-| `state.lock` | `state.py` と precheck | `workers.json`、`holds.json`、`rounds.json`、`verifier-questions.jsonl`、`verifier-triage.jsonl`、`triage-reports.json` の更新を直列化するロック |
+| `outlook.json` | precheck。ほかのファイルを変える `state.py` のコマンドも書き直す | [moody-blues](../moody-blues/README.ja.md) が読む。書いた時刻（`written_at`）、open な PR ごとの head コミットと、crazy-diamond がこのあと自分で行うこと（`work`。なければ `null`）と、実行中のチェックが失敗したら worker を始めるか（`ci`）、PR ごとの、見送ったかオーナーに質問した指摘（`decided`） |
+| `state.lock` | `state.py` と precheck | `workers.json`、`holds.json`、`rounds.json`、`verifier-questions.jsonl`、`verifier-triage.jsonl`、`triage-reports.json`、`outlook.json` の更新を直列化するロック |
 
 worker が終わったら、`python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N> --run <run> --head-sha <ending head sha>` で結果を記録して枠を空ける。`--head-sha` を省くのは、worker が報告せずに終わったときだけ。その PR は、次の precheck が待ち行列に戻す。手で枠を空けて記録を消すときは、両方を省く。
 
 ほかの人が PR 自身の head ブランチに push したために worker が止まったときは、`--run` と `--head-sha` に `--moved` を足す。次の precheck が PR を待ち行列に戻すときは `"retry": true` を出す。続けて 3 回目のときは `"retry": false` と、`moved` に止まった記録、`kinds` に残っている変化の種類を出し、記録を消す。
 
-`state.py outlook` は、crazy-diamond がこのあと PR ごとに自分で行うことを出す。[moody-blues](../moody-blues/README.ja.md) は、スタックを下から検証するためにこれを読む。
+### moody-blues が読むもの
+
+`outlook.json` には、crazy-diamond がこのあと PR ごとに自分で行うことを書く。[moody-blues](../moody-blues/README.ja.md) は、スタックを下から検証するためにこれを読む。まだ仕事のある PR を、仕事がないと書いてはいけない。そのために、次のようにする。
+
+- ほかのファイルを変えている間は、このファイルを消しておく。途中で強制終了されるとファイルがないままになり、moody-blues は待つ。
+- ファイルを新しく作るのは、GitHub を最後まで読めた precheck だけ。ほかのファイルをすべて書いてから作る。
+- このファイルの中身に関わる記録を変えるコマンドは、最初にファイルを消し、最後に書き直す。書き直すのは、もともとファイルがあったときだけ。
+- エージェントの実行中に始まった precheck と、GitHub を読めなかった precheck は、記録を変えない。ファイルがあれば書き直す。
+- precheck が 90 分動いていなければ、コマンドはファイルを消す。次に成功した precheck が作り直す。
+- あと 2 分以内に終わる hold は、このファイルではもう終わったものとして扱う。hold が終わっても、ほかのファイルは変わらないため。
 
 ## テスト
 

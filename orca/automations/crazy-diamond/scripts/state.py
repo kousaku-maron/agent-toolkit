@@ -411,7 +411,7 @@ def emit_published(state, output, publish_enabled, logs, written, verifier_artif
     return emit(output)
 
 
-def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=None):
+def record_triage(home, state, args, publish_enabled=False, verifier_artifacts_dir=None):
     required = ("--repo", "--pr", "--target-sha", "--artifact", "--disposition", "--actor", "--reason")
     optional = ("--detail", "--commit-sha", "--grounds-file", "--item", "--fingerprint", "--skill", "--file", "--summary")
     try:
@@ -469,7 +469,7 @@ def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=Non
                                                        entry["reason"])
         if item_number:
             entry["item"] = follow_up_item.read_open_item(item_number, entry["repo"], pr_number, [fingerprint])
-        with crazy_diamond.locked(state):
+        with outlook.recording(home, state):
             recorded = verifier_triage.append_entry(state.verifier_triage, entry)
             logs = read_logs(state) if publish_enabled else None
     except crazy_diamond.TriageError as e:
@@ -478,7 +478,7 @@ def record_triage(state, args, publish_enabled=False, verifier_artifacts_dir=Non
     return emit_published(state, recorded, publish_enabled, logs, recorded, verifier_artifacts_dir)
 
 
-def record_round(state, args, publish_enabled, verifier_artifacts_dir):
+def record_round(home, state, args, publish_enabled, verifier_artifacts_dir):
     dry_run = "--dry-run" in args
     try:
         opts = parse_required_flags([a for a in args if a != "--dry-run"],
@@ -489,7 +489,7 @@ def record_round(state, args, publish_enabled, verifier_artifacts_dir):
     except (OSError, ValueError) as e:
         return crazy_diamond.usage_exit(str(e))
     try:
-        with crazy_diamond.locked(state):
+        with crazy_diamond.locked(state) if dry_run else outlook.recording(home, state):
             lines, entries = read_logs(state)
             asked, recorded = verifier_questions.plan_round(
                 raw, verifier_artifacts_dir, repo, pr_number, opts["--target-sha"], lines, entries)
@@ -551,7 +551,7 @@ def find_question(logs, repo, pr_number, qid):
     return question
 
 
-def answer_question(state, args, publish_enabled, verifier_artifacts_dir):
+def answer_question(home, state, args, publish_enabled, verifier_artifacts_dir):
     try:
         opts = parse_required_flags(args, ("--repo", "--pr", "--question"),
                                     ("--option", "--answer", "--disposition", "--item", "--actor"), ANSWER_QUESTION_USAGE)
@@ -580,7 +580,7 @@ def answer_question(state, args, publish_enabled, verifier_artifacts_dir):
             with crazy_diamond.locked(state):
                 asked = find_question(read_logs(state), repo, pr_number, opts["--question"])
             item = follow_up_item.read_open_item(item_number, repo, pr_number, verifier_questions.question_findings(asked))
-        with crazy_diamond.locked(state):
+        with outlook.recording(home, state):
             lines, entries = read_logs(state)
             question = find_question((lines, entries), repo, pr_number, opts["--question"])
             if actor == verifier_questions.WORKER and question["owner_answered_at"]:
@@ -702,7 +702,7 @@ def main(argv):
             cfg = load_config(home)
             state = crazy_diamond.State(cfg.state_dir)
             read_quota_before_lock(cfg, home, agent)
-            with crazy_diamond.locked(state):
+            with outlook.recording(home, state):
                 return next_worker(cfg, state, home, agent=agent)
     if cmd == "hold":
         target = hold_args(args) if len(args) == 4 and args[2] == "--for" else None
@@ -715,13 +715,13 @@ def main(argv):
             return crazy_diamond.usage_exit(f"{target[0]} is not in repositories: {', '.join(cfg.repositories)}")
         state = crazy_diamond.State(cfg.state_dir)
         delta = datetime.timedelta(**{DURATION_UNITS[duration.group(2)]: int(duration.group(1))})
-        with crazy_diamond.locked(state):
+        with outlook.recording(home, state):
             return hold(state, target[0], target[1], delta)
     state = crazy_diamond.State(crazy_diamond.resolve_state_dir(home))
     if cmd == "claim" and not args:
         return claim(state)
     if cmd == "route" and len(args) == 1:
-        with crazy_diamond.locked(state):
+        with outlook.recording(home, state):
             return route(state, args[0])
     if cmd == "started" and args:
         usage = "usage: state.py started <pr key> --run <run> --dispatch <id> [--item <N>]"
@@ -745,7 +745,7 @@ def main(argv):
             return crazy_diamond.usage_exit(str(e))
         cfg = load_config(home)
         state = crazy_diamond.State(cfg.state_dir)
-        with crazy_diamond.locked(state):
+        with outlook.recording(home, state):
             return done(cfg, state, args[0], opts.get("--run"), opts.get("--head-sha", "").strip() or None, moved)
     if cmd == "outlook" and not args:
         cfg = load_config(home)
@@ -764,13 +764,13 @@ def main(argv):
             return crazy_diamond.usage_exit("usage: state.py reset-rounds <OWNER/REPO#N> [--bucket <bucket>]")
         if not re.fullmatch(rf"{crazy_diamond.REPO_RE}#[0-9]+", pr_key):
             return crazy_diamond.usage_exit("usage: state.py reset-rounds <OWNER/REPO#N> [--bucket <bucket>]")
-        with crazy_diamond.locked(state):
+        with outlook.recording(home, state):
             return reset_rounds(state, pr_key, bucket=bucket)
     if cmd == "release" and len(args) == 2:
         target = hold_args(args)
         if not target:
             return crazy_diamond.usage_exit("usage: state.py release <OWNER/REPO> <PR number or branch glob>")
-        with crazy_diamond.locked(state):
+        with outlook.recording(home, state):
             return release(state, *target)
     if cmd == "finish" and not args:
         crazy_diamond.remove(state.processing)
@@ -778,13 +778,13 @@ def main(argv):
     if cmd == "ack-stop" and not args:
         return ack_stop(state)
     if cmd == "record-triage":
-        return record_triage(state, args, *verifier_config(home))
+        return record_triage(home, state, args, *verifier_config(home))
     if cmd == "record-round":
-        return record_round(state, args, *verifier_config(home))
+        return record_round(home, state, args, *verifier_config(home))
     if cmd == "needs-you":
         return needs_you(state, args, verifier_config(home)[1])
     if cmd == "answer-question":
-        return answer_question(state, args, *verifier_config(home))
+        return answer_question(home, state, args, *verifier_config(home))
     if cmd == "publish-triage":
         return publish_triage(state, args, *verifier_config(home))
     if cmd == "list-triage":

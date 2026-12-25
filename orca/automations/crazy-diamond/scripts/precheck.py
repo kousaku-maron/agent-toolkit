@@ -22,6 +22,8 @@ It asks Orca about the workers that workers.json says run (worker_runs.py). The 
 report handled is queued again, and after too many of them it goes to the owner as a worker_lost event. The PR of a
 worker that stopped because someone else pushed is queued again too, with the changes that are still there.
 
+It writes outlook.json for moody-blues once all its other files are written (outlook.py).
+
 Exit codes: 0 wrote pending.json; 1 nothing to do, busy, or baseline recorded; 2 usage; 10 config;
 11 gh auth; 12 GitHub API or gh failure. A stop (10 and up) is printed as `stopped (<code> <kind>): <message>`
 and written to <state>/stop.json.
@@ -589,6 +591,7 @@ def busy(state):
 def run(cfg, state, home, agent=None):
     """Returns 0 or 1, or raises Stop."""
     if busy(state):
+        outlook.renew(cfg, state)
         print("busy: a run is in progress or about to start")
         return 1
     try:
@@ -614,8 +617,10 @@ def run(cfg, state, home, agent=None):
         verifier_artifacts = crazy_diamond.load_verifier_artifacts(cfg, prs, triage_entries)
         if seen is None:
             _, new_seen, _, _ = plan(cfg, data["viewer"]["login"], {}, prs, verifier_artifacts=verifier_artifacts)
+            outlook.withdraw(state)
             write_heads(state, heads, new_seen)
             crazy_diamond.write_json(state.seen, {"baseline_at": now.isoformat(), "prs": new_seen})
+            outlook.create(cfg, state)
             print(f"baseline: recorded {len(new_seen)} PRs; only changes from now on wake the agent")
             return 1
         with crazy_diamond.locked(state):
@@ -643,6 +648,7 @@ def run(cfg, state, home, agent=None):
     heads = {**{key: dict(head, excluded=True, due=None, may_conflict=False) for key, head in prev_heads.items()}, **heads}
     events += expired_holds(holds, now)
 
+    outlook.withdraw(state)
     # Before the PRs of lost and moved workers are queued again: state.py next must not start one on its old head.
     write_heads(state, heads, new_seen)
     with crazy_diamond.locked(state):
@@ -721,6 +727,7 @@ def run(cfg, state, home, agent=None):
         crazy_diamond.write_json(state.seen, seen)
         crazy_diamond.remove(state.pending)
         crazy_diamond.remove(state.processing)
+        outlook.create(cfg, state)
         publish_standing(cfg, state, prs, new_seen)
         print("nothing to do")
         return 1
@@ -753,6 +760,7 @@ def run(cfg, state, home, agent=None):
             kept = crazy_diamond.read_json(state.workers, {})
             crazy_diamond.write_json(state.workers, {k: r for k, r in kept.items()
                                                      if not (k in given_up and r == workers[k])})
+    outlook.create(cfg, state)
     publish_standing(cfg, state, prs, new_seen)
     print(f"pending: {len(events)} events, {startable} queued to start -> {state.pending}")
     return 0
@@ -775,7 +783,7 @@ def main(argv):
     agent, rest = crazy_diamond.agent_arg(rest)
     if rest:
         return crazy_diamond.usage_exit("usage: precheck.py [--home DIR] [--agent ID]")
-    state = crazy_diamond.State(os.path.join(home, crazy_diamond.DEFAULT_STATE_DIR))
+    cfg, state = None, crazy_diamond.State(os.path.join(home, crazy_diamond.DEFAULT_STATE_DIR))
     try:
         try:
             cfg = crazy_diamond.load_config(home)
@@ -785,6 +793,8 @@ def main(argv):
         code = run(cfg, state, home, agent=agent)
     except Stop as e:
         record_stop(state, e)
+        if cfg:
+            outlook.renew(cfg, state)
         line = f"stopped ({e.code} {e.kind}): {e.message}"
         print(line)
         print(line, file=sys.stderr)

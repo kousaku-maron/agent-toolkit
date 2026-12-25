@@ -1166,6 +1166,7 @@ FILE_NAMES = {
     "verifier_triage": "verifier-triage.jsonl",
     "verifier_questions": "verifier-questions.jsonl",
     "triage_reports": "triage-reports.json",
+    "outlook": "outlook.json",
 }
 FILES = tuple(FILE_NAMES)
 
