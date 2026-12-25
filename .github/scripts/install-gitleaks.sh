@@ -21,8 +21,9 @@ archive="$1/gitleaks.tar.gz"
 curl --fail --no-progress-meter --show-error --location --retry 3 \
   "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_$platform.tar.gz" \
   --output "$archive"
-# macOS has no sha256sum before 15, and Alpine has no shasum.
+# macOS has no sha256sum before 15, and Alpine has no shasum. The one in macOS
+# reads stdin only when "-" names it.
 if command -v sha256sum >/dev/null 2>&1; then sum=(sha256sum); else sum=(shasum -a 256); fi
-printf '%s  %s\n' "$sha256" "$archive" | "${sum[@]}" -c
+printf '%s  %s\n' "$sha256" "$archive" | "${sum[@]}" -c -
 tar -xzf "$archive" -C "$1" gitleaks
 rm "$archive"

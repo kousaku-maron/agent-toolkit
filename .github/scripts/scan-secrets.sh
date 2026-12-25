@@ -27,10 +27,10 @@ cd "$(git rev-parse --absolute-git-dir)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# --text shows files with a NUL byte. --no-renames shows a renamed file whole,
-# since gitleaks may have skipped its old name, such as *.svg. git log leaves
-# out what a merge commit adds unless --diff-merges names a parent.
-log_opts=(--text --no-renames --diff-merges=first-parent)
+# --no-renames shows a renamed file whole, since gitleaks may have skipped its
+# old name, such as *.svg. git log leaves out what a merge commit adds unless
+# --diff-merges names a parent.
+log_opts=(--no-renames --diff-merges=first-parent)
 if [[ -n "${BASE_SHA:-}" ]] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
   log_opts+=("$BASE_SHA..$HEAD_SHA")
 else
@@ -45,9 +45,11 @@ if ! git log -p -U0 "${log_opts[@]}" 2> "$WORK/stderr" > /dev/null || [[ -s "$WO
   exit 1
 fi
 
-# gitleaks finds nothing in UTF-16 or UTF-32 text, so each file with a NUL byte
-# gets a copy of its ASCII text: every run of letters that alternate with one or
-# three NUL bytes, on a line of its own.
+# git log shows no content for a file with a NUL byte, and gitleaks finds nothing
+# in UTF-16 or UTF-32 text. So each such file gets a copy that holds the file with
+# a newline for each NUL, then every run of ASCII letters that alternate with one
+# or three NUL bytes, on a line of its own. The copy starts with a newline,
+# because gitleaks dir skips a file that starts like a program, such as "MZ".
 mkdir "$WORK/copies"
 git log --format= --raw --no-abbrev -z --diff-filter=d "${log_opts[@]}" > "$WORK/files"
 while read -r -d '' _ mode _ sha _ && IFS= read -r -d '' path; do
@@ -60,6 +62,7 @@ while read -r -d '' _ mode _ sha _ && IFS= read -r -d '' path; do
   LC_ALL=C IFS= read -r -d '' _ < "$WORK/blob" || continue
   echo "scan-secrets: $sha.txt is the text of $path"
   perl -0777 -ne '
+    print "\n", tr/\0/\n/r, "\n";
     for my $nul ("\0", "\0\0\0") {
       print tr/\0//dr, "\n" for /((?:[\t\r -~]$nul)+)/g, /((?:$nul[\t\r -~])+)/g;
     }' "$WORK/blob" > "$WORK/copies/$sha.txt"

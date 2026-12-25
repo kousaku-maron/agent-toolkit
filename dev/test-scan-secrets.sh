@@ -109,6 +109,14 @@ BASE=0000000000000000000000000000000000000000
 expect found "a key in the full history when the base is absent"
 
 start
+git switch -q -c side
+echo "aws = $KEY" > k.txt
+commit
+git switch -q main
+BASE=""
+expect found "a key on another branch when the base is absent"
+
+start
 echo "aws = $KEY # gitleaks:allow" > k.txt
 commit
 expect found "a gitleaks:allow comment"
@@ -138,17 +146,26 @@ echo "aws = $KEY" > k.txt
 commit 2> /dev/null # git warns about the file
 expect found "a malformed .gitattributes"
 
-start
-git switch -q -c side
-echo side > side.txt
-commit
-git switch -q main
-echo main > main.txt
-commit
-git merge -q --no-commit --no-ff side > /dev/null 2>&1
+# merging: leaves a merge ready to commit.
+merging() {
+  start
+  git switch -q -c side
+  echo side > side.txt
+  commit
+  git switch -q main
+  echo main > main.txt
+  commit
+  git merge -q --no-commit --no-ff side > /dev/null 2>&1
+}
+merging
 echo "aws = $KEY" > k.txt
 commit
 expect found "a key added in a merge commit"
+
+merging
+printf '%s' "$KEY" | utf 16 le > k.txt
+commit
+expect found "a UTF-16 key added in a merge commit"
 
 # gitleaks skips *.svg, so it never read the key under the old name.
 start
@@ -161,8 +178,9 @@ expect found "a file renamed from .svg"
 
 for enc in "16 le" "16 be" "32 le" "32 be"; do
   start
+  # The key alone, because one letter too few on either side hides it.
   # shellcheck disable=SC2086 # two arguments
-  echo "aws = $KEY" | utf $enc > k.txt
+  printf '%s' "$KEY" | utf $enc > k.txt
   commit
   expect found "UTF-$enc without a byte order mark"
 done
@@ -171,6 +189,30 @@ start
 { printf '\377\376'; echo "aws = $KEY" | utf 16 le; } > k.txt
 commit
 expect found "UTF-16 with a byte order mark"
+
+start
+echo "aws = $KEY # gitleaks:allow" | utf 16 le > k.txt
+commit
+expect found "a gitleaks:allow comment in UTF-16"
+
+start
+printf 'MZ\0aws = %s\0' "$KEY" > k.exe
+commit
+expect found "a key in a file that starts like a Windows program"
+
+start
+echo text | utf 16 le > first.txt
+printf '%s' "$KEY" | utf 16 le > k.txt
+commit
+echo text | utf 16 le > z.txt
+git rm -q k.txt
+commit
+expect found "a UTF-16 key that a later commit deletes"
+
+start
+printf 'PATH=/bin\0AWS=%s\0HOME=/x\0' "$KEY" > environ
+commit
+expect found "a key between NUL bytes"
 
 # U+300C, a Japanese bracket, is the bytes 0C 30, and 30 is an ASCII digit.
 start
@@ -191,9 +233,10 @@ commit
 expect refused "a file whose name ends in a backslash" 'k\'
 
 start
-echo "aws = $KEY" > k.txt
+blob="$(git rev-parse HEAD:a.txt)"
+git rm -q a.txt
+echo two > b.txt
 commit
-blob="$(git rev-parse HEAD:k.txt)"
 rm -f ".git/objects/$(echo "$blob" | cut -c1-2)/$(echo "$blob" | cut -c3-)"
 expect refused "a commit git cannot read"
 
@@ -202,14 +245,21 @@ HEAD=1111111111111111111111111111111111111111
 expect refused "a head that is not in the repository"
 HEAD=""
 
-# The workflow runs the script, on every commit the event adds.
-WORKFLOW="$ROOT/.github/workflows/security.yml"
-if grep -qE '^ +run: \.github/scripts/scan-secrets\.sh$' "$WORKFLOW"; then
-  echo "ok   - security.yml runs scan-secrets.sh"
-else
-  echo "FAIL: security.yml does not run .github/scripts/scan-secrets.sh" >&2
-  FAILURES=$((FAILURES + 1))
-fi
+# The workflow gives the script every commit the event adds.
+WORKFLOW="$(sed 's/^ *//' "$ROOT/.github/workflows/security.yml")"
+while IFS= read -r line; do
+  if grep -qxF -- "$line" <<<"$WORKFLOW"; then
+    echo "ok   - security.yml has '$line'"
+  else
+    echo "FAIL: security.yml does not have the line '$line'" >&2
+    FAILURES=$((FAILURES + 1))
+  fi
+done <<'EOF'
+fetch-depth: 0
+BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+run: .github/scripts/scan-secrets.sh
+EOF
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-scan-secrets: $FAILURES failure(s)." >&2
