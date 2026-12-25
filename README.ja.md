@@ -53,7 +53,7 @@ git、Node.js、Claude Code が必要です。macOS、Linux、WSL2 で次を実�
 | [`orca/`](./orca/README.ja.md) | Orca のボットが時刻やイベントで動かす Automation と、それを登録するインストーラー | [Automation を入れる](./orca/README.ja.md#automation-を入れる) |
 | [`plugins/mstack/`](./plugins/README.ja.md) | `/mstack:capture` など、どのリポジトリからも使えるスキル | [入れ方](./plugins/README.ja.md#入れ方) |
 | [`vscode-extensions/orca-build/`](./vscode-extensions/orca-build/README.ja.md) | 自分の開いている PR を VS Code のサイドバーに並べ、その worktree を開く拡張機能 | [入れ方](./vscode-extensions/orca-build/README.ja.md#ゲーミング-pc-の-vs-code-サーバーに入れる) |
-| [`services/bot-relay/`](./services/bot-relay/README.ja.md) | ベンダーの違う Bot が頼み事と返事をやり取りする、小さな Cloudflare Worker | [使い始める](./services/bot-relay/README.ja.md#使い始める) |
+| [`services/bot-network/`](./services/bot-network/README.ja.md) | ベンダーの違う Bot が頼み事と返事をやり取りする、小さな Cloudflare Worker | [使い始める](./services/bot-network/README.ja.md#使い始める) |
 
 ## 向いている人
 

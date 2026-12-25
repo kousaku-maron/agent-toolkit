@@ -45,7 +45,7 @@ set -euo pipefail
 # container on ubuntu: for a shell script outside orca/, a file of a component
 # users run on macOS, or a file scope_of does not place.
 # Neither macOS nor the Bash 3.2 jobs run the tests under orca/, whose bots
-# run only on Linux. The Bash 3.2 jobs skip those of services/bot-relay/ too:
+# run only on Linux. The Bash 3.2 jobs skip those of services/bot-network/ too:
 # they start workerd, which has no build for the container's musl libc.
 #
 # Each kind of job gets one shard per BUDGET of cost (run-all.sh --cost), at
@@ -77,7 +77,7 @@ scope_of() {
     plugins/README.md | plugins/README.ja.md | .claude-plugin/marketplace.json) echo linux dev/test-marketplace.sh ;;
     # .github/workflows/orca-build.yml builds and tests it.
     vscode-extensions/orca-build/*) echo linux ;;
-    services/bot-relay/*) echo linux services/bot-relay/tests/ ;;
+    services/bot-network/*) echo linux services/bot-network/tests/ ;;
     # dev/test-check-repo.sh appends to the allowlist.
     dev/japanese-allowlist.txt) echo linux dev/test-check-repo.sh ;;
     # Only dev/check-repo.sh reads these.
@@ -200,7 +200,7 @@ while IFS= read -r t; do
   tests="${tests:+$tests }$t"
   [[ "$t" != orca/* ]] || continue
   macos_all="${macos_all:+$macos_all }$t"
-  [[ "$t" == services/bot-relay/* ]] || bash32_all="${bash32_all:+$bash32_all }$t"
+  [[ "$t" == services/bot-network/* ]] || bash32_all="${bash32_all:+$bash32_all }$t"
 done <<EOF
 $(./dev/run-all.sh --list)
 EOF

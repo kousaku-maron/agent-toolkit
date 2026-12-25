@@ -23,7 +23,7 @@ export const DAY = 24 * HOUR;
 
 /** Builds what `wrangler deploy` would upload, without a login, telemetry or a file in the real HOME. */
 export function buildBundle(): string {
-  const sandbox = mkdtempSync(join(tmpdir(), "bot-relay-build-"));
+  const sandbox = mkdtempSync(join(tmpdir(), "bot-network-build-"));
   try {
     const { status, stdout, stderr } = spawnSync(
       process.execPath,
@@ -53,7 +53,7 @@ export type RelayOptions = { adminKey: string; encryptionKey: string; vars?: Rec
 
 /** Runs the shipped bundle. Unless `bare`, tests/worker.ts wraps it with a clock the tests can move. */
 export function startMiniflare({ adminKey, encryptionKey, vars = {}, persistTo, port, bare = false }: RelayOptions): Miniflare {
-  bundle ??= process.env.BOT_RELAY_BUNDLE === undefined ? buildBundle() : readFileSync(process.env.BOT_RELAY_BUNDLE, "utf8");
+  bundle ??= process.env.BOT_NETWORK_BUNDLE === undefined ? buildBundle() : readFileSync(process.env.BOT_NETWORK_BUNDLE, "utf8");
   const shipped = { "src/index.ts": { type: "esm" as const, contents: bundle } };
   const wrapper = {
     "tests/worker.ts": { type: "esm" as const, contents: stripTypeScriptTypes(readFileSync(join(ROOT, "tests/worker.ts"), "utf8")) },
@@ -68,7 +68,7 @@ export function startMiniflare({ adminKey, encryptionKey, vars = {}, persistTo, 
     workers: [
       {
         config: {
-          name: "bot-relay",
+          name: "bot-network",
           compatibilityDate: "2026-12-17",
           manifest: {
             mainModule: bare ? "src/index.ts" : "tests/worker.ts",
@@ -76,7 +76,7 @@ export function startMiniflare({ adminKey, encryptionKey, vars = {}, persistTo, 
           },
           exports: { [className]: { type: "durable-object", storage: "sqlite" } },
           env: {
-            RELAY: { type: "durable-object", worker: "bot-relay", exportName: className },
+            RELAY: { type: "durable-object", worker: "bot-network", exportName: className },
             ADMIN_KEY: secret(adminKey),
             ENCRYPTION_KEY: secret(encryptionKey),
             ...Object.fromEntries(Object.entries(vars).map(([name, value]) => [name, secret(value)])),
@@ -99,7 +99,7 @@ export class Owner {
   }
 
   file(name: string): string {
-    return join(this.home, ".config/bot-relay", name);
+    return join(this.home, ".config/bot-network", name);
   }
 
   secret(name: string): string {
@@ -145,7 +145,7 @@ export type TestRelay = Awaited<ReturnType<typeof startRelay>>;
  * left, which can be while the next relay still starts.
  */
 export async function startRelay(scope: Scope, options: { vars?: Record<string, string>; persist?: boolean; bare?: boolean } = {}) {
-  const sandbox = mkdtempSync(join(tmpdir(), "bot-relay-test-"));
+  const sandbox = mkdtempSync(join(tmpdir(), "bot-network-test-"));
   const home = join(sandbox, "home");
   mkdirSync(home);
   const owner = new Owner(home);
@@ -195,7 +195,7 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
 
     /** Registers a bot under a name of its own, without the time a bots.ts run takes. */
     addBot: async (t: Scope, wake: NewWake = polling(randomToken())): Promise<Bot> => {
-      const bot = new Bot(url, `bot-${randomBytes(4).toString("hex")}`, `brk_${randomBytes(32).toString("base64url")}`);
+      const bot = new Bot(url, `bot-${randomBytes(4).toString("hex")}`, `bnk_${randomBytes(32).toString("base64url")}`);
       await admin({ op: "add", bot: bot.name, about: "helps with tests", keyHash: sha256(bot.key), wake });
       // The relay outlives the test, and a bot left on would go on being woken.
       t.after(async () => void (await admin({ op: "disable", bot: bot.name })));

@@ -102,7 +102,7 @@ async function measureWarm(): Promise<void> {
     assert.equal(response.status, 200);
   };
   const addBot = async (name: string): Promise<Bot> => {
-    const [key, signal] = [`brk_${randomToken()}`, randomToken()];
+    const [key, signal] = [`bnk_${randomToken()}`, randomToken()];
     await admin({ op: "add", bot: name, about: "helps to measure", keyHash: sha256(key), wake: polling(signal) });
     return { name, key, signal };
   };

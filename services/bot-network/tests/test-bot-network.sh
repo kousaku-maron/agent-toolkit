@@ -5,7 +5,7 @@ set -euo pipefail
 # `wrangler deploy` would upload, in a local Workers runtime. It needs no
 # Cloudflare login and calls nothing outside this machine but the npm registry.
 #
-#   ./services/bot-relay/tests/test-bot-relay.sh
+#   ./services/bot-network/tests/test-bot-network.sh
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/../../../dev/lib/system-bash.sh"
@@ -14,7 +14,7 @@ cd "$SERVICE"
 
 if ! command -v node >/dev/null 2>&1 \
   || ! node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 19) ? 0 : 1)'; then
-  echo "test-bot-relay: needs Node 22.19 or newer, found $(node --version 2>/dev/null || echo none)." >&2
+  echo "test-bot-network: needs Node 22.19 or newer, found $(node --version 2>/dev/null || echo none)." >&2
   exit 1
 fi
 
@@ -54,7 +54,7 @@ if ! node node_modules/wrangler/bin/wrangler.js deploy --dry-run --outdir "$SAND
   cat "$SANDBOX/build.log" >&2
   exit 1
 fi
-export BOT_RELAY_BUNDLE="$SANDBOX/bundle/index.js"
+export BOT_NETWORK_BUNDLE="$SANDBOX/bundle/index.js"
 
 node --test --test-concurrency=1 --test-timeout=300000 --test-reporter=spec --disable-warning=ExperimentalWarning tests/*.test.ts &
 TESTS_PID=$!

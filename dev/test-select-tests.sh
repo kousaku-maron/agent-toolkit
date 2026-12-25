@@ -45,13 +45,13 @@ for t in dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/tes
   overlays/pstack-out-of-tree/tests/test-framework.sh \
   plugins/mstack/tests/test-add-formal-verification-oracle.sh \
   plugins/mstack/tests/test-mstack.sh \
-  services/bot-relay/tests/test-bot-relay.sh; do
+  services/bot-network/tests/test-bot-network.sh; do
   mkdir -p "$REPO/$(dirname "$t")"
   printf '#!/usr/bin/env bash\n' > "$REPO/$t"
   chmod +x "$REPO/$t"
 done
-ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh orca/plugins/panel/tests/test-panel.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh services/bot-relay/tests/test-bot-relay.sh"
-MAC_ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh services/bot-relay/tests/test-bot-relay.sh"
+ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh orca/plugins/panel/tests/test-panel.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh services/bot-network/tests/test-bot-network.sh"
+MAC_ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh services/bot-network/tests/test-bot-network.sh"
 # workerd, which the relay's tests start, does not run in the container.
 BASH32_ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
 # A shell script known only by its shebang, outside orca/.
@@ -196,10 +196,10 @@ changed "orca-build: dev/check-repo.sh, ubuntu only" dev/check-repo.sh "" \
   vscode-extensions/orca-build/src/extension.ts
 # The relay's tests and dev/check-repo.sh cost more than one shard's budget.
 UBUNTU_SHARDS=2
-changed "the relay: its tests, ubuntu only" "dev/check-repo.sh services/bot-relay/tests/test-bot-relay.sh" "" \
-  services/bot-relay/src/index.ts
+changed "the relay: its tests, ubuntu only" "dev/check-repo.sh services/bot-network/tests/test-bot-network.sh" "" \
+  services/bot-network/src/index.ts
 changed "the relay's shell script: its tests, and only dev/check-repo.sh under Bash 3.2" \
-  "dev/check-repo.sh services/bot-relay/tests/test-bot-relay.sh" dev/check-repo.sh services/bot-relay/tests/test-bot-relay.sh
+  "dev/check-repo.sh services/bot-network/tests/test-bot-network.sh" dev/check-repo.sh services/bot-network/tests/test-bot-network.sh
 unset UBUNTU_SHARDS
 changed "orca/ and plugins/mstack together: both sets, and Bash 3.2 without orca/'s" \
   "dev/check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh" \

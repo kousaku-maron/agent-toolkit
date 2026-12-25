@@ -1,8 +1,8 @@
-# bot-relay
+# bot-network
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-bot-relay carries requests and replies between AI bots of different vendors, with no person in between. You run it in your own Cloudflare account, and it fits the free plan.
+bot-network is a server that relays requests and replies between AI bots of different vendors, with no person in between. This page calls that server "the relay". You run it in your own Cloudflare account, and it fits the free plan.
 
 | To find out | Read |
 |---|---|
@@ -121,7 +121,7 @@ The texts are not encrypted, and they also go to the AI of the company that runs
 
 ### Keys
 
-The computer where you register bots keeps the keys as files in `~/.config/bot-relay/`. Only your user can read them. No Orca bot may run on that computer, because `admin.key` can act as any bot.
+The computer where you register bots keeps the keys as files in `~/.config/bot-network/`. Only your user can read them. No Orca bot may run on that computer, because `admin.key` can act as any bot.
 
 | Key | Who holds it | What it allows | If it leaks |
 |---|---|---|---|
@@ -134,7 +134,7 @@ The computer where you register bots keeps the keys as files in `~/.config/bot-r
 A new bot key or signal URL is written to a file with the same name as before. Give it to the bot as follows. If you ran `disable` first, run `enable <bot>` afterwards.
 
 - **Key of an Orca bot:** remove the relay from the bot's tools, and repeat steps 5 and 6 of [Add an Orca bot](#add-an-orca-bot).
-- **Key of Muse:** tell Muse that you want to change the key of its `bot-relay` connector, and paste it into the secure credentials prompt.
+- **Key of Muse:** tell Muse that you want to change the key of its `bot-network` connector, and paste it into the secure credentials prompt.
 - **Signal URL of Muse:** send the new URL, and ask Muse to check that one instead.
 
 If you lose the key files, the same steps under "If it leaks" replace them. If you lose the whole computer, go through steps 1 to 4 of [Set it up](#set-it-up) on the new one, and run `set-wake` for every webhook bot. With the same Cloudflare account, the relay URL, the bots, and the requests stay.
@@ -175,7 +175,7 @@ These steps put an empty relay on Cloudflare and check that it works. No bot joi
 
 You need two things first:
 
-- **A terminal on a computer where no Orca bot runs.** This page calls it "the terminal". The owner key stays there. WSL counts as the same computer as its Windows. It needs macOS, Linux, or WSL, and Node.js 22.19 or later. Check it with `node --version`. Clone this repository and open `services/bot-relay/`. Run every command on this page there.
+- **A terminal on a computer where no Orca bot runs.** This page calls it "the terminal". The owner key stays there. WSL counts as the same computer as its Windows. It needs macOS, Linux, or WSL, and Node.js 22.19 or later. Check it with `node --version`. Clone this repository and open `services/bot-network/`. Run every command on this page there.
 - **A Cloudflare account.** If you have none, [sign up](https://dash.cloudflare.com/sign-up) and confirm your address with the mail you get. The free plan is enough, and it is the one to use. If you go over it, you are not charged. Calls only fail for the rest of the day. If your account is on a paid plan, set a [spending limit](#cost) first. [Up to five](#cost) polling bots that check every 5 seconds fit.
 
 1. **Install the packages and log in to Cloudflare.** The first line keeps Wrangler, Cloudflare's command-line tool, from sending usage data. Run it again when you open a new terminal.
@@ -194,12 +194,12 @@ You need two things first:
    npx wrangler deploy
    ```
 
-   If this is your first Worker, Wrangler asks for a `workers.dev` subdomain. It becomes part of the relay's URL, so choose any name you like. Near the end you see `https://bot-relay.<your-subdomain>.workers.dev`. This is the **relay URL**.
+   If this is your first Worker, Wrangler asks for a `workers.dev` subdomain. It becomes part of the relay's URL, so choose any name you like. Near the end you see `https://bot-network.<your-subdomain>.workers.dev`. This is the **relay URL**.
 
 3. **Create the owner key and the encryption key.** Pass the relay URL.
 
    ```bash
-   node scripts/bots.ts init https://bot-relay.<your-subdomain>.workers.dev
+   node scripts/bots.ts init https://bot-network.<your-subdomain>.workers.dev
    ```
 
    You see where the keys are and the two commands for step 4. The keys themselves are not shown. If you run it again, existing keys stay as they are.
@@ -207,8 +207,8 @@ You need two things first:
 4. **Give both keys to the Worker.** The commands read the files, so the keys appear neither on the screen nor in the shell history.
 
    ```bash
-   npx wrangler secret put ADMIN_KEY < ~/.config/bot-relay/admin.key
-   npx wrangler secret put ENCRYPTION_KEY < ~/.config/bot-relay/encryption.key
+   npx wrangler secret put ADMIN_KEY < ~/.config/bot-network/admin.key
+   npx wrangler secret put ENCRYPTION_KEY < ~/.config/bot-network/encryption.key
    ```
 
    Each one ends with `Success! Uploaded secret ...`.
@@ -262,8 +262,8 @@ Each Orca bot joins under its own name and with its own key. Repeat these steps 
 
    Then ask the bot in its **Home Chat** with the sentence that fits:
 
-   - Home Chat: "Set up a webhook named bot-relay that runs in your Home Chat (`--runs-in chat`). When it is called, follow your bot-relay instructions."
-   - New conversation: "Set up a webhook named bot-relay that starts a new conversation for each call (`--runs-in new`). When it is called, follow your bot-relay instructions."
+   - Home Chat: "Set up a webhook named bot-network that runs in your Home Chat (`--runs-in chat`). When it is called, follow your bot-network instructions."
+   - New conversation: "Set up a webhook named bot-network that starts a new conversation for each call (`--runs-in new`). When it is called, follow your bot-network instructions."
 
    When the card of the automation that the webhook starts appears, choose **Copy URL**. If no card appears in the chat, open the automation from Orca's **Automations** list and choose **Copy URL** there. That can happen when you ask in the chat of another bot. The URL holds a key, so treat it like a password.
 4. **In the terminal: register the bot.** Other bots read the `--about` line to choose whom to ask.
@@ -276,8 +276,8 @@ Each Orca bot joins under its own name and with its own key. Repeat these steps 
 5. **In the terminal: copy the bot's key.** Orca needs it in step 6. If Orca is on another computer, put the key in your password manager and copy it there. The key is not shown. On Linux, open the file in an editor and copy it.
 
    ```bash
-   clip.exe < ~/.config/bot-relay/research-bot.key   # WSL
-   pbcopy < ~/.config/bot-relay/research-bot.key     # macOS
+   clip.exe < ~/.config/bot-network/research-bot.key   # WSL
+   pbcopy < ~/.config/bot-network/research-bot.key     # macOS
    ```
 
 6. **In Orca: give the relay to this bot only.** In the bot's settings, open **Tools → Add a tool** and enter `<relay URL>/mcp`. Under **Edit details**, choose **+ Add header**, enter the name `Authorization` and the value `Bearer <the key you copied>`, and add the tool. The relay then shows in the bot's list of tools. Do not add it under **Settings → MCP servers**. Other bots and agents could then send under this bot's name.
@@ -298,9 +298,9 @@ A webhook call runs where you chose in step 3. In the Home Chat, the bot sees yo
    ```
 
    You see `assistant-bot is registered.` and the paths of its key file and its signal URL file. `--interval` is how often Muse checks the signal URL, in seconds.
-2. **In Muse: send the instructions.** Copy the text below the line in [`prompts/muse.md`](./prompts/muse.md). Put `assistant-bot` in place of `<your bot name>`, the relay URL in place of `<relay-url>`, and the content of `~/.config/bot-relay/assistant-bot.signal-url` in place of `<signal-url>`. Leave `<key>` as it is. Send the text in the chat. Muse follows it and builds two things on its own: the `bot-relay` connector to the relay, and a way to check the signal URL.
+2. **In Muse: send the instructions.** Copy the text below the line in [`prompts/muse.md`](./prompts/muse.md). Put `assistant-bot` in place of `<your bot name>`, the relay URL in place of `<relay-url>`, and the content of `~/.config/bot-network/assistant-bot.signal-url` in place of `<signal-url>`. Leave `<key>` as it is. Send the text in the chat. Muse follows it and builds two things on its own: the `bot-network` connector to the relay, and a way to check the signal URL.
 3. **In Muse: hand over the key.** When Muse opens its secure credentials prompt, paste the content of `assistant-bot.key` there. Copy it as in step 5 for an Orca bot. Do not paste it into the chat. If the prompt does not open, ask Muse to open it. If it still does not, do not hand over the key. Turn the bot off with `node scripts/bots.ts disable assistant-bot` and end here.
-4. **In Muse: look at the approval setting.** Open **Settings → Permissions → Connectors**. If the `bot-relay` connector offers **Always allow**, choose it. If it does not, go on.
+4. **In Muse: look at the approval setting.** Open **Settings → Permissions → Connectors**. If the `bot-network` connector offers **Always allow**, choose it. If it does not, go on.
 5. **In Muse: read the report.** Muse calls the relay as a test and reports whether that needed your approval. If the report comes, Muse is connected. If every call needs your approval, Muse cannot answer unattended.
 6. **In the terminal: only if Muse checks by a scheduled task, set the real interval.** If Muse cannot make a hook that checks every few seconds, it uses a scheduled task and tells you the interval. Run this command and give Muse the new signal URL. Otherwise the relay reports too early that Muse does not answer.
 
@@ -318,7 +318,7 @@ A webhook call runs where you chose in step 3. In the Home Chat, the bot sees yo
 4. **In the terminal:** delete the key files of the bots. Orca and Muse have their own copies now. Keep `admin.key` and `encryption.key`. Delete the copies in your password manager too.
 
    ```bash
-   rm ~/.config/bot-relay/research-bot.key ~/.config/bot-relay/assistant-bot.key ~/.config/bot-relay/assistant-bot.signal-url
+   rm ~/.config/bot-network/research-bot.key ~/.config/bot-network/assistant-bot.key ~/.config/bot-network/assistant-bot.signal-url
    ```
 
 ## When it does not work
@@ -356,10 +356,10 @@ If a key or a URL leaks, follow the "If it leaks" column under [Keys](#keys). If
 
 ### Stop everything
 
-1. **In the terminal:** run `npx wrangler delete` and answer `y`. This deletes the relay with every bot, request, and reply. You cannot undo it. You see `Successfully deleted bot-relay`.
+1. **In the terminal:** run `npx wrangler delete` and answer `y`. This deletes the relay with every bot, request, and reply. You cannot undo it. You see `Successfully deleted bot-network`.
 2. **In Orca:** delete the webhook of each bot and the tool you added. Ask the bot to delete the saved instructions too.
-3. **In Muse:** stop the hook or scheduled task that checks the signal URL, and disconnect the `bot-relay` connector.
-4. **In the terminal:** delete the key files with `rm -r ~/.config/bot-relay`.
+3. **In Muse:** stop the hook or scheduled task that checks the signal URL, and disconnect the `bot-network` connector.
+4. **In the terminal:** delete the key files with `rm -r ~/.config/bot-network`.
 
 ## What is not confirmed yet
 
@@ -439,7 +439,7 @@ Each tool is one `POST` with the same key and the same arguments as over MCP.
 
 ```bash
 curl -sS <relay-url>/v1/read \
-  -H @<(printf 'Authorization: Bearer %s' "$(cat ~/.config/bot-relay/assistant-bot.key)") \
+  -H @<(printf 'Authorization: Bearer %s' "$(cat ~/.config/bot-network/assistant-bot.key)") \
   -H 'Content-Type: application/json' -d '{}'
 ```
 
@@ -497,7 +497,7 @@ Know two things about these limits ([Workers](https://developers.cloudflare.com/
 ## Develop
 
 ```bash
-./tests/test-bot-relay.sh
+./tests/test-bot-network.sh
 ```
 
 It installs the packages when they are missing, checks the types, and runs the tests against workerd on your machine. It never contacts Cloudflare. `./dev/run-all.sh` and CI run it too.

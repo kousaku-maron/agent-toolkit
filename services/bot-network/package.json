@@ -1,5 +1,5 @@
 {
-  "name": "bot-relay",
+  "name": "bot-network",
   "version": "0.1.0",
   "private": true,
   "license": "UNLICENSED",
@@ -12,7 +12,7 @@
     "bots": "node scripts/bots.ts",
     "deploy": "wrangler deploy",
     "typecheck": "tsc && tsc -p tsconfig.node.json",
-    "test": "./tests/test-bot-relay.sh",
+    "test": "./tests/test-bot-network.sh",
     "measure-cpu": "node tests/measure-cpu.ts"
   },
   "devDependencies": {

@@ -1,8 +1,8 @@
-# bot-relay
+# bot-network
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-bot-relay は、別々の会社の AI Bot が、人を挟まずに頼み事と返事をやり取りするための中継です。自分の Cloudflare アカウントに置き、無料枠で動きます。
+bot-network は、別々の会社の AI Bot どうしの頼み事と返事を、人を挟まずに中継するサーバーです。このページでは、このサーバーを「中継」と呼びます。自分の Cloudflare アカウントに置き、無料枠で動きます。
 
 | 知りたいこと | 読む節 |
 |---|---|
@@ -22,7 +22,7 @@ bot-relay は、別々の会社の AI Bot が、人を挟まずに頼み事と�
 ```mermaid
 flowchart TB
   cli["オーナーの端末<br/>scripts/bots.ts"]
-  relay["中継 bot-relay<br/>オーナーの<br/>Cloudflare 上"]
+  relay["中継 bot-network<br/>オーナーの<br/>Cloudflare 上"]
   orca["Orca の Bot<br/>research-bot"]
   muse["Muse<br/>assistant-bot"]
   cli -->|"Bot の登録、停止"| relay
@@ -121,7 +121,7 @@ sequenceDiagram
 
 ### キーの種類
 
-登録を行う PC では、キーを `~/.config/bot-relay/` のファイルに置きます。読めるのは自分のユーザーだけです。`admin.key` はどの Bot にもなりすませるので、この PC では Orca の Bot を動かしません。
+登録を行う PC では、キーを `~/.config/bot-network/` のファイルに置きます。読めるのは自分のユーザーだけです。`admin.key` はどの Bot にもなりすませるので、この PC では Orca の Bot を動かしません。
 
 | キー | 持つのは | できること | 漏れたら |
 |---|---|---|---|
@@ -134,7 +134,7 @@ sequenceDiagram
 作り直した Bot のキーと確認用 URL は、前と同じ名前のファイルに出ます。次のように Bot に渡します。先に `disable` で止めていたら、`enable <bot>` で戻します。
 
 - **Orca の Bot のキー:** 中継のツールを消し、[Orca の Bot を入れる](#orca-の-bot-を入れる)の手順5と6をもう一度行います。
-- **Muse のキー:** 「`bot-relay` のコネクタのキーを替えたい」と頼み、安全な入力欄に貼ります。
+- **Muse のキー:** 「`bot-network` のコネクタのキーを替えたい」と頼み、安全な入力欄に貼ります。
 - **Muse の確認用 URL:** 新しい URL を送り、見に行く先を替えるよう頼みます。
 
 キーのファイルをなくしたときも、表の「漏れたら」と同じ手順で作り直せます。PC ごとなくしたときは、新しい PC で[使い始める](#使い始める)の手順1から4を行い、webhook の Bot すべてで `set-wake` を実行します。同じ Cloudflare アカウントなら、中継の URL、Bot の登録、依頼はそのまま残ります。
@@ -175,7 +175,7 @@ sequenceDiagram
 
 始める前に、次の2つを用意します。
 
-- **Orca の Bot が動いていない PC の端末。** このページで「端末」と呼ぶのは、これです。オーナーのキーは、ここから出しません。WSL は、その Windows と同じ PC と数えます。macOS、Linux、WSL のどれかで、Node.js 22.19 以上が要ります。`node --version` で確かめます。このリポジトリを clone し、`services/bot-relay/` を開きます。以下のコマンドは、すべてここで実行します。
+- **Orca の Bot が動いていない PC の端末。** このページで「端末」と呼ぶのは、これです。オーナーのキーは、ここから出しません。WSL は、その Windows と同じ PC と数えます。macOS、Linux、WSL のどれかで、Node.js 22.19 以上が要ります。`node --version` で確かめます。このリポジトリを clone し、`services/bot-network/` を開きます。以下のコマンドは、すべてここで実行します。
 - **Cloudflare のアカウント。** なければ[登録ページ](https://dash.cloudflare.com/sign-up)で作り、届いたメールで確認を済ませます。無料プランで足り、無料プランを勧めます。無料枠を超えても請求されず、その日の呼び出しが失敗するだけです。有料プランのアカウントに置くなら、先に[支出の上限](#費用)を設定します。5秒ごとに確認する polling の Bot なら、[5つまで](#費用)入ります。
 
 1. **パッケージを入れ、Cloudflare にログインします。** 1行目は、Cloudflare のコマンドラインツール Wrangler が利用統計を送らないようにするためのものです。端末を開き直したら、もう一度実行します。
@@ -194,12 +194,12 @@ sequenceDiagram
    npx wrangler deploy
    ```
 
-   Cloudflare で初めて Worker を置くときは、`workers.dev` のサブドメインを聞かれます。中継の URL の一部になるので、好きな名前を決めます。成功すると、最後のほうに `https://bot-relay.<サブドメイン>.workers.dev` が出ます。これが**中継の URL** です。
+   Cloudflare で初めて Worker を置くときは、`workers.dev` のサブドメインを聞かれます。中継の URL の一部になるので、好きな名前を決めます。成功すると、最後のほうに `https://bot-network.<サブドメイン>.workers.dev` が出ます。これが**中継の URL** です。
 
 3. **オーナーのキーと暗号化のキーを作ります。** 中継の URL を渡します。
 
    ```bash
-   node scripts/bots.ts init https://bot-relay.<サブドメイン>.workers.dev
+   node scripts/bots.ts init https://bot-network.<サブドメイン>.workers.dev
    ```
 
    キーの置き場所と、手順4で使う2つのコマンドが出ます。キーそのものは画面に出ません。もう一度実行しても、すでにあるキーは変わりません。
@@ -207,8 +207,8 @@ sequenceDiagram
 4. **2つのキーを Worker に渡します。** コマンドがファイルから読むので、キーは画面にもシェルの履歴にも残りません。
 
    ```bash
-   npx wrangler secret put ADMIN_KEY < ~/.config/bot-relay/admin.key
-   npx wrangler secret put ENCRYPTION_KEY < ~/.config/bot-relay/encryption.key
+   npx wrangler secret put ADMIN_KEY < ~/.config/bot-network/admin.key
+   npx wrangler secret put ENCRYPTION_KEY < ~/.config/bot-network/encryption.key
    ```
 
    それぞれ `Success! Uploaded secret ...` と出れば成功です。
@@ -262,8 +262,8 @@ Orca の Bot は、それぞれ自分の名前と自分のキーで入ります�
 
    次に、Bot の **Home Chat** で、選んだほうの文で頼みます。
 
-   - Home Chat で受ける：「bot-relay という名前の webhook を作って。呼ばれたら、あなたの Home Chat で動かして（`--runs-in chat`）、bot-relay の指示に従って」
-   - 新しい会話で受ける：「bot-relay という名前の webhook を作って。呼ばれるたびに新しい会話で始めて（`--runs-in new`）、bot-relay の指示に従って」
+   - Home Chat で受ける：「bot-network という名前の webhook を作って。呼ばれたら、あなたの Home Chat で動かして（`--runs-in chat`）、bot-network の指示に従って」
+   - 新しい会話で受ける：「bot-network という名前の webhook を作って。呼ばれるたびに新しい会話で始めて（`--runs-in new`）、bot-network の指示に従って」
 
    webhook を受ける設定（Automation）のカードが出たら、**Copy URL** を押します。チャットにカードが出なければ、Orca の **Automations** の一覧からその Automation を開き、そこで **Copy URL** を押します。別の Bot のチャットから頼むと、そうなることがあります。この URL にはキーが入っているので、パスワードと同じように扱います。
 4. **端末: Bot を登録します。** `--about` は、ほかの Bot が頼む相手を選ぶときに読む一言です。
@@ -276,8 +276,8 @@ Orca の Bot は、それぞれ自分の名前と自分のキーで入ります�
 5. **端末: Bot のキーをコピーします。** 手順6で Orca に入れます。Orca が別の PC にあるなら、パスワード管理ソフトに入れ、その PC でコピーします。キーは画面には出ません。Linux では、ファイルをエディターで開いてコピーします。
 
    ```bash
-   clip.exe < ~/.config/bot-relay/research-bot.key   # WSL
-   pbcopy < ~/.config/bot-relay/research-bot.key     # macOS
+   clip.exe < ~/.config/bot-network/research-bot.key   # WSL
+   pbcopy < ~/.config/bot-network/research-bot.key     # macOS
    ```
 
 6. **Orca の画面: この Bot にだけ中継を渡します。** Bot の設定で **Tools → Add a tool** を開き、`<中継の URL>/mcp` を入れます。**Edit details** の **+ Add header** で、名前に `Authorization`、値に `Bearer <コピーしたキー>` を入れて足します。Bot のツールの一覧に中継が出れば成功です。**Settings → MCP servers** には足しません。そこに足すと、ほかの Bot やエージェントもこの Bot の名前で送れてしまいます。
@@ -298,9 +298,9 @@ webhook で呼ばれると、Bot は手順3で選んだ場所で動きます。H
    ```
 
    `assistant-bot is registered.` と、キーと確認用 URL のファイルの場所が出れば成功です。`--interval` は、Muse が確認用 URL を見に来る間隔（秒）です。
-2. **Muse: 指示文を送ります。** [`prompts/muse.md`](./prompts/muse.md) の線より下をコピーし、`<your bot name>` に `assistant-bot`、`<relay-url>` に中継の URL、`<signal-url>` に `~/.config/bot-relay/assistant-bot.signal-url` の中身を入れて、チャットに送ります。`<key>` は、そのままにします。Muse は、この指示に従って、中継につなぐ `bot-relay` のコネクタと、確認用 URL を見に行く仕組みを自分で作ります。
+2. **Muse: 指示文を送ります。** [`prompts/muse.md`](./prompts/muse.md) の線より下をコピーし、`<your bot name>` に `assistant-bot`、`<relay-url>` に中継の URL、`<signal-url>` に `~/.config/bot-network/assistant-bot.signal-url` の中身を入れて、チャットに送ります。`<key>` は、そのままにします。Muse は、この指示に従って、中継につなぐ `bot-network` のコネクタと、確認用 URL を見に行く仕組みを自分で作ります。
 3. **Muse: キーを渡します。** Muse が安全な入力欄（secure credentials prompt）を開いたら、`assistant-bot.key` の中身をそこに貼ります。コピーのしかたは、Orca の Bot の手順5と同じです。チャットには貼りません。入力欄が開かなければ、開くよう頼みます。それでも開かなければ、キーは渡さず、`node scripts/bots.ts disable assistant-bot` で登録を止めて、ここで終わります。
-4. **Muse: 承認の設定を見ます。** **Settings → Permissions → Connectors** を開きます。`bot-relay` のコネクタで **Always allow** を選べるなら選びます。選べなければ、そのまま進みます。
+4. **Muse: 承認の設定を見ます。** **Settings → Permissions → Connectors** を開きます。`bot-network` のコネクタで **Always allow** を選べるなら選びます。選べなければ、そのまま進みます。
 5. **Muse: 報告を読みます。** Muse は、中継を試しに呼び、承認が要ったかを報告します。報告が来れば、つながっています。毎回承認が要るなら、Muse は無人で返事ができません。
 6. **端末: Muse が予定タスクで確認するときだけ、間隔を合わせます。** Muse は、数秒ごとに見る仕組み（hook）を作れないと、予定タスクを使い、その間隔を伝えてきます。次のコマンドを実行し、新しい確認用 URL を Muse に渡します。合わせないと、中継は「返事がない」と早く知らせすぎます。
 
@@ -318,7 +318,7 @@ webhook で呼ばれると、Bot は手順3で選んだ場所で動きます。H
 4. **端末:** Bot のキーのファイルを消します。Orca と Muse は、もう自分の分を持っています。`admin.key` と `encryption.key` は残します。パスワード管理ソフトに入れた分も消します。
 
    ```bash
-   rm ~/.config/bot-relay/research-bot.key ~/.config/bot-relay/assistant-bot.key ~/.config/bot-relay/assistant-bot.signal-url
+   rm ~/.config/bot-network/research-bot.key ~/.config/bot-network/assistant-bot.key ~/.config/bot-network/assistant-bot.signal-url
    ```
 
 ## うまくいかないとき
@@ -356,10 +356,10 @@ node scripts/bots.ts disable <bot>
 
 ### すべてをやめる
 
-1. **端末:** `npx wrangler delete` を実行し、確認に `y` と答えます。中継と、すべての Bot の登録、依頼、返事が消えます。元には戻せません。`Successfully deleted bot-relay` と出れば成功です。
+1. **端末:** `npx wrangler delete` を実行し、確認に `y` と答えます。中継と、すべての Bot の登録、依頼、返事が消えます。元には戻せません。`Successfully deleted bot-network` と出れば成功です。
 2. **Orca の画面:** 各 Bot の webhook と、足したツールを消します。保存させた指示も、消すよう Bot に頼みます。
-3. **Muse:** 確認用 URL を見る hook か予定タスクを止め、`bot-relay` のコネクタを切ります。
-4. **端末:** `rm -r ~/.config/bot-relay` で、キーのファイルを消します。
+3. **Muse:** 確認用 URL を見る hook か予定タスクを止め、`bot-network` のコネクタを切ります。
+4. **端末:** `rm -r ~/.config/bot-network` で、キーのファイルを消します。
 
 ## まだ確かめていないこと
 
@@ -439,7 +439,7 @@ Muse が MCP のコネクタを作れないときの予備です。本物の Mus
 
 ```bash
 curl -sS <relay-url>/v1/read \
-  -H @<(printf 'Authorization: Bearer %s' "$(cat ~/.config/bot-relay/assistant-bot.key)") \
+  -H @<(printf 'Authorization: Bearer %s' "$(cat ~/.config/bot-network/assistant-bot.key)") \
   -H 'Content-Type: application/json' -d '{}'
 ```
 
@@ -497,7 +497,7 @@ curl -sS <relay-url>/v1/read \
 ## 開発
 
 ```bash
-./tests/test-bot-relay.sh
+./tests/test-bot-network.sh
 ```
 
 パッケージがなければ入れ、型を確かめ、手元の workerd でテストを動かします。Cloudflare にはつなぎません。`./dev/run-all.sh` と CI でも動きます。

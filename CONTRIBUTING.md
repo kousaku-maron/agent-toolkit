@@ -18,11 +18,11 @@ To run every check and test:
 ./dev/run-all.sh
 ```
 
-This runs the checks in `dev/`, the tests that span the repository in `dev/test-*.sh`, and every component's tests in `<component>/tests/test-*.sh`, such as the framework's in `overlays/pstack-out-of-tree/tests/`. The relay's test, `services/bot-relay/tests/test-bot-relay.sh`, needs Node.js 22.19 or later and installs its npm packages on the first run. `run-all.sh` does not build or test `vscode-extensions/orca-build/`, which has [npm commands of its own](./vscode-extensions/orca-build/README.md#development). `.github/workflows/orca-build.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
+This runs the checks in `dev/`, the tests that span the repository in `dev/test-*.sh`, and every component's tests in `<component>/tests/test-*.sh`, such as the framework's in `overlays/pstack-out-of-tree/tests/`. The relay's test, `services/bot-network/tests/test-bot-network.sh`, needs Node.js 22.19 or later and installs its npm packages on the first run. `run-all.sh` does not build or test `vscode-extensions/orca-build/`, which has [npm commands of its own](./vscode-extensions/orca-build/README.md#development). `.github/workflows/orca-build.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
 
 ## CI
 
-`.github/workflows/check.yml` runs the entry points split into shards: one job per shard runs `./dev/run-all.sh --shard <k>/<n>`. Each merge to `main` and the daily run at 03:00 JST run every entry point on Ubuntu and on macOS, except the tests under `orca/`, which run only on Ubuntu because the bots run only on Linux. A pull request never runs macOS. It runs `dev/check-repo.sh` and only the tests of the components it changes on Ubuntu, and for some changes the same tests, but those under `orca/` and `services/bot-relay/`, in a `bash:3.2` container on Ubuntu (`.github/scripts/run-bash32.sh`), so the Bash 3.2 that macOS ships runs them. The relay's tests start workerd, which does not run in that container. `dev/select-tests.sh` decides:
+`.github/workflows/check.yml` runs the entry points split into shards: one job per shard runs `./dev/run-all.sh --shard <k>/<n>`. Each merge to `main` and the daily run at 03:00 JST run every entry point on Ubuntu and on macOS, except the tests under `orca/`, which run only on Ubuntu because the bots run only on Linux. A pull request never runs macOS. It runs `dev/check-repo.sh` and only the tests of the components it changes on Ubuntu, and for some changes the same tests, but those under `orca/` and `services/bot-network/`, in a `bash:3.2` container on Ubuntu (`.github/scripts/run-bash32.sh`), so the Bash 3.2 that macOS ships runs them. The relay's tests start workerd, which does not run in that container. `dev/select-tests.sh` decides:
 
 | A pull request that changes | Runs | Bash 3.2 |
 |---|---|---|
@@ -38,7 +38,7 @@ This runs the checks in `dev/`, the tests that span the repository in `dev/test-
 | `plugins/mstack/` | its tests and `dev/test-marketplace.sh` | runs, except for Markdown |
 | `plugins/README.md`, `plugins/README.ja.md`, `.claude-plugin/marketplace.json` | `dev/test-marketplace.sh` | skipped |
 | `vscode-extensions/orca-build/` | `dev/check-repo.sh` only | skipped |
-| `services/bot-relay/` | its tests | skipped |
+| `services/bot-network/` | its tests | skipped |
 | `dev/japanese-allowlist.txt` | `dev/test-check-repo.sh` | skipped |
 | any other Markdown file, `.agents/capture/` | `dev/check-repo.sh` only | skipped |
 | any other file, such as `dev/`, `.github/`, or a file at the root | every entry point | runs |
@@ -64,7 +64,7 @@ A macOS shard that never got a runner did not fail: GitHub often has no macOS ru
 
 `.github/workflows/auto-merge.yml` turns on GitHub's Auto-merge for two kinds of pull request and labels them `auto-merge`. GitHub then merges once the checks that the `main` ruleset (`.github/rulesets/main.json`) requires have passed. On any other pull request, and after a push that takes one out of these kinds, it turns Auto-merge off. It runs only in this repository and does nothing for wrappers.
 
-- Dependabot's patch and minor updates to this repository's own actions and to the npm packages of `vscode-extensions/orca-build/` and `services/bot-relay/`. Major updates are left for a person.
+- Dependabot's patch and minor updates to this repository's own actions and to the npm packages of `vscode-extensions/orca-build/` and `services/bot-network/`. Major updates are left for a person.
 - The owner's ready pull requests to `main`, at any size, that add, edit, rename, or remove no held file. `HELD` in `.github/scripts/auto-merge-gate.sh` lists the held files in three groups, and the gate's notice names each held file with its group:
   - `hook`: everything under `overlays/pstack-out-of-tree/` but its Markdown and `tests/`. `install.sh` links the framework into `~/.config` and wires its hooks into every wrapper, so a merged change runs for every agent on the machine.
   - `write`: the code and agent instructions that write to the team's Notion, GitHub, or Slack as the owner. These are the connector transport (`orca/lib/codex_connector/`, `orca/lib/notion_codex.py`), every bot skill (`orca/automations/*/skills/`), the Notion adapters of `aerosmith` and `harvest`, the files the `harvest-status-writes` and `crazy-diamond-dispatch` models check (`harvest`'s `precheck.py` and `ledger.py`, all of `crazy-diamond/scripts/`), and `hierophant-green`'s Slack post (`slack_codex.py`, `hierophant.py`).

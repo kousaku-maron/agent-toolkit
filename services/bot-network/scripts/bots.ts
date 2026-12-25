@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import type { AdminCommand, AdminResult, BotStatus, NewWake } from "../src/admin.ts";
 import { parseWebhookInput } from "./webhook-input.ts";
 
-const HELP = `Manages the bots of a bot-relay. Its files are in ~/.config/bot-relay/.
+const HELP = `Manages the bots of a bot-network. Its files are in ~/.config/bot-network/.
 
   init <relay-url>                 Create the admin and encryption keys and print how to give them to the Worker.
                                    Existing keys stay as they are.
@@ -31,7 +31,7 @@ The webhook URL and bearer are asked for without echo, or read as two lines from
 Do not put a key or a URL that holds one in the arguments: other programs can see them.
 `;
 
-const DIR = join(homedir(), ".config", "bot-relay");
+const DIR = join(homedir(), ".config", "bot-network");
 const CONFIG = join(DIR, "config.json");
 const ADMIN_KEY = join(DIR, "admin.key");
 const ENCRYPTION_KEY = join(DIR, "encryption.key");
@@ -96,7 +96,7 @@ function relayUrl(address: string): string {
   const url = new URL(address);
   const local = url.hostname === "127.0.0.1" || url.hostname === "localhost";
   if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) throw new CliError("The relay's address must start with https://.");
-  if (url.href !== `${url.origin}/`) throw new CliError("Give only the relay's address, such as https://bot-relay.<you>.workers.dev.");
+  if (url.href !== `${url.origin}/`) throw new CliError("Give only the relay's address, such as https://bot-network.<you>.workers.dev.");
   return url.origin;
 }
 
@@ -307,7 +307,7 @@ function requiredAbout(about: string | undefined): string {
 }
 
 function refuseSecrets(args: string[]): void {
-  if (args.some((arg) => /brk_|orcawh_|:\/\//i.test(arg))) {
+  if (args.some((arg) => /bnk_|orcawh_|:\/\//i.test(arg))) {
     throw new CliError(
       "An argument looks like a key or a URL, and other programs can see arguments. Nothing was done. Leave it out: the command asks for what it needs. Change that key if it was real.",
     );
@@ -327,7 +327,7 @@ function botName(value: string | undefined): string {
 }
 
 function newBotKey(): string {
-  return `brk_${randomToken()}`;
+  return `bnk_${randomToken()}`;
 }
 
 function randomToken(): string {

@@ -6,10 +6,10 @@ const relay = await startRelay({ after });
 
 test("a wrong, a disabled and a rotated key are refused alike, on every way in", async (t) => {
   const { orcaBot, museBot } = await addPair(t, relay);
-  const wrong = new Bot(relay.url, "wrong", `brk_${randomToken()}`);
+  const wrong = new Bot(relay.url, "wrong", `bnk_${randomToken()}`);
   await relay.admin({ op: "disable", bot: orcaBot.name });
   const old = new Bot(relay.url, museBot.name, museBot.key);
-  const next = new Bot(relay.url, museBot.name, `brk_${randomToken()}`);
+  const next = new Bot(relay.url, museBot.name, `bnk_${randomToken()}`);
   await relay.admin({ op: "rotate-key", bot: museBot.name, keyHash: sha256(next.key) });
 
   const answers = new Set<string>();
@@ -116,7 +116,7 @@ test("/admin refuses what it cannot store safely, without repeating it", async (
     webhook("canary"),
     { ...webhook("https://hooks.example/"), bot: "relay" },
     { ...webhook("https://hooks.example/"), bot: "Canary" },
-    { op: "rotate-key", bot: "x", keyHash: "brk_canary" },
+    { op: "rotate-key", bot: "x", keyHash: "bnk_canary" },
     { op: "set-about", bot: "x", about: "canary\ncanary" },
     { op: "canary" },
   ]) {

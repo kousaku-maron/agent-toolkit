@@ -50,7 +50,7 @@ async function callWebhook({ url, bearer }: Wake<"webhook">, { wakeId, now }: At
     response = await fetch(url, {
       method: "POST",
       headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ event: "bot_relay.new_messages", wake_id: wakeId }),
+      body: JSON.stringify({ event: "bot_network.new_messages", wake_id: wakeId }),
       // A followed redirect would carry the bearer to another address.
       redirect: "manual",
       signal: AbortSignal.timeout(TIMEOUT_MS),

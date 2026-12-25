@@ -39,7 +39,7 @@ test("nothing leaks: not from the wake, the signal, the database file or bots.ts
   await museBot.send(orcaBot, { text: "canary-text-1" });
   const wake = await orca.nextWake();
   const { wake_id, ...rest } = JSON.parse(wake.body);
-  assert.deepEqual(rest, { event: "bot_relay.new_messages" });
+  assert.deepEqual(rest, { event: "bot_network.new_messages" });
   assert.match(wake_id, /^[\w-]{43}$/);
   await orcaBot.send(museBot, { text: "canary-text-2" });
   const signal = await muse.nextSignal();
@@ -66,12 +66,12 @@ test("a secret in the arguments stops the command and is not repeated", async ()
   for (const args of [
     ["add", "x", "webhook", `https://hooks.example/${canary}`],
     ["set-wake", "x", "webhook", `orcawh_${canary}`],
-    ["add", `brk_${canary}`, "polling"],
+    ["add", `bnk_${canary}`, "polling"],
     ["add", "x", "polling", `--${canary}`],
     ["add", "x", "polling", canary],
     ["add", "x", "polling", "--about", `see https://hooks.example/${canary}`],
     ["add", "x", "polling", `--about=orcawh_${canary}`],
-    ["set-about", "x", `brk_${canary}`],
+    ["set-about", "x", `bnk_${canary}`],
     ["init", `https://user:${canary}@relay.example/`],
     [canary],
   ]) {

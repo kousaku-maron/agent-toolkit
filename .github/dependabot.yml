@@ -43,22 +43,22 @@ updates:
   # The relay's npm packages. miniflare and the workers types follow the
   # wrangler version, so they move together.
   - package-ecosystem: npm
-    directory: /services/bot-relay
+    directory: /services/bot-network
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
     groups:
-      bot-relay-minor-patch:
+      bot-network-minor-patch:
         patterns: ["*"]
         update-types: [minor, patch]
-      bot-relay-major:
+      bot-network-major:
         patterns: ["*"]
         update-types: [major]
     ignore:
       # Updated by hand, together with engines.node in
-      # services/bot-relay/package.json.
+      # services/bot-network/package.json.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
     commit-message:
-      prefix: bot-relay
+      prefix: bot-network
