@@ -31,7 +31,6 @@ actions:
   comment: triage_fix
 
 max_parallel_workers: 2
-quiet_minutes: 15
 
 # worker_models:
 #   default:
@@ -501,7 +500,7 @@ class PreviewAndSaveTest(BotConfigApiFixtureTest):
         text1 = _read(cd_path)
         self.assertIn("# top comment\n", text1)
         self.assertIn("# worker_models:\n#   default:\n#     claude:\n#       model: commented-out\n", text1)
-        self.assertIn("quiet_minutes: 15\n", text1)
+        self.assertIn("max_parallel_workers: 2\n", text1)
         self.assertIn("worker_models:\n  default:\n", text1)
         self.assertNotIn("conflict:\n      ", text1)
         self.assertEqual(
@@ -513,7 +512,7 @@ class PreviewAndSaveTest(BotConfigApiFixtureTest):
         mid_text = (
             "repositories:\n  - example-org/example-app\n\n"
             "worker_models:\n  default:\n    claude:\n      model: old\n\n"
-            "# keep this comment\nquiet_minutes: 5\n"
+            "# keep this comment\nmax_parallel_workers: 5\n"
         )
         _write(cd_path, mid_text)
         code, saved2 = self.run_json(
@@ -529,7 +528,7 @@ class PreviewAndSaveTest(BotConfigApiFixtureTest):
         )
         self.assertEqual(code, 0)
         text2 = _read(cd_path)
-        self.assertIn("model: new\n\n# keep this comment\nquiet_minutes: 5\n", text2)
+        self.assertIn("model: new\n\n# keep this comment\nmax_parallel_workers: 5\n", text2)
 
         # Remove block when empty.
         code, _ = self.run_json(
@@ -546,7 +545,7 @@ class PreviewAndSaveTest(BotConfigApiFixtureTest):
         self.assertEqual(code, 0)
         self.assertEqual(
             _read(cd_path),
-            "repositories:\n  - example-org/example-app\n\n# keep this comment\nquiet_minutes: 5\n",
+            "repositories:\n  - example-org/example-app\n\n# keep this comment\nmax_parallel_workers: 5\n",
         )
 
         # CRLF preservation on aerosmith.
@@ -1016,7 +1015,6 @@ actions:
   comment: triage_fix
 
 max_parallel_workers: 2
-quiet_minutes: 15
 state_dir: "state/crazy-diamond"
 
 worker_models:
@@ -1163,7 +1161,6 @@ class AutomationSettingsApiTest(BotConfigApiFixtureTest):
                     "exclude.labels": ["no-bot"],
                     "actions.comment": "skill:custom-triage",
                     "max_parallel_workers": 4,
-                    "quiet_minutes": 0,
                 },
             },
         )
@@ -1176,7 +1173,6 @@ class AutomationSettingsApiTest(BotConfigApiFixtureTest):
         self.assertIn("    - no-bot\n", text)
         self.assertIn('  comment: "skill:custom-triage"\n', text)
         self.assertIn("max_parallel_workers: 4\n", text)
-        self.assertIn("quiet_minutes: 0\n", text)
         autos = {a["name"]: a for a in saved["snapshot"]["bots"][0]["automations"]}
         self.assertEqual(autos["crazy-diamond"]["settings"]["actions.comment"], "skill:custom-triage")
         self.assertTrue(autos["crazy-diamond"]["settings"]["exclude.drafts"])
@@ -1337,7 +1333,6 @@ class AutomationSettingsApiTest(BotConfigApiFixtureTest):
             ("crazy-diamond", cd_sha, {"repositories": []}),
             ("crazy-diamond", cd_sha, {"repositories": ["not-a-repo"]}),
             ("crazy-diamond", cd_sha, {"max_parallel_workers": 0}),
-            ("crazy-diamond", cd_sha, {"quiet_minutes": -1}),
             ("aerosmith", aero_sha, {"jev.enabled": "true"}),
             ("aerosmith", aero_sha, {"merge.draft": "ignore"}),
             ("aerosmith", aero_sha, {"notion.data_source_id": "not-a-uuid"}),

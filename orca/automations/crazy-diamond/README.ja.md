@@ -12,7 +12,7 @@
 - 変化があるときだけ Automation のエージェントが起き、`skills/crazy-diamond/SKILL.md` に従って、変化をその PR の worker に渡す。worker は PR ごとに1つ。
 - 積み重なった PR は下から順に直す。同じスタックにない PR は並行して直す。[どの PR から始めるか](#どの-pr-から始めるか)を見る。worker は同時に `max_parallel_workers` 個（既定 4）まで動かす。worker が動いている PR の変化は、その worker に渡す。
 - worker は PR 自身の head ブランチ（または変更を連鎖取り込みする自分の open なスタック PR の head ブランチ）にだけ push し、force-push はしない。返信は既定では自分の pending レビューに下書きとして書き、送るのは自分。config の `replies` で、一部の返信を普通のコメントとして投稿させられる。レビューの Submit、承認、変更依頼はせず、PR を開く、マージする、閉じることもしない。
-- worker を始めるのは、head と base が `quiet_minutes`（既定 15 分）動いておらず、誰も hold していない PR だけ。precheck が見たあとでブランチが動いていたり、push が拒まれたりした worker は、人の作業の上に重ねずに止まって報告する。[crazy-diamond を PR から遠ざける](#crazy-diamond-を-pr-から遠ざける)を見る。
+- worker は、変化のあとの次の precheck で始める。誰かが hold している PR では始めない。CI 失敗だけは、その head で実行中のチェックがなくなるまで最長 6 時間待ち、1つの worker が全部の失敗をまとめて受け取る。ほかの人が PR に push したことに気づいた worker は、その上に重ねずに止まり、残りの作業は次の worker が新しい head でやり直す。[crazy-diamond を PR から遠ざける](#crazy-diamond-を-pr-から遠ざける)を見る。
 
 ## アクション
 
@@ -106,9 +106,9 @@ round_limits:
 
 - **数え方:** PR の head コミットが動いた worker 実行（`end_head_sha != start_head_sha`）だけを数える。push せずに終わった実行はどのバケットも増やさず、`last_worker_head_sha` だけを更新する。1 つの worker が複数種類のイベントをまとめて処理した場合、重複を除いた各バケットを +1 し、`total` を +1 する。`state.py done` に `--head-sha` を渡さなかった場合は `pending_round` として保存し、次の precheck で確定する。
 - **独立した author 別の上限:** `comment.overrides` に書いた書き手のコメントは `comment.override:<login>` だけに数え、`comment.human` や `comment.machine` には数えない。同じ実行で、上限に達した書き手のコメントと別の書き手のコメント（や CI 失敗）が重なると、上限に達した書き手のコメントだけを保留して `limit_reached` で知らせ、残りのイベントはそのまま worker を起動する。
-- **上限到達時の動き:** 止められたイベントは `seen.json` に記録しないまま残し、リセットされるまでバケットごとに 1 回だけ `limit_reached` イベント（`action: "notify"`、`worker_model` と `worker_start_args` なし）を出す。`total` に達するとその PR の worker を起動する全イベントを止め、`state.py next` でもスキップする。すでに待ち行列に入っていた変化はそのまま残り、同じイベントで知らせる。`notify` と `ignore` のアクションには上限をかけず、除外・hold・`quiet_minutes` 中の PR には `limit_reached` を出さない。
+- **上限到達時の動き:** 止められたイベントは `seen.json` に記録しないまま残し、リセットされるまでバケットごとに 1 回だけ `limit_reached` イベント（`action: "notify"`、`worker_model` と `worker_start_args` なし）を出す。`total` に達するとその PR の worker を起動する全イベントを止め、`state.py next` でもスキップする。すでに待ち行列に入っていた変化はそのまま残り、同じイベントで知らせる。`notify` と `ignore` のアクションには上限をかけず、除外・hold 中の PR には `limit_reached` を出さない。
 - **verifier の `suggestion` 指摘:** `suggestion` だけを扱った回も、`blocking` を直した回と同じ `verifier` の上限に数える。`verifier` か `total` の上限で待っているのが `suggestion` だけのときは、自分に知らせず、`limit_reached` も出さない。precheck が 1 件につき 1 回だけ `verifier-triage.jsonl` に `not_triaged` と記録する。PR がそのコミットのままなら、手動でリセットすると worker を起こす。コミットが進んだあとは、検証が同じ指摘をもう一度出したときだけ起こす。上限で `blocking` 指摘が出たときは、これまでどおり知らせる。
-- **外部 push による自動リセット:** その PR で worker が実行中でないときに、precheck が `last_worker_head_sha` と違う `head_sha` を見つけたら、`quiet_minutes` 中であっても全カウント・`limit_notified`・`last_worker_head_sha` を自動でリセットする。コメントだけではリセットしない。
+- **外部 push による自動リセット:** その PR で worker が実行中でないときに、precheck が `last_worker_head_sha` と違う `head_sha` を見つけたら、全カウント・`limit_notified`・`last_worker_head_sha` を自動でリセットする。コメントだけではリセットしない。[ほかの人の push](#crazy-diamond-を-pr-から遠ざける)で worker が止まった回数は、ラウンドとは別に数え、push ではリセットしない。
 - **手動リセット:**
 
 ```bash
@@ -289,7 +289,6 @@ orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot> --bot "<ボット�
 | `round_limits` | `10 / 10 / 5 / 10 / 2 / 20` | PR ごとの worker の push 回数上限。達すると item で知らせる。[ラウンド上限](#ラウンド上限) を見る |
 | `worker_models` | 引き継ぎ | worker に渡すモデルと `effort` の上書き（全体またはイベント種類ごと）。[worker のモデル設定](#worker-のモデル設定) を見る |
 | `max_parallel_workers` | 4 | 同時に動かす worker の数。安全弁。[どの PR から始めるか](#どの-pr-から始めるか) を見る |
-| `quiet_minutes` | 15 | PR の head と base がこの分数だけ動かなかったあとで、はじめてその PR の変化でエージェントを起こす。`0` ならすぐに起こす |
 | `state_dir` | `state/crazy-diamond` | 状態ファイルの置き場所。ボットのホームからの相対パス |
 
 除外した PR も追い続ける。変化は記録し、誰も起こさないので、あとで除外を外しても過去の変化は流れない。
@@ -318,18 +317,20 @@ python3 scripts/crazy-diamond/precheck.py --home .
 
 待っている PR に worker が付く時期は、2つの別々の判断で決まる。`state.py show` は、待っている PR ごとの答えを `waiting` に出す。
 
-**始めてよいか。** その PR と、同じスタックの PR の状態だけで決まる。同じリポジトリで、PR A の head ブランチが PR B のベースブランチなら、B は A の上に積まれている。hold 中の PR、head か base が `quiet_minutes` 以内に動いた PR、ラウンド上限に達した PR は始めない。下の PR（何段下でも）に crazy-diamond の作業がまだ来る間も始めない。
+**始めてよいか。** その PR と、同じスタックの PR の状態だけで決まる。同じリポジトリで、PR A の head ブランチが PR B のベースブランチなら、B は A の上に積まれている。hold 中の PR と、ラウンド上限に達した PR は始めない。下の PR（何段下でも）に crazy-diamond の作業がまだ来る間も始めない。
 
 | 下の PR の状態 | 上の PR |
 |---|---|
-| worker を待っている（空き枠や `quiet_minutes` を待つ間も含む） | 待つ。最長 6 時間 |
+| worker を待っている（空き枠を待つ間と、ほかの人の push のあとで次の precheck を待つ間も含む） | 待つ。最長 6 時間 |
 | worker が動いている | 待つ。最長 6 時間 |
-| まだどのエージェントも受け取っていない変化か verifier の指摘がある | 待つ。PR がずっと動き続けている場合は最長 6 時間 |
+| まだどのエージェントも受け取っていない変化か verifier の指摘がある | 待つ |
+| チェックの1つが失敗し、ほかのチェックがまだ実行中 | 待つ。最長 6 時間 |
+| コンフリクトがあるかを GitHub がまだ調べている | 待つ。最長 6 時間 |
 | hold 中 | 進む |
 | ラウンド上限に達した | 進む |
 | 残っているのが、オーナーの答えか `notify` の変化だけ | 進む |
 | `exclude` に当たる。または、変化のアクションが `ignore` | 進む |
-| CI が実行中。または、失敗したが worker が報告済み | 進む |
+| CI が実行中で、まだ失敗がない。または、失敗したが worker が報告済み | 進む |
 | worker が続けて 3 回失われた。または、ラウンド上限で 1 回失われた | 進む |
 | マージ済み、閉じている、または検索で返る 20 件に入っていない | 進む |
 
@@ -349,11 +350,9 @@ worker を始めるたびに、別の `run` の id が付く。worker は最初�
 
 ## crazy-diamond を PR から遠ざける
 
-ほかの人が直している PR に crazy-diamond の worker が入らないように、2つの仕組みがある。
+ほかの人が作業している PR に crazy-diamond を入れないようにするのが hold。hold がなければ、push の 1 分後に worker が始まることもある。その worker は、次の push に気づいたところで止まる。
 
-**様子見の時間。** PR の head コミット、ベースブランチ、ベースのコミットのどれかが直近 `quiet_minutes` 分のうちに動いていると、precheck はその PR の変化をあとに回し、`state.py next` もその worker を始めない。積み上げた PR を順にマージしている人は数分おきに push するので、その人が何もしなくてもこの時間が重なりを防ぐ。PR が `quiet_minutes` 分動かなければ、残っている変化がふだんどおりエージェントを起こす。その間に解消したコンフリクトは誰も起こさない。
-
-**hold（一時停止）。** 自分の PR で作業を始める人やほかの worker は、その PR を hold できる。hold はボットのホームの `state/crazy-diamond/holds.json` にだけあり、GitHub ではほかの人に見えない。hold の間、対象の PR は様子見の時間と同じく worker を起こさない。hold は1つのリポジトリと、PR 番号か PR の head ブランチの glob を指し、必ず終わりの時刻を持つ。
+**hold（一時停止）。** 自分の PR で作業を始める人やほかの worker は、その PR を hold できる。hold はボットのホームの `state/crazy-diamond/holds.json` にだけあり、GitHub ではほかの人に見えない。hold の間、対象の PR では worker を始めず、precheck は変化をあとに回す。その間に解消したコンフリクトは誰も起こさない。hold は1つのリポジトリと、PR 番号か PR の head ブランチの glob を指し、必ず終わりの時刻を持つ。
 
 ```bash
 cd ~/.orca/bots/<bot>
@@ -369,7 +368,17 @@ python3 scripts/crazy-diamond/state.py --home . release example-org/example-app 
 - `repositories` にないリポジトリや、`--for` がないか読めないときは、`hold` は終了コード 2 で終わる。
 - `release` されないまま終わりの時刻を過ぎた hold は外れ、エージェントが `state/crazy-diamond/holds.json` にリンクした item で一度だけ知らせる。そのあとの PR はふだんどおり扱うので、残っているコンフリクトには worker が付く。
 
-ほかの worker に自分の PR の作業を任せるときは、spec に2つの手順を書く。最初に、ボットのホームを `--home` にして hold する。最後に、作業が失敗したときも release する。`python3 scripts/crazy-diamond/state.py --home . show` で、hold と、各 PR が最後に動いた時刻を見られる。
+ほかの worker に自分の PR の作業を任せるときは、spec に2つの手順を書く。最初に、ボットのホームを `--home` にして hold する。最後に、作業が失敗したときも release する。`python3 scripts/crazy-diamond/state.py --home . show` で hold を見られる。
+
+**それでも誰かが push したとき。** worker は、何かを変える前に PR の head ブランチを自分が始めたときのコミットと比べ、push の直前にも毎回、土台にしたコミットと比べる。ほかの人が push していたら、自分の push していない作業を取り消し、止まって報告する。pull して push し直すことも、force-push もしない。エージェントは `state.py done --moved` を実行し、そのあとで PR を読んだ最初の precheck が、まだ残っている変化と一緒に、PR を元の順番で待ち行列に戻す。
+
+| 止まった worker が持っていた変化 | 新しい head では |
+|---|---|
+| コメント | もう一度 worker を始める。答え終えたコメントは飛ばす |
+| コンフリクト | もう一度 worker を始める。GitHub がマージできると答えたら始めない |
+| CI 失敗と verifier の指摘 | 新しい head についてのものだけ、もう一度 worker を始める。古いコミットのものは捨てる。新しいコミットには、それ自身のチェックと検証がある |
+
+何も残っていないか、PR が `exclude` に当たるようになっていれば、PR は待ち行列から外れ、下の回数も数え直しになる。例外は、`exclude` に当たらず、前の worker が[報告なしで終わった](#報告なしで終わった-worker) PR。その worker の push をまだ上の PR に取り込んでいないかもしれないので、変化を残す。push で止まった worker が 3 回続くと、途中で新しい変化が来ていても、PR を待ち行列から外し、エージェントがその PR の Orca item を Needs you にする。
 
 ## 1回の呼び出しで読むもの
 
@@ -423,6 +432,8 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 
 `<bot home>/bot.json` があるか `--agent` を渡したとき、worker を起こす各イベント（`pr` があり `action` が `notify` 以外のもの）には、`worker_model`（`{"agent", "model", "effort", "source"}`）と `worker_start_args`（`["--agent", "claude", "--model", "...", "--effort", "..."]` のようなリスト）も入る。`hold_expired` と `notify` のイベントには入らない。`state.py next` も同じ2つの項目を出力するが、`workers.json` には保存しない。
 
+`ci_failed` の `failed` は、その head で失敗した全部のチェック。`new` は、そのうちまだどのイベントにも入っていないものの名前。チェックが実行中の間、失敗はほかのチェックを待つので、1つのイベントに全部が入る。その head でチェックの実行を最初に見てから 6 時間たってもまだ実行中のチェックがあれば、それを待たずに失敗を伝え、そのあとの失敗はすぐに伝える。実行中の worker が始めたときとは違う head（worker 自身の push など）の失敗は、その worker が終わるまで待つ。worker が直すのは、自分が始めたときの head だけだから。`ci_failed: notify` のときは、worker を待たない。
+
 `detail` は `conflict` では `{}`、`verifier` では `{"sha", "artifact", "verdict", "blocking": [{"fingerprint", "file", "line", "summary", "failure_path"}], "suggestions": [...]}`（`artifact` はボットのホームからの相対パス、`verdict` は証跡の値そのまま、`suggestions` の各項目のキーは `blocking` と同じ）、`comment` では `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`。`type` は `issue_comment`、`review`、`review_comment` のどれか。`class` は `machine` か `human`。`replies` は `{"needs_owner", "wont_fix", "fixed", "agree"}` で、それぞれ `post`、`draft`、`react`、`none` のどれか。`overrides` を当てた後の値。コメントの本文は写さない。worker が `gh` で読む。
 
 ## 状態ファイル
@@ -432,9 +443,9 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 | ファイル | 書くもの | 中身 |
 |---|---|---|
 | `seen.json` | precheck だけ | open な PR ごとの、最後の mergeable の状態、head コミットで伝えた CI 失敗、見たコメント、処理済みの verifier artifact SHA |
-| `heads.json` | precheck だけ | open な PR ごとの head コミット、ベースブランチ、ベースのコミットと、precheck がそれらの変化を最後に見た時刻。head ブランチ、`exclude` に当たるか、まだ worker を始めうるもの（`due`）も持つ。precheck は `pending.json` より先に書く |
+| `heads.json` | precheck だけ | open な PR ごとの head コミット、ベースブランチ、ベースのコミット、head ブランチ、`exclude` に当たるか、その head でチェックが途切れずに実行中になった時刻（`checks_since`）、コンフリクトがあるかを GitHub が答えなくなった時刻（`unknown_since`）、そのコンフリクトで worker を始めるか（`may_conflict`）、`due`。`due` は、チェックが実行中で、失敗すれば worker を始めるときに `ci`、もう失敗があって待っているときに `ci_failed`。precheck は `workers.json` と `pending.json` より先に書く |
 | `holds.json` | `state.py hold` と `release`。期限が切れた hold は `route` が外す | hold と、それぞれの終わりの時刻 |
-| `workers.json` | `state.py`。失われた worker の PR は precheck が待ち行列に戻す | worker のある PR ごとに1件。`queued` か `running`、そのイベント、item、`run` と dispatch、`start_head_sha`、Orca に聞いた時刻、失われた worker |
+| `workers.json` | `state.py`。失われた worker と、ほかの人の push で止まった worker の PR は、precheck が待ち行列に戻す | worker のある PR ごとに1件。`queued`、`running`、`moved`（ほかの人が push し、新しい head をまだどの precheck も読んでいない）のどれか、そのイベント、item、`run` と dispatch、`start_head_sha`、Orca に聞いた時刻、失われた worker、`moved` に続けて push で止まった worker |
 | `rounds.json` | `state.py` と precheck | PR ごとのバケット別 push 回数、`total`、`last_worker_head_sha`、`limit_notified`、未確定の `pending_round` |
 | `pending.json` | precheck | 1回分のイベント。エージェントを待つ |
 | `processing.json` | `state.py claim` | エージェントが扱っているイベント。渡し終えたものには `routed` が付く。落ちた実行の残りは、precheck が次の実行に渡す |
@@ -445,6 +456,8 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 | `state.lock` | `state.py` と precheck | `workers.json`、`holds.json`、`rounds.json`、`verifier-questions.jsonl`、`verifier-triage.jsonl`、`triage-reports.json` の更新を直列化するロック |
 
 worker が終わったら、`python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N> --run <run> --head-sha <ending head sha>` で結果を記録して枠を空ける。`--head-sha` を省くのは、worker が報告せずに終わったときだけ。その PR は、次の precheck が待ち行列に戻す。手で枠を空けて記録を消すときは、両方を省く。
+
+ほかの人が PR 自身の head ブランチに push したために worker が止まったときは、`--run` と `--head-sha` に `--moved` を足す。次の precheck が PR を待ち行列に戻すときは `"retry": true` を出す。続けて 3 回目のときは `"retry": false` と、`moved` に止まった記録、`kinds` に残っている変化の種類を出し、記録を消す。
 
 `state.py outlook` は、crazy-diamond がこのあと PR ごとに自分で行うことを出す。[moody-blues](../moody-blues/README.ja.md) は、スタックを下から検証するためにこれを読む。
 

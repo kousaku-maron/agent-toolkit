@@ -15,6 +15,12 @@
                                                                   with --run, only when R is still the PR's worker,
                                                                   and without --head-sha the worker ended without
                                                                   a report, so the next precheck queues its PR again
+    state.py [--home DIR] done <pr key> --run R --head-sha <sha> --moved
+                                                                  the worker stopped because someone else pushed to
+                                                                  the PR's head branch: the next precheck queues the
+                                                                  PR again with the changes still there ("retry":
+                                                                  true); the third in a row deletes the record, for
+                                                                  the owner to hear of ("retry": false)
     state.py [--home DIR] outlook                                 what crazy-diamond will still do on each PR by
                                                                   itself, for moody-blues; read-only
     state.py [--home DIR] reset-rounds <pr key> [--bucket <bucket>]
@@ -172,8 +178,8 @@ def read_quota_before_lock(cfg, home, agent):
 
 
 def next_worker(cfg, state, home, agent=None):
-    """Marks the oldest queued PR that may start running and prints its record, with the head and base the quiet
-    window saw; exit 1 when none is queued, no slot is free, or no queued PR may start."""
+    """Marks the oldest queued PR that may start running and prints its record, with the head and base the precheck
+    last read; exit 1 when none is queued, no slot is free, or no queued PR may start."""
     now = crazy_diamond.utcnow()
     board = outlook.load(cfg, state, now)
     workers, heads, queue = board.workers, board.heads, board.queue()
@@ -218,7 +224,7 @@ def started(state, key, run, dispatch, item):
     return emit({"key": key, "item": record["item"], "dispatch": dispatch})
 
 
-def done(cfg, state, key, run=None, end_head_sha=None):
+def done(cfg, state, key, run=None, end_head_sha=None, moved=False):
     workers = crazy_diamond.read_json(state.workers, {}) or {}
     record = workers.get(key)
     if record is None:
@@ -231,7 +237,18 @@ def done(cfg, state, key, run=None, end_head_sha=None):
         workers[key] = worker_runs.without_report(record, crazy_diamond.utcnow())
         crazy_diamond.write_json(state.workers, workers)
         return emit({"key": key, "item": record.get("item"), "lost": True})
-    del workers[key]
+    result = {"key": key, "item": record.get("item")}
+    if moved:
+        now = crazy_diamond.utcnow()
+        stops = [*record.get("moved", []),
+                 {"dispatch": record["dispatch"], "at": now.isoformat(), "head_sha": end_head_sha}]
+        result["retry"] = len(stops) < outlook.MAX_MOVED_STOPS
+        if result["retry"]:
+            workers[key] = dict(crazy_diamond.without_run(record, crazy_diamond.MOVED, now), moved=stops)
+        else:
+            result.update(moved=stops, kinds=sorted({e["kind"] for e in record["events"]}))
+    if not result.get("retry"):
+        del workers[key]
     buckets = crazy_diamond.record_buckets(cfg.round_limits, record)
     start_head_sha = record.get("start_head_sha") or (
         ((record.get("events") or [{}])[0].get("pr") or {}).get("head_sha")
@@ -242,7 +259,7 @@ def done(cfg, state, key, run=None, end_head_sha=None):
     )
     crazy_diamond.write_json(state.rounds, {"prs": rounds_prs})
     crazy_diamond.write_json(state.workers, workers)
-    return emit({"key": key, "item": record.get("item")})
+    return emit(result)
 
 
 def reset_rounds(state, pr_key, bucket=None):
@@ -716,19 +733,20 @@ def main(argv):
         with crazy_diamond.locked(state):
             return started(state, args[0], opts["--run"], opts["--dispatch"], item)
     if cmd == "done":
-        usage = "usage: state.py done <pr key> [--run <run>] [--head-sha <sha>]"
+        usage = "usage: state.py done <pr key> [--run <run>] [--head-sha <sha>] [--moved, with both of them]"
         try:
             if not args:
                 raise ValueError(usage)
-            opts = parse_flag_values(args[1:], ("--run", "--head-sha"), usage)
-            if not all(value.strip() for value in opts.values()):
+            moved = "--moved" in args[1:]
+            opts = parse_flag_values([a for a in args[1:] if a != "--moved"], ("--run", "--head-sha"), usage)
+            if not all(value.strip() for value in opts.values()) or (moved and len(opts) < 2):
                 raise ValueError(usage)
         except ValueError as e:
             return crazy_diamond.usage_exit(str(e))
         cfg = load_config(home)
         state = crazy_diamond.State(cfg.state_dir)
         with crazy_diamond.locked(state):
-            return done(cfg, state, args[0], opts.get("--run"), opts.get("--head-sha", "").strip() or None)
+            return done(cfg, state, args[0], opts.get("--run"), opts.get("--head-sha", "").strip() or None, moved)
     if cmd == "outlook" and not args:
         cfg = load_config(home)
         return emit(outlook.report(cfg, crazy_diamond.State(cfg.state_dir), crazy_diamond.utcnow()))

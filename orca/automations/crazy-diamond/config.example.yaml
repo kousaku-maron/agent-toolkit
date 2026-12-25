@@ -50,7 +50,6 @@ actions:                        # What each kind of change makes the bot do. The
 publish_pr_artifact: false      # Default false. true publishes verification-triage to GitHub PR Artifacts via gh api
 max_parallel_workers: 4         # Workers running at once, one per PR. Only a safety valve for the computer and the
                                 # usage quota; which PRs may run together follows from how they are stacked
-quiet_minutes: 15               # Wake a PR's worker only after its head and base have not moved for this long. 0: at once
 state_dir: "state/crazy-diamond"  # Relative to the bot's home
 
 # round_limits:                   # Optional. Max worker pushes per PR before Needs you on the PR's item.

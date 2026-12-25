@@ -20,8 +20,10 @@ import verifier_triage
 SIGNS_OF_LIFE = ("heads", "pending", "processing")
 DEAD_AFTER_SECONDS = 90 * 60
 
-QUIET, CI = "quiet", "ci"
+# heads.json entry["due"]: checks run and a failure would start a worker, or one already failed and waits.
+CI, CI_FAILED = "ci", "ci_failed"
 MAX_LOST_WORKERS = 3
+MAX_MOVED_STOPS = 3  # workers in a row that stopped because someone else pushed to the PR
 
 
 def round_limit(cfg, rounds_entry, bucket="total"):
@@ -86,7 +88,7 @@ class Outlook:
         return record.get("state") == crazy_diamond.RUNNING and self._recent(record["started_at"])
 
     def _blocked(self, key, head_ref):
-        return crazy_diamond.blocked(self.cfg, key, head_ref, self.heads.get(key), self.holds, self.now)
+        return crazy_diamond.blocked(key, head_ref, self.holds, self.now)
 
     def _limited(self, key, bucket="total"):
         return round_limit(self.cfg, self.rounds.get(key), bucket)
@@ -109,8 +111,7 @@ class Outlook:
         if record and record["state"] == crazy_diamond.RUNNING:
             return "a worker runs on it" if self._worker_on(key) else None
         head_ref = record["head_ref"] if record else head.get("head_ref") or ""
-        held = (self._blocked(key, head_ref) or "").startswith("held:")
-        if held or self._limited(key):
+        if self._blocked(key, head_ref) or self._limited(key):
             return None
         if record:
             if given_up(self.cfg, record, self.rounds.get(key)):
@@ -118,17 +119,18 @@ class Outlook:
             return "it is queued for a worker" if self._recent(record["queued_at"]) else None
         if key in self.with_events:
             return "it has a change no agent has taken up yet"
-        due = head.get("due")
-        if due and due["why"] == QUIET:
-            return "it has a change that waits until the PR is still" if self._recent(due["since"]) else None
+        if head.get("due") == CI_FAILED:
+            return "a check failed, and no agent has taken it up yet"
+        if head.get("may_conflict"):
+            return "GitHub still works out whether it has a conflict"
         if head and self._verifier_waits(key, head):
             return "the verifier has findings no agent has taken up yet"
         return None
 
     def ci_may_start_work(self, key):
         """True when checks run on the head and crazy-diamond would start a worker if one fails."""
-        due = (self.heads.get(key) or {}).get("due")
-        return bool(due and due["why"] == CI)
+        head = self.heads.get(key) or {}
+        return head.get("due") in (CI, CI_FAILED) and head.get("checks_since") is not None
 
     def _same_branch(self, key, other):
         """True for two PRs from one branch into different bases."""

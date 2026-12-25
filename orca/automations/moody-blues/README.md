@@ -98,7 +98,7 @@ Two separate questions decide when a PR gets its worker. `state.py show` prints 
 
 | State of the lower PR | The upper PR |
 |---|---|
-| Its checks run, or its head is new and has had no check for less than 10 minutes | Waits |
+| Its checks run, or its head is new and has had no check for less than 10 seconds | Waits |
 | It is being verified, or is itself next | Waits |
 | crazy-diamond has not looked at its new head yet, has findings, a comment, a conflict, or a failed check to handle, or is fixing it | Waits |
 | Its checks still run, and crazy-diamond would fix a failure | Waits |

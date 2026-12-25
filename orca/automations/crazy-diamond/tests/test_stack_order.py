@@ -7,7 +7,7 @@ import os
 import pathlib
 import unittest
 
-from test_crazy_diamond import OTHER_REPO, REPO, BotHome, base_config, check, comment, minutes_ago, pr_node
+from test_crazy_diamond import OTHER_REPO, REPO, BotHome, base_config, check, comment, minutes_ago, pr_node, running
 from test_verifier_questions import question
 
 LIVE = {"state": "ready", "stage": "input_accepted", "liveness": "live"}
@@ -71,10 +71,11 @@ class StackCase(BotHome):
     def state_of(self, number):
         return (self.workers().get(key(number)) or {}).get("state")
 
-    def done(self, number, sha="sha1"):
+    def done(self, number, sha="sha1", *flags):
         r = self.run_script("state.py", "done", key(number), "--run", self.workers()[key(number)]["run"],
-                            "--head-sha", sha)
+                            "--head-sha", sha, *flags)
         self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
 
     def show(self):
         return json.loads(self.run_script("state.py", "show").stdout)
@@ -95,13 +96,12 @@ class StackCase(BotHome):
         with open(path) as f:
             return [json.loads(line) for line in f]
 
-    def verifier_finds_a_defect(self):
-        """moody-blues saves an artifact with a blocking finding for PR 1 at sha1."""
+    def verifier_finds_a_defect(self, sha="sha1"):
         os.makedirs(os.path.join(self.home, "state", "verifications"))
         finding = {"skill": "interrogate", "severity": "blocking", "file": "a.py", "line": 1, "summary": "It breaks",
                    "failure_path": "call it twice"}
-        self.write_json(f"state/verifications/{REPO.replace('/', '__')}__1__sha1.json", {
-            "schema_version": 1, "repo": REPO, "pr_number": 1, "target_sha": "sha1", "verdict": "fail",
+        self.write_json(f"state/verifications/{REPO.replace('/', '__')}__1__{sha}.json", {
+            "schema_version": 1, "repo": REPO, "pr_number": 1, "target_sha": sha, "verdict": "fail",
             "created_at": "2026-12-21T10:00:00Z", "findings": [finding]})
 
     def age(self, number, field, minutes):
@@ -109,6 +109,38 @@ class StackCase(BotHome):
 
 
 class BottomFirst(StackCase):
+    def test_the_upper_pr_waits_while_github_works_out_whether_the_lower_one_has_a_conflict(self):
+        self.baseline(*stack(1, 2))
+        unknown = dict(sha="sha2", mergeable="UNKNOWN")
+        self.assertEqual(self.tick(*stack(1, 2, pr1=unknown, pr2=CONFLICT))[0], [])
+        self.assertIn(f"waits for {key(1)} below it: GitHub", self.show()["waiting"][key(2)])
+        self.assertEqual(self.tick(*stack(1, 2, pr1=dict(CONFLICT, sha="sha2"), pr2=CONFLICT))[0], [key(1)])
+
+    def test_the_upper_pr_waits_for_an_unknown_conflict_for_six_hours_at_most(self):
+        self.baseline(*stack(1, 2))
+        both = stack(1, 2, pr1=dict(mergeable="UNKNOWN"), pr2=CONFLICT)
+        self.assertEqual(self.tick(*both)[0], [])
+        self.edit_state("heads.json", lambda h: h["prs"][key(1)].update(unknown_since=minutes_ago(6 * 60)))
+        self.assertEqual(self.tick(*both)[0], [key(2)])
+
+    def test_nothing_waits_for_an_unknown_conflict_that_would_start_no_worker(self):
+        for cfg in ({"exclude": {"labels": ["skip"]}}, {"actions": {"conflict": "notify"}}):
+            with self.subTest(cfg):
+                self.baseline(*stack(1, 2))
+                self.config(**cfg)
+                self.assertEqual(self.tick(*stack(1, 2, pr1=dict(mergeable="UNKNOWN", labels=["skip"]),
+                                                  pr2=dict(checks=[check("lint")])))[0], [key(2)])
+                self.setUp()
+
+    def test_the_upper_pr_waits_for_a_failure_on_the_push_of_the_worker_below(self):
+        self.baseline(*stack(1, 2))
+        self.assertEqual(self.tick(*stack(1, 2, pr1=CONFLICT))[0], [key(1)])
+        fixed = stack(1, 2, pr1=dict(sha="sha2", checks=[check("lint")]), pr2=CONFLICT)
+        self.assertEqual(self.tick(*fixed)[0], [])
+        self.done(1, "sha2")
+        self.assertEqual(self.start_all(), [])
+        self.assertEqual(self.tick(*fixed)[0], [key(1)])
+
     def test_a_stack_of_three_starts_from_the_bottom(self):
         self.baseline(*stack(1, 2, 3))
         nodes = stack(1, 2, 3, pr1=CONFLICT, pr2=CONFLICT, pr3=CONFLICT)
@@ -161,19 +193,14 @@ class BottomFirst(StackCase):
         self.baseline(*nodes())
         self.assertEqual(sorted(self.tick(*nodes(**CONFLICT))[0]), [key(1), key(2)])
 
-    def test_an_upper_pr_waits_for_a_lower_change_that_waits_until_its_pr_is_still(self):
-        self.config(quiet_minutes="15")
+    def test_an_upper_pr_waits_for_a_lower_failure_that_waits_for_the_other_checks(self):
         self.baseline(*stack(1, 2))
-        self.edit_state("heads.json", lambda d: d["prs"][key(2)].update(moved_at=minutes_ago(20)))
-        self.assertEqual(self.tick(*stack(1, 2, pr1=CONFLICT, pr2=CONFLICT)), ([], []))
-        self.assertEqual(self.state_of(2), "queued")
-        self.assertIn("waits until the PR is still", self.show()["waiting"][key(2)])
-        running = {"__typename": "CheckRun", "name": "test", "status": "IN_PROGRESS", "conclusion": None}
-        unknown = stack(1, 2, pr1={"mergeable": "UNKNOWN", "checks": [running]}, pr2=CONFLICT)
-        self.assertEqual(self.tick(*unknown), ([], []))  # GitHub works out again whether the conflict is there
-        self.set_prs(*stack(1, 2, pr1=CONFLICT, pr2=CONFLICT))
-        self.edit_state("heads.json", lambda d: d["prs"][key(1)].update(moved_at=minutes_ago(20)))
-        self.assertEqual(self.tick()[0], [key(1)])
+        failed = {"checks": [check("lint"), running("test")]}
+        self.assertEqual(self.tick(*stack(1, 2, pr1=failed, pr2=CONFLICT)), ([], []))
+        self.assertIn(f"waits for {key(1)} below it: a check failed", self.show()["waiting"][key(2)])
+        self.assertEqual(self.tick(*stack(1, 2, pr1={"checks": [check("lint"), check("test")]}, pr2=CONFLICT))[0], [key(1)])
+        self.done(1)
+        self.assertEqual(self.tick()[0], [key(2)])
 
     def test_two_prs_from_one_branch_do_not_get_two_workers(self):
         def nodes(**fields):
@@ -252,21 +279,28 @@ class NobodyWaitsForever(StackCase):
         self.done(1)
         self.assert_the_upper_starts(*self.both())
 
-    def test_the_lower_pr_never_gets_still(self):
-        self.config(quiet_minutes="15")
-        self.baseline(*stack(1, 2))
-        self.edit_state("heads.json", lambda d: d["prs"][key(2)].update(moved_at=minutes_ago(20)))
-        self.assertEqual(self.tick(*self.both())[0], [])
-        self.edit_state("heads.json", lambda d: d["prs"][key(1)]["due"].update(since=minutes_ago(6 * 60 + 1)))
-        self.assertEqual([r["key"] for r in self.start_all()], [key(2)])
+    def test_a_failure_of_the_lower_pr_waits_for_the_other_checks_and_starts_nothing(self):
+        def nodes(**lower):
+            return stack(1, 2, pr1={"checks": [check("lint"), running("test")], **lower}, pr2=CONFLICT)
 
-    def test_a_lower_pr_with_verifier_findings_never_gets_still(self):
-        self.config(quiet_minutes="15", verifier_artifacts_dir="state/verifications")
+        self.config(exclude={"labels": ["skip"]})
         self.baseline(*stack(1, 2))
-        self.edit_state("heads.json", lambda d: d["prs"][key(2)].update(moved_at=minutes_ago(20)))
-        self.verifier_finds_a_defect()
-        self.assertEqual(self.tick(*stack(1, 2, pr2=CONFLICT))[0], [])
-        self.edit_state("heads.json", lambda d: d["prs"][key(1)]["due"].update(since=minutes_ago(6 * 60 + 1)))
+        self.run_script("state.py", "hold", REPO, "1", "--for", "1d")
+        with self.subTest("held"):
+            self.assert_the_upper_starts(*nodes())
+        for name, cfg, lower in (("excluded", {"exclude": {"labels": ["skip"]}}, {"labels": ["skip"]}),
+                                 ("ignored", {"actions": {"ci_failed": "ignore"}}, {})):
+            self.setUp()
+            self.config(**cfg)
+            self.baseline(*stack(1, 2))
+            with self.subTest(name):
+                self.assert_the_upper_starts(*nodes(**lower))
+
+    def test_the_lower_pr_is_held_while_its_failure_waits_for_the_other_checks(self):
+        self.baseline(*stack(1, 2))
+        nodes = stack(1, 2, pr1={"checks": [check("lint"), running("test")]}, pr2=CONFLICT)
+        self.assertEqual(self.tick(*nodes), ([], []))
+        self.run_script("state.py", "hold", REPO, "1", "--for", "1d")
         self.assertEqual([r["key"] for r in self.start_all()], [key(2)])
 
     def test_the_search_no_longer_returns_a_lower_pr_with_verifier_findings(self):
@@ -360,6 +394,20 @@ class LostWorkers(StackCase):
                 self.assertEqual([e["kind"] for e in self.workers()[key(1)]["events"]], ["conflict"])
                 self.done(1)
                 self.setUp()
+
+    def test_a_failure_on_the_push_of_the_last_lost_worker_gives_its_work_new_tries(self):
+        self.settle(SETTLED)
+        self.edit_state("workers.json", lambda w: w[key(1)].update(
+            lost=[{"dispatch": d, "at": minutes_ago(9), "why": "x"} for d in "ab"]))
+        started, owner = self.tick(pr_node(1, sha="sha2", mergeable="CONFLICTING", checks=[check("lint")]), pr_node(2))
+        self.assertEqual((started, owner), ([key(1)], []))
+        self.assertEqual([e["kind"] for e in self.workers()[key(1)]["events"]], ["conflict", "ci_failed"])
+
+    def test_checks_that_ended_do_not_run_for_moody_blues_while_a_failure_waits_for_a_worker(self):
+        self.orca(workers={self.dispatch: LIVE})
+        self.age(1, "started_at", 7 * 60)
+        self.tick(pr_node(1, sha="sha2", checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.outlook()["prs"][key(1)], {"head_sha": "sha2", "work": None, "ci": False})
 
     def test_the_agent_still_has_time_to_handle_the_report(self):
         self.settle(SETTLED)
@@ -531,8 +579,7 @@ class OutlookForMoodyBlues(StackCase):
         self.assertIsNone(self.work())
 
     def test_running_checks_count_only_when_a_failure_starts_a_worker(self):
-        running = {"__typename": "CheckRun", "name": "test", "status": "IN_PROGRESS", "conclusion": None}
-        nodes = [pr_node(1, checks=[running]), pr_node(2, checks=[running], labels=["skip"]), pr_node(3)]
+        nodes = [pr_node(1, checks=[running("test")]), pr_node(2, checks=[running("test")], labels=["skip"]), pr_node(3)]
         self.config(exclude={"labels": ["skip"]})
         self.baseline(*nodes)
         self.tick()
@@ -540,6 +587,19 @@ class OutlookForMoodyBlues(StackCase):
         self.config(actions={"ci_failed": "notify"})
         self.tick()
         self.assertFalse(self.outlook()["prs"][key(1)]["ci"])
+
+    def test_a_failure_that_waits_for_the_other_checks_is_work_and_the_checks_count_until_none_runs(self):
+        def outlook(*checks):
+            self.set_prs(pr_node(1, checks=checks))
+            self.precheck()
+            entry = self.outlook()["prs"][key(1)]
+            return entry["work"], entry["ci"]
+
+        self.baseline(pr_node(1))
+        self.assertEqual(outlook(running("test"), running("build")), (None, True))
+        self.assertEqual(outlook(check("lint"), running("test")), ("a check failed, and no agent has taken it up yet", True))
+        self.assertEqual(outlook(running("lint"), running("test")), (None, True))
+        self.assertEqual(outlook(check("lint", "SUCCESS"), check("test", "SUCCESS")), (None, False))
 
     def test_verifier_findings_count_until_a_worker_had_them(self):
         self.config(verifier_artifacts_dir="state/verifications")
