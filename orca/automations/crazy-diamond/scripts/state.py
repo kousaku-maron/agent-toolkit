@@ -21,8 +21,6 @@
                                                                   PR again with the changes still there ("retry":
                                                                   true); the third in a row deletes the record, for
                                                                   the owner to hear of ("retry": false)
-    state.py [--home DIR] outlook                                 what crazy-diamond will still do on each PR by
-                                                                  itself, for moody-blues; read-only
     state.py [--home DIR] reset-rounds <pr key> [--bucket <bucket>]
                                                                   resets all round counts or one bucket for the PR
     state.py [--home DIR] record-triage --repo <OWNER/REPO> --pr <N> --target-sha <sha>
@@ -747,9 +745,6 @@ def main(argv):
         state = crazy_diamond.State(cfg.state_dir)
         with outlook.recording(home, state):
             return done(cfg, state, args[0], opts.get("--run"), opts.get("--head-sha", "").strip() or None, moved)
-    if cmd == "outlook" and not args:
-        cfg = load_config(home)
-        return emit(outlook.report(cfg, crazy_diamond.State(cfg.state_dir), crazy_diamond.utcnow()))
     if cmd == "reset-rounds":
         if len(args) == 1:
             pr_key, bucket = args[0], None
