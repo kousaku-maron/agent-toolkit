@@ -21,7 +21,8 @@ checks:                         # Individual skill toggles (at least one true re
   thermos: false
 
 require_ci_green: true          # Default true: verify only PRs whose latest commit checks all passed
-max_parallel_workers: 1         # Default 1
+max_parallel_workers: 4         # Default 4. Only a safety valve for the computer and the usage quota; which PRs may be
+                                # verified at the same time follows from how they are stacked
 state_dir: "state/moody-blues"
 artifacts_dir: "state/verifications"
 publish_pr_artifact: false      # Default false. true publishes verification-report to GitHub PR Artifacts via gh api

@@ -57,6 +57,8 @@ def pr_node(
     has_rollup=True,
     files=(),
     files_total=None,
+    base="main",
+    fork=False,
 ):
     if contexts is None:
         contexts = [check_run("ci", "SUCCESS")]
@@ -87,7 +89,8 @@ def pr_node(
         "isDraft": draft,
         "headRefName": head or f"feature/{number}",
         "headRefOid": sha,
-        "baseRefName": "main",
+        "baseRefName": base,
+        "isCrossRepository": fork,
         "baseRef": {"target": {"oid": "base1111111"}},
         "repository": {"nameWithOwner": repo},
         "labels": {"nodes": [{"name": lab} for lab in labels]},
@@ -208,7 +211,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.checks, {"interrogate": True, "blast_radius": False, "thermos": False})
         self.assertEqual(cfg.enabled_skills(), ("interrogate",))
         self.assertTrue(cfg.require_ci_green)
-        self.assertEqual(cfg.max_parallel_workers, 1)
+        self.assertEqual(cfg.max_parallel_workers, 4)
         self.assertEqual(cfg.state_dir, os.path.join(self.tmp.name, "state/moody-blues"))
         self.assertEqual(cfg.artifacts_dir, os.path.join(self.tmp.name, "state/verifications"))
         self.assertFalse(cfg.publish_pr_artifact)
@@ -606,10 +609,9 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertEqual(payload["missing_skills"]["skills"], ["interrogate", "blast-radius"])
         self.assertEqual(self.read_calls(), [])
 
-        # Claim, acknowledge, finish -> next run suppresses duplicate notification.
-        self.assertEqual(self.run_script("state.py", "claim").returncode, 0)
+        # Acknowledge -> next run suppresses duplicate notification.
+        self.assertEqual(json.loads(self.run_script("state.py", "next").stdout)["missing_skills"], payload["missing_skills"])
         self.assertEqual(self.run_script("state.py", "ack-missing-skills").returncode, 0)
-        self.assertEqual(self.run_script("state.py", "finish").returncode, 0)
         r2 = self.run_script("precheck.py", "--skills-home", self.skills_home.name)
         self.assertEqual(r2.returncode, 1)
         self.assertIn("missing skills already reported", r2.stdout)
@@ -619,8 +621,7 @@ class PrecheckAndStateTests(unittest.TestCase):
         r3 = self.run_script("precheck.py", "--skills-home", self.skills_home.name)
         self.assertEqual(r3.returncode, 0, r3.stderr)
         self.assertEqual(json.loads(r3.stdout)["missing_skills"]["skills"], ["blast-radius"])
-        self.assertEqual(self.run_script("state.py", "claim").returncode, 0)
-        self.assertEqual(self.run_script("state.py", "finish").returncode, 0)
+        self.assertEqual(self.run_script("state.py", "ack-missing-skills").returncode, 0)
 
         # Installing the remaining skill clears missing_skills.json and proceeds via env override.
         self.install_skill(".claude/skills/blast-radius/SKILL.md")
@@ -664,24 +665,16 @@ class PrecheckAndStateTests(unittest.TestCase):
             ([], []),
         )
 
-    def test_busy_processing_and_pending_timeouts(self):
+    def test_a_pending_json_keeps_the_next_run_away_for_a_quarter_of_an_hour(self):
         self.seed_seen()
-        state_dir = os.path.join(self.home, "state", "moody-blues")
-        os.makedirs(state_dir, exist_ok=True)
-        proc_path = os.path.join(state_dir, "processing.json")
-        with open(proc_path, "w", encoding="utf-8") as f:
-            json.dump({"prs": []}, f)
         self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(1)]})
+        self.assertEqual(self.run_script("precheck.py").returncode, 0)
         r = self.run_script("precheck.py")
         self.assertEqual(r.returncode, 1)
         self.assertIn("busy", r.stdout)
-
-        # Stale processing.json (> 60m) is cleared
-        old = time.time() - (61 * 60)
-        os.utime(proc_path, (old, old))
-        r = self.run_script("precheck.py")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse(os.path.exists(proc_path))
+        old = time.time() - (16 * 60)
+        os.utime(os.path.join(self.home, "state", "moody-blues", "pending.json"), (old, old))
+        self.assertEqual(self.run_script("precheck.py").returncode, 0)
 
     def test_exit_codes_and_stop_wrapper(self):
         # 10: repo not found
@@ -791,21 +784,6 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertEqual((r.returncode, json.loads(r.stdout)), (0, []))
         self.assertIn("warning: ignoring artifact corrupt.json:", r.stderr)
 
-    def test_claim_finish_show(self):
-        self.seed_seen()
-        self.write_fixture({"viewer": "alice", "repos": [REPO], "prs": [pr_node(1)]})
-        self.assertEqual(self.run_script("precheck.py").returncode, 0)
-        claimed = self.run_script("state.py", "claim")
-        self.assertEqual(claimed.returncode, 0)
-        self.assertEqual(json.loads(claimed.stdout)["prs"][0]["number"], 1)
-        shown = json.loads(self.run_script("state.py", "show").stdout)
-        self.assertIsNone(shown["pending"])
-        self.assertIsNotNone(shown["processing"])
-        self.assertIsNotNone(shown["seen"])
-        self.assertEqual(shown["artifacts"], [])
-        self.assertEqual(self.run_script("state.py", "finish").returncode, 0)
-        self.assertIsNone(json.loads(self.run_script("state.py", "show").stdout)["processing"])
-
     def test_first_run_records_baseline_for_all_open_prs_and_exits_1(self):
         prs = [
             pr_node(1, sha=SHA1, files=["src/app.py"]),
@@ -857,9 +835,7 @@ class PrecheckAndStateTests(unittest.TestCase):
         self.assertEqual(json.loads(r1.stdout)["missing_skills"]["skills"], ["interrogate"])
         self.assertIsNone(self.read_seen())
 
-        self.assertEqual(self.run_script("state.py", "claim").returncode, 0)
         self.assertEqual(self.run_script("state.py", "ack-missing-skills").returncode, 0)
-        self.assertEqual(self.run_script("state.py", "finish").returncode, 0)
         r2 = self.run_script("precheck.py", "--skills-home", self.skills_home.name)
         self.assertEqual(r2.returncode, 1)
         self.assertIsNone(self.read_seen())

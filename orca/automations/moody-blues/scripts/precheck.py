@@ -6,7 +6,12 @@
 One `gh api graphql` call reads the newest open PRs you authored in the configured repositories.
 PRs are filtered by baseline recorded head_sha (<state>/seen.json), exclude rules, require_ci_green,
 path_globs (fetching paginated PR files only when a PR has more than 100 changed files), and whether
-an immutable artifact already exists for the PR's current head_sha.
+an immutable artifact already exists for the PR's current head_sha. turns.py then decides which of them may be
+verified now: a stack goes from the bottom up. A PR whose own diff is the verified one gets its artifact here,
+without a worker (carry_over.py). The others go to pending.json when a worker slot is free.
+
+It asks Orca about the workers that workers.json says run (worker_runs.py), so that a worker that died holds neither a
+slot nor its PR.
 
 Before querying PRs, when the Coding Agent is known (claude, antigravity, or codex), precheck
 verifies that each enabled pstack skill exists under the agent's skill/plugin directories
@@ -25,20 +30,26 @@ Exit codes: 0 wrote pending.json (with --dry-run: PRs would be selected); 1 noth
 baseline recorded; 2 usage; 10 config; 11 gh auth; 12 GitHub API or gh failure. A stop (10 and up) is
 printed as `stopped (<code> <kind>): <message>` and written to <state>/stop.json.
 """
+import datetime
 import json
 import os
 import sys
 import time
 
+import carry_over
 import moody_blues
+import turns
+import worker_runs
 
-BUSY_PROCESSING_SECONDS = 60 * 60
 BUSY_PENDING_SECONDS = 15 * 60
+# For all comparisons of one run together. The Automation kills the precheck after 60 seconds, and a killed one starts
+# nothing at all.
+CARRY_OVER_SECONDS = 15
 STOP_CODES = {"config": 10, "auth": 11, "api": 12}
 _MISSING = object()
 
 PR_FIELDS = f"""
-      number url title isDraft headRefName headRefOid baseRefName baseRef {{ target {{ oid }} }}
+      number url title isDraft isCrossRepository headRefName headRefOid baseRefName baseRef {{ target {{ oid }} }}
       repository {{ nameWithOwner }}
       labels(first: 20) {{ nodes {{ name }} }}
       commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state
@@ -86,14 +97,8 @@ def age(path):
         return None
 
 
-def busy(state, clear_stale=True):
-    """True while a run holds processing.json or is about to claim pending.json."""
-    processing = age(state.processing)
-    if processing is not None:
-        if processing < BUSY_PROCESSING_SECONDS:
-            return True
-        if clear_stale:
-            moody_blues.remove(state.processing)
+def busy(state):
+    """True while an agent starts the workers of pending.json, or is about to."""
     pending = age(state.pending)
     return pending is not None and pending < BUSY_PENDING_SECONDS
 
@@ -121,27 +126,58 @@ def prune_seen(seen_prs, prs, *, complete):
     }
 
 
-def select_prs(cfg, prs, seen_prs=None, fetch_files_fn=moody_blues.fetch_pr_files):
-    """Filters PRs by baseline seen SHAs, exclude, require_ci_green, path_globs, and existing artifacts."""
-    selected = []
+def check_workers(cfg, workers, answers, now):
+    """workers.json without the records that are settled. A worker that ended without an artifact for its head leaves a
+    failed record, so that its slot is free and the PR gets another worker."""
+    kept = {}
+    for key, record in workers.items():
+        repo, number = key.rsplit("#", 1)
+        if os.path.lexists(moody_blues.artifact_path(cfg.artifacts_dir, repo, int(number), record["head_sha"])):
+            continue
+        if record["state"] == moody_blues.RUNNING:
+            record, why = worker_runs.check(record, answers, now)
+            if why:
+                record = moody_blues.failed_record(record, now)
+                print(f"verified again: {key}: {why}", file=sys.stderr)
+        kept[key] = record
+    return kept
+
+
+def track_heads(prev_heads, prs, now):
+    heads = {}
     for pr in prs:
-        if seen_prs is not None and seen_prs.get(pr.key) == pr.head_sha:
-            continue
-        if moody_blues.is_excluded(cfg, pr):
-            continue
-        if cfg.require_ci_green and pr.ci != "green":
-            continue
-        if cfg.path_globs:
-            files = pr.files
-            if pr.files_total > len(pr.files):
-                files = fetch_files_fn(pr.repo, pr.number)
-            if not moody_blues.matches_path_globs(cfg, files):
-                continue
-        dest = moody_blues.artifact_path(cfg.artifacts_dir, pr.repo, pr.number, pr.head_sha)
-        if os.path.lexists(dest):
-            continue
-        selected.append(pr)
-    return selected
+        prev = prev_heads.get(pr.key) or {}
+        heads[pr.key] = prev if prev.get("head_sha") == pr.head_sha else {
+            "head_sha": pr.head_sha, "seen_at": now.isoformat(), "moves": None, "needs_worker": None}
+    return heads
+
+
+def take_turns(cfg, prs, seen_prs, workers, heads, home, now, *, carry):
+    """The Turns of this run, after every PR that may be verified now and can do without a worker got its artifact. With
+    carry False nothing is compared or saved. heads gets why each PR that was compared needs a worker."""
+    by_key = {pr.key: pr for pr in prs}
+    standings = {
+        key: turns.standing(cfg, pr, seen_sha=seen_prs.get(key), record=workers.get(key),
+                            seen_at=datetime.datetime.fromisoformat(heads[key]["seen_at"]), now=now)
+        for key, pr in by_key.items()}
+    crazy = turns.read_crazy_diamond(home) or {"prs": {}, "decided": {}}
+    board = turns.Turns(prs=by_key, standings=standings, records=workers, heads=heads, crazy=crazy["prs"], now=now)
+    board.note_moves()
+    compared, stop_at = 0, time.monotonic() + CARRY_OVER_SECONDS
+    while carry:
+        key = next((k for k in board.ready() if heads[k]["needs_worker"] is None), None)
+        if key is None or (compared and time.monotonic() > stop_at):
+            break
+        compared += 1
+        why = carry_over.carry_over(cfg, by_key[key], crazy["decided"].get(key) or {}, stop_at)
+        if why and compared > 1 and time.monotonic() > stop_at:
+            break  # it got no fair share of the time, and is the first in the next run
+        heads[key]["needs_worker"] = why
+        print(f"{key}: {'carried over to the new head' if why is None else f'needs a worker: {why}'}", file=sys.stderr)
+        if why is None:
+            board.standings[key] = turns.VERIFIED
+            board.note_moves()
+    return board
 
 
 def check_missing_skills(cfg, state, worker_launch, skills_home, dry_run=False):
@@ -196,8 +232,8 @@ def check_missing_skills(cfg, state, worker_launch, skills_home, dry_run=False):
 
 def run(cfg, state, home, agent=None, skills_home=None, dry_run=False):
     """Returns 0 or 1, or raises Stop."""
-    if busy(state, clear_stale=not dry_run):
-        print("busy: a run is in progress or about to start")
+    if busy(state):
+        print("busy: a run is about to start workers")
         return 1
     try:
         worker_launch = moody_blues.resolve_worker_launch(cfg, home, agent=agent, check_quota=False)
@@ -219,6 +255,9 @@ def run(cfg, state, home, agent=None, skills_home=None, dry_run=False):
     else:
         baseline_at, seen_prs = None, None
 
+    now = moody_blues.utcnow()
+    running = [r for r in (moody_blues.read_json(state.workers) or {}).values() if r["state"] == moody_blues.RUNNING]
+    answers = worker_runs.ask_orca(running, now)
     query, q, aliases = search_query(cfg)
     try:
         data = moody_blues.graphql(query, {"q": q}, repo_aliases=aliases)
@@ -248,30 +287,45 @@ def run(cfg, state, home, agent=None, skills_home=None, dry_run=False):
                     "only new PRs or new commits from now on wake the agent"
                 )
             return 1
-        selected = select_prs(cfg, prs, seen_prs=seen_prs)
+
+        complete = has_count and raw_count <= moody_blues.MAX_PRS
+        with moody_blues.locked(state):
+            workers = check_workers(cfg, moody_blues.read_json(state.workers) or {}, answers, now)
+            by_key = {pr.key: pr for pr in prs}
+            workers = {key: r for key, r in workers.items() if r["state"] == moody_blues.RUNNING or (
+                by_key[key].head_sha == r["head_sha"] if key in by_key else not complete)}
+            if not dry_run:
+                moody_blues.write_json(state.workers, workers)
+        heads = track_heads((moody_blues.read_json(state.heads) or {}).get("prs") or {}, prs, now)
+        board = take_turns(cfg, prs, seen_prs, workers, heads, home, now, carry=not dry_run)
+        ready = [by_key[key] for key in board.ready() if dry_run or heads[key]["needs_worker"]]
     except moody_blues.GhError as e:
         raise Stop(e.kind, e.message) from None
     except moody_blues.ArtifactError as e:
         raise Stop("api", str(e)) from None
 
-    complete = has_count and raw_count <= moody_blues.MAX_PRS
     pruned_seen = prune_seen(seen_prs, prs, complete=complete)
-    seen_changed = pruned_seen != seen_prs
+    free_slots = cfg.max_parallel_workers - sum(r["state"] == moody_blues.RUNNING for r in workers.values())
+    if not dry_run:
+        said = board.waiting(free_slots)
+        moody_blues.write_json(state.heads, {"checked_at": now.isoformat(), "prs": {
+            key: dict(head, waiting=said[key]) for key, head in heads.items()}})
+        if pruned_seen != seen_prs:
+            moody_blues.write_json(state.seen, {"baseline_at": baseline_at, "prs": pruned_seen})
 
-    if not selected:
+    if not ready or free_slots <= 0:
         if not dry_run:
-            if seen_changed:
-                moody_blues.write_json(state.seen, {"baseline_at": baseline_at, "prs": pruned_seen})
             moody_blues.remove(state.pending)
-        print("nothing to do")
+        print(f"nothing to do: {len(ready)} PRs may be verified, {max(0, free_slots)} worker slots are free")
         return 1
 
     prs_payload = []
-    for pr in selected:
+    for pr in ready:
         review_mode, previous_sha = moody_blues.resolve_review_mode(
             cfg.artifacts_dir, pr.repo, pr.number, pr.head_sha
         )
-        prs_payload.append(pr.to_dict(review_mode=review_mode, previous_sha=previous_sha))
+        prs_payload.append(dict(pr.to_dict(review_mode=review_mode, previous_sha=previous_sha),
+                                needs_worker=heads[pr.key]["needs_worker"]))
 
     try:
         worker_launch = moody_blues.resolve_worker_launch(cfg, home, agent=agent)
@@ -289,8 +343,6 @@ def run(cfg, state, home, agent=None, skills_home=None, dry_run=False):
     }
     if not dry_run:
         moody_blues.write_json(state.pending, payload)
-        if seen_changed:
-            moody_blues.write_json(state.seen, {"baseline_at": baseline_at, "prs": pruned_seen})
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 
