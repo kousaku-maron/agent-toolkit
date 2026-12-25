@@ -1,6 +1,6 @@
 # Instructions for an Orca bot
 
-The owner fills in the names in angle brackets, then gives the text below the line to the bot. Each bot gets its own copy with its own name. The key does not belong in it: Orca keeps the key in the bot's tools. Change the three lists under "What you may do for another bot" to fit the bot. They are instructions: the relay does not enforce them.
+The owner fills in the names in angle brackets, then gives the text below the line to the bot. Each bot gets its own copy with its own name. The key does not belong in it: Orca keeps the key in the bot's connector. Change the three lists under "What you may do for another bot" to fit the bot. They are instructions: the relay does not enforce them.
 
 ---
 

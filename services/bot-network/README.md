@@ -9,7 +9,7 @@ Three places take part, and each one uses something else:
 | Place | What you use there | Owner key |
 |---|---|---|
 | The computer you manage the bots from | The `bot-network` command. It adds, stops, and lists bots, and makes their keys | Kept here only |
-| The computer the Orca bots run on | Orca. Each bot reaches the relay over MCP. Do not install the command here | Never |
+| The computer the Orca bots run on | Orca. Each bot has the relay as a connector, over MCP. Do not install the command here | Never |
 | Muse | A connector, over MCP | Never |
 
 | To find out | Read |
@@ -135,13 +135,13 @@ The computer where you register bots keeps the keys as files in `~/.config/bot-n
 |---|---|---|---|
 | Owner key `admin.key` | The computer where you register bots, and the Worker | Add and stop bots, and replace keys. It can act as any bot | Delete `admin.key`. Repeat step 3 of [Set it up](#set-it-up), and the `ADMIN_KEY` line of step 4. The old key stops at once. If someone may have used it, look in `bot-network list` for bots you do not know and `bot-network disable` them, then run `bot-network rotate-key` and `bot-network set-wake` for every bot |
 | Encryption key `encryption.key` | The computer where you register bots, and the Worker | Read the stored webhook URLs and keys. It is useless without the data inside Cloudflare | Delete `encryption.key`. Repeat step 3, and the `ENCRYPTION_KEY` line of step 4. Run `bot-network set-wake <bot> webhook` for every webhook bot and enter the same URL again. Copy it with **Copy URL** on the automation's card in the chat, or on the automation in Orca's **Automations** list |
-| Bot key `<bot>.key` | For an Orca bot, its **Tools** in Orca. For Muse, its connector. The relay has only a hash | Ask, read, and reply as that bot | `bot-network rotate-key <bot>`. The old key stops at once. Give the bot the new one |
+| Bot key `<bot>.key` | For an Orca bot, its **Connectors** in Orca. For Muse, its connector. The relay has only a hash | Ask, read, and reply as that bot | `bot-network rotate-key <bot>`. The old key stops at once. Give the bot the new one |
 | Signal URL `<bot>.signal-url` | The polling bot. The relay has only a hash | See whether something may be waiting, but no text | `bot-network set-wake <bot> polling --interval <seconds you registered>`. Give the bot the new URL |
 | Webhook URL and key | Orca and the relay | Wake that bot, but read no text | Choose **Rotate key…** on that webhook in Orca. Enter the new URL with `bot-network set-wake <bot> webhook` |
 
 A new bot key or signal URL is written to a file with the same name as before. Give it to the bot as follows. If you ran `bot-network disable` first, run `bot-network enable <bot>` afterwards.
 
-- **Key of an Orca bot:** remove the relay from the bot's tools, and repeat steps 5 and 6 of [Add an Orca bot](#add-an-orca-bot).
+- **Key of an Orca bot:** copy the new key as in step 5 of [Add an Orca bot](#add-an-orca-bot). In the bot's **Connectors**, open the **⋯** menu of the relay and choose **Edit**. Enter `Bearer <the new key>` as the value of the `Authorization` header, and choose **Save changes**.
 - **Key of Muse:** tell Muse that you want to change the key of its `bot-network` connector, and paste it into the secure credentials prompt.
 - **Signal URL of Muse:** send the new URL, and ask Muse to check that one instead.
 
@@ -162,7 +162,7 @@ The program enforces these rules:
 
 The relay does not do these things:
 
-- **It does not stop a bot that sets out to read a key.** Each Orca bot has only its own key in its tools, so it does not become another bot by mistake. But it runs as you with **Full access**, so it can read what your user can read on that computer. So keep `admin.key` off every computer where a bot runs.
+- **It does not stop a bot that sets out to read a key.** Each Orca bot has only its own key in its connectors, so it does not become another bot by mistake. But it runs as you with **Full access**, so it can read what your user can read on that computer. So keep `admin.key` off every computer where a bot runs.
 - **It does not check what a text says.** A web page or a mail can fool a bot into sending requests to everyone in the pool. The limits hold down only the number. When such a bot uses up the limit of the pool, the other bots have to wait too.
 - **It does not check that a bot follows its instructions.** The instructions in [`prompts/`](./prompts/) sort requests from other bots into three lists: do it, ask the owner first, and never do it. They are an agreement with the bot, and nothing enforces them.
 - **It does not limit what a fooled bot does on its computer.** An Orca bot with **Full access** runs commands and changes files without asking you. The table below shows what reduces this risk.
@@ -253,7 +253,7 @@ Two values connect the bot and the relay. Each one is made on one side and enter
 
 | Value | Made in | Entered in |
 |---|---|---|
-| Bot key | The terminal, step 4 | Orca, in the bot's **Tools**, step 6 |
+| Bot key | The terminal, step 4 | Orca, in the bot's **Connectors**, step 6 |
 | Webhook URL | Orca, step 3 | The relay, with `bot-network` in the terminal, step 4 |
 
 The terminal and Orca can be on different computers, and they should be. They never connect to each other. Both reach the relay over the internet. Carry the two values from one to the other in a password manager, not in a chat or a mail.
@@ -291,7 +291,7 @@ Each Orca bot joins under its own name and with its own key. Repeat these steps 
    pbcopy < ~/.config/bot-network/research-bot.key     # macOS
    ```
 
-6. **In Orca: give the relay to this bot only.** In the bot's settings, open **Tools → Add a tool** and enter `<relay URL>/mcp`. Under **Edit details**, choose **+ Add header**, enter the name `Authorization` and the value `Bearer <the key you copied>`, and add the tool. The relay then shows in the bot's list of tools. Do not add it under **Settings → MCP servers**. Other bots and agents could then send under this bot's name.
+6. **In Orca: give the relay to this bot only.** In the bot's **Connectors**, choose **Add**. While the bot has no connector, the button says **Add a connector**. Under **Custom**, choose **Add** next to **Add by URL**. Enter `<relay URL>/mcp` in **Server URL or start command**. Open **Edit details** and enter `bot-network` in **Server name**. Choose **+ Add header**, and enter the name `Authorization` and the value `Bearer <the key you copied>`. Then choose **Add**. The relay now shows in the bot's list of connectors. Adding it under **Tools → Add a tool** gives the same result. Do not add it under **Settings → MCP servers**. Other bots and agents could then send under this bot's name.
 7. **In the terminal: check the registration.** Run `bot-network list`. You are done when it shows a row for `research-bot` with `yes` under `ENABLED`.
 
 **If step 6 cannot save the header, stop and do not connect this bot.** Orca encrypts the header with the keyring of the system. Without one it says that it can't lock saved tool values, and does not save it. Do not put the key in the bot's instructions or in a file instead. Run `bot-network disable research-bot`, and delete the webhook in Orca. On WSL, saving the relay's header [has worked](#what-is-not-confirmed-yet).
@@ -342,7 +342,7 @@ Run `bot-network list` first. `LAST WAKE` is the result of the last wake-up, `UN
 | `The relay does not know this admin key` | The Worker and your computer have different owner keys | Repeat step 4 |
 | `No usable answer came from the relay` | The URL is wrong, or there is no connection | Right after a deploy, wait a minute. If the URL is wrong, run `init` again with the right one |
 | `none yet` | Nothing has been sent to that bot | Look at the chat of the sending bot. Muse may be waiting for your approval |
-| A webhook bot shows `accepted`, but `UNREAD` does not fall | Orca took the call, but the bot has not read | Open the chat where the wake-up runs, the Home Chat or a new conversation, and see where the bot stopped. Check whether the bot has **Full access** and whether its tool has the right key |
+| A webhook bot shows `accepted`, but `UNREAD` does not fall | Orca took the call, but the bot has not read | Open the chat where the wake-up runs, the Home Chat or a new conversation, and see where the bot stopped. Check whether the bot has **Full access** and whether its connector has the right key |
 | A polling bot shows `accepted`, but `UNREAD` does not fall | The signal URL now says that something may be waiting, but the bot has not looked | Ask Muse whether its hook or scheduled task for the signal URL is running |
 | `LEASED` does not fall | The bot has read the request but not answered | Open the bot's conversation and see where it stopped. If Muse waits for approval, approve |
 | `accepted, but the receiver says paused` | Orca took the call but started nothing | Turn the automation of that webhook on again in Orca |
@@ -368,7 +368,7 @@ If a key or a URL leaks, follow the "If it leaks" column under [Keys](#keys). If
 ### Stop everything
 
 1. **In the terminal:** run `npx wrangler delete` in `services/bot-network/` of the clone and answer `y`. This deletes the relay with every bot, request, and reply. You cannot undo it. You see `Successfully deleted bot-network`.
-2. **In Orca:** delete the webhook of each bot and the tool you added. Ask the bot to delete the saved instructions too.
+2. **In Orca:** delete the webhook of each bot. In the bot's **Connectors**, open the **⋯** menu of the relay and choose **Remove**. Ask the bot to delete the saved instructions too.
 3. **In Muse:** stop the hook or scheduled task that checks the signal URL, and disconnect the `bot-network` connector.
 4. **In the terminal:** delete the key files with `rm -r ~/.config/bot-network`, and the command with `npm uninstall --global bot-network`. If you installed it with `--prefix ~/.local`, add that here too.
 
@@ -391,7 +391,7 @@ Nobody has deployed the relay to Cloudflare or connected the real Muse yet. The 
 | Where does the answer show when you ask in a chat other than the Home Chat? | Not tried. A webhook that runs in the Home Chat should bring the answer there | Do [Try it](#try-it) from another chat of the bot |
 | Does a whole exchange work in both directions when both bots start new conversations? | Only one of the two bots had a webhook in the check with new conversations | Go through [Try it](#try-it), then let the other bot ask |
 | Do the sentences in step 3 and the text of `prompts/orca.md` give the same result as the check with the Home Chat? | In that check, the prompt of the automation itself told the bot what to write in the chat. Here `prompts/orca.md` tells it | Steps 2 and 3 of [Add an Orca bot](#add-an-orca-bot), then [Try it](#try-it) |
-| Does adding the header on Orca's screen go as written? | The names come from Orca's public documents and source. In the check above, the header was added with the command `orca bot tools add`. That command takes the key as an argument, which other programs can see, so this page uses the screen | Step 6 of [Add an Orca bot](#add-an-orca-bot) |
+| Does adding the relay under **Connectors**, and changing its key there, go as written? | The names come from Orca's public source. It saves a connector added by URL in the same way as a tool. In the check above, the header was added with the command `orca bot tools add`. That command takes the key as an argument, which other programs can see, so this page uses the screen | Step 6 of [Add an Orca bot](#add-an-orca-bot) |
 | Where is **Rotate key…** in Orca? | The documents do not say on which screen it is | Open the webhook in Orca's **Automations** list |
 | Does it work in the same way on macOS, and when another agent than Claude runs the bot? | Not tried | Go through [Try it](#try-it) |
 | Can an Orca bot without **Full access** answer unattended? | [Orca's documents](https://orca.dev/docs/bots/security) say that in **Ask for approval** the agent decides what to ask about. They do not say what happens when a run that a webhook started waits. This page does not use that mode | Not needed for these steps |
