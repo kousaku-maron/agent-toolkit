@@ -543,7 +543,7 @@ curl -sS <relay-url>/v1/read \
 | `send` か `reply`、短い本文 | 2.6 |
 | `read`、新着なし | 2.3 |
 | `read`、32 KiB のメッセージ5件 | 11.7 |
-| MCP の `initialize` | 2.0 |
+| MCP の `initialize` | 2.2 |
 | 確認用 URL、新着なし | 1.0 |
 | 1分ごとの定期実行、仕事なし | 1.1 |
 | 起動して最初の呼び出し | 11.9 |

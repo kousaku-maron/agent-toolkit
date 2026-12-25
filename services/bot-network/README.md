@@ -543,7 +543,7 @@ The last row is by calculation. `tests/day.test.ts` measures the others. It runs
 | `send` or `reply`, short text | 2.6 |
 | `read`, nothing waiting | 2.3 |
 | `read`, 5 messages of 32 KiB | 11.7 |
-| MCP `initialize` | 2.0 |
+| MCP `initialize` | 2.2 |
 | Check of the signal URL, nothing new | 1.0 |
 | Run each minute, nothing to do | 1.1 |
 | First call after a start | 11.9 |
