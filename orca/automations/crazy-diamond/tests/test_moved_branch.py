@@ -18,7 +18,6 @@ class MovedCase(stacks.StackCase):
         self.baseline(*stack(1, 2))
 
     def start(self, **fields):
-        """A worker runs on PR 1 for these changes at sha1."""
         self.assertEqual(self.tick(*stack(1, 2, pr1=fields))[0], [key(1)])
 
     def head(self, sha, **fields):
@@ -31,7 +30,6 @@ class MovedCase(stacks.StackCase):
         return self.workers().get(key(1))
 
     def queued_kinds(self):
-        """The kinds of PR 1's queued record after a precheck, or None without one."""
         self.precheck()
         self.assertIn(self.state_of(1), ("queued", None))
         return sorted(e["kind"] for e in self.record()["events"]) if self.record() else None
@@ -42,7 +40,7 @@ class DoingItAgain(MovedCase):
         self.start(**CONFLICT, **REMARK)
         dispatch = self.record()["dispatch"]
         self.assertEqual(self.moved(), {"key": key(1), "item": None, "retry": True})
-        self.assertEqual(self.start_all(), [])  # no precheck has read the new head yet
+        self.assertEqual(self.start_all(), [])
         self.head("sha2", **CONFLICT, **REMARK)
         self.assertEqual(self.precheck().returncode, 0)
         [record] = self.start_all()
@@ -102,17 +100,25 @@ class DoingItAgain(MovedCase):
         self.head("sha2", **REMARK)
         self.assertEqual(self.queued_kinds(), ["comment"])
 
-    def test_a_failure_and_a_finding_of_the_new_head_that_came_before_the_worker_stopped_are_kept(self):
+    def test_a_failure_and_a_finding_of_the_new_head_that_came_before_the_worker_stopped_are_not_lost(self):
         self.config(verifier_artifacts_dir="state/verifications")
         self.start(checks=[check("lint")])
         self.verifier_finds_a_defect(sha="sha2")
         self.head("sha2", checks=[check("test")])
         self.assertEqual(self.tick()[0], [])
-        self.assertEqual(len(self.record()["events"]), 3)
+        self.assertEqual([e["kind"] for e in self.record()["events"]], ["ci_failed", "verifier"])  # no new failure
         self.moved()
         self.assertEqual(self.tick()[0], [key(1)])
         self.assertEqual({(e["kind"], e["detail"]["sha"]) for e in self.record()["events"]},
                          {("ci_failed", "sha2"), ("verifier", "sha2")})
+
+    def test_an_excluded_pr_leaves_the_queue(self):
+        self.config(exclude={"labels": ["skip"]})
+        self.start(**REMARK)
+        self.moved()
+        self.head("sha2", labels=["skip"], **REMARK)
+        self.assertEqual(self.tick()[0], [])
+        self.assertEqual(self.workers(), {})
 
     def test_nothing_left_means_no_record_and_no_worker(self):
         self.start(checks=[check("lint")])
@@ -149,9 +155,8 @@ class DoingItAgain(MovedCase):
 
 class TheBrake(MovedCase):
     def move(self, n):
-        """Someone pushes the n-th new head, a new comment comes with it, and the worker stops."""
         self.head(f"sha{n + 1}", comments=[comment(f"C{i}") for i in range(1, n + 2)])
-        self.assertEqual(self.tick()[0], [])  # the comment goes to the running worker
+        self.assertEqual(self.tick()[0], [])
         return self.moved(sha=f"worker{n}")
 
     def test_the_third_stop_in_a_row_goes_to_the_owner_also_with_new_changes_and_reset_rounds(self):

@@ -97,7 +97,6 @@ class StackCase(BotHome):
             return [json.loads(line) for line in f]
 
     def verifier_finds_a_defect(self, sha="sha1"):
-        """moody-blues saves an artifact with a blocking finding for PR 1 at this commit."""
         os.makedirs(os.path.join(self.home, "state", "verifications"))
         finding = {"skill": "interrogate", "severity": "blocking", "file": "a.py", "line": 1, "summary": "It breaks",
                    "failure_path": "call it twice"}
@@ -110,6 +109,38 @@ class StackCase(BotHome):
 
 
 class BottomFirst(StackCase):
+    def test_the_upper_pr_waits_while_github_works_out_whether_the_lower_one_has_a_conflict(self):
+        self.baseline(*stack(1, 2))
+        unknown = dict(sha="sha2", mergeable="UNKNOWN")
+        self.assertEqual(self.tick(*stack(1, 2, pr1=unknown, pr2=CONFLICT))[0], [])
+        self.assertIn(f"waits for {key(1)} below it: GitHub", self.show()["waiting"][key(2)])
+        self.assertEqual(self.tick(*stack(1, 2, pr1=dict(CONFLICT, sha="sha2"), pr2=CONFLICT))[0], [key(1)])
+
+    def test_the_upper_pr_waits_for_an_unknown_conflict_for_six_hours_at_most(self):
+        self.baseline(*stack(1, 2))
+        both = stack(1, 2, pr1=dict(mergeable="UNKNOWN"), pr2=CONFLICT)
+        self.assertEqual(self.tick(*both)[0], [])
+        self.edit_state("heads.json", lambda h: h["prs"][key(1)].update(unknown_since=minutes_ago(6 * 60)))
+        self.assertEqual(self.tick(*both)[0], [key(2)])
+
+    def test_nothing_waits_for_an_unknown_conflict_that_would_start_no_worker(self):
+        for cfg in ({"exclude": {"labels": ["skip"]}}, {"actions": {"conflict": "notify"}}):
+            with self.subTest(cfg):
+                self.baseline(*stack(1, 2))
+                self.config(**cfg)
+                self.assertEqual(self.tick(*stack(1, 2, pr1=dict(mergeable="UNKNOWN", labels=["skip"]),
+                                                  pr2=dict(checks=[check("lint")])))[0], [key(2)])
+                self.setUp()
+
+    def test_the_upper_pr_waits_for_a_failure_on_the_push_of_the_worker_below(self):
+        self.baseline(*stack(1, 2))
+        self.assertEqual(self.tick(*stack(1, 2, pr1=CONFLICT))[0], [key(1)])
+        fixed = stack(1, 2, pr1=dict(sha="sha2", checks=[check("lint")]), pr2=CONFLICT)
+        self.assertEqual(self.tick(*fixed)[0], [])
+        self.done(1, "sha2")
+        self.assertEqual(self.start_all(), [])
+        self.assertEqual(self.tick(*fixed)[0], [key(1)])
+
     def test_a_stack_of_three_starts_from_the_bottom(self):
         self.baseline(*stack(1, 2, 3))
         nodes = stack(1, 2, 3, pr1=CONFLICT, pr2=CONFLICT, pr3=CONFLICT)
@@ -364,6 +395,20 @@ class LostWorkers(StackCase):
                 self.done(1)
                 self.setUp()
 
+    def test_a_failure_on_the_push_of_the_last_lost_worker_gives_its_work_new_tries(self):
+        self.settle(SETTLED)
+        self.edit_state("workers.json", lambda w: w[key(1)].update(
+            lost=[{"dispatch": d, "at": minutes_ago(9), "why": "x"} for d in "ab"]))
+        started, owner = self.tick(pr_node(1, sha="sha2", mergeable="CONFLICTING", checks=[check("lint")]), pr_node(2))
+        self.assertEqual((started, owner), ([key(1)], []))
+        self.assertEqual([e["kind"] for e in self.workers()[key(1)]["events"]], ["conflict", "ci_failed"])
+
+    def test_checks_that_ended_do_not_run_for_moody_blues_while_a_failure_waits_for_a_worker(self):
+        self.orca(workers={self.dispatch: LIVE})
+        self.age(1, "started_at", 7 * 60)
+        self.tick(pr_node(1, sha="sha2", checks=[check("lint")]), pr_node(2))
+        self.assertEqual(self.outlook()["prs"][key(1)], {"head_sha": "sha2", "work": None, "ci": False})
+
     def test_the_agent_still_has_time_to_handle_the_report(self):
         self.settle(SETTLED)
         self.age(1, "ended_at", 9)
@@ -552,7 +597,7 @@ class OutlookForMoodyBlues(StackCase):
 
         self.baseline(pr_node(1))
         self.assertEqual(outlook(running("test"), running("build")), (None, True))
-        self.assertEqual(outlook(check("lint"), running("test")), ("a check failed, and the others still run", True))
+        self.assertEqual(outlook(check("lint"), running("test")), ("a check failed, and no agent has taken it up yet", True))
         self.assertEqual(outlook(running("lint"), running("test")), (None, True))
         self.assertEqual(outlook(check("lint", "SUCCESS"), check("test", "SUCCESS")), (None, False))
 

@@ -81,7 +81,7 @@ These rules hold for every action:
 
 - Before anything else, run `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> started <key> --run <run> --dispatch <your own dispatch id>`, with the `key` and `run` of this spec. When it exits 1, you are no longer the PR's worker: change nothing, on GitHub too, and report that.
 - Before you change anything, check that the PR's head branch is still at `head_sha` (when the record has no `head_sha`, use the commit `gh pr view <number> --json headRefOid` prints when you start): `git fetch origin <head_ref>`, then compare `git rev-parse origin/<head_ref>` with `head_sha`. If they differ, someone else pushed: follow "When someone else pushed to the PR" below.
-- Right after that check, bring your local branch to `head_sha` with `git merge --ff-only <head_sha>`. When that fails, or `git rev-parse HEAD` is not `head_sha` after it, someone's local commits or edits are there: change nothing, and report that. It is not a move.
+- Right after that check, bring your local branch to `head_sha` with `git merge --ff-only <head_sha>`. When that fails, or `git rev-parse HEAD` is not `head_sha` after it, find out whether your `HEAD` was on GitHub before: `git reflog show --format=%H origin/<head_ref> | grep -x "$(git rev-parse HEAD)"`. When this prints it, and `git status --porcelain --untracked-files=no` prints nothing, someone rewrote the branch and your worktree has no work of its own: run `git reset --keep <head_sha>` and go on. Otherwise, or when the reset refuses, someone's local commits or edits are there: change nothing, and report that. It is not a move.
 - Push only to the PR's own head branch, or to your own open stacked PR's head branch while following "Propagating to stacked PRs". Never force-push. Right before each push, fetch again and check that `origin/<target head_ref>` is still the commit you built on. Never pull and push again. When a push is rejected, fetch and compare once more: if `origin/<target head_ref>` is still the commit you built on, the push was refused for another reason, so stop and report that reason; it is not a move. If the PR's own head branch moved, follow "When someone else pushed to the PR" below. If the branch of a PR above it moved, follow "Propagating to stacked PRs".
 - Answer comments only as each comment's `replies` allows (see "Replies" below).
 - Never open a PR, merge, submit, approve, or request changes on a review, close a PR, or rerun anything the action does not name.
@@ -92,9 +92,9 @@ These rules hold for every action:
 
 This is only for the PR's own head branch, at the first check or before a push. The next worker does the open work again on the new head, so stop here:
 
-1. Take back your own unpushed commits and edits, so that the next worker in this worktree does not push them. Abort a merge you have not finished with `git merge --abort`. Commit your own other edits, because the reset does not remove uncommitted ones. Then run `git reset --keep <the commit your unpushed work started from>`, which is `head_sha` or your own last push. Never touch commits or edits you did not make.
+1. When you made no commit or edit since the first check or your last push, go to 2. Otherwise take back your own unpushed commits and edits, so that the next worker in this worktree does not push them. Abort a merge you have not finished with `git merge --abort`. Commit your own other edits, because the reset does not remove uncommitted ones. Then run `git reset --keep <the commit your unpushed work started from>`, which is `head_sha` or your own last push. Never touch commits or edits you did not make.
 2. Do not write a reply that depends on a fix you did not push. Verifier findings you fixed but did not push go in `not_landed` when you record the round.
-3. Report that the PR's own branch moved, what is done already (your pushes, the replies you posted, the text of the replies you drafted, the findings you recorded), and what is not.
+3. Report that the PR's own branch moved, what is done already (your pushes, the replies you posted, the text of the replies you drafted, the findings you recorded), and what is not. Name each push of yours that has not gone up into the PRs above.
 
 ### Going on after a move
 
@@ -348,7 +348,7 @@ A finished worker frees a slot, so do step 3 again.
 
 `python3 S/state.py done <PR key> --run <run> --head-sha <ending head sha> --moved` prints `retry`, and that decides, not the list above:
 
-- `true`: the next precheck reads the new head and queues the PR again with the changes that are still there. Put the report on the item with `orca bot item comment` and park the item as Waiting. Do not ask the owner about the move. When the report has anything else that needs the owner, such as drafted replies, an open question, or propagation that stopped early, set the item to Needs you for that.
+- `true`: the next precheck reads the new head and queues the PR again with the changes that are still there. Put the report on the item with `orca bot item comment` and park the item as Waiting. Do not ask the owner about the move. When the report has anything else that needs the owner, such as drafted replies, an open question, a push that has not gone up into the PRs above, or propagation that stopped early, set the item to Needs you for that.
 - `false`: it is the third worker in a row that a push stopped, and nobody starts another one for these changes. Set the item to Needs you with the report, and name the `kinds` that are left and the stops in `moved`.
 
 A branch of a stacked PR above that moved is not this case: leave out `--moved`, as for any propagation that stopped early.

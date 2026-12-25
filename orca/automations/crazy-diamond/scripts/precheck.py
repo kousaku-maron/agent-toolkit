@@ -16,7 +16,7 @@ worker, it publishes the verification-triage on that commit (standing_triage.py)
 
 A PR that is held (state.py hold) wakes nobody: its changes stay unrecorded and fire on the first run after the hold.
 A hold that has run out becomes a hold_expired event. While checks run on a head, its CI failures wait in the same way,
-for 6 hours at most, so that one event has them all.
+for 6 hours at most, so that one event has them all. Those of a head that a running worker made wait for its end.
 
 It asks Orca about the workers that workers.json says run (worker_runs.py). The PR of a worker that ended without its
 report handled is queued again, and after too many of them it goes to the owner as a worker_lost event. The PR of a
@@ -93,37 +93,59 @@ def event(pr, kind, action, discriminator, detail):
 
 def track_heads(prev_heads, prs, now):
     """heads.json's prs for the PRs the search returned: checks_since is when checks were first seen running on this
-    head, without a break until now."""
+    head, and unknown_since when GitHub first did not know whether it has a conflict, both without a break until now."""
     heads = {}
     for pr in prs:
         prev = prev_heads.get(pr.key) or {}
-        since = prev.get("checks_since") if prev.get("head_sha") == pr.head_sha else None
+
+        def since(field, on):
+            return ((prev.get("head_sha") == pr.head_sha and prev.get(field)) or now.isoformat()) if on else None
+
         heads[pr.key] = {"head_sha": pr.head_sha, "base_ref": pr.base_ref, "base_sha": pr.base_sha,
                          "head_ref": None if pr.is_fork else pr.head_ref,
-                         "checks_since": (since or now.isoformat()) if pr.ci_running else None}
+                         "checks_since": since("checks_since", pr.ci_running),
+                         "unknown_since": since("unknown_since", pr.mergeable == "UNKNOWN")}
     return heads
 
 
-def ci_failures_wait(cfg, prs, heads, now):
-    """The keys of the PRs whose CI failures wait for the checks that still run."""
-    return {pr.key for pr in prs
-            if pr.ci_running and now < crazy_diamond.parse_iso(heads[pr.key]["checks_since"]) + pr_stack.WAIT_LIMIT
-            and cfg.actions["ci_failed"] != crazy_diamond.IGNORE and not crazy_diamond.is_excluded(cfg, pr)}
+def ci_failures_wait(cfg, prs, heads, workers, answers, now):
+    """The keys of the PRs whose CI failures wait: for the checks that still run, or for the end of a worker that is on
+    another head. That worker fixes only the head it started from, so a failure handed to it would be lost."""
+    action = cfg.actions["ci_failed"]
+
+    def worker_on_another_head(pr):
+        record = workers.get(pr.key)
+        return (action != crazy_diamond.NOTIFY and record is not None and record["state"] == crazy_diamond.RUNNING
+                and record.get("start_head_sha") != pr.head_sha and worker_runs.check(record, answers, now)[1] is None)
+
+    def others_run(pr):
+        return pr.ci_running and now < crazy_diamond.parse_iso(heads[pr.key]["checks_since"]) + pr_stack.WAIT_LIMIT
+
+    return {pr.key for pr in prs if action != crazy_diamond.IGNORE and not crazy_diamond.is_excluded(cfg, pr)
+            and (others_run(pr) or worker_on_another_head(pr))}
 
 
-def add_due(cfg, prs, heads, new_seen, ci_waits, rounds_prs):
-    """Puts on each heads.json entry what outlook.py cannot see in the other files: whether the PR is excluded, and
-    whether a failed check starts a worker later."""
+def add_due(cfg, prs, heads, new_seen, ci_waits, rounds_prs, now):
+    """Puts on each heads.json entry what outlook.py cannot see in the other files: whether the PR is excluded, whether
+    a failed check starts a worker later, and whether a conflict that GitHub still works out would."""
     for pr in prs:
-        due, excluded = None, crazy_diamond.is_excluded(cfg, pr)
+        excluded = crazy_diamond.is_excluded(cfg, pr)
         rounds = (rounds_prs.get(pr.key) or {}).get("rounds") or {}
-        if (pr.ci_running and not excluded
-                and cfg.actions["ci_failed"] not in (crazy_diamond.IGNORE, crazy_diamond.NOTIFY)
-                and crazy_diamond.bucket_count(rounds, "ci_failed") < cfg.round_limits.ci_failed):
-            reported = new_seen[pr.key]["ci"]["reported"]
-            waits = pr.key in ci_waits and any(c.name not in reported for c in pr.failing)
-            due = outlook.CI_FAILED if waits else outlook.CI
-        heads[pr.key].update(excluded=excluded, due=due)
+
+        def starts_worker(kind):
+            return (not excluded and cfg.actions[kind] not in (crazy_diamond.IGNORE, crazy_diamond.NOTIFY)
+                    and crazy_diamond.bucket_count(rounds, kind) < cfg.round_limits.limit_for(kind))
+
+        head, now_seen = heads[pr.key], new_seen[pr.key]
+        due = None
+        if starts_worker("ci_failed"):
+            if pr.key in ci_waits and any(c.name not in now_seen["ci"]["reported"] for c in pr.failing):
+                due = outlook.CI_FAILED
+            elif pr.ci_running:
+                due = outlook.CI
+        may_conflict = (pr.mergeable == "UNKNOWN" and now_seen["mergeable"] != "CONFLICTING" and starts_worker("conflict")
+                        and now < crazy_diamond.parse_iso(head["unknown_since"]) + pr_stack.WAIT_LIMIT)
+        head.update(excluded=excluded, due=due, may_conflict=may_conflict)
 
 
 def queue_again(record, why, now):
@@ -139,20 +161,21 @@ def still_stands(ev, pr):
     return ev["kind"] == "comment" or ev["detail"]["sha"] == pr.head_sha
 
 
-def queue_moved(workers, prs, now):
+def queue_moved(cfg, workers, prs, read_at):
     """Queues the PR of each worker that stopped because someone else pushed, in workers, with the changes that still
-    stand. now is from before prs were read: a worker that stopped later may have seen a newer head than prs has."""
+    stand. read_at is from before prs were read: a worker that stopped later may have seen a newer head than prs has."""
     for pr in prs:
         record = workers.get(pr.key)
         if (not record or record["state"] != crazy_diamond.MOVED
-                or now < crazy_diamond.parse_iso(record["moved"][-1]["at"])):
+                or read_at < crazy_diamond.parse_iso(record["moved"][-1]["at"])):
             continue
         events = [ev for ev in record["events"] if still_stands(ev, pr)]
         if not events and record.get("lost"):
             events = record["events"]  # the next worker still has to carry up what the lost one may have pushed
-        if not events:
+        excluded = crazy_diamond.is_excluded(cfg, pr)
+        if excluded or not events:
             del workers[pr.key]
-            print(f"nothing left to do: {pr.key}: someone else pushed")
+            print(f"nothing left to do: {pr.key}: {'excluded' if excluded else 'someone else pushed'}")
             continue
         workers[pr.key] = dict(record, state=crazy_diamond.QUEUED, events=[dict(ev, pr=pr.to_dict()) for ev in events])
         print(f"queued again: {pr.key}: someone else pushed while its worker ran")
@@ -607,17 +630,17 @@ def run(cfg, state, home, agent=None):
                 for pr in prs
             }
         blocked = {pr.key for pr in prs if crazy_diamond.blocked(pr.key, pr.head_ref, holds, now)}
-        ci_waits = ci_failures_wait(cfg, prs, heads, now)
+        ci_waits = ci_failures_wait(cfg, prs, heads, workers_now, answers, now)
         events, new_seen, new_notified, leftovers = plan(
             cfg, data["viewer"]["login"], seen.get("prs") or {}, prs, blocked, ci_waits, round_limits=cfg.round_limits,
             rounds_prs=reconciled_snapshot, verifier_artifacts=verifier_artifacts)
-        add_due(cfg, prs, heads, new_seen, ci_waits, reconciled_snapshot)
+        add_due(cfg, prs, heads, new_seen, ci_waits, reconciled_snapshot, now)
         add_replies(cfg.replies, events)
         confirm_missing(cfg, seen.get("prs") or {}, new_seen)
     except crazy_diamond.GhError as e:
         raise Stop(e.kind, e.message) from None
     # A PR the search missed that is still open keeps its entry, but no precheck turns a change on it into an event.
-    heads = {**{key: dict(head, excluded=True, due=None) for key, head in prev_heads.items()}, **heads}
+    heads = {**{key: dict(head, excluded=True, due=None, may_conflict=False) for key, head in prev_heads.items()}, **heads}
     events += expired_holds(holds, now)
 
     # Before the PRs of lost and moved workers are queued again: state.py next must not start one on its old head.
@@ -626,7 +649,7 @@ def run(cfg, state, home, agent=None):
         raw_workers = crazy_diamond.read_json(state.workers, {}) or {}
         rounds_prs = (crazy_diamond.read_json(state.rounds) or {}).get("prs") or {}
         check_workers(cfg, raw_workers, rounds_prs, answers, now)
-        queue_moved(raw_workers, prs, now)
+        queue_moved(cfg, raw_workers, prs, now)
         reconciled_prs = dict(rounds_prs)
         reconcile_actions = {}
         for pr in prs:

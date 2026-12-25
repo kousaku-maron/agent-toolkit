@@ -325,6 +325,7 @@ python3 scripts/crazy-diamond/precheck.py --home .
 | worker が動いている | 待つ。最長 6 時間 |
 | まだどのエージェントも受け取っていない変化か verifier の指摘がある | 待つ |
 | チェックの1つが失敗し、ほかのチェックがまだ実行中 | 待つ。最長 6 時間 |
+| コンフリクトがあるかを GitHub がまだ調べている | 待つ。最長 6 時間 |
 | hold 中 | 進む |
 | ラウンド上限に達した | 進む |
 | 残っているのが、オーナーの答えか `notify` の変化だけ | 進む |
@@ -377,7 +378,7 @@ python3 scripts/crazy-diamond/state.py --home . release example-org/example-app 
 | コンフリクト | もう一度 worker を始める。GitHub がマージできると答えたら始めない |
 | CI 失敗と verifier の指摘 | 新しい head についてのものだけ、もう一度 worker を始める。古いコミットのものは捨てる。新しいコミットには、それ自身のチェックと検証がある |
 
-何も残っていなければ、PR は待ち行列から外れる。例外は、前の worker が[報告なしで終わった](#報告なしで終わった-worker) PR。その worker の push をまだ上の PR に取り込んでいないかもしれないので、変化を残す。push で止まった worker が 3 回続くと、途中で新しい変化が来ていても、PR を待ち行列から外し、エージェントがその PR の Orca item を Needs you にする。
+何も残っていないか、PR が `exclude` に当たるようになっていれば、PR は待ち行列から外れ、下の回数も数え直しになる。例外は、`exclude` に当たらず、前の worker が[報告なしで終わった](#報告なしで終わった-worker) PR。その worker の push をまだ上の PR に取り込んでいないかもしれないので、変化を残す。push で止まった worker が 3 回続くと、途中で新しい変化が来ていても、PR を待ち行列から外し、エージェントがその PR の Orca item を Needs you にする。
 
 ## 1回の呼び出しで読むもの
 
@@ -431,7 +432,7 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 
 `<bot home>/bot.json` があるか `--agent` を渡したとき、worker を起こす各イベント（`pr` があり `action` が `notify` 以外のもの）には、`worker_model`（`{"agent", "model", "effort", "source"}`）と `worker_start_args`（`["--agent", "claude", "--model", "...", "--effort", "..."]` のようなリスト）も入る。`hold_expired` と `notify` のイベントには入らない。`state.py next` も同じ2つの項目を出力するが、`workers.json` には保存しない。
 
-`ci_failed` の `failed` は、その head で失敗した全部のチェック。`new` は、そのうちまだどのイベントにも入っていないものの名前。チェックが実行中の間、失敗はほかのチェックを待つので、1つのイベントに全部が入る。その head でチェックの実行を最初に見てから 6 時間たってもまだ実行中のチェックがあれば、それを待たずに失敗を伝え、そのあとの失敗はすぐに伝える。
+`ci_failed` の `failed` は、その head で失敗した全部のチェック。`new` は、そのうちまだどのイベントにも入っていないものの名前。チェックが実行中の間、失敗はほかのチェックを待つので、1つのイベントに全部が入る。その head でチェックの実行を最初に見てから 6 時間たってもまだ実行中のチェックがあれば、それを待たずに失敗を伝え、そのあとの失敗はすぐに伝える。実行中の worker が始めたときとは違う head（worker 自身の push など）の失敗は、その worker が終わるまで待つ。worker が直すのは、自分が始めたときの head だけだから。`ci_failed: notify` のときは、worker を待たない。
 
 `detail` は `conflict` では `{}`、`verifier` では `{"sha", "artifact", "verdict", "blocking": [{"fingerprint", "file", "line", "summary", "failure_path"}], "suggestions": [...]}`（`artifact` はボットのホームからの相対パス、`verdict` は証跡の値そのまま、`suggestions` の各項目のキーは `blocking` と同じ）、`comment` では `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`。`type` は `issue_comment`、`review`、`review_comment` のどれか。`class` は `machine` か `human`。`replies` は `{"needs_owner", "wont_fix", "fixed", "agree"}` で、それぞれ `post`、`draft`、`react`、`none` のどれか。`overrides` を当てた後の値。コメントの本文は写さない。worker が `gh` で読む。
 
@@ -442,7 +443,7 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 | ファイル | 書くもの | 中身 |
 |---|---|---|
 | `seen.json` | precheck だけ | open な PR ごとの、最後の mergeable の状態、head コミットで伝えた CI 失敗、見たコメント、処理済みの verifier artifact SHA |
-| `heads.json` | precheck だけ | open な PR ごとの head コミット、ベースブランチ、ベースのコミット、head ブランチ、`exclude` に当たるか、その head でチェックが途切れずに実行中になった時刻（`checks_since`）、`due`。`due` は、チェックが実行中で、失敗すれば worker を始めるときに `ci`、もう失敗があってほかのチェックを待っているときに `ci_failed`。precheck は `workers.json` と `pending.json` より先に書く |
+| `heads.json` | precheck だけ | open な PR ごとの head コミット、ベースブランチ、ベースのコミット、head ブランチ、`exclude` に当たるか、その head でチェックが途切れずに実行中になった時刻（`checks_since`）、コンフリクトがあるかを GitHub が答えなくなった時刻（`unknown_since`）、そのコンフリクトで worker を始めるか（`may_conflict`）、`due`。`due` は、チェックが実行中で、失敗すれば worker を始めるときに `ci`、もう失敗があって待っているときに `ci_failed`。precheck は `workers.json` と `pending.json` より先に書く |
 | `holds.json` | `state.py hold` と `release`。期限が切れた hold は `route` が外す | hold と、それぞれの終わりの時刻 |
 | `workers.json` | `state.py`。失われた worker と、ほかの人の push で止まった worker の PR は、precheck が待ち行列に戻す | worker のある PR ごとに1件。`queued`、`running`、`moved`（ほかの人が push し、新しい head をまだどの precheck も読んでいない）のどれか、そのイベント、item、`run` と dispatch、`start_head_sha`、Orca に聞いた時刻、失われた worker、`moved` に続けて push で止まった worker |
 | `rounds.json` | `state.py` と precheck | PR ごとのバケット別 push 回数、`total`、`last_worker_head_sha`、`limit_notified`、未確定の `pending_round` |

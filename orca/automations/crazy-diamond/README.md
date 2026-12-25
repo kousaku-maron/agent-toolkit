@@ -325,6 +325,7 @@ Two separate questions decide when a queued PR gets its worker. `state.py show` 
 | A worker runs on it | Waits, for 6 hours at most |
 | It has a change or verifier findings that no agent has taken up yet | Waits |
 | One of its checks failed, and others still run | Waits, for 6 hours at most |
+| GitHub still works out whether it has a conflict | Waits, for 6 hours at most |
 | It is held | Goes ahead |
 | It is at its round limit | Goes ahead |
 | An owner's answer or a `notify` change is all that is left | Goes ahead |
@@ -377,7 +378,7 @@ When you give another worker a task on your PRs, put both steps in its spec: hol
 | A conflict | Starts a worker again, unless GitHub says that the PR can be merged |
 | CI failures and verifier findings | Start a worker again only when they are about the new head. Those of the old commit are dropped, because the new one has checks and a verification of its own |
 
-When none is left, the PR leaves the queue. The exception is a PR whose earlier worker [ended without a report](#a-worker-that-ends-without-a-report): it keeps its changes, because that worker's push may still have to go up into the PRs above. After 3 workers in a row that a push stopped, also when new changes came in between, the PR leaves the queue and the agent turns its Orca item Needs you.
+When none is left, or `exclude` matches the PR now, the PR leaves the queue, and the count below starts again. The exception is a PR that `exclude` does not match and whose earlier worker [ended without a report](#a-worker-that-ends-without-a-report): it keeps its changes, because that worker's push may still have to go up into the PRs above. After 3 workers in a row that a push stopped, also when new changes came in between, the PR leaves the queue and the agent turns its Orca item Needs you.
 
 ## What one call reads
 
@@ -431,7 +432,7 @@ A hold that ran out is an event with `"kind": "hold_expired"`, `"action": "notif
 
 When `<bot home>/bot.json` exists or `--agent` is passed, each event that starts a worker (one with `pr` and an `action` other than `notify`) also carries `worker_model` (`{"agent", "model", "effort", "source"}`) and `worker_start_args` (a list such as `["--agent", "claude", "--model", "...", "--effort", "..."]`). `hold_expired` and `notify` events omit them. `state.py next` emits the same two fields for the worker it starts without storing them in `workers.json`.
 
-In a `ci_failed` event, `failed` has every check that failed on the head, and `new` the names of those no event had yet. While checks run, failures wait for the others, so one event has them all. When a check is still running 6 hours after checks were first seen running on that head, the failures fire without it, and each later one fires at once.
+In a `ci_failed` event, `failed` has every check that failed on the head, and `new` the names of those no event had yet. While checks run, failures wait for the others, so one event has them all. When a check is still running 6 hours after checks were first seen running on that head, the failures fire without it, and each later one fires at once. Failures on another head than the one a running worker started from, such as its own push, wait until that worker ends, because it fixes only the head it started from. With `ci_failed: notify` they do not wait for it.
 
 `detail` is `{}` for `conflict`, `{"sha", "artifact", "verdict", "blocking": [{"fingerprint", "file", "line", "summary", "failure_path"}], "suggestions": [...]}` for `verifier` (`artifact` is relative to the bot's home, `verdict` is the artifact's own, and `suggestions` items have the same keys as `blocking` items), and for `comment` it is `{"comments": [{"id", "type", "author", "class", "replies", "url", "updated_at", "edited", "thread_id"?, "path"?}]}`. `type` is `issue_comment`, `review`, or `review_comment`. `class` is `machine` or `human`, and `replies` is `{"needs_owner", "wont_fix", "fixed", "agree"}`, each `post`, `draft`, `react`, or `none`, with `overrides` applied. Comment bodies are not copied; the worker reads them with `gh`.
 
@@ -442,7 +443,7 @@ All in `state/crazy-diamond/`.
 | File | Written by | Holds |
 |---|---|---|
 | `seen.json` | the precheck only | Each open PR's last mergeable state, reported CI failures for its head commit, comments seen, and last processed verifier artifact SHA |
-| `heads.json` | the precheck only | Each open PR's head commit, base branch, base commit, and head branch, whether `exclude` matches it, since when checks run on the head without a break (`checks_since`), and `due`: `ci` while checks run and a failure would start a worker, `ci_failed` when one already failed and waits for the others. The precheck writes it before `workers.json` and `pending.json` |
+| `heads.json` | the precheck only | Each open PR's head commit, base branch, base commit, and head branch, whether `exclude` matches it, since when checks run on the head without a break (`checks_since`), since when GitHub does not know whether it has a conflict (`unknown_since`), whether that conflict would start a worker (`may_conflict`), and `due`: `ci` while checks run and a failure would start a worker, `ci_failed` when one already failed and waits. The precheck writes it before `workers.json` and `pending.json` |
 | `holds.json` | `state.py hold` and `release`; `route` removes a hold that ran out | The holds and their end times |
 | `workers.json` | `state.py`; the precheck queues the PR of a lost worker, or of one that someone else's push stopped, again | One record per PR with a worker: `queued`, `running`, or `moved` (someone else pushed, and no precheck has read the new head yet), its events, its item, its `run` and dispatch, its `start_head_sha`, when Orca was asked about it, its lost workers, and in `moved` the workers in a row that a push stopped |
 | `rounds.json` | `state.py` and the precheck | Per-PR worker push counts by bucket, `total`, `last_worker_head_sha`, `limit_notified`, and any unresolved `pending_round` |

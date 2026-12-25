@@ -20,7 +20,7 @@ import verifier_triage
 SIGNS_OF_LIFE = ("heads", "pending", "processing")
 DEAD_AFTER_SECONDS = 90 * 60
 
-# heads.json entry["due"]: checks run and a failure would start a worker, or one already failed and waits for the others.
+# heads.json entry["due"]: checks run and a failure would start a worker, or one already failed and waits.
 CI, CI_FAILED = "ci", "ci_failed"
 MAX_LOST_WORKERS = 3
 MAX_MOVED_STOPS = 3  # workers in a row that stopped because someone else pushed to the PR
@@ -120,14 +120,17 @@ class Outlook:
         if key in self.with_events:
             return "it has a change no agent has taken up yet"
         if head.get("due") == CI_FAILED:
-            return "a check failed, and the others still run"
+            return "a check failed, and no agent has taken it up yet"
+        if head.get("may_conflict"):
+            return "GitHub still works out whether it has a conflict"
         if head and self._verifier_waits(key, head):
             return "the verifier has findings no agent has taken up yet"
         return None
 
     def ci_may_start_work(self, key):
         """True when checks run on the head and crazy-diamond would start a worker if one fails."""
-        return (self.heads.get(key) or {}).get("due") in (CI, CI_FAILED)
+        head = self.heads.get(key) or {}
+        return head.get("due") in (CI, CI_FAILED) and head.get("checks_since") is not None
 
     def _same_branch(self, key, other):
         """True for two PRs from one branch into different bases."""

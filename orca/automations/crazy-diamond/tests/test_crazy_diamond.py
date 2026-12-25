@@ -641,7 +641,6 @@ class Workers(BotHome):
 
 class MovingBranches(BotHome):
     def start(self):
-        """The precheck and an agent that starts what it may. Returns {key: record} of what started."""
         self.assertEqual(self.precheck().returncode, 0)
         self.route_all()
         return {rec["key"]: rec for rec in self.start_all()}
@@ -671,8 +670,6 @@ class MovingBranches(BotHome):
 
 
 class OneEventForAllFailures(BotHome):
-    """Checks of one head fail one after another. PR 1 was clean and had no checks."""
-
     def checks(self, *checks, sha="sha1"):
         self.set_prs(pr_node(1, sha=sha, checks=checks), pr_node(2))
 
@@ -718,6 +715,15 @@ class OneEventForAllFailures(BotHome):
         self.assertEqual((ev["action"], ev["detail"]["new"]), ("notify", ["lint", "test"]))
         self.assert_quiet()
 
+    def test_the_owner_hears_of_a_failure_while_a_worker_runs(self):
+        self.write_config(dict(base_config(), actions={"ci_failed": "notify"}))
+        self.set_prs(pr_node(1, comments=[comment("C1")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.assertEqual(self.run_script("state.py", "next").returncode, 0)
+        self.set_prs(pr_node(1, sha="sha2", comments=[comment("C1")], checks=[check("lint")]), pr_node(2))
+        self.assertEqual([(e["kind"], e["action"]) for e in self.events()], [("ci_failed", "notify")])
+
     def test_other_changes_do_not_wait_for_the_checks(self):
         self.set_prs(pr_node(1, mergeable="CONFLICTING", checks=[check("lint"), running("test")]), pr_node(2))
         self.assertEqual([e["kind"] for e in self.events()], ["conflict"])
@@ -748,6 +754,19 @@ class OneEventForAllFailures(BotHome):
         self.assert_quiet()
         self.checks(check("lint"), running("test"), sha="sha2")
         self.assert_quiet()
+
+    def test_a_failure_on_the_push_of_a_worker_that_still_runs_waits_for_its_end(self):
+        self.set_prs(pr_node(1, comments=[comment("C1")]), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        run = json.loads(self.run_script("state.py", "next").stdout)["run"]
+        fixed = dict(sha="sha2", comments=[comment("C1")], checks=[check("test")])
+        self.set_prs(pr_node(1, **fixed), pr_node(2))
+        self.assert_quiet()
+        self.assertEqual(self.reported(), [])
+        r = self.run_script("state.py", "done", f"{REPO}#1", "--run", run, "--head-sha", "sha2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.failure(), (["test"], ["test"]))
 
     def test_a_failure_nobody_wants_is_recorded_while_checks_run(self):
         for cfg in ({"exclude": {"labels": ["skip"]}}, {"actions": {"ci_failed": "ignore"}}):
@@ -1276,7 +1295,7 @@ print({answer!r})
                          {"agent": "claude", "model": "alt-global", "effort": "medium", "source": "global"})
 
         self.write_bot_models("claude:\n  model: bot-m\n")
-        self.set_prs(pr_node(1, sha="sha2", checks=[check("lint")]), pr_node(2))
+        self.set_prs(pr_node(1, comments=[comment("C1"), comment("C2")]), pr_node(2))
         self.assertEqual(self.precheck().returncode, 0)
         [ev] = self.route_all()
         self.assertEqual(ev["worker_model"],
@@ -1284,7 +1303,7 @@ print({answer!r})
         self.assertEqual(ev["worker_start_args"], ["--agent", "claude", "--model", "bot-m"])
 
         self.write_config(dict(base_config(), worker_models={"default": {"claude": {"model": "ov-m"}}}))
-        self.set_prs(pr_node(1, sha="sha3", checks=[check("lint")]), pr_node(2))
+        self.set_prs(pr_node(1, comments=[comment("C1"), comment("C2"), comment("C3")]), pr_node(2))
         self.assertEqual(self.precheck().returncode, 0)
         [ev] = self.route_all()
         self.assertEqual(ev["worker_model"],
