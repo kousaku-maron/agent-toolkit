@@ -25,7 +25,7 @@ docker run --rm \
   -e TESTS_SHARD="$1" \
   "$IMAGE" bash -c '
     set -e
-    apk add --quiet --no-progress git perl coreutils procps nodejs > /dev/null
+    apk add --quiet --no-progress git perl coreutils curl procps nodejs > /dev/null
     cp -R /src /work
     cd /work
     export PATH="/opt/shellcheck:$PATH"
