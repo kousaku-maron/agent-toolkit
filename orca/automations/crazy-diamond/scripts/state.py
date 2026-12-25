@@ -172,8 +172,8 @@ def read_quota_before_lock(cfg, home, agent):
 
 
 def next_worker(cfg, state, home, agent=None):
-    """Marks the oldest queued PR that may start running and prints its record, with the head and base the quiet
-    window saw; exit 1 when none is queued, no slot is free, or no queued PR may start."""
+    """Marks the oldest queued PR that may start running and prints its record, with the head and base the precheck
+    last read; exit 1 when none is queued, no slot is free, or no queued PR may start."""
     now = crazy_diamond.utcnow()
     board = outlook.load(cfg, state, now)
     workers, heads, queue = board.workers, board.heads, board.queue()

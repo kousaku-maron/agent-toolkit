@@ -136,7 +136,6 @@ export const UI = {
         'actions.ci_failed': '対応: CI 失敗',
         'actions.comment': '対応: コメント',
         'actions.verifier': '対応: 検証指摘',
-        quiet_minutes: '待機時間 (分)',
         comment_authors: '対象コメント投稿者',
         'round_limits.conflict': 'ラウンド上限: コンフリクト',
         'round_limits.ci_failed': 'ラウンド上限: CI 失敗',

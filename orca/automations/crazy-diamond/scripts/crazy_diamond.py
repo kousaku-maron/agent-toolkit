@@ -48,7 +48,6 @@ from yaml_subset import YamlError, parse_yaml  # noqa: E402
 CONFIG_REL = os.path.join("config", "automations", "crazy-diamond.yaml")
 DEFAULT_STATE_DIR = os.path.join("state", "crazy-diamond")
 DEFAULT_MAX_PARALLEL_WORKERS = 4
-DEFAULT_QUIET_MINUTES = 15
 DEFAULT_ROUND_LIMITS = {
     "conflict": 10,
     "ci_failed": 10,
@@ -122,7 +121,6 @@ class Config:
     comment_authors: tuple   # normalized logins; empty = everyone but the viewer
     actions: dict            # kind -> action
     max_parallel_workers: int
-    quiet_minutes: int       # a PR whose head or base moved this recently wakes nobody; 0 = off
     state_dir: str
     replies: "Replies"
     worker_models: "WorkerModels"
@@ -209,8 +207,8 @@ class Replies:
         return kinds
 
 
-_KNOWN = {"repositories", "exclude", "comment_authors", "actions", "max_parallel_workers", "quiet_minutes",
-          "state_dir", "replies", "worker_models", "round_limits", "verifier_artifacts_dir", "publish_pr_artifact"}
+_KNOWN = {"repositories", "exclude", "comment_authors", "actions", "max_parallel_workers", "state_dir",
+          "replies", "worker_models", "round_limits", "verifier_artifacts_dir", "publish_pr_artifact"}
 REPO_RE = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 
 
@@ -272,11 +270,6 @@ def parse_config(data, home):
         problems.append(f"max_parallel_workers: must be a whole number of 1 or more, not {max_workers}")
         max_workers = str(DEFAULT_MAX_PARALLEL_WORKERS)
 
-    quiet = data.get("quiet_minutes") or str(DEFAULT_QUIET_MINUTES)
-    if not isinstance(quiet, str) or not quiet.isdigit():
-        problems.append(f"quiet_minutes: must be a whole number of 0 or more, not {quiet}")
-        quiet = str(DEFAULT_QUIET_MINUTES)
-
     state_dir = data.get("state_dir") or DEFAULT_STATE_DIR
     if not isinstance(state_dir, str):
         problems.append("state_dir: must be a path")
@@ -309,7 +302,6 @@ def parse_config(data, home):
         comment_authors=tuple(norm_login(a) for a in strings(data.get("comment_authors"), "comment_authors")),
         actions=actions,
         max_parallel_workers=int(max_workers),
-        quiet_minutes=int(quiet),
         state_dir=os.path.join(home, state_dir),
         replies=replies,
         worker_models=worker_models,
@@ -1083,7 +1075,7 @@ def load_verifier_artifacts(cfg, prs, triage_entries=()):
     return details
 
 
-# ---------------------------------------------------------------- holds and the quiet window
+# ---------------------------------------------------------------- holds
 
 def hold_id(repo, target):
     return f"{repo} {target}"
@@ -1102,15 +1094,12 @@ def hold_matches(hold, repo, number, head_ref):
                                      else fnmatch.fnmatchcase(head_ref, target))
 
 
-def blocked(cfg, pr_key, head_ref, heads_entry, holds, now):
-    """Why no worker may start on this PR now, or None. holds is holds.json's {id: hold}; heads_entry is
-    the PR's heads.json entry (None when there is none)."""
+def blocked(pr_key, head_ref, holds, now):
+    """The hold that keeps workers off this PR now, or None. holds is holds.json's {id: hold}."""
     repo, number = pr_key.rsplit("#", 1)
     for _, hold in sorted(holds.items()):
         if now < parse_iso(hold["until"]) and hold_matches(hold, repo, number, head_ref):
             return f"held: {hold['repo']} {hold['target']} until {hold['until']}"
-    if heads_entry and now < parse_iso(heads_entry["moved_at"]) + datetime.timedelta(minutes=cfg.quiet_minutes):
-        return f"moving: head or base moved at {heads_entry['moved_at']}"
     return None
 
 

@@ -33,8 +33,7 @@ NOT_WRONG = {
 
 
 def base_config():
-    return {"repositories": [REPO], "max_parallel_workers": "2", "quiet_minutes": "0",
-            "state_dir": "state/crazy-diamond"}
+    return {"repositories": [REPO], "max_parallel_workers": "2", "state_dir": "state/crazy-diamond"}
 
 
 def minutes_ago(n):
@@ -68,6 +67,10 @@ def comment(cid, author="bob", at="2026-12-14T01:00:00Z", body="", bot=False, re
 def check(name, conclusion="FAILURE"):
     return {"__typename": "CheckRun", "name": name, "conclusion": conclusion, "status": "COMPLETED",
             "detailsUrl": f"https://example.com/runs/{name}"}
+
+
+def running(name):
+    return dict(check(name, None), status="IN_PROGRESS")
 
 
 def pr_node(number, repo=REPO, sha="sha1", mergeable="MERGEABLE", checks=(), comments=(), reviews=(), threads=(),
@@ -529,8 +532,6 @@ class Stops(BotHome):
                     dict(base_config(), actions={"conflict": "rebase"}),
                     dict(base_config(), actions={"deploy": "notify"}),
                     dict(base_config(), max_parallel_workers="0"),
-                    dict(base_config(), quiet_minutes="-1"),
-                    dict(base_config(), quiet_minutes="x"),
                     dict(base_config(), exclude={"drafts": "maybe"}),
                     dict(base_config(), replies={"machine": {"praise": "post"}}),
                     dict(base_config(), replies={"machine": {"summary": "post"}}),
@@ -638,88 +639,134 @@ class Workers(BotHome):
         self.assertEqual(self.run_script("state.py", "started", f"{REPO}#9").returncode, 2)
 
 
-class QuietWindow(BotHome):
-    """quiet_minutes is 15, and PR 1 and PR 2 have been still for longer."""
-
-    def setUp(self):
-        super().setUp()
-        self.write_config(dict(base_config(), quiet_minutes="15"))
-        self.settle()
-
-    def settle(self):
-        """Backdates every PR's last move past the quiet window."""
-        def backdate(heads):
-            for entry in heads["prs"].values():
-                entry["moved_at"] = minutes_ago(16)
-        self.edit_state("heads.json", backdate)
-
-    def test_a_conflict_on_a_moving_head_fires_once_it_settles(self):
-        self.set_prs(pr_node(1, sha="sha2", mergeable="CONFLICTING"), pr_node(2))
-        self.assert_quiet()
-        self.assertEqual(self.state_file("heads.json")["prs"][f"{REPO}#1"]["head_sha"], "sha2")
-        self.assert_quiet()
-        self.settle()
-        [ev] = self.events()
-        self.assertEqual((ev["kind"], ev["pr"]["key"], ev["pr"]["head_sha"]), ("conflict", f"{REPO}#1", "sha2"))
-        self.assert_quiet()
-
-    def test_a_base_move_defers_too(self):
-        self.set_prs(pr_node(1, base_sha="base2", mergeable="CONFLICTING"), pr_node(2))
-        self.assert_quiet()
-        self.settle()
-        [ev] = self.events()
-        self.assertEqual((ev["kind"], ev["pr"]["base_sha"]), ("conflict", "base2"))
-
-    def test_a_comment_and_a_ci_failure_on_a_moving_pr_fire_after_it_settles(self):
-        self.set_prs(pr_node(1, sha="sha2", comments=[comment("C1")], checks=[check("lint")]), pr_node(2))
-        self.assert_quiet()
-        self.settle()
-        self.assertEqual(sorted(e["kind"] for e in self.events()), ["ci_failed", "comment"])
-
-    def test_a_conflict_that_cleared_while_moving_does_not_fire(self):
-        self.set_prs(pr_node(1, sha="sha2", mergeable="CONFLICTING"), pr_node(2))
-        self.assert_quiet()
-        self.set_prs(pr_node(1, sha="sha3"), pr_node(2))
-        self.assert_quiet()
-        self.settle()
-        self.assert_quiet()
-
-    def test_a_conflict_that_clears_while_moving_is_recorded_clear(self):
-        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2))
-        self.events()
-        self.set_prs(pr_node(1, sha="sha2"), pr_node(2))
-        self.assert_quiet()
-        self.assertEqual(self.state_file("seen.json")["prs"][f"{REPO}#1"]["mergeable"], "MERGEABLE")
-        self.settle()
-        self.set_prs(pr_node(1, sha="sha2", mergeable="CONFLICTING"), pr_node(2))
-        [ev] = self.events()
-        self.assertEqual(ev["kind"], "conflict")
-
-    def test_a_new_pr_is_deferred(self):
-        self.set_prs(pr_node(1), pr_node(2), pr_node(3, mergeable="CONFLICTING"))
-        self.assert_quiet()
-        self.settle()
-        [ev] = self.events()
-        self.assertEqual(ev["pr"]["key"], f"{REPO}#3")
-
-    def test_next_skips_a_moving_pr_and_starts_it_once_it_settles(self):
-        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2, mergeable="CONFLICTING"))
+class MovingBranches(BotHome):
+    def start(self):
+        """The precheck and an agent that starts what it may. Returns {key: record} of what started."""
         self.assertEqual(self.precheck().returncode, 0)
         self.route_all()
-        self.set_prs(pr_node(1, sha="sha2", mergeable="CONFLICTING"), pr_node(2, mergeable="CONFLICTING"))
-        self.assertEqual(self.precheck().returncode, 0, "PR 2 can start")
-        self.assertEqual(self.state_file("pending.json")["workers"],
-                         {"running": 0, "queued": 2, "max": 2, "startable": 1})
-        self.run_script("state.py", "claim")
-        self.run_script("state.py", "finish")
-        self.assertEqual([r["key"] for r in self.start_all()], [f"{REPO}#2"])
-        r = self.run_script("state.py", "next")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn(f"{REPO}#1: moving: head or base moved at", r.stderr)
-        self.settle()
+        return {rec["key"]: rec for rec in self.start_all()}
+
+    def test_a_change_on_a_head_that_just_moved_starts_a_worker_on_that_precheck(self):
+        self.set_prs(pr_node(1, sha="sha2", mergeable="CONFLICTING", comments=[comment("C1")], checks=[check("lint")]),
+                     pr_node(2))
+        rec = self.start()[f"{REPO}#1"]
+        self.assertEqual((rec["head_sha"], sorted(e["kind"] for e in rec["events"])),
+                         ("sha2", ["ci_failed", "comment", "conflict"]))
+        self.assertEqual({e["pr"]["head_sha"] for e in rec["events"]}, {"sha2"})
+
+    def test_a_change_after_the_base_just_moved_starts_a_worker_on_that_precheck(self):
+        self.set_prs(pr_node(1, base_sha="base2", mergeable="CONFLICTING"), pr_node(2))
+        rec = self.start()[f"{REPO}#1"]
+        self.assertEqual((rec["base_sha"], [e["kind"] for e in rec["events"]]), ("base2", ["conflict"]))
+
+    def test_a_queued_pr_that_moves_starts_on_the_head_the_precheck_read_last(self):
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
+        self.route_all()
+        self.set_prs(pr_node(1, sha="sha2", base_sha="base2", mergeable="CONFLICTING"), pr_node(2))
+        self.assertEqual(self.precheck().returncode, 0)
         [rec] = self.start_all()
         self.assertEqual((rec["key"], rec["head_sha"], rec["base_ref"], rec["base_sha"]),
-                         (f"{REPO}#1", "sha2", "main", "base1"))
+                         (f"{REPO}#1", "sha2", "main", "base2"))
+
+
+class OneEventForAllFailures(BotHome):
+    """Checks of one head fail one after another. PR 1 was clean and had no checks."""
+
+    def checks(self, *checks, sha="sha1"):
+        self.set_prs(pr_node(1, sha=sha, checks=checks), pr_node(2))
+
+    def reported(self):
+        return self.state_file("seen.json")["prs"][f"{REPO}#1"]["ci"]["reported"]
+
+    def ran_since(self, minutes):
+        self.edit_state("heads.json", lambda h: h["prs"][f"{REPO}#1"].update(checks_since=minutes_ago(minutes)))
+
+    def failure(self):
+        [ev] = self.events()
+        self.assertEqual((ev["kind"], ev["pr"]["key"]), ("ci_failed", f"{REPO}#1"))
+        return [f["name"] for f in ev["detail"]["failed"]], ev["detail"]["new"]
+
+    def test_the_failures_wait_until_no_check_runs_and_come_as_one_event(self):
+        self.checks(check("lint"), running("test"), running("build"))
+        self.assert_quiet()
+        self.assertEqual(self.reported(), [])
+        self.checks(check("lint"), check("test"), running("build"))
+        self.assert_quiet()
+        self.assertEqual(self.reported(), [])
+        self.checks(check("lint"), check("test"), check("build", "SUCCESS"))
+        self.assertEqual(self.failure(), (["lint", "test"], ["lint", "test"]))
+        self.assertEqual(self.reported(), ["lint", "test"])
+        self.assert_quiet()
+
+    def test_a_failure_after_the_event_waits_for_the_others_too_and_is_one_more_event(self):
+        self.checks(check("lint"))
+        self.assertEqual(self.failure(), (["lint"], ["lint"]))
+        self.checks(check("lint"), check("test"), running("build"))
+        self.assert_quiet()
+        self.assertEqual(self.reported(), ["lint"])
+        self.checks(check("lint"), check("test"), check("build"))
+        self.assertEqual(self.failure(), (["build", "lint", "test"], ["build", "test"]))
+        self.assert_quiet()
+
+    def test_the_owner_hears_of_all_failures_at_once(self):
+        self.write_config(dict(base_config(), actions={"ci_failed": "notify"}))
+        self.checks(check("lint"), running("test"))
+        self.assert_quiet()
+        self.checks(check("lint"), check("test"))
+        [ev] = self.events()
+        self.assertEqual((ev["action"], ev["detail"]["new"]), ("notify", ["lint", "test"]))
+        self.assert_quiet()
+
+    def test_other_changes_do_not_wait_for_the_checks(self):
+        self.set_prs(pr_node(1, mergeable="CONFLICTING", checks=[check("lint"), running("test")]), pr_node(2))
+        self.assertEqual([e["kind"] for e in self.events()], ["conflict"])
+        self.checks(check("lint"), check("test"))
+        self.assertEqual(self.failure(), (["lint", "test"], ["lint", "test"]))
+
+    def test_a_check_that_never_ends_holds_the_failure_for_six_hours(self):
+        stuck = running("stuck")
+        self.checks(stuck)
+        self.assert_quiet()
+        self.ran_since(6 * 60 - 1)
+        self.checks(check("lint"), stuck)
+        self.assert_quiet()
+        self.ran_since(6 * 60)
+        self.assertEqual(self.failure(), (["lint"], ["lint"]))
+        self.assert_quiet()
+        self.checks(check("lint"), check("test"), stuck)
+        self.assertEqual(self.failure(), (["lint", "test"], ["test"]))
+
+    def test_the_six_hours_start_again_on_a_new_head_and_when_checks_run_again(self):
+        self.checks(running("stuck"))
+        self.assert_quiet()
+        self.ran_since(6 * 60)
+        self.checks(check("lint"), running("test"), sha="sha2")
+        self.assert_quiet()
+        self.ran_since(6 * 60)
+        self.checks(sha="sha2")
+        self.assert_quiet()
+        self.checks(check("lint"), running("test"), sha="sha2")
+        self.assert_quiet()
+
+    def test_a_failure_nobody_wants_is_recorded_while_checks_run(self):
+        for cfg in ({"exclude": {"labels": ["skip"]}}, {"actions": {"ci_failed": "ignore"}}):
+            with self.subTest(cfg):
+                self.write_config(dict(base_config(), **cfg))
+                self.set_prs(pr_node(1, labels=["skip"], checks=[check("lint"), running("test")]), pr_node(2))
+                self.assert_quiet()
+                self.write_config(base_config())
+                self.checks(check("lint"), check("test", "SUCCESS"))
+                self.assert_quiet()
+                self.checks()
+                self.setUp()
+
+    def test_the_baseline_records_a_failure_while_checks_run(self):
+        shutil.rmtree(self.state)
+        self.checks(check("lint"), running("test"))
+        self.assertIn("baseline", self.precheck().stdout)
+        self.checks(check("lint"), check("test", "SUCCESS"))
+        self.assert_quiet()
 
 
 class Holds(BotHome):
@@ -742,6 +789,21 @@ class Holds(BotHome):
         [ev] = self.events()
         self.assertEqual((ev["kind"], ev["pr"]["key"]), ("conflict", f"{REPO}#1"))
         self.assertEqual(self.release(REPO, "1"), {"released": f"{REPO} 1", "existed": False})
+
+    def test_a_conflict_that_clears_under_a_hold_is_recorded_clear_and_does_not_fire(self):
+        self.set_prs(pr_node(1, mergeable="CONFLICTING"), pr_node(2))
+        self.events()
+        self.assertEqual(self.hold(REPO, "1", "--for", "2h").returncode, 0)
+        self.set_prs(pr_node(1, sha="sha2"), pr_node(2))
+        self.assert_quiet()
+        self.assertEqual(self.state_file("seen.json")["prs"][f"{REPO}#1"]["mergeable"], "MERGEABLE")
+        self.set_prs(pr_node(1, sha="sha3", mergeable="CONFLICTING"), pr_node(2))
+        self.assert_quiet()
+        self.set_prs(pr_node(1, sha="sha4"), pr_node(2))
+        self.release(REPO, "1")
+        self.assert_quiet()
+        self.set_prs(pr_node(1, sha="sha4", mergeable="CONFLICTING"), pr_node(2))
+        self.assertEqual([e["kind"] for e in self.events()], ["conflict"])
 
     def test_a_hold_by_branch_glob_defers_only_matching_prs(self):
         self.assertEqual(self.hold(REPO, "stack/*", "--for", "30m").returncode, 0)
@@ -1702,20 +1764,17 @@ class RoundLimitsTests(BotHome):
         self.assertEqual((ev["kind"], ev["pr"]["number"], ev["detail"]["blocked_kinds"]), ("limit_reached", 2, ["ci_failed"]))
         self.assert_quiet()
 
-    def test_external_push_auto_resets_even_in_quiet_minutes_but_not_while_running(self):
-        self.write_config(dict(base_config(), quiet_minutes="15", round_limits={"ci_failed": "1", "total": "5"}))
-        self.edit_state("heads.json", lambda h: [e.update(moved_at=minutes_ago(20)) for e in h["prs"].values()])
-
+    def test_external_push_auto_resets_but_not_while_running(self):
+        self.write_config(dict(base_config(), round_limits={"ci_failed": "1", "total": "5"}))
         self.set_prs(pr_node(1, sha="sha1", checks=[check("lint")]), pr_node(2))
         self.assertEqual(self.precheck().returncode, 0)
         self.route_all()
         self.start_one()
         self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha2").returncode, 0)
 
-        # Comments alone do not reset (settle PR 1 on sha2 first so it is past quiet_minutes)
+        # Comments alone do not reset
         self.set_prs(pr_node(1, sha="sha2"), pr_node(2))
         self.assert_quiet()
-        self.edit_state("heads.json", lambda h: [e.update(moved_at=minutes_ago(20)) for e in h["prs"].values()])
         self.set_prs(pr_node(1, sha="sha2", comments=[comment("C1", author="bob")]), pr_node(2))
         self.assertEqual(self.precheck().returncode, 0)
         self.route_all()
@@ -1725,16 +1784,16 @@ class RoundLimitsTests(BotHome):
 
         # While a worker is running on PR 1, external push does NOT reset
         self.start_one()
-        self.set_prs(pr_node(1, sha="sha3", checks=[check("lint")]), pr_node(2))
+        self.set_prs(pr_node(1, sha="sha3"), pr_node(2))
         self.assert_quiet()
         entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
         self.assertEqual(entry["rounds"]["ci_failed"], 1)
         self.assertEqual(entry["last_worker_head_sha"], "sha2")
 
-        # Once worker finishes with no push, external push (sha3 != sha2) auto-resets even during quiet_minutes
+        # Once worker finishes with no push, external push (sha3 != sha2) auto-resets, so its failure starts a worker
         self.assertEqual(self.run_script("state.py", "done", f"{REPO}#1", "--head-sha", "sha2").returncode, 0)
         self.set_prs(pr_node(1, sha="sha3", checks=[check("lint")]), pr_node(2))
-        self.assert_quiet()
+        self.assertEqual([(e["kind"], e["action"]) for e in self.events()], [("ci_failed", "fix")])
         entry = self.state_file("rounds.json")["prs"][f"{REPO}#1"]
         self.assertEqual(entry["rounds"]["total"], 0)
         self.assertEqual(entry["rounds"]["ci_failed"], 0)

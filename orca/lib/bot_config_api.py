@@ -265,13 +265,6 @@ _CRAZY_DIAMOND_FIELDS: tuple[SettingFieldSpec, ...] = (
         default=_crazy_diamond.DEFAULT_MAX_PARALLEL_WORKERS,
         min_value=1,
     ),
-    SettingFieldSpec(
-        key="quiet_minutes",
-        group="general",
-        field_type="number",
-        default=_crazy_diamond.DEFAULT_QUIET_MINUTES,
-        min_value=0,
-    ),
     SettingFieldSpec(key="exclude.drafts", group="exclude", field_type="bool", default=False, quote_bool=True),
     SettingFieldSpec(key="exclude.labels", group="exclude", field_type="string_list", default=(), quote_string=False),
     SettingFieldSpec(key="exclude.branches", group="exclude", field_type="string_list", default=(), quote_string=False),
