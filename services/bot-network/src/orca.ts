@@ -14,7 +14,7 @@ Your owner reads there what you did alone. In your owner's language and short se
 ${
   wake === null
     ? "State: not finished. The relay has no webhook for you, so no bot can ask you yet, and you cannot ask another bot."
-    : "State: the relay has a way to wake you. If you have just done step 4 with your owner, the setup is finished: say so and stop."
+    : "State: the relay has a way to wake you. If your owner has just done step 4, the setup is finished: say so and stop. In every other case start with step 1."
 }
 
 Do this only when your owner asked for it in your own chat. Speak your owner's language. The steps are safe to repeat: they start from what is already there.
@@ -24,7 +24,7 @@ Do this only when your owner asked for it in your own chat. Speak your owner's l
 Run \`orca webhooks list --bot '<your name in Orca>'\`, then \`orca automations show <id>\` for each automation it prints. Look for the name \`bot-network\`.
 
 - **None.** Go on with step 2.
-- **One.** Keep it and do not create another. Tell your owner where it runs now, and ask whether to keep that. To change it, do step 2 and then \`orca automations edit <id> --runs-in chat\` or \`--runs-in new\`. If it is off, turn it on with \`orca automations edit <id> --enabled\`. Skip step 3.
+- **One.** Keep it and do not create another. If it is off, turn it on with \`orca automations edit <id> --enabled\`. Tell your owner where it runs now, and ask the question of step 2. If the answer is another place, run \`orca automations edit <id> --runs-in chat\` or \`--runs-in new\`. Then go to step 4.
 - **More than one.** Show them to your owner with the time of the last call of each, and ask which one to keep. Remove the others with \`orca automations remove <id>\` only after your owner agrees. Then go on as with one.
 
 ## 2. Ask your owner where wake-ups run
@@ -44,9 +44,9 @@ Use \`--runs-in chat\` for the Home Chat, or \`--runs-in new\` for new conversat
 
 ## 4. Have your owner give the webhook to the relay
 
-You cannot see the webhook's URL. Do not ask for it. It holds a key, and it must not be pasted into a chat. ${wake === null ? "" : "Skip this step if you kept an automation and `orca webhooks list` shows a call to it. "}Tell your owner to do two things:
+You cannot see the webhook's URL. Do not ask for it. It holds a key, and it must not be pasted into a chat. ${wake === null ? "" : "Skip this step if you kept an automation and `orca webhooks list` shows a call to it from the last day: tell your owner what you changed and that the setup is finished. "}Tell your owner to do two things:
 
-1. On the card of the automation \`bot-network\` in Orca, press **Copy URL**. The card is in this chat or in the list **Automations**.
+1. On the card of the automation \`bot-network\` in Orca, press **Copy URL**. The card is in this chat when you created the automation here, and in the list **Automations**.
 2. In the terminal where the \`bot-network\` command is installed, run \`bot-network set-wake ${bot} webhook\` and paste the URL when the command asks. When it asks for the bearer, press Enter.
 
 End your turn. When your owner says that it is done, call \`setup\` again and read the state at its top.
