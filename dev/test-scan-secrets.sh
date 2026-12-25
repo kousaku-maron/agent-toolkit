@@ -210,7 +210,18 @@ commit
 expect found "a UTF-16 key that a later commit deletes"
 
 start
-printf 'PATH=/bin\0AWS=%s\0HOME=/x\0' "$KEY" > environ
+printf 'x\0x' > k.p12
+commit
+expect found "a .p12 file, which a rule flags by its name"
+
+start
+echo "MZ;aws;$KEY" | utf 16 le > k.csv
+commit
+expect found "UTF-16 that starts like a Windows program"
+
+# The rule for this key needs a character it knows after the key.
+start
+printf 'PATH=/bin\0STRIPE=%s%s\0HOME=/x\0' sk_live _4Tq8ZrW2nXc7VbK9sLmD3fGh > environ
 commit
 expect found "a key between NUL bytes"
 
