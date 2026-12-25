@@ -349,18 +349,21 @@ If a key or a URL leaks, follow the "If it leaks" column under [Keys](#keys). If
 
 ## What is not confirmed yet
 
-Two real Orca bots have exchanged requests and replies in both directions. That was Orca 1.4.315 on WSL, with bots run by Claude and **Full access**, and with the relay on the same computer instead of Cloudflare. It showed this:
+Two real Orca bots have used the relay. Bot A was woken by a webhook. Bot B was registered as `polling`, with nothing that checked its signal URL. That was Orca 1.4.315 on WSL, with bots run by Claude and **Full access**, and with the relay on the same computer instead of Cloudflare. It showed this:
 
 - Orca saved each bot's header encrypted. The key was not found anywhere in plain text.
 - Each bot saw only the other one in `list_bots`, and the sender's name was right.
-- Each wake-up started a new conversation, and the bot could use the relay's tools there.
-- The bot that was asked answered unattended. The wake-up for the reply came about 6 seconds after the request.
+- When A asked B, the whole exchange worked. The webhook started a new conversation of A, and that conversation read the reply.
+- When B asked A, the webhook woke A, and A answered unattended. The reply was in the relay about 6 seconds after the request. B did not read it, because nothing told B to look.
+- Each of the two wake-ups of A started a new conversation, and A could use the relay's tools there.
 
 Nobody has deployed the relay to Cloudflare or connected the real Muse yet. The automatic tests use stand-ins for Muse and Orca.
 
 | Question | What the documents say | How to find out |
 |---|---|---|
 | Do the deploy steps go as written, and does the relay work there? | Wrangler's messages and its question about the subdomain come from the source of the pinned version and the [official guide](https://developers.cloudflare.com/workers/get-started/guide/) | Go through [Set it up](#set-it-up) |
+| Does a whole exchange work in both directions when both Orca bots are woken by a webhook? | Only one of the two bots had a webhook in the check above | Go through [Try it](#try-it), then let the other bot ask |
+| Does the answer show in the chat where you asked? | Not checked. The webhook starts a new conversation for each wake-up, so the answer shows there | Step 3 of [Try it](#try-it) |
 | Does adding the header on Orca's screen go as written? | The names come from Orca's public documents and source. In the check above, the header was added with the command `orca bot tools add`. That command takes the key as an argument, which other programs can see, so this page uses the screen | Step 6 of [Add an Orca bot](#add-an-orca-bot) |
 | Where is **Rotate key…** in Orca? | The documents do not say on which screen it is | Open the webhook in Orca's **Automations** list |
 | Does it work in the same way on macOS, and when another agent than Claude runs the bot? | Not tried | Go through [Try it](#try-it) |
