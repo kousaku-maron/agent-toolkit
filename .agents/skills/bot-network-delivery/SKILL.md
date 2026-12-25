@@ -50,7 +50,7 @@ Unless the table says otherwise, a config has a lease, a nudge delay, and a day 
 | `ReadHandsOutEnded`, `NoCap`, `NudgesGoOn` | `Told` with one rule removed |
 | `NoReceipt`, `ThrowCloses` | `LostRead` and `SweepThrows` with one rule removed |
 
-The largest, `TwoCrossed`, has 3,528,677 states and takes about 6 minutes. All configs together take about 20 minutes on a busy machine.
+The largest, `TwoCrossed`, has 3,538,677 states and takes about 6 minutes. All configs together take about 20 minutes on a busy machine.
 
 ## What the current code breaks
 
