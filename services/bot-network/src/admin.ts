@@ -1,13 +1,13 @@
 import { RelayError } from "./errors.ts";
-import { checkWebhookUrl } from "./wake.ts";
+import { isServiceName, SERVICE_NAMES, type ServiceName } from "./services.ts";
+import { checkWebhookUrl, type Wake, type WakeMode } from "./wake.ts";
 
-/** A bot's wake as the owner sends it. The relay gets only hashes of keys and signal tokens. */
-export type NewWake =
-  | { mode: "webhook"; url: string; bearer: string }
-  | { mode: "polling"; intervalSeconds: number; signalHash: string };
+/** A wake that the owner registers. A bot that polls gets its signal URL itself, from create_signal_url. */
+export type NewWake = Wake<"webhook">;
 
 export type AdminCommand =
-  | { op: "add"; bot: string; about: string; keyHash: string; wake: NewWake }
+  | { op: "add"; bot: string; service: ServiceName; about: string; keyHash: string }
+  | { op: "set-service"; bot: string; service: ServiceName }
   | { op: "set-about"; bot: string; about: string }
   | { op: "rotate-key"; bot: string; keyHash: string }
   | { op: "set-wake"; bot: string; wake: NewWake }
@@ -17,7 +17,9 @@ export type AdminCommand =
 export type BotStatus = {
   bot: string;
   enabled: boolean;
-  mode: NewWake["mode"];
+  service: ServiceName;
+  /** Null until the bot's setup is finished. */
+  mode: WakeMode | null;
   last_wake: { result: string; at: string } | null;
   last_accepted_at: string | null;
   unread: number;
@@ -28,7 +30,6 @@ export type AdminResult = { bots: BotStatus[] } | { done: true };
 
 const BOT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
-const MAX_INTERVAL_SECONDS = 86_400;
 const MAX_BEARER_LENGTH = 4096;
 const MAX_ABOUT_LENGTH = 200;
 
@@ -39,10 +40,12 @@ export function parseAdminCommand(input: unknown): AdminCommand {
       return {
         op: "add",
         bot: newBotName(command.bot),
+        service: serviceName(command.service),
         about: aboutLine(command.about),
         keyHash: hash(command.keyHash),
-        wake: parseWake(command.wake),
       };
+    case "set-service":
+      return { op: "set-service", bot: botName(command.bot), service: serviceName(command.service) };
     case "set-about":
       return { op: "set-about", bot: botName(command.bot), about: aboutLine(command.about) };
     case "rotate-key":
@@ -60,29 +63,21 @@ export function parseAdminCommand(input: unknown): AdminCommand {
 }
 
 function parseWake(input: unknown): NewWake {
-  const wake = fields(input);
-  switch (wake.mode) {
-    case "webhook": {
-      const { url, bearer } = wake;
-      if (typeof url !== "string") throw invalid("The webhook needs a URL.");
-      const problem = checkWebhookUrl(url);
-      if (problem !== null) throw invalid(problem);
-      // Anything else could not be sent as a header value.
-      if (typeof bearer !== "string" || !/^[\x21-\x7e]+$/.test(bearer) || bearer.length > MAX_BEARER_LENGTH) {
-        throw invalid("The webhook needs a bearer without spaces.");
-      }
-      return { mode: "webhook", url, bearer };
-    }
-    case "polling": {
-      const { intervalSeconds, signalHash } = wake;
-      if (typeof intervalSeconds !== "number" || !Number.isInteger(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > MAX_INTERVAL_SECONDS) {
-        throw invalid(`The polling interval must be 1 to ${MAX_INTERVAL_SECONDS} seconds.`);
-      }
-      return { mode: "polling", intervalSeconds, signalHash: hash(signalHash) };
-    }
-    default:
-      throw invalid("The wake mode must be webhook or polling.");
+  const { mode, url, bearer } = fields(input);
+  if (mode !== "webhook") throw invalid("The owner registers only a webhook. A bot that polls gets its signal URL in its setup.");
+  if (typeof url !== "string") throw invalid("The webhook needs a URL.");
+  const problem = checkWebhookUrl(url);
+  if (problem !== null) throw invalid(problem);
+  // Anything else could not be sent as a header value.
+  if (typeof bearer !== "string" || !/^[\x21-\x7e]+$/.test(bearer) || bearer.length > MAX_BEARER_LENGTH) {
+    throw invalid("The webhook needs a bearer without spaces.");
   }
+  return { mode: "webhook", url, bearer };
+}
+
+function serviceName(input: unknown): ServiceName {
+  if (!isServiceName(input)) throw invalid(`The service must be one of: ${SERVICE_NAMES.join(", ")}.`);
+  return input;
 }
 
 function fields(input: unknown): Record<string, unknown> {
@@ -112,7 +107,7 @@ function aboutLine(input: unknown): string {
 }
 
 function hash(input: unknown): string {
-  if (typeof input !== "string" || !SHA256_HEX.test(input)) throw invalid("A key or signal token must be sent as its SHA-256 in hex.");
+  if (typeof input !== "string" || !SHA256_HEX.test(input)) throw invalid("A key must be sent as its SHA-256 in hex.");
   return input;
 }
 

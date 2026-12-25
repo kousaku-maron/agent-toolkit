@@ -78,10 +78,11 @@ async function answerMcp(request: Request, relay: RelayStub, limits: Limits): Pr
   const keyHash = await sha256(bearer(request));
   const plan = planMcp(request.headers, await readBody(request), limits);
   if (plan.kind === "answer") {
-    if (!(await relay.isBotKey(keyHash))) throw unauthorized();
-    return mcpResponse(plan.answer);
+    const bot = await relay.findBot(keyHash);
+    if (bot === null) throw unauthorized();
+    return mcpResponse(plan.answer({ bot, origin: new URL(request.url).origin }));
   }
-  const outcome = await relay.call(keyHash, plan.call);
+  const outcome = await relay.call(keyHash, plan.call, new URL(request.url).origin);
   if (!outcome.ok && outcome.code === "unauthorized") throw unauthorized();
   return mcpResponse(plan.wrap(outcome));
 }
@@ -99,9 +100,9 @@ async function answerTool(request: Request, relay: RelayStub, limits: Limits, na
   try {
     call = tool.parse(parseJson(body), limits);
   } catch (error) {
-    throw (await relay.isBotKey(keyHash)) ? error : unauthorized();
+    throw (await relay.findBot(keyHash)) === null ? unauthorized() : error;
   }
-  return Response.json(unwrap(await relay.call(keyHash, call)));
+  return Response.json(unwrap(await relay.call(keyHash, call, new URL(request.url).origin)));
 }
 
 async function answerSignal(request: Request, relay: RelayStub, token: string): Promise<Response> {

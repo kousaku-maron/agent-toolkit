@@ -13,7 +13,8 @@ export type InboxMessage = {
   | { kind: "request"; answer_before: string; delivery: number; text: string }
   | { kind: "reply" | "notice"; in_reply_to: string; outcome: string; text: string }
 );
-export type InboxResult = { note: string; messages: InboxMessage[]; more: boolean };
+/** `rules` holds the everyday instructions, for a bot that may not see them any other way. */
+export type InboxResult = { note: string; rules?: string; messages: InboxMessage[]; more: boolean };
 export type RequestResult = {
   note: string;
   request: {
@@ -29,4 +30,6 @@ export type RequestResult = {
   reply: { message_id: string; outcome: string; sent_at: string; text: string | null } | null;
 };
 export type BotsResult = { bots: { name: string; about: string }[] };
-export type CallResult = SendResult | InboxResult | RequestResult | ReplyResult | BotsResult;
+export type SetupResult = { steps: string };
+export type SignalUrlResult = { signal_url: string };
+export type CallResult = SendResult | InboxResult | RequestResult | ReplyResult | BotsResult | SetupResult | SignalUrlResult;

@@ -14,7 +14,8 @@ import { execFileSync } from "node:child_process";
 import { cpus, loadavg } from "node:os";
 import type { Miniflare } from "miniflare";
 import type { AdminCommand } from "../src/admin.ts";
-import { polling, randomToken, sha256, startMiniflare } from "./harness.ts";
+import type { SignalUrlResult } from "../src/results.ts";
+import { randomToken, sha256, startMiniflare } from "./harness.ts";
 
 const ROUNDS = 7;
 const CALLS = 300;
@@ -42,7 +43,7 @@ function fineCpuMs(pid: number): number {
   return threads.reduce((sum, thread) => sum + Number(readFileSync(`/proc/${pid}/task/${thread}/schedstat`, "utf8").split(" ")[0]), 0) / 1e6;
 }
 
-type Bot = { name: string; key: string; signal: string };
+type Bot = { name: string; key: string; signalUrl: string };
 
 async function start(): Promise<{ miniflare: Miniflare; url: string; pid: number; adminKey: string }> {
   const adminKey = randomToken();
@@ -102,15 +103,21 @@ async function measureWarm(): Promise<void> {
     assert.equal(response.status, 200);
   };
   const addBot = async (name: string): Promise<Bot> => {
-    const [key, signal] = [`bnk_${randomToken()}`, randomToken()];
-    await admin({ op: "add", bot: name, about: "helps to measure", keyHash: sha256(key), wake: polling(signal) });
-    return { name, key, signal };
+    const key = `bnk_${randomToken()}`;
+    await admin({ op: "add", bot: name, service: "muse", about: "helps to measure", keyHash: sha256(key) });
+    const response = await fetch(`${url}/v1/create_signal_url`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ interval_seconds: 5 }),
+    });
+    const { signal_url: signalUrl } = (await response.json()) as SignalUrlResult;
+    return { name, key, signalUrl };
   };
   const idle = await addBot("idle");
   const reader = await addBot("reader");
   const answerer = await addBot("answerer");
   const sender = await addBot("sender");
-  const signalUrl = `${url}/signal/${idle.signal}`;
+  const { signalUrl } = idle;
   const etag = (await fetch(signalUrl)).headers.get("ETag") ?? "";
 
   for (let round = 0; round < ROUNDS; round += 1) {

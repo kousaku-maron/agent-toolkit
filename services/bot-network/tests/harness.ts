@@ -12,7 +12,7 @@ import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
 import type { AdminCommand, AdminResult, BotStatus, NewWake } from "../src/admin.ts";
-import type { BotsResult, InboxResult, ReplyResult, RequestResult, SendResult } from "../src/results.ts";
+import type { BotsResult, InboxResult, ReplyResult, RequestResult, SendResult, SetupResult, SignalUrlResult } from "../src/results.ts";
 
 export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -195,10 +195,13 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
     /** A bot that bot-network registered. */
     bot: (name: string) => new Bot(url, name, owner.secret(`${name}.key`)),
 
-    /** Registers a bot under a name of its own, without the time a run of bot-network takes. */
-    addBot: async (t: Scope, wake: NewWake = polling(randomToken())): Promise<Bot> => {
+    /** Registers a bot under a name of its own, without the time a run of bot-network takes. Without a webhook it polls. */
+    addBot: async (t: Scope, webhook?: NewWake): Promise<Bot> => {
       const bot = new Bot(url, `bot-${randomBytes(4).toString("hex")}`, `bnk_${randomBytes(32).toString("base64url")}`);
-      await admin({ op: "add", bot: bot.name, about: "helps with tests", keyHash: sha256(bot.key), wake });
+      const service = webhook === undefined ? "muse" : "orca";
+      await admin({ op: "add", bot: bot.name, service, about: "helps with tests", keyHash: sha256(bot.key) });
+      if (webhook === undefined) await bot.createSignalUrl();
+      else await admin({ op: "set-wake", bot: bot.name, wake: webhook });
       // The relay outlives the test, and a bot left on would go on being woken.
       t.after(async () => void (await admin({ op: "disable", bot: bot.name })));
       return bot;
@@ -239,10 +242,6 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
       return found;
     },
   };
-}
-
-export function polling(token: string, intervalSeconds = 5): NewWake {
-  return { mode: "polling", intervalSeconds, signalHash: sha256(token) };
 }
 
 export function randomToken(): string {
@@ -314,6 +313,15 @@ export class Bot {
 
   async listBots(): Promise<BotsResult> {
     return (await this.#call("list_bots", {})) as BotsResult;
+  }
+
+  async setup(): Promise<string> {
+    return ((await this.#call("setup", {})) as SetupResult).steps;
+  }
+
+  /** What the setup of a bot in Muse does. The URL before stops working. */
+  async createSignalUrl(intervalSeconds = 5): Promise<string> {
+    return ((await this.#call("create_signal_url", { interval_seconds: intervalSeconds })) as SignalUrlResult).signal_url;
   }
 
   /** Expects a refusal and returns its code and message. */
@@ -396,10 +404,9 @@ export class FakeMuse {
 /** Adds a bot with a webhook and a bot that polls. */
 export async function addPair(t: Scope, relay: TestRelay) {
   const orca = await FakeOrca.start(t);
-  const token = randomToken();
   const orcaBot = await relay.addBot(t, orca.wake);
-  const museBot = await relay.addBot(t, polling(token));
-  const muse = new FakeMuse(`${relay.url}/signal/${token}`);
+  const museBot = await relay.addBot(t);
+  const muse = new FakeMuse(await museBot.createSignalUrl());
   await muse.nextSignal();
   return { orca, muse, orcaBot, museBot };
 }

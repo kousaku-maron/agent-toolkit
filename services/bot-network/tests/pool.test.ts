@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import type { SendResult } from "../src/results.ts";
-import { addPair, FakeOrca, HOUR, MINUTE, polling, randomToken, sha256, startRelay, type Bot, type Failure, type Scope, type TestRelay } from "./harness.ts";
+import { addPair, FakeOrca, HOUR, MINUTE, randomToken, sha256, startRelay, type Bot, type Failure, type Scope, type TestRelay } from "./harness.ts";
 import { connect } from "./mcp-client.ts";
 
 const relay = await startRelay({ after });
@@ -65,10 +65,12 @@ test("a bot that is turned off neither calls the relay nor is asked or woken, un
 test("list_bots gives the name and the line of every other bot that is on, over /v1 and over MCP", async (t) => {
   const own = await startRelay(t);
   const orca = await FakeOrca.start(t);
-  await own.owner.bots(["add", "writer", "polling", "--about", "writes the weekly report"]);
-  await own.owner.bots(["add", "orca", "webhook", "--about", "knows the pull requests"], `${orca.origin}${orca.path}/${orca.bearer}\n`);
-  await own.owner.bots(["add", "off", "polling", "--about", "is turned off below"]);
-  await own.owner.bots(["add", "muse", "polling", "--about", "knows the calendar"]);
+  await own.owner.bots(["add", "orca", "orca", "--about", "knows the pull requests"]);
+  await own.owner.bots(["set-wake", "orca", "webhook"], `${orca.origin}${orca.path}/${orca.bearer}\n`);
+  for (const [name, about] of [["writer", "writes the weekly report"], ["off", "is turned off below"], ["muse", "knows the calendar"]] as const) {
+    await own.owner.bots(["add", name, "muse", "--about", about]);
+    await own.bot(name).createSignalUrl();
+  }
   await own.owner.bots(["disable", "off"]);
 
   const [muse, knowsPulls, writer] = [
@@ -94,7 +96,7 @@ test("only the owner writes the line about a bot, and it is one line of 1 to 200
   };
   const shown = async () => (await museBot.listBots()).bots;
   const setAbout = { op: "set-about", bot: orcaBot.name };
-  const add = { op: "add", bot: "never-added", keyHash: sha256(randomToken()), wake: polling(randomToken()) };
+  const add = { op: "add", bot: "never-added", service: "muse", keyHash: sha256(randomToken()) };
 
   await relay.admin({ op: "set-about", bot: orcaBot.name, about: "  knows the pull requests " });
   assert.deepEqual(await shown(), [{ name: orcaBot.name, about: "knows the pull requests" }]);
@@ -111,10 +113,10 @@ test("only the owner writes the line about a bot, and it is one line of 1 to 200
   assert.deepEqual(await shown(), [{ name: orcaBot.name, about: longest }]);
 });
 
-test("adding a bot again with the same key stores the new line about it", async (t) => {
+test("adding a bot again with the same key stores the new line about it and keeps its wake", async (t) => {
   const { museBot } = await addPair(t, relay);
   const again = await relay.addBot(t);
-  await relay.admin({ op: "add", bot: again.name, about: "says something new", keyHash: sha256(again.key), wake: polling(randomToken()) });
+  await relay.admin({ op: "add", bot: again.name, service: "muse", about: "says something new", keyHash: sha256(again.key) });
   assert.equal((await museBot.listBots()).bots.find(({ name }) => name === again.name)?.about, "says something new");
 });
 

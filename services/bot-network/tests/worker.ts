@@ -37,9 +37,9 @@ export class TestRelay extends Relay {
     return Date.now() + (this.ctx.storage.kv.get<number>("clock-offset") ?? 0);
   }
 
-  override isBotKey(...args: Parameters<Relay["isBotKey"]>) {
-    this.#count("isBotKey");
-    return super.isBotKey(...args);
+  override findBot(...args: Parameters<Relay["findBot"]>) {
+    this.#count("findBot");
+    return super.findBot(...args);
   }
 
   override signal(...args: Parameters<Relay["signal"]>) {

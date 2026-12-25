@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { addPair, DAY, FakeMuse, HOUR, MINUTE, polling, randomToken, SHARED_BY_MANY_TESTS, startRelay } from "./harness.ts";
+import { addPair, DAY, FakeMuse, HOUR, MINUTE, SHARED_BY_MANY_TESTS, startRelay } from "./harness.ts";
 
 const relay = await startRelay({ after }, { vars: SHARED_BY_MANY_TESTS });
 const strict = await startRelay({ after }, { vars: { REQUESTS_PER_PAIR_HOUR: "1", LEASE_SECONDS: "60" } });
@@ -171,9 +171,7 @@ test("a request that is read and never answered says so in its notice", async (t
 
 test("a polling bot that looks once an hour is nudged after two hours", async (t) => {
   const { orcaBot, museBot } = await addPair(t, relay);
-  const token = randomToken();
-  await relay.admin({ op: "set-wake", bot: museBot.name, wake: polling(token, 3600) });
-  const slow = new FakeMuse(`${relay.url}/signal/${token}`);
+  const slow = new FakeMuse(await museBot.createSignalUrl(3600));
   await slow.nextSignal();
   await orcaBot.send(museBot);
   await slow.nextSignal();

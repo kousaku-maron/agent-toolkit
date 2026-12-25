@@ -1,4 +1,21 @@
+/** The index holds only the bots that FILL_SERVICE looks for, so that a start does not read the others. */
+export const ADD_SERVICE = `
+ALTER TABLE bots ADD COLUMN service TEXT;
+CREATE INDEX bots_without_service ON bots (name) WHERE service IS NULL;
+`;
+
 /**
+ * The first version stores no service, also when the relay goes back to it for a while. It registers each bot in Orca
+ * with a webhook and each bot in Muse with polling, so the wake tells the service.
+ */
+export const FILL_SERVICE = `
+UPDATE bots SET service = CASE json_extract(wake, '$.mode') WHEN 'webhook' THEN 'orca' ELSE 'muse' END WHERE service IS NULL;
+`;
+
+/**
+ * The tables as the first version made them. prepareDatabase in src/registry.ts adds the service of a bot, so that a
+ * new database and an old one become the same.
+ *
  * Every query on `messages` must use one of these indexes: the free plan reads 5M rows a day.
  * SQLite uses a partial index only when the query repeats the index's WHERE terms word for word.
  */
@@ -8,6 +25,7 @@ CREATE TABLE IF NOT EXISTS bots (
   about TEXT NOT NULL,
   key_hash TEXT NOT NULL UNIQUE,
   disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),
+  -- JSON. null until the setup of the bot is finished.
   wake TEXT NOT NULL CHECK (json_valid(wake)),
   signal_hash TEXT UNIQUE,
   signal_version TEXT,

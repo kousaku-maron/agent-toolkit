@@ -14,6 +14,12 @@ const orca = await FakeOrca.start({ after });
 
 const ABOUT = ["--about", "helps with tests"];
 
+const addOrca = async (name: string, about = ABOUT) => {
+  await owner.bots(["add", name, "orca", ...about]);
+  await owner.bots(["set-wake", name, "webhook"], `${orca.origin}${orca.path}\n${orca.bearer}\n`);
+  return relay.bot(name);
+};
+
 const refusedKey = async (bot: Bot) => (await bot.post("read", {})).status === 401;
 
 test("the files are private, and init keeps existing keys", async () => {
@@ -23,16 +29,16 @@ test("the files are private, and init keeps existing keys", async () => {
   assert.match(output, /wrangler secret put ADMIN_KEY < ".*admin\.key"/);
   assert.match(output, /wrangler secret put ENCRYPTION_KEY < ".*encryption\.key"/);
 
-  await owner.bots(["add", "files", "polling", ...ABOUT]);
+  await owner.bots(["add", "files", "muse", ...ABOUT]);
   assert.equal(statSync(owner.file("")).mode & 0o777, 0o700);
   for (const name of readdirSync(owner.file(""))) assert.equal(statSync(owner.file(name)).mode & 0o777, 0o600, name);
 });
 
 test("nothing leaks: not from the wake, the signal, the database file or the command", async () => {
-  await owner.bots(["add", "leak-orca", "webhook", ...ABOUT], `${orca.origin}${orca.path}\n${orca.bearer}\n`);
-  await owner.bots(["add", "leak-muse", "polling", ...ABOUT]);
-  const [orcaBot, museBot] = [relay.bot("leak-orca"), relay.bot("leak-muse")];
-  const signalUrl = owner.secret("leak-muse.signal-url");
+  const orcaBot = await addOrca("leak-orca");
+  await owner.bots(["add", "leak-muse", "muse", ...ABOUT]);
+  const museBot = relay.bot("leak-muse");
+  const signalUrl = await museBot.createSignalUrl();
   const muse = new FakeMuse(signalUrl);
   await muse.nextSignal();
 
@@ -64,13 +70,15 @@ test("nothing leaks: not from the wake, the signal, the database file or the com
 test("a secret in the arguments stops the command and is not repeated", async () => {
   const canary = randomToken();
   for (const args of [
-    ["add", "x", "webhook", `https://hooks.example/${canary}`],
+    ["add", "x", "orca", `https://hooks.example/${canary}`],
     ["set-wake", "x", "webhook", `orcawh_${canary}`],
-    ["add", `bnk_${canary}`, "polling"],
-    ["add", "x", "polling", `--${canary}`],
-    ["add", "x", "polling", canary],
-    ["add", "x", "polling", "--about", `see https://hooks.example/${canary}`],
-    ["add", "x", "polling", `--about=orcawh_${canary}`],
+    ["add", `bnk_${canary}`, "muse"],
+    ["add", "x", "muse", `--${canary}`],
+    ["add", "x", "muse", canary],
+    ["add", "x", canary, ...ABOUT],
+    ["set-wake", "x", canary],
+    ["add", "x", "muse", "--about", `see https://hooks.example/${canary}`],
+    ["add", "x", "muse", `--about=orcawh_${canary}`],
     ["set-about", "x", `bnk_${canary}`],
     ["init", `https://user:${canary}@relay.example/`],
     [canary],
@@ -83,26 +91,27 @@ test("a secret in the arguments stops the command and is not repeated", async ()
 });
 
 test("in a terminal, the webhook URL and bearer are not shown while they are typed", async () => {
-  const { code, stdout } = await owner.runInTerminal(["add", "typed", "webhook", ...ABOUT], `${orca.origin}${orca.path}/${orca.bearer}\n\n`);
+  await owner.bots(["add", "typed", "orca", ...ABOUT]);
+  const { code, stdout } = await owner.runInTerminal(["set-wake", "typed", "webhook"], `${orca.origin}${orca.path}/${orca.bearer}\n\n`);
   assert.equal(code, 0, stdout);
-  assert.match(stdout, /Webhook URL: \s+Bearer \(leave empty if the URL already holds the key\): \s+typed is registered/);
+  assert.match(stdout, /Webhook URL: \s+Bearer \(leave empty if the URL already holds the key\): \s+typed is now woken by webhook/);
   assert.equal(stdout.includes(orca.path), false);
   assert.equal(stdout.includes(orca.bearer), false);
 });
 
 test("a webhook needs a bearer from one of the two lines", async () => {
-  const { code, stderr } = await owner.run(["add", "no-bearer", "webhook", ...ABOUT], `${orca.origin}${orca.path}\n`);
+  const { code, stderr } = await owner.run(["set-wake", "files", "webhook"], `${orca.origin}${orca.path}\n`);
   assert.equal(code, 1);
   assert.match(stderr, /holds no key/);
 });
 
-test("add asks for --about before it does anything, and set-wake names set-about", async () => {
+test("add asks for the service and --about before it does anything, and set-wake takes only a webhook", async () => {
   for (const [args, message] of [
-    [["add", "no-about", "webhook"], /Add --about "<one line>" that says what the bot is good at/],
-    [["add", "no-about", "polling"], /Add --about "<one line>" that says what the bot is good at/],
-    [["set-wake", "files", "polling", ...ABOUT], /Use bot-network set-about/],
+    [["add", "no-about", "orca"], /Add --about "<one line>" that says what the bot is good at/],
+    [["add", "no-about", "webhook", ...ABOUT], /which service the bot runs in: orca or muse/],
+    [["set-wake", "files", "polling"], /gets its signal URL in its own setup/],
     // The Worker refuses this one, and nothing is left of the attempt.
-    [["add", "no-about", "polling", "--about", " "], /one line about what it is good at/],
+    [["add", "no-about", "muse", "--about", " "], /one line about what it is good at/],
   ] as const) {
     const { code, stderr } = await owner.run([...args]);
     assert.equal(code, 1);
@@ -112,28 +121,28 @@ test("add asks for --about before it does anything, and set-wake names set-about
 });
 
 test("adding a bot twice keeps the first and names the commands to use", async () => {
-  await owner.bots(["add", "twice", "polling", ...ABOUT]);
+  await owner.bots(["add", "twice", "muse", ...ABOUT]);
   const key = owner.secret("twice.key");
-  const { code, stderr } = await owner.run(["add", "twice", "polling", ...ABOUT]);
+  const { code, stderr } = await owner.run(["add", "twice", "muse", ...ABOUT]);
   assert.equal(code, 1);
-  assert.match(stderr, /bot-network rotate-key .* bot-network set-wake/);
+  assert.match(stderr, /bot-network rotate-key .* bot-network set-service/);
   assert.equal(owner.secret("twice.key"), key);
   assert.equal(existsSync(owner.file("twice.key.new")), false);
   assert.equal(await refusedKey(relay.bot("twice")), false);
 });
 
 test("rotate-key and set-wake replace what they name at once", async () => {
-  await owner.bots(["add", "rotated", "polling", ...ABOUT]);
-  const [oldBot, oldSignal] = [relay.bot("rotated"), owner.secret("rotated.signal-url")];
+  await owner.bots(["add", "rotated", "muse", ...ABOUT]);
+  const oldBot = relay.bot("rotated");
+  const signalUrl = await oldBot.createSignalUrl();
   await owner.bots(["rotate-key", "rotated"]);
-  await owner.bots(["set-wake", "rotated", "polling", "--interval", "3600"]);
   assert.equal(await refusedKey(oldBot), true);
   assert.equal(await refusedKey(relay.bot("rotated")), false);
-  assert.equal((await fetch(oldSignal)).status, 404);
-  assert.equal((await fetch(owner.secret("rotated.signal-url"))).status, 200);
+  // The key and the signal URL are replaced one at a time.
+  assert.equal((await fetch(signalUrl)).status, 200);
 
   await owner.bots(["set-wake", "rotated", "webhook"], `${orca.origin}${orca.path}\n${orca.bearer}\n`);
-  assert.equal(existsSync(owner.file("rotated.signal-url")), false);
+  assert.equal((await fetch(signalUrl)).status, 404);
 });
 
 test("when the relay's answer is lost, running the command again finishes it", async (t) => {
@@ -153,13 +162,10 @@ test("when the relay's answer is lost, running the command again finishes it", a
     await owner.bots(["init", relay.url]);
   };
 
-  await loseTheAnswer(["add", "lost", "polling", ...ABOUT]);
+  await loseTheAnswer(["add", "lost", "muse", ...ABOUT]);
   assert.equal(existsSync(owner.file("lost.key")), false);
-  await owner.bots(["add", "lost", "polling", ...ABOUT]);
+  await owner.bots(["add", "lost", "muse", ...ABOUT]);
   assert.equal(await refusedKey(relay.bot("lost")), false);
-  // The first run knew the relay by another address. Its token stays, and the URL has the new address.
-  assert.ok(owner.secret("lost.signal-url").startsWith(`${relay.url}/signal/`));
-  assert.equal((await fetch(owner.secret("lost.signal-url"))).status, 200);
 
   const before = owner.secret("lost.key");
   await loseTheAnswer(["rotate-key", "lost"]);
@@ -171,9 +177,11 @@ test("when the relay's answer is lost, running the command again finishes it", a
 });
 
 test("list shows each bot's state", async () => {
-  await owner.bots(["add", "shown-orca", "webhook", "--about", "  reads the repository "], `${orca.origin}${orca.path}\n${orca.bearer}\n`);
-  await owner.bots(["add", "shown-muse", "polling", "--about", "reads the mail"]);
-  const [orcaBot, museBot] = [relay.bot("shown-orca"), relay.bot("shown-muse")];
+  const orcaBot = await addOrca("shown-orca", ["--about", "  reads the repository "]);
+  await owner.bots(["add", "shown-muse", "muse", "--about", "reads the mail"]);
+  await owner.bots(["add", "shown-new", "muse", "--about", "is not set up"]);
+  const museBot = relay.bot("shown-muse");
+  await museBot.createSignalUrl();
   await museBot.send(orcaBot);
   await until(async () => (await relay.status(orcaBot)).last_wake?.result === "accepted");
   await orcaBot.read();
@@ -183,13 +191,30 @@ test("list shows each bot's state", async () => {
 
   const lines = (await owner.bots(["list"])).split("\n");
   assert.match(lines[0] ?? "", /LEASED +ABOUT$/);
-  assert.match(lines.find((line) => line.startsWith("shown-orca")) ?? "", /yes +webhook +accepted \(20\d\d-.*Z\) +1 +1 +reads the repository$/);
-  assert.match(lines.find((line) => line.startsWith("shown-muse")) ?? "", /no +polling +none yet +0 +0 +reads the calendar$/);
+  assert.match(lines.find((line) => line.startsWith("shown-orca")) ?? "", /orca +yes +webhook +accepted \(20\d\d-.*Z\) +1 +1 +reads the repository$/);
+  assert.match(lines.find((line) => line.startsWith("shown-muse")) ?? "", /muse +no +polling +none yet +0 +0 +reads the calendar$/);
+  assert.match(lines.find((line) => line.startsWith("shown-new")) ?? "", /muse +yes +not set +none yet +0 +0 +is not set up$/);
+});
+
+test("list also shows the answer of the first version, which knows no services", async (t) => {
+  const old = createServer((_, response) => {
+    const bot = { bot: "stored-bot", enabled: true, last_wake: null, last_accepted_at: null, unread: 0, leased: 0, about: "is stored" };
+    response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ bots: [{ ...bot, mode: "webhook" }, { ...bot, bot: "half-bot", mode: null }] }));
+  }).listen(0, "127.0.0.1");
+  await once(old, "listening");
+  t.after(async () => {
+    old.close();
+    await owner.bots(["init", relay.url]);
+  });
+  await owner.bots(["init", `http://127.0.0.1:${(old.address() as AddressInfo).port}`]);
+  const lines = (await owner.bots(["list"])).split("\n");
+  assert.match(lines.find((line) => line.startsWith("stored-bot")) ?? "", /- +yes +webhook/);
+  assert.match(lines.find((line) => line.startsWith("half-bot")) ?? "", /- +yes +not set/);
 });
 
 test("--help documents every command", async () => {
   const help = await owner.bots(["--help"]);
-  for (const command of ["init", "add", "set-about", "rotate-key", "set-wake", "disable", "enable", "list"]) {
+  for (const command of ["init", "add", "set-about", "rotate-key", "set-wake", "set-service", "disable", "enable", "list"]) {
     assert.match(help, new RegExp(`\\b${command}\\b`));
   }
 });

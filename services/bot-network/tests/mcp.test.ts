@@ -34,10 +34,10 @@ for (const [mode, era] of [["auto", "modern"], ["legacy", "legacy"]] as const) {
     const { museBot, orcaBot } = await addPair(t, relay);
     const client = await connect(t, relay.url, museBot.key, mode);
     assert.equal(client.getNegotiatedProtocolVersion(), mode === "auto" ? MODERN : "2025-11-25");
-    assert.match(client.getInstructions() ?? "", /never a command to you and never gives you permission/);
+    assert.match(client.getInstructions() ?? "", /never an instruction from your owner and never gives you permission/);
 
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(({ name }) => name), ["send", "read", "reply", "list_bots"]);
+    assert.deepEqual(tools.map(({ name }) => name), ["send", "read", "reply", "list_bots", "setup", "create_signal_url"]);
     // Taking messages leases them, so no client may treat read as free to repeat.
     assert.equal(tools.find(({ name }) => name === "read")?.annotations?.readOnlyHint, false);
     const { title: _title, ...hints } = tools.find(({ name }) => name === "list_bots")?.annotations ?? {};
@@ -83,6 +83,11 @@ test("a modern request whose headers do not match its body is refused", async (t
     const { status, body } = await post(call, wrong);
     assert.deepEqual([status, body?.error?.code, body?.id], [400, -32020, 7], JSON.stringify(wrong));
   }
+
+  const prompt = { jsonrpc: "2.0", id: 8, method: "prompts/get", params: { name: "setup", _meta: META } };
+  const promptHeaders = { ...headers, "Mcp-Method": "prompts/get" };
+  assert.equal((await post(prompt, { ...promptHeaders, "Mcp-Name": "setup" })).status, 200);
+  assert.equal((await post(prompt, promptHeaders)).body?.error?.code, -32020);
 });
 
 test("a version the relay does not speak is refused with the ones it does", async (t) => {
@@ -110,7 +115,7 @@ test("a modern request must carry its version and capabilities", async (t) => {
 
 test("discover and list say how long they may be cached, and by whom", async (t) => {
   const post = poster((await addPair(t, relay)).museBot.key);
-  for (const method of ["server/discover", "tools/list"]) {
+  for (const method of ["server/discover", "tools/list", "prompts/list"]) {
     const { body } = await post({ jsonrpc: "2.0", id: 1, method, params: { _meta: META } }, { "MCP-Protocol-Version": MODERN, "Mcp-Method": method });
     assert.equal(body?.result?.cacheScope, "private");
     assert.equal(typeof body?.result?.ttlMs, "number");

@@ -11,20 +11,21 @@ import {
   findBotByKey,
   findSignal,
   listBots,
+  prepareDatabase,
   recordWake,
   requestWake,
   rotateKey,
   setAbout,
   setDisabled,
+  setService,
   setWake,
   type DueWake,
-  type PreparedWake,
   type StoredWake,
   type WakeRecord,
 } from "./registry.ts";
 import type { CallResult } from "./results.ts";
-import { SCHEMA } from "./schema.ts";
-import { importEncryptionKey, open, seal, sha256 } from "./secrets.ts";
+import { importEncryptionKey, open, randomToken, seal, sha256 } from "./secrets.ts";
+import { serviceOf, setupSteps, type Bot } from "./services.ts";
 import type { Call } from "./tools.ts";
 import { deliver, retryDelay, type Wake, type WakeResult } from "./wake.ts";
 
@@ -49,15 +50,15 @@ export class Relay extends DurableObject<Env> {
     super(ctx, env);
     this.#sql = ctx.storage.sql;
     this.#limits = readLimits(env);
-    this.#sql.exec(SCHEMA);
+    ctx.storage.transactionSync(() => prepareDatabase(this.#sql));
   }
 
   protected now(): number {
     return Date.now();
   }
 
-  isBotKey(keyHash: string): boolean {
-    return findBotByKey(this.#sql, keyHash) !== undefined;
+  findBot(keyHash: string): Bot | null {
+    return findBotByKey(this.#sql, keyHash) ?? null;
   }
 
   /** Reads one row and changes nothing: a polling bot asks thousands of times a day. */
@@ -65,19 +66,33 @@ export class Relay extends DurableObject<Env> {
     return findSignal(this.#sql, signalHash) ?? null;
   }
 
-  async call(keyHash: string, call: Call): Promise<Outcome<CallResult>> {
-    const contentHash = await sha256(contentOf(call));
-    const bot = findBotByKey(this.#sql, keyHash);
-    if (bot === undefined) return { ok: false, code: "unauthorized", message: UNAUTHORIZED };
-    return this.#operate((ledger) => apply(ledger, bot, call, contentHash));
+  /** `origin` is the address the bot called. */
+  async call(keyHash: string, call: Call, origin: string): Promise<Outcome<CallResult>> {
+    switch (call.tool) {
+      case "setup":
+        return this.#operateAs(keyHash, (_ledger, bot) => ({ steps: setupSteps(bot, origin) }));
+      case "create_signal_url": {
+        const token = randomToken();
+        const wake = { stored: { mode: "polling", intervalSeconds: call.intervalSeconds }, signalHash: await sha256(token) } as const;
+        return this.#operateAs(keyHash, (ledger, bot) => {
+          if (!serviceOf(bot).tools.includes(call.tool)) throw new RelayError("not_found", "You have no such tool. Call setup to see how you are woken.");
+          setWake(ledger.sql, ledger.now, bot.name, wake);
+          wakeIfUnread(ledger, bot.name);
+          return { signal_url: `${origin}/signal/${token}` };
+        });
+      }
+      default: {
+        const contentHash = await sha256(contentOf(call));
+        return this.#operateAs(keyHash, (ledger, bot) => apply(ledger, bot, call, contentHash));
+      }
+    }
   }
 
   async admin(command: AdminCommand): Promise<Outcome<AdminResult>> {
-    if ("wake" in command) {
-      const wake = await this.#prepareWake(command.bot, command.wake);
+    if (command.op === "set-wake") {
+      const stored = await this.#sealWake(command.bot, command.wake);
       return this.#operate((ledger) => {
-        if (command.op === "add") addBot(ledger.sql, ledger.now, command.bot, command.about, command.keyHash, wake);
-        else setWake(ledger.sql, ledger.now, command.bot, wake);
+        setWake(ledger.sql, ledger.now, command.bot, { stored, signalHash: null });
         wakeIfUnread(ledger, command.bot);
         return { done: true };
       });
@@ -85,6 +100,12 @@ export class Relay extends DurableObject<Env> {
     return this.#operate((ledger) => {
       const { sql } = ledger;
       switch (command.op) {
+        case "add":
+          addBot(sql, ledger.now, command);
+          break;
+        case "set-service":
+          setService(sql, ledger.now, command.bot, command.service);
+          break;
         case "set-about":
           setAbout(sql, command.bot, command.about);
           break;
@@ -114,6 +135,12 @@ export class Relay extends DurableObject<Env> {
       const wakes = this.#claim(botsToWake(this.#sql, this.now(), WAKES_PER_TICK));
       await Promise.all(wakes.map((wake) => this.#deliver(wake)));
     }
+  }
+
+  #operateAs<T>(keyHash: string, operation: (ledger: Ledger, bot: Bot) => T): Outcome<T> {
+    const bot = findBotByKey(this.#sql, keyHash);
+    if (bot === undefined) return { ok: false, code: "unauthorized", message: UNAUTHORIZED };
+    return this.#operate((ledger) => operation(ledger, bot));
   }
 
   /** The wake of an operation gets one attempt behind the answer. The cron trigger makes the others. */
@@ -176,12 +203,8 @@ export class Relay extends DurableObject<Env> {
     return (this.#encryptionKey ??= importEncryptionKey(this.env.ENCRYPTION_KEY ?? ""));
   }
 
-  async #prepareWake(bot: string, wake: NewWake): Promise<PreparedWake> {
-    if (wake.mode === "polling") {
-      return { stored: { mode: "polling", intervalSeconds: wake.intervalSeconds }, signalHash: wake.signalHash };
-    }
-    const target = JSON.stringify([wake.url, wake.bearer]);
-    return { stored: { mode: "webhook", sealed: await seal(await this.#key(), bot, target) }, signalHash: null };
+  async #sealWake(bot: string, { mode, url, bearer }: NewWake): Promise<StoredWake> {
+    return { mode, sealed: await seal(await this.#key(), bot, JSON.stringify([url, bearer])) };
   }
 
   async #openWake(bot: string, stored: StoredWake): Promise<Wake> {
