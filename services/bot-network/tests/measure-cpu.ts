@@ -21,7 +21,12 @@ const ROUNDS = 7;
 const CALLS = 300;
 const COLD_STARTS = 7;
 const TICKS_PER_SECOND = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }));
-const TEXT_32_KIB = "The quick brown fox says \"hi\".\n".repeat(1100).slice(0, 32 * 1024);
+/** The two ways to fill one answer of read up to READ_BYTES: with the most messages, and with the one text that grows the most as JSON. */
+const FULL_READS = [
+  { name: "5 x 10 KiB", messages: 5, text: "The quick brown fox says \"hi\".\n".repeat(400).slice(0, 10 * 1024) },
+  { name: "32 KiB of quotes", messages: 1, text: "\"".repeat(32 * 1024) },
+];
+const READS = CALLS / 5;
 const VERSION = "2026-07-28";
 
 function workerdPid(): number {
@@ -139,13 +144,15 @@ async function measureWarm(): Promise<void> {
     await measure("read, empty", CALLS, async () => {
       assert.equal((await callTool<{ messages: unknown[] }>(url, idle, "read", {})).messages.length, 0);
     });
-    await measure("send, 32 KiB", CALLS, (index) =>
-      callTool(url, sender, "send", { to: "reader", text: TEXT_32_KIB, request_key: `large-${round}-${index}` }),
-    );
-    await measure("read, 5 x 32 KiB", CALLS / 5, async () => {
-      const { messages } = await callTool<{ messages: { text: string }[] }>(url, reader, "read", {});
-      assert.deepEqual(messages.map(({ text }) => text.length), Array(5).fill(TEXT_32_KIB.length));
-    });
+    for (const { name, messages, text } of FULL_READS) {
+      for (let index = 0; index < READS * messages; index += 1) {
+        await callTool(url, sender, "send", { to: "reader", text, request_key: `large-${round}-${messages}-${index}` });
+      }
+      await measure(`read, ${name}`, READS, async () => {
+        const read = await callTool<{ messages: { text: string }[] }>(url, reader, "read", {});
+        assert.deepEqual(read.messages.map(({ text }) => text.length), Array(messages).fill(text.length));
+      });
+    }
     const requests: string[] = [];
     await measure("send, short", CALLS, async (index) => {
       const sent = await callTool<{ message_id: string }>(url, sender, "send", { to: "answerer", text: "Are you there?", request_key: `short-${round}-${index}` });
@@ -157,8 +164,8 @@ async function measureWarm(): Promise<void> {
   }
   await miniflare.dispose();
 
-  console.log(`\nCPU ms per call, ${ROUNDS} rounds of ${CALLS} sequential calls (read 5 x 32 KiB: ${CALLS / 5}), no failed call`);
-  for (const [name, values] of results) console.log(`  ${name.padEnd(18)} ${summary(values)}`);
+  console.log(`\nCPU ms per call, ${ROUNDS} rounds of ${CALLS} sequential calls (full reads: ${READS}), no failed call`);
+  for (const [name, values] of results) console.log(`  ${name.padEnd(22)} ${summary(values)}`);
 }
 
 async function measureCold(): Promise<void> {

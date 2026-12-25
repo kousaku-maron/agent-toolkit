@@ -31,15 +31,12 @@ export type Attempt = {
   /** Stays the same across the retries of one wake, so the receiver can drop repeats. */
   wakeId: string;
   now: number;
-  changeSignal: () => void;
 };
 
 const DELIVER: { [M in WakeMode]: (wake: Wake<M>, attempt: Attempt) => Promise<WakeResult> } = {
   webhook: callWebhook,
-  polling: async (_wake, { changeSignal }) => {
-    changeSignal();
-    return { kind: "accepted" };
-  },
+  // recordWake changes the signal when it writes the result.
+  polling: async () => ({ kind: "accepted" }),
 };
 
 export function deliver<M extends WakeMode>(wake: Wake<M>, attempt: Attempt): Promise<WakeResult> {

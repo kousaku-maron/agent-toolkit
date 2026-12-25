@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { after, test } from "node:test";
-import { addPair, DAY, FakeOrca, MINUTE, randomToken, SECOND, SHARED_BY_MANY_TESTS, startRelay, until, type Bot } from "./harness.ts";
+import { addPair, DAY, FakeOrca, HOUR, MINUTE, randomToken, SECOND, SHARED_BY_MANY_TESTS, startRelay, until, type Bot } from "./harness.ts";
 
 const relay = await startRelay({ after }, { vars: SHARED_BY_MANY_TESTS });
 const busy = await startRelay({ after }, { vars: { REQUESTS_PER_POOL_HOUR: "1000", REQUESTS_PER_PAIR_HOUR: "1000" } });
@@ -182,18 +182,15 @@ test("a bot that is turned off is not woken, and is woken for what it missed whe
   (await orca.nextWake()).response.writeHead(200).end();
 });
 
-test("a new webhook gets a wake for a lease that has just ended, before the cron trigger has written that down", async (t) => {
+test("a new webhook gets the wake for a lease that has just ended from the next cron run", async (t) => {
   const { orca, orcaBot, museBot } = await addPair(t, relay);
   await museBot.send(orcaBot);
-  for (let nudge = 0; nudge < 3; nudge += 1) {
-    await orcaBot.read();
-    await relay.advance(15 * MINUTE);
-    await relay.quiet();
-  }
   await orcaBot.read();
+  await relay.quiet();
   await relay.moveClock(15 * MINUTE);
   orca.wakes.length = 0;
   await relay.admin({ op: "set-wake", bot: orcaBot.name, wake: orca.wake });
+  await relay.advance(0);
   await orca.nextWake();
   assert.equal((await orcaBot.read()).messages.length, 1);
 });
@@ -299,10 +296,63 @@ test("a reply whose receiver was down for hours is announced once a day until it
   await answerWake(orca, orcaBot, 200, "accepted");
   await relay.advance(DAY);
   await answerWake(orca, orcaBot, 200, "accepted");
-  assert.equal((await orcaBot.read()).messages.length, 1);
+  const { messages, receipt } = await orcaBot.read();
+  assert.equal(messages.length, 1);
+  await orcaBot.read(receipt);
   await relay.advance(DAY);
   await relay.quiet();
   assert.deepEqual(orca.wakes, []);
+});
+
+test("a request that waits unread does not stop the daily wake for an older reply", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  const { message_id } = await orcaBot.send(museBot);
+  await museBot.reply(message_id);
+  await museBot.send(orcaBot);
+  for (let nudge = 0; nudge < 4; nudge += 1) await relay.advance(15 * MINUTE);
+  await relay.quiet();
+  orca.wakes.length = 0;
+  await relay.advance(23 * HOUR);
+  await relay.quiet();
+  assert.equal(orca.wakes.length, 0);
+  await relay.advance(HOUR);
+  await relay.quiet();
+  assert.equal(orca.wakes.length, 1);
+});
+
+test("old replies whose read got lost come again after the lease, also when a newer one still waits unread", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  for (let exchange = 0; exchange < 6; exchange += 1) await museBot.reply((await orcaBot.send(museBot)).message_id, `answer ${exchange}`);
+  for (let nudge = 0; nudge < 9; nudge += 1) await relay.advance(15 * MINUTE);
+  assert.deepEqual((await orcaBot.read()).messages.length, 5);
+  await relay.quiet();
+  orca.wakes.length = 0;
+  await relay.advance(15 * MINUTE);
+  await orca.nextWake();
+  assert.deepEqual((await orcaBot.read()).messages.map(({ text }) => text), [0, 1, 2, 3, 4].map((exchange) => `answer ${exchange}`));
+});
+
+test("two replies that wait for days share one wake a day, and the older one still comes when only the newer one is confirmed", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  const [first, second] = [await orcaBot.send(museBot), await orcaBot.send(museBot)];
+  await museBot.reply(first.message_id, "older");
+  await museBot.reply(second.message_id, "newer");
+  for (let nudge = 0; nudge < 4; nudge += 1) await relay.advance(15 * MINUTE);
+  await relay.quiet();
+  for (let day = 0; day < 2; day += 1) {
+    orca.wakes.length = 0;
+    await relay.advance(DAY);
+    await relay.quiet();
+    assert.equal(orca.wakes.length, 1);
+  }
+  const { messages, receipt } = await orcaBot.read();
+  assert.deepEqual(messages.map(({ text }) => text), ["older", "newer"]);
+  await orcaBot.read(receipt?.split(",")[1]);
+  orca.wakes.length = 0;
+  await relay.advance(15 * MINUTE);
+  await relay.quiet();
+  assert.equal(orca.wakes.length, 1);
+  assert.deepEqual((await orcaBot.read()).messages.map(({ text }) => text), ["older"]);
 });
 
 test("a notice that nobody reads is announced again", async (t) => {
@@ -332,6 +382,21 @@ test("a wait of an hour that the receiver asks for uses up no nudge, and a longe
     await answerWake(orca, orcaBot, 200, "accepted");
   }
   assert.deepEqual((await museBot.read()).messages, []);
+});
+
+test("a receiver that keeps asking for an hour delays the notice to the sender by an hour at most", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  orca.manual = true;
+  await museBot.send(orcaBot);
+  let toldAfter = 0;
+  for (let quarter = 1; toldAfter === 0 && quarter <= 4 * 24; quarter += 1) {
+    await relay.advance(15 * MINUTE);
+    await until(async () => (await relay.status(orcaBot)).last_wake !== null || orca.wakes.length > 0);
+    for (const { response } of orca.wakes.splice(0)) response.writeHead(503, { "Retry-After": "3600" }).end();
+    await relay.quiet();
+    if ((await museBot.read()).messages[0]?.kind === "notice") toldAfter = quarter * 15;
+  }
+  assert.ok(toldAfter > 60 && toldAfter <= 120, `told after ${toldAfter} minutes`);
 });
 
 test("a call that the receiver took without starting a run says so, and nothing else the receiver sent", async (t) => {

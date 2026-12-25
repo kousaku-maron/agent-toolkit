@@ -13,7 +13,8 @@ type LimitVar =
   | "REQUESTS_PER_POOL_HOUR"
   | "WAKES_PER_BOT_HOUR"
   | "TEXT_BYTES"
-  | "MESSAGES_PER_READ";
+  | "MESSAGES_PER_READ"
+  | "READ_BYTES";
 
 export type LimitVars = { readonly [K in LimitVar]?: string | number };
 
@@ -37,5 +38,6 @@ export function readLimits(vars: LimitVars) {
     wakesPerBotHour: read("WAKES_PER_BOT_HOUR", 30),
     textBytes: read("TEXT_BYTES", 32 * 1024),
     messagesPerRead: read("MESSAGES_PER_READ", 5),
+    readBytes: read("READ_BYTES", 64 * 1024),
   };
 }

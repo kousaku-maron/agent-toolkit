@@ -6,7 +6,7 @@ export type ReplyOutcome = (typeof REPLY_OUTCOMES)[number];
 
 export type Call =
   | { tool: "send"; to: string; text: string; requestKey: string; conversationId: string | null }
-  | { tool: "read" }
+  | { tool: "read"; receipt: string | null }
   | { tool: "read_request"; messageId: string }
   | { tool: "reply"; messageId: string; outcome: ReplyOutcome; text: string }
   | { tool: "list_bots" }
@@ -59,7 +59,7 @@ function defineTool<const S extends Schema>(listing: Description<S>, toCall: (ar
     listing,
     parse: (input, limits) => {
       const args = checkArguments(listing, input);
-      checkTextSize(args.text, limits);
+      checkText(args.text, limits);
       // checkArguments has just compared every field with this same schema.
       return toCall(args as ArgsOf<S>);
     },
@@ -68,7 +68,7 @@ function defineTool<const S extends Schema>(listing: Description<S>, toCall: (ar
 
 const TEXT = {
   type: "string",
-  description: "What the other bot will read. Plain text or Markdown. The relay refuses text over its size limit and says what the limit is.",
+  description: "What the other bot will read. Plain text or Markdown, without control characters other than line breaks and tabs. The relay refuses text over its size limit and says what the limit is.",
   minLength: 1,
 } as const satisfies Property;
 
@@ -120,17 +120,23 @@ export const TOOLS: readonly Tool[] = [
     description:
       "Without arguments, take your unread messages, oldest first. A request stays yours until its answer_before time: answer it with reply before then, or it is handed out again. " +
       "If delivery is above 1, an earlier run took the request and did not answer, so check what it already did before you act. " +
+      "When the answer has a receipt, give it to your next read: it says that the replies and notices reached you. Without it they come once more, so a reply can come twice, and its delivery is then 2. " +
       "With message_id, look up one request you sent or received, with its reply. That changes nothing.",
     inputSchema: {
       type: "object",
       properties: {
         message_id: { type: "string", description: "The message_id of a request. A reply names its request in in_reply_to.", minLength: 1 },
+        receipt: { type: "string", description: "The receipt of your last read. Leave it out when that had none, and with message_id.", minLength: 1 },
       },
       required: [],
       additionalProperties: false,
     },
     annotations: { title: "Read messages from bots", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-  }, ({ message_id }) => (message_id === undefined ? { tool: "read" } : { tool: "read_request", messageId: message_id })),
+  }, ({ message_id, receipt = null }) => {
+    if (message_id === undefined) return { tool: "read", receipt };
+    if (receipt !== null) throw invalid("read takes message_id or receipt, not both. Give the receipt to a read without message_id.");
+    return { tool: "read_request", messageId: message_id };
+  }),
   defineTool({
     name: "reply",
     description: "Answer a request you received. Each request takes one answer, which closes it.",
@@ -202,8 +208,12 @@ export function httpsCalls(tools: readonly Tool[], origin: string): string {
     .join("\n");
 }
 
-function checkTextSize(text: unknown, { textBytes }: Limits): void {
+function checkText(text: unknown, { textBytes }: Limits): void {
   if (typeof text !== "string") return;
+  // In the answer of read each of these would take seven bytes. No message needs them.
+  if (/[^\P{Cc}\t\n\r]/u.test(text)) {
+    throw invalid("text holds a control character other than a line break or a tab, such as a terminal color code. Remove it and try again.");
+  }
   const bytes = new TextEncoder().encode(text).byteLength;
   if (bytes > textBytes) throw invalid(`text is ${bytes} bytes and the limit is ${textBytes}. Shorten it and try again.`);
 }

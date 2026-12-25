@@ -1,7 +1,7 @@
 import type { BotStatus } from "./admin.ts";
 import { RelayError } from "./errors.ts";
 import { hasUnread } from "./ledger.ts";
-import { ADD_SERVICE, FILL_SERVICE, SCHEMA } from "./schema.ts";
+import { ADD_SERVICE, FILL_SERVICE, INDEXES, MOVE_MESSAGES, TABLES } from "./schema.ts";
 import { randomToken } from "./secrets.ts";
 import type { Bot, ServiceName } from "./services.ts";
 import { MAX_ATTEMPTS, type Wake, type WakeMode } from "./wake.ts";
@@ -19,15 +19,17 @@ const CLAIM_MS = 60_000;
 
 /** Brings the database to what this version works with, whatever version stored it last. */
 export function prepareDatabase(sql: SqlStorage): void {
-  sql.exec(SCHEMA);
-  if (!hasService(sql)) sql.exec(ADD_SERVICE);
+  sql.exec(TABLES);
+  if (!works(sql, "SELECT service FROM bots LIMIT 1")) sql.exec(ADD_SERVICE);
   sql.exec(FILL_SERVICE);
+  if (!works(sql, "SELECT 1 FROM messages INDEXED BY unread WHERE state = 'unread' AND recipient = ''")) sql.exec(MOVE_MESSAGES);
+  sql.exec(INDEXES);
 }
 
-/** Runs at every start, which can be once a minute, so it reads one row and not the list of columns. */
-function hasService(sql: SqlStorage): boolean {
+/** Runs at every start, which can be once a minute, so it reads one row at most, and not the list of columns or indexes. */
+function works(sql: SqlStorage, query: string): boolean {
   try {
-    sql.exec("SELECT service FROM bots LIMIT 1").toArray();
+    sql.exec(query).toArray();
     return true;
   } catch {
     return false;
@@ -126,9 +128,13 @@ export function listBots(sql: SqlStorage): BotStatus[] {
   };
   return sql
     .exec<Row>(
-      `SELECT name, service, disabled, json_extract(wake, '$.mode') AS mode, last_wake_result, last_wake_at, last_accepted_at,
-         (SELECT COUNT(*) FROM messages WHERE state IN ('unread', 'leased') AND state = 'unread' AND recipient = name) AS unread,
-         (SELECT COUNT(*) FROM messages WHERE state IN ('unread', 'leased') AND state = 'leased' AND recipient = name) AS leased, about
+      `WITH lent AS (
+         SELECT recipient FROM messages WHERE kind = 'request' AND purge_at IS NULL AND text IS NOT NULL AND state = 'leased'
+         UNION ALL SELECT recipient FROM messages WHERE due_at IS NOT NULL AND kind <> 'request' AND state = 'leased'
+       )
+       SELECT name, service, disabled, json_extract(wake, '$.mode') AS mode, last_wake_result, last_wake_at, last_accepted_at,
+         (SELECT COUNT(*) FROM messages WHERE state = 'unread' AND recipient = name) AS unread,
+         (SELECT COUNT(*) FROM lent WHERE recipient = name) AS leased, about
        FROM bots ORDER BY name`,
     )
     .toArray()
@@ -253,19 +259,28 @@ export type WakeRecord =
   | { kind: "retry"; result: string; dueAt: number }
   | { kind: "stopped"; result: string };
 
-/** Writes an attempt's result, unless another wake has taken its place since. That one waited for this call to end. */
+/**
+ * Writes an attempt's result, unless another wake has taken its place since. That one waited for this call to end.
+ * An accepted wake is the most frequent result, so one UPDATE writes all of it, with the new signal of a polling bot.
+ */
 export function recordWake(sql: SqlStorage, { bot, wakeId }: DueWake, now: number, record: WakeRecord): void {
   const current = sql.exec("SELECT 1 FROM bots WHERE name = ? AND wake_id = ?", bot, wakeId).toArray().length > 0;
   if (!current) {
     sql.exec("UPDATE bots SET wake_due_at = ? WHERE name = ? AND wake_state = 'waiting' AND wake_attempts = 0 AND wake_due_at > ?", now, bot, now);
   } else if (record.kind === "retry") {
     postponeWake(sql, bot, now, record.result, record.dueAt);
+  } else if (record.kind === "accepted") {
+    sql.exec(
+      `UPDATE bots SET last_wake_result = ?, last_wake_at = ?, last_accepted_at = ?, signal_version = iif(signal_version IS NULL, NULL, ?),
+         wake_id = NULL, wake_state = NULL, wake_due_at = NULL, wake_attempts = 0
+       WHERE name = ?`,
+      record.result,
+      now,
+      now,
+      randomToken(),
+      bot,
+    );
   } else {
-    if (record.kind === "accepted") sql.exec("UPDATE bots SET last_accepted_at = ? WHERE name = ?", now, bot);
     endWake(sql, bot, now, record.result);
   }
-}
-
-export function changeSignal(sql: SqlStorage, { bot, wakeId }: DueWake): void {
-  sql.exec("UPDATE bots SET signal_version = ? WHERE name = ? AND wake_id = ?", randomToken(), bot, wakeId);
 }

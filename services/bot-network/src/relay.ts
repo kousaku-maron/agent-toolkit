@@ -6,7 +6,6 @@ import { readLimits, type Limits, type LimitVars } from "./limits.ts";
 import {
   addBot,
   botsToWake,
-  changeSignal,
   claimWake,
   findBotByKey,
   findSignal,
@@ -196,7 +195,7 @@ export class Relay extends DurableObject<Env> {
     } catch {
       return { kind: "broken", reason: "the stored webhook cannot be decrypted; run bot-network set-wake" };
     }
-    return deliver(wake, { wakeId: due.wakeId, now: this.now(), changeSignal: () => changeSignal(this.#sql, due) });
+    return deliver(wake, { wakeId: due.wakeId, now: this.now() });
   }
 
   #key(): Promise<CryptoKey> {

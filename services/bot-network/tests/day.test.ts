@@ -30,6 +30,8 @@ const idle = await startRelay({ after }, { persist: true });
 const damaged = await startRelay({ after }, { vars: { REQUESTS_PER_PAIR_HOUR: "1000", REQUESTS_PER_POOL_HOUR: "1000" } });
 const troubled = await startRelay({ after });
 const ignored = await startRelay({ after });
+const hoarded = await startRelay({ after }, { vars: { PURGE_SECONDS: "86400" } });
+const putOff = await startRelay({ after }, { vars: { PURGE_SECONDS: "86400" } });
 const busy = await startRelay({ after });
 
 test("a run with nothing to do writes no row and reads next to none, also when the object starts cold", async (t) => {
@@ -54,42 +56,67 @@ test("a run with nothing to do writes no row and reads next to none, also when t
   for (const usage of [warm, cold]) {
     assert.deepEqual(usage.invocations, { tick: 1 });
     assert.equal(usage.rowsWritten, 0);
-    assert.ok(usage.rowsRead <= 10, `${usage.rowsRead} rows read`);
+    // One for each bot, and a few to see that the tables are there. None of them is a message.
+    assert.ok(usage.rowsRead <= 15, `${usage.rowsRead} rows read`);
   }
 });
 
-test("a message that no run can handle stops no other, and is tried only once", async (t) => {
+test("a request that a run cannot handle stops no other, stays open, and is closed at its end with a notice", async (t) => {
   const asker = await damaged.addBot(t);
   // Its row is deleted below, so the end of the test must not disable it.
   const gone = await damaged.addBot({ after: () => {} });
   const { orca, bot } = await addWebhookBot(t, damaged);
   const { message_id: poison } = await asker.send(bot);
+  const { message_id: answered } = await asker.send(bot);
   await gone.send(bot);
   for (let request = 0; request < 20; request += 1) await asker.send(bot);
   await damaged.quiet();
   await damaged.sql(`
-    CREATE TRIGGER poison BEFORE UPDATE OF nudges ON messages WHEN NEW.id = '${poison}' BEGIN SELECT RAISE(ABORT, 'poison'); END;
+    CREATE TRIGGER poison BEFORE UPDATE OF nudges ON messages WHEN NEW.id IN ('${poison}', '${answered}') BEGIN SELECT RAISE(ABORT, 'poison'); END;
     DELETE FROM bots WHERE name = '${gone.name}';
   `);
   orca.wakes.length = 0;
   await damaged.advance(15 * MINUTE);
   await damaged.quiet();
   assert.equal(orca.wakes.length, 1);
-  assert.equal((await asker.readRequest(poison)).request.state, "expired");
+  assert.equal((await asker.readRequest(poison)).request.state, "unread");
+  await bot.reply(answered);
 
   await damaged.usage();
   await damaged.advance(MINUTE);
   await damaged.quiet();
-  assert.equal((await damaged.usage()).rowsWritten, 0);
+  assert.equal((await damaged.usage()).rowsWritten, 0, "it is not tried again every minute");
   // The request of the bot that is gone goes the usual way too.
-  for (let quarter = 0; quarter < 4; quarter += 1) await damaged.advance(15 * MINUTE);
-  await damaged.advance(24 * HOUR);
+  for (let quarter = 0; quarter < 8; quarter += 1) await damaged.advance(15 * MINUTE);
+  assert.deepEqual(await outcomesFor(asker, poison), ["no_answer"]);
+
+  // Closing it fails as well, for a while.
+  await damaged.sql(`CREATE TRIGGER untold BEFORE INSERT ON messages WHEN NEW.in_reply_to = '${poison}' BEGIN SELECT RAISE(ABORT, 'untold'); END`);
+  await damaged.advance(22 * HOUR);
   await damaged.quiet();
+  assert.deepEqual(await outcomesFor(asker, poison), []);
+  assert.equal((await bot.refused("reply", { message_id: poison, outcome: "done", text: "late" })).code, "expired");
   await damaged.usage();
   await damaged.advance(MINUTE);
   await damaged.quiet();
-  assert.equal((await damaged.usage()).rowsWritten, 0);
+  assert.equal((await damaged.usage()).rowsWritten, 0, "it is not tried again every minute");
+  await damaged.sql("DROP TRIGGER untold");
+  await damaged.advance(15 * MINUTE);
+  assert.deepEqual(await outcomesFor(asker, poison), ["expired"]);
+  await damaged.sql("DROP TRIGGER poison");
 });
+
+/** The notices about a request that its sender now gets. */
+async function outcomesFor(asker: Bot, request: string): Promise<string[]> {
+  const outcomes: string[] = [];
+  let receipt: string | undefined;
+  for (;;) {
+    const inbox = await asker.read(receipt);
+    if (inbox.messages.length === 0) return outcomes;
+    for (const message of inbox.messages) if (message.kind === "notice" && message.in_reply_to === request) outcomes.push(message.outcome);
+    ({ receipt } = inbox);
+  }
+}
 
 test("a broken bot, or a text that cannot be deleted, keeps no other bot asleep", async (t) => {
   const asker = await damaged.addBot(t);
@@ -212,6 +239,42 @@ test("a day at the pool's limit fits the free plan when every webhook fails and 
   assert.ok(usage.rowsRead < 5_000_000, `${usage.rowsRead} rows read`);
 });
 
+const putOffForAnHour = async (t: Scope) => {
+  const { bot, orca } = await addWebhookBot(t, putOff, 503);
+  orca.headers = { "Retry-After": "3600" };
+  return bot;
+};
+for (const { name, relay, count, addBot, readEvery } of [
+  // Each bot uses up all nudges and then all deliveries, which writes the most rows of all the days tried. More bots add little.
+  { name: "60 polling bots read every 330 minutes but never answer or confirm", relay: hoarded, count: 60, addBot: (t: Scope) => hoarded.addBot(t), readEvery: 330 },
+  { name: "every webhook asks to wait an hour and nobody reads", relay: putOff, count: 30, addBot: putOffForAnHour, readEvery: Infinity },
+]) {
+  test(`a day at the pool's limit fits the free plan when ${name}`, async (t) => {
+    const bots = await Promise.all(Array.from({ length: count }, () => addBot(t)));
+    let calls = 0;
+    const askAndRead = async (minute: number) => {
+      if (minute % (HOUR / MINUTE / REQUESTS_PER_HOUR) === 0) {
+        const [asker, next] = [bots[(minute / 2) % count], bots[(minute / 2 + 1) % count]];
+        assert.ok(asker && next);
+        await asker.send(next);
+        calls += 1;
+      }
+      for (const [index, bot] of bots.entries()) {
+        if ((minute + index + 1) % readEvery !== 0) continue;
+        for (let more = true; more; calls += 1) ({ more } = await bot.read());
+      }
+    };
+    // Texts are deleted after a day here, so the fourth day is like every later one: as many messages end as start.
+    for (let day = 1; day < 4; day += 1) await runDay(relay, askAndRead);
+    calls = 0;
+    const usage = await runDay(relay, askAndRead);
+    t.diagnostic(`${calls} calls from outside, ${usage.rowsRead} rows read, ${usage.rowsWritten} rows written`);
+    assert.deepEqual(usage.invocations, { tick: MINUTES_PER_DAY, call: calls });
+    assert.ok(usage.rowsWritten < 100_000, `${usage.rowsWritten} rows written`);
+    assert.ok(usage.rowsRead < 5_000_000, `${usage.rowsRead} rows read`);
+  });
+}
+
 test("a day at the pool's limit, with every request answered, fits the free plan", async (t) => {
   const bots = await Promise.all([1, 2, 3].map(() => addWebhookBot(t, busy)));
   let calls = 0;
@@ -224,8 +287,11 @@ test("a day at the pool's limit, with every request answered, fits the free plan
     const [request] = (await answerer.read()).messages;
     assert.ok(request);
     await answerer.reply(request.message_id);
-    assert.equal((await asker.read()).messages[0]?.kind, "reply");
-    calls += 4;
+    assert.deepEqual((await answerer.read()).messages, []);
+    const { messages, receipt } = await asker.read();
+    assert.deepEqual(messages.map(({ kind }) => kind), ["reply"]);
+    assert.deepEqual((await asker.read(receipt)).messages, []);
+    calls += 6;
   });
   t.diagnostic(`${calls} calls from outside, ${usage.rowsRead} rows read, ${usage.rowsWritten} rows written`);
   assert.deepEqual(usage.invocations, { tick: MINUTES_PER_DAY, call: calls });

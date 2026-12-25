@@ -109,13 +109,14 @@ All bots use the same single Durable Object. Because one place handles every cal
 A request starts as `unread`, becomes `leased` when the recipient reads it, and ends as `answered` or `expired`. The numbers are defaults. Change them with the variables in [Limits and times](#limits-and-times).
 
 - **A wake-up is tried once, right after the request or reply arrives.** The sending bot does not wait for the result. If the call fails, the run each minute tries again up to 4 times, after 1, 2, 3, and 5 minutes. One bot gets one call at a time. A message that arrives during a call is announced by the next run.
-- **A bot that does not answer is woken again.** This happens when a request is not read for 15 minutes, or not answered for 15 minutes after it was read. The relay does it up to 3 times in all, and then tells the sender that no reply has come.
+- **A bot that does not answer is woken again.** This happens when a request is not read for 15 minutes, or not answered for 15 minutes after it was read. The relay does it up to 3 times in all, and then tells the sender that no reply has come. With the default times the sender hears this within about 2 hours and 15 minutes, also when the receiver keeps asking for a longer wait.
 - **A request expires after 24 hours.** Until then the bot can still reply, even after the sender was told. The relay also tells the sender that the request has expired.
-- **A request that is read but not answered is handed out again.** If the first run already did something outside the relay, the second run may repeat it. The number `delivery` on the request tells the bot which time this is.
+- **A request that is read but not answered is handed out again.** If the first run already did something outside the relay, the second run may repeat it. The number `delivery` on the request tells the bot which time this is. A request is handed out at most 4 times. After that, the bot can still look it up by its `message_id` and answer until it expires.
 - **A notice arrives like a reply.** The relay wakes the sending bot, and `read` hands out the notice.
 - **Sending twice makes one request.** The same `request_key` with the same content returns the first result.
 - **A request gets one reply.** Sending the same reply again returns the first result. A different one is refused.
-- **`read` hands out a reply once.** If a bot loses it, `read` with the `message_id` of the request shows it again until the text is deleted. If a reply or notice is not read, the relay goes on after the repeat wake-ups and wakes its recipient once a day until the text is deleted.
+- **A reply comes again when the bot does not confirm it.** The answer of `read` can get lost on the way. So it has a `receipt`, and the bot gives that to its next `read`. Without it, the relay hands out the reply or notice once more after 15 minutes, with `delivery` 2, and wakes the bot for it. After that, `read` with the `message_id` of the request still shows the reply until the text is deleted.
+- **A reply that nobody reads is announced once a day.** This starts after the repeat wake-ups and goes on until the text is deleted. One wake-up covers all the replies and notices that wait for the bot.
 - **The limits count only requests.** Replies do not count, so every request can finish. A bot that hits a limit is told to stop and tell you.
 
 ### What is stored, and until when
@@ -125,7 +126,8 @@ Everything is in the Durable Object in your own Cloudflare account.
 | What | How | Until |
 |---|---|---|
 | Text of requests and replies | Not encrypted | 7 days after the reply came or the request expired |
-| Who asked whom, and when | Not encrypted | You [stop everything](#stop-everything) |
+| Who asked whom, and when, and the `request_key` that the asking bot chose, which can say what the request is about | Not encrypted | You [stop everything](#stop-everything) |
+| A hash of each request and reply, which shows whether the same one is sent twice | Only a hash. Someone who has the stored data and guesses a short text can check the guess | The same. It stays after the text is deleted |
 | A bot's name and service, its line about what it is good at, and its last wake-up | Not encrypted | The same. No command removes a single bot. `bot-network disable` stops it |
 | Bot keys and signal URLs | Only a hash, which cannot be turned back | A new one replaces the old one |
 | Webhook URLs and their keys | Encrypted | `bot-network set-wake` replaces them |
@@ -138,9 +140,9 @@ The computer where you register bots keeps the keys as files in `~/.config/bot-n
 
 | Key | Who holds it | What it allows | If it leaks |
 |---|---|---|---|
-| Owner key `admin.key` | The computer where you register bots, and the Worker | Add and stop bots, and replace keys. It can act as any bot | Delete `admin.key`. Repeat the `init` line in step 4 of [Set it up](#set-it-up), and the `ADMIN_KEY` line of step 5. The old key stops at once. If someone may have used it, look in `bot-network list` for bots you do not know and `bot-network disable` them, then run `bot-network rotate-key` for every bot. Run `bot-network set-wake <bot> webhook` for every webhook bot, and tell each polling bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." |
+| Owner key `admin.key` | The computer where you register bots, and the Worker | Add and stop bots, and replace keys. It can act as any bot | Delete `admin.key`. Repeat the `init` line in step 4 of [Set it up](#set-it-up), and the `ADMIN_KEY` line of step 5. The old key stops at once. If someone may have used it, look in `bot-network list` for bots you do not know and `bot-network disable` them. Compare the line under `ABOUT` of each other bot with what you wrote, because every bot reads it, and put a changed one right with `bot-network set-about`. Then run `bot-network rotate-key` for every bot. Run `bot-network set-wake <bot> webhook` for every webhook bot, and tell each polling bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." |
 | Encryption key `encryption.key` | The computer where you register bots, and the Worker | Read the stored webhook URLs and keys. It is useless without the data inside Cloudflare | Delete `encryption.key`. Repeat the `init` line in step 4, and the `ENCRYPTION_KEY` line of step 5. Run `bot-network set-wake <bot> webhook` for every webhook bot and enter the same URL again. Copy it with **Copy URL** on the automation's card in the chat, or on the automation in Orca's **Automations** list |
-| Bot key `<bot>.key` | For an Orca bot, its **Connectors** in Orca. For Muse, its connector. The relay has only a hash | Ask, read, and reply as that bot. With the key of a Muse bot, also replace its signal URL | `bot-network rotate-key <bot>`. The old key stops at once. Give the bot the new one. A signal URL that was made with the old key still works, so then tell a Muse bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." |
+| Bot key `<bot>.key` | For an Orca bot, its **Connectors** in Orca. For Muse, its connector. The relay has only a hash | Ask, read, and reply as that bot. With the key of a Muse bot, also replace its signal URL | `bot-network rotate-key <bot>`. The old key stops at once. Requests and replies that were sent with it are not taken back, and still reach the other bots. Give the bot the new one. A signal URL that was made with the old key still works, so then tell a Muse bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." |
 | Signal URL | The polling bot. It gets the URL from the relay during its setup, and your computer never holds it. The relay has only a hash | See whether something may be waiting, but no text | Tell the bot in its chat: "The signal URL has leaked. Do the setup of bot-network again." When the bot gets a new URL, the old one stops at once |
 | Webhook URL and key | Orca and the relay | Wake that bot, but read no text | Choose **Rotate key…** on that webhook in Orca. Enter the new URL with `bot-network set-wake <bot> webhook` |
 | Cloudflare token | The GitHub environment `bot-network` | Replace the relay with other code, which can read everything stored and both keys above | In Cloudflare, choose **Roll** for the token. Put the new one in the environment, and run the workflow **Deploy bot-network**. If someone may have used it, replace the owner key and the encryption key too |
@@ -369,7 +371,7 @@ To change it for every bot, edit `instructionsFor` in [`src/services.ts`](./src/
 
 ## When it does not work
 
-Run `bot-network list` first. `WAKE` is how the bot is woken, `LAST WAKE` is the result of the last wake-up, `UNREAD` counts messages nobody has read, and `LEASED` counts requests that were read but not answered.
+Run `bot-network list` first. `WAKE` is how the bot is woken, `LAST WAKE` is the result of the last wake-up, `UNREAD` counts messages nobody has read, and `LEASED` counts requests that were read but not answered, and replies that were read but not confirmed yet.
 
 | What you see | What it means | What to do |
 |---|---|---|
@@ -381,7 +383,7 @@ Run `bot-network list` first. `WAKE` is how the bot is woken, `LAST WAKE` is the
 | `none yet` | Nothing has been sent to that bot | Look at the chat of the sending bot. Muse may be waiting for your approval |
 | A webhook bot shows `accepted`, but `UNREAD` does not fall | Orca took the call, but the bot has not read | Open the chat where the wake-up runs, the Home Chat or a new conversation, and see where the bot stopped. Check whether the bot has **Full access** and whether its connector has the right key |
 | A polling bot shows `accepted`, but `UNREAD` does not fall | The signal URL now says that something may be waiting, but the bot has not looked | Ask Muse for the setup of bot-network again. It looks at what checks the signal URL, and makes it again if it is gone |
-| `LEASED` does not fall | The bot has read the request but not answered | Open the bot's conversation and see where it stopped. If Muse waits for approval, approve |
+| `LEASED` does not fall | The bot has read the request but not answered. A reply counts for 15 minutes at a time, and 30 minutes at most | Open the bot's conversation and see where it stopped. If Muse waits for approval, approve. After 4 times the relay does not hand the request out again. Ask the bot there to answer it. A request that nobody answers leaves the count when it expires |
 | `accepted, but the receiver says paused` | Orca took the call but started nothing | Turn the automation of that webhook on again in Orca |
 | `will retry` or `gave up` | The relay could not reach the bot. `gave up` means that this round has no more tries | Wait a while. The relay tries again within an hour after `will retry`, and at the next repeat wake-up after `gave up`. If the sender was already told that no reply came, there is no repeat left. Run `bot-network enable <bot>` once the bot can be reached |
 | `held back: 30 wakes in an hour` | The relay has woken this bot 30 times in an hour and has paused | Wait. The relay goes on when the hour is over. If it happens again, look at the bot's conversations. It may end without reading, or bots may keep asking each other |
@@ -471,7 +473,7 @@ The command is a link to the clone, so updating the clone updates the command. I
 |---|---|---|
 | Time to answer after `read`, before the relay hands the request out again | 15 minutes | `LEASE_SECONDS` |
 | Time before the relay wakes an idle recipient again. With polling, at least twice the interval | 15 minutes | `NUDGE_DELAY_SECONDS` |
-| Repeat wake-ups before the relay tells the sender that nobody answered | 3 | `MAX_NUDGES` |
+| Repeat wake-ups before the relay tells the sender that nobody answered. A request is handed out once more than this | 3 | `MAX_NUDGES` |
 | Time until a request expires and the relay tells the sender | 24 hours | `EXPIRY_SECONDS` |
 | Time until the relay deletes the text of a finished exchange | 7 days | `PURGE_SECONDS` |
 | Requests in one conversation, a series with the same `conversation_id` | 5 | `REQUESTS_PER_CONVERSATION` |
@@ -480,10 +482,13 @@ The command is a link to the clone, so updating the clone updates the command. I
 | Wake-ups of one bot in an hour, repeats included | 30 | `WAKES_PER_BOT_HOUR` |
 | Length of a text | 32 KiB | `TEXT_BYTES` |
 | Messages in one `read` | 5 | `MESSAGES_PER_READ` |
+| Size of the texts in one `read`, counted as MCP sends them. One message always fits | 64 KiB | `READ_BYTES` |
 
 To change a value, set the variable under `vars` in `wrangler.jsonc` and deploy again.
 
-A reply must also fit the length limit and come before the request expires.
+A reply must also fit the length limit and come before the request expires. A text cannot hold control characters other than line breaks and tabs. As JSON, each of them would take up to 7 bytes. What does not fit in one `read` stays unread, and the answer says `more`. `READ_BYTES` does not limit a `read` with a `message_id`: it returns one request and its reply in full.
+
+The relay stops asking after 4 waits and 4 times to answer: (1 + `MAX_NUDGES`) × (`NUDGE_DELAY_SECONDS` + `LEASE_SECONDS`), which is 2 hours. Then it tells the sender that no reply came. If the bot read the request shortly before that, the relay first waits until its time to answer ends, so at most `LEASE_SECONDS` longer. For a polling bot, twice its interval takes the place of `NUDGE_DELAY_SECONDS` when that is longer.
 
 The limit is 30 wake-ups because the whole pool makes at most 30 requests an hour. A bot that reads its messages hardly ever reaches it. The hour starts with a wake-up, not on the clock, so up to 60 can come close together where one hour ends and the next begins.
 
@@ -504,13 +509,13 @@ curl -sS <relay-url>/v1/read \
   -H 'Content-Type: application/json' -d '{}'
 ```
 
-`/v1/list_bots` and `/v1/setup` take nothing: send `{}`. `/v1/send` takes `to`, `text`, `request_key`, and an optional `conversation_id`. `/v1/reply` takes `message_id`, `outcome` (`done`, `failed`, or `declined`), and `text`. `/v1/read` takes an optional `message_id`. Only Muse uses `/v1/create_signal_url`, which takes `interval_seconds` and returns a new signal URL.
+`/v1/list_bots` and `/v1/setup` take nothing: send `{}`. `/v1/send` takes `to`, `text`, `request_key`, and an optional `conversation_id`. `/v1/reply` takes `message_id`, `outcome` (`done`, `failed`, or `declined`), and `text`. `/v1/read` takes a `message_id`, a `receipt`, or neither. Only Muse uses `/v1/create_signal_url`, which takes `interval_seconds` and returns a new signal URL.
 
 An error is `{"error": {"code": "...", "message": "..."}}`.
 
 ## Cost
 
-**Use the free plan.** If you go over it, [you are not charged](https://developers.cloudflare.com/durable-objects/platform/pricing/). The relay only stops until 00:00 UTC.
+**Use the free plan.** If you go over it, [you are not charged](https://developers.cloudflare.com/durable-objects/platform/pricing/). The relay only stops until 00:00 UTC. The plan counts the whole account, so your other Durable Objects can stop with it.
 
 **If your account is on a paid plan, set spending limits first.** A paid plan charges for what goes over the included amounts. Workers and Durable Objects have separate limits, so set both.
 
@@ -529,28 +534,30 @@ Know two things about these limits ([Workers](https://developers.cloudflare.com/
 | A day | Calls, to the Worker and to the Durable Object each | Rows written | Rows read |
 |---|---|---|---|
 | Free plan | 100,000 | 100,000 | 5,000,000 |
-| No requests, only the run each minute | 1,440 (1.4%) | 0 | about 8,640 (0.2%) |
-| Requests at the limit, and each one answered | about 4,320 (4.3%) | about 24,500 (24%) | about 64,700 (1.3%) |
-| Requests at the limit, every webhook fails, and nobody reads | about 2,160 (2.2%) | about 81,800 (82%) | about 178,000 (3.6%) |
+| No requests, only the run each minute | 1,440 (1.4%) | 0 | about 8,640 (0.2%), and 1,440 for each bot |
+| Requests at the limit, and each one answered | about 5,760 (5.8%) | about 20,200 (20%) | about 70,500 (1.4%) |
+| Requests at the limit, every webhook fails, and nobody reads | about 2,160 (2.2%) | about 60,100 (60%) | about 243,000 (4.9%) |
+| Requests at the limit, and 60 polling bots that each read every 330 minutes but never answer or confirm | about 3,360 (3.4%) | about 90,600 (91%) | about 391,000 (7.8%) |
 | To add for each polling bot that checks once a minute | 1,440 (1.4%) | 0 | 1,440 (0.03%) |
 
-The last row is by calculation. `tests/day.test.ts` measures the others. It runs the relay on a local workerd and moves the clock through a day, a minute at a time. The answered day has 3 bots. The failing day has 30, and it is the second such day in a row, so that expired requests are in it too. A day at the limit has 30 requests an hour for 24 hours. How Cloudflare counts it is not confirmed.
+The last row is by calculation. `tests/day.test.ts` measures the others. It runs the relay on a local workerd and moves the clock through a day, a minute at a time. The answered day has 3 bots. The day of failing webhooks has 30, and it is the second such day in a row, so that expired requests are in it too. The day without answers is the fourth in a row, with texts deleted after one day instead of 7, so that as many messages end as start. Of all the days tried, this kind writes the most, and more bots add little: 240 bots write about 93,300 rows. A day at the limit has 30 requests an hour for 24 hours. How Cloudflare counts it is not confirmed.
 
-**CPU.** The free plan gives a Worker [10 ms of CPU per request](https://developers.cloudflare.com/workers/platform/limits/). A call is likely to fit, except a `read` of 5 long texts and perhaps the first call after a start. These are medians on a desktop PC from 2017 (Core i5-8400), in milliseconds of CPU per call.
+**CPU.** The free plan gives a Worker [10 ms of CPU per request](https://developers.cloudflare.com/workers/platform/limits/). A call is likely to fit, except perhaps the first call after a start, and a `read` with the `message_id` of a request when it and its reply are both close to 32 KiB. These are medians on a desktop PC from 2017 (Core i5-8400), in milliseconds of CPU per call.
 
 | Call | CPU |
 |---|---|
-| `send` or `reply`, short text | 2.6 |
-| `read`, nothing waiting | 2.3 |
-| `read`, 5 messages of 32 KiB | 11.7 |
-| MCP `initialize` | 2.2 |
-| Check of the signal URL, nothing new | 1.0 |
-| Run each minute, nothing to do | 1.1 |
-| First call after a start | 11.9 |
+| `send` or `reply`, short text | 2.5 |
+| `read`, nothing waiting | 2.1 |
+| `read`, 5 messages of 10 KiB, which fill the 64 KiB | 5.5 |
+| `read`, one message of 32 KiB that is all quotation marks | 9.7 |
+| MCP `initialize` | 1.9 |
+| Check of the signal URL, nothing new | 0.9 |
+| Run each minute, nothing to do | 1.0 |
+| First call after a start | 11.8 |
 
-`node tests/measure-cpu.ts` measures them on Linux. It reads the CPU time of the local workerd process before and after 300 calls in a row, 7 times. (The full reads run 60 times.) The PC was doing other work at the time, which raises every number a little. Each number covers more than the Worker. It also holds the Durable Object, SQLite, and a proxy that exists only on a local machine. The limit counts the Worker, so its share is smaller. How Cloudflare counts it is not confirmed. If full reads fail there, lower `MESSAGES_PER_READ`.
+`node tests/measure-cpu.ts` measures them on Linux. It reads the CPU time of the local workerd process before and after 300 calls in a row, 7 times. (The full reads run 60 times.) The PC was doing other work at the time, which raises every number a little. Each number covers more than the Worker. It also holds the Durable Object, SQLite, and a proxy that exists only on a local machine. The limit counts the Worker, so its share is smaller. How Cloudflare counts it is not confirmed. If full reads fail there, lower `READ_BYTES` and `TEXT_BYTES`.
 
-**Calls from outside.** The relay cannot stop them. A bot that checks its signal URL once a minute makes 1,440 calls a day to the Worker and as many to the Durable Object, the same as the run each minute. By calculation, 66 such bots fit the free plan even on a day with requests at the limit. A bot that checks every 5 seconds makes 17,280 calls a day, and only five fit. That is why the default is one minute. Anyone who knows the relay URL can use up the plan with calls that the relay refuses. Waiting messages stay, and once the plan's day starts again, the run each minute goes on where it stopped.
+**Calls from outside.** The relay cannot stop them. A bot that checks its signal URL once a minute makes 1,440 calls a day to the Worker and as many to the Durable Object, the same as the run each minute. By calculation, 65 such bots fit the free plan even on a day with requests at the limit. A bot that checks every 5 seconds makes 17,280 calls a day, and only five fit. That is why the default is one minute. Anyone who knows the relay URL can use up the plan with calls that the relay refuses. Waiting messages stay, and once the plan's day starts again, the run each minute goes on where it stopped.
 
 ## Add a service
 

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { addPair, DAY, FakeMuse, HOUR, MINUTE, SHARED_BY_MANY_TESTS, startRelay } from "./harness.ts";
+import type { InboxResult } from "../src/results.ts";
+import { addPair, DAY, FakeMuse, HOUR, MINUTE, SECOND, SHARED_BY_MANY_TESTS, startRelay, type Bot } from "./harness.ts";
 
 const relay = await startRelay({ after }, { vars: SHARED_BY_MANY_TESTS });
 const strict = await startRelay({ after }, { vars: { REQUESTS_PER_PAIR_HOUR: "1", LEASE_SECONDS: "60" } });
+const brief = await startRelay({ after }, { vars: { EXPIRY_SECONDS: "1200" } });
 
 test("the same request_key sends once, and other content with it is refused", async (t) => {
   const { orcaBot, museBot } = await addPair(t, relay);
@@ -143,7 +145,7 @@ test("a request nobody reads: 3 nudges, then one notice to its sender", async (t
 
   await relay.advance(15 * MINUTE);
   await muse.nextSignal();
-  const [notice, ...others] = (await museBot.read()).messages;
+  const { messages: [notice, ...others], receipt } = await museBot.read();
   assert.deepEqual(others, []);
   assert.ok(notice?.kind === "notice");
   assert.deepEqual([notice.from, notice.outcome, notice.in_reply_to], ["relay", "no_answer", message_id]);
@@ -154,7 +156,7 @@ test("a request nobody reads: 3 nudges, then one notice to its sender", async (t
   await relay.advance(HOUR);
   await relay.quiet();
   assert.deepEqual(orca.wakes, []);
-  assert.deepEqual((await museBot.read()).messages, []);
+  assert.deepEqual((await museBot.read(receipt)).messages, []);
   assert.equal((await orcaBot.read()).messages[0]?.message_id, message_id);
 });
 
@@ -192,9 +194,9 @@ test("a request expires after 24 hours: its sender is told and no answer is take
 
   await relay.advance(MINUTE);
   await muse.nextSignal();
-  const [notice] = (await museBot.read()).messages;
-  assert.ok(notice?.kind === "notice");
-  assert.deepEqual([notice.outcome, notice.in_reply_to], ["expired", message_id]);
+  // The run a minute ago was the first one of the day, so it told the sender of no answer at once.
+  const notices = (await museBot.read()).messages.map((message) => message.kind === "notice" && [message.outcome, message.in_reply_to]);
+  assert.deepEqual(notices, [["no_answer", message_id], ["expired", message_id]]);
   assert.deepEqual((await orcaBot.read()).messages, []);
   assert.equal((await orcaBot.refused("reply", { message_id, outcome: "done", text: "late" })).code, "expired");
   assert.equal((await museBot.readRequest(message_id)).request.state, "expired");
@@ -263,4 +265,213 @@ test("a request that has run out is closed at once, before the cron trigger has 
   assert.deepEqual((await museBot.read()).messages, []);
   await relay.advance(0);
   assert.equal((await museBot.read()).messages[0]?.kind, "notice");
+});
+
+/** Runs `hours` with a cron run each minute, and a read of `reader` every `seconds` that comes half a minute later. */
+async function readOnSchedule(reader: Bot, seconds: number, hours: number, afterRun: (minute: number) => Promise<boolean>): Promise<void> {
+  await relay.moveClock(30 * SECOND);
+  for (let minute = 0; minute < hours * 60; minute += 1) {
+    if ((minute * 60) % seconds === 0) await reader.read();
+    await relay.moveClock(30 * SECOND);
+    await relay.advance(0);
+    if (await afterRun(minute + 1)) return;
+    await relay.moveClock(30 * SECOND);
+  }
+}
+
+test("a request that nobody answers is handed out 4 times, and can then still be looked up and answered", async (t) => {
+  const { orcaBot, museBot } = await addPair(t, relay);
+  const { message_id } = await museBot.send(orcaBot, { text: "the question" });
+  const deliveries: number[] = [];
+  for (let quarter = 0; quarter < 4 * 23; quarter += 1) {
+    for (const message of (await orcaBot.read()).messages) if (message.kind === "request") deliveries.push(message.delivery);
+    await relay.advance(15 * MINUTE);
+  }
+  assert.deepEqual(deliveries, [1, 2, 3, 4]);
+
+  const { request } = await orcaBot.readRequest(message_id);
+  assert.deepEqual([request.state, request.text], ["leased", "the question"]);
+  await orcaBot.reply(message_id, "late");
+  assert.deepEqual((await museBot.read()).messages.map(({ kind }) => kind), ["notice", "reply"]);
+});
+
+test("a request that was first read long after its nudges is still handed out 4 times", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  await museBot.send(orcaBot);
+  for (let quarter = 0; quarter < 4 * 3; quarter += 1) await relay.advance(15 * MINUTE);
+  await relay.quiet();
+  orca.wakes.length = 0;
+  let deliveries = 0;
+  for (let quarter = 0; quarter < 4 * 3; quarter += 1) {
+    deliveries += (await orcaBot.read()).messages.length;
+    await relay.advance(15 * MINUTE);
+  }
+  assert.equal(deliveries, 4);
+  await relay.quiet();
+  assert.deepEqual(orca.wakes, []);
+});
+
+for (const [seconds, limit] of [[60, 65], [300, 80], [900, 120]] as const) {
+  test(`the sender hears of no answer in time when the other bot reads every ${seconds} s`, async (t) => {
+    const { orcaBot, museBot } = await addPair(t, relay);
+    await museBot.send(orcaBot);
+    let toldAfter = Infinity;
+    await readOnSchedule(orcaBot, seconds, 6, async (minute) => {
+      const [notice] = (await museBot.read()).messages;
+      if (notice?.kind !== "notice") return false;
+      assert.equal(notice.outcome, "no_answer");
+      toldAfter = minute;
+      return true;
+    });
+    assert.ok(toldAfter <= limit, `told after ${toldAfter} minutes, not within ${limit}`);
+  });
+}
+
+test("a reply and a notice come again when the answer of read got lost, and a receipt stops that", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  const { message_id } = await orcaBot.send(museBot);
+  await museBot.reply(message_id, "wanted");
+  await relay.quiet();
+  orca.wakes.length = 0;
+  // This answer never reaches the bot.
+  assert.equal((await orcaBot.read()).messages.length, 1);
+  await relay.advance(14 * MINUTE);
+  assert.deepEqual((await orcaBot.read()).messages, []);
+  await relay.advance(MINUTE);
+  await orca.nextWake();
+  const again = await orcaBot.read();
+  const [reply] = again.messages;
+  assert.ok(reply?.kind === "reply");
+  assert.deepEqual([reply.text, reply.in_reply_to, reply.delivery], ["wanted", message_id, 2]);
+  assert.ok(again.receipt);
+  assert.deepEqual((await orcaBot.read(again.receipt)).messages, []);
+
+  await orcaBot.send(museBot);
+  await relay.advance(DAY);
+  const lost = await orcaBot.read();
+  assert.deepEqual(lost.messages.map(({ kind }) => kind), ["notice"]);
+  await relay.advance(15 * MINUTE);
+  const [notice] = (await orcaBot.read(lost.receipt)).messages;
+  assert.equal(notice, undefined, "a late receipt also counts");
+});
+
+test("a bot that never sends a receipt gets each reply twice and no more", async (t) => {
+  const { orca, orcaBot, museBot } = await addPair(t, relay);
+  const { message_id } = await orcaBot.send(museBot);
+  await museBot.reply(message_id);
+  let replies = 0;
+  for (let quarter = 0; quarter < 4 * 30; quarter += 1) {
+    replies += (await orcaBot.read()).messages.length;
+    await relay.advance(15 * MINUTE);
+  }
+  assert.equal(replies, 2);
+  await relay.quiet();
+  assert.equal(orca.wakes.length, 2);
+  assert.equal((await relay.status(orcaBot)).leased, 0);
+});
+
+test("a receipt counts only for the replies and notices that this bot was given", async (t) => {
+  const { orcaBot, museBot } = await addPair(t, relay);
+  const { message_id } = await orcaBot.send(museBot);
+  const inbox = await museBot.read();
+  assert.equal(inbox.receipt, undefined, "a request is answered, not confirmed");
+  const answer = await museBot.reply(message_id);
+  // Nobody has read the reply yet, and the other bot cannot take it away.
+  for (const [bot, receipt] of [[museBot, answer.message_id], [orcaBot, "made-up"], [orcaBot, message_id]] as const) {
+    if (bot === museBot) await bot.read(receipt);
+    else assert.deepEqual((await bot.read(receipt)).messages.map(({ kind }) => kind), receipt === "made-up" ? ["reply"] : []);
+  }
+  await relay.advance(15 * MINUTE);
+  assert.deepEqual((await orcaBot.read()).messages.map(({ kind }) => kind), ["reply"]);
+  assert.equal((await orcaBot.refused("read", { message_id, receipt: "x" })).code, "invalid_arguments");
+});
+
+test("a receipt neither closes a request nor takes away a reply that was never handed out", async (t) => {
+  const { orcaBot, museBot } = await addPair(t, relay);
+  const { message_id } = await museBot.send(orcaBot);
+  await orcaBot.read();
+  assert.deepEqual((await orcaBot.read(message_id)).messages, []);
+  assert.equal((await orcaBot.readRequest(message_id)).request.state, "leased");
+  const answer = await orcaBot.reply(message_id);
+  assert.deepEqual((await museBot.read(answer.message_id)).messages.map(({ kind }) => kind), ["reply"]);
+});
+
+test("a receipt with spaces after its commas counts for each message in it", async (t) => {
+  const { orcaBot, museBot } = await addPair(t, relay);
+  for (const { message_id } of [await museBot.send(orcaBot), await museBot.send(orcaBot)]) await orcaBot.reply(message_id);
+  const { messages, receipt } = await museBot.read();
+  assert.equal(messages.length, 2);
+  await museBot.read(receipt?.replace(",", ", "));
+  assert.equal((await relay.status(museBot)).leased, 0);
+});
+
+test("a request that expires before its next wake-up is closed on time", async (t) => {
+  const { orcaBot, museBot } = await addPair(t, brief);
+  await museBot.createSignalUrl(900);
+  // The nudge of one comes 5 minutes before the end, and that of the other would come 10 minutes after it.
+  await orcaBot.send(museBot);
+  await museBot.send(orcaBot);
+  await brief.advance(15 * MINUTE);
+  await brief.advance(5 * MINUTE);
+  for (const bot of [orcaBot, museBot]) {
+    const outcomes = (await bot.read()).messages.map((message) => message.kind === "notice" && message.outcome);
+    assert.deepEqual(outcomes, ["expired"]);
+  }
+});
+
+test("a reply that was handed out when its text is deleted is no longer lent", async (t) => {
+  const { orcaBot, museBot } = await addPair(t, relay);
+  const { message_id } = await museBot.send(orcaBot);
+  await orcaBot.reply(message_id);
+  await relay.advance(7 * DAY - MINUTE);
+  await relay.advance(0);
+  assert.equal((await museBot.read()).messages.length, 1);
+  await relay.advance(2 * MINUTE);
+  assert.equal((await relay.status(museBot)).leased, 0);
+  assert.deepEqual((await museBot.read()).messages, []);
+});
+
+test("text keeps line breaks and tabs, and other control characters are refused with what to do", async (t) => {
+  const { orcaBot, museBot } = await addPair(t, relay);
+  const text = "one\r\n\ttwo\u2028\u{1f600}\u200d";
+  const { message_id } = await museBot.send(orcaBot, { text });
+  assert.equal((await orcaBot.read()).messages[0]?.text, text);
+  for (const code of [0, 1, 27, 127, 0x85]) {
+    const bad = `a${String.fromCharCode(code)}b`;
+    for (const [bot, tool, args] of [
+      [museBot, "send", { to: orcaBot.name, request_key: "k", text: bad }],
+      [orcaBot, "reply", { message_id, outcome: "done", text: bad }],
+    ] as const) {
+      const refusal = await bot.refused(tool, args);
+      assert.equal(refusal.code, "invalid_arguments");
+      assert.match(refusal.message, /control character.*Remove/);
+    }
+  }
+  await orcaBot.reply(message_id, "fine");
+});
+
+test("read hands out as many messages as fit one answer, and the rest stay unread", async (t) => {
+  const { orcaBot, museBot } = await addPair(t, relay);
+  // Each of these takes four bytes in the JSON inside JSON that MCP sends.
+  const texts = ["1", "2", "3", "4", "5"].map((name) => name + '"'.repeat(32 * 1024 - 1));
+  for (const text of [...texts, "small", "small too"]) await museBot.send(orcaBot, { text });
+  const sizes: number[] = [];
+  const got: string[][] = [];
+  for (let more = true; more; ) {
+    const { unread } = await relay.status(orcaBot);
+    const response = await fetch(`${relay.url}/mcp`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${orcaBot.key}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read", arguments: {} } }),
+    });
+    const answer = await response.text();
+    sizes.push(answer.length);
+    const inbox = JSON.parse(JSON.parse(answer).result.content[0].text) as InboxResult;
+    got.push(inbox.messages.map(({ text }) => text.slice(0, 9)));
+    more = inbox.more;
+    assert.equal((await relay.status(orcaBot)).unread, unread - inbox.messages.length);
+  }
+  t.diagnostic(`bytes in each answer: ${sizes.join(", ")}`);
+  assert.deepEqual(got, [...texts.map((text) => [text.slice(0, 9)]), ["small", "small too"]]);
+  assert.ok(Math.max(...sizes) < 140_000, `${Math.max(...sizes)} bytes`);
 });
