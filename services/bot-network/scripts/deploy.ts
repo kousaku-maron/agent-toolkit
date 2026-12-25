@@ -43,7 +43,8 @@ function deploy(): string | null {
   const sandbox = mkdtempSync(join(tmpdir(), "bot-network-deploy-"));
   try {
     const results = join(sandbox, "results.ndjson");
-    const { status, stdout, stderr } = spawnSync(join(SERVICE, "node_modules/.bin/wrangler"), ["deploy"], {
+    // Without --config, Wrangler prefers a wrangler.json in a parent folder.
+    const { status, stdout, stderr } = spawnSync(join(SERVICE, "node_modules/.bin/wrangler"), ["deploy", "--config", "wrangler.jsonc"], {
       cwd: SERVICE,
       encoding: "utf8",
       env: {
@@ -55,7 +56,8 @@ function deploy(): string | null {
         WRANGLER_NO_SKILLS_UPDATE_PROMPTS: "true",
       },
     });
-    print(withoutAddresses(stdout + stderr));
+    // When Cloudflare refuses the token, Wrangler writes the account's name to stdout. The name often holds an email address.
+    print(withoutAddresses(status === 0 ? stdout + stderr : stderr));
     if (status !== 0) return fail("Wrangler could not deploy the relay. Its message is above.");
     const url = deployedUrl(readFileSync(results, "utf8"));
     return url ?? fail("Wrangler deployed the relay but named no workers.dev address, so nothing checked that it answers.");

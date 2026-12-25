@@ -22,7 +22,7 @@ fi
 # file at the end of an install, so an interrupted one is repeated.
 MARKER=node_modules/.package-lock.json
 if [[ ! -f "$MARKER" || package-lock.json -nt "$MARKER" ]]; then
-  npm ci --ignore-scripts --no-audit --no-fund
+  npm ci --ignore-scripts --workspaces=false --no-audit --no-fund
 fi
 
 SANDBOX="$(mktemp -d)"
@@ -50,7 +50,7 @@ export WRANGLER_HIDE_BANNER=true
 npm run --silent typecheck
 
 # Built once here. Each test file runs in a process of its own and would build it again.
-if ! node node_modules/wrangler/bin/wrangler.js deploy --dry-run --outdir "$SANDBOX/bundle" >"$SANDBOX/build.log" 2>&1; then
+if ! node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.jsonc --dry-run --outdir "$SANDBOX/bundle" >"$SANDBOX/build.log" 2>&1; then
   cat "$SANDBOX/build.log" >&2
   exit 1
 fi

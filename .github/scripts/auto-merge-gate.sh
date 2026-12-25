@@ -38,7 +38,9 @@ LABEL="auto-merge"
 # - deploy: a merge to main deploys the relay (deploy-bot-network.yml), so what
 #   ends up on Cloudflare is decided by the merge. This group holds Dependabot's
 #   updates too. The workflow is in it because it runs with the Cloudflare
-#   token. Nothing else outside services/bot-network/ reaches the deployed code.
+#   token. Nothing else outside services/bot-network/ reaches the deployed
+#   code: the workflow and deploy.ts name the lockfile's folder and the config,
+#   so no package.json or wrangler.json in a parent folder takes their place.
 # - github: the gate itself, CI, and the ruleset.
 HELD="
 pass	overlays/pstack-out-of-tree/tests/*

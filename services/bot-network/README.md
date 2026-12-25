@@ -198,16 +198,18 @@ You need three things first:
    - Under **Deployment branches and tags**, choose **Selected branches and tags** and add the branch `main`. Without this rule, a workflow on any branch could use the token.
    - Under **Environment secrets**, add `CLOUDFLARE_API_TOKEN` with the token and `CLOUDFLARE_ACCOUNT_ID` with the account ID. Do not add them as repository secrets, which every branch can use.
 3. **On GitHub: deploy.** Merge the pull request that brings `services/bot-network/` to `main`. If it is there already, open **Actions → Deploy bot-network** and choose **Run workflow** on `main`. The run tests the relay, deploys it, and calls it without a key. It ends with a warning that the two keys are not set. Until step 5, the relay refuses every call.
-4. **In the terminal: install the `bot-network` command, and create the owner key and the encryption key.** Pass the relay URL.
+4. **In the terminal: install the `bot-network` command, and create the owner key and the encryption key.** Start in the folder of the clone. The first line gets what you merged in step 3. Pass the relay URL to the last one.
 
    ```bash
+   git switch main && git pull
+   cd services/bot-network
    npm install --global .
    bot-network init https://bot-network.<your-subdomain>.workers.dev
    ```
 
    You see where the keys are and the commands for step 5. The keys themselves are not shown. If you run it again, existing keys stay as they are.
 
-   If the first line stops with `EACCES`, npm's global folder belongs to the system. Run `npm install --global --prefix ~/.local .` instead, and put `~/.local/bin` in your `PATH`.
+   If the `npm` line stops with `EACCES`, npm's global folder belongs to the system. Run `npm install --global --prefix ~/.local .` instead, and put `~/.local/bin` in your `PATH`.
 
 5. **In the terminal: give both keys to the relay.** They go from this computer to Cloudflare and never to GitHub. The first line keeps Wrangler, Cloudflare's command-line tool, from sending usage data. The third line opens your browser. Allow the access. The last two lines read the files, so the keys appear neither on the screen nor in the shell history.
 
@@ -218,6 +220,8 @@ You need three things first:
    npx wrangler secret put ADMIN_KEY < ~/.config/bot-network/admin.key
    npx wrangler secret put ENCRYPTION_KEY < ~/.config/bot-network/encryption.key
    ```
+
+   If your login has more than one Cloudflare account, the last two stop with `More than one account available`. Run `export CLOUDFLARE_ACCOUNT_ID=<account ID from step 1>`, then both again.
 
    Each of the last two ends with `Success! Uploaded secret ...`. Later deploys keep both keys. Then check that the relay answers.
 

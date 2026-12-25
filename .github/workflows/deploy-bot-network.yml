@@ -18,13 +18,16 @@ on:
 
 permissions: {}
 
-# One run at a time, and never stopped halfway. GitHub keeps only the newest
-# waiting run, and scripts/deploy.ts skips a commit that main has moved past.
+# One run at a time, and never stopped halfway. By default GitHub keeps one
+# waiting run, so a rerun of an old run would cancel the newest one. With
+# "queue: max" all wait, and scripts/deploy.ts skips a commit that main has
+# moved past.
 # The branch is in the name so that a run started by hand on another branch
 # cannot take the place of one of main.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   test:
@@ -65,7 +68,8 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - run: npm ci --ignore-scripts --no-audit --no-fund
+      # Without --workspaces=false, a package.json in a parent folder could bring its own lockfile.
+      - run: npm ci --ignore-scripts --workspaces=false --no-audit --no-fund
       - name: Deploy
         id: deploy
         env:

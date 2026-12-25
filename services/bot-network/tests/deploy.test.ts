@@ -56,7 +56,7 @@ function checkout(t: Scope) {
 echo "$* token=$CLOUDFLARE_API_TOKEN account=$CLOUDFLARE_ACCOUNT_ID" >> "${calls}"
 echo "Deployed to https://${HOST} with $CLOUDFLARE_API_TOKEN"
 echo "https://dash.cloudflare.com/$CLOUDFLARE_ACCOUNT_ID/workers" >&2
-[ ! -f "${sandbox}/broken" ] || exit 1
+[ ! -f "${sandbox}/broken" ] || { echo "The token belongs to the account canary-person@example.com"; exit 1; }
 printf '%s\\n' '{"type":"wrangler-session"}' '{"type":"deploy","targets":["schedule: * * * * *","https://${HOST}"]}' > "$WRANGLER_OUTPUT_FILE_PATH"
 `,
   );
@@ -79,7 +79,7 @@ const shown = (log: string) => log.replaceAll(/^::add-mask::.*\n/gm, "");
 test("deploy runs wrangler and hands on the address, and the public log shows no token, account or address", async (t) => {
   const { code, log, calls, output } = await checkout(t).deploy();
   assert.equal(code, 0, log);
-  assert.equal(calls, `deploy token=${TOKEN} account=${ACCOUNT}\n`);
+  assert.equal(calls, `deploy --config wrangler.jsonc token=${TOKEN} account=${ACCOUNT}\n`);
   assert.equal(output, `url=https://${HOST}\n`);
   assert.ok(log.includes(`::add-mask::${HOST}\n`));
   assert.match(shown(log), /Deployed to https:/);
@@ -184,5 +184,5 @@ test("the workflow runs for main only, never for a pull request, and one step ge
   const steps = workflow.split(/^ {6}- /m).filter((step) => step.includes("secrets."));
   assert.equal(steps.length, 1);
   assert.match(steps[0] ?? "", /^name: Deploy\n[^]*run: node scripts\/deploy\.ts\n/);
-  assert.match(workflow, /^ {2}cancel-in-progress: false$/m);
+  assert.match(workflow, /^ {2}cancel-in-progress: false\n {2}queue: max$/m);
 });

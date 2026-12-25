@@ -198,16 +198,18 @@ sequenceDiagram
    - **Deployment branches and tags** で **Selected branches and tags** を選び、ブランチ `main` を足します。これがないと、どのブランチの workflow からもトークンを使えてしまいます。
    - **Environment secrets** に、`CLOUDFLARE_API_TOKEN`（トークン）と `CLOUDFLARE_ACCOUNT_ID`（アカウント ID）を足します。リポジトリの secret には入れません。そちらは、すべてのブランチから使えます。
 3. **GitHub の画面: デプロイします。** `services/bot-network/` を `main` に入れる PR をマージします。もう `main` にあるなら、**Actions → Deploy bot-network** で `main` を選び、**Run workflow** を押します。workflow は、中継をテストし、デプロイし、キーなしで呼んでみます。最後に、2つのキーがまだないという警告が出ます。手順5が済むまで、中継はすべての呼び出しを断ります。
-4. **端末: `bot-network` コマンドを入れ、オーナーのキーと暗号化のキーを作ります。** 中継の URL を渡します。
+4. **端末: `bot-network` コマンドを入れ、オーナーのキーと暗号化のキーを作ります。** clone のフォルダで始めます。1行目で、手順3でマージしたものを取り込みます。最後の行には中継の URL を渡します。
 
    ```bash
+   git switch main && git pull
+   cd services/bot-network
    npm install --global .
    bot-network init https://bot-network.<サブドメイン>.workers.dev
    ```
 
    キーの置き場所と、手順5で使うコマンドが出ます。キーそのものは画面に出ません。もう一度実行しても、すでにあるキーは変わりません。
 
-   1行目が `EACCES` で止まったら、npm の共通フォルダがシステムのものです。代わりに `npm install --global --prefix ~/.local .` を実行し、`~/.local/bin` を `PATH` に入れます。
+   `npm` の行が `EACCES` で止まったら、npm の共通フォルダがシステムのものです。代わりに `npm install --global --prefix ~/.local .` を実行し、`~/.local/bin` を `PATH` に入れます。
 
 5. **端末: 2つのキーを中継に渡します。** キーは、この PC から Cloudflare に直接入り、GitHub は通りません。1行目は、Cloudflare のコマンドラインツール Wrangler が利用統計を送らないようにするためのものです。3行目でブラウザーが開くので、許可します。最後の2行はファイルから読むので、キーは画面にもシェルの履歴にも残りません。
 
@@ -218,6 +220,8 @@ sequenceDiagram
    npx wrangler secret put ADMIN_KEY < ~/.config/bot-network/admin.key
    npx wrangler secret put ENCRYPTION_KEY < ~/.config/bot-network/encryption.key
    ```
+
+   ログインした人が Cloudflare のアカウントを2つ以上持っていると、最後の2行は `More than one account available` で止まります。`export CLOUDFLARE_ACCOUNT_ID=<手順1のアカウント ID>` を実行してから、2行をもう一度実行します。
 
    最後の2行が、それぞれ `Success! Uploaded secret ...` と出れば成功です。2つのキーは、次のデプロイのあとも残ります。続けて、中継が答えることを確かめます。
 
