@@ -23,6 +23,7 @@ DEAD_AFTER_SECONDS = 90 * 60
 # heads.json entry["due"]: checks run and a failure would start a worker, or one already failed and waits for the others.
 CI, CI_FAILED = "ci", "ci_failed"
 MAX_LOST_WORKERS = 3
+MAX_MOVED_STOPS = 3  # workers in a row that stopped because someone else pushed to the PR
 
 
 def round_limit(cfg, rounds_entry, bucket="total"):

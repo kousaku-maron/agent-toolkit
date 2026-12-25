@@ -58,7 +58,9 @@ DEFAULT_ROUND_LIMITS = {
 }
 FIXED_BUCKETS = ("conflict", "ci_failed", "comment.machine", "comment.human", "verifier", "total")
 OVERRIDE_BUCKET_PREFIX = "comment.override:"
-QUEUED, RUNNING = "queued", "running"  # workers.json record["state"]
+# workers.json record["state"]. MOVED: the worker stopped because someone else pushed to the PR, and no precheck has
+# read the new head yet.
+QUEUED, RUNNING, MOVED = "queued", "running", "moved"
 
 KINDS = ("conflict", "ci_failed", "comment", "verifier")
 FIX, TRIAGE_FIX = "fix", "triage_fix"
@@ -1415,6 +1417,13 @@ def parse_iso(text):
 def live_workers(workers, seen_prs):
     """{key: record} of workers whose PR is still open (in seen.json)."""
     return {k: r for k, r in workers.items() if k in seen_prs}
+
+
+def without_run(record, state, now):
+    """The record of a worker that ended with its work open: in this state, in its old place in the queue."""
+    kept = {k: v for k, v in record.items()
+            if k not in ("run", "started_at", "asked_at", "silent_since", "ended_at", "start_head_sha")}
+    return dict(kept, state=state, dispatch=None, queued_at=now.isoformat())
 
 
 def home_arg(argv):

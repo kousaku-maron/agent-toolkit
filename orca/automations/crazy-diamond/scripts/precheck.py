@@ -19,7 +19,8 @@ A hold that has run out becomes a hold_expired event. While checks run on a head
 for 6 hours at most, so that one event has them all.
 
 It asks Orca about the workers that workers.json says run (worker_runs.py). The PR of a worker that ended without its
-report handled is queued again, and after too many of them it goes to the owner as a worker_lost event.
+report handled is queued again, and after too many of them it goes to the owner as a worker_lost event. The PR of a
+worker that stopped because someone else pushed is queued again too, with the changes that are still there.
 
 Exit codes: 0 wrote pending.json; 1 nothing to do, busy, or baseline recorded; 2 usage; 10 config;
 11 gh auth; 12 GitHub API or gh failure. A stop (10 and up) is printed as `stopped (<code> <kind>): <message>`
@@ -127,10 +128,34 @@ def add_due(cfg, prs, heads, new_seen, ci_waits, rounds_prs):
 
 def queue_again(record, why, now):
     """The record of a lost worker, back in its place in the queue."""
-    kept = {k: v for k, v in record.items()
-            if k not in ("run", "started_at", "asked_at", "silent_since", "ended_at", "start_head_sha")}
-    return dict(kept, state=crazy_diamond.QUEUED, dispatch=None, queued_at=now.isoformat(),
+    return dict(crazy_diamond.without_run(record, crazy_diamond.QUEUED, now),
                 lost=[*record.get("lost", []), {"dispatch": record["dispatch"], "at": now.isoformat(), "why": why}])
+
+
+def still_stands(ev, pr):
+    """True when an event of a worker that stopped is still there on the head this precheck read."""
+    if ev["kind"] == "conflict":
+        return pr.mergeable != "MERGEABLE"  # UNKNOWN: GitHub works it out again after a push
+    return ev["kind"] == "comment" or ev["detail"]["sha"] == pr.head_sha
+
+
+def queue_moved(workers, prs, now):
+    """Queues the PR of each worker that stopped because someone else pushed, in workers, with the changes that still
+    stand. now is from before prs were read: a worker that stopped later may have seen a newer head than prs has."""
+    for pr in prs:
+        record = workers.get(pr.key)
+        if (not record or record["state"] != crazy_diamond.MOVED
+                or now < crazy_diamond.parse_iso(record["moved"][-1]["at"])):
+            continue
+        events = [ev for ev in record["events"] if still_stands(ev, pr)]
+        if not events and record.get("lost"):
+            events = record["events"]  # the next worker still has to carry up what the lost one may have pushed
+        if not events:
+            del workers[pr.key]
+            print(f"nothing left to do: {pr.key}: someone else pushed")
+            continue
+        workers[pr.key] = dict(record, state=crazy_diamond.QUEUED, events=[dict(ev, pr=pr.to_dict()) for ev in events])
+        print(f"queued again: {pr.key}: someone else pushed while its worker ran")
 
 
 def check_workers(cfg, workers, rounds_prs, answers, now):
@@ -595,12 +620,13 @@ def run(cfg, state, home, agent=None):
     heads = {**{key: dict(head, excluded=True, due=None) for key, head in prev_heads.items()}, **heads}
     events += expired_holds(holds, now)
 
-    # Before the PRs of lost workers are queued again: state.py next must not start one on its old head.
+    # Before the PRs of lost and moved workers are queued again: state.py next must not start one on its old head.
     write_heads(state, heads, new_seen)
     with crazy_diamond.locked(state):
         raw_workers = crazy_diamond.read_json(state.workers, {}) or {}
         rounds_prs = (crazy_diamond.read_json(state.rounds) or {}).get("prs") or {}
         check_workers(cfg, raw_workers, rounds_prs, answers, now)
+        queue_moved(raw_workers, prs, now)
         reconciled_prs = dict(rounds_prs)
         reconcile_actions = {}
         for pr in prs:
