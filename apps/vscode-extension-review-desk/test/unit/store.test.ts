@@ -26,7 +26,7 @@ describe("WorktreeStore", () => {
   it("turns failures into an error for the view, with no worktrees", async () => {
     const missing = new WorktreeStore(cli(() => Promise.reject(new OrcaNotFoundError("orca"))));
     await missing.refresh();
-    expect(missing.current.error).toMatch(/orca コマンドが見つかりません（orca）.*orcaBuild\.orcaPath/);
+    expect(missing.current.error).toMatch(/orca コマンドが見つかりません（orca）.*reviewDesk\.orcaPath/);
     expect(missing.current.nodes).toEqual([]);
   });
 

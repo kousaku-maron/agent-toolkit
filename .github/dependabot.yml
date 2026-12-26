@@ -12,7 +12,7 @@ updates:
     commit-message:
       prefix: ci
 
-  # The orca-build extension's npm packages: at most one pull request for minor
+  # The review-desk extension's npm packages: at most one pull request for minor
   # and patch updates and one for major updates.
   - package-ecosystem: npm
     directory: /apps/vscode-extension-review-desk
@@ -21,16 +21,16 @@ updates:
     cooldown:
       default-days: 7
     groups:
-      orca-build-minor-patch:
+      review-desk-minor-patch:
         patterns: ["*"]
         update-types: [minor, patch]
-      orca-build-major:
+      review-desk-major:
         patterns: ["*"]
         update-types: [major]
     ignore:
       # Must not be newer than engines.vscode in apps/vscode-extension-review-desk/package.json.
       - dependency-name: "@types/vscode"
-      # Updated by hand, together with node-version in orca-build.yml.
+      # Updated by hand, together with node-version in review-desk.yml.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
       # typescript-eslint's peer range does not accept typescript 7 yet. Remove
@@ -38,7 +38,7 @@ updates:
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
     commit-message:
-      prefix: orca-build
+      prefix: review-desk
 
   # The relay's npm packages. miniflare and the workers types follow the
   # wrangler version, so they move together.

@@ -21,7 +21,7 @@ export const LIST_BODY = `<div id="list" role="tree" tabindex="0" aria-label="Pu
 <p id="message"><span class="codicon codicon-loading spin" aria-hidden="true"></span> ${LOADING_TEXT}</p>`;
 
 /** The Explorer section's body: drawn by dist/changes.js. */
-export const CHANGES_BODY = `<main id="root" aria-label="Orca Build"></main>`;
+export const CHANGES_BODY = `<main id="root" aria-label="Review Desk"></main>`;
 
 export function renderHtml(p: HtmlParts): string {
   const csp = [

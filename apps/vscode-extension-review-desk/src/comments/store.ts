@@ -3,7 +3,7 @@
 import type { Memento } from "../collapsed";
 import type { Anchor } from "./anchor";
 
-const KEY = "orcaBuild.comments";
+const KEY = "reviewDesk.comments";
 
 export interface CommentRecord extends Anchor {
   readonly id: string;

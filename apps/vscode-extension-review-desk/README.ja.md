@@ -1,10 +1,10 @@
-# orca-build
+# review-desk
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
 自分の開いている PR を VS Code のサイドバーに並べ、その PR の worktree を開く拡張機能。
 
-Activity Bar の「Orca Build」を開くと、自分が作った開いている PR のうち、ブランチをこのマシンの worktree が出しているものが、GitHub のリポジトリごとに並ぶ。PR を押すと、その worktree のフォルダを VS Code で開く。
+Activity Bar の「Review Desk」を開くと、自分が作った開いている PR のうち、ブランチをこのマシンの worktree が出しているものが、GitHub のリポジトリごとに並ぶ。PR を押すと、その worktree のフォルダを VS Code で開く。
 
 Pull Requests ビュー、その通知、設定の説明は日本語（文字は `src/ui-text.ts` と `package.json` にある）。
 
@@ -15,7 +15,7 @@ Pull Requests ビュー、その通知、設定の説明は日本語（文字は
 Grok Build（旧 Cursor の Cloud Agent）の左サイドバーの Repositories 一覧をまねた、平らな一覧（WebviewView）。
 
 ```
-ORCA BUILD: PULL REQUESTS                   ⟳
+REVIEW DESK: PULL REQUESTS                   ⟳
  🗀  dark-factory
  ⎇   サイドバーに PR を並べる               ← このウィンドウで開いている worktree が選ばれる
  ⎇   トンネルの再起動を直す                 （下書き: 灰色のアイコン）
@@ -38,24 +38,24 @@ ORCA BUILD: PULL REQUESTS                   ⟳
 
 - GitHub のホストごとに 1 回の `gh api graphql` で、ログインしているユーザーの開いている PR を聞く（`viewer.pullRequests(states: OPEN)`、新しい 100 件）。
 - worktree のリポジトリは `gh repo view` で、リモートの設定（`git config --get-regexp '^(remote|url)\.'` の出力）ごとに 1 回だけ聞く。GitHub のリポジトリでないフォルダは黙って飛ばす。
-- ホストには 5 分ごとに聞き直し、まだ聞いていないリポジトリとブランチの組を worktree が出したとき（新しい worktree やブランチの切り替え）はすぐ聞く。⟳ でもすぐ聞く。ビューが隠れている間は聞かない。Orca は 5 秒ごとに読み直す（`orcaBuild.refreshIntervalSeconds`）。
+- ホストには 5 分ごとに聞き直し、まだ聞いていないリポジトリとブランチの組を worktree が出したとき（新しい worktree やブランチの切り替え）はすぐ聞く。⟳ でもすぐ聞く。ビューが隠れている間は聞かない。Orca は 5 秒ごとに読み直す（`reviewDesk.refreshIntervalSeconds`）。
 - 結果はメモリにだけ持つ。GitHub にも Orca にも書かない。
 
 ## pstack のラッパー
 
 Orca のリポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`）があれば、`<リポジトリ>/<名前>` を本体のチェックアウトとみなし、その `git worktree list --porcelain` の worktree（本体のチェックアウトを含み、`prunable` は除く）をそのリポジトリの worktree として扱う。Orca には何も登録しない。チームのリポジトリのクローンが Orca にも登録されていても、PR は 1 回だけ出る。
 
-`.pstack-wrapper` が無いリポジトリは、設定 `orcaBuild.wrappedRepos` に「リポジトリのパス → 本体のフォルダ」を書く:
+`.pstack-wrapper` が無いリポジトリは、設定 `reviewDesk.wrappedRepos` に「リポジトリのパス → 本体のフォルダ」を書く:
 
 ```jsonc
-"orcaBuild.wrappedRepos": {
+"reviewDesk.wrappedRepos": {
   "~/workspace/kousaku-maron/foo-wrapped": "foo"   // 値は絶対パスか、リポジトリからの相対パス
 }
 ```
 
 ## 制限モード（信頼していないフォルダ）でも動く
 
-worktree を開くと、まだ信頼していないフォルダは VS Code の制限モード（Restricted Mode）で開く。この拡張機能は `capabilities.untrustedWorkspaces.supported: true` を宣言しているので、制限モードでも止められず、サイドバーに Orca Build が残る。開いたフォルダの中身は読まず、実行するのはマシン単位の設定（`orcaBuild.orcaPath`。ワークスペースの設定では変えられない）で決まる `orca` と、`git`・`gh` だけなので、制限モードで動かしても開いたフォルダからは何も実行されない。差分の比較先は開いたフォルダの git を読むので、信頼するまで動かない。
+worktree を開くと、まだ信頼していないフォルダは VS Code の制限モード（Restricted Mode）で開く。この拡張機能は `capabilities.untrustedWorkspaces.supported: true` を宣言しているので、制限モードでも止められず、サイドバーに Review Desk が残る。開いたフォルダの中身は読まず、実行するのはマシン単位の設定（`reviewDesk.orcaPath`。ワークスペースの設定では変えられない）で決まる `orca` と、`git`・`gh` だけなので、制限モードで動かしても開いたフォルダからは何も実行されない。差分の比較先は開いたフォルダの git を読むので、信頼するまで動かない。
 
 ## 差分の比較先（ステータスバー）
 
@@ -67,9 +67,9 @@ worktree を開くと、まだ信頼していないフォルダは VS Code の�
 | PR changes（既定） | 比べるブランチと今の HEAD の分岐点（`git merge-base HEAD <ブランチ>`）。比べるブランチは次の順に決める: (1) ブランチに PR があれば、`gh pr view` の `baseRefName` の `origin/<マージ先>`（`PR base`）。(2) PR が無ければ、そのブランチの reflog の最初の項目「branch: Created from <ref>」の分岐元（`branched from`。`origin/main` やローカルのブランチ。worktree でも共通の `.git` の reflog を読む）。分岐元がローカルのブランチなら、upstream ではなくローカルのまま使う（親のブランチに未 push のコミットがあっても、分岐点がずれないため）。(3) 取れない（reflog が無い、HEAD や SHA から作った、分岐元のブランチが消えた）ときは `origin/HEAD`（無ければ `main`・`master`。`default branch`）。メニューに `vs origin/main (PR base)`、ツールチップに `Comparing with origin/main (PR base). Click to change.` のように出る |
 | Unpushed | upstream と HEAD の分岐点（`vs origin/<ブランチ>`）。upstream が無いブランチでは `No upstream branch` と出て選べない |
 
-- 選択は worktree（ワークスペースのフォルダ）ごとに `workspaceState` に覚える。以前の版で選んだ「このコミットから」は PR changes に戻る。マルチルートでは、アクティブなエディターのフォルダ（無ければ最初のフォルダ）の分を出す。エクスプローラーの「Orca Build」の欄（下の「エクスプローラーの Orca Build と Viewed」）も同じフォルダの分を出す。
+- 選択は worktree（ワークスペースのフォルダ）ごとに `workspaceState` に覚える。以前の版で選んだ「このコミットから」は PR changes に戻る。マルチルートでは、アクティブなエディターのフォルダ（無ければ最初のフォルダ）の分を出す。エクスプローラーの「Review Desk」の欄（下の「エクスプローラーの Review Desk と Viewed」）も同じフォルダの分を出す。
 - エクスプローラー: 起点から変わったファイルを、標準の git と同じ配色テーマ色（`gitDecoration.modifiedResourceForeground` など）と `M`・`A`・`D`・`R`・`U`（追跡外）・`!`（競合）のバッジで塗る。フォルダにも伝わる。
-- 行の色帯: 起点の中身（`orcabuild-base:` で `git show <起点>:<パス>` を返す）を元にした Quick Diff。ソース管理ビューにも `Diff: PR` が出て、`Changes since origin/main` の一覧を押すと `<ファイル名> (origin/main ↔ Working Tree)` の差分を開く。
+- 行の色帯: 起点の中身（`reviewdesk-base:` で `git show <起点>:<パス>` を返す）を元にした Quick Diff。ソース管理ビューにも `Diff: PR` が出て、`Changes since origin/main` の一覧を押すと `<ファイル名> (origin/main ↔ Working Tree)` の差分を開く。
 - 更新: ファイルの保存・作成・削除と、git の HEAD・index・refs の変化で取り直す。自動では fetch しない。マージ先を最新にするときはメニューの `Fetch`（`git fetch`）。
 - 信頼したフォルダでだけ動く（リポジトリの設定で git がコマンドを実行しうるため。git 拡張機能と同じ）。
 - git 2.31 以上が要る（`git rev-parse --path-format` を使う）。それより古いと、この機能は出ない。
@@ -79,12 +79,12 @@ worktree を開くと、まだ信頼していないフォルダは VS Code の�
 - エクスプローラー: 両方に当たるファイルはバッジが `M, A` のように並ぶ（git が先、こちらが後）。色は git のほうが勝つ。未コミットの変更が無いファイルは、こちらの色とバッジだけ。標準側を消すには `git.decorations.enabled` を切るしかない。
 - 行の色帯: 両方の色帯が重なって出る。PR changes の差分は未コミットの変更をほぼ含むので、見た目はこちらだけのときとほぼ同じ。標準側は、行番号の右クリック →「Diff Decorations」で Quick Diff ごとに消せる（VS Code が覚える）。
 
-## エクスプローラーの Orca Build と Viewed
+## エクスプローラーの Review Desk と Viewed
 
-エクスプローラー（Outline・Timeline と同じ並び）に「Orca Build」の欄（WebviewView `orcaBuild.changes`）が出る。Activity Bar の Orca Build（Repositories）とは別。表示は英語だけ。
+エクスプローラー（Outline・Timeline と同じ並び）に「Review Desk」の欄（WebviewView `reviewDesk.changes`）が出る。Activity Bar の Review Desk（Repositories）とは別。表示は英語だけ。
 
 ```
-ORCA BUILD
+REVIEW DESK
  VIEWED
  ━━━━━━━━━━━━──────────
  3 / 11 viewed
@@ -106,23 +106,23 @@ ORCA BUILD
 Viewed は GitHub の PR の「Viewed」のように、見終わったファイルに付ける印。印は手元のワークツリーごとに持ち、GitHub とは読み書きしない。PR が無いブランチでも使える。
 
 - 付け外し: 起点から変わったファイルにだけ出る。
-  - エクスプローラーのファイルの右クリック:「Mark as Viewed (Orca Build)」／「Mark as Unviewed (Orca Build)」
+  - エクスプローラーのファイルの右クリック:「Mark as Viewed (Review Desk)」／「Mark as Unviewed (Review Desk)」
   - ソース管理ビューの `Changes since …` の一覧: 行の右の青い輪（未 Viewed）／塗った輪（Viewed 済み）と、右クリック。差分で消えたファイルにも付けられる
   - エディターの右上（タイトルバー）の同じアイコン
-  - コマンドパレット「Mark as Viewed (Orca Build)」／「Mark as Unviewed (Orca Build)」（アクティブなエディターのファイル）
+  - コマンドパレット「Mark as Viewed (Review Desk)」／「Mark as Unviewed (Review Desk)」（アクティブなエディターのファイル）
   - キーボードショートカットは無い
 - 印の見え方: エクスプローラーとソース管理ビューで `✓` のバッジ（`✓, M` のように git や差分の比較先のバッジと並ぶ。フォルダには伝わらない）。ソース管理ビューでは行が薄くなり、ツールチップに `Viewed`。
 - 中身が変わると外れる: 印を付けたときのファイルの中身の sha256 を覚え、今の中身と違えば自動で外す（AI の編集も手の編集も同じ）。同じ中身で保存し直しただけなら外れない。ファイルを消すと外れる。差分で消えたファイルの印は「無い」ことを覚え、ファイルが戻れば外れる。差分から外れた消えたファイルの印は捨てる。確かめるのは、差分を取り直すたび（保存・ファイルの変化・git の変化）と、フォルダを開いたとき（VS Code を閉じている間の編集も拾う）、Off から戻したとき。
 - 保存: ワークスペースのフォルダごと（`workspaceState`、リポジトリからの相対パスで識別）。リポジトリには何も書かない。PR changes と Unpushed で同じ印を使う（Unpushed で差分に出ないファイルの印も消えない）。Off の間はバッジもコマンドも出ない（印は残り、戻すと出る）。
 - ファイルの中身は保存されたディスク上のものを見る（未保存の編集は数えない）。
 
-GitHub Pull Requests を入れていると、エディターの右上にその拡張機能の「Mark as Viewed」のボタンも並ぶ（こちらは GitHub の PR の Viewed で、Orca Build の印とは別）。Orca Build のボタンだけにしたいときは、タイトルバーのそのボタンを右クリックして「非表示」（Hide）を選ぶ。
+GitHub Pull Requests を入れていると、エディターの右上にその拡張機能の「Mark as Viewed」のボタンも並ぶ（こちらは GitHub の PR の Viewed で、Review Desk の印とは別）。Review Desk のボタンだけにしたいときは、タイトルバーのそのボタンを右クリックして「非表示」（Hide）を選ぶ。
 
-`resourcePath in orcaBuild.viewed.unviewed` のように、変わったファイルのパスを入れたコンテキストキー（`setContext`）でメニューを出し分ける。ソース管理ビューは行の `contextValue`（`viewed` / `unviewed`）で出し分ける。VS Code 1.149 で、エクスプローラーの右クリック、ソース管理ビューの行のボタンと右クリック、エディターのタイトルバー、コマンドパレットのどれにも出ることを確かめた。
+`resourcePath in reviewDesk.viewed.unviewed` のように、変わったファイルのパスを入れたコンテキストキー（`setContext`）でメニューを出し分ける。ソース管理ビューは行の `contextValue`（`viewed` / `unviewed`）で出し分ける。VS Code 1.149 で、エクスプローラーの右クリック、ソース管理ビューの行のボタンと右クリック、エディターのタイトルバー、コマンドパレットのどれにも出ることを確かめた。
 
 ## Search in Changes
 
-エクスプローラーの「Orca Build」の欄の3つ目の段。起点から変わった行だけを、全ファイルにわたって検索する。AI が書いた変更の中から、特定の名前や書き方を探すためのもの。
+エクスプローラーの「Review Desk」の欄の3つ目の段。起点から変わった行だけを、全ファイルにわたって検索する。AI が書いた変更の中から、特定の名前や書き方を探すためのもの。
 
 - 対象: 起点 → 今の作業ツリーの差分（エクスプローラーの色と同じ。コミット済み・未コミット・追跡外のファイル）の、足された行・書き換えた後の行。`git diff -U0 -M <起点>` の `+` の行と、追跡外のファイルの全行。変わっていない行は出ない。
 - 入力欄の右のボタン（VS Code の検索と同じ codicon）:
@@ -146,19 +146,19 @@ GitHub Pull Requests を入れていると、エディターの右上にその�
 
 エディターの行にメモを付け、まとめて Markdown でコピーして AI エージェントに貼るためのもの。GitHub のレビューコメントとは別物で、どこにも送らない。表示は英語だけ。
 
-- 付ける: 信頼したフォルダの git リポジトリのファイルなら、どの行でもガター（行番号の横）の＋から付けられる（CommentController `orcaBuild.comments`、名前は「Comments for AI (Orca Build)」）。複数行を選んでから＋を押すと、その範囲に付く。入力欄の「Add Comment」で付け、「Cancel」でやめる。ステータスバーの `Diff: …` が Off でも使える。
+- 付ける: 信頼したフォルダの git リポジトリのファイルなら、どの行でもガター（行番号の横）の＋から付けられる（CommentController `reviewDesk.comments`、名前は「Comments for AI (Review Desk)」）。複数行を選んでから＋を押すと、その範囲に付く。入力欄の「Add Comment」で付け、「Cancel」でやめる。ステータスバーの `Diff: …` が Off でも使える。
 - 1 つのスレッドにコメントは 1 つで、返信は無い。コメントの右上の鉛筆で編集（「Save」／「Cancel」）、ごみ箱で消す。
 - しまう場所: VS Code の `workspaceState` に、ワークスペースフォルダ（worktree）ごとに持つ。リポジトリにも GitHub にも書かない。パス（リポジトリの根元からの相対）、本文、作った時刻、行、書いたときのその行の中身と前後 3 行を覚える。
 - 行を追う（GitHub と同じ考え）: ディスク上のファイルを読み、覚えた行と同じ中身の箇所のうち、前後の行がいちばん合うところ（同じなら元の位置に近いほう）に動かす。`}` のような短い行は何度も出てくるので、元の位置にも同じ中身があるだけでは留まらない。見つからない（その行が書き換わった）、前後の行がひとつも合わない（まわりごと書き換わった）、ファイルが消えたときは Outdated になる。Outdated は元に戻らない。
 - 読み直すとき: 起動時、保存したとき、コメントのあるファイルがディスク上で変わったとき（AI エージェントはディスクを直接書くので、コメントのあるファイルだけを 250 ms ごとに確かめる。VS Code の FileSystemWatcher は、Linux では新しいフォルダの中に続けて作られたフォルダを見落とすことがある）、コピーする直前。エディターに保存していない変更がある間は、そのファイルのコメントを Outdated にしない。
 - Outdated の見え方: 最後に分かっていた行のそば（ファイルが短くなっていれば最後の行）に、畳んだまま残る。スレッドとコメントに `Outdated` と付き、本文の下に `This code changed after the comment was added; below is the code as it was then.` と書いたときのコードが出る。消えたファイルのコメントも残り、コピーにも入る。
-- エディターの右上（タイトルバー）に吹き出しのアイコン（ツールチップは「Comments for AI (Orca Build)」）。押すとメニューが出る。対象はアクティブなエディターのフォルダ。コマンドパレットにも「Orca Build: …」で出る。
+- エディターの右上（タイトルバー）に吹き出しのアイコン（ツールチップは「Comments for AI (Review Desk)」）。押すとメニューが出る。対象はアクティブなエディターのフォルダ。コマンドパレットにも「Review Desk: …」で出る。
   - 「Copy All Comments for AI」: Outdated も含めてコピーする。
   - 「Copy All Comments for AI (Excluding Outdated)」: Outdated を除いてコピーする。
   - 「Delete Outdated Comments」: Outdated の件数を出して確かめてから、Outdated のコメントだけを消す。Outdated が無ければそう知らせる。元に戻せない。
   - 「Delete All Comments」: 件数と Outdated の数を出して確かめてから、Outdated も含めてすべて消す。元に戻せない。
 - コピーした後に `Copied 3 comments for AI (1 outdated).` と出る。無いときは `No comments for AI to copy.`。
-- エクスプローラーの「Orca Build」の欄に `3 comments for AI · 1 outdated` のように件数が出る（0 件なら出ない。Diff が Off でも出る）。
+- エクスプローラーの「Review Desk」の欄に `3 comments for AI · 1 outdated` のように件数が出る（0 件なら出ない。Diff が Off でも出る）。
 
 コピーする Markdown（パス → 行の順。行番号は 1 から、今の作業ツリーの行。Outdated は最後に分かっていた行）:
 
@@ -197,7 +197,7 @@ GitHub Pull Requests を入れていて、そのファイルにもあちらの�
 
 ## 操作
 
-- PR をクリック: その worktree を開く。既定は今のウィンドウで開き直す（設定 `orcaBuild.openIn`）。
+- PR をクリック: その worktree を開く。既定は今のウィンドウで開き直す（設定 `reviewDesk.openIn`）。
   - 前回の一覧に残っていて、もう無い worktree をクリックしたときは、フォルダが無いというエラーを出し、あわせて読み直す。新しい一覧が届けばその行は消える。
 - リポジトリ（フォルダ）の行をクリック: その下の PR を隠す／出す。行のどこを押してもよい。開いているときは開いたフォルダ（codicon `folder-opened`）、閉じているときは閉じたフォルダ（codicon `folder`）。矢印は出さない。
   - 閉じたリポジトリは覚えていて、読み直しでも、ウィンドウの開き直し（worktree を開いたときの再読み込みを含む）でも閉じたまま。VS Code の `globalState`（`ホスト/owner/name` で識別）に保存するので、ウィンドウをまたいで同じ。最初はすべて開いている。
@@ -211,10 +211,10 @@ GitHub Pull Requests を入れていて、そのファイルにもあちらの�
 
 | 設定 | 既定 | 説明 |
 |---|---|---|
-| `orcaBuild.orcaPath` | `orca` | `orca` コマンドの場所。既定のまま PATH に無いときは `~/.config/orca/cli/bin/orca` も試す。見つからないときはビューに案内が出る。マシン単位の設定（リモートでは「Remote」タブで設定する） |
-| `orcaBuild.wrappedRepos` | `{}` | pstack のラッパーのように、リポジトリの中に本体のチェックアウトがあるときの「リポジトリのパス → 本体のフォルダ」。`.pstack-wrapper` があれば不要。マシン単位の設定 |
-| `orcaBuild.refreshIntervalSeconds` | `5` | ビューが見えている間、何秒ごとに Orca を読み直すか。`0` で自動更新しない。GitHub には 5 分ごと、新しい worktree やブランチはすぐ聞く |
-| `orcaBuild.openIn` | `sameWindow` | PR をクリックしたときに worktree を開くウィンドウ。`sameWindow` / `newWindow` |
+| `reviewDesk.orcaPath` | `orca` | `orca` コマンドの場所。既定のまま PATH に無いときは `~/.config/orca/cli/bin/orca` も試す。見つからないときはビューに案内が出る。マシン単位の設定（リモートでは「Remote」タブで設定する） |
+| `reviewDesk.wrappedRepos` | `{}` | pstack のラッパーのように、リポジトリの中に本体のチェックアウトがあるときの「リポジトリのパス → 本体のフォルダ」。`.pstack-wrapper` があれば不要。マシン単位の設定 |
+| `reviewDesk.refreshIntervalSeconds` | `5` | ビューが見えている間、何秒ごとに Orca を読み直すか。`0` で自動更新しない。GitHub には 5 分ごと、新しい worktree やブランチはすぐ聞く |
+| `reviewDesk.openIn` | `sameWindow` | PR をクリックしたときに worktree を開くウィンドウ。`sameWindow` / `newWindow` |
 
 ## ゲーミング PC の VS Code サーバーに入れる
 
@@ -223,26 +223,26 @@ GitHub Pull Requests を入れていて、そのファイルにもあちらの�
    ```sh
    cd apps/vscode-extension-review-desk
    npm ci
-   npm run package   # → orca-build.vsix
+   npm run package   # → review-desk.vsix
    ```
 
-   GitHub Actions の `orca-build` ワークフローの成果物（`orca-build-vsix`）からも取れる。Dependabot の自動マージでは main のワークフローが動かないので、その更新が入ったものは PR のほうの成果物から取る。
+   GitHub Actions の `review-desk` ワークフローの成果物（`review-desk-vsix`）からも取れる。Dependabot の自動マージでは main のワークフローが動かないので、その更新が入ったものは PR のほうの成果物から取る。
 
 2. 入れる。どちらか:
-   - MacBook の VS Code でトンネルにつないだ状態で、拡張機能ビューの「…」→「Install from VSIX...」→ WSL 上の `orca-build.vsix` を選ぶ。リモート側（`SSH/Tunnel: …` の欄）に入る。
+   - MacBook の VS Code でトンネルにつないだ状態で、拡張機能ビューの「…」→「Install from VSIX...」→ WSL 上の `review-desk.vsix` を選ぶ。リモート側（`SSH/Tunnel: …` の欄）に入る。
    - WSL のターミナル（トンネルにつないだ VS Code の統合ターミナルなど）で:
 
      ```sh
-     code --install-extension ./orca-build.vsix
+     code --install-extension ./review-desk.vsix
      ```
 
      リモートの統合ターミナルでは `code` がリモートの VS Code サーバーを指すので、そのサーバーに入る。
 
-3. ウィンドウを再読み込み（「Developer: Reload Window」）。Activity Bar に Orca Build が出る。
+3. ウィンドウを再読み込み（「Developer: Reload Window」）。Activity Bar に Review Desk が出る。
 
 更新は同じ手順で上書きする。消すときは拡張機能ビューから Uninstall。
 
-`orca` が見つからないと出たら、WSL で `which orca` の結果を `orcaBuild.orcaPath` に入れる。
+`orca` が見つからないと出たら、WSL で `which orca` の結果を `reviewDesk.orcaPath` に入れる。
 
 ## 開発
 
@@ -253,7 +253,7 @@ npm run typecheck          # 型チェック（src・単体テスト・統合テ
 npm run lint               # ESLint
 npm test                   # 単体テスト（JSON のパース、PR の取得と結びつけ、行の組み立て、読み直し、HTML の CSP、URI、CLI 呼び出し）
 npm run test:integration   # VS Code を落として拡張機能ホストで動かす（画面が無い環境では xvfb-run -a を前に付ける）
-npm run package            # orca-build.vsix を作る
+npm run package            # review-desk.vsix を作る
 ```
 
 統合テストは `test/fixtures` の JSON を出す偽の `orca` と偽の `gh` を使い、本物の Orca にも GitHub にも触らない。

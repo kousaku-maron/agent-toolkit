@@ -11,8 +11,8 @@ import type { ViewedMarks } from "./store";
  * not in VIEWED_KEY and Unmark for one in it, so marking or unmarking changes one key and the two buttons
  * swap in one update; two keys set one after the other would hide both in between.
  */
-const CHANGED_KEY = "orcaBuild.viewed.changed";
-const VIEWED_KEY = "orcaBuild.viewed.viewed";
+const CHANGED_KEY = "reviewDesk.viewed.changed";
+const VIEWED_KEY = "reviewDesk.viewed.viewed";
 
 export class ViewedController implements vscode.Disposable {
   /** Changed files shown as Viewed, by URI. */
@@ -36,8 +36,8 @@ export class ViewedController implements vscode.Disposable {
       }),
       diffBase.onDidChange(() => this.sync()),
       marks.onChange(() => this.sync()),
-      vscode.commands.registerCommand("orcaBuild.viewed.mark", (...args: unknown[]) => this.mark(urisOf(args))),
-      vscode.commands.registerCommand("orcaBuild.viewed.unmark", (...args: unknown[]) => this.unmark(urisOf(args))),
+      vscode.commands.registerCommand("reviewDesk.viewed.mark", (...args: unknown[]) => this.mark(urisOf(args))),
+      vscode.commands.registerCommand("reviewDesk.viewed.unmark", (...args: unknown[]) => this.unmark(urisOf(args))),
     );
     this.sync();
   }

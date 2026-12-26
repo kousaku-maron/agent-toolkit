@@ -18,7 +18,7 @@ describe("changedLines", () => {
   let repo: string, base: string;
 
   beforeEach(() => {
-    repo = mkdtempSync(join(tmpdir(), "orca-build-search-"));
+    repo = mkdtempSync(join(tmpdir(), "review-desk-search-"));
     git(repo, "init", "-q", "-b", "main");
     writeFileSync(join(repo, "edit.txt"), "a\nb\nc\nd\ne\nf\ng\nh\n");
     writeFileSync(join(repo, "gone.txt"), "gone 1\ngone 2\n");

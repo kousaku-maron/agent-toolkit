@@ -18,7 +18,7 @@ import {
 } from "./git";
 import { diffTitle, type DiffState } from "./present";
 
-export const BASE_SCHEME = "orcabuild-base";
+export const BASE_SCHEME = "reviewdesk-base";
 const REFRESH_DELAY_MS = 400;
 
 /** A file's Viewed; undefined when the file has not changed since the diff base. */
@@ -243,7 +243,7 @@ class ActiveDiff implements vscode.Disposable {
     }
     if (!this.scm) {
       this.scm = vscode.scm.createSourceControl(
-        "orcaBuild.diffBase",
+        "reviewDesk.diffBase",
         diffTitle(this.choice),
         vscode.Uri.file(this.folder.paths.root),
       );

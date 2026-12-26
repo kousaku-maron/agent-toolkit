@@ -4,12 +4,12 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import Mocha from "mocha";
 import * as vscode from "vscode";
-import type { OrcaBuildApi } from "../../src/extension";
+import type { ReviewDeskApi } from "../../src/extension";
 import type { SearchQuery, SearchState, ViewedState } from "../../src/changes/protocol";
 import type { Row, RowContext } from "../../src/protocol";
 
-async function activate(): Promise<OrcaBuildApi> {
-  const ext = vscode.extensions.getExtension<OrcaBuildApi>("kousaku-maron.orca-build");
+async function activate(): Promise<ReviewDeskApi> {
+  const ext = vscode.extensions.getExtension<ReviewDeskApi>("kousaku-maron.review-desk");
   assert.ok(ext, "extension is installed");
   return ext.activate();
 }
@@ -26,14 +26,14 @@ async function until<T>(get: () => T | undefined, what: string): Promise<T> {
 const summary = (rows: readonly Row[]) =>
   rows.map((r) => (r.kind === "repo" ? `[${r.label}]` : `${r.label} (${r.state})`));
 
-const sandbox = () => process.env.ORCA_BUILD_SANDBOX ?? "";
+const sandbox = () => process.env.REVIEW_DESK_SANDBOX ?? "";
 const ghQueries = () => readFileSync(join(sandbox(), "gh-queries"), "utf8").trim().split("\n").length;
 
 function tests(): void {
-  suite("Orca Build", () => {
+  suite("Review Desk", () => {
     test("the sidebar lists the user's open PRs whose branch a worktree has, each once", async () => {
       const api = await activate();
-      await vscode.commands.executeCommand("orcaBuild.pullRequests.focus");
+      await vscode.commands.executeCommand("reviewDesk.pullRequests.focus");
       const state = await until(() => (api.view.lastState?.loading === false && api.view.lastState.rows.length ? api.view.lastState : undefined), "rows");
       assert.equal(api.view.visible, true);
       // Newest first. Not shown: the PR without a worktree, and the branch without a PR. feature-x is listed by
@@ -50,12 +50,12 @@ function tests(): void {
 
     test("collapses a repo, keeps it collapsed across refreshes, and expands it again", async () => {
       const api = await activate();
-      await vscode.commands.executeCommand("orcaBuild.pullRequests.focus");
+      await vscode.commands.executeCommand("reviewDesk.pullRequests.focus");
       const repo = await until(() => api.view.lastState?.rows.find((r) => r.kind === "repo"), "repo row");
       const key = repo.repo;
       await api.view.toggle(key);
       try {
-        await vscode.commands.executeCommand("orcaBuild.refresh");
+        await vscode.commands.executeCommand("reviewDesk.refresh");
         assert.deepEqual(api.view.lastState?.rows, [{ ...repo, expanded: false }]);
       } finally {
         await api.view.toggle(key);
@@ -69,7 +69,7 @@ function tests(): void {
       const git = (...args: string[]) => execFileSync("git", args, { cwd: app, stdio: "ignore" });
       const extra = join(sandbox(), "gh-extra-prs.json");
       const title = (t: string) => api.view.lastState?.rows.some((r) => r.label === t) || undefined;
-      const focus = () => vscode.commands.executeCommand("orcaBuild.pullRequests.focus");
+      const focus = () => vscode.commands.executeCommand("reviewDesk.pullRequests.focus");
       await focus();
       await until(() => title("決済のテストを準備する"), "the first PRs");
       await api.prs.idle();
@@ -104,7 +104,7 @@ function tests(): void {
         rmSync(extra);
         git("worktree", "remove", "--force", later);
         await focus();
-        await vscode.commands.executeCommand("orcaBuild.refresh");
+        await vscode.commands.executeCommand("reviewDesk.refresh");
       }
       assert.equal(title("あとから作った PR"), undefined);
     });
@@ -130,16 +130,16 @@ function tests(): void {
 
     test("explains a missing orca command in the view", async () => {
       const api = await activate();
-      const config = vscode.workspace.getConfiguration("orcaBuild");
+      const config = vscode.workspace.getConfiguration("reviewDesk");
       await config.update("orcaPath", "/nonexistent/orca", vscode.ConfigurationTarget.Global);
       try {
-        await vscode.commands.executeCommand("orcaBuild.refresh");
+        await vscode.commands.executeCommand("reviewDesk.refresh");
         assert.equal(api.view.lastState?.message?.kind, "error");
         assert.match(api.view.lastState?.message?.text ?? "", /orca コマンドが見つかりません/);
         assert.deepEqual(api.view.lastState?.rows, []);
       } finally {
-        await config.update("orcaPath", process.env.ORCA_BUILD_FAKE_ORCA, vscode.ConfigurationTarget.Global);
-        await vscode.commands.executeCommand("orcaBuild.refresh");
+        await config.update("orcaPath", process.env.REVIEW_DESK_FAKE_ORCA, vscode.ConfigurationTarget.Global);
+        await vscode.commands.executeCommand("reviewDesk.refresh");
       }
     });
 
@@ -148,13 +148,13 @@ function tests(): void {
       await activate();
       const open = vscode.workspace.workspaceFolders?.[0];
       assert.ok(open);
-      await vscode.commands.executeCommand("orcaBuild.openWorktreeInSameWindow", rowContext(open.uri.fsPath));
+      await vscode.commands.executeCommand("reviewDesk.openWorktreeInSameWindow", rowContext(open.uri.fsPath));
       assert.equal(vscode.workspace.workspaceFolders?.[0]?.uri.toString(), open.uri.toString());
     });
 
     test("refuses to open a folder that does not exist", async () => {
       await activate();
-      await vscode.commands.executeCommand("orcaBuild.openWorktreeInNewWindow", rowContext("/nonexistent/worktree"));
+      await vscode.commands.executeCommand("reviewDesk.openWorktreeInNewWindow", rowContext("/nonexistent/worktree"));
     });
 
     test("diff base: PR changes by default, then Off and Unpushed", async () => {
@@ -169,7 +169,7 @@ function tests(): void {
       // PR changes: the commit on the branch, from the fork point with origin/main.
       assert.deepEqual(current()?.choice, { kind: "pr" });
       assert.deepEqual(changed(), ["A pr.txt", "M base.txt"]);
-      const original = await vscode.workspace.openTextDocument(vscode.Uri.file(join(root, "base.txt")).with({ scheme: "orcabuild-base" }));
+      const original = await vscode.workspace.openTextDocument(vscode.Uri.file(join(root, "base.txt")).with({ scheme: "reviewdesk-base" }));
       assert.equal(original.getText(), "one\ntwo\n");
 
       // A saved edit shows up without a manual refresh.
@@ -242,7 +242,7 @@ function tests(): void {
       await until(() => (progress() === "0 / 2 viewed" ? true : undefined), "nothing viewed");
 
       try {
-        await vscode.commands.executeCommand("orcaBuild.viewed.mark", pr);
+        await vscode.commands.executeCommand("reviewDesk.viewed.mark", pr);
         assert.equal(badge(), "✓");
         await until(() => (progress() === "1 / 2 viewed" ? true : undefined), "1 / 2 viewed");
 
@@ -265,7 +265,7 @@ function tests(): void {
         assert.equal(badge(), undefined);
 
         // Off hides badges and keeps the mark for when it comes back on.
-        await vscode.commands.executeCommand("orcaBuild.viewed.mark", pr);
+        await vscode.commands.executeCommand("reviewDesk.viewed.mark", pr);
         assert.equal(badge(), "✓");
         await api.diffBase.select(folder, { kind: "off" });
         assert.equal(badge(), undefined);
@@ -273,7 +273,7 @@ function tests(): void {
         assert.equal(badge(), "✓");
 
         // The SCM view passes resource states.
-        await vscode.commands.executeCommand("orcaBuild.viewed.unmark", { resourceUri: pr });
+        await vscode.commands.executeCommand("reviewDesk.viewed.unmark", { resourceUri: pr });
         assert.equal(badge(), undefined);
       } finally {
         await vscode.commands.executeCommand("workbench.action.closeAllEditors");
@@ -327,7 +327,7 @@ function tests(): void {
 
         // A deleted line opens the diff, with the line selected on the base side.
         await api.search.open({ repoPath: "base.txt", side: "deleted", line: 2, column: [0, 3] });
-        const original = vscode.window.visibleTextEditors.find((e) => e.document.uri.scheme === "orcabuild-base");
+        const original = vscode.window.visibleTextEditors.find((e) => e.document.uri.scheme === "reviewdesk-base");
         assert.equal(original?.document.uri.fsPath, base.fsPath);
         assert.deepEqual([original?.selection.start.line, original?.selection.end.character], [1, 3]);
         assert.ok(vscode.window.visibleTextEditors.some((e) => e.document.uri.toString() === base.toString()));
@@ -339,7 +339,7 @@ function tests(): void {
         assert.deepEqual(await find("one", { includeDeleted: true }), ["base.txt:deleted:1"]);
         await api.search.open({ repoPath: "base.txt", side: "deleted", line: 1, column: [0, 3] });
         const deleted = vscode.window.activeTextEditor;
-        assert.equal(deleted?.document.uri.toString(), base.with({ scheme: "orcabuild-base" }).toString());
+        assert.equal(deleted?.document.uri.toString(), base.with({ scheme: "reviewdesk-base" }).toString());
         assert.equal(deleted?.selection.start.line, 0);
 
         // The query stays and re-runs when the diff refreshes.
@@ -380,7 +380,7 @@ function tests(): void {
       await write("a", "b", "c", "d");
       try {
         // Lines 2-3 selected down to the start of line 4, which is not part of the comment.
-        await vscode.commands.executeCommand("orcaBuild.comments.create", reply(new vscode.Range(1, 0, 3, 0), "Explain b and c."));
+        await vscode.commands.executeCommand("reviewDesk.comments.create", reply(new vscode.Range(1, 0, 3, 0), "Explain b and c."));
         const [moved] = records();
         assert.ok(moved);
         assert.deepEqual([moved.path, moved.start, moved.end, moved.code, moved.outdated], ["ai.ts", 1, 2, ["b", "c"], false]);
@@ -393,10 +393,10 @@ function tests(): void {
         // Edit and save through the comment's own buttons.
         const shown = thread.comments[0];
         assert.ok(shown);
-        await vscode.commands.executeCommand("orcaBuild.comments.edit", shown);
+        await vscode.commands.executeCommand("reviewDesk.comments.edit", shown);
         assert.equal(thread.comments[0]?.mode, vscode.CommentMode.Editing);
         shown.body = "Explain b and c, briefly.";
-        await vscode.commands.executeCommand("orcaBuild.comments.save", shown);
+        await vscode.commands.executeCommand("reviewDesk.comments.save", shown);
         assert.equal(records()[0]?.body, "Explain b and c, briefly.");
         assert.equal(thread.comments[0]?.mode, vscode.CommentMode.Preview);
 
@@ -407,7 +407,7 @@ function tests(): void {
 
         // The + is pressed on what the editor shows: wait until the open document has the lines written to disk.
         await until(() => (vscode.workspace.textDocuments.find((d) => d.uri.toString() === file.toString())?.lineCount === 7 ? true : undefined), "the editor to show the new lines");
-        await vscode.commands.executeCommand("orcaBuild.comments.create", reply(new vscode.Range(5, 0, 5, 0), "Keep d."));
+        await vscode.commands.executeCommand("reviewDesk.comments.create", reply(new vscode.Range(5, 0, 5, 0), "Keep d."));
         assert.equal(records().length, 2);
 
         // A commented line changes: outdated, collapsed, labeled, and it stays so when the line comes back.
@@ -423,13 +423,13 @@ function tests(): void {
         assert.equal(explorerCount(), "2 comments for AI · 1 outdated");
         await write("x", "y", "a", "b", "c", "d");
 
-        await vscode.commands.executeCommand("orcaBuild.comments.copyAll");
+        await vscode.commands.executeCommand("reviewDesk.comments.copyAll");
         const all = await vscode.env.clipboard.readText();
         assert.match(all, /^Repository: .+\nBranch: feature\nDiff base: origin\/main/);
         assert.match(all, /### ai\.ts:4-5 \(Outdated\)\n\nThis code changed after the comment was added; below is the code as it was then\.\n\n```ts\nb\nc\n```\n\nExplain b and c, briefly\./);
         assert.match(all, /### ai\.ts:6\n\n```ts\nd\n```\n\nKeep d\.\n$/);
 
-        await vscode.commands.executeCommand("orcaBuild.comments.copyCurrent");
+        await vscode.commands.executeCommand("reviewDesk.comments.copyCurrent");
         const current = await vscode.env.clipboard.readText();
         assert.doesNotMatch(current, /Outdated|Explain b/);
         assert.match(current, /### ai\.ts:6\n/);
@@ -437,39 +437,39 @@ function tests(): void {
         // Delete Outdated asks with the count, then deletes only the outdated one.
         const asked: string[] = [];
         api.comments.confirm = async (message, detail) => (asked.push(`${message} ${detail}`), false);
-        await vscode.commands.executeCommand("orcaBuild.comments.deleteOutdated");
+        await vscode.commands.executeCommand("reviewDesk.comments.deleteOutdated");
         assert.equal(records().length, 2);
         assert.deepEqual(asked.splice(0), [`Delete 1 outdated comment for AI in ${folder.name}? This cannot be undone.`]);
         const outdatedId = records().find((r) => r.outdated)!.id;
         api.comments.confirm = async () => true;
-        await vscode.commands.executeCommand("orcaBuild.comments.deleteOutdated");
+        await vscode.commands.executeCommand("reviewDesk.comments.deleteOutdated");
         assert.deepEqual(records().map((r) => r.body), ["Keep d."]);
         assert.equal(api.comments.thread(outdatedId), undefined);
         assert.equal(explorerCount(), "1 comment for AI");
-        await vscode.commands.executeCommand("orcaBuild.comments.create", reply(new vscode.Range(2, 0, 2, 0), "Explain a."));
+        await vscode.commands.executeCommand("reviewDesk.comments.create", reply(new vscode.Range(2, 0, 2, 0), "Explain a."));
         await write("x", "y", "A", "b", "c", "d");
         await until(() => (records().some((r) => r.outdated) ? true : undefined), "the new comment to turn outdated");
 
         // Delete All asks first, naming how many and how many are outdated.
         api.comments.confirm = async (message, detail) => (asked.push(`${message} ${detail}`), false);
-        await vscode.commands.executeCommand("orcaBuild.comments.deleteAll");
+        await vscode.commands.executeCommand("reviewDesk.comments.deleteAll");
         assert.equal(records().length, 2);
         assert.deepEqual(asked, [`Delete all comments for AI in ${folder.name}? 2 comments for AI · 1 outdated. This cannot be undone.`]);
         api.comments.confirm = async () => true;
-        await vscode.commands.executeCommand("orcaBuild.comments.deleteAll");
+        await vscode.commands.executeCommand("reviewDesk.comments.deleteAll");
         assert.deepEqual(records(), []);
         assert.equal(api.comments.thread(moved.id), undefined);
         assert.equal(explorerCount(), undefined);
 
         // A file in a folder that VS Code's watcher does not report (see files.watcherExclude in runTest.ts) is still followed.
-        await vscode.commands.executeCommand("orcaBuild.comments.create", { thread: { uri: route, range: new vscode.Range(1, 0, 1, 0), dispose: () => undefined }, text: "Why q?" });
+        await vscode.commands.executeCommand("reviewDesk.comments.create", { thread: { uri: route, range: new vscode.Range(1, 0, 1, 0), dispose: () => undefined }, text: "Why q?" });
         assert.equal(records()[0]?.path, "app/[id]/page.ts");
         await writeRoute("new", "p", "q", "r");
         await until(() => (records()[0]?.start === 2 ? true : undefined), "the comment in app/[id]/page.ts to follow its code");
       } finally {
         await vscode.workspace.fs.delete(vscode.Uri.file(join(folder.uri.fsPath, "app")), { recursive: true }).then(undefined, () => undefined);
         api.comments.confirm = async () => true;
-        await vscode.commands.executeCommand("orcaBuild.comments.deleteAll");
+        await vscode.commands.executeCommand("reviewDesk.comments.deleteAll");
         api.comments.confirm = confirm;
         await vscode.workspace.fs.delete(file).then(undefined, () => undefined);
       }
@@ -478,7 +478,7 @@ function tests(): void {
 }
 
 function rowContext(path: string): RowContext & { webview: string } {
-  return { webview: "orcaBuild.pullRequests", webviewSection: "pr", path, url: "https://github.com/me/wrapped/pull/1", preventDefaultContextMenuItems: true };
+  return { webview: "reviewDesk.pullRequests", webviewSection: "pr", path, url: "https://github.com/me/wrapped/pull/1", preventDefaultContextMenuItems: true };
 }
 
 export function run(): Promise<void> {

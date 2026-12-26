@@ -192,7 +192,7 @@ changed "plugins/mstack Markdown: its tests and the marketplace test, ubuntu onl
 changed "the framework: its tests, ubuntu and Bash 3.2" "$FRAMEWORK" "$FRAMEWORK" \
   apps/pstack-out-of-tree/scripts/install.sh
 changed "framework Markdown: its tests, ubuntu only" "$FRAMEWORK" "" apps/pstack-out-of-tree/playbooks/wrapper-pr.md
-changed "orca-build: dev/check-repo.sh, ubuntu only" dev/check-repo.sh "" \
+changed "review-desk: dev/check-repo.sh, ubuntu only" dev/check-repo.sh "" \
   apps/vscode-extension-review-desk/src/extension.ts
 # The relay's tests and dev/check-repo.sh cost more than one shard's budget.
 UBUNTU_SHARDS=2

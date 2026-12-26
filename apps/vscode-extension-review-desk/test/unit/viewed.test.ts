@@ -24,7 +24,7 @@ describe("ViewedMarks", () => {
   const viewed = () => Object.keys(marks.records(FOLDER)).sort();
 
   beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), "orca-build-viewed-"));
+    root = mkdtempSync(join(tmpdir(), "review-desk-viewed-"));
     memento = memory();
     marks = new ViewedMarks(memento);
     write("a.ts", "one\n");
@@ -46,7 +46,7 @@ describe("ViewedMarks", () => {
     rmSync(join(root, "b.ts"));
     await marks.verify(FOLDER, root, new Set(["a.ts", "b.ts"]));
     expect(viewed()).toEqual([]);
-    expect(memento.data["orcaBuild.viewed"]).toEqual({});
+    expect(memento.data["reviewDesk.viewed"]).toEqual({});
   });
 
   it("marks a file deleted in the diff as absent, until it comes back or leaves the diff", async () => {
@@ -97,9 +97,9 @@ describe("ViewedMarks", () => {
 
   it("ignores junk in storage", () => {
     const hash = "0".repeat(64);
-    const stored = new ViewedMarks(memory({ "orcaBuild.viewed": { [FOLDER]: { "a.ts": hash, "b.ts": 3, "c.ts": "nope", "": hash }, x: 1 } }));
+    const stored = new ViewedMarks(memory({ "reviewDesk.viewed": { [FOLDER]: { "a.ts": hash, "b.ts": 3, "c.ts": "nope", "": hash }, x: 1 } }));
     expect(stored.records(FOLDER)).toEqual({ "a.ts": hash });
-    expect(new ViewedMarks(memory({ "orcaBuild.viewed": "junk" })).records(FOLDER)).toEqual({});
+    expect(new ViewedMarks(memory({ "reviewDesk.viewed": "junk" })).records(FOLDER)).toEqual({});
     expect(parseRecords(["a"])).toEqual({});
   });
 });

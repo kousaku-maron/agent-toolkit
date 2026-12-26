@@ -11,7 +11,7 @@ export const UI = {
   loading: "Orca と GitHub を読み込んでいます…",
   reloadHint: "右上の ⟳ で読み直せます。",
   noPrs: "手元に worktree がある、自分の開いている PR はありません。",
-  orcaNotFound: (command: string) => `orca コマンドが見つかりません（${command}）。設定 orcaBuild.orcaPath に orca の絶対パスを入れてください。`,
+  orcaNotFound: (command: string) => `orca コマンドが見つかりません（${command}）。設定 reviewDesk.orcaPath に orca の絶対パスを入れてください。`,
   cannotRead: (message: string) => `Orca を読めませんでした: ${message}`,
   ghNotFound: "gh コマンドが見つかりません。GitHub CLI を入れて gh auth login してください。",
   ghFailed: (host: string, message: string) => `${host} から PR を読めませんでした: ${message}`,

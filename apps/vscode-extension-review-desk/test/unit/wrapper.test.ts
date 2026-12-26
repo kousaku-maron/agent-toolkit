@@ -78,7 +78,7 @@ describe("addWrappedWorktrees", () => {
     ]);
   });
 
-  it("uses orcaBuild.wrappedRepos when there is no marker file, and leaves other repos alone", async () => {
+  it("uses reviewDesk.wrappedRepos when there is no marker file, and leaves other repos alone", async () => {
     const { wrapper } = wrapperFixture();
     const other = tmp();
     const nodes = await addWrappedWorktrees([repoNode(wrapper), repoNode(other)], { [wrapper]: "app" });

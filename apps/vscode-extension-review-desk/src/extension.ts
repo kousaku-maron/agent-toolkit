@@ -21,7 +21,7 @@ import { addWrappedWorktrees } from "./wrapper";
 type OpenMode = "sameWindow" | "newWindow" | "addToWorkspace";
 
 function config() {
-  const c = vscode.workspace.getConfiguration("orcaBuild");
+  const c = vscode.workspace.getConfiguration("reviewDesk");
   return {
     orcaPath: c.get<string>("orcaPath", "orca"),
     wrappedRepos: c.get<Record<string, string>>("wrappedRepos", {}),
@@ -30,7 +30,7 @@ function config() {
   };
 }
 
-/** `~/x` → `/home/me/x` in the keys and values of orcaBuild.wrappedRepos. */
+/** `~/x` → `/home/me/x` in the keys and values of reviewDesk.wrappedRepos. */
 function expandKeys(map: Record<string, string>): Record<string, string> {
   return Object.fromEntries(
     Object.entries(map)
@@ -77,7 +77,7 @@ async function openFolder(path: string | undefined, mode: OpenMode, onMissing: (
   await vscode.commands.executeCommand("vscode.openFolder", uri, { forceNewWindow: mode === "newWindow" });
 }
 
-export interface OrcaBuildApi {
+export interface ReviewDeskApi {
   readonly store: WorktreeStore;
   readonly view: PullRequestsView;
   readonly prs: PrLookup;
@@ -88,7 +88,7 @@ export interface OrcaBuildApi {
   readonly comments: CommentsController;
 }
 
-export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
+export function activate(context: vscode.ExtensionContext): ReviewDeskApi {
   const source = (): TreeSource => {
     const cli = new OrcaCli(config().orcaPath);
     return { loadTree: async () => addWrappedWorktrees(await cli.loadTree(), expandKeys(config().wrappedRepos)) };
@@ -128,23 +128,23 @@ export function activate(context: vscode.ExtensionContext): OrcaBuildApi {
     vscode.window.registerWebviewViewProvider(PullRequestsView.id, view),
     { dispose: () => clearTimeout(timer) },
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration("orcaBuild.orcaPath") || e.affectsConfiguration("orcaBuild.wrappedRepos")) {
+      if (e.affectsConfiguration("reviewDesk.orcaPath") || e.affectsConfiguration("reviewDesk.wrappedRepos")) {
         store.setSource(source());
         void store.refresh();
       }
-      if (e.affectsConfiguration("orcaBuild.refreshIntervalSeconds")) schedule();
+      if (e.affectsConfiguration("reviewDesk.refreshIntervalSeconds")) schedule();
     }),
-    vscode.commands.registerCommand("orcaBuild.refresh", () => view.reload()),
-    vscode.commands.registerCommand("orcaBuild.openWorktreeInSameWindow", (arg: unknown) =>
+    vscode.commands.registerCommand("reviewDesk.refresh", () => view.reload()),
+    vscode.commands.registerCommand("reviewDesk.openWorktreeInSameWindow", (arg: unknown) =>
       open(contextField(arg, "path"), "sameWindow"),
     ),
-    vscode.commands.registerCommand("orcaBuild.openWorktreeInNewWindow", (arg: unknown) =>
+    vscode.commands.registerCommand("reviewDesk.openWorktreeInNewWindow", (arg: unknown) =>
       open(contextField(arg, "path"), "newWindow"),
     ),
-    vscode.commands.registerCommand("orcaBuild.addWorktreeToWorkspace", (arg: unknown) =>
+    vscode.commands.registerCommand("reviewDesk.addWorktreeToWorkspace", (arg: unknown) =>
       open(contextField(arg, "path"), "addToWorkspace"),
     ),
-    vscode.commands.registerCommand("orcaBuild.openPullRequest", async (arg: unknown) => {
+    vscode.commands.registerCommand("reviewDesk.openPullRequest", async (arg: unknown) => {
       const url = contextField(arg, "url");
       if (isHttpsUrl(url)) await vscode.env.openExternal(vscode.Uri.parse(url));
     }),

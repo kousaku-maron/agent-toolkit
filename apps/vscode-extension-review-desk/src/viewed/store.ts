@@ -18,7 +18,7 @@ export interface Memento {
   update(key: string, value: unknown): PromiseLike<void>;
 }
 
-const STATE_KEY = "orcaBuild.viewed";
+const STATE_KEY = "reviewDesk.viewed";
 
 export async function hashFile(path: string): Promise<FileHash> {
   try {

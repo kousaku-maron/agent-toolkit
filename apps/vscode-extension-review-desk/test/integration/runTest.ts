@@ -8,7 +8,7 @@ import { runTests } from "@vscode/test-electron";
 async function main(): Promise<void> {
   const root = resolve(__dirname, "..", "..", "..");
   const fixtures = join(root, "test", "fixtures");
-  const sandbox = mkdtempSync(join(tmpdir(), "orca-build-it-"));
+  const sandbox = mkdtempSync(join(tmpdir(), "review-desk-it-"));
 
   // A pstack wrapper repo: <wrapper>/app is the real checkout, with one worktree.
   const wrapper = join(sandbox, "wrapped");
@@ -86,14 +86,14 @@ if (args[0] === "repo") {
   );
   chmodSync(fakeGh, 0o755);
 
-  // orcaBuild.orcaPath is machine-scoped, so it goes in user settings.
+  // reviewDesk.orcaPath is machine-scoped, so it goes in user settings.
   const userDataDir = join(sandbox, "user-data");
   mkdirSync(join(userDataDir, "User"), { recursive: true });
   writeFileSync(
     join(userDataDir, "User", "settings.json"),
     JSON.stringify({
-      "orcaBuild.orcaPath": fakeOrca,
-      "orcaBuild.refreshIntervalSeconds": 0,
+      "reviewDesk.orcaPath": fakeOrca,
+      "reviewDesk.refreshIntervalSeconds": 0,
       // On Linux, VS Code's file watcher sometimes misses a folder created inside a new folder, and then reports
       // nothing in it. Excluding the folder makes that happen on every run of the comments test.
       "files.watcherExclude": { "**/app/**": true },
@@ -127,8 +127,8 @@ if (args[0] === "repo") {
       // VS Code runs `code-tunnel tunnel kill` as it starts. Without its own CLI folder that reaches the tunnel of
       // whoever runs the tests (~/.vscode/cli) and disconnects them.
       VSCODE_CLI_DATA_DIR: join(sandbox, "vscode-cli"),
-      ORCA_BUILD_FAKE_ORCA: fakeOrca,
-      ORCA_BUILD_SANDBOX: sandbox,
+      REVIEW_DESK_FAKE_ORCA: fakeOrca,
+      REVIEW_DESK_SANDBOX: sandbox,
     },
   });
 }

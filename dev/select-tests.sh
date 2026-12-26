@@ -75,7 +75,7 @@ scope_of() {
     plugins/mstack/*.md) echo linux plugins/mstack/tests/ dev/test-marketplace.sh ;;
     plugins/mstack/*) echo bash32 plugins/mstack/tests/ dev/test-marketplace.sh ;;
     plugins/README.md | plugins/README.ja.md | .claude-plugin/marketplace.json) echo linux dev/test-marketplace.sh ;;
-    # .github/workflows/orca-build.yml builds and tests it.
+    # .github/workflows/review-desk.yml builds and tests it.
     apps/vscode-extension-review-desk/*) echo linux ;;
     apps/bot-network/*) echo linux apps/bot-network/tests/ ;;
     # dev/test-check-repo.sh appends to the allowlist.

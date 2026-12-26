@@ -1,7 +1,7 @@
 {
-  "name": "orca-build",
-  "displayName": "Orca Build",
-  "description": "自分の開いている PR を VS Code のサイドバーに並べ、その PR のブランチの worktree を開く",
+  "name": "review-desk",
+  "displayName": "Review Desk",
+  "description": "AI が作った PR を、人が手元で調べ、直しを頼む検品台",
   "version": "0.1.0",
   "publisher": "kousaku-maron",
   "icon": "resources/icon.png",
@@ -36,326 +36,326 @@
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "orcaBuild",
-          "title": "Orca Build",
-          "icon": "resources/orca-707b3002.svg"
+          "id": "reviewDesk",
+          "title": "Review Desk",
+          "icon": "resources/review-desk-707b3002.svg"
         }
       ]
     },
     "views": {
-      "orcaBuild": [
+      "reviewDesk": [
         {
           "type": "webview",
-          "id": "orcaBuild.pullRequests",
+          "id": "reviewDesk.pullRequests",
           "name": "Pull Requests",
-          "icon": "resources/orca-707b3002.svg"
+          "icon": "resources/review-desk-707b3002.svg"
         }
       ],
       "explorer": [
         {
           "type": "webview",
-          "id": "orcaBuild.changes",
-          "name": "Orca Build",
-          "contextualTitle": "Orca Build"
+          "id": "reviewDesk.changes",
+          "name": "Review Desk",
+          "contextualTitle": "Review Desk"
         }
       ]
     },
     "commands": [
       {
-        "command": "orcaBuild.refresh",
+        "command": "reviewDesk.refresh",
         "title": "Refresh",
-        "category": "Orca Build",
+        "category": "Review Desk",
         "icon": "$(refresh)"
       },
       {
-        "command": "orcaBuild.openWorktreeInNewWindow",
+        "command": "reviewDesk.openWorktreeInNewWindow",
         "title": "Open in New Window",
-        "category": "Orca Build"
+        "category": "Review Desk"
       },
       {
-        "command": "orcaBuild.openWorktreeInSameWindow",
+        "command": "reviewDesk.openWorktreeInSameWindow",
         "title": "Open in This Window",
-        "category": "Orca Build"
+        "category": "Review Desk"
       },
       {
-        "command": "orcaBuild.addWorktreeToWorkspace",
+        "command": "reviewDesk.addWorktreeToWorkspace",
         "title": "Add Folder to Workspace",
-        "category": "Orca Build"
+        "category": "Review Desk"
       },
       {
-        "command": "orcaBuild.openPullRequest",
+        "command": "reviewDesk.openPullRequest",
         "title": "Open Pull Request in Browser",
-        "category": "Orca Build"
+        "category": "Review Desk"
       },
       {
-        "command": "orcaBuild.diffBase.pick",
+        "command": "reviewDesk.diffBase.pick",
         "title": "Compare Changes Against...",
-        "category": "Orca Build"
+        "category": "Review Desk"
       },
       {
-        "command": "orcaBuild.diffBase.fetch",
+        "command": "reviewDesk.diffBase.fetch",
         "title": "Fetch to Update the Diff Base",
-        "category": "Orca Build"
+        "category": "Review Desk"
       },
       {
-        "command": "orcaBuild.viewed.mark",
-        "title": "Mark as Viewed (Orca Build)",
+        "command": "reviewDesk.viewed.mark",
+        "title": "Mark as Viewed (Review Desk)",
         "icon": {
           "light": "resources/viewed-off-light-846afdc8.svg",
           "dark": "resources/viewed-off-dark-ae3a6fff.svg"
         }
       },
       {
-        "command": "orcaBuild.viewed.unmark",
-        "title": "Mark as Unviewed (Orca Build)",
+        "command": "reviewDesk.viewed.unmark",
+        "title": "Mark as Unviewed (Review Desk)",
         "icon": {
           "light": "resources/viewed-on-light-048d191a.svg",
           "dark": "resources/viewed-on-dark-1e843b8b.svg"
         }
       },
       {
-        "command": "orcaBuild.comments.create",
+        "command": "reviewDesk.comments.create",
         "title": "Add Comment"
       },
       {
-        "command": "orcaBuild.comments.cancelCreate",
+        "command": "reviewDesk.comments.cancelCreate",
         "title": "Cancel"
       },
       {
-        "command": "orcaBuild.comments.edit",
+        "command": "reviewDesk.comments.edit",
         "title": "Edit Comment",
         "icon": "$(edit)"
       },
       {
-        "command": "orcaBuild.comments.delete",
+        "command": "reviewDesk.comments.delete",
         "title": "Delete Comment",
         "icon": "$(trash)"
       },
       {
-        "command": "orcaBuild.comments.save",
+        "command": "reviewDesk.comments.save",
         "title": "Save"
       },
       {
-        "command": "orcaBuild.comments.cancelEdit",
+        "command": "reviewDesk.comments.cancelEdit",
         "title": "Cancel"
       },
       {
-        "command": "orcaBuild.comments.copyAll",
+        "command": "reviewDesk.comments.copyAll",
         "title": "Copy All Comments for AI",
-        "category": "Orca Build"
+        "category": "Review Desk"
       },
       {
-        "command": "orcaBuild.comments.copyCurrent",
+        "command": "reviewDesk.comments.copyCurrent",
         "title": "Copy All Comments for AI (Excluding Outdated)",
-        "category": "Orca Build"
+        "category": "Review Desk"
       },
       {
-        "command": "orcaBuild.comments.deleteOutdated",
+        "command": "reviewDesk.comments.deleteOutdated",
         "title": "Delete Outdated Comments",
-        "category": "Orca Build"
+        "category": "Review Desk"
       },
       {
-        "command": "orcaBuild.comments.deleteAll",
+        "command": "reviewDesk.comments.deleteAll",
         "title": "Delete All Comments",
-        "category": "Orca Build"
+        "category": "Review Desk"
       }
     ],
     "menus": {
       "view/title": [
         {
-          "command": "orcaBuild.refresh",
-          "when": "view == orcaBuild.pullRequests",
+          "command": "reviewDesk.refresh",
+          "when": "view == reviewDesk.pullRequests",
           "group": "navigation"
         }
       ],
       "explorer/context": [
         {
-          "command": "orcaBuild.viewed.mark",
-          "when": "!explorerResourceIsFolder && resourcePath in orcaBuild.viewed.changed && resourcePath not in orcaBuild.viewed.viewed",
+          "command": "reviewDesk.viewed.mark",
+          "when": "!explorerResourceIsFolder && resourcePath in reviewDesk.viewed.changed && resourcePath not in reviewDesk.viewed.viewed",
           "group": "3_compare@10"
         },
         {
-          "command": "orcaBuild.viewed.unmark",
-          "when": "!explorerResourceIsFolder && resourcePath in orcaBuild.viewed.viewed",
+          "command": "reviewDesk.viewed.unmark",
+          "when": "!explorerResourceIsFolder && resourcePath in reviewDesk.viewed.viewed",
           "group": "3_compare@10"
         }
       ],
       "editor/title": [
         {
-          "command": "orcaBuild.viewed.mark",
-          "when": "resourcePath in orcaBuild.viewed.changed && resourcePath not in orcaBuild.viewed.viewed",
+          "command": "reviewDesk.viewed.mark",
+          "when": "resourcePath in reviewDesk.viewed.changed && resourcePath not in reviewDesk.viewed.viewed",
           "group": "navigation"
         },
         {
-          "command": "orcaBuild.viewed.unmark",
-          "when": "resourcePath in orcaBuild.viewed.viewed",
+          "command": "reviewDesk.viewed.unmark",
+          "when": "resourcePath in reviewDesk.viewed.viewed",
           "group": "navigation"
         },
         {
-          "submenu": "orcaBuild.comments.menu",
-          "when": "resourceScheme == file && orcaBuild.comments.enabled",
+          "submenu": "reviewDesk.comments.menu",
+          "when": "resourceScheme == file && reviewDesk.comments.enabled",
           "group": "navigation"
         }
       ],
       "scm/resourceState/context": [
         {
-          "command": "orcaBuild.viewed.mark",
-          "when": "scmProvider == orcaBuild.diffBase && scmResourceState == unviewed",
+          "command": "reviewDesk.viewed.mark",
+          "when": "scmProvider == reviewDesk.diffBase && scmResourceState == unviewed",
           "group": "inline"
         },
         {
-          "command": "orcaBuild.viewed.unmark",
-          "when": "scmProvider == orcaBuild.diffBase && scmResourceState == viewed",
+          "command": "reviewDesk.viewed.unmark",
+          "when": "scmProvider == reviewDesk.diffBase && scmResourceState == viewed",
           "group": "inline"
         },
         {
-          "command": "orcaBuild.viewed.mark",
-          "when": "scmProvider == orcaBuild.diffBase && scmResourceState == unviewed",
+          "command": "reviewDesk.viewed.mark",
+          "when": "scmProvider == reviewDesk.diffBase && scmResourceState == unviewed",
           "group": "viewed"
         },
         {
-          "command": "orcaBuild.viewed.unmark",
-          "when": "scmProvider == orcaBuild.diffBase && scmResourceState == viewed",
+          "command": "reviewDesk.viewed.unmark",
+          "when": "scmProvider == reviewDesk.diffBase && scmResourceState == viewed",
           "group": "viewed"
         }
       ],
       "commandPalette": [
         {
-          "command": "orcaBuild.openWorktreeInNewWindow",
+          "command": "reviewDesk.openWorktreeInNewWindow",
           "when": "false"
         },
         {
-          "command": "orcaBuild.openWorktreeInSameWindow",
+          "command": "reviewDesk.openWorktreeInSameWindow",
           "when": "false"
         },
         {
-          "command": "orcaBuild.addWorktreeToWorkspace",
+          "command": "reviewDesk.addWorktreeToWorkspace",
           "when": "false"
         },
         {
-          "command": "orcaBuild.openPullRequest",
+          "command": "reviewDesk.openPullRequest",
           "when": "false"
         },
         {
-          "command": "orcaBuild.viewed.mark",
-          "when": "resourcePath in orcaBuild.viewed.changed && resourcePath not in orcaBuild.viewed.viewed"
+          "command": "reviewDesk.viewed.mark",
+          "when": "resourcePath in reviewDesk.viewed.changed && resourcePath not in reviewDesk.viewed.viewed"
         },
         {
-          "command": "orcaBuild.viewed.unmark",
-          "when": "resourcePath in orcaBuild.viewed.viewed"
+          "command": "reviewDesk.viewed.unmark",
+          "when": "resourcePath in reviewDesk.viewed.viewed"
         },
         {
-          "command": "orcaBuild.comments.create",
+          "command": "reviewDesk.comments.create",
           "when": "false"
         },
         {
-          "command": "orcaBuild.comments.cancelCreate",
+          "command": "reviewDesk.comments.cancelCreate",
           "when": "false"
         },
         {
-          "command": "orcaBuild.comments.edit",
+          "command": "reviewDesk.comments.edit",
           "when": "false"
         },
         {
-          "command": "orcaBuild.comments.delete",
+          "command": "reviewDesk.comments.delete",
           "when": "false"
         },
         {
-          "command": "orcaBuild.comments.save",
+          "command": "reviewDesk.comments.save",
           "when": "false"
         },
         {
-          "command": "orcaBuild.comments.cancelEdit",
+          "command": "reviewDesk.comments.cancelEdit",
           "when": "false"
         }
       ],
       "webview/context": [
         {
-          "command": "orcaBuild.openWorktreeInSameWindow",
-          "when": "webviewId == 'orcaBuild.pullRequests' && webviewSection == 'pr'",
+          "command": "reviewDesk.openWorktreeInSameWindow",
+          "when": "webviewId == 'reviewDesk.pullRequests' && webviewSection == 'pr'",
           "group": "open@1"
         },
         {
-          "command": "orcaBuild.openWorktreeInNewWindow",
-          "when": "webviewId == 'orcaBuild.pullRequests' && webviewSection == 'pr'",
+          "command": "reviewDesk.openWorktreeInNewWindow",
+          "when": "webviewId == 'reviewDesk.pullRequests' && webviewSection == 'pr'",
           "group": "open@2"
         },
         {
-          "command": "orcaBuild.addWorktreeToWorkspace",
-          "when": "webviewId == 'orcaBuild.pullRequests' && webviewSection == 'pr'",
+          "command": "reviewDesk.addWorktreeToWorkspace",
+          "when": "webviewId == 'reviewDesk.pullRequests' && webviewSection == 'pr'",
           "group": "open@3"
         },
         {
-          "command": "orcaBuild.openPullRequest",
-          "when": "webviewId == 'orcaBuild.pullRequests' && webviewSection == 'pr'",
+          "command": "reviewDesk.openPullRequest",
+          "when": "webviewId == 'reviewDesk.pullRequests' && webviewSection == 'pr'",
           "group": "pr@1"
         }
       ],
-      "orcaBuild.comments.menu": [
+      "reviewDesk.comments.menu": [
         {
-          "command": "orcaBuild.comments.copyAll",
+          "command": "reviewDesk.comments.copyAll",
           "group": "1_copy@1"
         },
         {
-          "command": "orcaBuild.comments.copyCurrent",
+          "command": "reviewDesk.comments.copyCurrent",
           "group": "1_copy@2"
         },
         {
-          "command": "orcaBuild.comments.deleteOutdated",
+          "command": "reviewDesk.comments.deleteOutdated",
           "group": "2_delete@1"
         },
         {
-          "command": "orcaBuild.comments.deleteAll",
+          "command": "reviewDesk.comments.deleteAll",
           "group": "2_delete@2"
         }
       ],
       "comments/commentThread/context": [
         {
-          "command": "orcaBuild.comments.create",
-          "when": "commentController == orcaBuild.comments && commentThreadIsEmpty",
+          "command": "reviewDesk.comments.create",
+          "when": "commentController == reviewDesk.comments && commentThreadIsEmpty",
           "group": "inline@1"
         },
         {
-          "command": "orcaBuild.comments.cancelCreate",
-          "when": "commentController == orcaBuild.comments && commentThreadIsEmpty",
+          "command": "reviewDesk.comments.cancelCreate",
+          "when": "commentController == reviewDesk.comments && commentThreadIsEmpty",
           "group": "inline@2"
         }
       ],
       "comments/comment/title": [
         {
-          "command": "orcaBuild.comments.edit",
-          "when": "commentController == orcaBuild.comments",
+          "command": "reviewDesk.comments.edit",
+          "when": "commentController == reviewDesk.comments",
           "group": "inline@1"
         },
         {
-          "command": "orcaBuild.comments.delete",
-          "when": "commentController == orcaBuild.comments",
+          "command": "reviewDesk.comments.delete",
+          "when": "commentController == reviewDesk.comments",
           "group": "inline@2"
         }
       ],
       "comments/comment/context": [
         {
-          "command": "orcaBuild.comments.save",
-          "when": "commentController == orcaBuild.comments",
+          "command": "reviewDesk.comments.save",
+          "when": "commentController == reviewDesk.comments",
           "group": "inline@1"
         },
         {
-          "command": "orcaBuild.comments.cancelEdit",
-          "when": "commentController == orcaBuild.comments",
+          "command": "reviewDesk.comments.cancelEdit",
+          "when": "commentController == reviewDesk.comments",
           "group": "inline@2"
         }
       ]
     },
     "configuration": {
-      "title": "Orca Build",
+      "title": "Review Desk",
       "properties": {
-        "orcaBuild.orcaPath": {
+        "reviewDesk.orcaPath": {
           "type": "string",
           "default": "orca",
           "markdownDescription": "`orca` コマンドの場所。PATH に無いときは絶対パス（例: `~/.config/orca/cli/bin/orca`）を指定する。",
           "scope": "machine"
         },
-        "orcaBuild.wrappedRepos": {
+        "reviewDesk.wrappedRepos": {
           "type": "object",
           "default": {},
           "additionalProperties": {
@@ -364,13 +364,13 @@
           "scope": "machine",
           "markdownDescription": "pstack のラッパーのように、Orca のリポジトリの中に本体のチェックアウトがあるときの対応表。キーは Orca のリポジトリのパス、値は本体のフォルダ（絶対パスか、リポジトリからの相対パス）。本体の `git worktree list` の worktree の PR も一覧に出す。リポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`）があれば書かなくてよい。例: `{ \"~/workspace/foo-wrapped\": \"foo\" }`"
         },
-        "orcaBuild.refreshIntervalSeconds": {
+        "reviewDesk.refreshIntervalSeconds": {
           "type": "number",
           "default": 5,
           "minimum": 0,
           "markdownDescription": "ビューが見えている間、何秒ごとに Orca を読み直すか。`0` で自動更新しない。GitHub の PR は 5 分ごと（新しい worktree やブランチはすぐ）に読み直す。"
         },
-        "orcaBuild.openIn": {
+        "reviewDesk.openIn": {
           "type": "string",
           "enum": [
             "sameWindow",
@@ -387,8 +387,8 @@
     },
     "submenus": [
       {
-        "id": "orcaBuild.comments.menu",
-        "label": "Comments for AI (Orca Build)",
+        "id": "reviewDesk.comments.menu",
+        "label": "Comments for AI (Review Desk)",
         "icon": {
           "light": "resources/comment-light-f115869c.svg",
           "dark": "resources/comment-dark-3ccf74dd.svg"
@@ -403,7 +403,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:integration": "npm run build && tsc -p test/integration && node out/test/integration/runTest.js",
-    "package": "vsce package --no-dependencies --skip-license --baseContentUrl https://github.com/kousaku-maron/dark-factory/blob/HEAD/apps/vscode-extension-review-desk --out orca-build.vsix",
+    "package": "vsce package --no-dependencies --skip-license --baseContentUrl https://github.com/kousaku-maron/dark-factory/blob/HEAD/apps/vscode-extension-review-desk --out review-desk.vsix",
     "vscode:prepublish": "node scripts/build.mjs --production"
   },
   "devDependencies": {

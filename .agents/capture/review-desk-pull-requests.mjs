@@ -1,4 +1,4 @@
-// The orca-build sidebar lists my open PRs that have a local worktree, and clicking one opens that worktree.
+// The review-desk sidebar lists my open PRs that have a local worktree, and clicking one opens that worktree.
 // Start the app with apps/vscode-extension-review-desk/scripts/serve-web-demo.mjs (see .agents/capture.md).
 const webview = (page) => page.frameLocator("iframe.webview.ready").frameLocator("#active-frame")
 
@@ -9,16 +9,16 @@ export default {
 		// its build and shows the wrong texts. Without the pack it stays in English.
 		await page.route(/vscode-unpkg\.net\/(nls|_lp)\//, (route) => route.abort())
 		await page.goto(url)
-		await page.locator(".activitybar a.action-label[aria-label=\"Orca Build\"]").waitFor()
+		await page.locator(".activitybar a.action-label[aria-label=\"Review Desk\"]").waitFor()
 		// The workbench keeps laying itself out for a moment after it appears.
 		await page.waitForTimeout(3000)
 	},
 	async run({ page, say, zoom, zoomOut, frame, click, fast, cover, wait }) {
-		await say("VS Code with the orca-build extension")
+		await say("VS Code with the review-desk extension")
 		await wait(1200)
 
-		await say("Open Orca Build in the Activity Bar")
-		await click(page.locator(".activitybar a.action-label[aria-label=\"Orca Build\"]"))
+		await say("Open Review Desk in the Activity Bar")
+		await click(page.locator(".activitybar a.action-label[aria-label=\"Review Desk\"]"))
 		const list = webview(page).locator("#list")
 		await fast(() => list.getByText("Prepare the payment tests").waitFor())
 		const sidebar = page.locator(".part.sidebar")
@@ -54,8 +54,8 @@ export default {
 		await zoomOut()
 		await wait(1500)
 
-		await say("Back in Orca Build, its PR is selected")
-		await click(page.locator(".activitybar a.action-label[aria-label=\"Orca Build\"]"))
+		await say("Back in Review Desk, its PR is selected")
+		await click(page.locator(".activitybar a.action-label[aria-label=\"Review Desk\"]"))
 		const selected = webview(page).locator(".row.pr[aria-selected=true]")
 		await fast(() => selected.getByText("Add a dark mode to the docs").waitFor())
 		await zoom(page.locator(".part.sidebar"), 1.6)

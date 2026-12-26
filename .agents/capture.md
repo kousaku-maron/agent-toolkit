@@ -19,7 +19,7 @@ This repository has one app with a screen: the VS Code extension in `apps/vscode
 ## Recapture
 
 ```bash
-node <skill>/scripts/replay.mjs "$(mktemp -d /var/tmp/capture.XXXXXX)" --url http://localhost:8137/ .agents/capture/orca-build-pull-requests.mjs
+node <skill>/scripts/replay.mjs "$(mktemp -d /var/tmp/capture.XXXXXX)" --url http://localhost:8137/ .agents/capture/review-desk-pull-requests.mjs
 ```
 
 ## Login

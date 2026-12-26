@@ -13,10 +13,10 @@ import { copiedMessage, countText, fence, formatComments, languageOf, OUTDATED_N
 import { CommentStore, type CommentRecord } from "./store";
 
 /**
- * `orcaBuild.comments.enabled` in the editor title's when clause: some folder is loaded. It does not follow the
+ * `reviewDesk.comments.enabled` in the editor title's when clause: some folder is loaded. It does not follow the
  * active editor, which is undefined while the comment box has focus and would hide the menu.
  */
-const ENABLED_KEY = "orcaBuild.comments.enabled";
+const ENABLED_KEY = "reviewDesk.comments.enabled";
 /** How often a commented file is polled. */
 const POLL_MS = 250;
 /** How long a file must go without changing before its comments are checked: past the next poll, so ongoing writes are waited out. */
@@ -55,7 +55,7 @@ const isReply = (arg: unknown): arg is vscode.CommentReply =>
 const UNREADABLE = Symbol("unreadable");
 
 export class CommentsController implements vscode.Disposable {
-  private readonly controller = vscode.comments.createCommentController("orcaBuild.comments", "Comments for AI (Orca Build)");
+  private readonly controller = vscode.comments.createCommentController("reviewDesk.comments", "Comments for AI (Review Desk)");
   private readonly store: CommentStore;
   /** Folders whose comments are shown, by key. */
   private readonly loaded = new Map<string, FolderDiff>();
@@ -103,16 +103,16 @@ export class CommentsController implements vscode.Disposable {
         const folder = this.diffBase.folderOf(doc.uri);
         if (folder && this.loaded.get(folder.key) === folder) void this.reconcile(folder, folder.repoPath(doc.uri));
       }),
-      command("orcaBuild.comments.create", (arg) => isReply(arg) && this.create(arg)),
-      command("orcaBuild.comments.cancelCreate", (arg) => isReply(arg) && arg.thread.dispose()),
-      command("orcaBuild.comments.edit", (arg) => isComment(arg) && this.edit(arg)),
-      command("orcaBuild.comments.save", (arg) => isComment(arg) && this.save(arg)),
-      command("orcaBuild.comments.cancelEdit", (arg) => isComment(arg) && this.endEdit(arg)),
-      command("orcaBuild.comments.delete", (arg) => isComment(arg) && this.delete(arg)),
-      command("orcaBuild.comments.copyAll", () => this.copy(true)),
-      command("orcaBuild.comments.copyCurrent", () => this.copy(false)),
-      command("orcaBuild.comments.deleteOutdated", () => this.deleteAll("outdated")),
-      command("orcaBuild.comments.deleteAll", () => this.deleteAll("all")),
+      command("reviewDesk.comments.create", (arg) => isReply(arg) && this.create(arg)),
+      command("reviewDesk.comments.cancelCreate", (arg) => isReply(arg) && arg.thread.dispose()),
+      command("reviewDesk.comments.edit", (arg) => isComment(arg) && this.edit(arg)),
+      command("reviewDesk.comments.save", (arg) => isComment(arg) && this.save(arg)),
+      command("reviewDesk.comments.cancelEdit", (arg) => isComment(arg) && this.endEdit(arg)),
+      command("reviewDesk.comments.delete", (arg) => isComment(arg) && this.delete(arg)),
+      command("reviewDesk.comments.copyAll", () => this.copy(true)),
+      command("reviewDesk.comments.copyCurrent", () => this.copy(false)),
+      command("reviewDesk.comments.deleteOutdated", () => this.deleteAll("outdated")),
+      command("reviewDesk.comments.deleteAll", () => this.deleteAll("all")),
     );
     this.syncFolders();
   }

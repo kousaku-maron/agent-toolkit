@@ -114,7 +114,7 @@ describe("CommentStore", () => {
   it("drops malformed stored entries", () => {
     const store = new CommentStore(
       memento({
-        "orcaBuild.comments": {
+        "reviewDesk.comments": {
           "file:///a": [record(), { ...record({ id: "bad" }), code: ["only one line"] }, null, { id: 1 }],
           "file:///b": "nonsense",
         },

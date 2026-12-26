@@ -6,14 +6,14 @@ import { parseChoice, upstreamOf, type BaseChoice } from "./git";
 import { baseName, CHANGE_LOOK, choiceLabel, statusBar, type DiffState } from "./present";
 import type { ViewedMarks } from "../viewed/store";
 
-const STATE_KEY = "orcaBuild.diffBase";
+const STATE_KEY = "reviewDesk.diffBase";
 const FETCH_TIMEOUT_MS = 5 * 60_000;
 
 export class DiffBaseController implements vscode.Disposable {
   private readonly folders = new Map<string, FolderDiff>();
   private readonly opening = new Set<string>();
   private disposed = false;
-  private readonly status = vscode.window.createStatusBarItem("orcaBuild.diffBase", vscode.StatusBarAlignment.Left, 10);
+  private readonly status = vscode.window.createStatusBarItem("reviewDesk.diffBase", vscode.StatusBarAlignment.Left, 10);
   private readonly decorationsChanged = new vscode.EventEmitter<vscode.Uri[]>();
   private readonly originalsChanged = new vscode.EventEmitter<vscode.Uri>();
   private readonly didChange = new vscode.EventEmitter<void>();
@@ -27,8 +27,8 @@ export class DiffBaseController implements vscode.Disposable {
     private readonly memento: vscode.Memento,
     private readonly marks: ViewedMarks,
   ) {
-    this.status.name = "Orca Build: Diff Base";
-    this.status.command = "orcaBuild.diffBase.pick";
+    this.status.name = "Review Desk: Diff Base";
+    this.status.command = "reviewDesk.diffBase.pick";
     this.disposables.push(
       this.status,
       this.decorationsChanged,
@@ -50,8 +50,8 @@ export class DiffBaseController implements vscode.Disposable {
       // The tree watcher misses folders excluded by files.watcherExclude; a save is always seen.
       vscode.workspace.onDidSaveTextDocument((doc) => void this.folderOf(doc.uri)?.refresh()),
       vscode.window.onDidChangeActiveTextEditor(() => this.render()),
-      vscode.commands.registerCommand("orcaBuild.diffBase.pick", () => this.pick()),
-      vscode.commands.registerCommand("orcaBuild.diffBase.fetch", () => this.fetch(this.active)),
+      vscode.commands.registerCommand("reviewDesk.diffBase.pick", () => this.pick()),
+      vscode.commands.registerCommand("reviewDesk.diffBase.fetch", () => this.fetch(this.active)),
     );
     this.ready = this.syncFolders();
   }

@@ -7,7 +7,7 @@ const manifest = JSON.parse(readFileSync(join(__dirname, "..", "..", "package.js
 
 describe("package.json", () => {
   // Without this, a worktree opened in Restricted Mode (not yet trusted)
-  // disables the extension and the Orca Build view disappears.
+  // disables the extension and the Review Desk view disappears.
   it("keeps working in untrusted workspaces", () => {
     expect(manifest.capabilities.untrustedWorkspaces.supported).toBe(true);
   });
@@ -15,8 +15,8 @@ describe("package.json", () => {
   // That is safe only because a workspace cannot choose what gets executed or scanned.
   it("keeps settings that pick commands and folders machine-scoped", () => {
     const props = manifest.contributes.configuration.properties;
-    expect(props["orcaBuild.orcaPath"].scope).toBe("machine");
-    expect(props["orcaBuild.wrappedRepos"].scope).toBe("machine");
+    expect(props["reviewDesk.orcaPath"].scope).toBe("machine");
+    expect(props["reviewDesk.wrappedRepos"].scope).toBe("machine");
   });
 
   // The Viewed commands make sense only for files changed since the diff base; every menu must say so.
@@ -24,26 +24,26 @@ describe("package.json", () => {
     const controller = readFileSync(join(__dirname, "..", "..", "src", "viewed", "controller.ts"), "utf8");
     const folder = readFileSync(join(__dirname, "..", "..", "src", "diffbase", "folder.ts"), "utf8");
     const entries = Object.entries(manifest.contributes.menus as Record<string, { command?: string; when?: string }[]>).flatMap(
-      ([menu, items]) => items.filter((i) => i.command?.startsWith("orcaBuild.viewed.")).map((i) => ({ menu, ...i })),
+      ([menu, items]) => items.filter((i) => i.command?.startsWith("reviewDesk.viewed.")).map((i) => ({ menu, ...i })),
     );
     expect(new Set(entries.map((e) => e.menu))).toEqual(
       new Set(["explorer/context", "editor/title", "scm/resourceState/context", "commandPalette"]),
     );
     for (const { menu, command, when } of entries) {
-      const state = command === "orcaBuild.viewed.mark" ? "unviewed" : "viewed";
+      const state = command === "reviewDesk.viewed.mark" ? "unviewed" : "viewed";
       if (menu === "scm/resourceState/context") {
-        expect(when).toBe(`scmProvider == orcaBuild.diffBase && scmResourceState == ${state}`);
+        expect(when).toBe(`scmProvider == reviewDesk.diffBase && scmResourceState == ${state}`);
         expect(folder).toContain("contextValue: viewed,");
         expect(folder).toContain(`type FileViewed = "viewed" | "unviewed" | undefined;`);
       } else {
         // Mark and Unmark hang on the same VIEWED key, so one setContext swaps them and one always shows.
         expect(when).toContain(
           state === "viewed"
-            ? "resourcePath in orcaBuild.viewed.viewed"
-            : "resourcePath in orcaBuild.viewed.changed && resourcePath not in orcaBuild.viewed.viewed",
+            ? "resourcePath in reviewDesk.viewed.viewed"
+            : "resourcePath in reviewDesk.viewed.changed && resourcePath not in reviewDesk.viewed.viewed",
         );
-        expect(controller).toContain(`"orcaBuild.viewed.changed"`);
-        expect(controller).toContain(`"orcaBuild.viewed.viewed"`);
+        expect(controller).toContain(`"reviewDesk.viewed.changed"`);
+        expect(controller).toContain(`"reviewDesk.viewed.viewed"`);
       }
     }
   });
@@ -78,7 +78,7 @@ describe("package.json", () => {
   it("names the comment menu's items as agreed", () => {
     const title = (id: string) => manifest.contributes.commands.find((c: { command: string }) => c.command === id)?.title;
     const items = (manifest.contributes.menus[manifest.contributes.submenus[0].id] as { command: string }[]).map((i) => title(i.command));
-    expect(manifest.contributes.submenus[0].label).toBe("Comments for AI (Orca Build)");
+    expect(manifest.contributes.submenus[0].label).toBe("Comments for AI (Review Desk)");
     expect(items).toEqual(["Copy All Comments for AI", "Copy All Comments for AI (Excluding Outdated)", "Delete Outdated Comments", "Delete All Comments"]);
   });
 });
