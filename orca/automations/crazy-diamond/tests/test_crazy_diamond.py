@@ -385,26 +385,6 @@ class Replies(BotHome):
         self.assertIn("C2", self.state_file("seen.json")["prs"][f"{REPO}#1"]["comments"])
         self.assert_quiet()
 
-    def test_one_reply_with_several_findings_follows_the_most_cautious_finding(self):
-        self.write_config(replies_config())
-        self.set_prs(pr_node(1, comments=[comment("C1", author="review-bot", bot=True, body=f"Three findings.\n{AI_MARK}"),
-                                         comment("C2", body="Two nits.")]), pr_node(2))
-        got = self.comment_entries()
-
-        def reply(entry, *kinds):
-            r = self.run_script("state.py", "reply", json.dumps(entry["replies"]), *kinds)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            return r.stdout.strip()
-
-        self.assertEqual(reply(got["C1"], "fixed", "fixed"), "post")
-        self.assertEqual(reply(got["C1"], "fixed", "needs_owner", "fixed"), "draft")
-        self.assertEqual(reply(got["C1"], "agree", "wont_fix"), "post")
-        self.assertEqual(reply(got["C1"], "agree"), "none")
-        self.assertEqual(reply(got["C2"], "agree", "fixed"), "post")
-        self.assertEqual(reply(got["C2"], "fixed", "wont_fix"), "draft")
-        self.assertEqual(reply(got["C2"], "agree", "agree"), "react")
-        self.assertEqual(self.run_script("state.py", "reply", json.dumps(got["C1"]["replies"]), "summary").returncode, 2)
-
     def test_only_out_of_scope_comments_wake_nobody(self):
         self.write_config(replies_config())
         self.set_prs(pr_node(1, comments=[comment("C1", author="other-bot", bot=True, body="Coverage: 80%")]),

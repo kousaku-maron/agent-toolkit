@@ -13,6 +13,7 @@ apps/pstack-out-of-tree/scripts/agent-hooks/pre-tool-use | The guardrail gate ma
 orca/automations/aerosmith/scripts/aerosmith.py | The ticket categories are a prompt for classifying Japanese Notion tickets.
 orca/automations/aerosmith/scripts/jev.py | Writes its question into Japanese Notion tickets.
 plugins/mstack/skills/pr-summary/scripts/pr-summary.mjs | Prints the pull request summary that the owner reads in Japanese.
+orca/automations/crazy-diamond/scripts/reply_questions.py | The questions about replies that the owner answers on an Orca item are Japanese, all kept in this one file.
 orca/lib/verification_text.py | The verification reports and Needs you questions the owner reads are Japanese, all kept in this one file.
 orca/automations/*/settings.py | The labels Bot Config shows for the automation's settings are Japanese.
 orca/automations/hierophant-green/skills/hierophant-green/SKILL.md | The holding reply the agent posts in a Japanese thread is Japanese. | 確認して後ほど回答します

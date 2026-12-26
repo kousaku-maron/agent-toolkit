@@ -18,6 +18,10 @@ A PR that is held (state.py hold) wakes nobody: its changes stay unrecorded and 
 A hold that has run out becomes a hold_expired event. While checks run on a head, its CI failures wait in the same way,
 for 6 hours at most, so that one event has them all. Those of a head that a running worker made wait for its end.
 
+A reply that is decided and still not on GitHub becomes a replies_left event, once while the PR is open and once after it
+was merged or closed (reply_leftovers.py). It is looked up in the call that asks what became of a PR the search no longer
+returns; only when there is no such PR does the lookup cost a call, one for all replies that turned up in that run.
+
 It asks Orca about the workers that workers.json says run (worker_runs.py). The PR of a worker that ended without its
 report handled is queued again, and after too many of them it goes to the owner as a worker_lost event. The PR of a
 worker that stopped because someone else pushed is queued again too, with the changes that are still there.
@@ -38,6 +42,8 @@ import time
 import crazy_diamond
 import outlook
 import pr_stack
+import reply_ledger
+import reply_leftovers
 import standing_triage
 import verifier_triage
 import worker_runs
@@ -519,58 +525,40 @@ def publish_standing(cfg, state, prs, new_seen):
 
 
 def add_replies(replies, events):
-    """Puts on each comment of each comment event the replies its worker may make, {kind: value}. Checks the
-    org/team overrides a human author may belong to in one GraphQL call; a GitHub Bot is in no team."""
+    """Puts on each comment of each comment event the replies its worker may make, {kind: value}."""
     comments = [c for e in events if e["kind"] == "comment" for c in e["detail"]["comments"]]
-    logins = {c["id"]: crazy_diamond.norm_login(c["author"]) for c in comments}
-    asks = sorted({(logins[c["id"]], team) for c in comments if c["class"] == crazy_diamond.HUMAN
-                   for team in replies.teams_to_check(logins[c["id"]])})
-    member = set()
-    if asks:
-        fields = "".join(f"\n  t{i}: organization(login: {json.dumps(team.split('/')[0])}) "
-                         f"{{ team(slug: {json.dumps(team.split('/')[1])}) {{ members(query: {json.dumps(login)}, "
-                         f"first: 100, membership: ALL) {{ nodes {{ login }} }} }} }}"
-                         for i, (login, team) in enumerate(asks))
-        try:
-            data = crazy_diamond.graphql(f"query {{{fields}\n}}", missing_ok=True)
-        except crazy_diamond.GhError as e:
-            if e.kind != "api":
-                raise
-            raise crazy_diamond.GhError("config", f"replies.overrides: cannot read team members "
-                                                  f"(gh needs the read:org scope): {e.message}") from None
-        for i, (login, team) in enumerate(asks):
-            found = (data.get(f"t{i}") or {}).get("team")
-            if found is None:
-                raise crazy_diamond.GhError("config", f"replies.overrides.{team}: team not found or no access "
-                                                      "(gh needs the read:org scope)")
-            if any(crazy_diamond.norm_login(m.get("login")) == login for m in crazy_diamond.nodes(found["members"])):
-                member.add((login, team))
+    policies = crazy_diamond.reply_policies(replies, comments)
     for c in comments:
-        login = logins[c["id"]]
-        c["replies"] = replies.policy(c["class"], login, {team for who, team in member if who == login})
+        c["replies"] = policies[c["id"]]
 
 
-def confirm_missing(cfg, seen_prs, new_seen):
-    """Adds to new_seen the PRs the search missed that are still open; prints the ones that closed."""
+def confirm_missing(cfg, seen_prs, new_seen, with_replies):
+    """Adds to new_seen the PRs the search missed that are still open; prints the ones that closed. Returns {key: node, or
+    None when it cannot be read} of the PRs in with_replies, each with the viewer's pending review."""
     missing = [k for k in seen_prs if k not in new_seen]
     asked = []
-    for key in missing:
+    for key in [*missing, *sorted(with_replies - set(missing))]:
         repo, number = key.rsplit("#", 1)
         if repo in cfg.repositories:
             asked.append((key, repo, int(number)))
-        else:
+        elif key in missing:
             print(f"dropped: {key} (its repository is no longer configured)")
     if not asked:
-        return
+        return {}
     fields = "".join(f'\n  p{i}: repository(owner: "{split_repo(repo)[0]}", name: "{split_repo(repo)[1]}") '
-                     f"{{ pullRequest(number: {n}) {{ state }} }}" for i, (_, repo, n) in enumerate(asked))
+                     f"{{ pullRequest(number: {n}) {{ state{' ' + reply_leftovers.FIELDS if key in with_replies else ''} }} }}"
+                     for i, (key, repo, n) in enumerate(asked))
     data = crazy_diamond.graphql(f"query {{{fields}\n}}", missing_ok=True)
-    for i, (key, _, _) in enumerate(asked):
-        pull = (data.get(f"p{i}") or {}).get("pullRequest")
+    pulls = {key: (data.get(f"p{i}") or {}).get("pullRequest") for i, (key, _, _) in enumerate(asked)}
+    for key in missing:
+        if key not in pulls:
+            continue
+        pull = pulls[key]
         if pull and pull.get("state") == "OPEN":
             new_seen[key] = seen_prs[key]
         else:
             print(f"closed: {key}")
+    return {key: pull for key, pull in pulls.items() if key in with_replies}
 
 
 def age(path):
@@ -646,7 +634,11 @@ def run(cfg, state, home, agent=None):
         held_changes = blocked & {e["pr"]["key"] for e in planned(frozenset())[0] if outlook.starts_worker(e)}
         add_due(cfg, prs, heads, new_seen, ci_waits, held_changes, reconciled_snapshot, now)
         add_replies(cfg.replies, events)
-        confirm_missing(cfg, seen.get("prs") or {}, new_seen)
+        replies = reply_ledger.load(state)
+        open_keys = {pr.key for pr in prs}
+        quiet = blocked | {pr.key for pr in prs if crazy_diamond.is_excluded(cfg, pr)}
+        found = confirm_missing(cfg, seen.get("prs") or {}, new_seen, reply_leftovers.to_check(
+            replies, crazy_diamond.read_json(state.reply_notices, {}), open_keys, quiet, now))
     except crazy_diamond.GhError as e:
         raise Stop(e.kind, e.message) from None
     # A PR the search missed that is still open keeps its entry, but no precheck turns a change on it into an event.
@@ -658,6 +650,11 @@ def run(cfg, state, home, agent=None):
     # Before the PRs of lost and moved workers are queued again: state.py next must not start one on its old head.
     write_heads(state, heads, new_seen)
     with crazy_diamond.locked(state):
+        notices = crazy_diamond.read_json(state.reply_notices, {})
+        if found:
+            reply_leftovers.check(replies, notices, found, now)
+            crazy_diamond.write_json(state.reply_notices, notices)
+        events += reply_leftovers.events(replies, notices, open_keys, quiet, now)
         raw_workers = crazy_diamond.read_json(state.workers, {}) or {}
         rounds_prs = (crazy_diamond.read_json(state.rounds) or {}).get("prs") or {}
         check_workers(cfg, raw_workers, rounds_prs, answers, now)
