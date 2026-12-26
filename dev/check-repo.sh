@@ -341,24 +341,11 @@ while IFS= read -r top; do
   esac
 done < <(printf '%s\n' "${FILES[@]}" | awk -F/ 'NF > 1 { print $1 }' | LC_ALL=C sort -u)
 
-# Rule 15: orca/lib depends on no automation, and no automation on another one.
-# Each entry allows today's dependencies of one file on one automation ('*'
-# where the line does not name it). More lines than the number fail, and so do
-# fewer:
-#   <file> | <automation or *> | <number of lines> | <reason>
-# A follow-up change removes bot_config_api.py's entries.
-AUTOMATION_DEPS=(
-  "orca/lib/bot_config_api.py | * | 1 | the one loader that opens an automation's module by the name it is given"
-  "orca/lib/bot_config_api.py | aerosmith | 4 | shows its merge states, their auto and ask options, and its JEV, worker, and state_dir defaults, and checks edits with its parse_config and parse_worker_models"
-  "orca/lib/bot_config_api.py | crazy-diamond | 5 | shows its event kinds with their actions, its round limits, and its repository and login patterns, and checks edits with its parse_config and parse_worker_models"
-  "orca/lib/bot_config_api.py | harvest | 3 | shows its fix causes and modes, its mismatch kinds with their actions, and its masters, and checks edits with its parse_config"
-  "orca/lib/bot_config_api.py | hierophant-green | 4 | shows its default limit of active threads, and checks edits with its load_config on a temporary hierophant-green.yaml"
-  "orca/lib/bot_config_api.py | moody-blues | 4 | shows its checks with their defaults, its repository pattern, and its worker and folder defaults, and checks edits with its parse_config and parse_worker_models"
-)
+# Rules 15 and 16: orca/lib and orca/plugins depend on no automation, and no
+# automation on another one.
 while IFS= read -r problem; do
   fail "$problem"
-done < <(printf '%s\n' ${AUTOMATION_DEPS[@]+"${AUTOMATION_DEPS[@]}"} | perl "$SCRIPT_DIR/lib/check-automation-deps.pl" "${FILES[@]}" \
-  || echo "dev/lib/check-automation-deps.pl failed. Fix the error above (AGENTS.md rule 15).")
+done < <(perl "$SCRIPT_DIR/lib/check-automation-deps.pl" "${FILES[@]}" || echo "dev/lib/check-automation-deps.pl failed. Fix the error above (AGENTS.md rule 15).")
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "check-repo: $FAILURES failure(s)." >&2

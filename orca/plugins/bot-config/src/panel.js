@@ -1198,7 +1198,7 @@ function renderPrefixedInput(modal) {
   return el(
     'div',
     { className: 'field-stack' },
-    el('label', { className: 'field-label', for: 'setting-modal-input' }, UI.settingSkillNameLabel),
+    el('label', { className: 'field-label', for: 'setting-modal-input' }, modal.extraNameLabel),
     el(
       'div',
       { className: 'setting-prefixed-input' },

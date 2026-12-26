@@ -22,11 +22,13 @@
 
 ## `orca/` の中で読んでよいもの
 
-Automation が読むのは、自分のフォルダと `orca/lib/` だけです。`orca/lib/` は Automation を読まず、Automation はほかの Automation のコードを読みません（[`AGENTS.md`](./AGENTS.md) のルール 15）。こうしておくと、ほかの bot を読まずに1つの bot を変えたり消したりでき、1つの bot のエラーがほかを壊すこともありません。
+Automation が読むのは、自分のフォルダと `orca/lib/` だけです。`orca/lib/` は `settings.py` のほかに Automation を読まず、Automation はほかの Automation のコードを読みません（[`AGENTS.md`](./AGENTS.md) のルール 15）。こうしておくと、ほかの bot を読まずに1つの bot を変えたり消したりでき、1つの bot のエラーがほかを壊すこともありません。
 
 2つの Automation をつなぐときは、設定がパスを指す状態ファイルを使えます。moody-blues は、`crazy_diamond_outlook` を通して crazy-diamond の `outlook.json` をこの形で読みます。テストは bot に入らないので、どの部品を読んでもかまいません。2つの Automation にまたがるテストは `orca/automations/tests/` に置いてください。
 
-`dev/check-repo.sh` の `AUTOMATION_DEPS` には、検査を入れる前からあった読み込みが、理由と行数つきで載っています。実際の行がその数より多くても少なくても、検査は落ちます。検査が見つけるものと見つけられないものは、`dev/lib/check-automation-deps.pl` の冒頭にあります。
+Automation の設定項目（型、既定値、検証、Bot Config に出る日本語の文字）は、その Automation の `settings.py` に書きます（ルール 16）。`orca/lib/automation_settings.py` が `automations/*/settings.py` を一覧して読むので、Automation を足すときに `orca/lib/` と `orca/plugins/` を変えなくても、Bot Config に出ます。検査が許す Automation への道は、この一覧だけです。一覧には Automation の名前が出ないので、共通のコードはどの Automation も同じに扱います。また `settings.py` は、Automation が読まれるために書くファイルです。既定値や選択肢は Automation のスクリプトに置き、`settings.py` はそれを import します。import できないものは、2つがずれると `orca/automations/tests/test_bot_config_forms.py` が落ちます。
+
+検査が見つけるものと見つけられないものは、`dev/lib/check-automation-deps.pl` の冒頭にあります。
 
 ## PR を出したあと
 

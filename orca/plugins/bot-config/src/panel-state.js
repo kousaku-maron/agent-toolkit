@@ -318,8 +318,13 @@ function buildAutomationRows(bot, automation, catalog) {
   return rows
 }
 
-function normalizeMapKey(field, rawKey) {
-  return field.key === 'round_limits.comment.overrides' ? normalizeLogin(rawKey) : rawKey
+function optionLabel(field, value) {
+  const labels = field.optionLabels ?? {}
+  const prefix = field.extraPrefix
+  if (prefix && value.startsWith(prefix)) {
+    return UI.settingTypedOptionLabel(labels[prefix], prefix, value.slice(prefix.length))
+  }
+  return labels[value] ?? value
 }
 
 function matchesFullPattern(pattern, value) {
@@ -348,7 +353,7 @@ function buildSettingRow(bot, automation, field, rawValue) {
     Array.isArray(automation.settingsExplicitKeys) &&
     !automation.settingsExplicitKeys.includes(field.key)
   let value = rawValue !== undefined ? rawValue : field.default
-  const label = UI.settingFieldLabel(automation.name, field.key)
+  const label = field.label ?? field.key
   let valueText = ''
   let options = []
   let notAllowed = false
@@ -359,11 +364,11 @@ function buildSettingRow(bot, automation, field, rawValue) {
   } else if (field.type === 'enum') {
     options = [...(field.options ?? []), ...(field.extraPrefix ? [field.extraPrefix] : [])].map((opt) => ({
       value: opt,
-      label: UI.settingEnumLabel(opt),
-      description: UI.settingOptionDescription(automation.name, field.key, opt),
+      label: optionLabel(field, opt),
+      description: field.optionDescriptions?.[opt] ?? null,
     }))
     notAllowed = validateSettingValue(field, value) !== null
-    valueText = notAllowed ? String(value) : UI.settingEnumLabel(value)
+    valueText = notAllowed ? String(value) : optionLabel(field, value)
   } else if (field.type === 'number') {
     valueText = value === '' || value === null || value === undefined ? UI.settingEmptyValue : String(value)
   } else if (field.type === 'string') {
@@ -391,7 +396,7 @@ function buildSettingRow(bot, automation, field, rawValue) {
     group: field.group,
     type: field.type,
     label,
-    hint: UI.settingFieldHint(automation.name, field.key),
+    hint: field.hint ?? null,
     value,
     valueText,
     isDefault,
@@ -404,6 +409,7 @@ function buildSettingRow(bot, automation, field, rawValue) {
     itemPattern: field.itemPattern ?? null,
     keyPattern: field.keyPattern ?? null,
     extraPrefix: field.extraPrefix ?? null,
+    extraNameLabel: field.extraNameLabel ?? null,
     min: field.min ?? null,
   }
 }
@@ -569,6 +575,7 @@ export function openSettingModal(automationName, row, mode, mapEntry) {
     itemPattern: row.itemPattern ?? null,
     keyPattern: row.keyPattern ?? null,
     extraPrefix: row.extraPrefix ?? null,
+    extraNameLabel: row.extraNameLabel ?? null,
     notAllowedValue: row.notAllowed ? row.valueText : null,
     min: row.min ?? null,
     mapKey,
@@ -674,10 +681,10 @@ export function buildSettingModalSavePayload(modal, snapshot, bot, overrideValue
     if (field.keyPattern && !matchesFullPattern(field.keyPattern, trimmedKey)) {
       return { error: UI.settingPatternError(field.keyPattern) }
     }
-    const normalizedKey = normalizeMapKey(field, trimmedKey)
+    const normalizedKey = normalizeLogin(trimmedKey)
     const current = isPlainObject(auto.settings?.[field.key]) ? { ...auto.settings[field.key] } : {}
     const existingNormalized = new Set(
-      Object.keys(current).map((existing) => normalizeMapKey(field, existing)),
+      Object.keys(current).map((existing) => normalizeLogin(existing)),
     )
     if (existingNormalized.has(normalizedKey)) {
       return { error: UI.settingDuplicateError }
