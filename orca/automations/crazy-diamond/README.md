@@ -11,7 +11,7 @@ Like the stand Crazy Diamond, which restores what is broken, it fixes your broke
 - A precheck (no LLM) makes one GitHub GraphQL call on a schedule. It looks at the open PRs you authored in the configured repositories for four kinds of change: a new merge conflict, a CI failure not reported yet for the head commit, a new or edited comment, and (when `verifier_artifacts_dir` is set) a verifier artifact for the head commit with `blocking` findings or untriaged `suggestion` findings.
 - The Automation's agent wakes only when there is a change. It follows `skills/crazy-diamond/SKILL.md` and gives each change to the PR's worker, one worker per PR.
 - PRs stacked on each other are fixed from the bottom up. PRs that are not in one stack are fixed at the same time. See [Which PR starts](#which-pr-starts). At most `max_parallel_workers` workers (default 4) run at once. A change on a PR whose worker is running goes to that worker.
-- Workers push only to the PR's own head branch, or to your own open stacked PR's head branch when propagating a change upward, and never force-push. By default they draft replies, and you send them, but they put a thumbs-up on a person's comment that only agrees or thanks right away. `replies` in the config lets them post some replies as ordinary comments. They never submit, approve, or request changes on a review, never resolve a review thread, and never open, mark ready, merge, or close a PR.
+- Workers push only to the PR's own head branch, or to your own open stacked PR's head branch when propagating a change upward, and never force-push. By default they draft replies, and you send them or [approve them on the PR's item](#when-you-decided), but they put a thumbs-up on a person's comment that only agrees or thanks right away. `replies` in the config lets them post some replies as ordinary comments. They never submit, approve, or request changes on a review, never resolve a review thread, and never open, mark ready, merge, or close a PR.
 - A worker starts on the next precheck after a change, and only while no one holds the PR. A CI failure first waits until no check runs on the head any more, for 6 hours at most, so that one worker gets all failures. A worker that finds that someone else pushed to the PR stops instead of working on top of them, and the next worker does the open work on the new head. See [Keeping crazy-diamond off a PR](#keeping-crazy-diamond-off-a-pr).
 
 ## Actions
@@ -54,7 +54,7 @@ The reply has one line per finding: fixed, with the commit; not changed, with th
 
 | Value | What the worker does |
 |---|---|
-| `post` | Posts an ordinary comment: a reply in the review thread, or a conversation comment for anything else. Never a line comment or a submitted review. It then deletes the pending review its posts left, if every comment in it is one of its posts, and reads each posted comment back to check it. While you have a pending review on the PR, a thread reply would land in it, so the worker drafts it there instead and says so |
+| `post` | Posts an ordinary comment: a reply in the review thread, or a conversation comment for anything else. Never a line comment or a submitted review. While your pending review holds anything of yours, a thread reply cannot be posted beside it, so the worker drafts it there and says so |
 | `draft` | Drafts a thread reply in your pending review. A reply to a conversation comment or a review goes in the worker's report for you to post |
 | `react` | A thumbs-up reaction, no text |
 | `none` | Nothing |
@@ -82,7 +82,30 @@ replies:
       agree: none
 ```
 
-A posted reply ends with a hidden `<!-- crazy-diamond reply:<comment id> -->` mark, and the worker skips a post whose mark is already on the PR, so a retried worker does not post twice. Your own comments never wake a worker, so its posts do not either. The PR's Orca item lists the links of posted replies, and turns Needs you only for drafts and `needs_owner` comments.
+### When you decided
+
+A reply stays a draft while one of its findings waits for you. On the PR's item you get a question for each such finding, with the text that would be posted when you decide against a change. Once you have decided them all:
+
+- **You chose a change:** a worker makes it, and the reply follows the `fixed` value: `post` posts it, and `draft` leaves the draft for you to send.
+- **You chose no change:** the option says whether it posts the reply you were shown. Picking it posts the reply also when `wont_fix` is `draft`, because that value means "not before you have seen it". You are asked in the same way about a refusal the worker drafted on its own.
+- **You answered in your own words:** that never allows a post of a drafted refusal, whatever `wont_fix` is. The draft stays, and you are asked again.
+- **You wrote something more after picking an option:** it may take the pick back, so nothing is posted before that is clear.
+- **The text changed after you approved it:** you are asked again.
+
+With several findings in one comment, the reply is posted only when each of them may be. A `fixed: draft` beside a refusal you approved keeps the whole reply a draft, and with `fixed: none` nothing is written. The `replies` values of the moment of writing count, also for a reply that was drafted before you changed them.
+
+To post a reply that was drafted, crazy-diamond deletes its own draft first. It never deletes, changes, or sends anything you wrote: when your pending review has a comment or text of yours, or a draft you edited, everything stays where it is, and you are told. A draft you delete on GitHub is not written again, unless it is decided that its reply is posted.
+
+`state/crazy-diamond/replies.json` keeps the text of every reply, and the answer that allowed it to be posted. To see where each one is, or to try again what could not be written:
+
+```bash
+python3 scripts/crazy-diamond/replies.py --home . list --repo example-org/example-app --pr 42
+python3 scripts/crazy-diamond/replies.py --home . settle --repo example-org/example-app --pr 42
+```
+
+**Replies that were left.** When a decided reply is still not on GitHub 6 hours later, or a PR is merged or closed while a draft is left, the PR's item turns Needs you, once while the PR is open and once after. On a merged or closed PR nothing is posted unless you say so.
+
+Every reply, a draft too, ends with a hidden `<!-- crazy-diamond reply:<comment id> -->` mark, and a reply whose mark is already on the PR is not written again, so a retried worker does not post twice. Your own comments never wake a worker, so its posts do not either. The PR's Orca item lists the links of posted replies, and turns Needs you only for drafts and questions.
 
 ## Round limits
 
@@ -382,7 +405,7 @@ When none is left, or `exclude` matches the PR now, the PR leaves the queue, and
 
 ## What one call reads
 
-Each run is one GraphQL call that costs about 7 rate-limit points, so a run every minute uses about 420 of the 5000 points an hour. A PR that the search no longer returns costs one more small call on that run, to confirm whether it closed. A closed or merged PR is dropped from the state and wakes nobody.
+Each run is one GraphQL call that costs about 7 rate-limit points, so a run every minute uses about 420 of the 5000 points an hour. A PR that the search no longer returns costs one more small call on that run, to confirm whether it closed. A closed or merged PR is dropped from the state and wakes nobody, unless [a reply was left on it](#when-you-decided): the same call reads that, too. A decided reply that is still missing on an open PR costs one more small call, once.
 
 | What | Cap |
 |---|---|
@@ -402,7 +425,7 @@ Once the precheck runs by hand as [Configuration](#configuration) shows, enable 
 orca automations edit <id> --enabled
 ```
 
-`automation-precheck.sh` wakes the agent only when there is a change, when a worker slot frees up for a waiting PR, when a hold ran out, or when the precheck has newly stopped. The agent puts the stop reason once on an item linked to `state/crazy-diamond/stop.json`. While it stays stopped for the same reason, it does not wake the agent.
+`automation-precheck.sh` wakes the agent only when there is a change, when a worker slot frees up for a waiting PR, when a hold ran out, when a reply was left, or when the precheck has newly stopped. The agent puts the stop reason once on an item linked to `state/crazy-diamond/stop.json`. While it stays stopped for the same reason, it does not wake the agent.
 
 `--results-to none` keeps run results out of the bot's home and chat, so the agent's final message reaches no one and it ends every run with `NO_REPLY`. It writes to you only on Orca items, one per PR. It finds a case's item again with `orca bot item list --link <PR URL>` before it adds one, so a new run on the same case writes to the same item. A worker's result is a comment on the PR's item, which stays open as Waiting while the PR is open. When you have something to check or decide (drafted replies to send, a merge that needs a design call, a `notify` change, a stop), the item turns Needs you with a question and options. A run with nothing for you writes nothing.
 
@@ -428,7 +451,7 @@ The precheck writes one event per change. `workers` tells the agent how many wor
 }
 ```
 
-A hold that ran out is an event with `"kind": "hold_expired"`, `"action": "notify"`, no `pr`, and `"hold": {"repo", "target", "until", "held_at"}`. A round limit reached is an event with `"kind": "limit_reached"`, `"action": "notify"`, `pr`, and `"detail": {"bucket", "count", "limit", "head_sha", "blocked_kinds", "blocked_comments"?}`. A PR whose workers were lost 3 times in a row, or once at the round limit, is an event with `"kind": "worker_lost"`, `"action": "notify"`, `pr`, and `"detail": {"lost": [{"dispatch", "at", "why"}], "kinds"}`.
+A hold that ran out is an event with `"kind": "hold_expired"`, `"action": "notify"`, no `pr`, and `"hold": {"repo", "target", "until", "held_at"}`. A round limit reached is an event with `"kind": "limit_reached"`, `"action": "notify"`, `pr`, and `"detail": {"bucket", "count", "limit", "head_sha", "blocked_kinds", "blocked_comments"?}`. A PR whose workers were lost 3 times in a row, or once at the round limit, is an event with `"kind": "worker_lost"`, `"action": "notify"`, `pr`, and `"detail": {"lost": [{"dispatch", "at", "why"}], "kinds"}`. Replies that were left are an event with `"kind": "replies_left"`, `"action": "notify"`, a `pr` with only `key`, `repo`, `number`, and `url`, and `"detail": {"state", "replies": [{"note", "comment", "url", "step", "to_post"}]}`.
 
 When `<bot home>/bot.json` exists or `--agent` is passed, each event that starts a worker (one with `pr` and an `action` other than `notify`) also carries `worker_model` (`{"agent", "model", "effort", "source"}`) and `worker_start_args` (a list such as `["--agent", "claude", "--model", "...", "--effort", "..."]`). `hold_expired` and `notify` events omit them. `state.py next` emits the same two fields for the worker it starts without storing them in `workers.json`.
 
@@ -453,8 +476,10 @@ All in `state/crazy-diamond/`.
 | `verifier-questions.jsonl` | `state.py record-round` and `answer-question` | Append-only questions to the owner and their answers |
 | `verifier-triage.jsonl` | `state.py record-round`, `answer-question`, and `record-triage`; the precheck adds `not_triaged` entries | Append-only verifier finding dispositions; owner-approved `wontfix`, `false_positive`, and `follow_up` entries suppress matching blocking findings, and any entry but `not_triaged` stops a suggestion, in `precheck.py` |
 | `triage-reports.json` | the precheck and `state.py publish-triage` | Per PR, the commit the last report without a worker is on and a hash of the logs it was made from |
+| `replies.json` | `replies.py`, under `replies.lock` | Per PR and comment, the findings and text of the reply, your answers about them with the Orca event each came from, and what of it is on GitHub |
+| `reply-notices.json` | the precheck and `state.py route` | Which replies were looked up as left, and which of them you were told about |
 | `outlook.json` | the precheck; the commands of `state.py` that change one of the other files write it again | For [moody-blues](../moody-blues/README.md): when the precheck that last read GitHub for it began (`written_at`); per open PR its head commit, what crazy-diamond will still do on it by itself (`work`, or `null`), whether a failure of its running checks would start a worker (`ci`), and, only when it has no work yet, from when on it will have some (`work_from`); and per PR the findings somebody declined or asked you about (`decided`) |
-| `state.lock` | `state.py` and the precheck | A lock that serializes updates to `workers.json`, `holds.json`, `rounds.json`, `verifier-questions.jsonl`, `verifier-triage.jsonl`, `triage-reports.json`, and `outlook.json` |
+| `state.lock` | `state.py` and the precheck | A lock that serializes updates to `workers.json`, `holds.json`, `rounds.json`, `verifier-questions.jsonl`, `verifier-triage.jsonl`, `triage-reports.json`, `reply-notices.json`, and `outlook.json` |
 
 When a worker finishes, run `python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N> --run <run> --head-sha <ending head sha>` to record the outcome and free its slot. Leave out `--head-sha` only when the worker ended without a report: the next precheck then queues its PR again. To free a slot by hand and drop the record, leave out both.
 

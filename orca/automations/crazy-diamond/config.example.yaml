@@ -22,6 +22,7 @@ repositories:                   # Required. Watch your open PRs in these reposit
 #     include:                  # Count only comments whose body holds one of these texts
 #       - "<!-- example-ai-review -->"
 #     fixed: post               # post: an ordinary comment; draft: your pending review or the report
+#                               # (a won't-fix draft is posted once you approve it on the item)
 #     wont_fix: post            # react: a thumbs-up only; none: nothing
 #     needs_owner: draft        # An unset kind is draft, except agree: none for machine, react for human
 #     agree: none

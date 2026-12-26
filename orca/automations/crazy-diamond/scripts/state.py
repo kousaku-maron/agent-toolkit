@@ -70,8 +70,6 @@
     state.py [--home DIR] ack-stop                                the owner has been told about stop.json
     state.py [--home DIR] unreported-stop                         exit 0 when stop.json is not reported yet
     state.py [--home DIR] show
-    state.py reply '<comment replies JSON>' <kind>...             prints what to do with one reply covering
-                                                                  findings of these kinds
 """
 import datetime
 import json
@@ -84,6 +82,7 @@ import decline_grounds
 import follow_up_item
 import outlook
 import record_fields
+import reply_leftovers
 import standing_triage
 import verification_text
 import verifier_questions
@@ -144,6 +143,12 @@ def send(state, ev):
         del holds[hid]
         crazy_diamond.write_json(state.holds, {"holds": holds})
         return emit({"to": "owner", "event": ev})
+    if ev["kind"] == reply_leftovers.KIND:
+        notices = crazy_diamond.read_json(state.reply_notices, {})
+        untold = reply_leftovers.tell(notices, ev)
+        code = emit({"to": "owner", "event": untold} if untold else {"to": "none", "event": ev})
+        crazy_diamond.write_json(state.reply_notices, notices)  # last, so that a crash tells the owner twice, not never
+        return code
     if ev["action"] == crazy_diamond.NOTIFY:
         return emit({"to": "owner", "event": ev})
     workers = crazy_diamond.read_json(state.workers, {}) or {}
@@ -666,19 +671,6 @@ def show(home, state):
     return 0
 
 
-def reply(replies_json, kinds):
-    try:
-        replies = json.loads(replies_json)
-    except ValueError:
-        replies = None
-    unknown = [k for k in kinds if k not in crazy_diamond.REPLY_KINDS]
-    if not isinstance(replies, dict) or unknown or any(k not in replies for k in kinds):
-        return crazy_diamond.usage_exit(f"usage: state.py reply '<comment replies JSON>' <kind>...; "
-                                        f"kinds are {', '.join(crazy_diamond.REPLY_KINDS)}")
-    print(crazy_diamond.reply_for(replies, kinds))
-    return 0
-
-
 def load_config(home):
     try:
         return crazy_diamond.load_config(home)
@@ -692,8 +684,6 @@ def main(argv):
     if not rest:
         return crazy_diamond.usage_exit(USAGE)
     cmd, args = rest[0], rest[1:]
-    if cmd == "reply" and len(args) >= 2:
-        return reply(args[0], args[1:])
     if cmd == "next":
         agent, args = crazy_diamond.agent_arg(args)
         if not args:

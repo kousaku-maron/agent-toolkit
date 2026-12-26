@@ -12,12 +12,14 @@ Supports:
 The fixture holds "viewer" (login), "repos" (the repositories that exist), "prs" (search nodes in GraphQL
 shape), "omit" (PR keys the search leaves out), "issue_count", "states" ({"o/r#N": "OPEN"|"MERGED"|"CLOSED"}),
 "teams" ({"org/team": [member logins]}; a team not listed does not exist), and "fail" ({"exit", "stdout"?, "stderr"?}, returned for every call) or "fail_put" (the same, for PUT calls only). Each call is
-appended to the log.
+appended to the log. What replies.py reads and writes is in fake_reviews.py.
 """
 import json
 import os
 import re
 import sys
+
+import fake_reviews
 
 
 def main(argv):
@@ -45,6 +47,9 @@ def main(argv):
         sys.stdout.write(fail.get("stdout", ""))
         sys.stderr.write(fail.get("stderr", ""))
         return fail["exit"]
+
+    if fake_reviews.handles(argv, query):
+        return fake_reviews.main(argv, fields)
 
     if argv[:1] == ["api"] and "--method" in argv:
         m_idx = argv.index("--method")
@@ -89,6 +94,8 @@ def main(argv):
             number = re.search(rf"{alias}: repository\([^)]*\) {{ pullRequest\(number: (\d+)\)", query).group(1)
             state = fx.get("states", {}).get(f"{repo}#{number}")
             data[alias] = {"pullRequest": {"state": state} if state else None}
+            if state and re.search(rf"{alias}: [^\n]* reviews\(states: PENDING", query):
+                data[alias]["pullRequest"]["reviews"] = fake_reviews.pending_reviews()
             if not state:
                 errors.append({"type": "NOT_FOUND", "path": [alias, "pullRequest"], "message": "no such PR"})
     team_re = r'(\w+): organization\(login: "([^"]+)"\) \{ team\(slug: "([^"]+)"\) \{ members\(query: "([^"]+)"'

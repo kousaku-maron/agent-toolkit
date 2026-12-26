@@ -1152,6 +1152,36 @@ def graphql(query, variables=None, repo_aliases=None, missing_ok=False):
     return classify(p.returncode, p.stdout, p.stderr, repo_aliases, missing_ok)
 
 
+def reply_policies(replies, comments):
+    """{comment id: {reply kind: value}} for comments with id, author, and class. Checks the org/team overrides a human
+    author may belong to in one GraphQL call; a GitHub Bot is in no team."""
+    logins = {c["id"]: norm_login(c["author"]) for c in comments}
+    asks = sorted({(logins[c["id"]], team) for c in comments if c["class"] == HUMAN
+                   for team in replies.teams_to_check(logins[c["id"]])})
+    member = set()
+    if asks:
+        fields = "".join(f"\n  t{i}: organization(login: {json.dumps(team.split('/')[0])}) "
+                         f"{{ team(slug: {json.dumps(team.split('/')[1])}) {{ members(query: {json.dumps(login)}, "
+                         f"first: 100, membership: ALL) {{ nodes {{ login }} }} }} }}"
+                         for i, (login, team) in enumerate(asks))
+        try:
+            data = graphql(f"query {{{fields}\n}}", missing_ok=True)
+        except GhError as e:
+            if e.kind != "api":
+                raise
+            raise GhError("config", f"replies.overrides: cannot read team members "
+                                    f"(gh needs the read:org scope): {e.message}") from None
+        for i, (login, team) in enumerate(asks):
+            found = (data.get(f"t{i}") or {}).get("team")
+            if found is None:
+                raise GhError("config", f"replies.overrides.{team}: team not found or no access "
+                                        "(gh needs the read:org scope)")
+            if any(norm_login(m.get("login")) == login for m in nodes(found["members"])):
+                member.add((login, team))
+    return {c["id"]: replies.policy(c["class"], logins[c["id"]], {team for who, team in member if who == logins[c["id"]]})
+            for c in comments}
+
+
 # ---------------------------------------------------------------- state files
 
 FILE_NAMES = {
@@ -1167,6 +1197,8 @@ FILE_NAMES = {
     "verifier_questions": "verifier-questions.jsonl",
     "triage_reports": "triage-reports.json",
     "outlook": "outlook.json",
+    "replies": "replies.json",
+    "reply_notices": "reply-notices.json",
 }
 FILES = tuple(FILE_NAMES)
 
