@@ -110,10 +110,10 @@ When the owner answers on the item, run `python3 S/state.py answer <goal> merge`
 
 Run at most the config's `max_parallel_workers` workers at once. Bundles over the limit stay queued and start oldest first on a later run once a worker frees up. Do not create items for queued bundles.
 
-Repeat `python3 S/state.py next` until its exit code is 1 (both `precheck.py` and `state.py next` accept `--agent <agent>` to pick or override the agent). Each time it exits 0, start the bundle in its JSON output (`bundle`, `goal`, `mode`, `base`, `before`, `target` (the goal PR as gh last read it), `ticket`, `url`, `title`, `item` (the lead ticket's), `tickets` (each ticket's `url` and `item`), `run`, `pr`, `tasks` (each with its `ticket` and `goal`), and when resolved, `worker_model` and `worker_start_args`). `next` marks it running, so no bundle starts twice. A bundle with a `pr` already has an open PR: its worker adds `tasks` to that PR.
+Repeat `python3 S/state.py next` until its exit code is 1 (both `precheck.py` and `state.py next` accept `--agent <agent>` to pick or override the agent). Each time it exits 0, start the bundle in its JSON output (`bundle`, `goal`, `mode`, `base`, `before`, `target` (the goal PR as gh last read it), `ticket`, `url`, `title`, `item` (the lead ticket's), `tickets` (each ticket's `url` and `item`), `run`, `pr`, `tasks` (each with its `ticket` and `goal`), `fix_comments` (whether `done` will comment on the PR at the line of each fix), and when resolved, `worker_model` and `worker_start_args`). `next` marks it running, so no bundle starts twice. A bundle with a `pr` already has an open PR: its worker adds `tasks` to that PR.
 
 1. Find the lead ticket's item, or add it, by its link as in "Telling the owner".
-2. Hand the bundle to a worker with `orca orchestration worker-start <worker_start_args> --item <number> --spec-file <file> --json`, passing `worker_start_args` from `state.py next` (`--agent ... [--model ...] [--effort ...]`) instead of hardcoding `--agent`, `--model`, or `--effort`. When `worker_start_args` is omitted (only when `<bot home>/bot.json` is missing and `--agent` was not passed), pass `--agent <agent>` explicitly. Put the instructions in step 6 and the bundle's `tasks` in the spec file.
+2. Hand the bundle to a worker with `orca orchestration worker-start <worker_start_args> --item <number> --spec-file <file> --json`, passing `worker_start_args` from `state.py next` (`--agent ... [--model ...] [--effort ...]`) instead of hardcoding `--agent`, `--model`, or `--effort`. When `worker_start_args` is omitted (only when `<bot home>/bot.json` is missing and `--agent` was not passed), pass `--agent <agent>` explicitly. Put the instructions in step 6, the bundle's `tasks`, and its `fix_comments` in the spec file.
 3. Run `python3 S/state.py started <bundle> --item <number> --dispatch <dispatch id from the JSON output>`.
 
 ## 6. Worker instructions
@@ -136,14 +136,21 @@ Before changing code, check each task's goal: with `git blame` and `git log` on 
 
 Put a change of a different kind of risk (a schema change or migration, a data fix, a configuration change) in its own commit, apart from the code fix, and name that commit in the PR description.
 
-When the bundle has no `pr`, open one draft PR on `base` (the repository's default branch when `base` is null), with the before-and-after evidence of every task in it. When the bundle has a `pr` (an earlier run's PR, or the goal PR itself in `join_target` mode), do not open another: check out its branch (`gh pr checkout <pr>`), check that the PR is still open, pull its latest commits, add yours on top, and add the evidence of the new tasks to its description. Never force-push. Tasks handed over while you work go in the same PR.
+When the bundle has no `pr`, open one draft PR on `base` (the repository's default branch when `base` is null), with the before-and-after evidence of every task in it. When the bundle has a `pr` (an earlier run's PR, or the goal PR itself in `join_target` mode), do not open another: check out its branch (`gh pr checkout <pr>`), check that the PR is still open, pull its latest commits, add yours on top, and add the evidence of the new tasks to its description: read it, append to it, and keep every other sentence. Never force-push. Tasks handed over while you work go in the same PR.
 
 The PR description has a "Target PR" section: the goal PR's URL and each task's goal evidence. When the bundle has `before`, it starts with a line saying this PR must merge before each of those PRs.
+
+The description closes the issues the PR fixes, for a new PR and for one you add to, also when its base is not the default branch:
+
+- An issue belongs in the report's `handled` exactly when this PR fixes all of it. Give each of those issues, and no other, a `Closes #N` line of its own, outside code blocks (`Closes owner/repo#N` when the issue is in another repository than the PR). The ticket's body task gets no line.
+- An issue the PR fixes only in part gets `Part of #N` and no closing keyword (`Closes`, `Fixes`, `Resolves`). List it in neither `handled` nor `left`, and say in the report what remains: it opens again for a later worker, and stops when a second one does not finish it either.
+
+When the spec's `fix_comments` is true, give each issue in `handled` an entry in the report's `fixes`: the pushed commit (all 40 digits), the file's path from the repository's root, the line or lines that fix it, and why they do, in one sentence in the language of the PR. Do not comment on the PR yourself; `done` posts them.
 
 The report ends with this JSON, written to a file:
 
 ```json
-{"pr": "<PR URL, or null when no PR was opened>", "handled": ["<task id in the PR>"], "left": ["<task id not worked on, such as one that arrived too late>"], "retarget": {"<task id>": "<the PR that caused it, and how you found it>"}, "reason": "<why there is no PR, when there is none>"}
+{"pr": "<PR URL, or null when no PR was opened>", "handled": ["<task id the PR fixes completely>"], "left": ["<task id not worked on, such as one that arrived too late>"], "retarget": {"<task id>": "<the PR that caused it, and how you found it>"}, "fixes": {"<issue task id>": {"commit": "<40 digits>", "path": "<file>", "lines": "<12 or 12-20>", "reason": "<why this fixes it>"}}, "reason": "<why there is no PR, when there is none>"}
 ```
 
 ## 7. When a worker reports
@@ -151,6 +158,11 @@ The report ends with this JSON, written to a file:
 1. For each ticket of the bundle (`tickets`), append the work once to the end of its body (`append` with the bundle id in `bundle`), naming only that ticket's tasks. Give it one heading (`heading`), and under it (`text`) list the bundle's tasks in the PR (each issue's URL, or "the ticket body"), what was happening, how it was fixed, and the PR URL. If a task did not reproduce, say so and say what was tried. Name no other GitHub issue. Pass the before-and-after images and videos the worker saved as paths in `files`. The adapter uploads them to Notion and places them under the heading. Pass nothing but images and videos (the adapter refuses anything else). Refer to other pages with links, not tags such as `<page>` (the adapter refuses tags). Do not pass a file over 20 MiB; put a link to the image attached to the PR in `text` instead.
 2. Write in Japanese, as the owner, with no bot-style preamble. Do not change the original body. The adapter writes only to a ticket whose bundle has a running worker, and once per run of that bundle.
 3. Run `python3 S/state.py done <bundle> --report <file>`. With a PR (the report's, or the one an earlier run of the bundle opened), the `handled` tasks are in it and every other task of the run opens again; a task left out twice stops. Without one, the bundle and its tasks stop, but those in `left`. A task in `retarget` opens again with no goal; the next run's triage asks the owner for it.
+
+   It records the report first, then checks on GitHub that the PR closes the issues it fixes (`links`), and, when the config says so, comments on their fixes (`comments`). Exit codes `3` and `4` both mean the report is recorded: never start the work again.
+   - `3`: fix what stderr names, in the PR's description or in the report, and run the same `done` again. When the line is in the description and GitHub still does not link the issue after one more run, leave it and say so on the item. When the PR has merged already, do not run it again: put what stderr says on the item.
+   - `4`: GitHub could not be read, or a comment not posted. Run the same `done` again. If it still fails, say on the item that the link (or the comment) is not confirmed.
+   - `links.closes_on_merge` is `false`: say on the item that merging the PR into its present base does not close the issues. They close if the PR's base becomes the default branch before it merges; otherwise the owner closes them by hand.
 4. Put the worker's report on the lead ticket's item, and a short comment with the PR URL on the item of each other ticket of the bundle (`items` in `done`'s output; skip a ticket with no item). If the report leaves a question only the owner can answer, set the item to Needs you with that question and leave it open. Otherwise run `orca bot item comment <number> --text '<what was done, and the PR URL>'` and close the item as in "Telling the owner". A finished worker frees a slot, so do step 5 again.
 
 The precheck follows each PR: when it merges, its tasks are merged; when it closes without merging, its tasks stop and you are told in `events`.

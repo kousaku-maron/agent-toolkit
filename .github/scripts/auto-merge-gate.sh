@@ -33,8 +33,9 @@ LABEL="auto-merge"
 #   for every agent on the machine once merged, except Markdown and tests.
 # - write: the code and agent instructions that write to the team's Notion,
 #   GitHub, or Slack as the owner: the connector transport, each write
-#   adapter, the code the harvest-status-writes and crazy-diamond-dispatch
-#   models check, hierophant-green's post gate, and every bot skill.
+#   adapter, aerosmith's PR comments, the code the harvest-status-writes and
+#   crazy-diamond-dispatch models check, hierophant-green's post gate, and
+#   every bot skill.
 # - deploy: a merge to main deploys the relay (deploy-bot-network.yml), so what
 #   ends up on Cloudflare is decided by the merge. This group holds Dependabot's
 #   updates too. The workflow is in it because it runs with the Cloudflare
@@ -50,6 +51,7 @@ write	orca/lib/codex_connector/*
 write	orca/lib/notion_codex.py
 write	orca/automations/*/skills/*
 write	orca/automations/aerosmith/scripts/notion_codex_adapter.py
+write	orca/automations/aerosmith/scripts/pr_links.py
 write	orca/automations/harvest/scripts/notion_adapter.py
 write	orca/automations/harvest/scripts/precheck.py
 write	orca/automations/harvest/scripts/ledger.py

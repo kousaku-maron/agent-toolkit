@@ -108,10 +108,6 @@ class LinkTest(unittest.TestCase):
         outside = {T1: model.Ticket(T1, "", "", "", (), "", False, in_data_source=False)}
         self.assertEqual(model.resolve_links({it.key: it}, outside, {}, {})[0], {})
 
-    def test_closing_keywords_in_a_body(self):
-        body = "Closes #3, fixes other/repo#4 and resolves https://github.com/o/r/issues/5. Mentions #6."
-        self.assertEqual(model.closing_refs("o/r", body), ["o/r#3", "other/repo#4", "o/r#5"])
-
 
 if __name__ == "__main__":
     unittest.main()

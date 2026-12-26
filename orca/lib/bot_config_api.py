@@ -390,6 +390,7 @@ _AEROSMITH_FIELDS: tuple[SettingFieldSpec, ...] = (
         default=_aerosmith.DEFAULT_MAX_PARALLEL_WORKERS,
         min_value=1,
     ),
+    SettingFieldSpec(key="post_fix_comments", group="general", field_type="bool", default=False, quote_bool=False),
     SettingFieldSpec(key="notion.exclude_statuses", group="notion", field_type="string_list", default=(), quote_string=False),
     SettingFieldSpec(key="notion.url_properties", group="notion", field_type="string_list", default=()),
     SettingFieldSpec(key="notion.data_source_id", group="notion", field_type="string", default="", required=True),

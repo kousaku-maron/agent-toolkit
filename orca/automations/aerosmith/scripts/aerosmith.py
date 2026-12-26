@@ -120,6 +120,7 @@ class Config:
     repository: str
     state_dir: str
     max_parallel_workers: int
+    post_fix_comments: bool  # comment on a PR that got more fixes: the line of each issue's fix
     labels: tuple  # Label, in the configured order
     jev: Jev
     adapter: str
@@ -132,7 +133,7 @@ class Config:
 
 _KNOWN = {
     "": {"codex", "notion", "repository", "state_dir", "max_parallel_workers", "labels", "jev", "adapter", "merge",
-         "worker_models"},
+         "post_fix_comments", "worker_models"},
     "codex": {"home", "link_name", "workspace_name"},
     "notion": {"data_source_id", "title_property", "status_property", "assignee_property",
                "assignee_user_id", "exclude_statuses", "include", "exclude", "url_properties"},
@@ -256,6 +257,12 @@ def parse_config(data, home):
             return default
         return value
 
+    def flag(name, key):
+        value = text(name, key, required=False, default="false").lower()
+        if value not in ("true", "false"):
+            problems.append(f"{name + '.' if name else ''}{key}: must be true or false, not {value}")
+        return value == "true"
+
     def uuid(name, key):
         value = text(name, key)
         if value and not re.fullmatch(r"[0-9a-f]{32}", value.replace("-", "").lower()):
@@ -310,9 +317,6 @@ def parse_config(data, home):
                 problems.append(f"labels.{name}.action: {action} is not one of {', '.join(ACTIONS)}")
             labels.append(Label(name, description or "", action))
 
-    enabled = text("jev", "enabled", required=False, default="false").lower()
-    if enabled not in ("true", "false"):
-        problems.append(f"jev.enabled: must be true or false, not {enabled}")
     timeout = text("jev", "timeout_seconds", required=False, default=str(JEV_TIMEOUT_SECONDS))
     if not timeout.isdigit() or int(timeout) < 1:
         problems.append(f"jev.timeout_seconds: must be a whole number of 1 or more, not {timeout}")
@@ -321,7 +325,7 @@ def parse_config(data, home):
     u = urllib.parse.urlparse(jev_url)
     if not (u.scheme == "https" or (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost"))):
         problems.append(f"jev.url: must be https (the API key goes with it), not {jev_url}")
-    jev = Jev(enabled=enabled == "true",
+    jev = Jev(enabled=flag("jev", "enabled"),
               api_key_file=os.path.expanduser(text("jev", "api_key_file", required=False, default=JEV_KEY_FILE)),
               url=jev_url,
               model=text("jev", "model", required=False, default=JEV_MODEL),
@@ -350,6 +354,7 @@ def parse_config(data, home):
         repository=text("", "repository"),
         state_dir=os.path.join(home, text("", "state_dir", required=False, default=DEFAULT_STATE_DIR)),
         max_parallel_workers=int(max_workers),
+        post_fix_comments=flag("", "post_fix_comments"),
         labels=tuple(labels),
         jev=jev,
         adapter=text("", "adapter", required=False),
@@ -716,8 +721,8 @@ class GhError(Exception):
     pass
 
 
-def gh_json(args):
-    """Runs `gh <args>` (which must ask for --json) and returns its JSON, or raises GhError."""
+def run_gh(args):
+    """What `gh <args>` prints, or raises GhError."""
     try:
         p = subprocess.run(["gh"] + list(args), capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -725,22 +730,20 @@ def gh_json(args):
     if p.returncode != 0:
         detail = (p.stderr or p.stdout or "").strip().splitlines()
         raise GhError(f"gh {' '.join(args[:2])} exited {p.returncode}: {detail[-1] if detail else 'no output'}")
+    return p.stdout
+
+
+def gh_json(args):
+    """The JSON `gh <args>` prints (with --json, or from its api command), or raises GhError."""
     try:
-        return json.loads(p.stdout)
+        return json.loads(run_gh(args))
     except ValueError:
         raise GhError(f"gh {' '.join(args[:2])} printed no JSON") from None
 
 
 def gh_lines(args):
-    """Runs `gh <args>` (which prints one value per line, as with --jq) and returns the lines, or raises GhError."""
-    try:
-        p = subprocess.run(["gh"] + list(args), capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise GhError(f"cannot run gh: {e}") from None
-    if p.returncode != 0:
-        detail = (p.stderr or p.stdout or "").strip().splitlines()
-        raise GhError(f"gh {' '.join(args[:2])} exited {p.returncode}: {detail[-1] if detail else 'no output'}")
-    return [line.strip() for line in p.stdout.splitlines() if line.strip()]
+    """The non-empty lines `gh <args>` prints (as with --jq), stripped, or raises GhError."""
+    return [line.strip() for line in run_gh(args).splitlines() if line.strip()]
 
 
 def pr_url(repository, number):

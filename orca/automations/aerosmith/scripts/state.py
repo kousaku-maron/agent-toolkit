@@ -17,7 +17,13 @@
     state.py [--home DIR] next [--agent ID]              starts the oldest queued bundle if a slot is free
     state.py [--home DIR] started <bundle> --item N --dispatch D   records the worker of a bundle `next` started
     state.py [--home DIR] done <bundle> --report FILE    the worker's report: {"pr", "handled", "left", "reason",
-                                                         "retarget": {task: why its goal is wrong}}
+                                                         "retarget": {task: why its goal is wrong},
+                                                         "fixes": {task: {"commit", "path", "lines", "reason"}}}.
+                                                         Records it, then checks that the PR closes the issues it
+                                                         fixes, and comments on their fixes when the config says
+                                                         so. Exit 3: recorded, and what stderr names must be fixed;
+                                                         4: recorded, but GitHub did not answer. After either, run
+                                                         it again with the same report, or a corrected one
     state.py [--home DIR] stop <bundle> <reason>         stops a bundle and its tasks
     state.py [--home DIR] release                        deletes processing.json
     state.py [--home DIR] ack-stop                       the owner has been told about stop.json
@@ -29,8 +35,12 @@ import os
 import sys
 
 import aerosmith
+import pr_links
 
 USAGE = __doc__.split("\n\n", 1)[1]
+# What a report makes of a task of its run is IN_PR, OPEN (for a later bundle), STOPPED, or RETARGET (open, no goal).
+RETARGET = "retarget"
+MUST_FIX, TRY_AGAIN = 3, 4  # the exit codes of a `done` that recorded the report and is not finished
 
 
 def emit(data):
@@ -249,7 +259,8 @@ def bundle_view(ledger, bid):
 
 
 def next_bundle(home, state, agent=None):
-    """Marks the oldest queued bundle running and prints it; exit 1 when none is queued or no slot is free."""
+    """Marks the oldest queued bundle running and prints it; exit 1 when none is queued or no slot is free.
+    fix_comments says whether `done` will comment on the fixes, which the worker then reports."""
     cfg = aerosmith.load_config(home)
     worker_launch = aerosmith.resolve_worker_launch(cfg, home, agent=agent)
     ledger = aerosmith.read_ledger(state)  # after the resolve: agy takes seconds, and others write meanwhile
@@ -263,7 +274,8 @@ def next_bundle(home, state, agent=None):
     bid, b = queued[0]
     b.update(state=aerosmith.RUNNING, dispatch=None, started_at=aerosmith.now_iso())
     aerosmith.write_json(state.ledger, ledger)
-    return emit(dict(bundle_view(ledger, bid), **worker_launch))
+    return emit(dict(bundle_view(ledger, bid), fix_comments=cfg.post_fix_comments and bool(b["pr"]),
+                     **worker_launch))
 
 
 def next_cmd(home, state, args):
@@ -284,6 +296,7 @@ def started(state, ledger, args):
 
 
 def read_report(path):
+    """The worker's report with every key, or raises SystemExit."""
     try:
         with open(path, encoding="utf-8") as f:
             report = json.load(f)
@@ -291,52 +304,169 @@ def read_report(path):
         raise SystemExit(fail(f"cannot read the report {path}: {e}")) from None
     if not isinstance(report, dict):
         raise SystemExit(fail("the report must be a JSON object"))
-    return report
-
-
-def done(state, ledger, args):
-    """With a PR (the report's, or the one an earlier run of the bundle opened): the handled tasks are in it, and
-    every other task of the run is open again for a later bundle, but one left out MAX_ATTEMPTS times, which
-    stops. Without one: the bundle stopped, and its tasks with it, but those the report lists as left. A task in
-    the report's retarget opens again with no goal, for the owner to name one."""
-    if len(args) != 3 or args[1] != "--report":
-        return aerosmith.usage_exit(USAGE)
-    bid = args[0]
-    b = bundle_of(ledger, bid, aerosmith.RUNNING)
-    report = read_report(args[2])
-    handled, left = set(report.get("handled") or []), set(report.get("left") or [])
-    retarget = report.get("retarget") or {}
+    pr = report.get("pr") or None
+    if pr is not None and not (isinstance(pr, str) and pr_links.PR_URL.match(pr)):
+        raise SystemExit(fail(f"the report's pr must be the PR's URL or null, not {pr!r}"))
+    handled, left = report.get("handled") or [], report.get("left") or []
+    if not all(isinstance(ids, list) and all(isinstance(t, str) for t in ids) for ids in (handled, left)):
+        raise SystemExit(fail("the report's handled and left must be lists of task ids"))
+    retarget, fixes = report.get("retarget") or {}, report.get("fixes") or {}
     if not isinstance(retarget, dict):
-        return fail("the report's retarget must map a task id to why its goal is wrong")
-    pr = report.get("pr") or (b.get("pr") or {}).get("url")
-    reason = report.get("reason") or "the worker opened no PR"
-    kept = []
-    for tid in b["tasks"]:
-        task = ledger["tasks"][tid]
-        if task["state"] not in (aerosmith.BUNDLED, aerosmith.IN_PR):
-            continue
-        if tid in retarget and task["state"] == aerosmith.BUNDLED and task["kind"] == aerosmith.ISSUE:
-            task.update(state=aerosmith.OPEN, bundle=None, goal=None, retarget=str(retarget[tid]) or "goal is wrong")
-        elif pr and (tid in handled or task["state"] == aerosmith.IN_PR):
-            task["state"] = aerosmith.IN_PR
-            kept.append(tid)
-        elif tid in left or (pr and task.get("attempts", 0) < aerosmith.MAX_ATTEMPTS):
-            task.update(state=aerosmith.OPEN, bundle=None)
-        else:
-            task.update(state=aerosmith.STOPPED, reason=reason if not pr else
-                        f"the worker left it out of the PR {task.get('attempts', 0)} times")
-            kept.append(tid)
-    b["tasks"] = kept
+        raise SystemExit(fail("the report's retarget must map a task id to why its goal is wrong"))
+    if not isinstance(fixes, dict):
+        raise SystemExit(fail("the report's fixes must map a task id to its commit, path, lines, and reason"))
+    return {"pr": pr, "handled": set(handled), "left": set(left), "retarget": retarget, "fixes": fixes,
+            "reason": report.get("reason") or "the worker opened no PR"}
+
+
+def outcome_of(tid, kind, attempts, report, pr):
+    """What the report makes of a task of its run. With a PR, a task the report leaves out opens
+    again, but one left out MAX_ATTEMPTS times stops; without one, all but those in left stop."""
+    if tid in report["retarget"] and kind == aerosmith.ISSUE:
+        return RETARGET
+    if pr and tid in report["handled"]:
+        return aerosmith.IN_PR
+    if tid in report["left"] or (pr and attempts < aerosmith.MAX_ATTEMPTS):
+        return aerosmith.OPEN
+    return aerosmith.STOPPED
+
+
+def apply_outcome(task, tid, outcome, bid, attempts, report, pr):
+    if outcome == aerosmith.IN_PR:
+        task.update(state=aerosmith.IN_PR, bundle=bid, reason=None)
+    elif outcome == aerosmith.OPEN:
+        task.update(state=aerosmith.OPEN, bundle=None, reason=None)
+    elif outcome == RETARGET:
+        task.update(state=aerosmith.OPEN, bundle=None, reason=None, goal=None,
+                    retarget=str(report["retarget"][tid]) or "goal is wrong")
+    else:
+        task.update(state=aerosmith.STOPPED, bundle=bid, reason=report["reason"] if not pr else
+                    f"the worker left it out of the PR {attempts} times")
+
+
+def as_left(b, bid, task, outcome):
+    """Whether the bundle and the task are still as `done` left them with that outcome. A task sent back for a goal
+    never counts: its goal is gone, and only `target` names one."""
+    done_state = aerosmith.PR_OPEN if b["reported"]["pr"] else aerosmith.BUNDLE_STOPPED
+    return b["state"] == done_state and (task["state"], task["bundle"]) == {
+        aerosmith.IN_PR: (aerosmith.IN_PR, bid), aerosmith.OPEN: (aerosmith.OPEN, None),
+        aerosmith.STOPPED: (aerosmith.STOPPED, bid)}.get(outcome)
+
+
+def first_report(b, tasks, report):
+    """Frees the running bundle's slot and starts the record of its run's report. `added`: the PR was there before
+    the run. `attempts`: the run's tasks, with the count each had, which a later bundle raises."""
+    had = (b["pr"] or {}).get("url")
+    pr = report["pr"] or had
+    b["reported"] = {"run": b["run"], "pr": pr, "outcomes": {},
+                     "added": bool(had) and aerosmith.pr_number(had) == aerosmith.pr_number(pr),
+                     "attempts": {t: tasks[t]["attempts"] for t in b["tasks"]
+                                  if tasks[t]["state"] == aerosmith.BUNDLED}}
     if pr:
-        b.update(state=aerosmith.PR_OPEN, pr=dict(b.get("pr") or {}, url=pr, state=(b.get("pr") or {}).get("state")),
+        b.update(state=aerosmith.PR_OPEN, pr=dict(b["pr"] or {}, url=pr, state=(b["pr"] or {}).get("state")),
                  dispatch=None)
     else:
-        b.update(state=aerosmith.BUNDLE_STOPPED, reason=reason, dispatch=None)
-    aerosmith.write_json(state.ledger, ledger)
-    return emit({"bundle": bid, "state": b["state"], "item": ledger["tickets"][aerosmith.lead_ticket(b)].get("item"),
-                 "items": {t: ledger["tickets"][t].get("item") for t in b["tickets"]},
-                 "tasks": {t: ledger["tasks"][t]["state"] for t in sorted(handled | left | set(kept) | set(retarget))
-                           if t in ledger["tasks"]}})
+        b.update(state=aerosmith.BUNDLE_STOPPED, reason=report["reason"], dispatch=None)
+
+
+def record_report(ledger, bid, report):
+    """Applies the report to the bundle and the tasks of its run; returns whether that changed the ledger.
+
+    The same report again changes nothing. A corrected one changes only the tasks whose outcome differs, and is
+    refused as a whole when one of them has moved on."""
+    b, tasks = bundle_of(ledger, bid), ledger["tasks"]
+    first = b["state"] == aerosmith.RUNNING
+    if first:
+        first_report(b, tasks, report)
+    elif (b.get("reported") or {}).get("run") != b["run"]:
+        raise SystemExit(fail(f"{bid} is {b['state']}, not {aerosmith.RUNNING}"))
+    reported = b["reported"]
+    pr = report["pr"] or (b["pr"] or {}).get("url")
+    if pr != reported["pr"]:
+        raise SystemExit(fail(f"the report of {bid} is recorded with {reported['pr'] or 'no PR'}, not {pr or 'no PR'}"))
+    outcomes = {t: outcome_of(t, tasks[t]["kind"], n, report, pr) for t, n in reported["attempts"].items()}
+    before = reported["outcomes"]
+    changed = [t for t, outcome in outcomes.items() if before.get(t) != outcome]
+    moved = [t for t in changed if t in before and not as_left(b, bid, tasks[t], before[t])]
+    if moved:
+        raise SystemExit(fail(f"{', '.join(moved)} moved on since the report of {bid} was recorded, so this one "
+                              "changes nothing (state.py show)"))
+    if not first and not changed:
+        return False
+    for t in changed:
+        apply_outcome(tasks[t], t, outcomes[t], bid, reported["attempts"][t], report, pr)
+    b["tasks"] = [t for t in dict.fromkeys(b["tasks"] + changed)
+                  if outcomes.get(t) in (aerosmith.IN_PR, aerosmith.STOPPED)
+                  or t not in outcomes and tasks[t]["state"] == aerosmith.IN_PR]
+    reported["outcomes"] = outcomes
+    return True
+
+
+def check_links(ledger, b):
+    """(the PR as gh reads it, or None; `links` of done's output). Checks the issues of earlier runs too."""
+    tasks, reported = ledger["tasks"], b["reported"]
+    inside = {t: tasks[t]["ref"] for t in b["tasks"] if tasks[t]["kind"] == aerosmith.ISSUE
+              and tasks[t]["state"] in (aerosmith.IN_PR, aerosmith.MERGED)}
+    outside = {t: tasks[t]["ref"] for t, outcome in reported["outcomes"].items()
+               if tasks[t]["kind"] == aerosmith.ISSUE and outcome != aerosmith.IN_PR}
+    if not reported["pr"] or not (inside or outside):
+        return None, pr_links.links(pr_links.NONE)
+    try:
+        pr = pr_links.read_pr(reported["pr"])
+    except aerosmith.GhError as e:
+        return None, pr_links.links(pr_links.UNREAD, error=str(e))
+    return pr, pr_links.check(pr, inside, outside)
+
+
+def comment_fixes(home, ledger, b, pr, report):
+    """With post_fix_comments, one comment per issue this run fixed in a PR that was there before it, once the PR is
+    linked to the issue."""
+    reported = b["reported"]
+    fixes = {t: (ledger["tasks"][t]["ref"], report["fixes"].get(t)) for t, outcome in reported["outcomes"].items()
+             if outcome == aerosmith.IN_PR and pr and t in pr.closes}
+    if not reported["added"] or not fixes:
+        return {}
+    try:
+        wanted = aerosmith.load_config(home).post_fix_comments
+    except aerosmith.ConfigError as e:
+        return {t: {"status": pr_links.FAILED, "error": f"cannot tell whether to comment: {e}"} for t in fixes}
+    return pr_links.post_fixes(pr, fixes) if wanted else {}
+
+
+def finish(bid, pr, links, comments):
+    """Says on stderr what is left to do; returns the exit code."""
+    def of(status):
+        return [f"The comment for {t}: {c['error']}" for t, c in comments.items() if c["status"] == status]
+
+    must_fix = (pr_links.advice(pr, links) if links["status"] == pr_links.MISMATCH else []) + of(pr_links.INVALID)
+    try_again = ([f"cannot read the PR's links: {links['error']}"] if links["status"] == pr_links.UNREAD else []
+                 ) + of(pr_links.FAILED)
+    if not must_fix and not try_again:
+        return 0
+    todo = ("Run the same done again:" if not must_fix else "Its PR has merged:" if pr and pr.merged
+            else "Fix this, then run the same done again:")
+    print("\n".join([f"The report of {bid} is recorded; do not start its work again. {todo}"] + must_fix + try_again),
+          file=sys.stderr)
+    return MUST_FIX if must_fix else TRY_AGAIN
+
+
+def done(home, state, ledger, args):
+    """Records the report, then checks the PR's links on GitHub, then comments. The record is written first, so
+    neither GitHub nor a broken config holds a bundle's slot."""
+    if len(args) != 3 or args[1] != "--report":
+        return aerosmith.usage_exit(USAGE)
+    bid, report = args[0], read_report(args[2])
+    if record_report(ledger, bid, report):
+        aerosmith.write_json(state.ledger, ledger)
+    b = ledger["bundles"][bid]
+    pr, links = check_links(ledger, b)
+    comments = comment_fixes(home, ledger, b, pr, report)
+    named = report["handled"] | report["left"] | set(b["tasks"]) | set(b["reported"]["outcomes"])
+    emit({"bundle": bid, "state": b["state"], "item": ledger["tickets"][aerosmith.lead_ticket(b)].get("item"),
+          "items": {t: ledger["tickets"][t].get("item") for t in b["tickets"]},
+          "tasks": {t: ledger["tasks"][t]["state"] for t in sorted(named) if t in ledger["tasks"]},
+          "links": links, "comments": comments})
+    return finish(bid, pr, links, comments)
 
 
 def stop(state, ledger, args):
@@ -390,7 +520,7 @@ def main(argv):
                 "stop-task": lambda: stop_task(state, ledger, args),
                 "reopen-task": lambda: reopen_task(state, ledger, args),
                 "started": lambda: started(state, ledger, args),
-                "done": lambda: done(state, ledger, args),
+                "done": lambda: done(home, state, ledger, args),
                 "stop": lambda: stop(state, ledger, args)}
     if cmd not in commands:
         return aerosmith.usage_exit(USAGE)

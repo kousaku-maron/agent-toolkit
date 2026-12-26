@@ -12,6 +12,7 @@ Notion のカンバンで自分に割り当てられたチケットの作業を�
 - やることがあるときだけ Automation のエージェントが起き、`skills/aerosmith/SKILL.md` に従う。タスクごとにラベルを1つと、目的（その原因になった PR。[目的](#目的)）を付け、同じ目的の開いたタスクを作業束にまとめ、作業束ごとに worker が1つの PR で片付ける。再現、修正、前後の記録は、タスクのラベルどおりに進める。
 - 作業束の worker は同時に `max_parallel_workers` 個（既定 2）まで動かす。worker ごとに `/capture` がブラウザを立ち上げるので、マシンが重くならないように抑える。あふれた作業束は待ちになり、worker が空いたら古い順に始める。
 - worker は作業束ごとに draft PR を1つ開く。開いている PR に足すときは、そのブランチに commit を積み、PR の説明に足す。マージも force-push もせず、チケットのステータスも変えない。
+- PR の説明には、その PR で全部直した issue ごとに `Closes #N` を書く。PR が既定の枝に入ると、その issue が閉じる。worker が報告すると `state.py done` が GitHub で紐づきを確かめ、足りない行はエージェントが足す。
 - Orca の item は、作業束を始めるチケット、オーナーに聞くことがあるチケット、precheck の停止にだけ作る。たとえば、タスクの目的を決められないとき、目的の PR がマージされずに閉じたとき、ほかの人の PR か、設定が聞くように言う PR に足す前に聞く。オーナーにはタスクの分類を聞かない。
 - worker が片付けた作業束ごとに、その作業束のタスクを持つチケットそれぞれの本文の最後に見出しを1つ足し、その作業束のタスク、前後の画像や動画、PR のリンクを書く。元の本文は変えない。
 
@@ -100,7 +101,7 @@ API キーは `jev.api_key_file`（既定 `~/.config/typesafe/api-key`）に置�
 
 - Python 3（標準ライブラリだけを使う）
 - Codex CLI。ボットが使う `CODEX_HOME` でログインし、Notion を連携しておく。
-- Orca の CLI（`orca`）と、オーナーでログインした GitHub の CLI（`gh`）。precheck が `gh` で issue とそのコメント・タイムライン、PR、枝を読む。作者が `gh` のユーザーの PR をオーナーの PR とみなす。
+- Orca の CLI（`orca`）と、オーナーでログインした GitHub の CLI（`gh`）。precheck が `gh` で issue とそのコメント・タイムライン、PR、枝を読む。作者が `gh` のユーザーの PR をオーナーの PR とみなす。worker はオーナーの名前で push し、PR を開き、その説明を書き換える。`post_fix_comments` を有効にすると、`state.py done` がオーナーの名前で PR にコメントする。
 - チケットのデータベースに「最終更新日時」（`last_edited_time` 型）の列。どのビューでも非表示でよい。ないと precheck は終了コード 16 で止まり、エージェントが1回だけ、列を足すようオーナーに頼む。
 
 ## インストール
@@ -167,6 +168,7 @@ python3 scripts/aerosmith/precheck.py --home .
 | 設定 | 既定 | 意味 |
 |---|---|---|
 | `merge.draft`、`merge.review`、`merge.approved` | `auto`、`ask`、`ask` | 新しいタスクを、目的の開いた作業束か開いている目的の PR にそのまま入れる（`auto`）か、オーナーの答えのあとに入れる（`ask`）か。PR の状態ごとに決める（[開いている PR への合流](#開いている-pr-への合流)） |
+| `post_fix_comments` | `false` | すでに開いていた PR に作業束が足したとき、直した issue ごとに1回、直した行へのリンクと理由を PR にコメントする。PR を新しく開いた回には付けない |
 | `max_parallel_workers` | 2 | 同時に動かす作業束の worker の数。上限に達している間は、作業束は待ちになり、worker が終わったら次の回に古い順に始める。`pending.json` の `workers` に、動いている数、待っている数、今始められる数が出る |
 | `notion.url_properties` | なし | 本文のほかに、issue の URL を読むプロパティ |
 | `notion.include` | なし | プロパティ名ごとの値の一覧。書いたプロパティすべてで、一覧のどれかの値を持つチケットだけを拾う |

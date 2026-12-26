@@ -150,6 +150,7 @@ export const UI = {
         'merge.draft': '統合: Draft PR',
         'merge.review': '統合: レビュー中 PR',
         'merge.approved': '統合: 承認済み PR',
+        post_fix_comments: '既存 PR に修正箇所をコメント',
         'jev.enabled': 'Jev ラベル判定',
         'jev.timeout_seconds': 'Jev タイムアウト (秒)',
         'jev.api_key_file': 'Jev API キーファイル',
