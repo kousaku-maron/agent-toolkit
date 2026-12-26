@@ -6,9 +6,9 @@ a ticket has any number of items. Item keys compare without case (link_index), a
 import dataclasses
 import datetime
 import hashlib
-import re
 
 import harvest
+from closing_refs import closing_refs  # harvest puts orca/lib on sys.path
 
 DRAFT, OPEN, CLOSED, LANDED, UNKNOWN = "draft", "open", "closed", "landed", "unknown"  # pr_state
 OWNER, AI, URL = "owner", "ai", "url"  # Link.by
@@ -16,11 +16,6 @@ OWNER, AI, URL = "owner", "ai", "url"  # Link.by
 # the item; the adapter's find_by_url found the item's URL in the ticket; the issue is closed by a PR
 # linked to the ticket; the PR closes an issue linked to the ticket.
 ROUTES = ("item_body", "ticket", "find", "closing_pr", "closed_issue")
-
-CLOSING_REF = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+"
-    r"(?:https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)|([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#(\d+))",
-    re.I)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -114,15 +109,6 @@ def _nodes(value):
 
 def _ref_key(node):
     return harvest.item_key(node["repository"]["nameWithOwner"], node["number"])
-
-
-def closing_refs(repo, body):
-    """Issue keys a PR body says it closes (Closes #12, Fixes owner/repo#3, Resolves <issue URL>)."""
-    out = []
-    for url_repo, url_n, ref_repo, ref_n in CLOSING_REF.findall(body or ""):
-        out.append(harvest.item_key(url_repo, int(url_n)) if url_repo else
-                   harvest.item_key(ref_repo or repo, int(ref_n)))
-    return out
 
 
 def parse_item(node, ticket_ids, in_scope):
