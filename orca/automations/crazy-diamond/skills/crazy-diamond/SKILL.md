@@ -114,7 +114,14 @@ An event's `kind` and `action` together choose its instructions. `fix` and `tria
 
 **`fix` on a `ci_failed` event**: if the event's `detail.sha` is not `head_sha`, or the checks it names no longer fail on `head_sha`, change nothing and report that. Otherwise follow "Comparing a failed check with earlier runs". When it lets you fix the cause, fix it, run the related checks, and push. If you pushed a commit, follow "Propagating to stacked PRs".
 
-**`triage_fix` on a `comment` event**: skip a comment that is already resolved or already has a reply after it, and report which you skipped. Sort each finding in each other comment into "act" (bugs, typos, missing tests, rule mismatches: small and easy to revert) or "wait" (direction, design, scope, or anything ambiguous). Fix the "act" findings and push. Then reply as "Replies" says. If you pushed a commit, then follow "Propagating to stacked PRs".
+**`triage_fix` on a `comment` event**: skip a comment that is already resolved or already has a reply after it, and report which you skipped. Take each finding in each other comment through these steps, in this order:
+
+1. Sort it into "act" (bugs, typos, missing tests, rule mismatches: small and easy to revert) or "wait" (direction, design, scope, or anything ambiguous). Sort it as if no "you need not fix it" were written there.
+2. Fix every "act" finding. A permission not to fix it never changes that: a typo with "need not fix" is fixed, and a missing test with "another PR is fine" is fixed.
+3. Give a "wait" finding about a bug that harms users or data the kind `needs_owner`, whatever permission it has.
+4. Only for the other "wait" findings, look for a permission, as "When the person allows leaving it" says.
+
+Push the fixes. Then reply as "Replies" says. When `replies.py list` shows a `wont_fix_allowed` finding in the thread of a new comment and its reply is not posted yet, take that finding through these steps again too, and write about it again with its `id`. If you pushed a commit, then follow "Propagating to stacked PRs".
 
 **`triage_fix` on a `verifier` event**: if the event's `detail.sha` is not the commit the PR's head branch is at now (`head_sha`, or your own last push when the event reached you while you were working), change nothing and report that. Otherwise read `<bot home>/<detail.artifact>` and every finding in `detail.blocking` and `detail.suggestions` (`fingerprint`, `file`, `line`, `summary`, `failure_path`). Ignore the artifact's other findings; they are already triaged. Then run `python3 <bot home>/scripts/crazy-diamond/state.py --home <bot home> list-questions --repo <repo> --pr <number>`. Use what it prints:
 
@@ -317,7 +324,8 @@ A comment can hold several findings. Give each finding one kind:
 |---|---|
 | `fixed` | You fixed what it asked |
 | `wont_fix` | You decided not to change anything, and why |
-| `needs_owner` | It needs the owner's decision (every "wait" finding) |
+| `wont_fix_allowed` | As `wont_fix`, for a "wait" finding that the person who raised it allows you to leave. Only when "When the person allows leaving it" below says so |
+| `needs_owner` | It needs the owner's decision (every other "wait" finding) |
 | `agree` | It only agrees or thanks (LGTM, thanks) |
 
 After your push landed, save the findings to a file and run this once. It is the only way a reply gets to GitHub:
@@ -349,6 +357,46 @@ The command decides by the comment's `replies` setting and the owner's answers w
 - `text`: GitHub has no drafts for a conversation comment, so put its text in your report.
 - `not_written`: nothing is on GitHub. Its text is saved.
 
+### When the person allows leaving it
+
+This is only for a "wait" finding, and not for one about a bug that harms users or data. Use `wont_fix_allowed` only when every line below is a yes. After one no, or any doubt, answer as if there were no permission: `needs_owner` or `wont_fix`.
+
+- The person who raised the finding wrote the permission, in the same thread. Somebody else's words do not count, and a line that starts with `>` does not either.
+- It is about this finding. When there are several, it is clear which one it means.
+- It says clearly that this PR need not fix it. "Not urgent", "minor", or "does not block the merge" alone does not say that.
+- It has no condition ("if ...", "unless ...").
+- They did not take it back later.
+
+The permission only spares the question to the owner. It is never the reason: write in `text` why the code stays as it is.
+
+| What they wrote | What it is |
+|---|---|
+| A typo, and "直さなくてもいいです" | `fixed` |
+| A missing test, and "別PRでいいです" | `fixed` |
+| Splitting a large file, and "このPRでなく後続の別PRで大丈夫です" | `wont_fix_allowed`, with an item |
+| A matter of taste in the design, and "好みなので、このままでも OK です" | `wont_fix_allowed` |
+| "[nits] 名前を変えませんか？" | No permission |
+| "マージを止めるほどではないです" | No permission |
+| "性能に問題がなければ、このままで" | No permission: it has a condition |
+| "どちらでもいいですが、個人的には直したいです" | No permission: they want the change |
+
+1. Print the thread, and read all of it before you decide: `python3 <bot home>/scripts/crazy-diamond/replies.py --home <bot home> thread --repo <repo> --pr <number> --comment <the comment's id> [--thread <its thread_id>]`.
+2. When the permission sends the work to another PR or a later time, an open Orca item must hold that work before you run `write`. Add one: `orca bot item add --title '<what to do, in the words of someone who uses the product>' --description '<what is left, the PR's URL, and the comment's URL>' --done-means '<how it is once done>'`. Or name the comment's URL on an open item that covers the work already, with `orca bot item comment`. Do not `--link` the PR to it. When you cannot do either, leave `follow_up` out and say so in your report.
+3. Give the finding `allowed`:
+
+```json
+{"kind": "wont_fix_allowed", "text": "Leaving the call as it is. The other three callers have the same form.",
+ "allowed": {
+   "sorted": "wait",
+   "why_not_act": "Both forms behave the same, so it is a choice of style.",
+   "quote": "<the permission, copied as it is, in whole sentences with any condition>",
+   "read": "<the `read` value of step 1>",
+   "follow_up": null
+ }}
+```
+
+`follow_up` is the number of the item, or `null` when they do not send the work to another PR or time. The command reads the thread and the item again right before it posts. When something does not hold, the reply becomes a draft, and its `why` starts with "not posted, because". Do what the `why` says, sort the finding again, and write again with its `id`. When its kind is another one now, write that kind. When the permission does not hold, use the kind it has without one. When you write again without `allowed`, the earlier one stays. Once the owner was asked about the finding, `allowed` posts nothing any more: the reply waits for their answer, whatever you write.
+
 ## 5. When a worker reports
 
 Run `python3 S/state.py done <PR key> --run <run> --head-sha <ending head sha>` first, before you read or write anything else, with the `run` you gave that worker and the ending head commit SHA from its report (leave out `--head-sha` only when the worker ended without a report: `done` then prints `lost`, the next precheck queues its PR again, and the item needs only a comment that the worker was lost). Add `--moved` when the report says that someone else pushed to the PR's own head branch (see "The PR's own branch moved" below). A report that nobody handles for 10 minutes counts as a lost worker, and the PR is queued again. When `done` exits 1, that already happened or the worker was never the PR's: leave the record as it is, and put the report on the item all the same. Otherwise it prints the record's `item`. Put the worker's report on that item:
@@ -357,6 +405,14 @@ Run `python3 S/state.py done <PR key> --run <run> --head-sha <ending head sha>` 
 - Otherwise: `orca bot item comment <item> --text '<report, with the links of the posted replies and any stacked PR updates>'`, then park it as Waiting (see "Telling the owner"). Posted replies, completed stacked PR propagation, and suggestions the worker fixed or declined never make it Needs you.
 
 A finished worker frees a slot, so do step 3 again.
+
+After each report, and after each `replies.py answer` or `settle` below, put on the item which replies were posted because the person who raised the finding allowed it:
+
+```bash
+python3 S/replies.py note --repo <OWNER/REPO> --pr <N> --item <item> --comment-file <file>
+```
+
+When it exits 0, run `orca bot item comment <item>` followed by the `orca_args` it prints, and then run it again. When it exits 1, the item says it all. These replies do not make the item Needs you.
 
 ### Replies the owner decides
 

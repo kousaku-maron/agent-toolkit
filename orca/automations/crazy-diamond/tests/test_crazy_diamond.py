@@ -348,7 +348,7 @@ class Events(BotHome):
 
 
 AI_MARK = "<!-- example-ai-review -->"
-FULL_DRAFT = {"fixed": "draft", "wont_fix": "draft", "needs_owner": "draft"}
+FULL_DRAFT = {"fixed": "draft", "wont_fix": "draft", "wont_fix_allowed": "draft", "needs_owner": "draft"}
 
 
 def replies_config(**extra):
@@ -379,7 +379,7 @@ class Replies(BotHome):
                                          comment("C4", body="Note to self [skip-bot]")]), pr_node(2))
         got = self.comment_entries()
         self.assertEqual(sorted(got), ["C1", "C3"])
-        self.assertEqual(got["C1"]["replies"], {"fixed": "post", "wont_fix": "post",
+        self.assertEqual(got["C1"]["replies"], {"fixed": "post", "wont_fix": "post", "wont_fix_allowed": "post",
                                                 "needs_owner": "draft", "agree": "none"})
         self.assertEqual(got["C3"]["replies"], dict(FULL_DRAFT, fixed="post", agree="react"))
         self.assertIn("C2", self.state_file("seen.json")["prs"][f"{REPO}#1"]["comments"])
@@ -417,6 +417,29 @@ class Replies(BotHome):
         self.assertEqual((got["C3"]["replies"]["wont_fix"], got["C3"]["replies"]["agree"]), ("draft", "react"))
         self.assertEqual(got["C4"]["replies"]["needs_owner"], "post")
         self.assertEqual(sum(1 for c in self.calls() if c["teams"]), 1)
+
+    def test_an_unset_wont_fix_allowed_takes_the_wont_fix_beside_it(self):
+        self.write_config(dict(base_config(), replies={
+            "human": {"wont_fix": "react", "wont_fix_allowed": "post"},
+            "machine": {"wont_fix": "none"},
+            "overrides": {"carol": {"fixed": "post"}, "dave": {"wont_fix": "draft"}, "erin": {"wont_fix_allowed": "draft"}}}))
+        self.set_prs(pr_node(1, comments=[comment("C1"), comment("C2", author="review-bot", bot=True),
+                                         comment("C3", author="carol"), comment("C4", author="dave"),
+                                         comment("C5", author="erin")]), pr_node(2))
+        got = self.comment_entries()
+        self.assertEqual({cid: (c["replies"]["wont_fix"], c["replies"]["wont_fix_allowed"]) for cid, c in got.items()},
+                         {"C1": ("react", "post"), "C2": ("none", "none"), "C3": ("react", "post"),
+                          "C4": ("draft", "draft"), "C5": ("react", "draft")})
+
+    def test_wont_fix_allowed_takes_only_post_or_draft(self):
+        for value in ("react", "none"):
+            for where in ({"human": {"wont_fix_allowed": value}}, {"machine": {"wont_fix_allowed": value}},
+                          {"overrides": {"carol": {"wont_fix_allowed": value}}}):
+                with self.subTest(where=where):
+                    self.write_config(dict(base_config(), replies=where))
+                    r = self.precheck()
+                    self.assertEqual(r.returncode, 10)
+                    self.assertIn(f"wont_fix_allowed: {value} is not one of post, draft", r.stdout)
 
     def test_no_team_call_without_a_new_human_comment(self):
         self.write_config(replies_config(overrides={"example-org/reviewers": {"fixed": "draft"}}))

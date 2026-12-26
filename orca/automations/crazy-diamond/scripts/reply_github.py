@@ -14,6 +14,7 @@ import subprocess
 
 import crazy_diamond
 from crazy_diamond import GhError, TriageError, nodes
+from reply_permission import Place, Said
 
 TIMEOUT_SECONDS = 60
 
@@ -104,6 +105,38 @@ def read_comments(repo, number, threads):
                     "author": author.get("login") or "ghost",
                     "class": crazy_diamond.MACHINE if author.get("__typename") == "Bot" else crazy_diamond.HUMAN}
     return out
+
+
+def read_places(threads):
+    """{comment id: Place} for {comment id: its thread id or None}, as GitHub has it now. Nothing is written in a place that
+    is gone."""
+    said = "id body url author { __typename login }"
+
+    def in_thread(alias, thread, after):
+        return (f"\n  {alias}: node(id: {json.dumps(thread)}) {{ ... on PullRequestReviewThread {{ comments(first: 100, "
+                f"after: {json.dumps(after)}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ state {said} }} }} }} }}")
+
+    def parsed(node):
+        author = node.get("author") or {}
+        login = author.get("login") or "ghost"
+        return Said(node["id"], (author["__typename"], login.lower()) if author else None, login, node["body"], node["url"])
+
+    alone = "".join(f"\n  c{i}: node(id: {json.dumps(cid)}) {{ ... on IssueComment {{ {said} }} "
+                    f"... on PullRequestReview {{ {said} }} }}"
+                    for i, (cid, thread) in enumerate(threads.items()) if not thread)
+    found, cursors = {}, {thread: None for thread in threads.values() if thread}
+    while alone or cursors:
+        asked = {f"t{i}": thread for i, thread in enumerate(cursors)}
+        data = crazy_diamond.graphql("query {" + alone + "".join(
+            in_thread(alias, thread, cursors[thread]) for alias, thread in asked.items()) + "\n}", missing_ok=True)
+        found.update({cid: [data[f"c{i}"]] for i, cid in enumerate(threads) if data.get(f"c{i}")})
+        alone, cursors = "", {}
+        for alias, thread in asked.items():
+            comments = (data.get(alias) or {}).get("comments") or {}
+            found.setdefault(thread, []).extend(c for c in nodes(comments) if c["state"] == "SUBMITTED")
+            if (comments.get("pageInfo") or {}).get("hasNextPage"):
+                cursors[thread] = comments["pageInfo"]["endCursor"]
+    return {cid: Place(cid, tuple(map(parsed, found.get(thread or cid, [])))) for cid, thread in threads.items()}
 
 
 def _mutate(name, answer, **values):

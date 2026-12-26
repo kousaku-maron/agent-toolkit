@@ -14,6 +14,15 @@ orca/automations/aerosmith/scripts/aerosmith.py | The ticket categories are a pr
 orca/automations/aerosmith/scripts/jev.py | Writes its question into Japanese Notion tickets.
 plugins/mstack/skills/pr-summary/scripts/pr-summary.mjs | Prints the pull request summary that the owner reads in Japanese.
 orca/automations/crazy-diamond/scripts/reply_questions.py | The questions about replies that the owner answers on an Orca item are Japanese, all kept in this one file.
+orca/automations/crazy-diamond/scripts/reply_permission.py | It splits Japanese review comments into sentences and finds the words that send work to another pull request.
+orca/automations/crazy-diamond/skills/crazy-diamond/SKILL.md | An example of what a reviewer writes, which the worker sorts. | 直さなくてもいいです
+orca/automations/crazy-diamond/skills/crazy-diamond/SKILL.md | An example of what a reviewer writes, which the worker sorts. | 別PRでいいです
+orca/automations/crazy-diamond/skills/crazy-diamond/SKILL.md | An example of what a reviewer writes, which the worker sorts. | このPRでなく後続の別PRで大丈夫です
+orca/automations/crazy-diamond/skills/crazy-diamond/SKILL.md | An example of what a reviewer writes, which the worker sorts. | 好みなので、このままでも OK です
+orca/automations/crazy-diamond/skills/crazy-diamond/SKILL.md | An example of what a reviewer writes, which the worker sorts. | [nits] 名前を変えませんか？
+orca/automations/crazy-diamond/skills/crazy-diamond/SKILL.md | An example of what a reviewer writes, which the worker sorts. | マージを止めるほどではないです
+orca/automations/crazy-diamond/skills/crazy-diamond/SKILL.md | An example of what a reviewer writes, which the worker sorts. | 性能に問題がなければ、このままで
+orca/automations/crazy-diamond/skills/crazy-diamond/SKILL.md | An example of what a reviewer writes, which the worker sorts. | どちらでもいいですが、個人的には直したいです
 orca/lib/verification_text.py | The verification reports and Needs you questions the owner reads are Japanese, all kept in this one file.
 orca/automations/*/settings.py | The labels Bot Config shows for the automation's settings are Japanese.
 orca/automations/hierophant-green/skills/hierophant-green/SKILL.md | The holding reply the agent posts in a Japanese thread is Japanese. | 確認して後ほど回答します

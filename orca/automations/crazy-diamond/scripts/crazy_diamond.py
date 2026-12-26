@@ -83,8 +83,10 @@ FINGERPRINT_RE = re.compile(r"^[0-9a-f]{16,64}$")
 
 # How a worker answers a comment, by author class (machine: a GitHub Bot account; human: anyone else).
 # Most cautious first: a reply that covers several findings follows the first kind among them.
-REPLY_KINDS = ("needs_owner", "wont_fix", "fixed", "agree")
+WONT_FIX, ALLOWED = "wont_fix", "wont_fix_allowed"
+REPLY_KINDS = ("needs_owner", WONT_FIX, ALLOWED, "fixed", "agree")
 REPLY_VALUES = ("post", "draft", "react", "none")
+ALLOWED_VALUES = REPLY_VALUES[:2]  # what wont_fix_allowed can be set to; unset, it takes the wont_fix beside it
 MACHINE, HUMAN = "machine", "human"
 DEFAULT_REPLIES = {
     MACHINE: dict({k: "draft" for k in REPLY_KINDS}, agree="none"),
@@ -567,11 +569,11 @@ def parse_replies(value, problems):
                 continue
             if key not in REPLY_KINDS:
                 problems.append(f"{name}.{key}: unknown key; reply kinds are {', '.join(REPLY_KINDS)}")
-            elif v not in REPLY_VALUES:
-                problems.append(f"{name}.{key}: {v} is not one of {', '.join(REPLY_VALUES)}")
+            elif v not in (values := ALLOWED_VALUES if key == ALLOWED else REPLY_VALUES):
+                problems.append(f"{name}.{key}: {v} is not one of {', '.join(values)}")
             else:
                 out[key] = v
-        return out
+        return {ALLOWED: out[WONT_FIX], **out} if WONT_FIX in out else out
 
     def section(v, name):
         if v is None:
@@ -607,11 +609,6 @@ def parse_replies(value, problems):
             problems.append(f"{name}: set at least one reply kind")
         overrides.append((norm_login(who) if "/" not in who else who.lower(), values))
     return Replies(classes=classes, overrides=tuple(overrides))
-
-
-def reply_for(replies, kinds):
-    """What to do with one reply covering findings of these kinds: the most cautious kind's value."""
-    return replies[min(kinds, key=REPLY_KINDS.index)]
 
 
 def load_config(home):

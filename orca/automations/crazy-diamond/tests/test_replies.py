@@ -55,7 +55,7 @@ class ReplyHome(BotHome):
                            "reply_beside_pending": "joins", "empty_review": "stays",
                            "comments": [said(1, "PullRequestReviewComment", "T1"),
                                         said(2, "PullRequestReviewComment", "T2"), said(3, "IssueComment")]})
-        self.events_on_item = []
+        self.events_on_item, self.items = [], {}
         self.write_config(human(fixed="post", wont_fix="draft"))
 
     def save_reviews(self, gh):
@@ -93,6 +93,24 @@ class ReplyHome(BotHome):
         out = self.pr("write", "--input-file", self.write_json("replies-in.json", {"replies": given}), code=code)
         return out["replies"] if isinstance(out, dict) else out
 
+    def thread(self, cid, *args, code=0):
+        return self.pr("thread", "--comment", cid, *args, code=code)
+
+    def says(self, body, cid="C1", author="bob", **more):
+        """Somebody writes in the thread of the comment, and what they wrote is returned as GitHub keeps it."""
+        gh = self.github()
+        gh["next"] += 1
+        said = dict(next(c for c in gh["comments"] if c["id"] == cid), id=f"S{gh['next']}", db=500 + gh["next"], body=body,
+                    author=author, **more)
+        gh["comments"].append(said)
+        self.save_reviews(gh)
+        return said
+
+    def edit(self, cid, **changes):
+        gh = self.github()
+        next(c for c in gh["comments"] if c["id"] == cid).update(changes)
+        self.save_reviews(gh)
+
     def settle(self, *args, code=0):
         return self.pr("settle", *args, code=code)["replies"]
 
@@ -115,8 +133,12 @@ class ReplyHome(BotHome):
     def happened(self, who, **data):
         self.events_on_item.append({"id": f"e{len(self.events_on_item) + 1}", "kind": "commented", "actor": {"kind": who},
                                     "data": data, "at": 1})
-        self.write_json("orca.json", {"items": {"7": {
-            "item": {"number": 7, "title": "PR 1", "closedAt": None, "links": []}, "events": self.events_on_item}}})
+        self.item(7, title="PR 1", events=self.events_on_item)
+
+    def item(self, number, events=(), **fields):
+        self.items[str(number)] = {"events": events, "item": {"number": number, "title": "x", "closedAt": None, "links": [],
+                                                              **fields}}
+        self.write_json("orca.json", {"items": self.items})
 
     def owner_says(self, text):
         asked = next((e["id"] for e in reversed(self.events_on_item) if e["data"].get("ask")), None)
@@ -126,10 +148,27 @@ class ReplyHome(BotHome):
         self.spec = os.path.join(self.home, "spec.md")
         return self.pr("answer", "--item", "7", "--spec-file", self.spec, *args, code=code)
 
+    def run_killed_at(self, n, *args):
+        """Runs replies.py on PR 1, killed right before its n-th write to the state, and returns the exit code."""
+        r = subprocess.run(
+            [sys.executable, os.path.join(base.HERE, "die_before.py"), str(n), "replies.py", "--home", self.home, args[0],
+             "--repo", REPO, "--pr", "1", *args[1:]], capture_output=True, text=True, timeout=60,
+            env={**os.environ, "PATH": self.bin + os.pathsep + os.environ["PATH"], "FAKE_GH_FIXTURE": self.fixture,
+                 "FAKE_GH_LOG": self.log, "FAKE_ORCA": os.path.join(self.home, "orca.json"),
+                 "FAKE_ORCA_LOCK": os.path.join(self.state, "state.lock")})
+        self.assertIn(r.returncode, (0, KILLED), r.stderr)
+        return r.returncode
+
     def ask_and_answer(self, text, *args, **options):
         self.ask()
         self.owner_says(text)
         return self.answer(*args, **options)
+
+
+class Listed(ReplyHome):
+    def test_each_reply_names_its_thread(self):
+        self.write(("C1", [refused()]), ("C3", [refused()]))
+        self.assertEqual({r["comment"]: r["thread"] for r in self.pr("list")}, {"C1": "T1", "C3": None})
 
 
 class OwnerDecides(ReplyHome):
@@ -156,7 +195,7 @@ class OwnerDecides(ReplyHome):
         self.assertIn(f"replies.py --home {self.home} write --repo {REPO} --pr 1", spec)
         self.assertIn("also when another instruction says to submit nothing", spec)
         for part in ("## 4. Worker instructions", "### When someone else pushed to the PR", "### Replies",
-                     "### Propagating to stacked PRs", f"hold {REPO} 1 --for"):
+                     "### When the person allows leaving it", "### Propagating to stacked PRs", f"hold {REPO} 1 --for"):
             self.assertIn(part, spec)
         self.assertNotIn("<bot home>", spec)
 
@@ -679,19 +718,12 @@ class Retries(ReplyHome):
             self.ask()
             first, second = [q["prompt"] for q in self.events_on_item[-1]["data"]["ask"]["questions"]]
             self.owner_says(f"{first} → {POST_IT}\n{second} → {APPROVE_IT}")
-            r = subprocess.run(
-                [sys.executable, os.path.join(base.HERE, "die_before.py"), str(n), "replies.py", "--home", self.home, "answer",
-                 "--repo", REPO, "--pr", "1", "--item", "7", "--spec-file", os.path.join(self.home, "spec.md")],
-                capture_output=True, text=True, timeout=60,
-                env={**os.environ, "PATH": self.bin + os.pathsep + os.environ["PATH"], "FAKE_GH_FIXTURE": self.fixture,
-                     "FAKE_GH_LOG": self.log, "FAKE_ORCA": os.path.join(self.home, "orca.json"),
-                     "FAKE_ORCA_LOCK": os.path.join(self.state, "state.lock")})
-            self.assertIn(r.returncode, (0, KILLED), r.stderr)
+            code = self.run_killed_at(n, "answer", "--item", "7", "--spec-file", os.path.join(self.home, "spec.md"))
             self.answer()
             self.settle()
             self.assertEqual(sorted(self.posted()), [f"{DECLINED}\n\n{mark(c)}" for c in ("C1", "C2")], f"killed at {n}")
             self.assertEqual((self.drafts(), self.github()["pending"]), ([], None), f"killed at {n}")
-            if r.returncode == 0:
+            if code == 0:
                 break
             kills += 1
         self.assertGreater(kills, 5)
@@ -708,6 +740,46 @@ class Retries(ReplyHome):
         self.assertEqual((len(self.drafts()), self.posted()), (1, []))
         self.settle()
         self.assertEqual((len(self.drafts()), len(self.posted())), (0, 1))
+
+
+class Thread(ReplyHome):
+    def test_it_prints_the_thread_and_whether_the_commenter_said_something_new(self):
+        self.says("I agree.", author="carol")
+        self.says("これは下書きです。", state="PENDING")
+        out = self.thread("C1", "--thread", "T1")
+        self.assertEqual((out["author"], [(s["author"], s["body"], s["by_commenter"]) for s in out["said"]]),
+                         ("bob", [("bob", "Rename this?", True), ("carol", "I agree.", False)]))
+
+        def mark_now():
+            return self.thread("C1", "--thread", "T1")["read"]
+        self.says("Me too.", author="alice")
+        self.edit("C2", body="edited in another thread")
+        self.assertEqual(mark_now(), out["read"], "nothing new by bob in this thread")
+        seen = [out["read"]]
+        said = self.says("Never mind.")
+        seen.append(mark_now())
+        self.edit(said["id"], body="Never mind it.")
+        seen.append(mark_now())
+        self.assertEqual(len(set(seen)), 3)
+        self.on_github(comments=[c for c in self.github()["comments"] if c["id"] != said["id"]])
+        self.assertEqual(mark_now(), out["read"])
+
+    def test_it_reads_every_page_of_a_long_thread(self):
+        for n in range(5):
+            self.says(f"{n}")
+        self.on_github(thread_page=2)
+        self.assertEqual([s["body"] for s in self.thread("C1", "--thread", "T1")["said"]], ["Rename this?", *"01234"])
+
+    def test_outside_a_thread_there_is_only_the_comment(self):
+        self.says("Something else.", cid="C3")
+        out = self.thread("C3")
+        self.assertEqual([(s["body"], s["url"]) for s in out["said"]], [("Rename this?", out["url"])])
+
+    def test_it_refuses_what_is_no_comment_of_the_pr(self):
+        self.assertIn("C9 is no comment on", self.thread("C9", "--thread", "T9", code=2).stderr)
+        self.assertIn("its thread is", self.thread("C1", code=2).stderr)
+        self.write(("C1", [fixed()]))
+        self.assertEqual(self.thread("C1")["author"], "bob", "an earlier write named the thread")
 
 
 class Input(ReplyHome):
