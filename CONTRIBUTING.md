@@ -20,6 +20,14 @@ To run every check and test:
 
 This runs the checks in `dev/`, the tests that span the repository in `dev/test-*.sh`, and every component's tests in `<component>/tests/test-*.sh`, such as the framework's in `apps/pstack-out-of-tree/tests/`. The relay's test, `apps/bot-network/tests/test-bot-network.sh`, needs Node.js 22.19 or later and installs its npm packages on the first run. `run-all.sh` does not build or test `apps/vscode-extension-review-desk/`, which has [npm commands of its own](./apps/vscode-extension-review-desk/README.md#development). `.github/workflows/review-desk.yml` runs on every pull request, runs them when that folder changes, and keeps the `.vsix` as an artifact.
 
+## What may read what in `orca/`
+
+An Automation reads its own folder and `orca/lib/`. `orca/lib/` reads no Automation, and no Automation reads the code of another (rule 15 in [`AGENTS.md`](./AGENTS.md)). This way you can change or delete one bot without reading the others, and an error in one bot does not break the rest.
+
+Two Automations can still work together through a state file whose path the config names, as moody-blues reads crazy-diamond's `outlook.json` through `crazy_diamond_outlook`. Tests are free to read any part, because they do not ship to a bot; put a test of two Automations in `orca/automations/tests/`.
+
+`AUTOMATION_DEPS` in `dev/check-repo.sh` lists the reads that were there before the check, each with a reason and its number of lines. The check fails when there are more lines than the number, and when there are fewer. The top of `dev/lib/check-automation-deps.pl` says what the check finds and what it misses.
+
 ## After you open a pull request
 
 CI runs only the tests your change needs on a pull request, and every test on `main`. When a test fails on `main`, it opens the issue "Tests fail on main".

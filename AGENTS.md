@@ -18,6 +18,7 @@ This repository is `dark-factory`: a factory where AI turns the owner's tickets 
 12. **Every `plugins/mstack` skill runs only when a person calls it.** Its `SKILL.md` frontmatter sets `disable-model-invocation: true`. The exceptions are the skills an agent may start on its own, listed with a reason in the rule 12 allowlist in `dev/check-repo.sh` (today only `x-read`); each one's `SKILL.md` says when to use it and when not to. Skills under `orca/automations/`, `.agents/skills/`, and `.claude/skills/` are exempt, because agents load them on their own.
 13. **Repo-local skills live in `.agents/skills/<name>/`; `.claude/skills/<name>` is a relative symlink to `../../.agents/skills/<name>`.** Do not put real directories, regular files, absolute symlinks, or broken symlinks under `.claude/skills/`. Every `.agents/skills/<name>/` directory with a `SKILL.md` has its matching relative symlink at `.claude/skills/<name>`.
 14. **Every part has one top-level folder to live in.** `orca/` holds what goes into an Orca bot, `plugins/` the agent skills, `apps/` what is installed and used on its own, and `dev/` the tests and tools of this repository. Create no other top-level folder. Dot folders, such as `.github/`, are named by the tools that read them.
+15. **`orca/lib/` never reads an Automation, and no Automation reads the code of another.** Move code that two of them need into `orca/lib/`. Tests are exempt.
 
 ## Rule Enforcement
 
@@ -37,5 +38,6 @@ This repository is `dark-factory`: a factory where AI turns the owner's tickets 
 | 12. mstack skills run only when called | `dev/check-repo.sh` (allowlist of the skills an agent may start in the script) |
 | 13. Repo-local skills in `.agents/skills/` with `.claude/skills/` symlinks | `dev/check-repo.sh` |
 | 14. Four top-level folders | `dev/check-repo.sh` (any other folder that is not a dot folder); which of the four a part belongs in: Text only |
+| 15. No reads from `orca/lib/` into an Automation, or between Automations | `dev/check-repo.sh` (`dev/lib/check-automation-deps.pl`; today's exceptions are in `AUTOMATION_DEPS` in the script) |
 
 `dev/test-check-repo.sh` proves each `dev/check-repo.sh` row fails on a real violation. When a correction repeats a Text only rule, add a check in the same change and update its row.

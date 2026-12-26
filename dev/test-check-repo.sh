@@ -33,6 +33,25 @@ gate_marker() {
   mv gate.tmp "$GATE_REL"
 }
 script() { put "$1" '#!/usr/bin/env bash' "$2"; }
+# two_bots <path> <line>...: adds the automations bot-a and bot-b, then puts
+# the file.
+two_bots() {
+  local bot
+  for bot in a b; do
+    put "orca/automations/bot-$bot/scripts/bot_$bot.py" "import state"
+    put "orca/automations/bot-$bot/scripts/state.py" "import json"
+  done
+  put "$@"
+}
+# with_exception <entry> <command>...: adds the entry to AUTOMATION_DEPS, then
+# runs the command.
+with_exception() {
+  awk -v entry="$1" '{ sub(/^AUTOMATION_DEPS=\(/, "&\n  \"" entry "\"\n"); print }' dev/check-repo.sh > check.tmp
+  cat check.tmp > dev/check-repo.sh
+  rm check.tmp
+  shift
+  "$@"
+}
 
 # run_case <dir>: runs the case <dir>/case describes in <dir>/tree, a fresh
 # copy of $BASE, then check-repo on it with the shellcheck of $SC_BIN, and
@@ -323,6 +342,48 @@ expect_output "services/ is not one of this repository's top-level folders. Move
 expect pass "rule 14: a new folder in apps/" put apps/new/README.txt "x"
 expect pass "rule 14: a dot folder and a root file" sh -c 'mkdir .newtool && echo x > .newtool/config.txt && echo x > NOTES.txt'
 expect pass "rule 14: an ignored folder left on disk" sh -c 'mkdir -p overlays/x/__pycache__ && echo x > overlays/x/__pycache__/a.pyc'
+
+# Rule 15: orca/lib depends on no automation, and no automation on another one.
+A=orca/automations/bot-a
+LIB_FIX="orca/lib must not read an automation: take what it needs as an argument from the automation, or move the shared code into orca/lib/ (AGENTS.md rule 15)."
+BOT_FIX="An automation must not read another one: move the code both need into orca/lib/, or hand the data over in a state file whose path the config names"
+expect fail "rule 15: orca/lib loads an automation by path" two_bots orca/lib/probe.py 'import importlib.util, os' \
+  'spec = importlib.util.spec_from_file_location("b", os.path.join(ORCA, "automations", "bot-b", "scripts", "x.py"))'
+expect_output "orca/lib/probe.py:2 depends on bot-b. $LIB_FIX"
+expect fail "rule 15: orca/lib imports an automation's module without a path" two_bots orca/lib/probe.py 'def f():' '    import json, bot_b as b' '    importlib.import_module("bot_b")'
+expect_output "orca/lib/probe.py:2,3 depends on bot-b. $LIB_FIX"
+expect fail "rule 15: orca/lib imports a module two automations have" two_bots orca/lib/probe.py 'from state import x'
+expect_output "orca/lib/probe.py:1 depends on an automation it does not name (*). $LIB_FIX"
+expect fail "rule 15: orca/lib computes an automation's path" two_bots orca/lib/probe.py \
+  'a = os.path.join(os.path.dirname(HERE), "automations", name)' 'b = ORCA / "automations" / name' 'c = f"{ORCA}/automations/{name}/scripts"' \
+  'd = os.path.join(ROOT, "orca/automations", name)' 'e = ORCA.joinpath("automations", name)'
+expect_output "orca/lib/probe.py:1,2,3,4,5 depends on an automation it does not name (*). $LIB_FIX"
+expect fail "rule 15: an automation adds another one to sys.path" two_bots "$A/scripts/probe.py" 'sys.path.insert(0, os.path.join(HERE, "../../bot-b/scripts"))'
+expect_output "$A/scripts/probe.py:1 depends on bot-b. $BOT_FIX"
+expect fail "rule 15: an automation imports another one's module" two_bots "$A/scripts/probe.py" 'from bot_b import x'
+expect_output "$A/scripts/probe.py:1 depends on bot-b. $BOT_FIX"
+expect fail "rule 15: an automation's shell script runs another one's" two_bots "$A/scripts/probe.sh" '#!/usr/bin/env bash' 'python3 "$HERE/../../bot-b/scripts/bot_b.py"'
+expect_output "$A/scripts/probe.sh:2 depends on bot-b. $BOT_FIX"
+expect fail "rule 15: a SKILL.md runs another automation's script" two_bots "$A/skills/bot-a/SKILL.md" '# Bot A' 'Run `python3 scripts/bot-b/state.py list`.'
+expect_output "$A/skills/bot-a/SKILL.md:2 depends on bot-b. $BOT_FIX"
+expect pass "rule 15: a test in orca/lib reads an automation" two_bots orca/lib/tests/probe.py 'import bot_b' 'P = "../../automations/bot-b/scripts"'
+expect pass "rule 15: an automation's test reads another one" two_bots "$A/tests/probe.py" 'import bot_b' 'P = "../../bot-b/scripts"'
+expect pass "rule 15: a comment, a docstring, and a message name another automation" two_bots "$A/scripts/probe.py" '# See "bot-b" for """ quotes.' \
+  'def f():' '    """Mirrors' '    ../bot-b/scripts/bot_b.py."""' "    raise ValueError(\"bot-b's outlook.json is missing\")"
+expect pass "rule 15: an automation uses orca/lib, its own modules, and its own folder" two_bots "$A/scripts/probe.py" \
+  'import state, worker_model' 'from bot_a import x' 'P = f"{ORCA}/automations/bot-a/scripts"'
+expect pass "rule 15: paths in the bot home's config/automations" two_bots orca/lib/probe.py \
+  'a = os.path.join(home, "config", "automations", name)' 'b = f"{home}/config/automations/{name}.yaml"' 'c = os.path.join(home, "config/automations", name)'
+BOT_B_LINE='P = "../automations/bot-b/scripts"'
+expect pass "rule 15: an exception that allows the lines there are" with_exception "orca/lib/probe.py | bot-b | 1 | test" two_bots orca/lib/probe.py "$BOT_B_LINE"
+expect fail "rule 15: one more line than the exception allows" with_exception "orca/lib/probe.py | bot-b | 1 | test" two_bots orca/lib/probe.py "$BOT_B_LINE" "$BOT_B_LINE"
+expect_output "orca/lib/probe.py:1,2 depends on bot-b in 2 lines, and AUTOMATION_DEPS in dev/check-repo.sh allows 1. $LIB_FIX"
+expect fail "rule 15: one line less than the exception allows" with_exception "orca/lib/probe.py | bot-b | 2 | test" two_bots orca/lib/probe.py "$BOT_B_LINE"
+expect_output "allows 'orca/lib/probe.py | bot-b' 2 lines, and only orca/lib/probe.py:1 is left. Lower the number to 1"
+expect fail "rule 15: an exception for a removed file" with_exception "orca/lib/gone.py | aerosmith | 1 | test" true
+expect_output "allows 'orca/lib/gone.py | aerosmith', and no line there depends on it. Delete the entry"
+expect fail "rule 15: an exception without a reason" with_exception "orca/lib/probe.py | bot-b | 1" two_bots orca/lib/probe.py "$BOT_B_LINE"
+expect_output "The entry 'orca/lib/probe.py | bot-b | 1' of AUTOMATION_DEPS in dev/check-repo.sh is not valid."
 
 # Run the cases, as many at once as there are CPUs, then report them in order.
 if [[ -d "$SANDBOX/cases" ]]; then
