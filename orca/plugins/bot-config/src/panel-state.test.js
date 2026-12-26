@@ -786,7 +786,7 @@ describe('automation settings sections and controls', () => {
             ask_from: '2026-12-01',
           },
           settingsSchema: [
-            { key: 'fix_status.github_moved', group: 'fix_status', type: 'enum', default: 'ask', required: false, options: ['auto', 'ask'] },
+            { key: 'fix_status.github_moved', label: 'GitHub moved', group: 'fix_status', type: 'enum', default: 'ask', required: false, options: ['auto', 'ask'], optionLabels: { auto: 'Automatic', ask: 'Ask first' } },
             { key: 'actions.issue_missing', group: 'actions', type: 'enum', default: 'ignore', required: false, options: ['notify', 'ignore'] },
             { key: 'follow_parent_pr', group: 'general', type: 'bool', default: true, required: false },
             { key: 'untracked_statuses', group: 'general', type: 'string_list', default: [], required: false },
@@ -815,7 +815,20 @@ describe('automation settings sections and controls', () => {
           },
           settingsSchema: [
             { key: 'repositories', group: 'general', type: 'string_list', default: [], required: true, itemPattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' },
-            { key: 'actions.comment', group: 'actions', type: 'enum', default: 'triage_fix', required: false, options: ['triage_fix', 'notify', 'ignore'], extraPattern: '^skill:[A-Za-z0-9_.:-]+$', extraPrefix: 'skill:' },
+            {
+              key: 'actions.comment',
+              label: 'Comments',
+              group: 'actions',
+              type: 'enum',
+              default: 'triage_fix',
+              required: false,
+              options: ['triage_fix', 'notify', 'ignore'],
+              optionLabels: { triage_fix: 'Triage', notify: 'Notify', ignore: 'Ignore', 'skill:': 'Run a skill' },
+              optionDescriptions: { triage_fix: 'Sorts the comments, then fixes', 'skill:': 'Runs the skill you name' },
+              extraPattern: '^skill:[A-Za-z0-9_.:-]+$',
+              extraPrefix: 'skill:',
+              extraNameLabel: 'Skill name',
+            },
             { key: 'max_parallel_workers', group: 'general', type: 'number', default: 2, required: false, min: 1 },
           ],
           settingsError: null,
@@ -857,7 +870,7 @@ describe('automation settings sections and controls', () => {
             ignore_users: [],
           },
           settingsSchema: [
-            { key: 'reply_to_owner', group: 'general', type: 'bool', default: false, required: false },
+            { key: 'reply_to_owner', label: 'Reply to me', hint: 'A thread can override this.', group: 'general', type: 'bool', default: false, required: false },
             { key: 'ignore_users', group: 'general', type: 'string_list', default: [], required: false },
           ],
           settingsError: null,
@@ -903,22 +916,32 @@ describe('automation settings sections and controls', () => {
     assert.equal(cd.rows.length, 1)
     assert.equal(cd.canAdd, true)
     const commentRow = cd.settingRows.find((r) => r.fieldKey === 'actions.comment')
-    assert.equal(commentRow.valueText, UI.settingEnumLabel('skill:custom-triage'))
+    assert.equal(commentRow.label, 'Comments')
+    assert.equal(commentRow.valueText, 'Run a skill (skill:custom-triage)')
+    assert.deepEqual(
+      commentRow.options.map((opt) => [opt.label, opt.description]),
+      [
+        ['Triage', 'Sorts the comments, then fixes'],
+        ['Notify', null],
+        ['Ignore', null],
+        ['Run a skill (skill:<name>)', 'Runs the skill you name'],
+      ],
+    )
+    assert.equal(openSettingModal('crazy-diamond', commentRow, 'enum').extraNameLabel, 'Skill name')
     assert.equal(commentRow.notAllowed, false)
 
     const harvest = sections.automations.supported[0]
     assert.equal(harvest.supportsWorkerModels, false)
     assert.equal(harvest.canAdd, false)
-    assert.equal(harvest.settingRows.find((r) => r.fieldKey === 'fix_status.github_moved').valueText, UI.settingEnumLabel('auto'))
+    assert.equal(harvest.settingRows.find((r) => r.fieldKey === 'fix_status.github_moved').valueText, 'Automatic')
   })
 
-  test('points to /emerald-splash only at reply_to_owner, which a thread can override', () => {
+  test('shows the hint of a setting that has one', () => {
     const bot = makeFullAutomationsBot()
     const { supported } = buildViewSections(makeSnapshot({ bots: [bot] }), bot).automations
     const hinted = supported.flatMap((auto) => auto.settingRows.filter((row) => row.hint))
 
-    assert.deepEqual(hinted.map((row) => `${row.automationName}: ${row.fieldKey}`), ['hierophant-green: reply_to_owner'])
-    assert.match(hinted[0].hint, /\/emerald-splash/)
+    assert.deepEqual(hinted.map((row) => [row.fieldKey, row.hint]), [['reply_to_owner', 'A thread can override this.']])
   })
 
   function openCommentAction(saved) {

@@ -24,7 +24,8 @@ from `agents`, so comments, and agents left out, are lost.
 --framed prints the JSON gzipped, as Base64 in lines of 76 characters between FRAME_BEGIN and FRAME_END, so it
 survives a terminal.
 
-Reuses worker_model.py, yaml_subset.py, and the automation config parsers.
+Each automation brings its fields and its config parser in its own settings.py (automation_settings.py).
+Reuses worker_model.py and yaml_subset.py.
 Python standard library only.
 """
 from __future__ import annotations
@@ -35,7 +36,6 @@ import dataclasses
 import difflib
 import gzip
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -46,10 +46,16 @@ import tempfile
 from typing import Any, Callable, Optional
 
 _LIB_DIR = os.path.dirname(os.path.realpath(__file__))
-_ORCA_DIR = os.path.dirname(_LIB_DIR)
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 
+from automation_settings import (  # noqa: E402
+    AutomationSettingsSpec,
+    SettingFieldSpec,
+    SettingsError,
+    WorkerModelsSpec,
+    load_automation_settings,
+)
 from worker_model import (  # noqa: E402
     BOT_CONFIG_REL,
     BOT_JSON_REL,
@@ -85,446 +91,6 @@ class ApiError(Exception):
         self.extra = extra or {}
 
 
-def _load_automation_module(module_name: str, automation_name: str) -> Any:
-    path = os.path.join(_ORCA_DIR, "automations", automation_name, "scripts", f"{module_name}.py")
-    spec = importlib.util.spec_from_file_location(f"_orca_bot_config_{module_name}", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load automation module from {path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-_crazy_diamond = _load_automation_module("crazy_diamond", "crazy-diamond")
-_aerosmith = _load_automation_module("aerosmith", "aerosmith")
-_harvest = _load_automation_module("harvest", "harvest")
-_hierophant = _load_automation_module("hierophant", "hierophant-green")
-_moody_blues = _load_automation_module("moody_blues", "moody-blues")
-
-
-@dataclasses.dataclass(frozen=True)
-class SettingFieldSpec:
-    key: str
-    group: str
-    field_type: str  # bool | enum | number | string | string_list | int_map
-    default: Any
-    options: tuple[str, ...] = ()
-    extra_pattern: Optional[str] = None
-    extra_prefix: Optional[str] = None  # what every extra_pattern value starts with; the rest is a typed name
-    pattern: Optional[str] = None
-    item_pattern: Optional[str] = None
-    key_pattern: Optional[str] = None
-    normalize_key: Optional[Callable[[str], str]] = None
-    required: bool = False
-    min_value: Optional[int] = None
-    quote_bool: bool = True
-    quote_number: bool = False
-    quote_string: bool = True
-    empty_list_as_default: bool = False
-    empty_removes_key: bool = False  # the automation refuses an empty value, so clearing the field drops the key
-
-    def path(self) -> tuple[str, ...]:
-        return tuple(self.key.split("."))
-
-    def to_schema_dict(self) -> dict[str, Any]:
-        default_val: Any
-        if isinstance(self.default, (list, tuple)):
-            default_val = list(self.default)
-        elif isinstance(self.default, dict):
-            default_val = dict(self.default)
-        else:
-            default_val = self.default
-        out: dict[str, Any] = {
-            "key": self.key,
-            "group": self.group,
-            "type": self.field_type,
-            "default": default_val,
-            "required": self.required,
-        }
-        if self.options:
-            out["options"] = list(self.options)
-        if self.extra_pattern:
-            out["extraPattern"] = self.extra_pattern
-        if self.extra_prefix:
-            out["extraPrefix"] = self.extra_prefix
-        if self.pattern:
-            out["pattern"] = self.pattern
-        if self.item_pattern:
-            out["itemPattern"] = self.item_pattern
-        if self.key_pattern:
-            out["keyPattern"] = self.key_pattern
-        if self.min_value is not None:
-            out["min"] = self.min_value
-        return out
-
-
-@dataclasses.dataclass(frozen=True)
-class AutomationSettingsSpec:
-    name: str
-    fields: tuple[SettingFieldSpec, ...]
-    validate_full: Callable[[str, str, str], None]
-    # Top-level sections of bools that replace all their defaults once written: a key left out is then false.
-    exhaustive_sections: tuple[str, ...] = ()
-
-    def field_map(self) -> dict[str, SettingFieldSpec]:
-        return {field.key: field for field in self.fields}
-
-
-def _validate_via_parse_config(parser_fn: Callable[[dict[str, Any], str], Any], err_cls: type[Exception]) -> Callable[[str, str, str], None]:
-    def _validate(text: str, bot_home: str, label: str) -> None:
-        try:
-            data = parse_yaml(text)
-        except YamlError as e:
-            raise ApiError("validation_error", f"{label}: {e}") from None
-        try:
-            parser_fn(data, bot_home)
-        except err_cls as e:
-            raise ApiError("validation_error", f"{label}: {e}") from None
-    return _validate
-
-
-def _validate_hierophant_full(text: str, _bot_home: str, label: str) -> None:
-    try:
-        parse_yaml(text)
-    except YamlError as e:
-        raise ApiError("validation_error", f"{label}: {e}") from None
-    with tempfile.TemporaryDirectory() as tmpdir:
-        cfg_dir = os.path.join(tmpdir, AUTOMATIONS_REL)
-        os.makedirs(cfg_dir, exist_ok=True)
-        cfg_path = os.path.join(cfg_dir, "hierophant-green.yaml")
-        with open(cfg_path, "w", encoding="utf-8") as f:
-            f.write(text)
-        try:
-            _hierophant.load_config(tmpdir)
-        except _hierophant.Problem as e:
-            msg = str(e).replace(cfg_path, label)
-            raise ApiError("validation_error", msg) from None
-
-
-_HARVEST_ACTION_OPTIONS = tuple(_harvest.ACTIONS)
-_HARVEST_FIX_OPTIONS = tuple(_harvest.FIX_MODES)
-_HARVEST_FIELDS: tuple[SettingFieldSpec, ...] = (
-    *(
-        SettingFieldSpec(
-            key=f"fix_status.{cause}",
-            group="fix_status",
-            field_type="enum",
-            default=_harvest.ASK,
-            options=_HARVEST_FIX_OPTIONS,
-        )
-        for cause in _harvest.FIX_CAUSES
-    ),
-    *(
-        SettingFieldSpec(
-            key=f"actions.{kind}",
-            group="actions",
-            field_type="enum",
-            default=default_action,
-            options=_HARVEST_ACTION_OPTIONS,
-        )
-        for kind, (_, default_action) in _harvest.KINDS.items()
-    ),
-    SettingFieldSpec(key="follow_parent_pr", group="general", field_type="bool", default=True, quote_bool=True),
-    SettingFieldSpec(key="tracker.append_links", group="tracker", field_type="bool", default=False, quote_bool=True),
-    SettingFieldSpec(
-        key="masters.existence",
-        group="masters",
-        field_type="enum",
-        default=_harvest.DEFAULT_MASTERS["existence"],
-        options=tuple(_harvest.MASTERS["existence"]),
-    ),
-    SettingFieldSpec(
-        key="landed_bases",
-        group="general",
-        field_type="string_list",
-        default=("^main$",),
-        empty_list_as_default=True,
-    ),
-    SettingFieldSpec(key="untracked_statuses", group="general", field_type="string_list", default=()),
-    SettingFieldSpec(
-        key="ask_from",
-        group="general",
-        field_type="string",
-        default="",
-        pattern=r"^\d{4}-\d{2}-\d{2}$",
-    ),
-    SettingFieldSpec(key="tracker.scope.view_url", group="tracker", field_type="string", default="", required=True),
-    SettingFieldSpec(key="tracker.url_properties", group="tracker", field_type="string_list", default=()),
-    SettingFieldSpec(key="state_dir", group="general", field_type="string", default=_harvest.DEFAULT_STATE_DIR),
-)
-
-_CRAZY_DIAMOND_FIELDS: tuple[SettingFieldSpec, ...] = (
-    SettingFieldSpec(
-        key="repositories",
-        group="general",
-        field_type="string_list",
-        default=(),
-        required=True,
-        item_pattern=f"^{_crazy_diamond.REPO_RE}$",
-        quote_string=False,
-    ),
-    *(
-        SettingFieldSpec(
-            key=f"actions.{kind}",
-            group="actions",
-            field_type="enum",
-            default=_crazy_diamond.DEFAULT_ACTIONS[kind],
-            options=_crazy_diamond.fixed_actions(kind),
-            extra_pattern=f"^{_crazy_diamond.SKILL_ACTION_RE}$",
-            extra_prefix=_crazy_diamond.SKILL_PREFIX,
-            quote_string=False,
-        )
-        for kind in _crazy_diamond.KINDS
-    ),
-    SettingFieldSpec(
-        key="max_parallel_workers",
-        group="general",
-        field_type="number",
-        default=_crazy_diamond.DEFAULT_MAX_PARALLEL_WORKERS,
-        min_value=1,
-    ),
-    SettingFieldSpec(key="exclude.drafts", group="exclude", field_type="bool", default=False, quote_bool=True),
-    SettingFieldSpec(key="exclude.labels", group="exclude", field_type="string_list", default=(), quote_string=False),
-    SettingFieldSpec(key="exclude.branches", group="exclude", field_type="string_list", default=(), quote_string=False),
-    SettingFieldSpec(key="comment_authors", group="general", field_type="string_list", default=(), quote_string=False),
-    SettingFieldSpec(
-        key="round_limits.conflict",
-        group="round_limits",
-        field_type="number",
-        default=_crazy_diamond.DEFAULT_ROUND_LIMITS["conflict"],
-        min_value=1,
-    ),
-    SettingFieldSpec(
-        key="round_limits.ci_failed",
-        group="round_limits",
-        field_type="number",
-        default=_crazy_diamond.DEFAULT_ROUND_LIMITS["ci_failed"],
-        min_value=1,
-    ),
-    SettingFieldSpec(
-        key="round_limits.comment.machine",
-        group="round_limits",
-        field_type="number",
-        default=_crazy_diamond.DEFAULT_ROUND_LIMITS["comment_machine"],
-        min_value=1,
-    ),
-    SettingFieldSpec(
-        key="round_limits.comment.human",
-        group="round_limits",
-        field_type="number",
-        default=_crazy_diamond.DEFAULT_ROUND_LIMITS["comment_human"],
-        min_value=1,
-    ),
-    SettingFieldSpec(
-        key="round_limits.verifier",
-        group="round_limits",
-        field_type="number",
-        default=_crazy_diamond.DEFAULT_ROUND_LIMITS["verifier"],
-        min_value=1,
-    ),
-    SettingFieldSpec(
-        key="round_limits.total",
-        group="round_limits",
-        field_type="number",
-        default=_crazy_diamond.DEFAULT_ROUND_LIMITS["total"],
-        min_value=1,
-    ),
-    SettingFieldSpec(
-        key="round_limits.comment.overrides",
-        group="round_limits",
-        field_type="int_map",
-        default={},
-        key_pattern=f"^{_crazy_diamond.LOGIN_RE}$",
-        min_value=1,
-        normalize_key=_crazy_diamond.norm_login,
-    ),
-    SettingFieldSpec(
-        key="verifier_artifacts_dir",
-        group="general",
-        field_type="string",
-        default="",
-        empty_removes_key=True,
-    ),
-    SettingFieldSpec(
-        key="publish_pr_artifact",
-        group="general",
-        field_type="bool",
-        default=_crazy_diamond.DEFAULT_PUBLISH_PR_ARTIFACT,
-        quote_bool=False,
-    ),
-    SettingFieldSpec(
-        key="state_dir",
-        group="general",
-        field_type="string",
-        default=_crazy_diamond.DEFAULT_STATE_DIR,
-    ),
-)
-
-_AEROSMITH_MERGE_OPTIONS = (_aerosmith.AUTO, _aerosmith.ASK)
-_AEROSMITH_FIELDS: tuple[SettingFieldSpec, ...] = (
-    SettingFieldSpec(key="repository", group="general", field_type="string", default="", required=True),
-    *(
-        SettingFieldSpec(
-            key=f"merge.{state}",
-            group="merge",
-            field_type="enum",
-            default=_aerosmith.DEFAULT_MERGE[state],
-            options=_AEROSMITH_MERGE_OPTIONS,
-        )
-        for state in _aerosmith.MERGE_STATES
-    ),
-    SettingFieldSpec(key="jev.enabled", group="jev", field_type="bool", default=False, quote_bool=False),
-    SettingFieldSpec(
-        key="jev.timeout_seconds",
-        group="jev",
-        field_type="number",
-        default=_aerosmith.JEV_TIMEOUT_SECONDS,
-        min_value=1,
-    ),
-    SettingFieldSpec(key="jev.api_key_file", group="jev", field_type="string", default=_aerosmith.JEV_KEY_FILE),
-    SettingFieldSpec(
-        key="max_parallel_workers",
-        group="general",
-        field_type="number",
-        default=_aerosmith.DEFAULT_MAX_PARALLEL_WORKERS,
-        min_value=1,
-    ),
-    SettingFieldSpec(key="post_fix_comments", group="general", field_type="bool", default=False, quote_bool=False),
-    SettingFieldSpec(key="notion.exclude_statuses", group="notion", field_type="string_list", default=(), quote_string=False),
-    SettingFieldSpec(key="notion.url_properties", group="notion", field_type="string_list", default=()),
-    SettingFieldSpec(key="notion.data_source_id", group="notion", field_type="string", default="", required=True),
-    SettingFieldSpec(key="notion.assignee_user_id", group="notion", field_type="string", default="", required=True),
-    SettingFieldSpec(key="adapter", group="general", field_type="string", default=""),
-    SettingFieldSpec(key="state_dir", group="general", field_type="string", default=_aerosmith.DEFAULT_STATE_DIR),
-)
-
-_HIEROPHANT_FIELDS: tuple[SettingFieldSpec, ...] = (
-    SettingFieldSpec(key="reply_to_owner", group="general", field_type="bool", default=False, quote_bool=True),
-    SettingFieldSpec(key="ignore_users", group="general", field_type="string_list", default=()),
-    SettingFieldSpec(
-        key="max_active",
-        group="general",
-        field_type="number",
-        default=_hierophant.DEFAULT_MAX_ACTIVE,
-        min_value=1,
-        quote_number=True,
-    ),
-    SettingFieldSpec(
-        key="poll.quiet_after",
-        group="poll",
-        field_type="string",
-        default="5m",
-        pattern=r"^\d+[mhd]$",
-    ),
-    SettingFieldSpec(
-        key="poll.quiet_every",
-        group="poll",
-        field_type="string",
-        default="5m",
-        pattern=r"^\d+[mhd]$",
-    ),
-    SettingFieldSpec(key="slack.codex.home", group="slack", field_type="string", default=""),
-)
-
-_MOODY_BLUES_FIELDS: tuple[SettingFieldSpec, ...] = (
-    SettingFieldSpec(
-        key="repositories",
-        group="general",
-        field_type="string_list",
-        default=(),
-        required=True,
-        item_pattern=_moody_blues.REPO_RE.pattern,
-        quote_string=False,
-    ),
-    *(
-        SettingFieldSpec(
-            key=f"checks.{check}",
-            group="checks",
-            field_type="bool",
-            default=_moody_blues.DEFAULT_CHECKS[check],
-            quote_bool=False,
-        )
-        for check in _moody_blues.CHECKS
-    ),
-    SettingFieldSpec(
-        key="require_ci_green",
-        group="general",
-        field_type="bool",
-        default=_moody_blues.DEFAULT_REQUIRE_CI_GREEN,
-        quote_bool=False,
-    ),
-    SettingFieldSpec(key="path_globs", group="general", field_type="string_list", default=(), empty_removes_key=True),
-    SettingFieldSpec(key="exclude.drafts", group="exclude", field_type="bool", default=False, quote_bool=True),
-    SettingFieldSpec(key="exclude.labels", group="exclude", field_type="string_list", default=(), quote_string=False),
-    SettingFieldSpec(key="exclude.branches", group="exclude", field_type="string_list", default=(), quote_string=False),
-    SettingFieldSpec(
-        key="max_parallel_workers",
-        group="general",
-        field_type="number",
-        default=_moody_blues.DEFAULT_MAX_PARALLEL_WORKERS,
-        min_value=1,
-    ),
-    SettingFieldSpec(
-        key="crazy_diamond_outlook",
-        group="general",
-        field_type="string",
-        default="",
-        empty_removes_key=True,
-    ),
-    SettingFieldSpec(
-        key="publish_pr_artifact",
-        group="general",
-        field_type="bool",
-        default=_moody_blues.DEFAULT_PUBLISH_PR_ARTIFACT,
-        quote_bool=False,
-    ),
-    SettingFieldSpec(
-        key="artifacts_dir",
-        group="general",
-        field_type="string",
-        default=_moody_blues.DEFAULT_ARTIFACTS_DIR,
-        required=True,
-    ),
-    SettingFieldSpec(
-        key="state_dir",
-        group="general",
-        field_type="string",
-        default=_moody_blues.DEFAULT_STATE_DIR,
-        required=True,
-    ),
-)
-
-AUTOMATION_SETTINGS_SPECS: dict[str, AutomationSettingsSpec] = {
-    "harvest": AutomationSettingsSpec(
-        name="harvest",
-        fields=_HARVEST_FIELDS,
-        validate_full=_validate_via_parse_config(_harvest.parse_config, _harvest.ConfigError),
-    ),
-    "crazy-diamond": AutomationSettingsSpec(
-        name="crazy-diamond",
-        fields=_CRAZY_DIAMOND_FIELDS,
-        validate_full=_validate_via_parse_config(_crazy_diamond.parse_config, _crazy_diamond.ConfigError),
-    ),
-    "aerosmith": AutomationSettingsSpec(
-        name="aerosmith",
-        fields=_AEROSMITH_FIELDS,
-        validate_full=_validate_via_parse_config(_aerosmith.parse_config, _aerosmith.ConfigError),
-    ),
-    "hierophant-green": AutomationSettingsSpec(
-        name="hierophant-green",
-        fields=_HIEROPHANT_FIELDS,
-        validate_full=_validate_hierophant_full,
-    ),
-    "moody-blues": AutomationSettingsSpec(
-        name="moody-blues",
-        fields=_MOODY_BLUES_FIELDS,
-        validate_full=_validate_via_parse_config(_moody_blues.parse_config, _moody_blues.ConfigError),
-        exhaustive_sections=("checks",),
-    ),
-}
-
-
 @dataclasses.dataclass(frozen=True)
 class AutomationSpec:
     name: str
@@ -558,31 +124,34 @@ def _specs_map_to_dict(specs: dict[str, ModelSpec]) -> dict[str, dict[str, Any]]
     return {agent: _spec_to_dict(spec) for agent, spec in specs.items()}
 
 
-def _default_only_spec(name: str, module: Any) -> AutomationSpec:
+def _worker_models_spec(name: str, worker_models: WorkerModelsSpec) -> AutomationSpec:
+    if not worker_models.events:
+        return AutomationSpec(
+            name=name,
+            supports_by_event=False,
+            supported_events=(),
+            parse_raw=_worker_models_parser(worker_models.parse),
+            to_dict=lambda parsed: {"default": _specs_map_to_dict(parsed)},
+            override_for=lambda parsed, agent, _event: parsed.get(agent),
+        )
     return AutomationSpec(
         name=name,
-        supports_by_event=False,
-        supported_events=(),
-        parse_raw=_worker_models_parser(module.parse_worker_models),
-        to_dict=lambda parsed: {"default": _specs_map_to_dict(parsed)},
-        override_for=lambda parsed, agent, _event: parsed.get(agent),
-    )
-
-
-AUTOMATION_SPECS: dict[str, AutomationSpec] = {
-    "crazy-diamond": AutomationSpec(
-        name="crazy-diamond",
         supports_by_event=True,
-        supported_events=tuple(_crazy_diamond.KINDS),
-        parse_raw=_worker_models_parser(_crazy_diamond.parse_worker_models),
+        supported_events=worker_models.events,
+        parse_raw=_worker_models_parser(worker_models.parse),
         to_dict=lambda parsed: {
             "default": _specs_map_to_dict(parsed.default),
             "by_event": {event: _specs_map_to_dict(specs) for event, specs in parsed.by_event.items()},
         },
         override_for=lambda parsed, agent, event: parsed.override_for(agent, (event,) if event else ()),
-    ),
-    "aerosmith": _default_only_spec("aerosmith", _aerosmith),
-    "moody-blues": _default_only_spec("moody-blues", _moody_blues),
+    )
+
+
+AUTOMATION_SETTINGS_SPECS: dict[str, AutomationSettingsSpec] = load_automation_settings()
+AUTOMATION_SPECS: dict[str, AutomationSpec] = {
+    name: _worker_models_spec(name, spec.worker_models)
+    for name, spec in AUTOMATION_SETTINGS_SPECS.items()
+    if spec.worker_models is not None
 }
 
 
@@ -1449,9 +1018,9 @@ def _read_automation_entry(real_root: str, file_path: str, bot_home: str) -> tup
         entry["settings"] = settings
         entry["settingsExplicitKeys"] = explicit_keys
         try:
-            settings_spec.validate_full(text, bot_home, file_path)
-        except ApiError as e:
-            entry["settingsError"] = e.message
+            settings_spec.read_config(text, bot_home, file_path)
+        except SettingsError as e:
+            entry["settingsError"] = str(e)
     if spec is None:
         return entry, None
     try:
@@ -1857,7 +1426,10 @@ def _prepare_edit(
         patch = _validate_settings_patch(settings_spec, payload.get("patch"))
         new_text = _patch_automation_settings(old_text, settings_spec, patch)
         bot_path = _ensure_within_root(real_root, os.path.join(real_root, norm_target["botDir"]), "target.botDir")
-        settings_spec.validate_full(new_text, bot_path, target_path)
+        try:
+            settings_spec.read_config(new_text, bot_path, target_path)
+        except SettingsError as e:
+            raise ApiError("validation_error", str(e)) from None
     else:
         assert auto_spec is not None
         if not exists or old_text is None:

@@ -22,11 +22,13 @@ This runs the checks in `dev/`, the tests that span the repository in `dev/test-
 
 ## What may read what in `orca/`
 
-An Automation reads its own folder and `orca/lib/`. `orca/lib/` reads no Automation, and no Automation reads the code of another (rule 15 in [`AGENTS.md`](./AGENTS.md)). This way you can change or delete one bot without reading the others, and an error in one bot does not break the rest.
+An Automation reads its own folder and `orca/lib/`. `orca/lib/` reads no Automation other than its `settings.py`, and no Automation reads the code of another (rule 15 in [`AGENTS.md`](./AGENTS.md)). This way you can change or delete one bot without reading the others, and an error in one bot does not break the rest.
 
 Two Automations can still work together through a state file whose path the config names, as moody-blues reads crazy-diamond's `outlook.json` through `crazy_diamond_outlook`. Tests are free to read any part, because they do not ship to a bot; put a test of two Automations in `orca/automations/tests/`.
 
-`AUTOMATION_DEPS` in `dev/check-repo.sh` lists the reads that were there before the check, each with a reason and its number of lines. The check fails when there are more lines than the number, and when there are fewer. The top of `dev/lib/check-automation-deps.pl` says what the check finds and what it misses.
+The settings of an Automation, with their types, defaults, checks, and the Japanese text Bot Config shows, are in its own `settings.py` (rule 16). `orca/lib/automation_settings.py` lists `automations/*/settings.py` and loads what it finds, so a new Automation appears in Bot Config without a change to `orca/lib/` or `orca/plugins/`. The check allows this one listing and no other path into an Automation: it names no Automation, so the shared code treats them all alike, and `settings.py` is the file an Automation writes to be read. A default or a list of choices stays in the Automation's scripts, and `settings.py` imports it. Where it cannot, `orca/automations/tests/test_bot_config_forms.py` fails when the two differ.
+
+The top of `dev/lib/check-automation-deps.pl` says what the check finds and what it misses.
 
 ## After you open a pull request
 

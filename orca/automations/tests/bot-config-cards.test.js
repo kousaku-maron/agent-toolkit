@@ -1,13 +1,14 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildViewSections } from '../../plugins/bot-config/src/panel-state.js'
+import { buildSettingModalSavePayload, buildViewSections, openSettingModal } from '../../plugins/bot-config/src/panel-state.js'
 
 const AUTOMATIONS_DIR = join(import.meta.dirname, '..')
-const API = join(AUTOMATIONS_DIR, '..', 'lib', 'bot_config_api.py')
+const LIB_DIR = join(AUTOMATIONS_DIR, '..', 'lib')
+const API = join(LIB_DIR, 'bot_config_api.py')
 
 function automationCards(t) {
   const botsRoot = mkdtempSync(join(tmpdir(), 'bot-config-'))
@@ -39,7 +40,7 @@ test('every automation gets its own named card, and every setting on it has a la
       ...row.options.filter((opt) => opt.label === opt.value).map((opt) => `${auto.name}: ${row.fieldKey}=${opt.value}`),
     ]),
   )
-  assert.deepEqual(unlabeled, [], 'add each label to orca/plugins/bot-config/src/ui-text.js')
+  assert.deepEqual(unlabeled, [], 'give each a label in the settings.py of the automation')
 })
 
 test('each kind of change in crazy-diamond offers its own standard job and the three shared choices, each with a description', (t) => {
@@ -78,4 +79,72 @@ test('choices of every other setting have no description', (t) => {
       .flatMap((row) => row.options.filter((opt) => opt.description).map((opt) => `${auto.name}: ${row.fieldKey}=${opt.value}`)),
   )
   assert.deepEqual(described, [])
+})
+
+test('a new automation shows and saves its settings with its folder alone', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'new-automation-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  cpSync(LIB_DIR, join(root, 'orca', 'lib'), { recursive: true })
+  const configDir = join(root, 'bots', 'alpha', 'config', 'automations')
+  mkdirSync(configDir, { recursive: true })
+  writeFileSync(join(root, 'bots', 'alpha', 'bot.json'), JSON.stringify({ agent: 'claude' }))
+  // Both have a scripts/state.py, as real automations do, and each must read its own.
+  for (const [name, pace] of [['new-bot', 'slow'], ['other-bot', 'fast']]) {
+    const folder = join(root, 'orca', 'automations', name)
+    mkdirSync(join(folder, 'scripts'), { recursive: true })
+    writeFileSync(
+      join(folder, 'scripts', 'state.py'),
+      `
+PACES = ("fast", "slow")
+DEFAULT_PACE = "${pace}"
+
+class ConfigError(Exception):
+    pass
+
+def parse_config(data, home):
+    if data.get("pace", DEFAULT_PACE) not in PACES:
+        raise ConfigError("pace: fast or slow")
+`,
+    )
+    writeFileSync(
+      join(folder, 'settings.py'),
+      `
+from automation_settings import AutomationSettingsSpec, SettingFieldSpec, reader
+import state
+
+SETTINGS = AutomationSettingsSpec(
+    fields=(
+        SettingFieldSpec(key="pace", label="Pace of ${name}", hint="How often it looks", group="general", field_type="enum",
+                         default=state.DEFAULT_PACE, options=state.PACES,
+                         option_labels={"fast": "Every minute", "slow": "Every hour"}),
+    ),
+    read_config=reader(state.parse_config, state.ConfigError),
+)
+`,
+    )
+    writeFileSync(join(configDir, `${name}.yaml`), '# mine\nother: 1\n')
+  }
+  const api = (command, payload) =>
+    JSON.parse(
+      execFileSync(
+        'python3',
+        [join(root, 'orca', 'lib', 'bot_config_api.py'), command, '--bots-root', join(root, 'bots'), '--skip-catalog'],
+        { encoding: 'utf8', input: JSON.stringify(payload ?? {}) },
+      ),
+    )
+
+  const snapshot = api('snapshot')
+  const { supported } = buildViewSections(snapshot, snapshot.bots[0]).automations
+  assert.deepEqual(
+    supported.map((auto) => [auto.name, auto.settingsError, auto.settingRows.map((row) => [row.label, row.hint, row.valueText])]),
+    [
+      ['new-bot', null, [['Pace of new-bot', 'How often it looks', 'Every hour']]],
+      ['other-bot', null, [['Pace of other-bot', 'How often it looks', 'Every minute']]],
+    ],
+  )
+
+  const modal = openSettingModal('new-bot', supported[0].settingRows[0], 'enum')
+  const { payload } = buildSettingModalSavePayload(modal, snapshot, snapshot.bots[0], 'fast')
+  assert.equal(api('save', payload).ok, true)
+  assert.equal(readFileSync(join(configDir, 'new-bot.yaml'), 'utf8'), '# mine\nother: 1\n\npace: "fast"\n')
 })

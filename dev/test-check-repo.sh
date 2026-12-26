@@ -43,15 +43,6 @@ two_bots() {
   done
   put "$@"
 }
-# with_exception <entry> <command>...: adds the entry to AUTOMATION_DEPS, then
-# runs the command.
-with_exception() {
-  awk -v entry="$1" '{ sub(/^AUTOMATION_DEPS=\(/, "&\n  \"" entry "\"\n"); print }' dev/check-repo.sh > check.tmp
-  cat check.tmp > dev/check-repo.sh
-  rm check.tmp
-  shift
-  "$@"
-}
 
 # run_case <dir>: runs the case <dir>/case describes in <dir>/tree, a fresh
 # copy of $BASE, then check-repo on it with the shellcheck of $SC_BIN, and
@@ -345,7 +336,7 @@ expect pass "rule 14: an ignored folder left on disk" sh -c 'mkdir -p overlays/x
 
 # Rule 15: orca/lib depends on no automation, and no automation on another one.
 A=orca/automations/bot-a
-LIB_FIX="orca/lib must not read an automation: take what it needs as an argument from the automation, or move the shared code into orca/lib/ (AGENTS.md rule 15)."
+LIB_FIX="orca/lib must not read an automation: take what it needs as an argument from the automation, or move the shared code into orca/lib/ (AGENTS.md rule 15)"
 BOT_FIX="An automation must not read another one: move the code both need into orca/lib/, or hand the data over in a state file whose path the config names"
 expect fail "rule 15: orca/lib loads an automation by path" two_bots orca/lib/probe.py 'import importlib.util, os' \
   'spec = importlib.util.spec_from_file_location("b", os.path.join(ORCA, "automations", "bot-b", "scripts", "x.py"))'
@@ -353,11 +344,11 @@ expect_output "orca/lib/probe.py:2 depends on bot-b. $LIB_FIX"
 expect fail "rule 15: orca/lib imports an automation's module without a path" two_bots orca/lib/probe.py 'def f():' '    import json, bot_b as b' '    importlib.import_module("bot_b")'
 expect_output "orca/lib/probe.py:2,3 depends on bot-b. $LIB_FIX"
 expect fail "rule 15: orca/lib imports a module two automations have" two_bots orca/lib/probe.py 'from state import x'
-expect_output "orca/lib/probe.py:1 depends on an automation it does not name (*). $LIB_FIX"
+expect_output "orca/lib/probe.py:1 depends on an automation it does not name. $LIB_FIX"
 expect fail "rule 15: orca/lib computes an automation's path" two_bots orca/lib/probe.py \
   'a = os.path.join(os.path.dirname(HERE), "automations", name)' 'b = ORCA / "automations" / name' 'c = f"{ORCA}/automations/{name}/scripts"' \
   'd = os.path.join(ROOT, "orca/automations", name)' 'e = ORCA.joinpath("automations", name)'
-expect_output "orca/lib/probe.py:1,2,3,4,5 depends on an automation it does not name (*). $LIB_FIX"
+expect_output "orca/lib/probe.py:1,2,3,4,5 depends on an automation it does not name. $LIB_FIX"
 expect fail "rule 15: an automation adds another one to sys.path" two_bots "$A/scripts/probe.py" 'sys.path.insert(0, os.path.join(HERE, "../../bot-b/scripts"))'
 expect_output "$A/scripts/probe.py:1 depends on bot-b. $BOT_FIX"
 expect fail "rule 15: an automation imports another one's module" two_bots "$A/scripts/probe.py" 'from bot_b import x'
@@ -374,16 +365,20 @@ expect pass "rule 15: an automation uses orca/lib, its own modules, and its own 
   'import state, worker_model' 'from bot_a import x' 'P = f"{ORCA}/automations/bot-a/scripts"'
 expect pass "rule 15: paths in the bot home's config/automations" two_bots orca/lib/probe.py \
   'a = os.path.join(home, "config", "automations", name)' 'b = f"{home}/config/automations/{name}.yaml"' 'c = os.path.join(home, "config/automations", name)'
-BOT_B_LINE='P = "../automations/bot-b/scripts"'
-expect pass "rule 15: an exception that allows the lines there are" with_exception "orca/lib/probe.py | bot-b | 1 | test" two_bots orca/lib/probe.py "$BOT_B_LINE"
-expect fail "rule 15: one more line than the exception allows" with_exception "orca/lib/probe.py | bot-b | 1 | test" two_bots orca/lib/probe.py "$BOT_B_LINE" "$BOT_B_LINE"
-expect_output "orca/lib/probe.py:1,2 depends on bot-b in 2 lines, and AUTOMATION_DEPS in dev/check-repo.sh allows 1. $LIB_FIX"
-expect fail "rule 15: one line less than the exception allows" with_exception "orca/lib/probe.py | bot-b | 2 | test" two_bots orca/lib/probe.py "$BOT_B_LINE"
-expect_output "allows 'orca/lib/probe.py | bot-b' 2 lines, and only orca/lib/probe.py:1 is left. Lower the number to 1"
-expect fail "rule 15: an exception for a removed file" with_exception "orca/lib/gone.py | aerosmith | 1 | test" true
-expect_output "allows 'orca/lib/gone.py | aerosmith', and no line there depends on it. Delete the entry"
-expect fail "rule 15: an exception without a reason" with_exception "orca/lib/probe.py | bot-b | 1" two_bots orca/lib/probe.py "$BOT_B_LINE"
-expect_output "The entry 'orca/lib/probe.py | bot-b | 1' of AUTOMATION_DEPS in dev/check-repo.sh is not valid."
+expect pass "rule 15: orca/lib lists every automation's settings.py" two_bots orca/lib/probe.py \
+  'for path in glob.glob(os.path.join(ORCA, "automations", "*", "settings.py")):' '    print(path)' 'b = glob.glob(f"{ORCA}/automations/*/settings.py")'
+expect fail "rule 15: orca/lib lists another file of every automation" two_bots orca/lib/probe.py \
+  'a = glob.glob(os.path.join(ORCA, "automations", "*", "state.py"))' 'b = os.path.join(ORCA, "automations", name, "settings.py")'
+expect_output "orca/lib/probe.py:1,2 depends on an automation it does not name. $LIB_FIX"
+expect fail "rule 15: an automation lists every automation's settings.py" two_bots "$A/scripts/probe.py" 'a = glob.glob(os.path.join(ORCA, "automations", "*", "settings.py"))'
+expect_output "$A/scripts/probe.py:1 depends on an automation it does not name. $BOT_FIX"
+
+# Rule 16: what Bot Config shows of an automation is in the automation's folder.
+expect fail "rule 16: orca/lib holds an automation's settings" two_bots orca/lib/probe.py 'SPECS = {"bot-b": 1}'
+expect_output "orca/lib/probe.py:1 depends on bot-b. $LIB_FIX"
+expect fail "rule 16: a plugin holds an automation's text" two_bots orca/plugins/bot-config/src/probe.js '// for bot-b' "export const LABELS = { 'bot-b': { every: 'How often' } }"
+expect_output "orca/plugins/bot-config/src/probe.js:2 depends on bot-b. A plugin must not know an automation: put the setting, its choices, and its text in the settings.py of the automation (AGENTS.md rule 16)."
+expect pass "rule 16: a plugin's test names an automation" two_bots orca/plugins/bot-config/src/probe.test.js "const NAME = 'bot-b'"
 
 # Run the cases, as many at once as there are CPUs, then report them in order.
 if [[ -d "$SANDBOX/cases" ]]; then

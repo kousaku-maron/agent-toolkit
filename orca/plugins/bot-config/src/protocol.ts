@@ -46,13 +46,18 @@ export type AutomationSettingValue = boolean | number | string | string[] | Reco
 
 export interface AutomationSettingField {
   key: string
+  label: string
+  hint?: string
   group: string
   type: SettingFieldType
   default: AutomationSettingValue
   required: boolean
   options?: string[]
+  optionLabels?: Record<string, string>
+  optionDescriptions?: Record<string, string>
   extraPattern?: string
   extraPrefix?: string
+  extraNameLabel?: string
   pattern?: string
   itemPattern?: string
   keyPattern?: string
