@@ -86,7 +86,7 @@ harvest は `status_mismatch` と `all_prs_closed` を、チケットのステ�
 
 `fix_status` で、原因ごとに次のどちらかを選ぶ。書かなかった原因は `ask` になる。
 
-- `auto`: harvest が `set_to` を書き、誰にも知らせない。知らせるのは `after_write` のフックがあるときだけ（[書いた後](#書いた後)）。
+- `auto`: harvest が `set_to` を書き、誰にも知らせない。知らせるのは `after_write` のフックがあるときだけ（[書いた後](#書いた後)）。AI が結びつけただけの PR や issue からも書く。オーナーがその結びつきを確かめる前でも待たない。
 - `ask`: エージェントが、そのずれの Orca item でステータスを直すかオーナーに聞く。オーナーが「直す」と答えたら、次の実行が `set_to` を書く。`ledger.py fix` と `keep` が答えを受け付けるのは、オーナーに聞いたずれだけ。
 
 決め方:
@@ -247,9 +247,11 @@ orca/automations/harvest/install.sh ~/.orca/bots/<bot> --bot "<ボットの名�
 - `automation.json` と `prompt.md` から、Automation「Harvest」を無効の状態でボットに登録する。渡したタイムゾーンで 15 分ごとに動き、precheck の制限時間は 300 秒（トラッカーの呼び出しは毎回 Codex を起動する）、`--results-to none`。`--set schedule=<cron>` で時刻を変えられる。
 - 何度実行しても同じ結果になる。リンク以外のファイルがすでにある場所には書かない。ボットに同じ名前の Automation があれば、新しく足さずにそれを使う。オプションは[インストーラー](../../README.ja.md#automation-を入れる)にある。
 
+コピーした設定は、値がすべて例になっている。`hooks` の例が指すスキルはボットのホームにないので、そのままでは precheck が exit code 10 で止まる。使わないフックは消し、使うフックはスキルを先に作る。
+
 ## 設定
 
-`<bot home>/config/automations/harvest.yaml` を編集する。各キーの説明は `config.example.yaml` のコメントにある。
+`<bot home>/config/automations/harvest.yaml` を編集する。各キーの説明は `config.example.yaml` のコメントにある。「既定」は、キーを書かなかったときの値。`config.example.yaml` は、`hooks`、`ignored_setters`、`ask_from` などに例の値を入れている。
 
 | 設定 | 既定 | 意味 |
 |---|---|---|

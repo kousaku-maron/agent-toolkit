@@ -4,16 +4,16 @@
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-An Automation in which an Orca Bot verifies your open PRs in a separate read-only context and stores proven findings as immutable JSON artifacts.
+An Automation in which an Orca Bot has a worker in a separate context verify your open PRs and stores proven findings as immutable JSON artifacts. The worker is told not to change code, push, or post. That is an instruction only: nothing in its environment blocks a write.
 
-Like Moody Blues replaying a scene to uncover what went wrong, it verifies a PR's changes in a separate read-only context and records proven failures as artifacts.
+Like Moody Blues replaying a scene to uncover what went wrong, it verifies a PR's changes in a separate context and records proven failures as artifacts.
 
 - A precheck (no LLM) checks that enabled `pstack` skills exist for the resolved Coding Agent, then runs one GitHub GraphQL call on a schedule to inspect open PRs you authored in the configured repositories.
-- On its first run (when `seen.json` does not exist), the precheck records every open PR's current `head_sha` as a baseline and wakes no one. Only new PRs or new commits (`head_sha` changes) start verification after that.
+- On its first run (when `seen.json` does not exist), the precheck records the current `head_sha` of your open PRs, at most the 20 most recently updated, as a baseline and wakes no one. Only new PRs or new commits (`head_sha` changes) start verification after that.
 - PRs are filtered by baseline `seen.json`, `exclude`, `require_ci_green`, optional `path_globs`, and whether an artifact already exists for the PR's current `head_sha`.
 - PRs stacked on each other are verified from the bottom up. PRs that are not in one stack are verified at the same time. See [Which PR is verified next](#which-pr-is-verified-next).
 - When a new head only took in the base branch and the PR's own diff is the same byte for byte, the precheck carries the previous result over, with no worker. See [Carrying a result over](#carrying-a-result-over).
-- Each matching PR is verified in a separate read-only worker context using the enabled `pstack` verification skills (`interrogate`, `blast-radius`, `thermos`).
+- Each matching PR is verified in a separate worker context using the enabled `pstack` verification skills (`interrogate`, `blast-radius`, `thermos`).
 - Workers never edit files, commit, push, comment on PRs, submit reviews, change labels, or close/merge PRs.
 - Results are stored as immutable `1 PR x 1 SHA = 1 JSON` files under `artifacts_dir` (default `state/verifications/`). A new commit (`head_sha`) triggers a fresh verification automatically. The first review runs in `full` mode, and subsequent commits run in `incremental` mode against the latest verified artifact SHA when that commit is still an ancestor.
 
@@ -312,7 +312,7 @@ python3 scripts/moody-blues/precheck.py --home . [--agent ID] [--skills-home DIR
 
 #### First-run automatic baseline
 
-When `state/moody-blues/seen.json` does not exist, the first run records every open PR's current `head_sha` (including excluded PRs, non-green CI, and PRs that do not match `path_globs`) into `seen.json` with an ISO8601 UTC `baseline_at` timestamp, prints `baseline: recorded <N> PRs; only new PRs or new commits from now on wake the agent`, and exits `1` without waking the agent.
+When `state/moody-blues/seen.json` does not exist, the first run records the current `head_sha` of at most the 20 most recently updated open PRs (including excluded PRs, non-green CI, and PRs that do not match `path_globs`) into `seen.json` with an ISO8601 UTC `baseline_at` timestamp, prints `baseline: recorded <N> PRs; only new PRs or new commits from now on wake the agent`, and exits `1` without waking the agent.
 
 - The `pstack` skill availability check runs before baseline recording. If a required skill is missing, `missing_skills` is reported and `seen.json` is not written until the skill is installed.
 - `--dry-run` skips writing or removing state files (`seen.json`, `pending.json`, `missing_skills.json`, `outlook_unreadable.json`, and `stop.json`).

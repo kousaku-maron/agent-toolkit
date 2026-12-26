@@ -86,7 +86,7 @@ Each new status drift gets a cause. harvest compares the ticket's status with th
 
 `fix_status` sets each cause to one of these, and a cause it leaves out is `ask`:
 
-- `auto`: harvest writes `set_to` and tells no one, except through an `after_write` hook (see [After a write](#after-a-write)).
+- `auto`: harvest writes `set_to` and tells no one, except through an `after_write` hook (see [After a write](#after-a-write)). It also writes from a PR or an issue that only the AI linked, before you confirm the link.
 - `ask`: the agent asks you on the case's Orca item whether to fix the status. When you answer fix, the next run writes `set_to`. `ledger.py fix` and `keep` take an answer only for a drift you were asked about.
 
 How harvest decides:
@@ -247,9 +247,11 @@ orca/automations/harvest/install.sh ~/.orca/bots/<bot> --bot "<bot name>" --set 
 - Registers the Automation "Harvest" on the bot, disabled, from `automation.json` and `prompt.md`: every 15 minutes in the timezone you give, a 300-second precheck (each tracker call starts Codex), and `--results-to none`. `--set schedule=<cron>` changes the schedule.
 - Gives the same result however many times it runs. It never writes where a file other than its link already exists, and it reuses the bot's Automation of the same name instead of adding one. [The installer](../../README.md#install-an-automation) lists its options.
 
+Every value in the copied config is an example. The example `hooks` name skills that your bot's home does not have, so the precheck stops with exit code 10 until you change them: remove the hooks you do not use, and create the skill of each one you keep.
+
 ## Configuration
 
-Edit `<bot home>/config/automations/harvest.yaml`. The comments in `config.example.yaml` explain each key.
+Edit `<bot home>/config/automations/harvest.yaml`. The comments in `config.example.yaml` explain each key. "Default" is the value when the key is absent. `config.example.yaml` holds example values for `hooks`, `ignored_setters`, `ask_from`, and others.
 
 | Setting | Default | Meaning |
 |---|---|---|

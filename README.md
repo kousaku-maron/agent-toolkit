@@ -13,7 +13,7 @@
 
 - **Your setup lives in the wrapper.** The wrapper holds your `AGENTS.md`, the playbooks, the harness hooks, and your checks. Setting up a wrapper writes nothing into the team's clone.
 - **A guardrail runner checks each change before it ships.** It fails when a commit or the working tree of the team's repository holds a wrapper or agent file, such as `.agents/`, `.claude/skills/`, or `todo.md`, and it runs the checks you add under `./guardrails/`.
-- **A gate stops agent mistakes before they leave your machine.** In Claude Code and [the other harnesses it supports](./apps/pstack-out-of-tree/README.md#harnesses-other-than-claude-code), it runs the guardrail runner before `git push` and `gh pr create`, and stops merges and force pushes until you approve them. When the team's repository turns Claude's attribution off, it denies commits and pull request descriptions that carry it. The gate reads commands as text, so [some paths get past it](./apps/pstack-out-of-tree/README.md#pull-request-and-issue-text).
+- **A gate stops agent mistakes before they leave your machine.** In Claude Code and [the other harnesses it supports](./apps/pstack-out-of-tree/README.md#harnesses-other-than-claude-code), it runs the guardrail runner before `git push` and `gh pr create`, and stops `gh pr merge`, MCP merge tools, and force pushes until you approve them. When the team's repository turns Claude's attribution off, it denies commits and pull request descriptions that carry it. It does not run the runner before `gh pr new`, or stop a merge through `gh api`. The gate reads commands as text, so [other paths get past it too](./apps/pstack-out-of-tree/README.md#pull-request-and-issue-text).
 
 ### Quick Start
 

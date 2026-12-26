@@ -11,7 +11,7 @@
 - precheck（LLM を使わない）が定期的に GitHub の GraphQL を1回だけ呼ぶ。設定したリポジトリにある自分の open な PR について、4種類の変化を探す。新しいコンフリクト、head コミットでまだ伝えていない CI 失敗、新しいコメントか編集されたコメント、および（`verifier_artifacts_dir` 設定時）head コミットの verifier artifact にある `blocking` 指摘か、まだ判断していない `suggestion` 指摘。
 - 変化があるときだけ Automation のエージェントが起き、`skills/crazy-diamond/SKILL.md` に従って、変化をその PR の worker に渡す。worker は PR ごとに1つ。
 - 積み重なった PR は下から順に直す。同じスタックにない PR は並行して直す。[どの PR から始めるか](#どの-pr-から始めるか)を見る。worker は同時に `max_parallel_workers` 個（既定 4）まで動かす。worker が動いている PR の変化は、その worker に渡す。
-- worker は PR 自身の head ブランチ（または変更を連鎖取り込みする自分の open なスタック PR の head ブランチ）にだけ push し、force-push はしない。返信は既定では自分の pending レビューに下書きとして書き、送るのは自分。config の `replies` で、一部の返信を普通のコメントとして投稿させられる。レビューの Submit、承認、変更依頼はせず、PR を開く、マージする、閉じることもしない。
+- worker は PR 自身の head ブランチ（または変更を連鎖取り込みする自分の open なスタック PR の head ブランチ）にだけ push し、force-push はしない。返信は既定では下書きにし、送るのは自分。ただし、人の同意やお礼だけのコメントには、すぐ thumbs-up のリアクションを付ける。config の `replies` で、一部の返信を普通のコメントとして投稿させられる。レビューの Submit、承認、変更依頼、スレッドの解決はせず、PR を開く、ready にする、マージする、閉じることもしない。
 - worker は、変化のあとの次の precheck で始める。誰かが hold している PR では始めない。CI 失敗だけは、その head で実行中のチェックがなくなるまで最長 6 時間待ち、1つの worker が全部の失敗をまとめて受け取る。ほかの人が PR に push したことに気づいた worker は、その上に重ねずに止まり、残りの作業は次の worker が新しい head でやり直す。[crazy-diamond を PR から遠ざける](#crazy-diamond-を-pr-から遠ざける)を見る。
 
 ## アクション
@@ -282,7 +282,7 @@ orca/automations/crazy-diamond/install.sh ~/.orca/bots/<bot> --bot "<ボット�
 | `exclude.branches` | なし | head ブランチがこの glob（`release/*` など）のどれかに合う PR は誰も起こさない |
 | `exclude.drafts` | `"false"` | `"true"` にすると draft の PR は誰も起こさない |
 | `comment_authors` | 自分以外の全員 | このログインのコメントだけを数える。`name[bot]` は `name` と同じで、大文字小文字は区別しない。自分のコメントは数えない |
-| `replies` | 下書きだけ | どのコメントを数え、worker がどう答えるか。[返信](#返信) を見る |
+| `replies` | 下書き。人の同意だけのコメントには thumbs-up | どのコメントを数え、worker がどう答えるか。[返信](#返信) を見る |
 | `actions` | [アクション](#アクション)のとおり | 変化の種類ごとのアクション |
 | `verifier_artifacts_dir` | 未設定（無効） | verifier の証跡 Artifact JSON（`<owner>__<repo>__<number>__<head_sha>.json`）を読むディレクトリ（ボットのホームからの相対パス。例: `state/verifications`） |
 | `publish_pr_artifact` | `false` | `true` にすると、`state.py` の `record-round`・`answer-question`・`record-triage` と precheck（PR の head に過去の指摘があるときか、指摘があって worker を待つものがないとき）が Markdown の `verification-triage` レポートを `gh api` で GitHub Pull Request Artifacts に公開する |
@@ -300,7 +300,7 @@ cd ~/.orca/bots/<bot>
 python3 scripts/crazy-diamond/precheck.py --home .
 ```
 
-最初の実行は、今の PR の状態（コンフリクト、失敗しているチェック、コメント）をベースラインとして記録し、誰も起こさない。それより後の変化だけがエージェントを起こす。
+最初の実行は、今の PR の状態（コンフリクト、失敗しているチェック、コメント）をベースラインとして記録し、誰も起こさない。それより後の変化がエージェントを起こす。あとから初めて見た PR（リポジトリを設定に足したときや、更新の新しい20件に初めて入ったとき）は、前からあるコンフリクト、CI の失敗、コメントも新しい変化として数える。
 
 | 終了コード | 意味 |
 |---|---|

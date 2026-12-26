@@ -78,7 +78,7 @@ actions:                            # notify: Needs you on an Orca item. ignore:
 
 fix_status:                         # status_mismatch and all_prs_closed, by cause: auto writes set_to, ask asks you
                                     # first (the default). See "Fixing ticket status" in the README
-  github_moved: "auto"              # The status is the one the last run saw: GitHub moved on
+  github_moved: "ask"               # The status is the one the last run saw: GitHub moved on
   owner_changed: "ask"              # The status changed since the last run, and only you edited the ticket since
   other_changed: "ask"              # The status changed since the last run, and only others edited the ticket since
 
