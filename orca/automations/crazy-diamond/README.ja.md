@@ -11,7 +11,7 @@
 - precheck（LLM を使わない）が定期的に GitHub の GraphQL を1回だけ呼ぶ。設定したリポジトリにある自分の open な PR について、4種類の変化を探す。新しいコンフリクト、head コミットでまだ伝えていない CI 失敗、新しいコメントか編集されたコメント、および（`verifier_artifacts_dir` 設定時）head コミットの verifier artifact にある `blocking` 指摘か、まだ判断していない `suggestion` 指摘。
 - 変化があるときだけ Automation のエージェントが起き、`skills/crazy-diamond/SKILL.md` に従って、変化をその PR の worker に渡す。worker は PR ごとに1つ。
 - 積み重なった PR は下から順に直す。同じスタックにない PR は並行して直す。[どの PR から始めるか](#どの-pr-から始めるか)を見る。worker は同時に `max_parallel_workers` 個（既定 4）まで動かす。worker が動いている PR の変化は、その worker に渡す。
-- worker は PR 自身の head ブランチ（または変更を連鎖取り込みする自分の open なスタック PR の head ブランチ）にだけ push し、force-push はしない。返信は既定では下書きにし、送るのは自分。ただし、人の同意やお礼だけのコメントには、すぐ thumbs-up のリアクションを付ける。config の `replies` で、一部の返信を普通のコメントとして投稿させられる。レビューの Submit、承認、変更依頼、スレッドの解決はせず、PR を開く、ready にする、マージする、閉じることもしない。
+- worker は PR 自身の head ブランチ（または変更を連鎖取り込みする自分の open なスタック PR の head ブランチ）にだけ push し、force-push はしない。返信は既定では下書きにし、自分で送るか、[PR の item で認める](#オーナーが決めた後)。ただし、人の同意やお礼だけのコメントには、すぐ thumbs-up のリアクションを付ける。config の `replies` で、一部の返信を普通のコメントとして投稿させられる。レビューの Submit、承認、変更依頼、スレッドの解決はせず、PR を開く、ready にする、マージする、閉じることもしない。
 - worker は、変化のあとの次の precheck で始める。誰かが hold している PR では始めない。CI 失敗だけは、その head で実行中のチェックがなくなるまで最長 6 時間待ち、1つの worker が全部の失敗をまとめて受け取る。ほかの人が PR に push したことに気づいた worker は、その上に重ねずに止まり、残りの作業は次の worker が新しい head でやり直す。[crazy-diamond を PR から遠ざける](#crazy-diamond-を-pr-から遠ざける)を見る。
 
 ## アクション
@@ -54,7 +54,7 @@ worker は数えたコメント1件に返信をちょうど1件書く。スレ�
 
 | 値 | worker がすること |
 |---|---|
-| `post` | 普通のコメントとして投稿する。レビュースレッドへの返信か、それ以外は会話欄のコメント。行コメントや Submit したレビューにはしない。投稿で残った pending レビューは、中身がすべて自分の投稿のときだけ消し、投稿したコメントを読み直して確かめる。オーナーの pending レビューがある間はスレッドへの返信がそこに入るので、そこに下書きし、そう報告する |
+| `post` | 普通のコメントとして投稿する。レビュースレッドへの返信か、それ以外は会話欄のコメント。行コメントや Submit したレビューにはしない。オーナーの pending レビューにオーナーの書いたものがある間は、横にスレッドへの返信を投稿できないので、そこに下書きし、そう報告する |
 | `draft` | スレッドへの返信は pending レビューに下書きする。会話欄のコメントやレビューへの返信は worker の報告に書き、オーナーが投稿する |
 | `react` | thumbs-up のリアクションだけ。文章は書かない |
 | `none` | 何もしない |
@@ -82,7 +82,30 @@ replies:
       agree: none
 ```
 
-投稿する返信の末尾には見えない `<!-- crazy-diamond reply:<comment id> -->` の目印を付け、worker は同じ目印が PR にすでにある投稿を飛ばす。やり直した worker が二重に投稿することはない。自分のコメントは worker を起こさないので、worker の投稿も起こさない。PR の Orca item には投稿した返信のリンクを並べ、Needs you にするのは下書きと `needs_owner` のコメントがあるときだけ。
+### オーナーが決めた後
+
+コメントの指摘に1つでもオーナーの判断待ちがある間、返信は下書きのまま。判断が要る指摘ごとに、PR の item に質問が届く。質問には、直さないと決めたときに投稿する文面が付く。全部を決めた後は、次のようになる。
+
+- **直すと決めた**: worker が直し、返信は `fixed` の値に従う。`post` なら投稿し、`draft` なら自分で送る下書きのまま残す。
+- **直さないと決めた**: 見せた返信を投稿するかどうかは、選択肢に書いてある。投稿するほうを選ぶと、`wont_fix` が `draft` でも投稿する。`draft` は「オーナーが見る前は投稿しない」の意味だから。worker が自分で直さないと決めて下書きした返信も、同じように聞く。
+- **自分の言葉で答えた**: 直さない理由の下書きを、それだけで投稿することはない。`wont_fix` がどの値でも同じ。下書きのまま残し、もう一度聞く。
+- **選択肢を選んだ後に、何かを書き足した**: 選んだことの取り消しかもしれないので、はっきりするまで投稿しない。
+- **認めた後に文面が変わった**: もう一度聞く。
+
+1件のコメントに指摘が複数あるときは、どれも投稿してよいときだけ投稿する。`fixed: draft` の指摘が一緒にあれば、直さない返信を認めても、返信全体が下書きのまま残る。`fixed: none` なら何も書かない。`replies` は書くときの値を使うので、値を変えると、前に下書きした返信にも効く。
+
+下書きを投稿するときは、先に crazy-diamond の下書きを消す。オーナーが書いたものは、消さず、変えず、送らない。pending レビューにオーナーのコメントや本文、オーナーが直した下書きがあれば、何も動かさずに知らせる。GitHub で消した下書きは、投稿すると決まった返信でなければ、書き直さない。
+
+返信の文面と、投稿の根拠にしたオーナーの答えは、`state/crazy-diamond/replies.json` に残る。返信がどこまで進んだかを見るときと、書けなかった返信をやり直すときは、次を動かす。
+
+```bash
+python3 scripts/crazy-diamond/replies.py --home . list --repo example-org/example-app --pr 42
+python3 scripts/crazy-diamond/replies.py --home . settle --repo example-org/example-app --pr 42
+```
+
+**残った返信。** 決まった返信が6時間たっても GitHub にないときと、下書きを残したまま PR がマージされるか閉じたときは、PR の item で知らせる。同じ返信について知らせるのは、PR が open の間に1回と、閉じた後に1回だけ。マージした PR と閉じた PR には、オーナーが言わない限り投稿しない。
+
+どの返信にも、下書きにも、末尾に見えない `<!-- crazy-diamond reply:<comment id> -->` の目印を付ける。同じ目印の返信が PR にすでにあれば書かないので、やり直した worker が二重に投稿することはない。自分のコメントは worker を起こさないので、worker の投稿も起こさない。PR の Orca item には投稿した返信のリンクを並べ、Needs you にするのは下書きと質問があるときだけ。
 
 ## ラウンド上限
 
@@ -382,7 +405,7 @@ python3 scripts/crazy-diamond/state.py --home . release example-org/example-app 
 
 ## 1回の呼び出しで読むもの
 
-1回の実行は GraphQL の呼び出し1回で、レート制限のポイントを約 7 使う。毎分動かすと、1時間 5000 ポイントのうち約 420 を使う。検索に出なくなった PR があると、その回だけ、閉じたかどうかを確かめる小さな呼び出しを1回足す。閉じた PR やマージした PR は状態から消し、誰も起こさない。
+1回の実行は GraphQL の呼び出し1回で、レート制限のポイントを約 7 使う。毎分動かすと、1時間 5000 ポイントのうち約 420 を使う。検索に出なくなった PR があると、その回だけ、閉じたかどうかを確かめる小さな呼び出しを1回足す。閉じた PR やマージした PR は状態から消し、誰も起こさない。ただし[返信が残っていれば](#オーナーが決めた後)知らせる。それも同じ呼び出しで読む。決まった返信が open な PR で書かれないままのときは、小さな呼び出しを1回だけ足す。
 
 | 対象 | 上限 |
 |---|---|
@@ -402,7 +425,7 @@ python3 scripts/crazy-diamond/state.py --home . release example-org/example-app 
 orca automations edit <id> --enabled
 ```
 
-`automation-precheck.sh` がエージェントを起こすのは、変化があるとき、待っている PR のために worker の枠が空いたとき、hold の期限が切れたとき、precheck が新しく止まったときだけ。エージェントは止まった理由を一度だけ、`state/crazy-diamond/stop.json` にリンクした item に書く。同じ理由で止まっている間は起こさない。
+`automation-precheck.sh` がエージェントを起こすのは、変化があるとき、待っている PR のために worker の枠が空いたとき、hold の期限が切れたとき、返信が残っていたとき、precheck が新しく止まったときだけ。エージェントは止まった理由を一度だけ、`state/crazy-diamond/stop.json` にリンクした item に書く。同じ理由で止まっている間は起こさない。
 
 `--results-to none` で実行結果を bot の home にもチャットにも残さないので、エージェントの最後のメッセージは誰にも届かない。エージェントはどの実行も `NO_REPLY` で終える。オーナーに伝えることは Orca の item にだけ書き、item はPRごとに1つにする。item を足す前に `orca bot item list --link <PR の URL>` で同じものの item を探すので、同じPRについての次の実行も同じ item に書く。worker の結果は PR の item へのコメントにし、PR が open の間 item は Waiting のまま残す。オーナーの確認や判断が要るとき（下書きした返信を送る、設計の判断が要るマージ、`notify` の変化、precheck の停止）は、item を質問と選択肢つきの Needs you にする。オーナーにすることがない実行は何も書かない。
 
@@ -428,7 +451,7 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 }
 ```
 
-期限が切れた hold は、`"kind": "hold_expired"`、`"action": "notify"` で、`pr` がなく、`"hold": {"repo", "target", "until", "held_at"}` を持つイベントになる。ラウンド上限に達した通知は、`"kind": "limit_reached"`、`"action": "notify"`、`pr`、`"detail": {"bucket", "count", "limit", "head_sha", "blocked_kinds", "blocked_comments"?}` を持つイベントになる。worker が続けて 3 回、またはラウンド上限で失われた PR は、`"kind": "worker_lost"`、`"action": "notify"`、`pr`、`"detail": {"lost": [{"dispatch", "at", "why"}], "kinds"}` を持つイベントになる。
+期限が切れた hold は、`"kind": "hold_expired"`、`"action": "notify"` で、`pr` がなく、`"hold": {"repo", "target", "until", "held_at"}` を持つイベントになる。ラウンド上限に達した通知は、`"kind": "limit_reached"`、`"action": "notify"`、`pr`、`"detail": {"bucket", "count", "limit", "head_sha", "blocked_kinds", "blocked_comments"?}` を持つイベントになる。worker が続けて 3 回、またはラウンド上限で失われた PR は、`"kind": "worker_lost"`、`"action": "notify"`、`pr`、`"detail": {"lost": [{"dispatch", "at", "why"}], "kinds"}` を持つイベントになる。残った返信は、`"kind": "replies_left"`、`"action": "notify"`、`key`・`repo`・`number`・`url` だけの `pr`、`"detail": {"state", "replies": [{"note", "comment", "url", "step", "to_post"}]}` を持つイベントになる。
 
 `<bot home>/bot.json` があるか `--agent` を渡したとき、worker を起こす各イベント（`pr` があり `action` が `notify` 以外のもの）には、`worker_model`（`{"agent", "model", "effort", "source"}`）と `worker_start_args`（`["--agent", "claude", "--model", "...", "--effort", "..."]` のようなリスト）も入る。`hold_expired` と `notify` のイベントには入らない。`state.py next` も同じ2つの項目を出力するが、`workers.json` には保存しない。
 
@@ -453,8 +476,10 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 | `verifier-questions.jsonl` | `state.py` の `record-round` と `answer-question` | オーナーへの質問と答え（追記専用） |
 | `verifier-triage.jsonl` | `state.py` の `record-round`・`answer-question`・`record-triage`。`not_triaged` の行は precheck | verifier 指摘の判断結果（追記専用）。`precheck.py` では、オーナー承認済みの `wontfix`、`false_positive`、`follow_up` が該当する `blocking` 指摘を抑制し、`not_triaged` 以外のどの行も該当する `suggestion` 指摘を止める |
 | `triage-reports.json` | precheck と `state.py publish-triage` | PR ごとに、worker なしで最後に公開したレポートのコミットと、もとにしたログのハッシュ |
+| `replies.json` | `replies.py`（`replies.lock` の下で） | PR とコメントごとの、指摘と返信の文面、それについてのオーナーの答えと元の Orca のイベント、GitHub にあるもの |
+| `reply-notices.json` | precheck と `state.py route` | 残っていないかを調べた返信と、オーナーに知らせた返信 |
 | `outlook.json` | precheck。ほかのファイルを変える `state.py` のコマンドも書き直す | [moody-blues](../moody-blues/README.ja.md) が読む。このファイルのために最後に GitHub を読んだ precheck の開始時刻（`written_at`）、open な PR ごとの head コミットと、crazy-diamond がこのあと自分で行うこと（`work`。なければ `null`）と、実行中のチェックが失敗したら worker を始めるか（`ci`）、今は仕事がなくても後で始まる PR だけ、その時刻（`work_from`）、PR ごとの、見送ったかオーナーに質問した指摘（`decided`） |
-| `state.lock` | `state.py` と precheck | `workers.json`、`holds.json`、`rounds.json`、`verifier-questions.jsonl`、`verifier-triage.jsonl`、`triage-reports.json`、`outlook.json` の更新を直列化するロック |
+| `state.lock` | `state.py` と precheck | `workers.json`、`holds.json`、`rounds.json`、`verifier-questions.jsonl`、`verifier-triage.jsonl`、`triage-reports.json`、`reply-notices.json`、`outlook.json` の更新を直列化するロック |
 
 worker が終わったら、`python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N> --run <run> --head-sha <ending head sha>` で結果を記録して枠を空ける。`--head-sha` を省くのは、worker が報告せずに終わったときだけ。その PR は、次の precheck が待ち行列に戻す。手で枠を空けて記録を消すときは、両方を省く。
 
