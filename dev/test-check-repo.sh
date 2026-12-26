@@ -33,15 +33,21 @@ gate_marker() {
   mv gate.tmp "$GATE_REL"
 }
 script() { put "$1" '#!/usr/bin/env bash' "$2"; }
-# two_bots <path> <line>...: adds the automations bot-a and bot-b, then puts
+# two_bots <path> <line>...: creates the automations bot-a and bot-b, then puts
 # the file.
 two_bots() {
   local bot
   for bot in a b; do
+    dev/new-automation.sh "bot-$bot" > /dev/null
     put "orca/automations/bot-$bot/scripts/bot_$bot.py" "import state"
     put "orca/automations/bot-$bot/scripts/state.py" "import json"
   done
   put "$@"
+}
+# two_bots_without <path>: creates them, then removes the file.
+two_bots_without() {
+  two_bots orca/automations/bot-a/scripts/bot_a.py ''
+  rm "$1"
 }
 
 # run_case <dir>: runs the case <dir>/case describes in <dir>/tree, a fresh
@@ -89,6 +95,8 @@ chmod +x "$SANDBOX"/bin*/shellcheck
 SC_BIN="$SANDBOX/bin"
 export HOME="$SANDBOX/home"
 export GIT_CONFIG_NOSYSTEM=1
+# In CI, check-repo also fails on the text dev/new-automation.sh leaves.
+unset CI
 mkdir -p "$HOME"
 
 export BASE="$SANDBOX/base"
@@ -379,6 +387,17 @@ expect_output "orca/lib/probe.py:1 depends on bot-b. $LIB_FIX"
 expect fail "rule 16: a plugin holds an automation's text" two_bots orca/plugins/bot-config/src/probe.js '// for bot-b' "export const LABELS = { 'bot-b': { every: 'How often' } }"
 expect_output "orca/plugins/bot-config/src/probe.js:2 depends on bot-b. A plugin must not know an automation: put the setting, its choices, and its text in the settings.py of the automation (AGENTS.md rule 16)."
 expect pass "rule 16: a plugin's test names an automation" two_bots orca/plugins/bot-config/src/probe.test.js "const NAME = 'bot-b'"
+
+# Rule 17: every automation has the parts of the template.
+expect pass "rule 17: two automations fresh from the template" two_bots orca/lib/probe.py ''
+expect_output "note: $A/README.md:5 still has text of the template."
+for part in settings.py scripts/precheck.py tests/test_bot_a.py tests/test-bot-a.sh; do
+  expect fail "rule 17: an automation without $part" two_bots_without "$A/$part"
+  expect_output "$A/ has no $part. Create a new Automation with ./dev/new-automation.sh <name>"
+done
+expect pass "rule 17: an automation whose config module has another name" two_bots_without "$A/scripts/bot_a.py"
+expect fail "rule 17: the template is gone" rm -r dev/automation-template
+expect_output "dev/automation-template/ has no files"
 
 # Run the cases, as many at once as there are CPUs, then report them in order.
 if [[ -d "$SANDBOX/cases" ]]; then

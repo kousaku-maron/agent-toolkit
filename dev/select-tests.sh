@@ -78,6 +78,9 @@ scope_of() {
     # .github/workflows/review-desk.yml builds and tests it.
     apps/vscode-extension-review-desk/*) echo linux ;;
     apps/bot-network/*) echo linux apps/bot-network/tests/ ;;
+    dev/new-automation.sh | dev/lib/automation-template.sh | dev/automation-template/*)
+      echo bash32 orca/automations/tests/test-new-automation.sh dev/test-check-repo.sh
+      ;;
     # dev/test-check-repo.sh appends to the allowlist.
     dev/japanese-allowlist.txt) echo linux dev/test-check-repo.sh ;;
     # Only dev/check-repo.sh reads these.
@@ -245,9 +248,9 @@ bash32_shards="$(shards "$BASH32_BUDGET" "$BASH32_MAX" $bash32_tests)"
 if [[ -n "$ubuntu_shard" ]]; then
   shard="$(grep -o "\"$ubuntu_shard/[0-9]*\"" <<<"$ubuntu_shards" | tr -d '"' || true)"
   needs_shellcheck=no
-  # Only these two run shellcheck.
+  # Only these three run shellcheck.
   # shellcheck disable=SC2086 # entry points hold no spaces
-  if [[ -n "$shard" ]] && grep -qE '^dev/(test-)?check-repo\.sh ' <<<"$(./dev/run-all.sh --plan "$shard" $tests)"; then
+  if [[ -n "$shard" ]] && grep -qE '^(dev/(test-)?check-repo|orca/automations/tests/test-new-automation)\.sh ' <<<"$(./dev/run-all.sh --plan "$shard" $tests)"; then
     needs_shellcheck=yes
   fi
   echo "shard=$shard"

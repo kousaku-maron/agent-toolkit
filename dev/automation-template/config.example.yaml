@@ -1,0 +1,5 @@
+# my-automation config. install.sh copies it to <bot home>/config/automations/my-automation.yaml.
+# Every value is an example. Replace each with your own.
+
+repositories:                   # Required: OWNER/REPO list
+  - example-org/example-app

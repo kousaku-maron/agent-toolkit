@@ -20,6 +20,7 @@ This repository is `dark-factory`: a factory where AI turns the owner's tickets 
 14. **Every part has one top-level folder to live in.** `orca/` holds what goes into an Orca bot, `plugins/` the agent skills, `apps/` what is installed and used on its own, and `dev/` the tests and tools of this repository. Create no other top-level folder. Dot folders, such as `.github/`, are named by the tools that read them.
 15. **`orca/lib/` never reads an Automation, and no Automation reads the code of another.** Move code that two of them need into `orca/lib/`. Tests are exempt, and so is the `settings.py` of rule 16.
 16. **An Automation's settings are defined in its own folder, in `orca/automations/<name>/settings.py`.** `orca/lib/` finds that file by listing the folders; `orca/lib/` and `orca/plugins/` name no Automation.
+17. **Create a new Automation with `./dev/new-automation.sh <name>`.** It copies `dev/automation-template/`, and every Automation keeps the files of that template.
 
 ## Rule Enforcement
 
@@ -41,5 +42,6 @@ This repository is `dark-factory`: a factory where AI turns the owner's tickets 
 | 14. Four top-level folders | `dev/check-repo.sh` (any other folder that is not a dot folder); which of the four a part belongs in: Text only |
 | 15. No reads from `orca/lib/` into an Automation, or between Automations | `dev/check-repo.sh` (`dev/lib/check-automation-deps.pl`) |
 | 16. An Automation's settings in its own folder | `dev/check-repo.sh` (`dev/lib/check-automation-deps.pl` finds an Automation's name in `orca/lib/` or `orca/plugins/`) |
+| 17. A new Automation from the template | `dev/check-repo.sh` (a file of the template that an Automation lacks; in CI, text marked `TODO(template)`); `orca/automations/tests/test-new-automation.sh` creates one and runs its tests |
 
 `dev/test-check-repo.sh` proves each `dev/check-repo.sh` row fails on a real violation. When a correction repeats a Text only rule, add a check in the same change and update its row.
