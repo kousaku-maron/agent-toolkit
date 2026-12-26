@@ -152,7 +152,7 @@ $3"
   run_cmd "$GATE"
   want=$(printf '%s\n' "$3" | awk -F'\t' -v g="$1" -v only="${4:-}" 'NF {
     for (i = 2; i <= NF; i++) if (only == "" || $i == only) print g ": " $1 " " $i }')
-  missing=$(printf '%s\n' "$want" | while IFS= read -r line; do printf '%s\n' "$OUT" | grep -qxF "$line" || echo "$line"; done)
+  missing=$(printf '%s\n' "$want" | while IFS= read -r line; do grep -qxF "$line" <<< "$OUT" || echo "$line"; done)
   extra=$(printf '%s\n' "$OUT" | grep -E '^(hook|write|deploy|github): ' | grep -vxF "$want" || true)
   if [ -n "$missing" ] || [ -n "$extra" ]; then GOT="notice missing [$missing] extra [$extra]"; fi
   report off "held list ($1): $2"
@@ -338,10 +338,10 @@ test_jobs=$(sed -n 's/^  \(test-[a-z0-9-]*\):$/\1/p' "$CHECK" | grep -vx test-ma
 needs=$(awk '/^  check-repo-ubuntu:$/ { on = 1; next } on && /^  [a-z]/ { exit } on && /^    needs:/ { print }' "$CHECK")
 unawaited=""
 for job in $test_jobs; do
-  printf '%s\n' "$needs" | grep -qE "[[ ,]${job}[],]" || unawaited="$unawaited $job"
+  grep -qE "[[ ,]${job}[],]" <<< "$needs" || unawaited="$unawaited $job"
 done
 if grep -qxF '    name: check-repo (ubuntu-latest)' "$CHECK" && [ -n "$test_jobs" ] && [ -z "$unawaited" ] \
-  && printf '%s\n' "$contexts" | grep -qxF 'check-repo (ubuntu-latest)'; then
+  && grep -qxF 'check-repo (ubuntu-latest)' <<< "$contexts"; then
   echo "ok   - main.json requires check-repo (ubuntu-latest), which waits for$(printf ' %s' $test_jobs)"
 else
   echo "FAIL - main.json requires check-repo (ubuntu-latest), which waits for every test job but macOS (missing:$unawaited)"
@@ -351,7 +351,7 @@ fi
 # A gate run that failed, or that has not yet turned Auto-merge off after a
 # push, stops the merge only while the ruleset requires the gate job.
 gate_name=$(sed -n 's/^    name: //p' "$WF")
-if [ -n "$gate_name" ] && printf '%s\n' "$contexts" | grep -qxF "$gate_name"; then
+if [ -n "$gate_name" ] && grep -qxF "$gate_name" <<< "$contexts"; then
   echo "ok   - main.json requires the gate job ($gate_name)"
 else
   echo "FAIL - main.json requires the gate job ('$gate_name')"
