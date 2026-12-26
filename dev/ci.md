@@ -27,6 +27,7 @@ A pull request never runs macOS. On Ubuntu it runs `dev/check-repo.sh` and only 
 | `plugins/README.md`, `plugins/README.ja.md`, `.claude-plugin/marketplace.json` | `dev/test-marketplace.sh` | skipped |
 | `apps/vscode-extension-review-desk/` | `dev/check-repo.sh` only | skipped |
 | `apps/bot-network/` | its tests | skipped |
+| `dev/new-automation.sh`, `dev/lib/automation-template.sh`, `dev/automation-template/` | `orca/automations/tests/test-new-automation.sh` and `dev/test-check-repo.sh`, which both create an Automation | runs `dev/test-check-repo.sh` |
 | `dev/japanese-allowlist.txt` | `dev/test-check-repo.sh` | skipped |
 | any other Markdown file, `.agents/capture/` | `dev/check-repo.sh` only | skipped |
 | any other file, such as `dev/`, `.github/`, or a file at the root | every entry point | runs |
@@ -54,7 +55,7 @@ A macOS shard that never got a runner did not fail: GitHub often has no macOS ru
 
 `dev/select-tests.sh` gives each kind of job one shard per budget of cost, up to 10 shards on Ubuntu, 2 on macOS, and 3 for Bash 3.2. All 10 Ubuntu jobs start at once, each asks `dev/select-tests.sh --ubuntu-shard <k>` for its own shard, and a job past the shards the pull request needs runs nothing; only the macOS and Bash 3.2 jobs wait for the Select tests job.
 
-A job installs shellcheck only when its shard runs `dev/check-repo.sh` or `dev/test-check-repo.sh`.
+A job installs shellcheck only when its shard runs `dev/check-repo.sh`, `dev/test-check-repo.sh`, or `orca/automations/tests/test-new-automation.sh`.
 
 `cost_of` in `dev/run-all.sh` holds what each entry point costs and how many parts it splits into: `dev/test-check-repo.sh`, `apps/pstack-out-of-tree/tests/test-pre-tool-use.sh`, `apps/pstack-out-of-tree/tests/test-guardrail-runner.sh`, and the tests under `orca/` read `TEST_PART=<k>/<n>` and run only that part of their cases. `--shard` gives each part, costliest first, to the shard with the least cost so far.
 

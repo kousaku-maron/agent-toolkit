@@ -30,6 +30,18 @@ The settings of an Automation, with their types, defaults, checks, and the Japan
 
 The top of `dev/lib/check-automation-deps.pl` says what the check finds and what it misses.
 
+## Create an Automation
+
+```bash
+./dev/new-automation.sh <name>
+```
+
+This writes `orca/automations/<name>/` from `dev/automation-template/` (rule 17). It is a whole Automation that passes every check and does nothing: its precheck reads the config, finds no work, and wakes no one. You change something that works, and no part is forgotten.
+
+The template holds only what every Automation has. It leaves out the picture in the README, which you draw for each one, and `scripts/state.py`, whose commands depend on what the Automation remembers. `dev/check-repo.sh` fails when an Automation lacks a file of the template. The module that reads the config may have any name.
+
+`TODO(template)` marks the text to replace. `dev/check-repo.sh` only notes it on your machine, and fails on it in CI. `orca/automations/tests/test-new-automation.sh` creates an Automation and runs the checks on it, so a change that the template does not follow fails there.
+
 ## After you open a pull request
 
 CI runs only the tests your change needs on a pull request, and every test on `main`. When a test fails on `main`, it opens the issue "Tests fail on main".
