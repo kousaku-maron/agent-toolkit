@@ -34,8 +34,8 @@ export function hostSelectionRank(host) {
   if (host.hasBotFolder && host.apiScriptPath !== null && !host.isLocal) return 0
   if (host.hasBotFolder && host.apiScriptPath !== null && host.isLocal) return 1
   if (host.hasBotFolder) return 2
-  if (host.hasAgentToolkit && !host.isLocal) return 3
-  if (host.hasAgentToolkit && host.isLocal) return 4
+  if (host.hasFactory && !host.isLocal) return 3
+  if (host.hasFactory && host.isLocal) return 4
   return 5
 }
 

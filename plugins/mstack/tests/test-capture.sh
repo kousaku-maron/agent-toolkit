@@ -9,7 +9,7 @@ set -euo pipefail
 # dev/test-marketplace.sh covers the install. The checks that need a browser
 # (what shoot.mjs --dry stops on, and a replay that makes a video and check
 # images) run only when CAPTURE_BROWSER_CACHE names a cache folder that holds
-# agent-toolkit/capture/node_modules with Playwright, such as
+# mstack/capture/node_modules with Playwright, such as
 # ~/.cache. CI has none, so it skips them.
 #
 #   ./plugins/mstack/tests/test-capture.sh

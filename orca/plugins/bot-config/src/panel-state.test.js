@@ -166,7 +166,7 @@ function makeHosts() {
       runnerWorkspaceId: 'ws-tk',
       apiScriptPath: '/srv/agent-toolkit/orca/lib/bot_config_api.py',
       hasBotFolder: true,
-      hasAgentToolkit: true,
+      hasFactory: true,
       botWorkspaces: [
         { workspaceId: 'ws-alpha', displayName: 'bot-alpha', dirName: 'bot-alpha' },
         { workspaceId: 'ws-beta', displayName: 'bot-beta', dirName: 'bot-beta' },
@@ -180,7 +180,7 @@ function makeHosts() {
       runnerWorkspaceId: 'ws-local',
       apiScriptPath: null,
       hasBotFolder: false,
-      hasAgentToolkit: false,
+      hasFactory: false,
       botWorkspaces: [],
     },
   ]

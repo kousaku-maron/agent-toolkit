@@ -250,7 +250,7 @@ interface HostOptionBase {
   runnerWorkspaceId: string
   apiScriptPath: string | null
   hasBotFolder: boolean
-  hasAgentToolkit: boolean
+  hasFactory: boolean
   botWorkspaces: BotWorkspaceRef[]
 }
 
