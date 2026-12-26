@@ -443,7 +443,7 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 | ファイル | 書くもの | 中身 |
 |---|---|---|
 | `seen.json` | precheck だけ | open な PR ごとの、最後の mergeable の状態、head コミットで伝えた CI 失敗、見たコメント、処理済みの verifier artifact SHA |
-| `heads.json` | precheck だけ | open な PR ごとの head コミット、ベースブランチ、ベースのコミット、head ブランチ、`exclude` に当たるか、その head でチェックが途切れずに実行中になった時刻（`checks_since`）、コンフリクトがあるかを GitHub が答えなくなった時刻（`unknown_since`）、そのコンフリクトで worker を始めるか（`may_conflict`）、`due`。`due` は、チェックが実行中で、失敗すれば worker を始めるときに `ci`、もう失敗があって待っているときに `ci_failed`。precheck は `workers.json` と `pending.json` より先に書く |
+| `heads.json` | precheck だけ | open な PR ごとの head コミット、ベースブランチ、ベースのコミット、head ブランチ、`exclude` に当たるか、その head でチェックが途切れずに実行中になった時刻（`checks_since`）、コンフリクトがあるかを GitHub が答えなくなった時刻（`unknown_since`）、そのコンフリクトで worker を始めるか（`may_conflict`）、worker を始める変化が hold の終わりを待っているか（`held_change`）、`due`。`due` は、チェックが実行中で、失敗すれば worker を始めるときに `ci`、もう失敗があって待っているときに `ci_failed`。precheck は `workers.json` と `pending.json` より先に書く |
 | `holds.json` | `state.py hold` と `release`。期限が切れた hold は `route` が外す | hold と、それぞれの終わりの時刻 |
 | `workers.json` | `state.py`。失われた worker と、ほかの人の push で止まった worker の PR は、precheck が待ち行列に戻す | worker のある PR ごとに1件。`queued`、`running`、`moved`（ほかの人が push し、新しい head をまだどの precheck も読んでいない）のどれか、そのイベント、item、`run` と dispatch、`start_head_sha`、Orca に聞いた時刻、失われた worker、`moved` に続けて push で止まった worker |
 | `rounds.json` | `state.py` と precheck | PR ごとのバケット別 push 回数、`total`、`last_worker_head_sha`、`limit_notified`、未確定の `pending_round` |
@@ -453,13 +453,24 @@ precheck は変化ごとに1つのイベントを書く。`workers` は、いま
 | `verifier-questions.jsonl` | `state.py` の `record-round` と `answer-question` | オーナーへの質問と答え（追記専用） |
 | `verifier-triage.jsonl` | `state.py` の `record-round`・`answer-question`・`record-triage`。`not_triaged` の行は precheck | verifier 指摘の判断結果（追記専用）。`precheck.py` では、オーナー承認済みの `wontfix`、`false_positive`、`follow_up` が該当する `blocking` 指摘を抑制し、`not_triaged` 以外のどの行も該当する `suggestion` 指摘を止める |
 | `triage-reports.json` | precheck と `state.py publish-triage` | PR ごとに、worker なしで最後に公開したレポートのコミットと、もとにしたログのハッシュ |
-| `state.lock` | `state.py` と precheck | `workers.json`、`holds.json`、`rounds.json`、`verifier-questions.jsonl`、`verifier-triage.jsonl`、`triage-reports.json` の更新を直列化するロック |
+| `outlook.json` | precheck。ほかのファイルを変える `state.py` のコマンドも書き直す | [moody-blues](../moody-blues/README.ja.md) が読む。このファイルのために最後に GitHub を読んだ precheck の開始時刻（`written_at`）、open な PR ごとの head コミットと、crazy-diamond がこのあと自分で行うこと（`work`。なければ `null`）と、実行中のチェックが失敗したら worker を始めるか（`ci`）、今は仕事がなくても後で始まる PR だけ、その時刻（`work_from`）、PR ごとの、見送ったかオーナーに質問した指摘（`decided`） |
+| `state.lock` | `state.py` と precheck | `workers.json`、`holds.json`、`rounds.json`、`verifier-questions.jsonl`、`verifier-triage.jsonl`、`triage-reports.json`、`outlook.json` の更新を直列化するロック |
 
 worker が終わったら、`python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N> --run <run> --head-sha <ending head sha>` で結果を記録して枠を空ける。`--head-sha` を省くのは、worker が報告せずに終わったときだけ。その PR は、次の precheck が待ち行列に戻す。手で枠を空けて記録を消すときは、両方を省く。
 
 ほかの人が PR 自身の head ブランチに push したために worker が止まったときは、`--run` と `--head-sha` に `--moved` を足す。次の precheck が PR を待ち行列に戻すときは `"retry": true` を出す。続けて 3 回目のときは `"retry": false` と、`moved` に止まった記録、`kinds` に残っている変化の種類を出し、記録を消す。
 
-`state.py outlook` は、crazy-diamond がこのあと PR ごとに自分で行うことを出す。[moody-blues](../moody-blues/README.ja.md) は、スタックを下から検証するためにこれを読む。
+### moody-blues が読むもの
+
+`outlook.json` には、crazy-diamond がこのあと PR ごとに自分で行うことを書く。[moody-blues](../moody-blues/README.ja.md) は、スタックを下から検証するためにこれを読む。まだ仕事のある PR を、仕事がないと書いてはいけない。そのために、次のようにする。
+
+- ほかのファイルを変えている間は、このファイルを消しておく。途中で強制終了されるとファイルがないままになり、moody-blues は待つ。
+- ファイルを新しく作るのは、GitHub を最後まで読めた precheck だけ。ほかのファイルをすべて書いてから作る。
+- このファイルの中身に関わる記録を変えるコマンドは、最初にファイルを消し、最後に書き直す。書き直すのは、もともとファイルがあったときだけ。
+- コマンドは `written_at` を変えない。precheck が動かなくなれば、ファイルの古さで分かる。90 分を過ぎると、moody-blues は待つ。
+- エージェントの実行中に始まった precheck と、GitHub を読めなかった precheck は、ファイルに触らない。エージェントの実行が precheck を止めるのは最大 75 分なので、それだけでは古くなりすぎない。
+- `work_from` は、今は `"work": null` の PR に、どのファイルも変わらないまま仕事が始まる時刻。今あるのは、扱う変化が待っている PR の hold が終わる時刻だけ。hold の間に来た変化も含む。この時刻を過ぎたら、moody-blues はその PR を仕事のある PR として扱う。
+- 残っている隙間が 1 つある。ラウンド上限に達している間に来た変化は、`reset-rounds` の後、次の precheck まで出ない。
 
 ## テスト
 

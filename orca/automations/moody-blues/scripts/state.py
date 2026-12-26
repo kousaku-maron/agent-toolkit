@@ -10,6 +10,8 @@
     state.py [--home DIR] ack-stop
     state.py [--home DIR] unreported-stop
     state.py [--home DIR] ack-missing-skills
+    state.py [--home DIR] ack-outlook-unreadable                   the owner has been told about outlook_unreadable.json;
+                                                                   the PRs of pending.json are next
     state.py [--home DIR] show
     state.py [--home DIR] write-artifact [--run R] [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
                                                                    with a run that is no longer the PR's worker, exit 1
@@ -42,6 +44,8 @@ def next_worker(state, artifacts_dir):
         return 1
     if pending.get("missing_skills"):
         return emit(pending)
+    if pending.get("outlook_unreadable"):
+        return emit({"outlook_unreadable": pending["outlook_unreadable"]})
     workers = moody_blues.read_json(state.workers) or {}
     running = sum(r["state"] == moody_blues.RUNNING for r in workers.values())
     prs, why = pending["prs"], "every pending PR has a worker or an artifact"
@@ -127,6 +131,16 @@ def ack_missing_skills(state):
     moody_blues.write_json(state.missing_skills, dict(missing, reported=True))
     moody_blues.remove(state.pending)
     print(f"acknowledged missing skills for {missing.get('agent')}: {', '.join(missing.get('skills') or [])}")
+    return 0
+
+
+def ack_outlook_unreadable(state):
+    record, pending = moody_blues.read_json(state.outlook_unreadable), moody_blues.read_json(state.pending) or {}
+    if record:
+        moody_blues.write_json(state.outlook_unreadable, dict(record, reported=True))
+    if pending.pop("outlook_unreadable", None):
+        moody_blues.write_json(state.pending, pending)
+    print("acknowledged: outlook_unreadable.json" if record else "crazy-diamond's outlook.json can be read again")
     return 0
 
 
@@ -323,6 +337,9 @@ def main(argv):
         return 0 if stop and not stop.get("reported") else 1
     if cmd == "ack-missing-skills" and not args:
         return ack_missing_skills(state)
+    if cmd == "ack-outlook-unreadable" and not args:
+        with moody_blues.locked(state):
+            return ack_outlook_unreadable(state)
     if cmd == "show" and not args:
         return emit(
             {

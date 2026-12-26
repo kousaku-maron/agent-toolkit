@@ -52,6 +52,7 @@ Edit `<bot home>/config/automations/moody-blues.yaml`.
 | `max_parallel_workers` | `4` | Verification workers running at once (`>= 1`), as a safety valve. See [Which PR is verified next](#which-pr-is-verified-next) |
 | `state_dir` | `state/moody-blues` | State directory relative to the bot home |
 | `artifacts_dir` | `state/verifications` | Directory for immutable verification JSON files, relative to the bot home |
+| `crazy_diamond_outlook` | unset (moody-blues works alone) | Path of the `outlook.json` of a [crazy-diamond](../crazy-diamond/README.md#what-moody-blues-reads) that works on the same PRs, relative to the bot home (for example `state/crazy-diamond/outlook.json`). See [Which PR is verified next](#which-pr-is-verified-next) |
 | `publish_pr_artifact` | `false` | When `true`, `state.py write-artifact` publishes a Markdown `verification-report` to GitHub Pull Request Artifacts via `gh api` |
 | `worker_models` | inherit | Optional `default`-only worker model overrides (same structure as `aerosmith`) |
 
@@ -100,18 +101,29 @@ Two separate questions decide when a PR gets its worker. `state.py show` prints 
 |---|---|
 | Its checks run, or its head is new and has had no check for less than 10 seconds | Waits |
 | It is being verified, or is itself next | Waits |
-| crazy-diamond has not looked at its new head yet, has findings, a comment, a conflict, or a failed check to handle, or is fixing it | Waits |
+| crazy-diamond has not looked at it, at its new head, or at the findings just saved for it yet, has findings, a comment, a conflict, or a failed check to handle, or is fixing it | Waits |
 | Its checks still run, and crazy-diamond would fix a failure | Waits |
+| `crazy_diamond_outlook` is set and [cannot be read](#when-the-state-of-crazy-diamond-cannot-be-read) | Waits, also after 6 hours |
 | It is verified, and only the owner's answer is left | Goes ahead |
 | Its checks failed and nobody fixes them, or it has no checks | Goes ahead |
 | `exclude` matches it (a draft with `drafts: "true"`, too), `path_globs` does not, or it is in the baseline | Goes ahead |
 | crazy-diamond holds it, is at its round limit, or excludes it | Goes ahead |
+| The time in its `work_from` has passed: crazy-diamond takes it up from then on, although `outlook.json` was written before | Waits |
 | It is merged, closed, somebody else's, in another repository, or not among the 20 PRs of the search | Goes ahead |
-| Any state that waits, after 6 hours in a row on the same head | Goes ahead |
+| Any other state that waits, after 6 hours in a row on the same head | Goes ahead |
 
-moody-blues reads the crazy-diamond states from `state.py outlook` of a [crazy-diamond](../crazy-diamond/README.md) on the same bot. Without one, or when it is off or does not answer, it goes on without them. Single PRs, separate stacks, and PRs on the same base branch never wait for each other. Neither do PRs stacked on each other in a circle, and a PR from a fork counts as below nothing.
+moody-blues reads the crazy-diamond states from the file `crazy_diamond_outlook` names, and runs nothing of crazy-diamond. Without the setting, no PR waits for crazy-diamond. Single PRs, separate stacks, and PRs on the same base branch never wait for each other. Neither do PRs stacked on each other in a circle, and a PR from a fork counts as below nothing.
 
 **Is there a free slot?** `max_parallel_workers` is only a safety valve for the computer and the usage quota, never a way to put PRs in order. A PR that may start and finds no free slot stays in line. The next precheck after a worker ends starts the PR that has waited longest, and does not wait for the other workers. One PR never has two workers.
+
+### When the state of crazy-diamond cannot be read
+
+`crazy_diamond_outlook` is set, and the file is missing, is not JSON, has another shape, or no precheck of crazy-diamond has written it for 90 minutes. Then nobody knows what crazy-diamond will still do:
+
+- A PR with an open PR below it waits until the file can be read. `waiting` says why. The other PRs are verified as usual.
+- A PR waits too when it could be [carried over](#carrying-a-result-over) only if somebody decided on its earlier findings. No worker starts on it.
+- A file that is gone for a moment does not start the 6 hours of a wait again. After 30 minutes without it, a wait for crazy-diamond starts from zero.
+- After 30 minutes in a row, the agent puts a Needs you item on `state/moody-blues/outlook_unreadable.json`, once each time this happens. Get crazy-diamond running again, or remove the setting to let moody-blues work alone.
 
 ### A worker that ends without a result
 
@@ -125,7 +137,7 @@ A PR that takes in its base branch gets a new head with nothing new to verify. T
 
 - The previous artifact has a `base_sha`, and its `target_sha` is an ancestor of the new head.
 - The PR's own diff (`<base>...<head>`, from GitHub) is the same byte for byte at both heads, line numbers included, and names as many files as the PR has.
-- For every finding that may still be wrong at the previous head, also one of an older run that no later run saw solved, the newest decision in crazy-diamond's records declines it or asks the owner about it. `fixed` is no such decision, because only a verification can tell. A decision on a suggestion does not cover the same finding raised as `blocking`. Without crazy-diamond, a PR with such findings is never carried over.
+- For every finding that may still be wrong at the previous head, also one of an older run that no later run saw solved, the newest decision in crazy-diamond's records declines it or asks the owner about it. `fixed` is no such decision, because only a verification can tell. A decision on a suggestion does not cover the same finding raised as `blocking`. Without crazy-diamond, a PR with such findings is never carried over. While its state cannot be read, a PR waits when only this rule is open.
 
 In every other case, also when GitHub does not answer, a worker verifies the head. `needs_worker` in `heads.json` says why. The artifact is the one a worker writes for a clean base-branch merge (`"skills_run": []`), with every earlier finding as `not_checked`, and it is published the same way. One run spends at most 15 seconds on comparing and goes on in the next one.
 
@@ -303,14 +315,14 @@ python3 scripts/moody-blues/precheck.py --home . [--agent ID] [--skills-home DIR
 When `state/moody-blues/seen.json` does not exist, the first run records every open PR's current `head_sha` (including excluded PRs, non-green CI, and PRs that do not match `path_globs`) into `seen.json` with an ISO8601 UTC `baseline_at` timestamp, prints `baseline: recorded <N> PRs; only new PRs or new commits from now on wake the agent`, and exits `1` without waking the agent.
 
 - The `pstack` skill availability check runs before baseline recording. If a required skill is missing, `missing_skills` is reported and `seen.json` is not written until the skill is installed.
-- `--dry-run` skips writing or removing state files (`seen.json`, `pending.json`, `missing_skills.json`, and `stop.json`).
+- `--dry-run` skips writing or removing state files (`seen.json`, `pending.json`, `missing_skills.json`, `outlook_unreadable.json`, and `stop.json`).
 - On subsequent runs, PRs whose `head_sha` matches `seen.json` are skipped even if `exclude`, `require_ci_green`, or `path_globs` changes. New PRs and existing PRs whose `head_sha` moved are evaluated normally.
 - Entries whose `head_sha` moved are pruned from `seen.json`, and closed PRs are pruned when the search returns all open PRs (`issueCount <= 20`). `seen.json` and `baseline_at` are always kept so subsequent runs never re-baseline.
 - Like `crazy-diamond`, the single GraphQL call reads at most the 20 most recently updated open PRs (`MAX_PRS = 20`) during both the initial baseline and subsequent runs.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Found PRs to verify and a free slot, and wrote `state/moody-blues/pending.json` (with `--dry-run`, PRs would be selected) |
+| 0 | Found PRs to verify and a free slot, or has to tell you about a missing skill or an unreadable `outlook.json`, and wrote `state/moody-blues/pending.json` (with `--dry-run`, it would be written) |
 | 1 | Nothing to do, no free slot, busy (`pending.json` is younger than 15 minutes), or baseline recorded |
 | 2 | Usage error |
 | 10 | Config error, invalid `seen.json`, or repository not found / inaccessible |
@@ -329,6 +341,7 @@ python3 scripts/moody-blues/state.py --home . done <OWNER/REPO#N> --run <run>
 python3 scripts/moody-blues/state.py --home . ack-stop
 python3 scripts/moody-blues/state.py --home . unreported-stop
 python3 scripts/moody-blues/state.py --home . ack-missing-skills
+python3 scripts/moody-blues/state.py --home . ack-outlook-unreadable
 python3 scripts/moody-blues/state.py --home . show
 python3 scripts/moody-blues/state.py --home . write-artifact [--run R] [--input-file PATH] [--review-mode MODE] [--previous-sha SHA]
 python3 scripts/moody-blues/state.py --home . list-artifacts [--repo OWNER/REPO] [--pr NUMBER]
@@ -336,13 +349,13 @@ python3 scripts/moody-blues/state.py --home . earlier-findings <OWNER/REPO> <PR_
 python3 scripts/moody-blues/state.py --home . show-artifact <OWNER/REPO> <PR_NUMBER> <SHA>
 ```
 
-`next` marks the first PR of `pending.json` running in `workers.json` and prints what its worker needs, or exits `1` when no PR is left or no slot is free. `started` records the worker's dispatch, and `done` deletes the record. Both exit `1` and change nothing when `<run>` is no longer the PR's worker.
+`next` marks the first PR of `pending.json` running in `workers.json` and prints what its worker needs, or exits `1` when no PR is left or no slot is free. When `pending.json` has `outlook_unreadable`, it prints only that, until `ack-outlook-unreadable` marks it reported. `started` records the worker's dispatch, and `done` deletes the record. Both exit `1` and change nothing when `<run>` is no longer the PR's worker.
 
 `write-artifact` reads JSON from `--input-file` or stdin, normalizes and writes it atomically, and prints the final artifact JSON. It exits `0` on success, `3` if the artifact already exists, `1` on validation/path/IO error, and `2` on usage error.
 
 When `publish_pr_artifact: true`, `write-artifact` saves the local JSON first and then calls `orca/lib/pr_artifact.py` to `PUT /repos/{owner}/{repo}/pulls/{pr_number}/artifacts/verification-report` via `gh api` with the report below. Publishing never deletes or rolls back the local artifact. On success the output JSON adds `"pr_artifact_published": true`. On failure it warns on stderr, keeps the local JSON, adds `"pr_artifact_published": false` and `"pr_artifact_error"`, and still exits `0`. When `false`, `gh` is not called.
 
-The report is in Japanese (`orca/lib/verification_text.py`). In order, it shows the result, the impact on production, what to check before the release, every way users of the product lose money by design, what the PR makes possible with one example, the findings, with the ones that block the merge first, every past finding by number [as it was found](#past-findings), and a table of this and every past verification. The first line counts the past findings, and warns when one that blocks the merge remains or was not checked. The money lines are the `spec.exceptions` rows with a `money_loss`, each as its `when` and its `money_loss`; they are no findings, so the verdict and the counts leave them out. After `write-artifact`, the agent runs [crazy-diamond's `publish-triage`](../crazy-diamond/README.md#the-published-report) when it is installed, so that report is on the same commit. The place and the reproduction of each finding are folded. The report does not show the rest of `spec.exceptions` and `spec.decisions`, `checked`, or `unchecked`.
+The report is in Japanese (`orca/lib/verification_text.py`). In order, it shows the result, the impact on production, what to check before the release, every way users of the product lose money by design, what the PR makes possible with one example, the findings, with the ones that block the merge first, every past finding by number [as it was found](#past-findings), and a table of this and every past verification. The first line counts the past findings, and warns when one that blocks the merge remains or was not checked. The money lines are the `spec.exceptions` rows with a `money_loss`, each as its `when` and its `money_loss`; they are no findings, so the verdict and the counts leave them out. A crazy-diamond that reads the artifacts publishes [its own report](../crazy-diamond/README.md#the-published-report) on the same commit. The place and the reproduction of each finding are folded. The report does not show the rest of `spec.exceptions` and `spec.decisions`, `checked`, or `unchecked`.
 
 ## Enable the Automation
 

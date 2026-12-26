@@ -443,7 +443,7 @@ All in `state/crazy-diamond/`.
 | File | Written by | Holds |
 |---|---|---|
 | `seen.json` | the precheck only | Each open PR's last mergeable state, reported CI failures for its head commit, comments seen, and last processed verifier artifact SHA |
-| `heads.json` | the precheck only | Each open PR's head commit, base branch, base commit, and head branch, whether `exclude` matches it, since when checks run on the head without a break (`checks_since`), since when GitHub does not know whether it has a conflict (`unknown_since`), whether that conflict would start a worker (`may_conflict`), and `due`: `ci` while checks run and a failure would start a worker, `ci_failed` when one already failed and waits. The precheck writes it before `workers.json` and `pending.json` |
+| `heads.json` | the precheck only | Each open PR's head commit, base branch, base commit, and head branch, whether `exclude` matches it, since when checks run on the head without a break (`checks_since`), since when GitHub does not know whether it has a conflict (`unknown_since`), whether that conflict would start a worker (`may_conflict`), whether a change that would start a worker waits for the end of a hold (`held_change`), and `due`: `ci` while checks run and a failure would start a worker, `ci_failed` when one already failed and waits. The precheck writes it before `workers.json` and `pending.json` |
 | `holds.json` | `state.py hold` and `release`; `route` removes a hold that ran out | The holds and their end times |
 | `workers.json` | `state.py`; the precheck queues the PR of a lost worker, or of one that someone else's push stopped, again | One record per PR with a worker: `queued`, `running`, or `moved` (someone else pushed, and no precheck has read the new head yet), its events, its item, its `run` and dispatch, its `start_head_sha`, when Orca was asked about it, its lost workers, and in `moved` the workers in a row that a push stopped |
 | `rounds.json` | `state.py` and the precheck | Per-PR worker push counts by bucket, `total`, `last_worker_head_sha`, `limit_notified`, and any unresolved `pending_round` |
@@ -453,13 +453,24 @@ All in `state/crazy-diamond/`.
 | `verifier-questions.jsonl` | `state.py record-round` and `answer-question` | Append-only questions to the owner and their answers |
 | `verifier-triage.jsonl` | `state.py record-round`, `answer-question`, and `record-triage`; the precheck adds `not_triaged` entries | Append-only verifier finding dispositions; owner-approved `wontfix`, `false_positive`, and `follow_up` entries suppress matching blocking findings, and any entry but `not_triaged` stops a suggestion, in `precheck.py` |
 | `triage-reports.json` | the precheck and `state.py publish-triage` | Per PR, the commit the last report without a worker is on and a hash of the logs it was made from |
-| `state.lock` | `state.py` and the precheck | A lock that serializes updates to `workers.json`, `holds.json`, `rounds.json`, `verifier-questions.jsonl`, `verifier-triage.jsonl`, and `triage-reports.json` |
+| `outlook.json` | the precheck; the commands of `state.py` that change one of the other files write it again | For [moody-blues](../moody-blues/README.md): when the precheck that last read GitHub for it began (`written_at`); per open PR its head commit, what crazy-diamond will still do on it by itself (`work`, or `null`), whether a failure of its running checks would start a worker (`ci`), and, only when it has no work yet, from when on it will have some (`work_from`); and per PR the findings somebody declined or asked you about (`decided`) |
+| `state.lock` | `state.py` and the precheck | A lock that serializes updates to `workers.json`, `holds.json`, `rounds.json`, `verifier-questions.jsonl`, `verifier-triage.jsonl`, `triage-reports.json`, and `outlook.json` |
 
 When a worker finishes, run `python3 scripts/crazy-diamond/state.py --home . done <OWNER/REPO#N> --run <run> --head-sha <ending head sha>` to record the outcome and free its slot. Leave out `--head-sha` only when the worker ended without a report: the next precheck then queues its PR again. To free a slot by hand and drop the record, leave out both.
 
 Add `--moved` to `--run` and `--head-sha` when the worker stopped because someone else pushed to the PR's own head branch. It prints `"retry": true` when the next precheck queues the PR again. For the third such worker in a row it prints `"retry": false`, with the stops in `moved` and the `kinds` of change that are left, and deletes the record.
 
-`state.py outlook` prints what crazy-diamond will still do on each PR by itself. [moody-blues](../moody-blues/README.md) reads it to verify a stack from the bottom up.
+### What moody-blues reads
+
+`outlook.json` says what crazy-diamond will still do on each PR by itself. [moody-blues](../moody-blues/README.md) reads it to verify a stack from the bottom up. The file must never say that a PR has no work left when it has some:
+
+- The file is gone while the other files change. A process that is killed on the way leaves no file, and moody-blues waits.
+- Only a precheck that read GitHub through to its end creates the file, once its other files are written.
+- A command that changes what the file says removes it first and writes it again last. It does so only when the file was there.
+- A command keeps `written_at`, so the file shows its age when no precheck runs any more. moody-blues waits once it is 90 minutes old.
+- A precheck that is busy or cannot read GitHub leaves the file as it is. A run of the agent keeps the precheck busy for 75 minutes at most, so the file does not get too old by that.
+- `work_from` is a time at which a PR with `"work": null` gets work although no file changes. Today that is the end of the hold on a PR with a waiting change, also one that came during the hold. From then on, moody-blues treats the PR as one that has work.
+- One gap is left: after `reset-rounds`, a change that came while the PR was at its round limit shows up only with the next precheck.
 
 ## Tests
 

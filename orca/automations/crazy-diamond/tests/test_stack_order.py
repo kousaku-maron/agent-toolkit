@@ -4,7 +4,6 @@ Runs the real scripts against tests/fake_gh.py and tests/fake_orca.py, as test_c
 """
 import json
 import os
-import pathlib
 import unittest
 
 from test_crazy_diamond import OTHER_REPO, REPO, BotHome, base_config, check, comment, minutes_ago, pr_node, running
@@ -81,9 +80,12 @@ class StackCase(BotHome):
         return json.loads(self.run_script("state.py", "show").stdout)
 
     def outlook(self):
-        r = self.run_script("state.py", "outlook")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        return json.loads(r.stdout)
+        """What moody-blues reads."""
+        return self.state_file("outlook.json")
+
+    def command(self):
+        """A command that records nothing about any PR here, and so only writes outlook.json again."""
+        self.assertEqual(self.run_script("state.py", "release", REPO, "99").returncode, 0)
 
     def orca(self, **fx):
         with open(os.path.join(self.home, "orca.json"), "w") as f:
@@ -606,6 +608,7 @@ class OutlookForMoodyBlues(StackCase):
         self.baseline(*stack(1, 2))
         self.assertIsNone(self.work())
         self.verifier_finds_a_defect()
+        self.command()
         self.assertIn("verifier has findings", self.work())
         self.assertEqual(self.outlook()["decided"], {})
         self.assertEqual(self.tick()[0], [key(1)])
@@ -624,6 +627,7 @@ class OutlookForMoodyBlues(StackCase):
                     "target_sha": "sha1", "artifact": "a.json", "fingerprint": fingerprint, "severity": severity,
                     "disposition": disposition, "actor": "precheck" if disposition == "not_triaged" else "worker",
                     "reason": "Q1", "commit_sha": "f" * 40 if disposition == "fixed" else None}) + "\n")
+        self.command()
 
     def test_only_the_newest_decision_that_leaves_a_finding_open_counts(self):
         self.baseline(pr_node(1))
@@ -642,27 +646,8 @@ class OutlookForMoodyBlues(StackCase):
                                ([asked, {**line, "type": "answered", "option": 0, "text": None}], {})):
             with open(os.path.join(self.state, "verifier-questions.jsonl"), "w") as f:
                 f.writelines(json.dumps(line) + "\n" for line in lines)
+            self.command()
             self.assertEqual(self.outlook()["decided"], decided)
-
-    def test_a_crazy_diamond_that_stopped_running_says_nothing(self):
-        self.baseline(*stack(1, 2))
-        self.set_prs(*stack(1, 2, pr1=CONFLICT))
-        self.precheck()
-        for name in ("heads.json", "pending.json"):
-            path = os.path.join(self.state, name)
-            os.utime(path, (os.path.getmtime(path) - 91 * 60,) * 2)
-        self.assertEqual(self.outlook()["prs"], {})
-
-    def test_outlook_changes_no_state(self):
-        self.baseline(*stack(1, 2))
-        self.tick(*stack(1, 2, pr1=CONFLICT))
-
-        def files():
-            return {path.name: path.read_bytes() for path in pathlib.Path(self.state).iterdir()}
-
-        before = files()
-        self.outlook()
-        self.assertEqual(files(), before)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,13 @@ class Differs(Exception):
     """Why a worker has to look."""
 
 
+class MaybeDecided(Exception):
+    """The PR can be carried over if somebody decided on these findings, which nobody can say now."""
+    def __init__(self, findings):
+        super().__init__(", ".join(findings))
+        self.findings = findings
+
+
 def _undecided(cfg, pr, previous, decided):
     """The ids of the findings that may still be wrong at the previous head, and that nobody declined or asked the owner
     about. Who declined a suggestion did not decline it as a blocking finding."""
@@ -28,7 +35,7 @@ def _undecided(cfg, pr, previous, decided):
             and decided.get(e.fingerprint) not in ("blocking", e.finding.get("severity"))]
 
 
-def _check(cfg, pr, previous, decided, stop_at):
+def _check(pr, previous, stop_at):
     def left():
         return max(1, stop_at - time.monotonic())
 
@@ -37,9 +44,6 @@ def _check(cfg, pr, previous, decided, stop_at):
         return moody_blues.gh_api(f"repos/{pr.repo}/compare/{base_sha}...{head_sha}",
                                   accept="application/vnd.github.diff", timeout=left())
 
-    undecided = _undecided(cfg, pr, previous, decided)
-    if undecided:
-        raise Differs(f"nobody has decided on findings of earlier runs: {', '.join(undecided)}")
     if not previous.get("base_sha"):
         raise Differs("the previous artifact does not say which base it was verified on")
     compared = moody_blues.gh_api_json(f"repos/{pr.repo}/compare/{previous['target_sha']}...{pr.head_sha}?per_page=1",
@@ -56,20 +60,28 @@ def _check(cfg, pr, previous, decided, stop_at):
 
 def carry_over(cfg, pr, decided, stop_at):
     """Saves and publishes the artifact for the PR's head, and returns None. Returns why not when a worker must look.
-    decided is {fingerprint: severity} of the findings somebody declined or asked the owner about, and stop_at the
-    time.monotonic() at which GitHub no longer gets time to answer."""
+    decided is {fingerprint: severity} of the findings somebody declined or asked the owner about, or None when nobody can
+    say now: then MaybeDecided is raised when only that is left to know. stop_at is the time.monotonic() at which GitHub no
+    longer gets time to answer."""
     previous = moody_blues.resolve_previous_artifact(cfg.artifacts_dir, pr.repo, pr.number, pr.head_sha)
     if previous is None:
         return "no earlier artifact"
+    undecided = _undecided(cfg, pr, previous, decided or {})
+    # Also when the PR needs a worker for another reason: only this one makes the worker look at those findings again.
+    nobody = undecided and f"nobody has decided on findings of earlier runs: {', '.join(undecided)}"
+    if undecided and decided is not None:
+        return nobody
     try:
-        _check(cfg, pr, previous, decided, stop_at)
+        _check(pr, previous, stop_at)
+        if undecided:
+            raise MaybeDecided(undecided)
         moody_blues.save_artifact(cfg.artifacts_dir, {
             "schema_version": moody_blues.SCHEMA_VERSION, "repo": pr.repo, "pr_number": pr.number,
             "pr_title": " ".join(pr.title.split()), "target_sha": pr.head_sha, "review_mode": "incremental",
             "previous_sha": previous["target_sha"].lower(), "skills_run": [], "findings": [],
         }, base_sha=pr.base_sha, publish=cfg.publish_pr_artifact, publish_seconds=PUBLISH_SECONDS)
     except (Differs, moody_blues.ArtifactError) as e:
-        return str(e)
+        return nobody or str(e)
     except moody_blues.GhError as e:
-        return f"cannot compare: {e.message}"
+        return nobody or f"cannot compare: {e.message}"
     return None

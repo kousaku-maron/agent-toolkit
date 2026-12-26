@@ -1,11 +1,14 @@
-"""Tests that moody-blues waits for the real crazy-diamond on one bot, and that the two never wait for each other.
+"""Tests that moody-blues waits for the real crazy-diamond, and that the two never wait for each other.
 
-Each bot runs its own scripts, its own fake gh, and its own fake orca, in one home."""
+Each bot runs its own scripts, its own fake gh, and its own fake orca, in a home of its own. Only the files that connect
+them go across: crazy-diamond's outlook.json and moody-blues' artifacts."""
+import datetime
 import importlib.util
 import json
 import os
 import shutil
 import sys
+import time
 import unittest
 
 AUTOMATIONS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -37,13 +40,8 @@ class BothBots(unittest.TestCase):
             bot.setUp()
         self.shas = {n: sha(n) for n in NUMBERS}
         self.crazy.baseline(*self.crazy_prs())
-        for rel, target in (("scripts/crazy-diamond", os.path.join(AUTOMATIONS, "crazy-diamond", "scripts")),
-                            ("state/crazy-diamond", self.crazy.state),
-                            ("config/automations/crazy-diamond.yaml",
-                             os.path.join(self.crazy.home, "config", "automations", "crazy-diamond.yaml"))):
-            path = os.path.join(self.moody.home, rel)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            os.symlink(target, path)
+        self.moody.write_outlook(None)
+        os.symlink(os.path.join(self.crazy.state, "outlook.json"), os.path.join(self.moody.home, moody.OUTLOOK))
 
     def crazy_prs(self, **nodes):
         return crazy.stack(*NUMBERS, **{f"pr{n}": {"sha": self.shas[n], **nodes.get(f"pr{n}", {})} for n in NUMBERS})
@@ -56,7 +54,7 @@ class BothBots(unittest.TestCase):
     def moody_tick(self, **nodes):
         started = self.moody.tick(*moody.stack(*NUMBERS, **{f"pr{n}": {"sha": self.shas[n], **nodes.get(f"pr{n}", {})}
                                                             for n in NUMBERS}))
-        self.assertNotIn("going on without crazy-diamond", self.moody.stderr)
+        self.assertNotIn("cannot be read", self.moody.stderr)
         return started
 
     def verify(self, number):
@@ -80,6 +78,19 @@ class BothBots(unittest.TestCase):
             self.assertEqual(self.moody_tick(), [number])
             self.verify(number)
 
+    def test_findings_hold_the_pr_above_also_before_crazy_diamond_has_run_again(self):
+        self.crazy.config(verifier_artifacts_dir="state/verifications")
+        self.assertEqual(self.moody_tick(), [1])
+        self.moody.verify(1, findings=[moody.make_finding()])
+        self.assertEqual(self.moody_tick(), [])
+        self.assertIn("crazy-diamond has not looked at its verification yet", self.moody.waiting(2))
+        time.sleep(2)  # written_at has whole seconds, and moody-blues leaves one more
+        self.assertEqual(self.crazy_tick(), [1])
+        self.assertEqual(self.moody_tick(), [])
+        self.assertIn("crazy-diamond is on it: a worker runs on it", self.moody.waiting(2))
+        self.crazy.done(1, self.shas[1])  # it left the finding to the owner
+        self.assertEqual(self.moody_tick(), [2])
+
     def test_a_held_pr_below_stops_neither_bot(self):
         os.makedirs(os.path.join(self.moody.home, "state", "verifications"), exist_ok=True)
         self.crazy_tick()
@@ -89,6 +100,32 @@ class BothBots(unittest.TestCase):
         self.assertEqual(self.moody_tick(), [1])
         self.verify(1)
         self.assertEqual(self.moody_tick(), [2])
+
+    def test_a_hold_that_ends_without_another_crazy_diamond_precheck_stops_the_pr_above(self):
+        for change_came in ("before the hold", "during the hold"):
+            with self.subTest(change_came):
+                self.setUp()
+                self.assertEqual(self.moody_tick(), [1])
+                self.verify(1)
+                if change_came == "before the hold":
+                    self.crazy.set_prs(*self.crazy_prs(pr1=crazy.CONFLICT))
+                    self.assertEqual(self.crazy.precheck().returncode, 0)
+                    self.crazy.route_all()
+                r = self.crazy.run_script("state.py", "hold", moody.REPO, "1", "--for", "1h")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                if change_came == "during the hold":
+                    self.assertEqual(self.crazy_tick(pr1=crazy.CONFLICT), [])
+                until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=3)).replace(microsecond=0)
+                self.crazy.edit_state(
+                    "holds.json", lambda h: h["holds"][f"{moody.REPO} 1"].update(until=until.isoformat()))
+                self.crazy.command()
+                before = self.crazy.outlook()
+                self.assertIsNone(before["prs"][key(1)]["work"])
+                time.sleep(3)
+                self.assertEqual(self.moody_tick(), [])
+                self.assertIn("crazy-diamond takes it up from", self.moody.waiting(2))
+                self.assertEqual(self.crazy.outlook(), before)
+                self.assertEqual(self.crazy_tick(pr1=crazy.CONFLICT), [1])
 
     def test_a_fix_that_failed_is_verified_again_after_a_merge_of_the_base_branch(self):
         self.crazy.config(verifier_artifacts_dir="state/verifications", round_limits={"verifier": 1})

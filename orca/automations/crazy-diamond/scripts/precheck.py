@@ -22,6 +22,8 @@ It asks Orca about the workers that workers.json says run (worker_runs.py). The 
 report handled is queued again, and after too many of them it goes to the owner as a worker_lost event. The PR of a
 worker that stopped because someone else pushed is queued again too, with the changes that are still there.
 
+It writes outlook.json for moody-blues once all its other files are written (outlook.py).
+
 Exit codes: 0 wrote pending.json; 1 nothing to do, busy, or baseline recorded; 2 usage; 10 config;
 11 gh auth; 12 GitHub API or gh failure. A stop (10 and up) is printed as `stopped (<code> <kind>): <message>`
 and written to <state>/stop.json.
@@ -125,9 +127,10 @@ def ci_failures_wait(cfg, prs, heads, workers, answers, now):
             and (others_run(pr) or worker_on_another_head(pr))}
 
 
-def add_due(cfg, prs, heads, new_seen, ci_waits, rounds_prs, now):
+def add_due(cfg, prs, heads, new_seen, ci_waits, held_changes, rounds_prs, now):
     """Puts on each heads.json entry what outlook.py cannot see in the other files: whether the PR is excluded, whether
-    a failed check starts a worker later, and whether a conflict that GitHub still works out would."""
+    a failed check starts a worker later, whether a conflict that GitHub still works out would, and whether a change that
+    a hold keeps unrecorded would."""
     for pr in prs:
         excluded = crazy_diamond.is_excluded(cfg, pr)
         rounds = (rounds_prs.get(pr.key) or {}).get("rounds") or {}
@@ -145,7 +148,7 @@ def add_due(cfg, prs, heads, new_seen, ci_waits, rounds_prs, now):
                 due = outlook.CI
         may_conflict = (pr.mergeable == "UNKNOWN" and now_seen["mergeable"] != "CONFLICTING" and starts_worker("conflict")
                         and now < crazy_diamond.parse_iso(head["unknown_since"]) + pr_stack.WAIT_LIMIT)
-        head.update(excluded=excluded, due=due, may_conflict=may_conflict)
+        head.update(excluded=excluded, due=due, may_conflict=may_conflict, held_change=pr.key in held_changes)
 
 
 def queue_again(record, why, now):
@@ -614,8 +617,10 @@ def run(cfg, state, home, agent=None):
         verifier_artifacts = crazy_diamond.load_verifier_artifacts(cfg, prs, triage_entries)
         if seen is None:
             _, new_seen, _, _ = plan(cfg, data["viewer"]["login"], {}, prs, verifier_artifacts=verifier_artifacts)
+            outlook.withdraw(state)
             write_heads(state, heads, new_seen)
             crazy_diamond.write_json(state.seen, {"baseline_at": now.isoformat(), "prs": new_seen})
+            outlook.create(cfg, state, now)
             print(f"baseline: recorded {len(new_seen)} PRs; only changes from now on wake the agent")
             return 1
         with crazy_diamond.locked(state):
@@ -631,18 +636,25 @@ def run(cfg, state, home, agent=None):
             }
         blocked = {pr.key for pr in prs if crazy_diamond.blocked(pr.key, pr.head_ref, holds, now)}
         ci_waits = ci_failures_wait(cfg, prs, heads, workers_now, answers, now)
-        events, new_seen, new_notified, leftovers = plan(
-            cfg, data["viewer"]["login"], seen.get("prs") or {}, prs, blocked, ci_waits, round_limits=cfg.round_limits,
-            rounds_prs=reconciled_snapshot, verifier_artifacts=verifier_artifacts)
-        add_due(cfg, prs, heads, new_seen, ci_waits, reconciled_snapshot, now)
+
+        def planned(blocked):
+            return plan(cfg, data["viewer"]["login"], seen.get("prs") or {}, prs, blocked, ci_waits,
+                        round_limits=cfg.round_limits, rounds_prs=reconciled_snapshot,
+                        verifier_artifacts=verifier_artifacts)
+
+        events, new_seen, new_notified, leftovers = planned(blocked)
+        held_changes = blocked & {e["pr"]["key"] for e in planned(frozenset())[0] if outlook.starts_worker(e)}
+        add_due(cfg, prs, heads, new_seen, ci_waits, held_changes, reconciled_snapshot, now)
         add_replies(cfg.replies, events)
         confirm_missing(cfg, seen.get("prs") or {}, new_seen)
     except crazy_diamond.GhError as e:
         raise Stop(e.kind, e.message) from None
     # A PR the search missed that is still open keeps its entry, but no precheck turns a change on it into an event.
-    heads = {**{key: dict(head, excluded=True, due=None, may_conflict=False) for key, head in prev_heads.items()}, **heads}
+    heads = {**{key: dict(head, excluded=True, due=None, may_conflict=False, held_change=False)
+                for key, head in prev_heads.items()}, **heads}
     events += expired_holds(holds, now)
 
+    outlook.withdraw(state)
     # Before the PRs of lost and moved workers are queued again: state.py next must not start one on its old head.
     write_heads(state, heads, new_seen)
     with crazy_diamond.locked(state):
@@ -721,6 +733,7 @@ def run(cfg, state, home, agent=None):
         crazy_diamond.write_json(state.seen, seen)
         crazy_diamond.remove(state.pending)
         crazy_diamond.remove(state.processing)
+        outlook.create(cfg, state, now)
         publish_standing(cfg, state, prs, new_seen)
         print("nothing to do")
         return 1
@@ -753,6 +766,7 @@ def run(cfg, state, home, agent=None):
             kept = crazy_diamond.read_json(state.workers, {})
             crazy_diamond.write_json(state.workers, {k: r for k, r in kept.items()
                                                      if not (k in given_up and r == workers[k])})
+    outlook.create(cfg, state, now)
     publish_standing(cfg, state, prs, new_seen)
     print(f"pending: {len(events)} events, {startable} queued to start -> {state.pending}")
     return 0

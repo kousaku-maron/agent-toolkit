@@ -1,24 +1,23 @@
 """What crazy-diamond will still do on each PR by itself, out of its state files.
 
 It decides which queued PR may start: the bottom of a stack first, and nothing that waits for a person holds the PRs
-above it. moody-blues reads the same through `state.py outlook`, so both bots wait for the same reasons. It writes
-nothing. Python standard library only.
+above it. moody-blues reads the same from outlook.json, so both bots wait for the same reasons.
+
+outlook.json is gone while the records change. Only a precheck that read GitHub through to its end creates it, and
+a command writes it again only when it was there. So a process that is killed at any point leaves either no file or one that
+is true, never a file that says "no work" after work came. Python standard library only.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime
-import os
-import time
 
 import crazy_diamond
 import pr_stack
 import verifier_questions
 import verifier_triage
 
-# The precheck writes at least one of these on every run, and a run keeps the next precheck away for an hour at most.
-SIGNS_OF_LIFE = ("heads", "pending", "processing")
-DEAD_AFTER_SECONDS = 90 * 60
 
 # heads.json entry["due"]: checks run and a failure would start a worker, or one already failed and waits.
 CI, CI_FAILED = "ci", "ci_failed"
@@ -52,12 +51,6 @@ def unrouted_events(state):
     pending = (crazy_diamond.read_json(state.pending) or {}).get("events", [])
     claimed = (crazy_diamond.read_json(state.processing) or {}).get("events", [])
     return [*pending, *(e for e in claimed if not e.get("routed"))]
-
-
-def is_alive(state):
-    """False when no precheck has run for so long that the state files say nothing about what comes next."""
-    times = [os.path.getmtime(p) for p in (getattr(state, name) for name in SIGNS_OF_LIFE) if os.path.exists(p)]
-    return bool(times) and time.time() - max(times) < DEAD_AFTER_SECONDS
 
 
 @dataclasses.dataclass(frozen=True)
@@ -127,6 +120,24 @@ class Outlook:
             return "the verifier has findings no agent has taken up yet"
         return None
 
+    def work_left(self, key):
+        """coming_work, or a change that a hold kept from being recorded, once the hold is over. The next precheck
+        records it, and until then no worker can start on it."""
+        why, head = self.coming_work(key), self.heads.get(key) or {}
+        if why or not head.get("held_change") or self._blocked(key, head["head_ref"] or "") or self._limited(key):
+            return why
+        return "it has a change from the time of a hold"
+
+    def work_from(self, key):
+        """When the PR has work left although it has none now and no record changes until then, or None. Only the end of
+        a hold does that. Every other answer that depends on the time turns from work to none."""
+        head_ref = (self.workers.get(key) or self.heads.get(key) or {}).get("head_ref") or ""
+        ends = [crazy_diamond.parse_iso(hold["until"]) for hold in self.holds.values()
+                if crazy_diamond.hold_matches(hold, *key.rsplit("#", 1), head_ref)]
+        if not ends or self.now >= max(ends) or self.work_left(key):
+            return None
+        return max(ends) if dataclasses.replace(self, now=max(ends)).work_left(key) else None
+
     def ci_may_start_work(self, key):
         """True when checks run on the head and crazy-diamond would start a worker if one fails."""
         head = self.heads.get(key) or {}
@@ -185,10 +196,10 @@ def load(cfg, state, now):
 
 
 def report(cfg, state, now):
-    """What moody-blues asks: {"prs": {key: {"head_sha", "work", "ci"}}, "decided": {key: {fingerprint: severity}}}. prs
-    is empty when crazy-diamond does not run. decided names the findings somebody declined or asked the owner about, with
-    the severity they had then. A finding said to be fixed is not among them, because only a verification can tell, and
-    neither is one whose question the owner answered with a change."""
+    """What moody-blues asks: {"prs": {key: {"head_sha", "work", "ci"}}, "decided": {key: {fingerprint: severity}}}.
+    A PR has "work_from" too when it will have work at that time with no record changing. decided names the findings
+    somebody declined or asked the owner about, with the severity they had then. A finding said to be fixed is not among
+    them, because only a verification can tell, and neither is one whose question the owner answered with a change."""
     board = load(cfg, state, now)
     newest = {(f"{e['repo']}#{e['pr_number']}", e["fingerprint"]): e for e in board.triage}
     questions = verifier_questions.fold(verifier_questions.read_log(state.verifier_questions), board.triage)
@@ -199,8 +210,47 @@ def report(cfg, state, now):
         if entry["disposition"] not in (verifier_triage.FIXED, verifier_triage.NOT_TRIAGED) and (
                 key, fingerprint) not in to_change:
             decided.setdefault(key, {})[fingerprint] = entry.get("severity")
-    return {
-        "prs": {key: {"head_sha": head["head_sha"], "work": board.coming_work(key), "ci": board.ci_may_start_work(key)}
-                for key, head in board.heads.items()} if is_alive(state) else {},
-        "decided": decided,
-    }
+    prs = {}
+    for key, head in board.heads.items():
+        prs[key] = {"head_sha": head["head_sha"], "work": board.work_left(key), "ci": board.ci_may_start_work(key)}
+        work_from = board.work_from(key)
+        if work_from:
+            prs[key]["work_from"] = work_from.isoformat()
+    return {"prs": prs, "decided": decided}
+
+
+def _write(cfg, state, written_at):
+    """Writes outlook.json from the state files as they are. Call it under state.lock."""
+    crazy_diamond.write_json(state.outlook, {"written_at": written_at, **report(cfg, state, crazy_diamond.utcnow())})
+
+
+def create(cfg, state, began):
+    """For a precheck that read GitHub and wrote all its files. began is from before it read anything, so that whatever
+    it did not see yet is newer than written_at."""
+    with crazy_diamond.locked(state):
+        _write(cfg, state, began.isoformat())
+
+
+def withdraw(state):
+    """For a precheck that is about to write its first file."""
+    with crazy_diamond.locked(state):
+        crazy_diamond.remove(state.outlook)
+
+
+@contextlib.contextmanager
+def recording(home, state):
+    """Holds state.lock, as crazy_diamond.locked does, while a command changes a record that outlook.json is made from. A
+    file that was there comes back at the end, also after an exception, but not when the config cannot be read. It keeps
+    its written_at: a command says nothing about whether the precheck still runs."""
+    with crazy_diamond.locked(state):
+        try:
+            written_at = (crazy_diamond.read_json(state.outlook) or {}).get("written_at")
+        except ValueError:
+            written_at = None
+        crazy_diamond.remove(state.outlook)
+        try:
+            yield
+        finally:
+            if written_at:
+                with contextlib.suppress(crazy_diamond.ConfigError):
+                    _write(crazy_diamond.load_config(home), state, written_at)

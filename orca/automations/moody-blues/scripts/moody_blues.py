@@ -89,7 +89,7 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 HTTP_URL_RE = re.compile(r"https?://\S+")
 
-FILES = ("seen", "heads", "workers", "pending", "stop", "missing_skills")
+FILES = ("seen", "heads", "workers", "pending", "stop", "missing_skills", "outlook_unreadable")
 RUNNING, FAILED = "running", "failed"  # the state of a workers.json record
 
 SKILL_AGENTS = ("claude", "antigravity", "codex")
@@ -105,6 +105,7 @@ _KNOWN = {
     "artifacts_dir",
     "publish_pr_artifact",
     "worker_models",
+    "crazy_diamond_outlook",
 }
 _ARTIFACT_KEYS = {
     "schema_version",
@@ -212,6 +213,7 @@ class Config:
     artifacts_dir: str
     worker_models: dict[str, ModelSpec]
     publish_pr_artifact: bool = DEFAULT_PUBLISH_PR_ARTIFACT
+    crazy_diamond_outlook: str | None = None  # None: no crazy-diamond works on these PRs
 
     def enabled_skills(self):
         return tuple(CHECK_TO_SKILL[k] for k in CHECKS if self.checks.get(k))
@@ -262,6 +264,7 @@ class State:
     pending: str
     stop: str
     missing_skills: str
+    outlook_unreadable: str
     lock: str
 
     @classmethod
@@ -274,6 +277,7 @@ class State:
             pending=os.path.join(state_dir, "pending.json"),
             stop=os.path.join(state_dir, "stop.json"),
             missing_skills=os.path.join(state_dir, "missing_skills.json"),
+            outlook_unreadable=os.path.join(state_dir, "outlook_unreadable.json"),
             lock=os.path.join(state_dir, "state.lock"),
         )
 
@@ -395,6 +399,17 @@ def parse_worker_models(value, problems):
     return specs
 
 
+def parse_crazy_diamond_outlook(raw, home, problems):
+    """The path of crazy-diamond's outlook.json, or None when it is not set."""
+    if raw is None:
+        return None
+    path = raw.strip() if isinstance(raw, str) else ""
+    if not path or "\x00" in path or os.path.isabs(path) or ".." in re.split(r"[/\\]", path):
+        problems.append(f"crazy_diamond_outlook: must be a path relative to the bot home without '..', not {raw!r}")
+        return None
+    return os.path.join(home, path)
+
+
 def parse_config(data, home):
     """Builds a Config from parsed YAML, or raises ConfigError naming every problem."""
     if not isinstance(data, dict):
@@ -504,6 +519,7 @@ def parse_config(data, home):
         publish_pr_artifact = _parse_bool(data["publish_pr_artifact"], "publish_pr_artifact", problems)
 
     worker_models = parse_worker_models(data.get("worker_models"), problems)
+    crazy_diamond_outlook = parse_crazy_diamond_outlook(data.get("crazy_diamond_outlook"), home, problems)
 
     if problems:
         raise ConfigError("; ".join(problems))
@@ -520,6 +536,7 @@ def parse_config(data, home):
         artifacts_dir=os.path.join(home, artifacts_dir),
         worker_models=worker_models,
         publish_pr_artifact=publish_pr_artifact,
+        crazy_diamond_outlook=crazy_diamond_outlook,
     )
 
 
