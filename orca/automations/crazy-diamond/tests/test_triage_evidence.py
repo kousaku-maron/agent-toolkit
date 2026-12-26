@@ -352,6 +352,12 @@ class FollowUpTests(EvidenceHome):
         self.record_triage(CRASH, "follow_up", "--item", "7", actor="owner", reason="次の PR で直す。")
         self.assertEqual([call[5:] for call in self.orca_calls()], [[], ["--after", "e49"], ["--after", "e99"]])
 
+    def test_an_item_that_names_a_longer_id_does_not_name_the_finding(self):
+        self.verify(SHA1, (CRASH, "blocking"))
+        for around, code in (("{}0a", 2), ("{}0a を直す。\n{}\nここまで", 0)):
+            self.item(CRASH, description=around.replace("{}", fp(CRASH)))
+            self.record_triage(CRASH, "follow_up", "--item", "7", actor="owner", reason="次の PR で直す。", code=code)
+
     def test_without_a_real_open_item_of_its_own_nothing_is_recorded(self):
         self.ask((CRASH, "blocking"), (SPLIT, "suggestion"))
         before, published = self.logs(), len(self.reports())
