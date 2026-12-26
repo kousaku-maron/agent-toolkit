@@ -16,6 +16,7 @@ from test_verifier_questions import CRASH, PUSHED, RENAME, SHA1, SHA2, SHA3, SPL
 sys.path.insert(0, base.SCRIPTS)
 import crazy_diamond  # noqa: E402
 import follow_up_item  # noqa: E402
+import orca_item  # noqa: E402
 
 SKILL = os.path.join(base.AUTOMATION, "skills", "crazy-diamond", "SKILL.md")
 OUTPUT = "10:00 合計 1,000 円\n  10:01 合計 900 円  \n10:02 合計 1,000 円\n10:03 合計 900 円\n"
@@ -388,7 +389,7 @@ class FollowUpTests(EvidenceHome):
 
     def test_an_orca_that_does_not_answer_is_no_item(self):
         with mock.patch.dict(os.environ, PATH=self.bin), mock.patch.object(
-                follow_up_item.subprocess, "run", side_effect=subprocess.TimeoutExpired("orca", 30)):
+                orca_item.subprocess, "run", side_effect=subprocess.TimeoutExpired("orca", 30)):
             with self.assertRaisesRegex(crazy_diamond.TriageError, "could not be checked in Orca: no answer in 30 seconds"):
                 follow_up_item.read_open_item(7, REPO, 1, [fp(CRASH)])
 
