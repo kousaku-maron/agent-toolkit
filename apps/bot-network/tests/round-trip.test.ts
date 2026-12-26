@@ -40,6 +40,7 @@ test("Orca asks Muse and is woken by the answer", async (t) => {
   await museBot.reply(request.message_id, "Two meetings.");
 
   await orca.nextWake();
+  await relay.quiet();
   const [answer] = parsed<InboxResult>(await client.callTool({ name: "read", arguments: {} })).messages;
   assert.ok(answer?.kind === "reply");
   assert.equal(answer.in_reply_to, sent.message_id);

@@ -214,6 +214,12 @@ UBUNTU_SHARDS=4
 changed "the Japanese allowlist: dev/test-check-repo.sh, which appends to it, ubuntu only, in four shards" \
   "dev/check-repo.sh dev/test-check-repo.sh" "" dev/japanese-allowlist.txt
 unset UBUNTU_SHARDS
+UBUNTU_SHARDS=4 BASH32_SHARDS=3
+for path in dev/new-automation.sh dev/automation-template/README.md; do
+  changed "$path: dev/test-check-repo.sh, which creates automations with it, under Bash 3.2 too" \
+    "dev/check-repo.sh dev/test-check-repo.sh" "dev/check-repo.sh dev/test-check-repo.sh" "$path"
+done
+unset UBUNTU_SHARDS BASH32_SHARDS
 for path in plugins/README.md plugins/README.ja.md .claude-plugin/marketplace.json; do
   changed "$path: the marketplace test, ubuntu only" "dev/check-repo.sh dev/test-marketplace.sh" "" "$path"
 done

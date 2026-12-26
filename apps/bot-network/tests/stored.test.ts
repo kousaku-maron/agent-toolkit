@@ -94,6 +94,8 @@ test("bots that the first version stored keep their key, their wake and their me
   assert.ok(request);
   await museBot.reply(request.message_id);
   assert.equal((await orca.nextWake()).headers.authorization, `Bearer ${orca.bearer}`);
+  // A restart before the relay has recorded the call leaves the bot busy for a minute, and the ping below refused.
+  await relay.quiet();
   await relay.restart();
   assert.equal((await orcaBot.read()).messages[0]?.kind, "reply");
   await relay.admin({ op: "ping", bot: orcaBot.name });

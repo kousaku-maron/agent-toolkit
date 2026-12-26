@@ -49,6 +49,7 @@ cost_of() {
     apps/pstack-out-of-tree/tests/test-opencode-plugin.sh) echo 12 1 ;;
     dev/test-scan-secrets.sh) echo 18 1 ;;
     dev/check-repo.sh) echo 12 1 ;;
+    orca/automations/tests/test-new-automation.sh) echo 25 1 ;;
     plugins/mstack/tests/test-add-pr-supplements.sh) echo 10 1 ;;
     *) echo 5 1 ;;
   esac

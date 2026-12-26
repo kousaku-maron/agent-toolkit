@@ -189,6 +189,7 @@ test("a ping counts for the hour, so it holds back the wake of a message as any 
   const { orca, orcaBot, museBot } = await addPair(t, strict);
   await strict.admin({ op: "ping", bot: orcaBot.name });
   await orca.nextWake();
+  await strict.quiet();
   await orcaBot.read();
   await museBot.send(orcaBot);
   await strict.quiet();

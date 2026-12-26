@@ -78,6 +78,7 @@ check_hits() {
 }
 
 . "$SCRIPT_DIR/lib/repo-files.sh"
+. "$SCRIPT_DIR/lib/automation-template.sh"
 FILES=()
 while IFS= read -r f; do FILES+=("$f"); done < <(repo_files)
 if [[ ${#FILES[@]} -eq 0 ]]; then
@@ -346,6 +347,33 @@ done < <(printf '%s\n' "${FILES[@]}" | awk -F/ 'NF > 1 { print $1 }' | LC_ALL=C 
 while IFS= read -r problem; do
   fail "$problem"
 done < <(perl "$SCRIPT_DIR/lib/check-automation-deps.pl" "${FILES[@]}" || echo "dev/lib/check-automation-deps.pl failed. Fix the error above (AGENTS.md rule 15).")
+
+# Rule 17: every Automation has the files of dev/automation-template/. Only the
+# name of the module that reads its config is its own choice.
+AUTOMATIONS="$(printf '%s\n' "${FILES[@]}" | awk -F/ '$1 "/" $2 == "orca/automations" && NF > 3 && $3 != "tests" { print $3 }' | LC_ALL=C sort -u)"
+template_files=0
+for f in "${FILES[@]}"; do
+  [[ "$f" == "$AUTOMATION_TEMPLATE"/* && "$f" != "$AUTOMATION_TEMPLATE/scripts/my_automation.py" ]] || continue
+  template_files=$((template_files + 1))
+  for name in $AUTOMATIONS; do
+    part="$(automation_part "$f" "$name")"
+    [[ -f "orca/automations/$name/$part" ]] \
+      || fail "orca/automations/$name/ has no $part. Create a new Automation with ./dev/new-automation.sh <name>, which writes every part, or add this one as $f has it (AGENTS.md rule 17)."
+  done
+done
+[[ "$template_files" -gt 0 ]] || fail "$AUTOMATION_TEMPLATE/ has no files, so ./dev/new-automation.sh creates nothing. Restore it (AGENTS.md rule 17)."
+
+# Rule 17: the text the template leaves to replace never reaches main. A fresh
+# Automation still passes locally, so there it is only a note.
+while IFS= read -r hit; do
+  [[ -n "$hit" ]] || continue
+  if [[ -n "${CI:-}" ]]; then
+    fail "$hit still has text of the template. Replace what $AUTOMATION_TODO marks, and the mark (AGENTS.md rule 17)."
+  else
+    echo "note: $hit still has text of the template. CI fails until what $AUTOMATION_TODO marks is replaced (AGENTS.md rule 17)." >&2
+  fi
+done < <(printf '%s\n' "${FILES[@]}" | grep -E '^orca/automations/[^/]+/' | grep -v '^orca/automations/tests/' \
+  | tr '\n' '\0' | xargs -0 grep -HnF "$AUTOMATION_TODO" | cut -d: -f1,2)
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "check-repo: $FAILURES failure(s)." >&2

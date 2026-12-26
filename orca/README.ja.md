@@ -102,7 +102,7 @@ python3 orca/lib/worker_model.py --home ~/.orca/bots/<bot>
 
 ## Automation を作る
 
-`orca/automations/<名前>/` に、`automation.json`、`prompt.md`、`install.sh`、`skills/`、`scripts/`、`tests/`、`config.example.yaml`、README の組を置く。`prompt.md` が Automation のプロンプトになる。設定を [Bot Config パネル](./plugins/bot-config/README.ja.md)に出すには、ほかの Automation と同じ形の `settings.py` を足す。
+`./dev/new-automation.sh <名前>` を動かす。動くが何も見つけない Automation を `orca/automations/<名前>/` に作り、次にすることを表示する。`prompt.md` が Automation のプロンプトになる。`settings.py` には、[Bot Config パネル](./plugins/bot-config/README.ja.md)に出る設定を書く。
 
 | `automation.json` のキー | 必須 | 意味 |
 |---|---|---|

@@ -25,6 +25,7 @@ orca/automations/crazy-diamond/skills/crazy-diamond/SKILL.md | An example of wha
 orca/automations/crazy-diamond/skills/crazy-diamond/SKILL.md | An example of what a reviewer writes, which the worker sorts. | どちらでもいいですが、個人的には直したいです
 orca/lib/verification_text.py | The verification reports and Needs you questions the owner reads are Japanese, all kept in this one file.
 orca/automations/*/settings.py | The labels Bot Config shows for the automation's settings are Japanese.
+dev/automation-template/settings.py | The template of those labels is Japanese too.
 orca/automations/hierophant-green/skills/hierophant-green/SKILL.md | The holding reply the agent posts in a Japanese thread is Japanese. | 確認して後ほど回答します
 orca/automations/aerosmith/config.example.yaml | Its commented label descriptions repeat the Japanese defaults in scripts/aerosmith.py, which a test compares.
 apps/vscode-extension-review-desk/src/ui-text.ts | The Pull Requests view, its notifications, and its errors show Japanese text, all kept in this one file.

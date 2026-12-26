@@ -27,6 +27,7 @@ PR では macOS を実行しません。Ubuntu で `dev/check-repo.sh` と、変
 | `plugins/README.md`、`plugins/README.ja.md`、`.claude-plugin/marketplace.json` | `dev/test-marketplace.sh` | 飛ばす |
 | `apps/vscode-extension-review-desk/` | `dev/check-repo.sh` だけ | 飛ばす |
 | `apps/bot-network/` | そのテスト | 飛ばす |
+| `dev/new-automation.sh`、`dev/lib/automation-template.sh`、`dev/automation-template/` | Automation を作ってみる `orca/automations/tests/test-new-automation.sh` と `dev/test-check-repo.sh` | `dev/test-check-repo.sh` を実行する |
 | `dev/japanese-allowlist.txt` | `dev/test-check-repo.sh` | 飛ばす |
 | それ以外の Markdown、`.agents/capture/` | `dev/check-repo.sh` だけ | 飛ばす |
 | それ以外のファイル（`dev/`、`.github/`、リポジトリ直下のファイルなど） | すべてのテスト | 実行する |
@@ -54,7 +55,7 @@ runner に一度も割り当たらなかった macOS のシャードは、失敗
 
 `dev/select-tests.sh` は、コストの予算ごとに 1 つのシャードを割り当てます。上限は Ubuntu で 10、macOS で 2、Bash 3.2 で 3 です。Ubuntu の 10 個のジョブはすべて同時に始まり、それぞれが `dev/select-tests.sh --ubuntu-shard <k>` で自分のシャードを求めます。PR に必要なシャードの数を超えたジョブは何も実行しません。Select tests のジョブを待つのは macOS と Bash 3.2 のジョブだけです。
 
-shellcheck は、シャードが `dev/check-repo.sh` か `dev/test-check-repo.sh` を実行するときだけ入れます。
+shellcheck は、シャードが `dev/check-repo.sh`、`dev/test-check-repo.sh`、`orca/automations/tests/test-new-automation.sh` のどれかを実行するときだけ入れます。
 
 各テストのコストと分割数は `dev/run-all.sh` の `cost_of` にあります。`dev/test-check-repo.sh`、`apps/pstack-out-of-tree/tests/test-pre-tool-use.sh`、`apps/pstack-out-of-tree/tests/test-guardrail-runner.sh`、`orca/` の下のテストは `TEST_PART=<k>/<n>` を読み、その部分のケースだけを実行します。`--shard` は、コストの大きい部分から順に、その時点でコストの合計がいちばん小さいシャードへ割り当てます。
 

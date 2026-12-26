@@ -30,6 +30,18 @@ Automation の設定項目（型、既定値、検証、Bot Config に出る日�
 
 検査が見つけるものと見つけられないものは、`dev/lib/check-automation-deps.pl` の冒頭にあります。
 
+## Automation を作る
+
+```bash
+./dev/new-automation.sh <名前>
+```
+
+`dev/automation-template/` をもとに、`orca/automations/<名前>/` を書きます（ルール 17）。できるのは、すべての検査に通り、何もしない Automation です。precheck は設定を読み、やることを見つけず、誰も起こしません。動くものを変えていく形になり、部品の書き忘れもなくなります。
+
+ひな形にあるのは、どの Automation にもあるものだけです。README の絵は1つずつ描くものなので、入れていません。`scripts/state.py` も、コマンドが Automation の覚えることによって変わるので、入れていません。ひな形のファイルが Automation に欠けていると、`dev/check-repo.sh` が落ちます。設定を読むモジュールの名前は自由です。
+
+書き換える文には `TODO(template)` が付いています。`dev/check-repo.sh` は、手元では知らせるだけで、CI では落ちます。`orca/automations/tests/test-new-automation.sh` は、Automation を1つ作って検査を動かします。ひな形が追いついていない変更は、ここで落ちます。
+
 ## PR を出したあと
 
 CI は、PR ではその変更に当たるテストだけを、`main` ではすべてのテストを動かします。`main` で落ちると、issue「Tests fail on main」が開きます。

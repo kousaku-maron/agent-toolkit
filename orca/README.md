@@ -102,7 +102,7 @@ To stop an Automation, run `orca automations edit <id> --disabled`. To remove it
 
 ## Write an automation
 
-Put `automation.json`, `prompt.md`, `install.sh`, `skills/`, `scripts/`, `tests/`, `config.example.yaml`, and the README pair in `orca/automations/<name>/`. `prompt.md` is the Automation's prompt. To show its settings in the [Bot Config panel](./plugins/bot-config/README.md), add a `settings.py` as the other Automations do.
+Run `./dev/new-automation.sh <name>`. It creates `orca/automations/<name>/`, an Automation that works and finds nothing to do, and prints what to do next. `prompt.md` is the Automation's prompt, and `settings.py` holds the settings the [Bot Config panel](./plugins/bot-config/README.md) shows.
 
 | Key of `automation.json` | Required | Meaning |
 |---|---|---|

@@ -1,0 +1,13 @@
+{
+  "name": "my-automation",
+  "displayName": "My Automation",
+  "trigger": {"schedule": "{schedule}"},
+  "timezone": "{timezone}",
+  "precheck": {"command": "{home}/scripts/my-automation/automation-precheck.sh {home}", "timeoutSeconds": 60},
+  "runsIn": "new",
+  "resultsTo": "none",
+  "inputs": {
+    "schedule": {"description": "when the precheck looks for work: a 5-field cron expression or an RRULE", "default": "*/30 * * * *"},
+    "timezone": {"description": "the IANA timezone the schedule is in, such as Asia/Tokyo"}
+  }
+}
