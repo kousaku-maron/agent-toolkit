@@ -1,10 +1,10 @@
-# orca-build
+# review-desk
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
 An extension that lists your open pull requests in the VS Code sidebar and opens the worktree of each one.
 
-Open "Orca Build" in the Activity Bar to see the open PRs you authored whose branch is checked out in a worktree on this machine, grouped by GitHub repository. Click a PR to open its worktree's folder in VS Code.
+Open "Review Desk" in the Activity Bar to see the open PRs you authored whose branch is checked out in a worktree on this machine, grouped by GitHub repository. Click a PR to open its worktree's folder in VS Code.
 
 The Pull Requests view, its notifications, and the settings descriptions are in Japanese (the text lives in `src/ui-text.ts` and `package.json`).
 
@@ -15,7 +15,7 @@ It is a workspace extension (`extensionKind: ["workspace"]`) meant to be install
 A flat list (WebviewView) modeled on the Repositories list in the left sidebar of Grok Build (formerly Cursor's Cloud Agent).
 
 ```
-ORCA BUILD: PULL REQUESTS                   ⟳
+REVIEW DESK: PULL REQUESTS                   ⟳
  🗀  dark-factory
  ⎇   Show PRs in the sidebar                ← the worktree open in this window is selected
  ⎇   Fix the tunnel restart                 (a draft: gray icon)
@@ -38,24 +38,24 @@ ORCA BUILD: PULL REQUESTS                   ⟳
 
 - One `gh api graphql` query per GitHub host asks for the signed-in user's open PRs (`viewer.pullRequests(states: OPEN)`, the newest 100).
 - A worktree's repository comes from `gh repo view`, asked once per remote setup (the output of `git config --get-regexp '^(remote|url)\.'`). Folders that are not GitHub repositories are skipped silently.
-- A host is asked again every 5 minutes, and at once when a worktree shows a repository and branch it was not asked with (a new worktree, or a branch switch). ⟳ asks again at once. Nothing is asked while the view is hidden. Orca is reread every 5 seconds (`orcaBuild.refreshIntervalSeconds`).
+- A host is asked again every 5 minutes, and at once when a worktree shows a repository and branch it was not asked with (a new worktree, or a branch switch). ⟳ asks again at once. Nothing is asked while the view is hidden. Orca is reread every 5 seconds (`reviewDesk.refreshIntervalSeconds`).
 - Results are kept in memory only. Nothing is written to GitHub or Orca.
 
 ## pstack wrappers
 
 When the root of an Orca repository has a `.pstack-wrapper` file (`target_repo=<name>`), `<repository>/<name>` is treated as the real checkout, and the worktrees from its `git worktree list --porcelain` (the checkout itself included, `prunable` ones left out) count as worktrees of that repository. Nothing is registered in Orca. If the team repository's clone is registered in Orca as well, each PR still shows once.
 
-For a repository without `.pstack-wrapper`, write "repository path → real checkout folder" in the `orcaBuild.wrappedRepos` setting:
+For a repository without `.pstack-wrapper`, write "repository path → real checkout folder" in the `reviewDesk.wrappedRepos` setting:
 
 ```jsonc
-"orcaBuild.wrappedRepos": {
+"reviewDesk.wrappedRepos": {
   "~/workspace/kousaku-maron/foo-wrapped": "foo"   // The value is an absolute path or a path relative to the repository
 }
 ```
 
 ## Works in Restricted Mode (untrusted folders)
 
-When you open a worktree, a folder you have not trusted yet opens in VS Code's Restricted Mode. This extension declares `capabilities.untrustedWorkspaces.supported: true`, so it is not disabled in Restricted Mode and Orca Build stays in the sidebar. It does not read the contents of the opened folder, and it runs only `orca` as set in machine settings (`orcaBuild.orcaPath`; workspace settings cannot change it), `git`, and `gh`, so running in Restricted Mode executes nothing from the opened folder. The diff base reads the opened folder's git, so it does not run until you trust the folder.
+When you open a worktree, a folder you have not trusted yet opens in VS Code's Restricted Mode. This extension declares `capabilities.untrustedWorkspaces.supported: true`, so it is not disabled in Restricted Mode and Review Desk stays in the sidebar. It does not read the contents of the opened folder, and it runs only `orca` as set in machine settings (`reviewDesk.orcaPath`; workspace settings cannot change it), `git`, and `gh`, so running in Restricted Mode executes nothing from the opened folder. The diff base reads the opened folder's git, so it does not run until you trust the folder.
 
 ## Diff base (status bar)
 
@@ -67,9 +67,9 @@ Click `Diff: PR` in the status bar at the bottom to choose which diff drives the
 | PR changes (default) | The fork point of the compared branch and the current HEAD (`git merge-base HEAD <branch>`). The compared branch is chosen in this order: (1) if the branch has a PR, `origin/<target>` from `baseRefName` of `gh pr view` (`PR base`). (2) Without a PR, the branch it was created from, from the first entry of the branch's reflog, "branch: Created from <ref>" (`branched from`; `origin/main` or a local branch; in a worktree, the shared `.git` reflog is read). If it was created from a local branch, the local branch is used, not its upstream (so the fork point does not shift when the parent branch has unpushed commits). (3) When that is unavailable (no reflog, created from HEAD or a SHA, or the source branch was deleted), `origin/HEAD` (or else `main` or `master`; `default branch`). The menu shows `vs origin/main (PR base)` and the tooltip `Comparing with origin/main (PR base). Click to change.` and the like |
 | Unpushed | The fork point of the upstream and HEAD (`vs origin/<branch>`). On a branch with no upstream it shows `No upstream branch` and cannot be chosen |
 
-- The choice is remembered per worktree (workspace folder) in `workspaceState`. A "from this commit" choice made in an earlier version reverts to PR changes. In a multi-root workspace, the active editor's folder (or else the first folder) is shown. The "Orca Build" section in the Explorer (see "Orca Build and Viewed in the Explorer" below) shows the same folder.
+- The choice is remembered per worktree (workspace folder) in `workspaceState`. A "from this commit" choice made in an earlier version reverts to PR changes. In a multi-root workspace, the active editor's folder (or else the first folder) is shown. The "Review Desk" section in the Explorer (see "Review Desk and Viewed in the Explorer" below) shows the same folder.
 - Explorer: files changed since the base are colored with the same theme colors as built-in git (`gitDecoration.modifiedResourceForeground` and so on) and badged `M`, `A`, `D`, `R`, `U` (untracked), or `!` (conflict). Folders inherit them.
-- Line color bars: a Quick Diff against the base's content (`orcabuild-base:` returns `git show <base>:<path>`). `Diff: PR` also appears in the Source Control view; clicking an item in the `Changes since origin/main` list opens the diff `<file name> (origin/main ↔ Working Tree)`.
+- Line color bars: a Quick Diff against the base's content (`reviewdesk-base:` returns `git show <base>:<path>`). `Diff: PR` also appears in the Source Control view; clicking an item in the `Changes since origin/main` list opens the diff `<file name> (origin/main ↔ Working Tree)`.
 - Updates: it recomputes on file saves, creations, and deletions, and on changes to git's HEAD, index, and refs. It never fetches on its own; to bring the target up to date, use `Fetch` (`git fetch`) in the menu.
 - It runs only in trusted folders (a repository's config can make git run commands; same as the git extension).
 - It needs git 2.31 or later (it uses `git rev-parse --path-format`). With older git, this feature does not appear.
@@ -79,12 +79,12 @@ It is shown on top of the built-in git decorations (user settings are not change
 - Explorer: a file matched by both gets badges side by side like `M, A` (git first, this one second). Git's color wins. A file with no uncommitted changes gets only this feature's color and badge. The only way to hide the built-in side is to turn off `git.decorations.enabled`.
 - Line color bars: both sets of bars overlap. The PR changes diff contains almost all uncommitted changes, so it looks nearly the same as this feature alone. The built-in side can be hidden per Quick Diff by right-clicking the line numbers → "Diff Decorations" (VS Code remembers it).
 
-## Orca Build and Viewed in the Explorer
+## Review Desk and Viewed in the Explorer
 
-An "Orca Build" section (WebviewView `orcaBuild.changes`) appears in the Explorer (alongside Outline and Timeline). It is separate from Orca Build (Repositories) in the Activity Bar. Its UI is English only.
+An "Review Desk" section (WebviewView `reviewDesk.changes`) appears in the Explorer (alongside Outline and Timeline). It is separate from Review Desk (Repositories) in the Activity Bar. Its UI is English only.
 
 ```
-ORCA BUILD
+REVIEW DESK
  VIEWED
  ━━━━━━━━━━━━──────────
  3 / 11 viewed
@@ -106,23 +106,23 @@ ORCA BUILD
 Viewed is a mark you put on files you have finished looking at, like "Viewed" on a GitHub PR. Marks are kept per local worktree and never read from or written to GitHub. It works on branches without a PR too.
 
 - Marking and unmarking: available only on files changed since the base.
-  - Right-click a file in the Explorer: "Mark as Viewed (Orca Build)" / "Mark as Unviewed (Orca Build)"
+  - Right-click a file in the Explorer: "Mark as Viewed (Review Desk)" / "Mark as Unviewed (Review Desk)"
   - The `Changes since …` list in the Source Control view: the blue ring (not viewed) / filled ring (viewed) at the right of the row, and the right-click menu. Files deleted in the diff can be marked too
   - The same icon at the top right of the editor (title bar)
-  - Command Palette "Mark as Viewed (Orca Build)" / "Mark as Unviewed (Orca Build)" (for the active editor's file)
+  - Command Palette "Mark as Viewed (Review Desk)" / "Mark as Unviewed (Review Desk)" (for the active editor's file)
   - There is no keyboard shortcut
 - How marks look: a `✓` badge in the Explorer and the Source Control view (side by side with git and diff-base badges, like `✓, M`; folders do not inherit it). In the Source Control view the row is dimmed and the tooltip says `Viewed`.
 - Marks clear when the content changes: the sha256 of the file's content at marking time is remembered, and the mark is cleared automatically when the current content differs (AI edits and hand edits alike). Saving the same content again does not clear it. Deleting the file clears it. For a file deleted in the diff, the mark remembers that the file is absent, and clears if the file comes back. Marks on deleted files that drop out of the diff are discarded. Marks are checked each time the diff is recomputed (saves, file changes, git changes), when the folder is opened (to catch edits made while VS Code was closed), and when switching back from Off.
 - Storage: per workspace folder (`workspaceState`, keyed by path relative to the repository). Nothing is written to the repository. PR changes and Unpushed share the same marks (marks on files not in the Unpushed diff are kept). While Off, no badges or commands appear (marks are kept and reappear when switched back).
 - File content is read from the saved file on disk (unsaved edits do not count).
 
-With GitHub Pull Requests installed, that extension's "Mark as Viewed" button also appears at the top right of the editor (that one is the GitHub PR's Viewed, separate from Orca Build's mark). To keep only Orca Build's button, right-click that button in the title bar and choose "Hide".
+With GitHub Pull Requests installed, that extension's "Mark as Viewed" button also appears at the top right of the editor (that one is the GitHub PR's Viewed, separate from Review Desk's mark). To keep only Review Desk's button, right-click that button in the title bar and choose "Hide".
 
-Menus are shown or hidden with context keys (`setContext`) holding the paths of changed files, such as `resourcePath in orcaBuild.viewed.unviewed`. The Source Control view uses each row's `contextValue` (`viewed` / `unviewed`). Verified on VS Code 1.149 that they appear in the Explorer's right-click menu, the Source Control view's row buttons and right-click menu, the editor title bar, and the Command Palette.
+Menus are shown or hidden with context keys (`setContext`) holding the paths of changed files, such as `resourcePath in reviewDesk.viewed.unviewed`. The Source Control view uses each row's `contextValue` (`viewed` / `unviewed`). Verified on VS Code 1.149 that they appear in the Explorer's right-click menu, the Source Control view's row buttons and right-click menu, the editor title bar, and the Command Palette.
 
 ## Search in Changes
 
-The third part of the "Orca Build" section in the Explorer. It searches, across all files, only the lines changed since the base. It is for finding particular names or patterns among the changes an AI wrote.
+The third part of the "Review Desk" section in the Explorer. It searches, across all files, only the lines changed since the base. It is for finding particular names or patterns among the changes an AI wrote.
 
 - Scope: added lines and rewritten (after) lines in the diff from the base to the current working tree (same as the Explorer colors: committed, uncommitted, and untracked files). That is the `+` lines of `git diff -U0 -M <base>` and every line of untracked files. Unchanged lines never appear.
 - Buttons at the right of the input (the same codicons as VS Code's search):
@@ -146,19 +146,19 @@ The third part of the "Orca Build" section in the Explorer. It searches, across 
 
 For attaching notes to editor lines and copying them all as Markdown to paste to an AI agent. This is separate from GitHub review comments and is never sent anywhere. Its UI is English only.
 
-- Adding: on any line of a file in a git repository in a trusted folder, use the + in the gutter (next to the line numbers) (CommentController `orcaBuild.comments`, named "Comments for AI (Orca Build)"). Select several lines before pressing + to comment on that range. "Add Comment" in the input adds it, and "Cancel" cancels. It works even when `Diff: …` in the status bar is Off.
+- Adding: on any line of a file in a git repository in a trusted folder, use the + in the gutter (next to the line numbers) (CommentController `reviewDesk.comments`, named "Comments for AI (Review Desk)"). Select several lines before pressing + to comment on that range. "Add Comment" in the input adds it, and "Cancel" cancels. It works even when `Diff: …` in the status bar is Off.
 - One comment per thread, with no replies. Edit with the pencil at the top right of the comment ("Save" / "Cancel"), and delete with the trash can.
 - Storage: in VS Code's `workspaceState`, per workspace folder (worktree). Nothing is written to the repository or GitHub. It remembers the path (relative to the repository root), body, creation time, line, and the content of that line and the 3 lines before and after at writing time.
 - Following lines (the same idea as GitHub): it reads the file on disk and moves the comment to the place with the same line content whose surrounding lines match best (on a tie, the one nearer the original position). Short lines like `}` appear many times, so the same content at the original position alone is not enough to stay. When no match is found (the line was rewritten), none of the surrounding lines match (the area around it was rewritten), or the file was deleted, the comment becomes Outdated. Outdated never reverts.
 - When it rereads: at startup, on save, when a file with comments changes on disk (AI agents write to disk directly, so only files with comments are checked every 250 ms; VS Code's FileSystemWatcher can miss folders created in quick succession inside a new folder on Linux), and right before copying. While the editor has unsaved changes, that file's comments are not made Outdated.
 - How Outdated looks: it stays collapsed near the last known line (the last line if the file got shorter). The thread and comment are labeled `Outdated`, and under the body `This code changed after the comment was added; below is the code as it was then.` is shown with the code as written. Comments on deleted files remain and are included in copies.
-- A speech-bubble icon at the top right of the editor (title bar) (tooltip "Comments for AI (Orca Build)"). Clicking it opens a menu. It acts on the active editor's folder. The commands also appear in the Command Palette as "Orca Build: …".
+- A speech-bubble icon at the top right of the editor (title bar) (tooltip "Comments for AI (Review Desk)"). Clicking it opens a menu. It acts on the active editor's folder. The commands also appear in the Command Palette as "Review Desk: …".
   - "Copy All Comments for AI": copies everything, Outdated included.
   - "Copy All Comments for AI (Excluding Outdated)": copies everything except Outdated.
   - "Delete Outdated Comments": shows the number of Outdated comments, confirms, then deletes only the Outdated comments. If there are none, it says so. Cannot be undone.
   - "Delete All Comments": shows the total and Outdated counts, confirms, then deletes everything, Outdated included. Cannot be undone.
 - After copying, `Copied 3 comments for AI (1 outdated).` is shown, or `No comments for AI to copy.` when there are none.
-- The "Orca Build" section in the Explorer shows the count, like `3 comments for AI · 1 outdated` (hidden at 0; shown even when Diff is Off).
+- The "Review Desk" section in the Explorer shows the count, like `3 comments for AI · 1 outdated` (hidden at 0; shown even when Diff is Off).
 
 The copied Markdown (ordered by path, then line; line numbers are 1-based lines in the current working tree; for Outdated, the last known line):
 
@@ -197,7 +197,7 @@ How the + appears when GitHub Pull Requests is installed and that file can also 
 
 ## Actions
 
-- Click a PR: opens its worktree. By default it reopens in the current window (setting `orcaBuild.openIn`).
+- Click a PR: opens its worktree. By default it reopens in the current window (setting `reviewDesk.openIn`).
   - Clicking a worktree that is still in the previous list but no longer exists shows an error that the folder is missing and reloads. The row disappears once the new list arrives.
 - Click a repository (folder) row: hides / shows the PRs under it. Clicking anywhere on the row works. An open folder (codicon `folder-opened`) when expanded, a closed folder (codicon `folder`) when collapsed. No arrow is shown.
   - Collapsed repositories are remembered and stay collapsed across reloads and window reopens (including the reload when opening a worktree). They are saved in VS Code's `globalState` (keyed by `host/owner/name`), so they are the same across windows. Everything starts expanded.
@@ -211,10 +211,10 @@ URI to open: the extension passes `file://<worktree path>` to `vscode.openFolder
 
 | Setting | Default | Description |
 |---|---|---|
-| `orcaBuild.orcaPath` | `orca` | Path to the `orca` command. If left at the default and it is not on PATH, `~/.config/orca/cli/bin/orca` is tried too. If not found, the view shows guidance. Machine setting (set it in the "Remote" tab when remote) |
-| `orcaBuild.wrappedRepos` | `{}` | "Repository path → real checkout folder" for repositories that hold the real checkout inside them, like a pstack wrapper. Not needed with `.pstack-wrapper`. Machine setting |
-| `orcaBuild.refreshIntervalSeconds` | `5` | How often, in seconds, to reread Orca while the view is visible. `0` turns off auto-refresh. GitHub is asked every 5 minutes, and at once for a new worktree or branch |
-| `orcaBuild.openIn` | `sameWindow` | Which window a click on a PR opens its worktree in: `sameWindow` / `newWindow` |
+| `reviewDesk.orcaPath` | `orca` | Path to the `orca` command. If left at the default and it is not on PATH, `~/.config/orca/cli/bin/orca` is tried too. If not found, the view shows guidance. Machine setting (set it in the "Remote" tab when remote) |
+| `reviewDesk.wrappedRepos` | `{}` | "Repository path → real checkout folder" for repositories that hold the real checkout inside them, like a pstack wrapper. Not needed with `.pstack-wrapper`. Machine setting |
+| `reviewDesk.refreshIntervalSeconds` | `5` | How often, in seconds, to reread Orca while the view is visible. `0` turns off auto-refresh. GitHub is asked every 5 minutes, and at once for a new worktree or branch |
+| `reviewDesk.openIn` | `sameWindow` | Which window a click on a PR opens its worktree in: `sameWindow` / `newWindow` |
 
 ## Install on the gaming PC's VS Code server
 
@@ -223,26 +223,26 @@ URI to open: the extension passes `file://<worktree path>` to `vscode.openFolder
    ```sh
    cd apps/vscode-extension-review-desk
    npm ci
-   npm run package   # → orca-build.vsix
+   npm run package   # → review-desk.vsix
    ```
 
-   You can also get it from the artifact (`orca-build-vsix`) of the `orca-build` GitHub Actions workflow. Dependabot auto-merges do not run the workflow on main, so for builds that include those updates, take the artifact from the PR.
+   You can also get it from the artifact (`review-desk-vsix`) of the `review-desk` GitHub Actions workflow. Dependabot auto-merges do not run the workflow on main, so for builds that include those updates, take the artifact from the PR.
 
 2. Install it, either way:
-   - In the MacBook's VS Code connected to the tunnel, go to the Extensions view's "…" → "Install from VSIX..." → choose `orca-build.vsix` on WSL. It installs on the remote side (the `SSH/Tunnel: …` section).
+   - In the MacBook's VS Code connected to the tunnel, go to the Extensions view's "…" → "Install from VSIX..." → choose `review-desk.vsix` on WSL. It installs on the remote side (the `SSH/Tunnel: …` section).
    - In a WSL terminal (such as the integrated terminal of VS Code connected to the tunnel):
 
      ```sh
-     code --install-extension ./orca-build.vsix
+     code --install-extension ./review-desk.vsix
      ```
 
      In a remote integrated terminal, `code` points to the remote VS Code server, so it installs there.
 
-3. Reload the window ("Developer: Reload Window"). Orca Build appears in the Activity Bar.
+3. Reload the window ("Developer: Reload Window"). Review Desk appears in the Activity Bar.
 
 To update, repeat the same steps to overwrite. To remove, Uninstall from the Extensions view.
 
-If it says `orca` was not found, put the output of `which orca` on WSL in `orcaBuild.orcaPath`.
+If it says `orca` was not found, put the output of `which orca` on WSL in `reviewDesk.orcaPath`.
 
 ## Development
 
@@ -253,7 +253,7 @@ npm run typecheck          # Type check (src, unit tests, integration tests)
 npm run lint               # ESLint
 npm test                   # Unit tests (JSON parsing, PR lookups and matching, row building, reloading, HTML CSP, URIs, CLI calls)
 npm run test:integration   # Downloads VS Code and runs in the extension host (prefix with xvfb-run -a where there is no display)
-npm run package            # Builds orca-build.vsix
+npm run package            # Builds review-desk.vsix
 ```
 
 The integration tests use a fake `orca` that outputs the JSON in `test/fixtures` and a fake `gh`, and never touch the real Orca or GitHub.

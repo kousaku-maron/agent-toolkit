@@ -8,7 +8,7 @@ on:
   # It runs main's copy of this file and of the script, and checks out nothing
   # of the pull request.
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: [check, security, orca-build, auto-merge]
+    workflows: [check, security, review-desk, auto-merge]
     types: [completed]
 
 permissions: {}

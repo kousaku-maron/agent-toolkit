@@ -53,7 +53,7 @@ describe("a clone with a branch off origin/main", () => {
   let origin: string, repo: string, forkPoint: string;
 
   beforeEach(() => {
-    const sandbox = mkdtempSync(join(tmpdir(), "orca-build-diffbase-"));
+    const sandbox = mkdtempSync(join(tmpdir(), "review-desk-diffbase-"));
     origin = join(sandbox, "origin.git");
     repo = join(sandbox, "repo");
     const seed = join(sandbox, "seed");
@@ -128,7 +128,7 @@ describe("a clone with a branch off origin/main", () => {
   });
 
   it("PR changes says when there is no branch to merge into", async () => {
-    const lonely = mkdtempSync(join(tmpdir(), "orca-build-diffbase-"));
+    const lonely = mkdtempSync(join(tmpdir(), "review-desk-diffbase-"));
     git(lonely, "init", "-q", "-b", "trunk");
     git(lonely, "commit", "-q", "--allow-empty", "-m", "init");
     await expect(resolveBase(repoWith(lonely), { kind: "pr" })).rejects.toBeInstanceOf(BaseUnavailableError);

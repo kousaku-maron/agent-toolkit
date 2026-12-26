@@ -1,4 +1,4 @@
-// The "Orca Build" section in the Explorer: the Viewed progress of the folder the status bar speaks
+// The "Review Desk" section in the Explorer: the Viewed progress of the folder the status bar speaks
 // for, and Search in Changes. A thin view over DiffBaseController,
 // ViewedController and SearchController.
 import { randomBytes } from "node:crypto";
@@ -13,7 +13,7 @@ import type { FromChanges, OpenTarget, SearchQuery, ToChanges } from "./protocol
 import { changesState } from "./state";
 
 export class ChangesView implements vscode.WebviewViewProvider, vscode.Disposable {
-  static readonly id = "orcaBuild.changes";
+  static readonly id = "reviewDesk.changes";
 
   private view: vscode.WebviewView | undefined;
   private readonly disposables: vscode.Disposable[];

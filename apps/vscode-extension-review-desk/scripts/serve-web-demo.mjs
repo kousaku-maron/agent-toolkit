@@ -13,7 +13,7 @@ const cli = join(root, ".vscode-test", "vscode-linux-x64-1.151.0", "bin", "code-
 if (!existsSync(join(root, "dist", "extension.js"))) throw new Error("run `npm run build` first");
 if (!existsSync(cli)) throw new Error(`no VS Code CLI at ${cli}: run \`npm run test:integration\` once to download it`);
 
-const sandbox = mkdtempSync(join(tmpdir(), "orca-build-demo-"));
+const sandbox = mkdtempSync(join(tmpdir(), "review-desk-demo-"));
 const git = (cwd, ...args) =>
   execFileSync("git", ["-c", "user.name=demo", "-c", "user.email=demo@example.com", ...args], { cwd, stdio: "ignore" });
 
@@ -118,12 +118,12 @@ esac
 for (const f of ["orca", "gh"]) chmodSync(join(bin, f), 0o755);
 
 const server = join(sandbox, "server");
-const extension = join(server, "extensions", "kousaku-maron.orca-build-0.1.0");
+const extension = join(server, "extensions", "kousaku-maron.review-desk-0.1.0");
 for (const f of ["package.json", "dist", "resources", "README.md"]) cpSync(join(root, f), join(extension, f), { recursive: true });
 mkdirSync(join(server, "data", "Machine"), { recursive: true });
 writeFileSync(
   join(server, "data", "Machine", "settings.json"),
-  JSON.stringify({ "orcaBuild.orcaPath": orca, "security.workspace.trust.enabled": false, "workbench.startupEditor": "none" }),
+  JSON.stringify({ "reviewDesk.orcaPath": orca, "security.workspace.trust.enabled": false, "workbench.startupEditor": "none" }),
 );
 
 const child = spawn(

@@ -29,8 +29,8 @@ describe("CollapsedRepos", () => {
   });
 
   it("ignores malformed stored values", () => {
-    expect([...new CollapsedRepos(new GlobalStore(memento({ "orcaBuild.collapsedRepos": "oops" }))).keys]).toEqual([]);
-    expect([...new CollapsedRepos(new GlobalStore(memento({ "orcaBuild.collapsedRepos": ["/a", 3] }))).keys]).toEqual([]);
+    expect([...new CollapsedRepos(new GlobalStore(memento({ "reviewDesk.collapsedRepos": "oops" }))).keys]).toEqual([]);
+    expect([...new CollapsedRepos(new GlobalStore(memento({ "reviewDesk.collapsedRepos": ["/a", 3] }))).keys]).toEqual([]);
   });
 
   it("applies every click, also when the clock was set back", async () => {

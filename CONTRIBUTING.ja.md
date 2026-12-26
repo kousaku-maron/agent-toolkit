@@ -18,7 +18,7 @@
 ./dev/run-all.sh
 ```
 
-`dev/` にある検査と、`dev/test-*.sh` にあるリポジトリ全体のテストと、`<部品>/tests/test-*.sh` にある各部品のテスト（たとえば `apps/pstack-out-of-tree/tests/` にあるフレームワークのテスト）が動きます。中継のテスト `apps/bot-network/tests/test-bot-network.sh` には Node.js 22.19 以上が要り、最初の実行で npm パッケージを入れます。`apps/vscode-extension-review-desk/` のビルドとテストは含みません。[そちらの npm のコマンド](./apps/vscode-extension-review-desk/README.ja.md#開発)を使ってください。CI では `.github/workflows/orca-build.yml` がすべての PR で動き、`apps/vscode-extension-review-desk/` が変わったときにこれらを実行して、`.vsix` を成果物として残します。
+`dev/` にある検査と、`dev/test-*.sh` にあるリポジトリ全体のテストと、`<部品>/tests/test-*.sh` にある各部品のテスト（たとえば `apps/pstack-out-of-tree/tests/` にあるフレームワークのテスト）が動きます。中継のテスト `apps/bot-network/tests/test-bot-network.sh` には Node.js 22.19 以上が要り、最初の実行で npm パッケージを入れます。`apps/vscode-extension-review-desk/` のビルドとテストは含みません。[そちらの npm のコマンド](./apps/vscode-extension-review-desk/README.ja.md#開発)を使ってください。CI では `.github/workflows/review-desk.yml` がすべての PR で動き、`apps/vscode-extension-review-desk/` が変わったときにこれらを実行して、`.vsix` を成果物として残します。
 
 ## CI
 
@@ -73,4 +73,4 @@ runner に一度も割り当たらなかった macOS のシャードは、失敗
 
 `no-auto-merge` ラベルを付けた PR は自動ではマージされません。Auto-merge がすでにオンの PR に付けるとオフになり、外すと改めて判定します。使う前に、リポジトリのラベルのページでこのラベルを一度作ってください。
 
-Auto-merge は `GITHUB_TOKEN` でマージするので、GitHub は push のワークフローを起動しません。そこで `.github/workflows/main-tests.yml` が、必須のチェックを持つワークフローが PR で終わるたびに動き、マージを最大 3 分待って、`main` で `check.yml` を起動します（`.github/scripts/start-main-tests.sh`）。Auto-merge がマージしなかったときと、`main` の先頭にもう実行があるときは起動しません。起動できなかったときは失敗します。`main` への push で動くほかのワークフロー（`security.yml`、`orca-build.yml`、`deploy-bot-network.yml`）は、このマージのあとには動きません。`deploy-bot-network.yml` を起動するファイルは Auto-merge の対象にならないので、これで困ることはありません。
+Auto-merge は `GITHUB_TOKEN` でマージするので、GitHub は push のワークフローを起動しません。そこで `.github/workflows/main-tests.yml` が、必須のチェックを持つワークフローが PR で終わるたびに動き、マージを最大 3 分待って、`main` で `check.yml` を起動します（`.github/scripts/start-main-tests.sh`）。Auto-merge がマージしなかったときと、`main` の先頭にもう実行があるときは起動しません。起動できなかったときは失敗します。`main` への push で動くほかのワークフロー（`security.yml`、`review-desk.yml`、`deploy-bot-network.yml`）は、このマージのあとには動きません。`deploy-bot-network.yml` を起動するファイルは Auto-merge の対象にならないので、これで困ることはありません。

@@ -11,7 +11,7 @@ import type { WorktreeStore } from "./store";
 import { UI } from "./ui-text";
 
 export class PullRequestsView implements vscode.WebviewViewProvider {
-  static readonly id = "orcaBuild.pullRequests";
+  static readonly id = "reviewDesk.pullRequests";
 
   private view: vscode.WebviewView | undefined;
   /** Last state sent to the webview (read by the integration test). */

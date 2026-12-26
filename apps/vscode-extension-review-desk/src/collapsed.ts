@@ -7,7 +7,7 @@ export interface Memento {
   update(key: string, value: unknown): Thenable<void>;
 }
 
-const KEY = "orcaBuild.collapsedRepos";
+const KEY = "reviewDesk.collapsedRepos";
 
 /** The last click on a repo. Expanded repos stay stored, so that an older collapse does not come back. */
 interface Toggle {

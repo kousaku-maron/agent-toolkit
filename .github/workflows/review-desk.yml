@@ -1,15 +1,15 @@
-name: orca-build
+name: review-desk
 
-# The main ruleset requires "Extension (orca-build)", so every pull request runs
+# The main ruleset requires "Extension (review-desk)", so every pull request runs
 # it. It passes at once when the pull request changes neither apps/vscode-extension-review-desk/ nor
-# this file, and otherwise builds and tests. Keep ORCA_BUILD_PATHS below equal
+# this file, and otherwise builds and tests. Keep REVIEW_DESK_PATHS below equal
 # to the push paths.
 on:
   push:
     branches: [main]
     paths:
       - apps/vscode-extension-review-desk/**
-      - .github/workflows/orca-build.yml
+      - .github/workflows/review-desk.yml
   pull_request:
 
 permissions:
@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   extension:
-    name: Extension (orca-build)
+    name: Extension (review-desk)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -38,15 +38,15 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - id: changes
-        name: Decide whether orca-build changed
+        name: Decide whether review-desk changed
         working-directory: .
         env:
           EVENT: ${{ github.event_name }}
-          ORCA_BUILD_PATHS: ^(apps/vscode-extension-review-desk/|\.github/workflows/orca-build\.yml$)
+          REVIEW_DESK_PATHS: ^(apps/vscode-extension-review-desk/|\.github/workflows/review-desk\.yml$)
         run: |
           if [ "$EVENT" != pull_request ]; then
             changed=true
-          elif git diff --name-only HEAD^1 HEAD | grep -qE "$ORCA_BUILD_PATHS"; then
+          elif git diff --name-only HEAD^1 HEAD | grep -qE "$REVIEW_DESK_PATHS"; then
             changed=true
           else
             changed=false
@@ -72,8 +72,8 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.changes.outputs.changed == 'true'
         with:
-          name: orca-build-vsix
-          path: apps/vscode-extension-review-desk/orca-build.vsix
+          name: review-desk-vsix
+          path: apps/vscode-extension-review-desk/review-desk.vsix
           if-no-files-found: error
       # The VS Code download for the integration test is cached; the update server
       # sometimes times out over IPv6, so prefer IPv4 and give each address longer.
