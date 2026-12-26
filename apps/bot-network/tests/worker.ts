@@ -72,6 +72,14 @@ export class TestRelay extends Relay {
     this.ctx.waitUntil(this.tick());
   }
 
+  /** One run of the cron job a minute, each after the one before and its webhook calls have ended. */
+  async runMinutes(minutes: number): Promise<void> {
+    for (let minute = 0; minute < minutes; minute += 1) {
+      this.advance(60_000);
+      await this.quiet();
+    }
+  }
+
   async quiet(): Promise<void> {
     while (this.#watched.background.length > 0) await Promise.all(this.#watched.background.splice(0));
   }
@@ -105,6 +113,9 @@ export default {
     switch (url.pathname) {
       case "/test/advance":
         await relay.advance(ms);
+        break;
+      case "/test/run-minutes":
+        await relay.runMinutes(Number(url.searchParams.get("minutes")));
         break;
       case "/test/move-clock":
         await relay.moveClock(ms);
