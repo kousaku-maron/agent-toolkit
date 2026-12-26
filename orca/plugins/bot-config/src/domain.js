@@ -705,7 +705,7 @@ export function validateSettingValue(field, value) {
     if (typeof value !== 'string') {
       return `${field.key}: must be a string`
     }
-    if ((field.options ?? []).includes(value)) {
+    if ((field.options ?? []).includes(value) || (field.inherits && value === '')) {
       return null
     }
     if (field.extraPattern && matchesFullPattern(field.extraPattern, value)) {

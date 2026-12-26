@@ -72,10 +72,21 @@ test('each kind of change in crazy-diamond offers its own standard job and the t
   }
 })
 
+test('a refusal the reviewer allowed offers post, draft, and the wont_fix value, each with a description', (t) => {
+  const card = automationCards(t).supported.find((auto) => auto.name === 'crazy-diamond')
+  const rows = card.settingRows.filter((row) => row.group === 'replies')
+  assert.deepEqual(rows.map((row) => row.fieldKey), ['replies.human.wont_fix_allowed', 'replies.machine.wont_fix_allowed'])
+  for (const row of rows) {
+    assert.deepEqual(row.options.map((opt) => opt.label), ['投稿 (post)', '下書き (draft)', 'wont_fix と同じ (書かない)'])
+    assert.ok(row.options.every((opt) => opt.description))
+    assert.deepEqual([row.isDefault, row.valueText], [true, 'wont_fix と同じ: 下書き (draft)'])
+  }
+})
+
 test('choices of every other setting have no description', (t) => {
   const described = automationCards(t).supported.flatMap((auto) =>
     auto.settingRows
-      .filter((row) => auto.name !== 'crazy-diamond' || row.group !== 'actions')
+      .filter((row) => auto.name !== 'crazy-diamond' || !['actions', 'replies'].includes(row.group))
       .flatMap((row) => row.options.filter((opt) => opt.description).map((opt) => `${auto.name}: ${row.fieldKey}=${opt.value}`)),
   )
   assert.deepEqual(described, [])

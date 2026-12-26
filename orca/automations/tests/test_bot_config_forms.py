@@ -20,6 +20,8 @@ from yaml_subset import parse_yaml  # noqa: E402
 SETUP = "set once at install, together with the connector it names"
 NESTED = "a mapping of mappings or lists, which no field type can edit"
 ONE_VALUE = "has only one allowed value"
+COPIED = "a text copied from a reviewer's comments, set once per reviewer"
+NOT_YET = "a form could edit it, and nobody needed one yet"
 KEYS_WITHOUT_FORM = {
     "aerosmith": {
         "codex": SETUP,
@@ -30,7 +32,13 @@ KEYS_WITHOUT_FORM = {
         "notion.exclude": NESTED,
         "labels": NESTED,
     },
-    "crazy-diamond": {"replies": NESTED},
+    "crazy-diamond": {
+        **{f"replies.{cls}.{key}": COPIED for cls, key in (("machine", "include"), ("human", "exclude"))},
+        **{f"replies.{cls}.{kind}": NOT_YET for cls, kind in (
+            ("machine", "fixed"), ("machine", "wont_fix"), ("machine", "needs_owner"), ("machine", "agree"),
+            ("human", "fixed"), ("human", "agree"))},
+        "replies.overrides": NESTED,
+    },
     "harvest": {
         "repositories": NESTED,
         "tracker.adapter": SETUP,

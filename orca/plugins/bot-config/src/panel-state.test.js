@@ -997,6 +997,53 @@ describe('automation settings sections and controls', () => {
     }
   })
 
+  const REPLY_LABELS = { post: 'Post it', draft: 'Draft it', react: 'React', none: 'No reply' }
+
+  function openAllowed(value, explicit) {
+    const key = 'replies.human.wont_fix_allowed'
+    const bot = makeFullAutomationsBot()
+    const auto = bot.automations.find((a) => a.name === 'crazy-diamond')
+    auto.settingsSchema.push({
+      key, group: 'replies', type: 'enum', default: 'draft', required: false, options: ['post', 'draft'], inherits: 'replies.human.wont_fix',
+      optionLabels: REPLY_LABELS,
+    })
+    auto.settings[key] = value
+    auto.settingsExplicitKeys = explicit ? [key] : []
+    const snap = makeSnapshot({ bots: [bot] })
+    const row = buildViewSections(snap, bot)
+      .automations.supported.find((a) => a.name === 'crazy-diamond')
+      .settingRows.find((r) => r.fieldKey === key)
+    const modal = openSettingModal('crazy-diamond', row, 'enum')
+    const patch = (choice) => buildSettingModalSavePayload(modal, snap, bot, choice).payload?.patch[key]
+    return { row, modal, patch }
+  }
+
+  test('a setting left out shows the value it takes from another key, and has that as its choice', () => {
+    const label = (value) => REPLY_LABELS[value]
+    for (const value of ['draft', 'post', 'react', 'none']) {
+      const { row, modal, patch } = openAllowed(value, false)
+      assert.deepEqual([row.isDefault, row.notAllowed, row.valueText], [true, false, UI.settingInheritedValue('wont_fix', label(value))])
+      assert.deepEqual(modal.options.map((opt) => opt.label), [label('post'), label('draft'), UI.settingInheritOption('wont_fix')])
+      assert.deepEqual([selectedValues(modal), modal.notAllowedValue], [[''], null])
+      assert.deepEqual([patch('post'), patch('draft'), patch('react')], ['post', 'draft', undefined])
+    }
+  })
+
+  test('a value written for such a setting is shown as itself, and can be taken out again', () => {
+    const { row, modal, patch } = openAllowed('post', true)
+    assert.deepEqual([row.isDefault, row.valueText, selectedValues(modal)], [false, REPLY_LABELS.post, ['post']])
+    assert.equal(patch(''), '')
+
+    const bad = openAllowed('react', true)
+    assert.deepEqual([bad.row.notAllowed, bad.row.valueText, selectedValues(bad.modal)], [true, 'react', []])
+  })
+
+  test('only a setting that takes another value can be taken out', () => {
+    const { bot, snap, modal } = openCommentAction('triage_fix')
+    assert.ok(buildSettingModalSavePayload(modal, snap, bot, '').error)
+    assert.ok(modal.options.every((opt) => opt.value !== ''))
+  })
+
   test('builds bool toggle payload and validates enum/scalar/list modal saves', () => {
     const bot = makeFullAutomationsBot()
     const snap = makeSnapshot({ bots: [bot] })

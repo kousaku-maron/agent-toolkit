@@ -348,6 +348,10 @@ function parseNumberInput(rawInput, min) {
   return { value: num }
 }
 
+function inheritedKeyName(field) {
+  return field.inherits.split('.').pop()
+}
+
 function buildSettingRow(bot, automation, field, rawValue) {
   const isDefault =
     Array.isArray(automation.settingsExplicitKeys) &&
@@ -358,17 +362,25 @@ function buildSettingRow(bot, automation, field, rawValue) {
   let options = []
   let notAllowed = false
   let mapEntries = []
+  const inherited = Boolean(field.inherits) && isDefault
 
   if (field.type === 'bool') {
     valueText = ''
   } else if (field.type === 'enum') {
-    options = [...(field.options ?? []), ...(field.extraPrefix ? [field.extraPrefix] : [])].map((opt) => ({
+    options = [
+      ...(field.options ?? []),
+      ...(field.extraPrefix ? [field.extraPrefix] : []),
+      ...(field.inherits ? [''] : []),
+    ].map((opt) => ({
       value: opt,
-      label: optionLabel(field, opt),
+      label: opt === '' ? UI.settingInheritOption(inheritedKeyName(field)) : optionLabel(field, opt),
       description: field.optionDescriptions?.[opt] ?? null,
     }))
-    notAllowed = validateSettingValue(field, value) !== null
+    notAllowed = !inherited && validateSettingValue(field, value) !== null
     valueText = notAllowed ? String(value) : optionLabel(field, value)
+    if (inherited) {
+      valueText = UI.settingInheritedValue(inheritedKeyName(field), valueText)
+    }
   } else if (field.type === 'number') {
     valueText = value === '' || value === null || value === undefined ? UI.settingEmptyValue : String(value)
   } else if (field.type === 'string') {
@@ -404,6 +416,7 @@ function buildSettingRow(bot, automation, field, rawValue) {
     required: Boolean(field.required),
     options,
     notAllowed,
+    inherited,
     mapEntries,
     pattern: field.pattern ?? null,
     itemPattern: field.itemPattern ?? null,
@@ -558,7 +571,7 @@ export function openSettingModal(automationName, row, mode, mapEntry) {
     title = `${automationName}: ${row.label} (${mapKey})`
     initialValue =
       mapEntry?.value === null || mapEntry?.value === undefined ? '' : String(mapEntry.value)
-  } else if (!row.notAllowed) {
+  } else if (!row.notAllowed && !row.inherited) {
     initialValue = row.value === null || row.value === undefined ? '' : String(row.value)
   }
   return {
@@ -590,6 +603,7 @@ export function isPrefixedValue(modal) {
 }
 
 export function isSettingOptionSelected(modal, option) {
+  if (option.value === '' && modal.notAllowedValue !== null) return false
   return option.value === modal.extraPrefix ? isPrefixedValue(modal) : option.value === modal.value
 }
 

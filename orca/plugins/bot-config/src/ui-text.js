@@ -50,6 +50,8 @@ export const UI = {
   settingValuePlaceholder: '値を入力...',
   settingListItemPlaceholder: '追加する値を入力...',
   settingAddItemButton: '追加',
+  settingInheritedValue: (keyName, valueLabel) => `${keyName} と同じ: ${valueLabel}`,
+  settingInheritOption: (keyName) => `${keyName} と同じ (書かない)`,
   settingNotAllowedBadge: '選べない値',
   settingNotAllowedNotice: (value) =>
     `いま保存されている値は「${value}」です。この値はここでは選べません。下から選び直してください。`,

@@ -15,6 +15,12 @@ ACTION_LABELS = {
     crazy_diamond.IGNORE: "無視 (ignore)",
     crazy_diamond.SKILL_PREFIX: "スキル実行",
 }
+REPLY_LABELS = {
+    "post": "投稿 (post)",
+    "draft": "下書き (draft)",
+    "react": "リアクションのみ (react)",
+    "none": "返信なし (none)",
+}
 
 
 def action_field(kind):
@@ -37,6 +43,26 @@ def action_field(kind):
         extra_prefix=crazy_diamond.SKILL_PREFIX,
         extra_name_label="スキル名",
         quote_string=False,
+    )
+
+
+def allowed_reply_field(cls, who):
+    """Whether a refusal that the person who raised the finding allowed is posted."""
+    return SettingFieldSpec(
+        key=f"replies.{cls}.{crazy_diamond.ALLOWED}",
+        label=f"返信: 修正不要の指摘 ({who})",
+        group="replies",
+        field_type="enum",
+        default=crazy_diamond.DEFAULT_REPLIES[cls][crazy_diamond.WONT_FIX],
+        options=crazy_diamond.ALLOWED_VALUES,
+        option_labels=REPLY_LABELS,
+        option_descriptions={
+            "post": "本人がそう書いたことを確かめて、オーナーに聞かずに投稿する。確かめられなければ下書き",
+            "draft": "下書きにして、投稿してよいかを先にオーナーに聞く",
+            "": "YAML に書かず、同じ分類の wont_fix の値に従う",
+        },
+        quote_string=False,
+        inherits=f"replies.{cls}.{crazy_diamond.WONT_FIX}",
     )
 
 
@@ -64,6 +90,8 @@ SETTINGS = AutomationSettingsSpec(
             quote_string=False,
         ),
         *(action_field(kind) for kind in crazy_diamond.KINDS),
+        allowed_reply_field(crazy_diamond.HUMAN, "人間"),
+        allowed_reply_field(crazy_diamond.MACHINE, "Bot"),
         SettingFieldSpec(
             key="max_parallel_workers",
             label="最大並列 Worker",
