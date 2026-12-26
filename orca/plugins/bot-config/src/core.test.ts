@@ -7,7 +7,7 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import {
-  AGENT_TOOLKIT_NAME,
+  REPOSITORY_NAME,
   ANTIGRAVITY_AGENT,
   DEFAULT_MIN_REMAINING_PERCENT,
   DEFAULT_ORCA_CLI_PATHS,
@@ -193,10 +193,10 @@ describe('command construction and shell quoting', () => {
 
   test('buildApiCommand uses --framed, optional --bots-root, and --payload-b64', () => {
     const snap = buildApiCommand({
-      apiScriptPath: buildApiScriptPath('/work/agent-toolkit/'),
+      apiScriptPath: buildApiScriptPath('/work/dark-factory/'),
       subcommand: 'snapshot',
     })
-    assert.equal(snap, "python3 '/work/agent-toolkit/orca/lib/bot_config_api.py' snapshot --framed")
+    assert.equal(snap, "python3 '/work/dark-factory/orca/lib/bot_config_api.py' snapshot --framed")
 
     const payloadJson = JSON.stringify({ target: { kind: 'global_worker_models' }, note: "';id;#" })
     const preview = buildApiCommand({
@@ -599,14 +599,14 @@ describe('resolveHostTargets', () => {
     assert.equal(isBotFolderPath('/u/work/other'), false)
   })
 
-  test('resolves apiScriptPath from project.list and borrows bot folder when agent-toolkit workspace is closed', () => {
+  test('resolves apiScriptPath from project.list and borrows bot folder when dark-factory workspace is closed', () => {
     const workspaces: WorkspaceOption[] = [
       { id: 'ws-app', name: 'app', project: 'app', path: '/srv/app', branch: 'main', hostId: 'ssh:box' },
       { id: 'ws-bot', name: 'alpha', project: 'alpha', path: '/srv/.orca/bots/alpha', branch: null, hostId: 'ssh:box' },
     ]
     const projects: ProjectEntry[] = [
-      { id: 'p-tk', name: AGENT_TOOLKIT_NAME, path: '/srv/agent-toolkit/', hostId: 'ssh:box' },
-      { id: 'p-only', name: AGENT_TOOLKIT_NAME, path: '/other/agent-toolkit', hostId: 'ssh:closed' },
+      { id: 'p-tk', name: REPOSITORY_NAME, path: '/srv/dark-factory/', hostId: 'ssh:box' },
+      { id: 'p-only', name: REPOSITORY_NAME, path: '/other/dark-factory', hostId: 'ssh:closed' },
     ]
     const out = resolveHostTargets({ workspaces, projects })
     assert.equal(out.hosts.length, 1)
@@ -617,9 +617,9 @@ describe('resolveHostTargets', () => {
       isLocal: false,
       transport: 'host-api',
       runnerWorkspaceId: 'ws-bot',
-      apiScriptPath: '/srv/agent-toolkit/orca/lib/bot_config_api.py',
+      apiScriptPath: '/srv/dark-factory/orca/lib/bot_config_api.py',
       hasBotFolder: true,
-      hasAgentToolkit: true,
+      hasFactory: true,
       botWorkspaces: [
         {
           workspaceId: 'ws-bot',
@@ -648,7 +648,7 @@ describe('resolveHostTargets', () => {
       { id: 'ws-tk', name: 'main', project: 'other', projectId: 'p-tk', path: '/work/tk-ws', branch: 'main', hostId: null },
     ]
     const projects: ProjectEntry[] = [
-      { id: 'p-tk', name: AGENT_TOOLKIT_NAME, path: '/work/tk-proj', hostId: 'local' },
+      { id: 'p-tk', name: REPOSITORY_NAME, path: '/work/tk-proj', hostId: 'local' },
     ]
 
     const fromProject = resolveHostTargets({ workspaces, projects })
@@ -664,7 +664,7 @@ describe('resolveHostTargets', () => {
 
     const fromWorkspace = resolveHostTargets({
       workspaces,
-      projects: [{ id: 'p-tk', name: AGENT_TOOLKIT_NAME, path: '', hostId: 'local' }],
+      projects: [{ id: 'p-tk', name: REPOSITORY_NAME, path: '', hostId: 'local' }],
     })
     assert.equal(fromWorkspace.hosts[0]?.apiScriptPath, '/work/tk-ws/orca/lib/bot_config_api.py')
 
@@ -688,8 +688,8 @@ describe('resolveHostTargets', () => {
         { id: 'r-bot', name: 'b', project: null, path: '/r/.orca/bots/a', branch: null, hostId: 'ssh:r' },
       ],
       projects: [
-        { id: 'p-l', name: AGENT_TOOLKIT_NAME, path: '/l/tk', hostId: 'local' },
-        { id: 'p-r', name: AGENT_TOOLKIT_NAME, path: '/r/tk', hostId: 'ssh:r' },
+        { id: 'p-l', name: REPOSITORY_NAME, path: '/l/tk', hostId: 'local' },
+        { id: 'p-r', name: REPOSITORY_NAME, path: '/r/tk', hostId: 'ssh:r' },
       ],
     })
     assert.equal(rank0Vs1.selectedHostId, 'ssh:r')
@@ -700,14 +700,14 @@ describe('resolveHostTargets', () => {
         { id: 'l-bot', name: 'b', project: null, path: '/l/.orca/bots/a', branch: null, hostId: 'local' },
       ],
       projects: [
-        { id: 'p-l', name: AGENT_TOOLKIT_NAME, path: '/l/tk', hostId: 'local' },
+        { id: 'p-l', name: REPOSITORY_NAME, path: '/l/tk', hostId: 'local' },
       ],
     })
     assert.equal(rank1Vs2.selectedHostId, 'local')
 
     const rank2Vs3 = resolveHostTargets({
       workspaces: [
-        { id: 'r-tk', name: 'agent-toolkit', project: null, path: '/r/tk', branch: null, hostId: 'ssh:r' },
+        { id: 'r-tk', name: 'dark-factory', project: null, path: '/r/tk', branch: null, hostId: 'ssh:r' },
         { id: 'l-bot', name: 'b', project: null, path: '/l/.orca/bots/a', branch: null, hostId: 'local' },
       ],
       projects: [],
@@ -716,8 +716,8 @@ describe('resolveHostTargets', () => {
 
     const rank3Vs4 = resolveHostTargets({
       workspaces: [
-        { id: 'l-tk', name: 'agent-toolkit', project: null, path: '/l/tk', branch: null, hostId: 'local' },
-        { id: 'r-tk', name: 'agent-toolkit', project: null, path: '/r/tk', branch: null, hostId: 'ssh:r' },
+        { id: 'l-tk', name: 'dark-factory', project: null, path: '/l/tk', branch: null, hostId: 'local' },
+        { id: 'r-tk', name: 'dark-factory', project: null, path: '/r/tk', branch: null, hostId: 'ssh:r' },
       ],
       projects: [],
     })
@@ -726,7 +726,7 @@ describe('resolveHostTargets', () => {
     const rank4Vs5 = resolveHostTargets({
       workspaces: [
         { id: 'r-other', name: 'app', project: null, path: '/r/app', branch: null, hostId: 'ssh:r' },
-        { id: 'l-tk', name: 'agent-toolkit', project: null, path: '/l/tk', branch: null, hostId: 'local' },
+        { id: 'l-tk', name: 'dark-factory', project: null, path: '/l/tk', branch: null, hostId: 'local' },
       ],
       projects: [],
     })
@@ -745,14 +745,14 @@ describe('resolveHostTargets', () => {
   test('selects paired cli-env host over local host without bot folder', () => {
     const paired = resolvePairedEnvironmentHost({
       env: { id: 'env-1', name: 'Paired Host' },
-      repos: [{ id: 'r-tk', path: '/srv/agent-toolkit', displayName: AGENT_TOOLKIT_NAME, hiddenAt: null }],
+      repos: [{ id: 'r-tk', path: '/srv/dark-factory', displayName: REPOSITORY_NAME, hiddenAt: null }],
       worktrees: [
         {
-          worktreeId: 'r-tk::/srv/agent-toolkit',
+          worktreeId: 'r-tk::/srv/dark-factory',
           repoId: 'r-tk',
-          path: '/srv/agent-toolkit',
-          repo: AGENT_TOOLKIT_NAME,
-          displayName: AGENT_TOOLKIT_NAME,
+          path: '/srv/dark-factory',
+          repo: REPOSITORY_NAME,
+          displayName: REPOSITORY_NAME,
         },
         {
           worktreeId: 'folder:bots-1',
@@ -845,14 +845,14 @@ describe('paired Orca CLI helpers and parsers', () => {
     assert.deepEqual(
       parseCliRepos({
         repos: [
-          { id: 'r1', path: '/srv/tk', displayName: 'agent-toolkit', hiddenAt: null },
-          { id: 'r2', path: '/srv/tk-old', displayName: 'agent-toolkit', hiddenAt: 123 },
+          { id: 'r1', path: '/srv/tk', displayName: 'dark-factory', hiddenAt: null },
+          { id: 'r2', path: '/srv/tk-old', displayName: 'dark-factory', hiddenAt: 123 },
           { id: '', path: '/bad', displayName: 'bad' },
         ],
       }),
       [
-        { id: 'r1', path: '/srv/tk', displayName: 'agent-toolkit', hiddenAt: null },
-        { id: 'r2', path: '/srv/tk-old', displayName: 'agent-toolkit', hiddenAt: 123 },
+        { id: 'r1', path: '/srv/tk', displayName: 'dark-factory', hiddenAt: null },
+        { id: 'r2', path: '/srv/tk-old', displayName: 'dark-factory', hiddenAt: 123 },
       ],
     )
     assert.throws(() => parseCliRepos({ repos: 'bad' }), /repos array/)
@@ -864,8 +864,8 @@ describe('paired Orca CLI helpers and parsers', () => {
             worktreeId: 'r1::/srv/tk',
             repoId: 'r1',
             path: '/srv/tk',
-            repo: 'agent-toolkit',
-            displayName: 'agent-toolkit',
+            repo: 'dark-factory',
+            displayName: 'dark-factory',
           },
           {
             worktreeId: 'folder:bot',
@@ -882,8 +882,8 @@ describe('paired Orca CLI helpers and parsers', () => {
           worktreeId: 'r1::/srv/tk',
           repoId: 'r1',
           path: '/srv/tk',
-          repo: 'agent-toolkit',
-          displayName: 'agent-toolkit',
+          repo: 'dark-factory',
+          displayName: 'dark-factory',
         },
         {
           worktreeId: 'folder:bot',
@@ -938,7 +938,7 @@ describe('paired Orca CLI helpers and parsers', () => {
     assert.equal(
       resolvePairedEnvironmentHost({
         env: { id: 'e1', name: 'Empty' },
-        repos: [{ id: 'r1', path: '/srv/tk', displayName: AGENT_TOOLKIT_NAME }],
+        repos: [{ id: 'r1', path: '/srv/tk', displayName: REPOSITORY_NAME }],
         worktrees: [],
       }),
       null,
@@ -947,8 +947,8 @@ describe('paired Orca CLI helpers and parsers', () => {
     const preferVisible = resolvePairedEnvironmentHost({
       env: { id: 'e2', name: 'Remote' },
       repos: [
-        { id: 'r-hidden', path: '/old/agent-toolkit', displayName: AGENT_TOOLKIT_NAME, hiddenAt: 100 },
-        { id: 'r-visible', path: '/new/agent-toolkit/', displayName: AGENT_TOOLKIT_NAME, hiddenAt: null },
+        { id: 'r-hidden', path: '/old/dark-factory', displayName: REPOSITORY_NAME, hiddenAt: 100 },
+        { id: 'r-visible', path: '/new/dark-factory/', displayName: REPOSITORY_NAME, hiddenAt: null },
       ],
       worktrees: [
         {
@@ -958,9 +958,9 @@ describe('paired Orca CLI helpers and parsers', () => {
           displayName: 'alpha',
         },
         {
-          worktreeId: 'r-visible::/new/agent-toolkit',
+          worktreeId: 'r-visible::/new/dark-factory',
           repoId: 'r-visible',
-          path: '/new/agent-toolkit',
+          path: '/new/dark-factory',
           repo: null,
           displayName: 'main',
         },
@@ -972,10 +972,10 @@ describe('paired Orca CLI helpers and parsers', () => {
       isLocal: false,
       transport: 'cli-env',
       environmentId: 'e2',
-      runnerWorkspaceId: 'r-visible::/new/agent-toolkit',
-      apiScriptPath: '/new/agent-toolkit/orca/lib/bot_config_api.py',
+      runnerWorkspaceId: 'r-visible::/new/dark-factory',
+      apiScriptPath: '/new/dark-factory/orca/lib/bot_config_api.py',
       hasBotFolder: true,
-      hasAgentToolkit: true,
+      hasFactory: true,
       botWorkspaces: [
         {
           workspaceId: 'folder:other',
@@ -1009,7 +1009,7 @@ describe('paired Orca CLI helpers and parsers', () => {
     assert.equal(withOverride?.runnerWorkspaceId, 'wt-bot')
     assert.equal(withOverride?.apiScriptPath, '/custom/bot_config_api.py')
     assert.equal(withOverride?.hasBotFolder, true)
-    assert.equal(withOverride?.hasAgentToolkit, false)
+    assert.equal(withOverride?.hasFactory, false)
 
     const fromWorktreePath = resolvePairedEnvironmentHost({
       env: { id: 'e4', name: 'Fallback' },
@@ -1017,14 +1017,14 @@ describe('paired Orca CLI helpers and parsers', () => {
       worktrees: [
         {
           worktreeId: 'wt-tk',
-          path: '/ws/agent-toolkit/',
-          repo: AGENT_TOOLKIT_NAME,
+          path: '/ws/dark-factory/',
+          repo: REPOSITORY_NAME,
           displayName: 'main',
         },
       ],
     })
-    assert.equal(fromWorktreePath?.apiScriptPath, '/ws/agent-toolkit/orca/lib/bot_config_api.py')
-    assert.equal(fromWorktreePath?.hasAgentToolkit, true)
+    assert.equal(fromWorktreePath?.apiScriptPath, '/ws/dark-factory/orca/lib/bot_config_api.py')
+    assert.equal(fromWorktreePath?.hasFactory, true)
     assert.equal(fromWorktreePath?.hasBotFolder, false)
   })
 
@@ -1059,7 +1059,7 @@ describe('paired Orca CLI helpers and parsers', () => {
           throw new Error('unreachable')
         }
         if (args[0] === 'repo') {
-          return { repos: [{ id: 'r1', path: '/srv/tk', displayName: AGENT_TOOLKIT_NAME }] }
+          return { repos: [{ id: 'r1', path: '/srv/tk', displayName: REPOSITORY_NAME }] }
         }
         return {
           worktrees: [
@@ -1430,7 +1430,7 @@ describe('workspace context matching and inspector helpers', () => {
         runnerWorkspaceId: 'ws-local',
         apiScriptPath: null,
         hasBotFolder: true,
-        hasAgentToolkit: false,
+        hasFactory: false,
         botWorkspaces: [
           { workspaceId: 'ws-a', displayName: 'bot-alpha', dirName: 'alpha-dir' },
         ],
@@ -1444,7 +1444,7 @@ describe('workspace context matching and inspector helpers', () => {
         runnerWorkspaceId: 'ws-remote',
         apiScriptPath: '/srv/tk/orca/lib/bot_config_api.py',
         hasBotFolder: true,
-        hasAgentToolkit: true,
+        hasFactory: true,
         botWorkspaces: [
           { workspaceId: 'ws-b', displayName: 'Bot Beta', dirName: 'bot-beta' },
         ],
@@ -1508,7 +1508,7 @@ describe('workspace context matching and inspector helpers', () => {
         runnerWorkspaceId: 'ws-empty',
         apiScriptPath: '/srv/tk/orca/lib/bot_config_api.py',
         hasBotFolder: true,
-        hasAgentToolkit: true,
+        hasFactory: true,
         botWorkspaces: [{ workspaceId: 'ws-empty', displayName: 'bots', dirName: 'bots' }],
       },
       {
@@ -1519,7 +1519,7 @@ describe('workspace context matching and inspector helpers', () => {
         runnerWorkspaceId: 'ws-local',
         apiScriptPath: '/local/tk/orca/lib/bot_config_api.py',
         hasBotFolder: true,
-        hasAgentToolkit: true,
+        hasFactory: true,
         botWorkspaces: [{ workspaceId: 'ws-a', displayName: 'bot-alpha', dirName: 'bot-alpha' }],
       },
     ]

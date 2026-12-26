@@ -34,14 +34,14 @@ try {
   say(`${file} cannot be read as JSON: ${e.message}`)
   process.exit()
 }
-if (market.name !== "agent-toolkit") say(`${file}: name must be "agent-toolkit", which the install commands in plugins/README.md use.`)
+if (market.name !== "dark-factory") say(`${file}: name must be "dark-factory", which the install commands in plugins/README.md use.`)
 if (!market.owner?.name) say(`${file}: owner.name is missing.`)
 const plugins = Array.isArray(market.plugins) ? market.plugins : []
 const codexFile = ".agents/plugins/marketplace.json"
 let codex
 try {
   codex = JSON.parse(readFileSync(join(root, codexFile), "utf8"))
-  if (codex.name !== "agent-toolkit") say(`${codexFile}: name must be "agent-toolkit", which the Codex install commands in plugins/README.md use.`)
+  if (codex.name !== "dark-factory") say(`${codexFile}: name must be "dark-factory", which the Codex install commands in plugins/README.md use.`)
 } catch (e) {
   say(`${codexFile} cannot be read as JSON: ${e.message}`)
 }

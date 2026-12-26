@@ -237,7 +237,7 @@ expect pass "rule 7: a public owner and a placeholder owner" add README.md "See 
 expect fail "rule 7: another repository of this repository's owner" add README.md "See https://git""hub.com/kousaku-maron/acme-internal."
 expect fail "rule 7: a private source in a package-lock.json" put vscode-extensions/orca-build/package-lock.json '"resolved": "git+ssh://git@''git''hub.com/acme-internal/app.git#1"'
 expect pass "rule 7: a funding link in a package-lock.json" put vscode-extensions/orca-build/package-lock.json '"url": "https://git''hub.com/sponsors/someone"'
-expect pass "rule 7: this repository and a made-up repository" add README.md "See https://git""hub.com/kousaku-maron/agent-toolkit.git and git@""git""hub.com:acme/app.git"
+expect pass "rule 7: this repository and a made-up repository" add README.md "See https://git""hub.com/kousaku-maron/dark-factory.git and git@""git""hub.com:acme/app.git"
 expect fail "rule 7: a home path that starts like the made-up one" add README.md "See /""home/meredith/x."
 expect fail "rule 7: a dotted home path that starts like the made-up one" add README.md "See /""home/me.smith/x."
 expect fail "rule 7: another repository of a made-up owner" add README.md "See https://git""hub.com/acme/real-app."

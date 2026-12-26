@@ -56,9 +56,9 @@ Settings → Plugins → Bot Config から設定できる。
 `orca` CLI バイナリは `ENOENT` の場合に次の順で探索する: `ORCA_CLI_COMMAND`（設定時）、`PATH` 上の `orca`、`/opt/homebrew/bin/orca`、`/usr/local/bin/orca`、`$HOME/.local/bin/orca`（`HOME` 設定時）、`/Applications/Orca.app/Contents/Resources/bin/orca`。
 
 各ホストでの優先順位:
-- **実行ワークスペース**: (1) 開いている `agent-toolkit` ワークスペース（`project`/`repo`、`name`/`displayName`、`projectId`/`repoId` で判定）、(2) 開いている Bot フォルダのワークスペース（`botHome: true`、`/.orca/bots/`、`\.orca\bots\`）、(3) そのホストで最初のワークスペース。
-- **`bot_config_api.py` のパス**: (1) 設定の `apiScriptPath`、(2) 同じホストの `agent-toolkit` プロジェクト/repo のパス（`hiddenAt` が未設定または `null` の repo を優先）、(3) 同じホストの `agent-toolkit` ワークスペース/worktree のパス、(4) 実行時に `$HOME/.config/pstack-out-of-tree` の実体から親ディレクトリを遡って探すフォールバック。
-- **初期選択ホスト**: (1) Bot フォルダとスクリプトパスを持つリモートホスト（`ssh:` / `env:`）、(2) Bot フォルダとスクリプトパスを持つローカルホスト、(3) Bot フォルダを持つホスト、(4) `agent-toolkit` を持つリモートホスト、(5) `agent-toolkit` を持つローカルホスト、(6) その他のホスト。
+- **実行ワークスペース**: (1) 開いている `dark-factory` ワークスペース（`project`/`repo`、`name`/`displayName`、`projectId`/`repoId` で判定）、(2) 開いている Bot フォルダのワークスペース（`botHome: true`、`/.orca/bots/`、`\.orca\bots\`）、(3) そのホストで最初のワークスペース。
+- **`bot_config_api.py` のパス**: (1) 設定の `apiScriptPath`、(2) 同じホストの `dark-factory` プロジェクト/repo のパス（`hiddenAt` が未設定または `null` の repo を優先）、(3) 同じホストの `dark-factory` ワークスペース/worktree のパス、(4) 実行時に `$HOME/.config/pstack-out-of-tree` の実体から親ディレクトリを遡って探すフォールバック。
+- **初期選択ホスト**: (1) Bot フォルダとスクリプトパスを持つリモートホスト（`ssh:` / `env:`）、(2) Bot フォルダとスクリプトパスを持つローカルホスト、(3) Bot フォルダを持つホスト、(4) `dark-factory` を持つリモートホスト、(5) `dark-factory` を持つローカルホスト、(6) その他のホスト。
 
 ## 使い方
 

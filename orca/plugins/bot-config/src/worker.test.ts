@@ -77,12 +77,12 @@ function makeFakeOrcaScript(options: {
       : '  writeErr("env_list_failed", "cannot list environments")',
     '}',
     'if (args[0] === "repo" && args[1] === "list") {',
-    '  writeOk({ repos: [{ id: "r-tk", path: "/srv/agent-toolkit", displayName: "agent-toolkit", hiddenAt: null }] })',
+    '  writeOk({ repos: [{ id: "r-tk", path: "/srv/dark-factory", displayName: "dark-factory", hiddenAt: null }] })',
     '}',
     'if (args[0] === "worktree" && args[1] === "ps") {',
     '  writeOk({ worktrees: [',
     '    { worktreeId: "folder:bots-1", repoId: null, path: "/srv/bots", repo: null, displayName: "bots", botHome: true },',
-    '    { worktreeId: "r-tk::/srv/agent-toolkit", repoId: "r-tk", path: "/srv/agent-toolkit", repo: "agent-toolkit", displayName: "agent-toolkit" }',
+    '    { worktreeId: "r-tk::/srv/dark-factory", repoId: "r-tk", path: "/srv/dark-factory", repo: "dark-factory", displayName: "dark-factory" }',
     '  ] })',
     '}',
     'if (args[0] === "terminal" && args[1] === "create") {',
@@ -105,7 +105,7 @@ function makeFakeOrcaScript(options: {
 }
 
 describe('bot-config worker', () => {
-  test('borrows bot folder workspace and resolves apiScriptPath from project.list when agent-toolkit is closed', async () => {
+  test('borrows bot folder workspace and resolves apiScriptPath from project.list when dark-factory is closed', async () => {
     await withFakeOrcaCli({ envListOk: false }, async () => {
       const sampleSnapshot = {
         ok: true,
@@ -151,9 +151,9 @@ describe('bot-config worker', () => {
             projects: [
               {
                 id: 'proj-tk',
-                name: 'agent-toolkit',
+                name: 'dark-factory',
                 kind: 'git',
-                path: '/remote/agent-toolkit',
+                path: '/remote/dark-factory',
                 hostId: 'ssh:box',
               },
             ],
@@ -170,7 +170,7 @@ describe('bot-config worker', () => {
       assert.equal(hostRes.selectedHostId, 'ssh:box')
       const remote = hostRes.hosts.find((h) => h.hostId === 'ssh:box')
       assert.equal(remote?.runnerWorkspaceId, 'ws-bot')
-      assert.equal(remote?.apiScriptPath, '/remote/agent-toolkit/orca/lib/bot_config_api.py')
+      assert.equal(remote?.apiScriptPath, '/remote/dark-factory/orca/lib/bot_config_api.py')
       assert.deepEqual(remote?.botWorkspaces, [
         { workspaceId: 'ws-bot', displayName: 'alpha', dirName: 'alpha' },
       ])
@@ -181,7 +181,7 @@ describe('bot-config worker', () => {
       assert.equal(createCall?.workspaceId, 'ws-bot')
       assert.ok(
         String(createCall?.command ?? '').includes(
-          '/remote/agent-toolkit/orca/lib/bot_config_api.py',
+          '/remote/dark-factory/orca/lib/bot_config_api.py',
         ),
       )
       assert.equal(host.callsOf('terminal.close').length, 1)
@@ -201,8 +201,8 @@ describe('bot-config worker', () => {
                 id: 'ws-local',
                 kind: 'worktree',
                 name: 'main',
-                project: 'agent-toolkit',
-                path: '/local/agent-toolkit',
+                project: 'dark-factory',
+                path: '/local/dark-factory',
                 branch: 'main',
                 hostId: 'local',
               },
@@ -213,9 +213,9 @@ describe('bot-config worker', () => {
             projects: [
               {
                 id: 'proj-closed',
-                name: 'agent-toolkit',
+                name: 'dark-factory',
                 kind: 'git',
-                path: '/remote/agent-toolkit',
+                path: '/remote/dark-factory',
                 hostId: 'ssh:closed',
               },
             ],
@@ -245,9 +245,9 @@ describe('bot-config worker', () => {
               {
                 id: 'ws-1',
                 kind: 'worktree',
-                name: 'agent-toolkit',
-                project: 'agent-toolkit',
-                path: '/work/agent-toolkit',
+                name: 'dark-factory',
+                project: 'dark-factory',
+                path: '/work/dark-factory',
                 branch: 'main',
                 hostId: 'local',
               },
@@ -352,8 +352,8 @@ describe('bot-config worker', () => {
         assert.ok(paired)
         assert.equal(paired.label, 'Paired Host')
         assert.equal(paired.transport, 'cli-env')
-        assert.equal(paired.runnerWorkspaceId, 'r-tk::/srv/agent-toolkit')
-        assert.equal(paired.apiScriptPath, '/srv/agent-toolkit/orca/lib/bot_config_api.py')
+        assert.equal(paired.runnerWorkspaceId, 'r-tk::/srv/dark-factory')
+        assert.equal(paired.apiScriptPath, '/srv/dark-factory/orca/lib/bot_config_api.py')
         assert.deepEqual(paired.botWorkspaces, [
           { workspaceId: 'folder:bots-1', displayName: 'bots', dirName: 'bots' },
         ])
@@ -451,9 +451,9 @@ describe('bot-config worker', () => {
               {
                 id: 'ws-local',
                 kind: 'worktree',
-                name: 'agent-toolkit',
-                project: 'agent-toolkit',
-                path: '/local/agent-toolkit',
+                name: 'dark-factory',
+                project: 'dark-factory',
+                path: '/local/dark-factory',
                 branch: 'main',
                 hostId: null,
               },
@@ -489,9 +489,9 @@ describe('bot-config worker', () => {
               {
                 id: 'ws-local',
                 kind: 'worktree',
-                name: 'agent-toolkit',
-                project: 'agent-toolkit',
-                path: '/local/agent-toolkit',
+                name: 'dark-factory',
+                project: 'dark-factory',
+                path: '/local/dark-factory',
                 branch: 'main',
                 hostId: null,
               },

@@ -32,7 +32,7 @@ In Claude Code:
 
 ### 2. Install this overlay (macOS / Linux / Windows (WSL2))
 
-From the root of your `agent-toolkit` checkout, run:
+From the root of your `dark-factory` checkout, run:
 
 ```bash
 ./overlays/pstack-out-of-tree/scripts/install.sh
@@ -97,7 +97,7 @@ If you only want automatic `poteto-mode` routing in specific repositories while 
    - Run `/pstack:setup-pstack` (user sheet) and turn the session hook **off** (`~/.claude/pstack-models.md`, `~/.codex/pstack-models.md`, or `~/.gemini/config/pstack-models.md`). Ordinary repos stay untouched unless you explicitly invoke `poteto-mode`.
 2. **Per-repository sheet → `session hook: on` (Claude Code / Pi)**
    - In runtimes that support repository-level override sheets (Claude Code, Pi), run `/pstack:setup-pstack` → **project sheet** with `session hook: on` inside each `<wrapped_target_repo>` (and any repo you always develop with `pstack`).
-   - This repository (`agent-toolkit`) already commits this project sheet (`.claude/pstack-models.md`, `session hook: on`), so Claude Code sessions in it always run with poteto-mode. It is the only sheet this repository ships (AGENTS.md rule 3). Codex and Antigravity still read only their global sheet, so invoke poteto-mode explicitly when developing this repository there.
+   - This repository (`dark-factory`) already commits this project sheet (`.claude/pstack-models.md`, `session hook: on`), so Claude Code sessions in it always run with poteto-mode. It is the only sheet this repository ships (AGENTS.md rule 3). Codex and Antigravity still read only their global sheet, so invoke poteto-mode explicitly when developing this repository there.
    - Because `CLAUDE.md` already contains `@AGENTS.md`, `setup-pstack` safely appends `@.claude/pstack-models.md` without shadowing `AGENTS.md`.
 3. **Global-only runtimes (Codex / Antigravity)**
    - These runtimes read only their global `pstack-models.md`. Keep `session hook: off` globally and invoke `$poteto-mode` / `/poteto-mode` explicitly when working in a wrapper (or leave it `on` globally—wrapper playbooks still stay isolated inside each wrapper's `.agents/playbooks/`).
@@ -150,7 +150,7 @@ New wrappers get one disabled example of each, `guardrails/scope1-diff/example-n
 
 ## Upgrading `pstack-claude`
 
-From the root of your `agent-toolkit` checkout, run:
+From the root of your `dark-factory` checkout, run:
 
 ```bash
 claude plugin update pstack@pstack-claude

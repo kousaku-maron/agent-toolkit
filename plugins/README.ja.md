@@ -2,7 +2,7 @@
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-コーディングエージェント用のスキルです。このリポジトリのプラグイン marketplace `agent-toolkit` に、プラグインにまとめて載せています。ここのフォルダ1つが1つのプラグインで、スキルは `plugins/<プラグイン>/skills/<名前>/` にあります。開発用のスキルは、すべて `mstack` プラグインに入れます。ほかの用途のスキルは、隣に新しいプラグインのフォルダを作って入れます。
+コーディングエージェント用のスキルです。このリポジトリのプラグイン marketplace `dark-factory` に、プラグインにまとめて載せています。ここのフォルダ1つが1つのプラグインで、スキルは `plugins/<プラグイン>/skills/<名前>/` にあります。開発用のスキルは、すべて `mstack` プラグインに入れます。ほかの用途のスキルは、隣に新しいプラグインのフォルダを作って入れます。
 
 | プラグイン | スキル | すること |
 |------------|--------|----------|
@@ -24,8 +24,8 @@
 <summary><strong>Claude Code</strong></summary>
 
 ```bash
-claude plugin marketplace add kousaku-maron/agent-toolkit --scope user
-claude plugin install mstack@agent-toolkit --scope user
+claude plugin marketplace add kousaku-maron/dark-factory --scope user
+claude plugin install mstack@dark-factory --scope user
 ```
 
 新しいセッションを開き、`/mstack:capture` や `/mstack:openai-image` のように、`/mstack:` に続けてスキル名を打ちます。
@@ -43,17 +43,17 @@ claude plugin install mstack@agent-toolkit --scope user
 このリポジトリのコミットごとに、新しい版になります。更新するには、入れたときと同じ範囲で次を実行し、新しいセッションを開きます。
 
 ```bash
-claude plugin marketplace update agent-toolkit
-claude plugin update mstack@agent-toolkit --scope user
+claude plugin marketplace update dark-factory
+claude plugin update mstack@dark-factory --scope user
 ```
 
-自動更新は、初めはオフです。オンにするには、`/plugin` を開き、**Marketplaces** から `agent-toolkit` を選び、自動更新（auto-update）を有効にします。
+自動更新は、初めはオフです。オンにするには、`/plugin` を開き、**Marketplaces** から `dark-factory` を選び、自動更新（auto-update）を有効にします。
 
 外すときは、入れたときと同じ範囲で実行します。`project` では `.claude/settings.json` から消えるので、それをコミットすると全員から外れます。
 
 ```bash
-claude plugin uninstall mstack@agent-toolkit --scope user
-claude plugin marketplace remove agent-toolkit --scope user
+claude plugin uninstall mstack@dark-factory --scope user
+claude plugin marketplace remove dark-factory --scope user
 ```
 
 </details>
@@ -62,8 +62,8 @@ claude plugin marketplace remove agent-toolkit --scope user
 <summary><strong>Codex</strong></summary>
 
 ```bash
-codex plugin marketplace add kousaku-maron/agent-toolkit
-codex plugin add mstack@agent-toolkit
+codex plugin marketplace add kousaku-maron/dark-factory
+codex plugin add mstack@dark-factory
 ```
 
 新しいセッションを開きます。`$` に続けて `$capture` のようにスキル名を打ち、出てきた候補を選ぶと `$mstack:capture` が入ります。`x-read` のほかのスキルは、`$` で呼んだときだけ動きます。
@@ -71,15 +71,15 @@ codex plugin add mstack@agent-toolkit
 更新するには、次を実行し、新しいセッションを開きます。
 
 ```bash
-codex plugin marketplace upgrade agent-toolkit
-codex plugin add mstack@agent-toolkit
+codex plugin marketplace upgrade dark-factory
+codex plugin add mstack@dark-factory
 ```
 
 外すには、次を実行します。
 
 ```bash
-codex plugin remove mstack@agent-toolkit
-codex plugin marketplace remove agent-toolkit
+codex plugin remove mstack@dark-factory
+codex plugin marketplace remove dark-factory
 ```
 
 </details>
@@ -88,13 +88,13 @@ codex plugin marketplace remove agent-toolkit
 <summary><strong>Antigravity</strong></summary>
 
 ```bash
-git clone https://github.com/kousaku-maron/agent-toolkit.git ~/agent-toolkit
-agy plugin install ~/agent-toolkit/plugins/mstack
+git clone https://github.com/kousaku-maron/dark-factory.git ~/dark-factory
+agy plugin install ~/dark-factory/plugins/mstack
 ```
 
 新しいセッションを開き、`/capture` や `/openai-image` のように、`/` に続けてスキル名を打ちます。
 
-更新するには、`git -C ~/agent-toolkit pull` と `agy plugin uninstall mstack` を実行し、`agy plugin install` の行をもう一度実行します。
+更新するには、`git -C ~/dark-factory pull` と `agy plugin uninstall mstack` を実行し、`agy plugin install` の行をもう一度実行します。
 
 外すには、`agy plugin uninstall mstack` を実行します。
 
@@ -104,14 +104,14 @@ agy plugin install ~/agent-toolkit/plugins/mstack
 <summary><strong>Grok Build</strong></summary>
 
 ```bash
-git clone https://github.com/kousaku-maron/agent-toolkit.git ~/agent-toolkit
-grok plugin install ~/agent-toolkit/plugins/mstack --trust
+git clone https://github.com/kousaku-maron/dark-factory.git ~/dark-factory
+grok plugin install ~/dark-factory/plugins/mstack --trust
 grok plugin enable mstack
 ```
 
 新しいセッションを開き、`/capture` や `/openai-image` のように、`/` に続けてスキル名を打ちます。
 
-更新するには、Grok Build を終了し、`git -C ~/agent-toolkit pull` と `grok plugin uninstall mstack --keep-data` を実行してから、入れ方の最後の2行をもう一度実行します。フォルダから入れたプラグインは、`grok plugin update` では新しくなりません。
+更新するには、Grok Build を終了し、`git -C ~/dark-factory pull` と `grok plugin uninstall mstack --keep-data` を実行してから、入れ方の最後の2行をもう一度実行します。フォルダから入れたプラグインは、`grok plugin update` では新しくなりません。
 
 外すには、`grok plugin uninstall mstack` を実行します。
 
@@ -123,14 +123,14 @@ grok plugin enable mstack
 OpenCode 2 で次を実行します。
 
 ```bash
-opencode plugin add 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'
+opencode plugin add 'github:kousaku-maron/dark-factory#main::path:plugins/mstack'
 ```
 
 新しいセッションを開き、メッセージの中で `@mstack-capture` や `@mstack-openai-image` のように、`@mstack-` に続けてスキル名を書きます。
 
-OpenCode は、起動したときと24時間ごとに新しい版を確かめます。すぐに更新するには、`opencode plugin update 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'` を実行します。
+OpenCode は、起動したときと24時間ごとに新しい版を確かめます。すぐに更新するには、`opencode plugin update 'github:kousaku-maron/dark-factory#main::path:plugins/mstack'` を実行します。
 
-外すには、`opencode plugin remove 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'` を実行します。
+外すには、`opencode plugin remove 'github:kousaku-maron/dark-factory#main::path:plugins/mstack'` を実行します。
 
 </details>
 
@@ -138,7 +138,7 @@ Claude Code 以外では、`$mstack:pr-summary --repo OWNER/NAME` のように�
 
 ## 必要なもの
 
-`capture` には、Node.js 18 以上と、Google Chrome か Playwright の Chromium が要ります。Playwright がなければ、最初の実行で `~/.cache/agent-toolkit/capture` に入れるコマンドを表示します。動画を mp4 のファイルにまとめる [Mediabunny](./mstack/skills/capture/vendor/mediabunny/SOURCE.md)（MPL-2.0）は、スキルに同梱しています。動画を PR に付けるには `gh` 2.99.0 以上が要ります。`mstack` を外すときは、`rm -rf ~/.cache/agent-toolkit/capture` も実行します。
+`capture` には、Node.js 18 以上と、Google Chrome か Playwright の Chromium が要ります。Playwright がなければ、最初の実行で `~/.cache/mstack/capture` に入れるコマンドを表示します。動画を mp4 のファイルにまとめる [Mediabunny](./mstack/skills/capture/vendor/mediabunny/SOURCE.md)（MPL-2.0）は、スキルに同梱しています。動画を PR に付けるには `gh` 2.99.0 以上が要ります。`mstack` を外すときは、`rm -rf ~/.cache/mstack/capture` も実行します。
 
 `pr-summary` には、Node.js 18.11 以上と、そのリポジトリを読めるアカウントで `gh auth login` した `gh` が要ります。
 

@@ -1,7 +1,7 @@
 {
-  "name": "agent-toolkit",
+  "name": "dark-factory",
   "description": "Skills for coding agents",
-  "owner": { "name": "agent-toolkit" },
+  "owner": { "name": "dark-factory" },
   "plugins": [
     {
       "name": "mstack",

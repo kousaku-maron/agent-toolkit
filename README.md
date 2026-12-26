@@ -1,8 +1,8 @@
-# agent-toolkit
+# dark-factory
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-[![check](https://github.com/kousaku-maron/agent-toolkit/actions/workflows/check.yml/badge.svg)](https://github.com/kousaku-maron/agent-toolkit/actions/workflows/check.yml)
+[![check](https://github.com/kousaku-maron/dark-factory/actions/workflows/check.yml/badge.svg)](https://github.com/kousaku-maron/dark-factory/actions/workflows/check.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 **Run your personal coding-agent setup against your team's repository, and keep that setup out of the team's commits.**
@@ -29,8 +29,8 @@ You need git, Node.js, and Claude Code. On macOS, Linux, or WSL2:
 2. Clone this repository and install the overlay. The script links `~/.config/pstack-out-of-tree` to the overlay and checks its playbooks against pstack's.
 
    ```bash
-   git clone https://github.com/kousaku-maron/agent-toolkit.git
-   cd agent-toolkit
+   git clone https://github.com/kousaku-maron/dark-factory.git
+   cd dark-factory
    ./overlays/pstack-out-of-tree/scripts/install.sh
    ```
 

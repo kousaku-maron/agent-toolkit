@@ -76,7 +76,7 @@ export const CLI_QUERY_TIMEOUT_MS = 15_000
 export const CLI_TERMINAL_TIMEOUT_MS = 20_000
 export const API_SCRIPT_REL = 'orca/lib/bot_config_api.py'
 export const ENV_HOST_PREFIX = 'env:'
-export const AGENT_TOOLKIT_NAME = 'agent-toolkit'
+export const REPOSITORY_NAME = 'dark-factory'
 export const DEFAULT_ORCA_CLI_PATHS = [
   '/opt/homebrew/bin/orca',
   '/usr/local/bin/orca',
@@ -473,24 +473,24 @@ export function resolvePairedEnvironmentHost(
   if (worktrees.length === 0) {
     return null
   }
-  const agentToolkitRepos = repos.filter(
-    (repo) => repo.displayName === AGENT_TOOLKIT_NAME && repo.path.trim() !== '',
+  const factoryRepos = repos.filter(
+    (repo) => repo.displayName === REPOSITORY_NAME && repo.path.trim() !== '',
   )
   const preferredRepo =
-    agentToolkitRepos.find((repo) => repo.hiddenAt == null) ?? agentToolkitRepos[0]
-  const agentToolkitRepoIds = new Set(agentToolkitRepos.map((repo) => repo.id))
+    factoryRepos.find((repo) => repo.hiddenAt == null) ?? factoryRepos[0]
+  const factoryRepoIds = new Set(factoryRepos.map((repo) => repo.id))
 
-  const isAgentToolkitWs = (ws: CliWorktreeEntry): boolean =>
-    ws.repo === AGENT_TOOLKIT_NAME ||
-    ws.displayName === AGENT_TOOLKIT_NAME ||
-    (ws.repoId != null && agentToolkitRepoIds.has(ws.repoId))
+  const isFactoryWs = (ws: CliWorktreeEntry): boolean =>
+    ws.repo === REPOSITORY_NAME ||
+    ws.displayName === REPOSITORY_NAME ||
+    (ws.repoId != null && factoryRepoIds.has(ws.repoId))
   const isBotWs = (ws: CliWorktreeEntry): boolean =>
     ws.botHome === true || isBotFolderPath(ws.path)
 
-  const agentToolkitWs = worktrees.find(isAgentToolkitWs)
+  const factoryWs = worktrees.find(isFactoryWs)
   const botWorktrees = worktrees.filter(isBotWs)
   const botFolderWs = botWorktrees[0]
-  const runnerWorkspace = agentToolkitWs ?? botFolderWs ?? worktrees[0]
+  const runnerWorkspace = factoryWs ?? botFolderWs ?? worktrees[0]
   const botWorkspaces: BotWorkspaceRef[] = botWorktrees.map((ws) => ({
     workspaceId: ws.worktreeId,
     displayName: ws.displayName,
@@ -498,7 +498,7 @@ export function resolvePairedEnvironmentHost(
   }))
 
   const configuredPath = input.configuredApiScriptPath?.trim() ?? ''
-  const wsWithPath = worktrees.find((ws) => isAgentToolkitWs(ws) && ws.path.trim() !== '')
+  const wsWithPath = worktrees.find((ws) => isFactoryWs(ws) && ws.path.trim() !== '')
 
   let apiScriptPath: string | null = null
   if (configuredPath) {
@@ -518,7 +518,7 @@ export function resolvePairedEnvironmentHost(
     runnerWorkspaceId: runnerWorkspace.worktreeId,
     apiScriptPath,
     hasBotFolder: botWorkspaces.length > 0,
-    hasAgentToolkit: agentToolkitRepos.length > 0 || agentToolkitWs !== undefined,
+    hasFactory: factoryRepos.length > 0 || factoryWs !== undefined,
     botWorkspaces,
   }
 }
@@ -609,25 +609,25 @@ export function resolveHostTargets(input: ResolveHostTargetsInput): ListHostsOut
 
   for (const [hostId, hostWorkspaces] of workspacesByHost) {
     const hostProjects = projectsByHost.get(hostId) ?? []
-    const agentToolkitProjects = hostProjects.filter((p) => p.name === AGENT_TOOLKIT_NAME)
-    const agentToolkitProjectIds = new Set(agentToolkitProjects.map((p) => p.id))
-    const isAgentToolkitWs = (ws: WorkspaceOption): boolean =>
-      ws.project === AGENT_TOOLKIT_NAME ||
-      ws.name === AGENT_TOOLKIT_NAME ||
-      (ws.projectId != null && agentToolkitProjectIds.has(ws.projectId))
+    const factoryProjects = hostProjects.filter((p) => p.name === REPOSITORY_NAME)
+    const factoryProjectIds = new Set(factoryProjects.map((p) => p.id))
+    const isFactoryWs = (ws: WorkspaceOption): boolean =>
+      ws.project === REPOSITORY_NAME ||
+      ws.name === REPOSITORY_NAME ||
+      (ws.projectId != null && factoryProjectIds.has(ws.projectId))
 
-    const agentToolkitWs = hostWorkspaces.find(isAgentToolkitWs)
+    const factoryWs = hostWorkspaces.find(isFactoryWs)
     const botFolderWorkspaces = hostWorkspaces.filter((ws) => isBotFolderPath(ws.path))
     const botFolderWs = botFolderWorkspaces[0]
-    const runnerWorkspace = agentToolkitWs ?? botFolderWs ?? hostWorkspaces[0]
+    const runnerWorkspace = factoryWs ?? botFolderWs ?? hostWorkspaces[0]
     const botWorkspaces: BotWorkspaceRef[] = botFolderWorkspaces.map((ws) => ({
       workspaceId: ws.id,
       displayName: ws.name,
       dirName: pathBasename(ws.path),
     }))
 
-    const projectWithPath = agentToolkitProjects.find((p) => p.path.trim() !== '')
-    const wsWithPath = hostWorkspaces.find((ws) => isAgentToolkitWs(ws) && ws.path.trim() !== '')
+    const projectWithPath = factoryProjects.find((p) => p.path.trim() !== '')
+    const wsWithPath = hostWorkspaces.find((ws) => isFactoryWs(ws) && ws.path.trim() !== '')
 
     let apiScriptPath: string | null = null
     if (configuredPath) {
@@ -647,7 +647,7 @@ export function resolveHostTargets(input: ResolveHostTargetsInput): ListHostsOut
       runnerWorkspaceId: runnerWorkspace.id,
       apiScriptPath,
       hasBotFolder: botWorkspaces.length > 0,
-      hasAgentToolkit: agentToolkitProjects.length > 0 || agentToolkitWs !== undefined,
+      hasFactory: factoryProjects.length > 0 || factoryWs !== undefined,
       botWorkspaces,
     })
   }

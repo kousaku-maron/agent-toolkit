@@ -5,7 +5,7 @@ import { join } from "node:path"
 export class CaptureError extends Error {}
 
 const VERSION = "1.65.0"
-const HOME = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "agent-toolkit", "capture")
+const HOME = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "mstack", "capture")
 const INSTALL_BROWSER = `"${HOME}/node_modules/.bin/playwright-core" install chromium`
 
 export async function launch(args = []) {
