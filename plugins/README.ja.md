@@ -2,19 +2,21 @@
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-コーディングエージェント用のスキルです。このリポジトリのプラグイン marketplace `dark-factory` に、プラグインにまとめて載せています。ここのフォルダ1つが1つのプラグインで、スキルは `plugins/<プラグイン>/skills/<名前>/` にあります。開発用のスキルは、すべて `mstack` プラグインに入れます。ほかの用途のスキルは、隣に新しいプラグインのフォルダを作って入れます。
+コーディングエージェント用のスキルです。`mstack` プラグインにまとめて、このリポジトリの marketplace `dark-factory` に載せています。どのリポジトリからも使えます。
 
-| プラグイン | スキル | すること |
-|------------|--------|----------|
-| `mstack` | [`capture`](./mstack/skills/capture/) | 動いているアプリの画面を、操作の動画、スクリーンショット、修正前後の比較にします。PR の作業中なら、自分で確かめてから、確認を待たずに PR の説明に付けます。「付けないで」と言えば、手元に残すだけにします。 |
-| `mstack` | [`pr-summary`](./mstack/skills/pr-summary/) | 自分が出した open の PR を全部、何を待っているかで分け、積み上げは下から順に、1本ずつ1行の状況つきで並べます。今いるリポジトリか、`--repo OWNER/NAME` で指定したリポジトリを読み、GitHub には書きません。 |
-| `mstack` | [`add-pr-supplements`](./mstack/skills/add-pr-supplements/) | PR の会話欄に、レビュアー向けの補足コメントを話題ごとに書きます。変更のきっかけと何をしたかを伝えます。前回の補足より後のコミットだけを扱い、PR にすでにある説明は繰り返しません。差分、コミット、コメントに加えて、見つかればそのブランチの Claude Code と Codex のセッションと、PR に結びついた Orca のアイテムを読みます。既定では下書きを出すだけで、プロジェクトの設定にあるときだけ投稿します。 |
-| `mstack` | [`add-formal-verification-oracle`](./mstack/skills/add-formal-verification-oracle/) | pstack の `/create-formal-verification-skill` が書いた TLA+ のモデルを、実際のコードの判定役（テストオラクル）にします。コードをランダムな手順で動かし、1手ずつモデルの言葉で記録して、同じ手順がモデルでも起こりうるかを TLC に判定させるテストを書きます。わざと壊したコードでそのテストが落ちることも確かめ、差分をコードのバグ・古いモデル・記録の誤りに分け、モデルの反例をコードのテストに落とします。製品のコードとモデルは変えません。 |
-| `mstack` | [`openai-image`](./mstack/skills/openai-image/) | OpenAI の画像 API で、文章から画像を作るか、手元の画像を直して、PNG で保存します。ファイルを上書きすることはありません。 |
-| `mstack` | [`nano-banana`](./mstack/skills/nano-banana/) | Gemini API の Nano Banana のモデルで、文章から画像を作るか、手元の画像を直して、PNG で保存します。ファイルを上書きすることはありません。 |
-| `mstack` | [`x-read`](./mstack/skills/x-read/) | X（旧 Twitter）の投稿と、その後に続く同じ人のスレッド、X の記事の全文を、ログインも API キーもなしで読み、Markdown で返します。返信は求められたときだけ読みます。[x-post-reader](https://github.com/escape9th/x-post-reader)（MIT）と同じく公開ミラー API を通して読み、X に書き込むことはありません。 |
+| スキル | すること |
+|--------|----------|
+| [`capture`](./mstack/skills/capture/) | 動いているアプリの画面を、操作の動画、スクリーンショット、修正前後の比較にする。PR の作業中なら、確認を待たずに PR の説明に付ける。「付けないで」と言えば、手元に残すだけにする |
+| [`pr-summary`](./mstack/skills/pr-summary/) | 自分が出した open の PR を、何を待っているかで分け、1本ずつ1行の状況つきで並べる。GitHub には書かない |
+| [`add-pr-supplements`](./mstack/skills/add-pr-supplements/) | 変更のきっかけと何をしたかを、レビュアー向けに PR の会話欄へ話題ごとに書く。既定では下書きを出すだけで、投稿は設定したときだけ |
+| [`add-formal-verification-oracle`](./mstack/skills/add-formal-verification-oracle/) | pstack の `/create-formal-verification-skill` が書いた TLA+ のモデルを、実際のコードのテストの判定役にする。製品のコードとモデルは変えない |
+| [`openai-image`](./mstack/skills/openai-image/) | OpenAI の画像 API で画像を作るか直し、PNG で保存する。上書きはしない |
+| [`nano-banana`](./mstack/skills/nano-banana/) | Gemini API の Nano Banana のモデルで画像を作るか直し、PNG で保存する。上書きはしない |
+| [`x-read`](./mstack/skills/x-read/) | X（旧 Twitter）の投稿、続きのスレッド、X の記事を、ログインなしで読んで Markdown で返す。公開ミラー API を通して読み、X には書き込まない |
 
-`x-read` のほかの `mstack` のスキルは、名前を指定して呼んだときだけ動きます。エージェントが自分で起動することはありません。`x-read` だけは、投稿の URL を貼ってその中身が要るときに、エージェントが自分で使います。使うときと使わないときは [`SKILL.md`](./mstack/skills/x-read/SKILL.md) にあります。
+`x-read` のほかのスキルは、名前を指定して呼んだときだけ動きます。`x-read` だけは、投稿の URL を貼ってその中身が要るときに、エージェントが自分で使います。
+
+このフォルダの中の1つのフォルダが、1つのプラグインです。開発用のスキルは `mstack` に、ほかの用途のスキルは隣の新しいフォルダに入れます。[`orca/plugins/`](../orca/plugins/) は別のもので、Orca の画面に足すプラグインです。
 
 ## 入れ方
 
@@ -171,19 +173,6 @@ mode: draft
 - 社内のデプロイツールには触れない。レビュアーは使っていない。
 ```
 
-どのプロジェクトでも、スキルはきっかけを先に、何をしたかを後に書き、きっかけにはリンクを付けます。きっかけは変更より前にあったものだけを使い、「以前は」と書くのは base のブランチにあったことだけです。PR にすでに説明がある話題は書きませんが、数えるのは、レビュアーが会話欄を上から読んで目に入る説明だけです。本文の折りたたみ（`<details>`）の中、解決済みか古くなった行コメントのスレッド、非表示にされたコメントにしかない説明は、設定ファイルの本文で変えない限り数えません。コードのコメントは、すでにある説明としては数えませんが、理由を探すときには読みます。補足に書く事実は、どれも記録か head のコードで確かめたものだけです。どの記録にも理由がない変更には補足を書かず、何が分からないかを添えて下書きとは別に一覧で出します。この一覧は投稿しません。
+手元の記録も読みます。Claude Code（`~/.claude/projects/`）と Codex（`~/.codex/sessions/` と `~/.codex/archived_sessions/`）の、その PR に関わるセッションと、PR に結びついた Orca のアイテムです。変更の理由を探すためで、補足に引用はしません。理由が見つからない変更は、補足を書かずに一覧で出します。
 
-### どこまで書いたかの見分け方
-
-補足の1行目は、head のコミットに固定したリンクだけです。自分の `gh` のアカウントが会話欄に書いた、1行目がこのリンクだけのコメントのうち最新のものが前回の補足で、次はそのコミットの後から書きます。rebase でそのコミットがなくなったときは、PR 全体をもう一度見て、前の補足で説明したことは書きません。ほかの目印は付けません。
-
-### エージェントのセッション
-
-ユーザーかエージェントの発言に PR の URL が出てくるセッション（ツールの出力にだけ出てくるものは数えません）と、そのリポジトリの clone（か、clone を中に持つ wrapper）で、PR のブランチで動いたかブランチ名が出てくるセッションから、ユーザーとエージェントの発言を読みます。
-
-- Claude Code: `~/.claude/projects/*/*.jsonl`（`CLAUDE_CONFIG_DIR` があればその下）
-- Codex: `~/.codex/sessions/` と `~/.codex/archived_sessions/` の下の `rollout-*.jsonl`（`CODEX_HOME` があればその下）。圧縮したもの（`.zst`）は読みません。
-
-各セッションからは、PR、そのブランチ、変更したファイルのどれかが出てくる発言と、その前後 3 件ずつの発言を写します。どれも出てこないセッションからは、ユーザーの発言だけを写します。`add-pr-supplements` を起動したか、`supplements.mjs` を実行したか、その出力が出てくるターン（ユーザーの発言から次の発言まで）は、変更ではなく補足の話なので写しません。変更の理由が見つからないと決める前に、スキルは `supplements.mjs around` で、ツールの出力も含めたセッションの全文から、変更したファイルを探します。
-
-Grok Build、OpenCode、Antigravity のセッションは読みません。発言の保存の形が、公式の資料に書かれていないためです。
+何を補足にし、何を省くかは [`SKILL.md`](./mstack/skills/add-pr-supplements/SKILL.md) にあります。

@@ -5,6 +5,25 @@
     bot_config_api.py preview  [--bots-root DIR] [--payload-file FILE | --payload-b64 B64] [--skip-catalog] [--framed]
     bot_config_api.py save     [--bots-root DIR] [--orca-cmd CMD] [--payload-file FILE | --payload-b64 B64] [--skip-catalog] [--framed]
 
+snapshot returns every config with its SHA-256, the models it resolves to, and the model catalogs of `orca agent
+models`. preview checks a payload and returns a unified diff. save checks it, replaces the file atomically, and
+returns a new snapshot. The payload comes from --payload-file, --payload-b64, or stdin, and its `target.kind` is
+one of these (paths are under --bots-root):
+
+    global_worker_models      _orca/worker-models.yaml                        agents
+    bot_worker_models         <botDir>/config/worker-models.yaml              agents, optional deleteWhenEmpty
+    automation_worker_models  <botDir>/config/automations/<automation>.yaml   workerModels
+    automation_settings       <botDir>/config/automations/<automation>.yaml   patch, keyed by dotted setting
+
+Every payload also carries `expectedSha256`, null for a file that should not exist. When the file on disk differs,
+the answer is `ok: false` with `code: "conflict"`. A payload or a resulting YAML that fails a check gives
+`code: "validation_error"`. Neither writes anything. The two
+automation_* kinds keep the comments and the keys an edit does not name. The two others rewrite the whole file
+from `agents`, so comments, and agents left out, are lost.
+
+--framed prints the JSON gzipped, as Base64 in lines of 76 characters between FRAME_BEGIN and FRAME_END, so it
+survives a terminal.
+
 Reuses worker_model.py, yaml_subset.py, and the automation config parsers.
 Python standard library only.
 """

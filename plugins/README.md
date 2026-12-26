@@ -2,19 +2,21 @@
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-Skills for coding agents, grouped into plugins in this repository's plugin marketplace, `dark-factory`. Each folder here is one plugin, and its skills sit in `plugins/<plugin>/skills/<name>/`. The `mstack` plugin holds every skill for development. A skill for another purpose goes in a new plugin folder next to it.
+Skills for coding agents. The `mstack` plugin holds them all, and this repository's marketplace, `dark-factory`, lists it. They work from any repository.
 
-| Plugin | Skill | What it does |
-|--------|-------|--------------|
-| `mstack` | [`capture`](./mstack/skills/capture/) | Turns a running app into a screen recording, a screenshot, or a before/after comparison. When you are working on a pull request, it checks the result and attaches it to the description without asking first. Say "do not attach" to keep the file on your machine. Its instructions and captions are in Japanese. |
-| `mstack` | [`pr-summary`](./mstack/skills/pr-summary/) | Lists every open pull request you authored, grouped by what each one waits on, with stacks in order from the bottom and a one-line status under each. It reads the repository you are in, or each `--repo OWNER/NAME` you pass, and never writes to GitHub. Its output is in Japanese. |
-| `mstack` | [`add-pr-supplements`](./mstack/skills/add-pr-supplements/) | Writes supplement comments in a pull request's conversation, one per topic, so a reviewer sees why each change was made and what was done. It covers only the commits since its last supplement and skips what the pull request already explains. It reads the diff, the commits, the comments, and, when it finds them, Claude Code and Codex sessions on the branch and Orca items linked to the pull request. By default it only shows drafts; it posts only when the project's settings say so. |
-| `mstack` | [`add-formal-verification-oracle`](./mstack/skills/add-formal-verification-oracle/) | Uses a TLA+ model that pstack's `/create-formal-verification-skill` wrote as the test oracle for the real code. It writes a test that runs the code in random scenarios, records each step in the model's words, and asks TLC whether the model can take the same steps. It also proves that broken copies of the code fail that test, sorts each difference into a bug in the code, a stale model, or a recording error, and turns the model's counterexamples into tests of the code. It never changes product code or the model. |
-| `mstack` | [`openai-image`](./mstack/skills/openai-image/) | Makes images from a text description, or edits local images, through the OpenAI Images API, and saves them as PNG files. It never overwrites a file. |
-| `mstack` | [`nano-banana`](./mstack/skills/nano-banana/) | Makes images from a text description, or edits local images, through the Nano Banana models in the Gemini API, and saves them as PNG files. It never overwrites a file. |
-| `mstack` | [`x-read`](./mstack/skills/x-read/) | Reads an X (formerly Twitter) post, the same author's thread after it, and an X Article in full, without a login or an API key, and returns Markdown. It reads replies only when asked. It goes through public mirror APIs, the approach [x-post-reader](https://github.com/escape9th/x-post-reader) (MIT) uses, and never writes to X. |
+| Skill | What it does |
+|-------|--------------|
+| [`capture`](./mstack/skills/capture/) | Turns a running app into a screen recording, a screenshot, or a before/after comparison. When you are working on a pull request, it attaches the result to the description without asking first. Say "do not attach" to keep the file on your machine. Its instructions and captions are in Japanese |
+| [`pr-summary`](./mstack/skills/pr-summary/) | Lists the open pull requests you authored, grouped by what each one waits on, with a one-line status under each. It never writes to GitHub. Its output is in Japanese |
+| [`add-pr-supplements`](./mstack/skills/add-pr-supplements/) | Writes, for reviewers, why each change was made and what was done, one comment per topic in the pull request's conversation. By default it only shows drafts, and it posts only when you set it to |
+| [`add-formal-verification-oracle`](./mstack/skills/add-formal-verification-oracle/) | Uses a TLA+ model that pstack's `/create-formal-verification-skill` wrote as the oracle for a test of the real code. It never changes product code or the model |
+| [`openai-image`](./mstack/skills/openai-image/) | Makes or edits images through the OpenAI Images API and saves them as PNG files. It never overwrites a file |
+| [`nano-banana`](./mstack/skills/nano-banana/) | Makes or edits images through the Nano Banana models in the Gemini API and saves them as PNG files. It never overwrites a file |
+| [`x-read`](./mstack/skills/x-read/) | Reads an X (formerly Twitter) post, the thread after it, and an X Article without a login, and returns Markdown. It reads through public mirror APIs and never writes to X |
 
-Every `mstack` skill but `x-read` runs only when you call it by name, and the agent never starts one on its own. The agent starts `x-read` by itself when you paste the URL of a post and it needs the post's content. Its [`SKILL.md`](./mstack/skills/x-read/SKILL.md) lists when it does and does not.
+Every skill but `x-read` runs only when you call it by name. The agent starts `x-read` by itself when you paste the URL of a post and it needs the post's content.
+
+Each folder in this one is one plugin. Skills for development go in `mstack`, and skills for another purpose go in a new folder beside it. [`orca/plugins/`](../orca/plugins/) is something else: it holds plugins that add a panel to Orca.
 
 ## Install
 
@@ -171,19 +173,6 @@ mode: draft
 - Do not mention the internal deploy tool; the reviewers do not use it.
 ```
 
-The skill always works out the trigger before what was done, links the trigger, uses a trigger only if it came before the change, and says "previously" only about the base branch. It skips a topic that the pull request already explains where a reviewer reading the conversation from the top sees it. An explanation only in a folded `<details>` block of the body, a resolved or outdated line-comment thread, or a hidden comment does not count, unless the body of the settings file says otherwise. A comment in the code never counts as an explanation already given, though the skill reads it for the reason. Every fact in a supplement comes from a record or from the code at the head commit. When no record says why a change was made, the skill writes no supplement for it. It lists the change apart from the drafts, with what is unknown, and never posts that list.
+The skill also reads records on your machine: the sessions about the pull request from Claude Code (`~/.claude/projects/`) and Codex (`~/.codex/sessions/` and `~/.codex/archived_sessions/`), and the Orca items linked to it. It looks there for why a change was made, and never quotes them in a supplement. A change whose reason it cannot find gets no supplement, and it lists that change for you.
 
-### How the skill knows what it covered
-
-The first line of each supplement is a permalink pinned to the head commit, and nothing else. The newest conversation comment by your `gh` account whose first line is such a link is the last supplement, and its commit is where the next run starts. If a rebase removed that commit, the next run covers the whole pull request again and skips what earlier supplements already explain. Nothing else marks a supplement.
-
-### Agent sessions
-
-The skill reads user and assistant messages from sessions where a user or assistant message names the pull request's URL (a URL only in tool output does not count), and from sessions in a checkout of its repository, or in a wrapper that holds one, that ran on its branch or name it:
-
-- Claude Code: `~/.claude/projects/*/*.jsonl` (or under `CLAUDE_CONFIG_DIR`).
-- Codex: `rollout-*.jsonl` under `~/.codex/sessions/` and `~/.codex/archived_sessions/` (or under `CODEX_HOME`). It skips compressed rollouts (`.zst`).
-
-From each session it keeps the messages within 3 of one that names the pull request, its branch, or a changed file. From a session with no such message, it keeps only the user's messages. It leaves out each turn, from one user message to the next, that starts `add-pr-supplements`, runs `supplements.mjs`, or shows its output, since those turns are about supplements, not the change. Before it calls a change unexplained, the skill searches the whole session for the changed file, tool results included, with `supplements.mjs around`.
-
-It does not read Grok Build, OpenCode, or Antigravity sessions, because their documentation does not describe how a message is stored.
+[`SKILL.md`](./mstack/skills/add-pr-supplements/SKILL.md) says what becomes a supplement and what it leaves out.

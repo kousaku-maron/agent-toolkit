@@ -1,6 +1,12 @@
 """Shared helper for publishing Markdown reports to GitHub Pull Request Artifacts.
 
 Uses the GitHub CLI (`gh api --method PUT /repos/{owner}/{repo}/pulls/{pull_number}/artifacts/{identifier} --input -`).
+
+    publish_pr_artifact("example-org/example-app", 42, "verification-report", "# Report\\n", commit_oid="0123456...")
+
+`publish_pr_artifact` creates or updates the report. `read_pr_artifact` returns the body published on that
+commit, or None. Both raise PrArtifactError for an argument they refuse, and when `gh` fails, times out, or is
+missing. `escape_md_cell` escapes text for a cell of a Markdown table.
 Python standard library only.
 """
 from __future__ import annotations
