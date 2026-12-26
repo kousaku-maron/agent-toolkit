@@ -716,8 +716,8 @@ class GhError(Exception):
     pass
 
 
-def gh_json(args):
-    """Runs `gh <args>` (which must ask for --json) and returns its JSON, or raises GhError."""
+def run_gh(args):
+    """What `gh <args>` prints, or raises GhError."""
     try:
         p = subprocess.run(["gh"] + list(args), capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -725,22 +725,20 @@ def gh_json(args):
     if p.returncode != 0:
         detail = (p.stderr or p.stdout or "").strip().splitlines()
         raise GhError(f"gh {' '.join(args[:2])} exited {p.returncode}: {detail[-1] if detail else 'no output'}")
+    return p.stdout
+
+
+def gh_json(args):
+    """The JSON `gh <args>` prints (with --json, or from its api command), or raises GhError."""
     try:
-        return json.loads(p.stdout)
+        return json.loads(run_gh(args))
     except ValueError:
         raise GhError(f"gh {' '.join(args[:2])} printed no JSON") from None
 
 
 def gh_lines(args):
-    """Runs `gh <args>` (which prints one value per line, as with --jq) and returns the lines, or raises GhError."""
-    try:
-        p = subprocess.run(["gh"] + list(args), capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise GhError(f"cannot run gh: {e}") from None
-    if p.returncode != 0:
-        detail = (p.stderr or p.stdout or "").strip().splitlines()
-        raise GhError(f"gh {' '.join(args[:2])} exited {p.returncode}: {detail[-1] if detail else 'no output'}")
-    return [line.strip() for line in p.stdout.splitlines() if line.strip()]
+    """The non-empty lines `gh <args>` prints (as with --jq), stripped, or raises GhError."""
+    return [line.strip() for line in run_gh(args).splitlines() if line.strip()]
 
 
 def pr_url(repository, number):
