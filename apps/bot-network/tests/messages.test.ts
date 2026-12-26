@@ -172,9 +172,11 @@ test("a request nobody reads: 3 nudges, then one notice to its sender", async (t
   const { message_id } = await museBot.send(orcaBot);
   const wakes = [await orca.nextWake()];
   for (let nudge = 1; nudge <= 3; nudge += 1) {
+    await relay.quiet();
     await relay.advance(15 * MINUTE);
     wakes.push(await orca.nextWake());
   }
+  await relay.quiet();
   assert.equal(new Set(wakes.map(({ body }) => body)).size, 4);
 
   await relay.advance(15 * MINUTE);

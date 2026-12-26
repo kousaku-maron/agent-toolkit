@@ -133,6 +133,9 @@ export class Owner {
   }
 }
 
+/** fetch asks for gzip by default, and Miniflare then starts a compressor for each answer, however short. */
+const UNCOMPRESSED = { "Accept-Encoding": "identity" };
+
 /** For a relay that many tests share: within one hour of its clock they send more than the pool limit lets through. */
 export const SHARED_BY_MANY_TESTS = { REQUESTS_PER_POOL_HOUR: "1000" };
 
@@ -175,7 +178,7 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
   const admin = async (command: AdminCommand): Promise<AdminResult> => {
     const response = await fetch(`${url}/admin`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${owner.secret("admin.key")}` },
+      headers: { Authorization: `Bearer ${owner.secret("admin.key")}`, ...UNCOMPRESSED },
       body: JSON.stringify(command),
     });
     assert.equal(response.status, 200);
@@ -209,6 +212,12 @@ export async function startRelay(scope: Scope, options: { vars?: Record<string, 
 
     /** Moves the relay's clock and starts one run of the cron job. Its webhook calls may still be under way. */
     advance: (ms: number) => control(`advance?ms=${ms}`),
+
+    /**
+     * Lets that many minutes pass with a run of the cron job in each, and returns when the last one's webhook calls
+     * have ended. One call for them all: a call for each minute takes far longer than the run it starts.
+     */
+    runMinutes: (minutes: number) => control(`run-minutes?minutes=${minutes}`),
 
     /** Moves the relay's clock and runs nothing. */
     moveClock: (ms: number) => control(`move-clock?ms=${ms}`),
@@ -281,7 +290,7 @@ export class Bot {
   post(tool: string, args: unknown): Promise<Response> {
     return fetch(`${this.url}/v1/${tool}`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${this.key}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${this.key}`, "Content-Type": "application/json", ...UNCOMPRESSED },
       body: typeof args === "string" ? args : JSON.stringify(args),
     });
   }
@@ -339,6 +348,8 @@ export class Bot {
 
 export type Wake = { path: string; headers: IncomingHttpHeaders; body: string; response: ServerResponse };
 
+const RECEIPT = '{"callId":"call_x","status":"queued"}';
+
 /** Orca's webhook receiver. A test takes each wake as it comes, and answers it if `manual` is set. */
 export class FakeOrca {
   readonly bearer = `orcawh_${randomBytes(32).toString("base64url")}`;
@@ -346,7 +357,9 @@ export class FakeOrca {
   readonly wakes: Wake[] = [];
   readonly #server = createServer(async (request, response) => {
     const wake = { path: request.url ?? "", headers: request.headers, body: await text(request), response };
-    if (!this.manual) response.writeHead(this.status, { "Content-Type": "application/json", ...this.headers }).end('{"callId":"call_x","status":"queued"}');
+    // With its length: the relay drops the connection of a failed answer that is chunked, and a day of those uses up every port of macOS.
+    const headers = { "Content-Type": "application/json", "Content-Length": RECEIPT.length, ...this.headers };
+    if (!this.manual) response.writeHead(this.status, headers).end(RECEIPT);
     this.wakes.push(wake);
   });
   manual = false;
@@ -372,7 +385,7 @@ export class FakeOrca {
     return { mode: "webhook", url: `${this.origin}${this.path}`, bearer: this.bearer };
   }
 
-  /** The next wake nobody has taken yet. */
+  /** The next wake nobody has taken yet. The relay may still wait for its answer: `quiet` returns when it has recorded that. */
   async nextWake(): Promise<Wake> {
     await until(async () => this.wakes.length > 0, "a webhook call");
     const [wake] = this.wakes.splice(0, 1);
