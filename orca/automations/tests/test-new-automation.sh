@@ -68,8 +68,8 @@ refuses() {
 NEW=dev/new-automation.sh
 refuses "no name" "usage:" "$NEW"
 refuses "two names" "usage:" "$NEW" night watch
-refuses "a name with a capital" "Use lowercase letters" "$NEW" Night-Watch
-refuses "a name that leaves the folder" "Use lowercase letters" "$NEW" ../night-watch
+refuses "a name with a capital" "Use lowercase letters" "$NEW" Made-By-This-Test
+refuses "a name that leaves the folder" "Use lowercase letters" "$NEW" ../made-by-this-test
 refuses "a name that is taken" "Choose another name" "$NEW" harvest
 refuses "the name of the shared tests" "Choose another name" "$NEW" tests
 refuses "a module of Python" "such as json-bot" "$NEW" json
@@ -78,16 +78,16 @@ refuses "a word the shared code uses" "such as precheck-bot" "$NEW" precheck
 # The third file cannot be written.
 printf '#!/bin/bash\n[ "$(find orca/automations/.new-automation.* -type f | wc -l)" -lt 3 ] || { echo disk full >&2; exit 1; }\nexec %q "$@"\n' "$(command -v sed)" > "$SANDBOX/bin/sed"
 chmod +x "$SANDBOX/bin/sed"
-refuses "a failure on the way" "disk full" "$NEW" night-watch
+refuses "a failure on the way" "disk full" "$NEW" made-by-this-test
 rm "$SANDBOX/bin/sed"
 
-passes "it creates an Automation" "$NEW" night-watch
-passes "its own tests" orca/automations/night-watch/tests/test-night-watch.sh
+passes "it creates an Automation" "$NEW" made-by-this-test
+passes "its own tests" orca/automations/made-by-this-test/tests/test-made-by-this-test.sh
 passes "dev/check-repo.sh" dev/check-repo.sh
 passes "Bot Config shows its settings, and they agree with its config parser" orca/automations/tests/test-bot-config-forms.sh
 passes "it tells its owner things on Orca items" orca/automations/tests/test-owner-contact.sh
 passes "install.sh registers it, disabled" python3 orca/lib/tests/test_install.py
-refuses "dev/check-repo.sh in CI, while the template's text is left" "orca/automations/night-watch/README.md:" env CI=true dev/check-repo.sh
+refuses "dev/check-repo.sh in CI, while the template's text is left" "orca/automations/made-by-this-test/README.md:" env CI=true dev/check-repo.sh
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "test-new-automation: $FAILURES failure(s)." >&2
