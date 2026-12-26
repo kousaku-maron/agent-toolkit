@@ -32,7 +32,7 @@ Claude Code の場合：
 
 ### 2. このオーバーレイをセットアップ（macOS / Linux / Windows (WSL2) 共通）
 
-`agent-toolkit` の checkout の直下で実行します。
+`dark-factory` の checkout の直下で実行します。
 
 ```bash
 ./overlays/pstack-out-of-tree/scripts/install.sh
@@ -97,7 +97,7 @@ Claude Code 以外での pstack の更新は、Codex が `codex plugin marketpla
    - `/pstack:setup-pstack`（ユーザー設定）等でグローバルの `session hook` を **`off`** にします（Claude Code: `~/.claude/pstack-models.md`、Codex: `~/.codex/pstack-models.md`、Antigravity: `~/.gemini/config/pstack-models.md`）。普段の repo では自動発動せず、使いたいときだけ手動で `poteto-mode` を呼べます。
 2. **リポジトリ単位の設定に対応したランタイム（Claude Code / Pi）では、対象ディレクトリだけ `session hook: on` にする**
    - `<wrapped_target_repo>` や `pstack` で常時開発したいリポジトリの中で `/pstack:setup-pstack` を実行し、**project sheet（`.claude/pstack-models.md`）に `session hook: on`** を設定します。
-   - このリポジトリ（`agent-toolkit`）はこの project sheet（`.claude/pstack-models.md`、`session hook: on`）をコミット済みなので、ここでの Claude Code セッションでは常に poteto-mode が効きます。このリポジトリが同梱するシートはこれだけです（AGENTS.md ルール3）。Codex / Antigravity はグローバルのシートしか読まないため、このリポジトリの開発でも poteto-mode を明示的に呼んでください。
+   - このリポジトリ（`dark-factory`）はこの project sheet（`.claude/pstack-models.md`、`session hook: on`）をコミット済みなので、ここでの Claude Code セッションでは常に poteto-mode が効きます。このリポジトリが同梱するシートはこれだけです（AGENTS.md ルール3）。Codex / Antigravity はグローバルのシートしか読まないため、このリポジトリの開発でも poteto-mode を明示的に呼んでください。
    - `CLAUDE.md` にあらかじめ `@AGENTS.md` が入っているため、`setup-pstack` が `@.claude/pstack-models.md` を追記しても `AGENTS.md` が無視されることなく安全に併用できます。
 3. **グローバル設定のみのランタイム（Codex / Antigravity）の場合**
    - リポジトリ単位の `pstack-models.md` が仕様上無いため、グローバルを `off` にしてラッパー作業時だけ `$poteto-mode` / `/poteto-mode` を明示呼び出しするか、グローバルを `on` にして運用します（`wrapper-*.md` は各ラッパー内 `.agents/playbooks/` に隔離されているので、グローバル `on` でも非ラッパー repo にラッパールールは漏れません）。
@@ -150,7 +150,7 @@ wrapper の `./guardrails/scope{1..4}*/` に実行可能なチェックを置き
 
 ## `pstack-claude` のアップデート手順
 
-`agent-toolkit` の checkout の直下で実行します。
+`dark-factory` の checkout の直下で実行します。
 
 ```bash
 claude plugin update pstack@pstack-claude

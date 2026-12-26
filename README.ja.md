@@ -1,8 +1,8 @@
-# agent-toolkit
+# dark-factory
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-[![check](https://github.com/kousaku-maron/agent-toolkit/actions/workflows/check.yml/badge.svg)](https://github.com/kousaku-maron/agent-toolkit/actions/workflows/check.yml)
+[![check](https://github.com/kousaku-maron/dark-factory/actions/workflows/check.yml/badge.svg)](https://github.com/kousaku-maron/dark-factory/actions/workflows/check.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 **自分用のコーディングエージェントの設定で、チームのリポジトリを開発する。その設定はチームのコミットに入れない。**
@@ -29,8 +29,8 @@ git、Node.js、Claude Code が必要です。macOS、Linux、WSL2 で次を実�
 2. このリポジトリを clone して、オーバーレイを入れます。スクリプトは `~/.config/pstack-out-of-tree` をオーバーレイにリンクし、その playbook が pstack の playbook と合うかを確かめます。
 
    ```bash
-   git clone https://github.com/kousaku-maron/agent-toolkit.git
-   cd agent-toolkit
+   git clone https://github.com/kousaku-maron/dark-factory.git
+   cd dark-factory
    ./overlays/pstack-out-of-tree/scripts/install.sh
    ```
 

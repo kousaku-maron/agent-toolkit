@@ -1,7 +1,7 @@
 {
-  "name": "agent-toolkit",
+  "name": "dark-factory",
   "interface": {
-    "displayName": "agent-toolkit"
+    "displayName": "dark-factory"
   },
   "plugins": [
     {

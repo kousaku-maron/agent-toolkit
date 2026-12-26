@@ -76,7 +76,7 @@ export const CLI_QUERY_TIMEOUT_MS = 15_000
 export const CLI_TERMINAL_TIMEOUT_MS = 20_000
 export const API_SCRIPT_REL = 'orca/lib/bot_config_api.py'
 export const ENV_HOST_PREFIX = 'env:'
-export const REPOSITORY_NAME = 'agent-toolkit'
+export const REPOSITORY_NAME = 'dark-factory'
 export const DEFAULT_ORCA_CLI_PATHS = [
   '/opt/homebrew/bin/orca',
   '/usr/local/bin/orca',

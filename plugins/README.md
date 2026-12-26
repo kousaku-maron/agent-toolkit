@@ -2,7 +2,7 @@
 
 > **English (`README.md`)** | [日本語 (`README.ja.md`)](./README.ja.md)
 
-Skills for coding agents, grouped into plugins in this repository's plugin marketplace, `agent-toolkit`. Each folder here is one plugin, and its skills sit in `plugins/<plugin>/skills/<name>/`. The `mstack` plugin holds every skill for development. A skill for another purpose goes in a new plugin folder next to it.
+Skills for coding agents, grouped into plugins in this repository's plugin marketplace, `dark-factory`. Each folder here is one plugin, and its skills sit in `plugins/<plugin>/skills/<name>/`. The `mstack` plugin holds every skill for development. A skill for another purpose goes in a new plugin folder next to it.
 
 | Plugin | Skill | What it does |
 |--------|-------|--------------|
@@ -24,8 +24,8 @@ Each agent installs `mstack` with its own plugin command. Open the section for y
 <summary><strong>Claude Code</strong></summary>
 
 ```bash
-claude plugin marketplace add kousaku-maron/agent-toolkit --scope user
-claude plugin install mstack@agent-toolkit --scope user
+claude plugin marketplace add kousaku-maron/dark-factory --scope user
+claude plugin install mstack@dark-factory --scope user
 ```
 
 Start a new session and type `/mstack:` and the skill name, such as `/mstack:capture` or `/mstack:openai-image`.
@@ -43,17 +43,17 @@ For `project` and `local`, run the commands from the root of that repository. Wi
 Every commit to this repository is a new version. To update, run these with the scope you installed with, then start a new session:
 
 ```bash
-claude plugin marketplace update agent-toolkit
-claude plugin update mstack@agent-toolkit --scope user
+claude plugin marketplace update dark-factory
+claude plugin update mstack@dark-factory --scope user
 ```
 
-Automatic updates start off. To turn them on, open `/plugin`, select **Marketplaces**, then `agent-toolkit`, and enable auto-update.
+Automatic updates start off. To turn them on, open `/plugin`, select **Marketplaces**, then `dark-factory`, and enable auto-update.
 
 To uninstall, use the same scope you installed with. With `project`, this removes the skill from `.claude/settings.json`, so committing that file removes it for everyone.
 
 ```bash
-claude plugin uninstall mstack@agent-toolkit --scope user
-claude plugin marketplace remove agent-toolkit --scope user
+claude plugin uninstall mstack@dark-factory --scope user
+claude plugin marketplace remove dark-factory --scope user
 ```
 
 </details>
@@ -62,8 +62,8 @@ claude plugin marketplace remove agent-toolkit --scope user
 <summary><strong>Codex</strong></summary>
 
 ```bash
-codex plugin marketplace add kousaku-maron/agent-toolkit
-codex plugin add mstack@agent-toolkit
+codex plugin marketplace add kousaku-maron/dark-factory
+codex plugin add mstack@dark-factory
 ```
 
 Start a new session. Type `$` and the skill name, such as `$capture`, then choose its entry, which inserts `$mstack:capture`. The skills run only when you call them with `$`, except `x-read`.
@@ -71,15 +71,15 @@ Start a new session. Type `$` and the skill name, such as `$capture`, then choos
 To update, run these, then start a new session:
 
 ```bash
-codex plugin marketplace upgrade agent-toolkit
-codex plugin add mstack@agent-toolkit
+codex plugin marketplace upgrade dark-factory
+codex plugin add mstack@dark-factory
 ```
 
 To uninstall:
 
 ```bash
-codex plugin remove mstack@agent-toolkit
-codex plugin marketplace remove agent-toolkit
+codex plugin remove mstack@dark-factory
+codex plugin marketplace remove dark-factory
 ```
 
 </details>
@@ -88,13 +88,13 @@ codex plugin marketplace remove agent-toolkit
 <summary><strong>Antigravity</strong></summary>
 
 ```bash
-git clone https://github.com/kousaku-maron/agent-toolkit.git ~/agent-toolkit
-agy plugin install ~/agent-toolkit/plugins/mstack
+git clone https://github.com/kousaku-maron/dark-factory.git ~/dark-factory
+agy plugin install ~/dark-factory/plugins/mstack
 ```
 
 Start a new session and type `/` and the skill name, such as `/capture` or `/openai-image`.
 
-To update, run `git -C ~/agent-toolkit pull` and `agy plugin uninstall mstack`, then run the `agy plugin install` line again.
+To update, run `git -C ~/dark-factory pull` and `agy plugin uninstall mstack`, then run the `agy plugin install` line again.
 
 To uninstall, run `agy plugin uninstall mstack`.
 
@@ -104,14 +104,14 @@ To uninstall, run `agy plugin uninstall mstack`.
 <summary><strong>Grok Build</strong></summary>
 
 ```bash
-git clone https://github.com/kousaku-maron/agent-toolkit.git ~/agent-toolkit
-grok plugin install ~/agent-toolkit/plugins/mstack --trust
+git clone https://github.com/kousaku-maron/dark-factory.git ~/dark-factory
+grok plugin install ~/dark-factory/plugins/mstack --trust
 grok plugin enable mstack
 ```
 
 Start a new session and type `/` and the skill name, such as `/capture` or `/openai-image`.
 
-To update, quit Grok Build, run `git -C ~/agent-toolkit pull` and `grok plugin uninstall mstack --keep-data`, then run the last two install lines again. `grok plugin update` does not refresh a plugin installed from a folder.
+To update, quit Grok Build, run `git -C ~/dark-factory pull` and `grok plugin uninstall mstack --keep-data`, then run the last two install lines again. `grok plugin update` does not refresh a plugin installed from a folder.
 
 To uninstall, run `grok plugin uninstall mstack`.
 
@@ -123,14 +123,14 @@ To uninstall, run `grok plugin uninstall mstack`.
 With OpenCode 2:
 
 ```bash
-opencode plugin add 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'
+opencode plugin add 'github:kousaku-maron/dark-factory#main::path:plugins/mstack'
 ```
 
 Start a new session and mention a skill in your message as `@mstack-` and its name, such as `@mstack-capture` or `@mstack-openai-image`.
 
-OpenCode checks for a new version when it starts and every 24 hours. To update now, run `opencode plugin update 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'`.
+OpenCode checks for a new version when it starts and every 24 hours. To update now, run `opencode plugin update 'github:kousaku-maron/dark-factory#main::path:plugins/mstack'`.
 
-To uninstall, run `opencode plugin remove 'github:kousaku-maron/agent-toolkit#main::path:plugins/mstack'`.
+To uninstall, run `opencode plugin remove 'github:kousaku-maron/dark-factory#main::path:plugins/mstack'`.
 
 </details>
 

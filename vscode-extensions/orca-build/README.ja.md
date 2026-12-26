@@ -16,7 +16,7 @@ Grok Build（旧 Cursor の Cloud Agent）の左サイドバーの Repositories 
 
 ```
 ORCA BUILD: PULL REQUESTS                   ⟳
- 🗀  agent-toolkit
+ 🗀  dark-factory
  ⎇   サイドバーに PR を並べる               ← このウィンドウで開いている worktree が選ばれる
  ⎇   トンネルの再起動を直す                 （下書き: 灰色のアイコン）
  🗀  sample-app
@@ -247,7 +247,7 @@ GitHub Pull Requests を入れていて、そのファイルにもあちらの�
 ## 開発
 
 ```sh
-cd vscode-extensions/orca-build  # agent-toolkit の根元から
+cd vscode-extensions/orca-build  # dark-factory の根元から
 npm ci
 npm run typecheck          # 型チェック（src・単体テスト・統合テスト）
 npm run lint               # ESLint

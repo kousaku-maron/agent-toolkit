@@ -56,9 +56,9 @@ Each host records its detected bot workspaces (`workspaceId`, `displayName`, and
 The worker resolves the `orca` CLI binary on `ENOENT` in this order: `ORCA_CLI_COMMAND` (if set), `orca` on `PATH`, `/opt/homebrew/bin/orca`, `/usr/local/bin/orca`, `$HOME/.local/bin/orca` (if `HOME` is set), and `/Applications/Orca.app/Contents/Resources/bin/orca`.
 
 On each host:
-- **Runner workspace priority**: (1) an open `agent-toolkit` workspace (matched by `project`/`repo`, `name`/`displayName`, or `projectId`/`repoId`), (2) an open bot-folder workspace (`botHome: true`, `/.orca/bots/`, or `\.orca\bots\`), (3) the first open workspace on that host.
-- **`bot_config_api.py` path priority**: (1) `apiScriptPath` from plugin settings, (2) an `agent-toolkit` project/repo path on the same host (preferring repos where `hiddenAt` is unset or `null`), (3) an `agent-toolkit` workspace/worktree path on the same host, (4) a runtime symlink fallback walking parent directories from `$HOME/.config/pstack-out-of-tree`.
-- **Default target host priority**: (1) remote host (`ssh:` or `env:`) with a bot folder and resolved script path, (2) local host with a bot folder and resolved script path, (3) any host with a bot folder, (4) remote host with `agent-toolkit`, (5) local host with `agent-toolkit`, (6) any remaining host.
+- **Runner workspace priority**: (1) an open `dark-factory` workspace (matched by `project`/`repo`, `name`/`displayName`, or `projectId`/`repoId`), (2) an open bot-folder workspace (`botHome: true`, `/.orca/bots/`, or `\.orca\bots\`), (3) the first open workspace on that host.
+- **`bot_config_api.py` path priority**: (1) `apiScriptPath` from plugin settings, (2) a `dark-factory` project/repo path on the same host (preferring repos where `hiddenAt` is unset or `null`), (3) a `dark-factory` workspace/worktree path on the same host, (4) a runtime symlink fallback walking parent directories from `$HOME/.config/pstack-out-of-tree`.
+- **Default target host priority**: (1) remote host (`ssh:` or `env:`) with a bot folder and resolved script path, (2) local host with a bot folder and resolved script path, (3) any host with a bot folder, (4) remote host with `dark-factory`, (5) local host with `dark-factory`, (6) any remaining host.
 
 ## Usage
 

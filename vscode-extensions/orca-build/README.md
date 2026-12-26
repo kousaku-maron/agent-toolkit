@@ -16,7 +16,7 @@ A flat list (WebviewView) modeled on the Repositories list in the left sidebar o
 
 ```
 ORCA BUILD: PULL REQUESTS                   ⟳
- 🗀  agent-toolkit
+ 🗀  dark-factory
  ⎇   Show PRs in the sidebar                ← the worktree open in this window is selected
  ⎇   Fix the tunnel restart                 (a draft: gray icon)
  🗀  sample-app
@@ -247,7 +247,7 @@ If it says `orca` was not found, put the output of `which orca` on WSL in `orcaB
 ## Development
 
 ```sh
-cd vscode-extensions/orca-build  # from the agent-toolkit root
+cd vscode-extensions/orca-build  # from the dark-factory root
 npm ci
 npm run typecheck          # Type check (src, unit tests, integration tests)
 npm run lint               # ESLint

@@ -164,7 +164,7 @@ function makeHosts() {
       transport: 'cli-env',
       environmentId: 'env-1',
       runnerWorkspaceId: 'ws-tk',
-      apiScriptPath: '/srv/agent-toolkit/orca/lib/bot_config_api.py',
+      apiScriptPath: '/srv/dark-factory/orca/lib/bot_config_api.py',
       hasBotFolder: true,
       hasFactory: true,
       botWorkspaces: [
