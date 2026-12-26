@@ -9,12 +9,14 @@ $FAKE_GH_REVIEWS holds:
     writes    the operations that changed something, in order
     next      the next number for an id
     page      how many comments of the pending review one call returns, 100 unless a test sets it
+    thread_page  how many comments of a thread one page has, 100 unless a test sets it
 
 GitHub does not document some of what replies.py meets, so a test picks it: "reply_beside_pending" (joins: a REST reply
 lands in the pending review; refused: 422), "empty_review" (stays, or goes with its last comment). "trouble" is a list of
 {"op", "how", "times", "skip"}, where skip is how many such operations go well first. how is fail (the write does not
-happen), lost (it happens, and the answer does not come back), or what the owner does right before the operation:
-owner_starts_review (writes a draft) or owner_submits (sends the pending review; the operation then fails).
+happen), lost (it happens, and the answer does not come back), or what somebody does right before the operation:
+owner_starts_review (writes a draft), owner_submits (sends the pending review; the operation then fails), or
+bob_writes (adds a comment in the first thread). The operation read_places reads what a permission is checked against.
 """
 import json
 import os
@@ -44,7 +46,8 @@ def url(c):
 
 
 def note(c):
-    return {"id": c["id"], "body": c["body"], "url": url(c), "state": c["state"], "author": {"login": c["author"]}}
+    return {"id": c["id"], "body": c["body"], "url": url(c), "state": c["state"],
+            "author": c["author"] and {"__typename": "Bot" if c.get("bot") else "User", "login": c["author"]}}
 
 
 def pending_reviews(gh=None):
@@ -56,10 +59,10 @@ def pending_reviews(gh=None):
                        "comments": {"totalCount": len(drafts), "nodes": drafts[:gh.get("page", 100)]}}]}
 
 
-def add(gh, kind, body, thread=None, state="SUBMITTED"):
+def add(gh, kind, body, thread=None, state="SUBMITTED", author="alice"):
     n = gh["next"]
     gh["next"] += 1
-    made = {"id": f"NEW{n}", "db": 9000 + n, "type": kind, "thread": thread, "author": "alice", "body": body,
+    made = {"id": f"NEW{n}", "db": 9000 + n, "type": kind, "thread": thread, "author": author, "body": body,
             "state": state, "at": "2026-12-20T00:00:00Z"}
     gh["comments"].append(made)
     return made
@@ -77,6 +80,23 @@ def submit(gh):
     gh["pending"] = None
 
 
+def read_places(gh, query):
+    """What replies.py checks a permission against. A node that is gone is null, and an error."""
+    data, errors = {}, []
+    for alias, node, rest in re.findall(r'(\w+): node\(id: "([^"]+)"\) \{ ([^\n]*)', query):
+        inside = [c for c in gh["comments"] if node in (c["id"], c["thread"])]
+        data[alias] = note(inside[0]) if inside else None
+        if not inside:
+            errors.append({"type": "NOT_FOUND", "path": [alias], "message": f"Could not resolve to a node {node}"})
+        elif "PullRequestReviewThread" in rest:
+            after = re.search(r'after: (null|"[^"]+")', rest)[1]
+            start = 0 if after == "null" else int(json.loads(after))
+            end = start + gh.get("thread_page", 100)
+            data[alias] = {"comments": {"pageInfo": {"hasNextPage": end < len(inside), "endCursor": str(end)},
+                                        "nodes": list(map(note, inside[start:end]))}}
+    return {"data": data, **({"errors": errors} if errors else {})}
+
+
 def read(gh, query):
     data = {"viewer": {"login": "Alice"}}
     if "\n  pr: repository(" in query:
@@ -92,7 +112,7 @@ def read(gh, query):
         first = next(c for c in gh["comments"] if c["thread"] == found["thread"]) if found["thread"] else found
         data[alias] = {
             "__typename": found["type"], "url": url(found), "updatedAt": found["at"], "fullDatabaseId": str(found["db"]),
-            "author": {"__typename": "Bot" if found.get("bot") else "User", "login": found["author"]},
+            "author": note(found)["author"],
             "repository": {"nameWithOwner": REPO}, "pullRequest": {"number": 1},
             "replyTo": {"fullDatabaseId": str(first["db"])} if first is not found else None}
         if found["type"] != "PullRequestReviewComment":
@@ -145,6 +165,7 @@ def write(gh, op, f):
 
 def main(argv, fields):
     gh, query = load(), fields.get("query", "")
+    places = "hasNextPage" in query or "... on IssueComment { id body" in query
     endpoint = next((a for a in argv if a.startswith("repos/")), "")
     mutation = re.search(r"mutation\([^)]*\) \{ (\w+)\(", query)
     if mutation:
@@ -154,7 +175,7 @@ def main(argv, fields):
     elif "POST" in argv:
         op = "comment"
     else:
-        op = "read"
+        op = "read_places" if places else "read"
     how = None
     for t in gh["trouble"]:
         if t["op"] == op and t["times"] > 0:
@@ -168,20 +189,24 @@ def main(argv, fields):
         owner_draft(gh)
     if how == "owner_submits":
         submit(gh)
+    if how == "bob_writes":
+        add(gh, "PullRequestReviewComment", "やっぱり直してください。", next(c["thread"] for c in gh["comments"] if c["thread"]),
+            author="bob")
     if how in ("fail", "owner_submits"):
         save(gh)
         print("gh: HTTP 502", file=sys.stderr)
         return 1
-    if op == "read":
+    if op in ("read", "read_places"):
         if endpoint:
             # Two pages, as older versions of gh print them
             found = [{"node_id": c["id"], "body": c["body"], "html_url": url(c), "user": {"login": c["author"]}}
                      for c in gh["comments"] if c["type"] == "IssueComment"]
             print(json.dumps(found[:1]) + json.dumps(found[1:]))
         else:
-            print(json.dumps({"data": read(gh, query)}))
+            answer = read_places(gh, query) if places else {"data": read(gh, query)}
+            print(json.dumps(answer))
         save(gh)
-        return 0
+        return int(not endpoint and "errors" in answer)
     code, out = write(gh, op, fields)
     if code == 0:
         gh["writes"].append(op)

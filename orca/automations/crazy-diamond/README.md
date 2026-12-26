@@ -47,10 +47,11 @@ A comment can hold several findings. The worker gives each finding one kind, and
 |---|---|---|---|
 | `fixed` | It fixed what the finding asked | `draft` | `draft` |
 | `wont_fix` | It changed nothing, and says why | `draft` | `draft` |
+| `wont_fix_allowed` | It changed nothing, and the person who raised the finding wrote that this PR need not fix it. See [When they say it can stay](#when-they-say-it-can-stay) | as `wont_fix` | as `wont_fix` |
 | `needs_owner` | It needs your decision | `draft` | `draft` |
 | `agree` | The comment only agrees or thanks | `none` | `react` |
 
-The reply has one line per finding: fixed, with the commit; not changed, with the reason; or asking you. The class's value for the most cautious finding in the comment decides what the worker does with the whole reply, in the order `needs_owner`, `wont_fix`, `fixed`, `agree`. For example, with `machine` set as below, a comment with two fixed findings and one `needs_owner` finding gets one reply, drafted in your pending review.
+The reply has one line per finding: fixed, with the commit; not changed, with the reason; or asking you. The class's value for the most cautious finding in the comment decides what the worker does with the whole reply, in the order `needs_owner`, `wont_fix`, `wont_fix_allowed`, `fixed`, `agree`. For example, with `machine` set as below, a comment with two fixed findings and one `needs_owner` finding gets one reply, drafted in your pending review.
 
 | Value | What the worker does |
 |---|---|
@@ -73,6 +74,7 @@ replies:
     exclude: ["[no-bot]"]
     fixed: post
     wont_fix: draft
+    wont_fix_allowed: post   # post it when they wrote themselves that it can stay
     needs_owner: draft
     agree: react
   overrides:
@@ -81,6 +83,25 @@ replies:
     carol:                   # never react to carol
       agree: none
 ```
+
+### When they say it can stay
+
+Sometimes the person who raises a finding also writes that this PR need not fix it. `wont_fix_allowed` sets what happens to the refusal then:
+
+- `post`: it is posted without a question to you, once the checks below hold.
+- `draft`: you are always asked first.
+- Not set: it takes the `wont_fix` value of the same section (`machine`, `human`, or an entry of `overrides`). An entry that sets neither keeps the value of the class.
+
+It takes no other value. The worker first sorts the finding as if the permission were not there. So a typo or a missing test is still fixed, and a bug that harms users or data still comes to you. The worker also judges whether the words allow it. Right before a reply is posted, crazy-diamond reads GitHub again and checks the rest:
+
+- The worker recorded why the finding is not one to fix right away.
+- The permission is in the same thread, in whole sentences of the person who raised the finding. Somebody else's words, quoted lines (`>`), and a sentence without its condition do not count.
+- That person wrote, edited, and deleted nothing there after the worker read it.
+- When they send the work to another PR or a later time, an open Orca item of its own holds the work and names the comment.
+
+When a check fails, or GitHub or Orca cannot be read, nothing is posted. The reply stays a draft, and the question on the PR's item says which check failed. No setting turns the checks off. Once you were asked about the finding, or about another comment in its thread, only your answer posts the reply. While a question about the same comment has no answer, a permission posts nothing either.
+
+For each reply posted this way, the PR's item gets a comment with their words, why the finding was not fixed right away, the item that holds the later work, and the links.
 
 ### When you decided
 
@@ -94,7 +115,7 @@ A reply stays a draft while one of its findings waits for you. On the PR's item 
 
 With several findings in one comment, the reply is posted only when each of them may be. A `fixed: draft` beside a refusal you approved keeps the whole reply a draft, and with `fixed: none` nothing is written. The `replies` values of the moment of writing count, also for a reply that was drafted before you changed them.
 
-To post a reply that was drafted, crazy-diamond deletes its own draft first. It never deletes, changes, or sends anything you wrote: when your pending review has a comment or text of yours, or a draft you edited, everything stays where it is, and you are told. A draft you delete on GitHub is not written again, unless it is decided that its reply is posted.
+To post a reply that was drafted, crazy-diamond deletes its own draft first. It never deletes, changes, or sends anything you wrote: when your pending review has a comment or text of yours, or a draft you edited, everything stays where it is, and you are told. A draft you delete on GitHub is not written again, unless it is decided that its reply is posted. A permission of the person who raised the finding does not decide that.
 
 `state/crazy-diamond/replies.json` keeps the text of every reply, and the answer that allowed it to be posted. To see where each one is, or to try again what could not be written:
 

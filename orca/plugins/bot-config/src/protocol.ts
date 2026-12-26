@@ -62,6 +62,8 @@ export interface AutomationSettingField {
   itemPattern?: string
   keyPattern?: string
   min?: number
+  /** Of an enum: left out of the YAML, it takes the value of this key. Saving '' takes it out. */
+  inherits?: string
 }
 
 export type AutomationSettingsPatch = Record<string, AutomationSettingValue>

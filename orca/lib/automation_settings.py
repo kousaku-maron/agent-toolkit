@@ -47,6 +47,9 @@ class SettingFieldSpec:
     quote_string: bool = True
     empty_list_as_default: bool = False
     empty_removes_key: bool = False  # the automation refuses an empty value, so clearing the field drops the key
+    # Of an enum: left out, it takes the value of this key, and saving "" drops the key. option_labels then also has the
+    # values that only the other key takes, and option_descriptions may have "".
+    inherits: Optional[str] = None
 
     def path(self) -> tuple[str, ...]:
         return tuple(self.key.split("."))
@@ -72,6 +75,8 @@ class SettingFieldSpec:
         if self.options:
             out["options"] = list(self.options)
             shown = self.options + ((self.extra_prefix,) if self.extra_prefix else ())
+            if self.inherits:
+                shown += tuple(value for value in self.option_labels if value not in shown)
             out["optionLabels"] = {value: self.option_labels[value] for value in shown}
         if self.option_descriptions:
             out["optionDescriptions"] = dict(self.option_descriptions)
@@ -89,6 +94,8 @@ class SettingFieldSpec:
             out["keyPattern"] = self.key_pattern
         if self.min_value is not None:
             out["min"] = self.min_value
+        if self.inherits:
+            out["inherits"] = self.inherits
         return out
 
 

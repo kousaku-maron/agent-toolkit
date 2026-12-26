@@ -17,7 +17,8 @@ repositories:                   # Required. Watch your open PRs in these reposit
 
 # replies:                      # Optional. Which comments count, and how a worker answers them.
 #                               # One reply per comment; with several findings in it, the most
-#                               # cautious finding's value applies (needs_owner, wont_fix, fixed, agree)
+#                               # cautious finding's value applies (needs_owner, wont_fix,
+#                               # wont_fix_allowed, fixed, agree)
 #   machine:                    # A GitHub Bot account (github-actions, name[bot])
 #     include:                  # Count only comments whose body holds one of these texts
 #       - "<!-- example-ai-review -->"
@@ -30,6 +31,8 @@ repositories:                   # Required. Watch your open PRs in these reposit
 #     exclude:                  # Never count comments whose body holds one of these texts
 #       - "[no-bot]"
 #     fixed: post
+#     wont_fix_allowed: draft   # The person who raised the finding wrote that this PR need not fix it.
+#                               # post: posted once that is checked; draft: asks you first; unset: as wont_fix
 #     agree: react
 #   overrides:                  # A login or an org/team; the first entry that matches applies
 #     example-org/core-team:

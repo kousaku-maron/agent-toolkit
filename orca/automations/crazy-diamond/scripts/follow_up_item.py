@@ -1,4 +1,4 @@
-"""The Orca item that holds the work of a finding the owner sent to another PR.
+"""The Orca item that holds the work of a finding that goes to another PR.
 
 It is read when a command records the decision, never when a report is made. Call it outside state.lock.
 Python standard library only.
@@ -6,6 +6,7 @@ Python standard library only.
 from __future__ import annotations
 
 import json
+import re
 
 import orca_item
 from crazy_diamond import TriageError
@@ -17,8 +18,9 @@ def parse_saved(raw):
     return {"number": as_count(raw["number"], "item.number"), "title": as_line(raw["title"], "item.title")}
 
 
-def read_open_item(number, repo, pr_number, fingerprints):
-    """{"number", "title"} of the item when it can hold the work of these findings of the PR, or raises TriageError."""
+def read_open_item(number, repo, pr_number, names):
+    """{"number", "title"} of the item when it can hold the work of some findings of the PR, or raises TriageError. names
+    are what it must name of them: their fingerprints, or the URL of the comment."""
     result = orca_item.show(number)
     item = result["item"]
     if item["closedAt"] is not None:
@@ -33,8 +35,9 @@ def read_open_item(number, repo, pr_number, fingerprints):
         result = orca_item.show(number, result["nextCursor"])
         said += json.dumps(result)
     said = said.lower()
-    missing = [fp for fp in fingerprints if fp.strip().lower() not in said]
+    # A longer id that starts with the same characters names something else.
+    missing = [name for name in names if not re.search(re.escape(name.strip().lower()) + "(?![0-9a-z])", said)]
     if missing:
-        raise TriageError(f"item {number} does not name {', '.join(missing)}; add the finding and its fingerprint with "
+        raise TriageError(f"item {number} does not name {', '.join(missing)}; add the finding and what is missing with "
                           "orca bot item comment")
     return {"number": number, "title": " ".join(item["title"].split())}

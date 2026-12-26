@@ -1640,6 +1640,90 @@ worker_models:
 """
 
 
+REPLIES_SAMPLE = """\
+# My replies
+repositories: [example-org/example-app]
+replies:
+  human:   # people
+    wont_fix: post   # they like answers
+    # between
+    fixed: post
+  overrides:
+    carol:
+      agree: none
+actions:
+  comment: triage_fix
+"""
+
+
+class ReplySettingsApiTest(BotConfigApiFixtureTest):
+    HUMAN, MACHINE = "replies.human.wont_fix_allowed", "replies.machine.wont_fix_allowed"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.cd_path = os.path.join(self.make_bot("alpha", agent="claude", name="Alpha"), "config", "automations",
+                                    "crazy-diamond.yaml")
+        _write(self.cd_path, REPLIES_SAMPLE)
+
+    def entry(self) -> dict:
+        code, snap = self.run_json("snapshot", "--bots-root", self.bots_root, "--skip-catalog")
+        self.assertEqual(code, 0, snap)
+        return snap["bots"][0]["automations"][0]
+
+    def values(self) -> tuple:
+        entry = self.entry()
+        return tuple((entry["settings"][key], key in entry["settingsExplicitKeys"]) for key in (self.HUMAN, self.MACHINE))
+
+    def save(self, patch: dict, code: int = 0) -> dict:
+        got, res = self.run_json(
+            "save", "--bots-root", self.bots_root, "--skip-catalog",
+            payload={"target": {"kind": "automation_settings", "botDir": "alpha", "automation": "crazy-diamond"},
+                     "expectedSha256": _sha256_file(self.cd_path), "patch": patch})
+        self.assertEqual(got, code, res)
+        return res
+
+    def test_unset_reads_as_the_wont_fix_beside_it(self) -> None:
+        self.assertEqual(self.values(), (("post", False), ("draft", False)))
+        for value in ("draft", "react", "none"):
+            _write(self.cd_path, REPLIES_SAMPLE.replace("wont_fix: post", f"wont_fix: {value}"))
+            self.assertEqual(self.values()[0], (value, False))
+            self.assertIsNone(self.entry()["settingsError"])
+        [field] = [f for f in self.entry()["settingsSchema"] if f["key"] == self.HUMAN]
+        self.assertEqual((field["options"], field["default"], field["inherits"]),
+                         (["post", "draft"], "draft", "replies.human.wont_fix"))
+
+    def test_saves_a_value_and_takes_it_out_again(self) -> None:
+        self.save({self.HUMAN: "draft", self.MACHINE: "post"})
+        self.assertEqual(self.values(), (("draft", True), ("post", True)))
+        self.assertEqual(
+            _read(self.cd_path),
+            REPLIES_SAMPLE.replace("    fixed: post\n", "    fixed: post\n    wont_fix_allowed: draft\n")
+            .replace("      agree: none\n", "      agree: none\n  machine:\n    wont_fix_allowed: post\n"))
+        self.save({self.HUMAN: ""})
+        self.assertEqual(self.values(), (("post", False), ("post", True)))
+        self.assertEqual(
+            _read(self.cd_path),
+            REPLIES_SAMPLE.replace("      agree: none\n", "      agree: none\n  machine:\n    wont_fix_allowed: post\n"))
+        self.assertEqual(self.save({self.HUMAN: ""})["action"], "noop")
+        self.save({self.MACHINE: ""})  # the last key of its section
+        self.assertEqual(self.values(), (("post", False), ("draft", False)))
+        self.assertIsNone(self.entry()["settingsError"])
+
+    def test_taking_it_out_keeps_the_comment_of_its_line(self) -> None:
+        _write(self.cd_path, REPLIES_SAMPLE.replace("    # between\n", "    wont_fix_allowed: draft   # ask me\n    # between\n"))
+        self.save({self.HUMAN: ""})
+        self.assertEqual(_read(self.cd_path), REPLIES_SAMPLE.replace("    # between\n", "    # ask me\n    # between\n"))
+
+    def test_refuses_what_crazy_diamond_refuses(self) -> None:
+        for bad in ("react", "none", "skill:x"):
+            self.assertEqual(self.save({self.HUMAN: bad}, code=1)["code"], "validation_error")
+        self.assertEqual(self.save({"actions.comment": ""}, code=1)["code"], "validation_error")
+        self.assertEqual(_read(self.cd_path), REPLIES_SAMPLE)
+        _write(self.cd_path, REPLIES_SAMPLE.replace("    # between\n", "    wont_fix_allowed: react\n"))
+        self.assertEqual(self.values()[0], ("react", True))
+        self.assertIn("wont_fix_allowed: react is not one of post, draft", self.entry()["settingsError"])
+
+
 class VerificationSettingsApiTest(BotConfigApiFixtureTest):
     """moody-blues, and the crazy-diamond settings that read its results."""
 

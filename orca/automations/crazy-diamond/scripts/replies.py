@@ -3,11 +3,18 @@
 
     replies.py [--home DIR] write --repo <OWNER/REPO> --pr <N> --input-file <json>
                                                   (a worker) records what it found for each comment, and writes each reply
-                                                  as the replies setting and the owner's answers allow
+                                                  as the replies setting and the owner's answers allow. A
+                                                  wont_fix_allowed finding is posted without the owner only when
+                                                  reply_permission.py refuses nothing, and no flag skips that
+    replies.py [--home DIR] thread --repo <OWNER/REPO> --pr <N> --comment <id> [--thread <thread id>]
+                                                  prints the comment's author, everything written there in order, and
+                                                  `read`, which changes when that author writes, edits, or deletes
+                                                  something there
     replies.py [--home DIR] ask --repo <OWNER/REPO> --pr <N> --comment-file <path> [--append] [--max <n>]
-                                                  writes the open questions about replies to the path and prints the
-                                                  arguments of their orca bot item set; --append adds them to a comment
-                                                  that is there; exit 1 when none is open or fits
+                                                  writes the open questions about replies to the path, records that
+                                                  the owner was asked them, and prints the arguments of their orca bot
+                                                  item set; --append adds them to a comment that is there; exit 1 when
+                                                  none is open or fits
     replies.py [--home DIR] answer --repo <OWNER/REPO> --pr <N> --item <n> --spec-file <path>
                                    [--read <id>=<fix|decline|keep_draft>]... [--restart]
                                                   reads the owner's answers from the item, records them, writes the
@@ -15,6 +22,10 @@
                                                   changes they want. --read says what words that match no option mean;
                                                   it never allows a post. --restart also puts the changes of earlier
                                                   answers in the spec, for when their worker is gone
+    replies.py [--home DIR] note --repo <OWNER/REPO> --pr <N> --item <n> --comment-file <path>
+                                                  writes to the path what the item does not say yet about the replies
+                                                  that were posted by a permission, and prints the arguments of its orca
+                                                  bot item comment; exit 1 when there is nothing left to note
     replies.py [--home DIR] settle --repo <OWNER/REPO> --pr <N> [--owner-approved]
                                                   tries again what is decided and not on GitHub yet; safe to run again.
                                                   --owner-approved also posts on a merged or closed PR
@@ -40,12 +51,14 @@ import re
 import sys
 
 import crazy_diamond
+import follow_up_item
 import orca_item
 import reply_github
 import reply_ledger
+import reply_permission
 import reply_questions
-from crazy_diamond import GhError, TriageError
-from record_fields import as_line, as_list, as_object, as_text
+from crazy_diamond import ALLOWED, WONT_FIX, GhError, TriageError
+from record_fields import as_count, as_line, as_list, as_object, as_text
 from reply_ledger import (ANSWER_POST, ANSWERED, DECLINE, DRAFT, DROPPED, FIX, KEEP, LEAVING, NONE, POST, REACT, SENT,
                           TEXT, THREAD_TYPE, body, goal, has_marker, is_final, matches, same_text, step)
 from verifier_questions import MAX_ASK, MAX_OPTION_LABEL
@@ -90,7 +103,8 @@ class Settler:
         self.state, self.ledger, self.repo, self.number, self.closed_ok = state, ledger, repo, number, closed_ok
         self.pr = ledger["prs"][f"{repo}#{number}"]
         self.todo = [r for r in self.pr["comments"].values()
-                     if not is_final(r) and (not matches(r) or (r["written"] or {}).get("as") == DRAFT)
+                     if not is_final(r) and (not matches(r) or (r["written"] or {}).get("as") == DRAFT
+                                             or reply_ledger.to_prove(r))
                      and r["comment"]["id"] not in held]
         self.view = None
         self.edited = set()  # comment ids whose draft the owner changed
@@ -108,6 +122,11 @@ class Settler:
             for record in self.todo:
                 if not matches(record):
                     record["why"] = f"GitHub: {e.message}"
+        for record in self.todo:
+            refused = [f["proof"]["refused"]["why"] for f in reply_ledger.to_prove(record)
+                       if "proof" in f and f["proof"]["refused"]]
+            if refused and not is_final(record):
+                record["why"] = record["why"] or f"not posted, because {'; '.join(refused)}"
         self.save()
 
     def settle(self):
@@ -158,17 +177,47 @@ class Settler:
     # What is there
 
     def look(self):
-        """Reads GitHub, and corrects each record's `written` by it."""
+        """Reads GitHub, checks each permission again, and corrects each record's `written`."""
         self.view = reply_github.look(self.repo, self.number, [r["comment"]["thread"] for r in self.todo if in_thread(r)])
         self.pr["url"] = self.view.url
         posted = list(self.view.posted)
-        if any(not in_thread(r) and goal(r) == POST and not is_final(r) for r in self.todo):
+        if any(not in_thread(r) and (goal(r) == POST or reply_ledger.to_prove(r)) and not is_final(r) for r in self.todo):
             posted += reply_github.conversation(self.repo, self.number, self.view.viewer)
         self.edited = set()
         for record in self.todo:
-            self.reconcile(record, posted)
+            self.reconcile(record, posted)  # by the proof of the last run: whether a draft that is gone was to be posted
+        self.prove()
         self.save()
-        self.sweep()
+        if self.sweep():
+            self.prove()
+            self.save()
+
+    def prove(self):
+        """Checks the permission of each finding that may be posted by it, against GitHub and Orca as they are now. A reply
+        that GitHub took keeps the proof it was posted with. Once the owner was asked about a finding, no permission in another
+        comment of its thread posts anything, because it may be about the same thing. In the same comment that holds until
+        their answer is recorded, because it may be about all of it."""
+        asked = [r["comment"] for r in self.pr["comments"].values()
+                 if in_thread(r) and any(map(reply_ledger.with_owner, r["findings"]))]
+        records = [r for r in self.todo if reply_ledger.to_prove(r) and not is_final(r)
+                   and (r["written"] or {}).get("as") != SENT]
+        for record in records:
+            here = record["comment"]
+            if any(c["thread"] == here["thread"] and c["id"] != here["id"] for c in asked) or any(
+                    f.get("asked") and not f.get("owner") for f in record["findings"]):
+                for finding in reply_ledger.to_prove(record):
+                    finding["asked"] = True
+        if not records:
+            return
+        places = reply_github.read_places({r["comment"]["id"]: r["comment"]["thread"] for r in records})
+        for record in records:
+            place = places[record["comment"]["id"]]
+            for finding in reply_ledger.to_prove(record):
+                said = reply_permission.quoted_in(finding, place)
+                finding["proof"] = {
+                    "at": crazy_diamond.now_iso(), "quote_url": said.url if said else None,
+                    "refused": reply_permission.refusal(finding, place, lambda item: follow_up_item.read_open_item(
+                        item, self.repo, self.number, [record["comment"]["url"]]))}
 
     def reconcile(self, record, posted):
         cid, text, written = record["comment"]["id"], body(record), record["written"] or {}
@@ -188,7 +237,12 @@ class Settler:
         elif written.get("as") == DRAFT and self.view.pending and not self.view.pending.complete:
             record["why"] = "the pending review has more comments than can be read, so its draft was not found"
         elif written.get("as") == DRAFT:
-            if goal(record) != POST and same_text(written["text"], text):
+            picked = any(reply_ledger.decision(f) == ANSWER_POST for f in record["findings"])
+            rejected = goal(record) != POST or (reply_ledger.to_prove(record) and not picked)
+            if rejected:
+                for finding in record["findings"]:
+                    finding["asked"] = True  # they saw the reply and took it away
+            if rejected and same_text(written["text"], text):
                 record["written"] = {"as": DROPPED, "at": crazy_diamond.now_iso()}
                 record["why"] = "the draft was deleted on GitHub, so it was not written again"
             else:
@@ -200,14 +254,16 @@ class Settler:
         return next((d for d in (self.view.pending.drafts if self.view.pending else ()) if has_marker(d.body, cid)), None)
 
     def sweep(self):
-        """Deletes the pending review that deleting our own drafts left empty: it would swallow the next reply."""
+        """Deletes the pending review that deleting our own drafts left empty: it would swallow the next reply. Returns
+        whether it did."""
         pending = self.view.pending
-        if (pending and pending.complete and not pending.drafts and not pending.body.strip()
+        if not (pending and pending.complete and not pending.drafts and not pending.body.strip()
                 and any((r["written"] or {}).get("as") == LEAVING and r["written"]["review"] == pending.id
                         for r in self.todo)):
-            reply_github.delete_review(pending.id)
-            self.view = reply_github.look(self.repo, self.number,
-                                          [r["comment"]["thread"] for r in self.todo if in_thread(r)])
+            return False
+        reply_github.delete_review(pending.id)
+        self.view = reply_github.look(self.repo, self.number, [r["comment"]["thread"] for r in self.todo if in_thread(r)])
+        return True
 
     def blocker(self, leaving):
         """Why no reply can be posted in a thread when the drafts of these records are gone, or None."""
@@ -294,7 +350,7 @@ def parse_input(raw):
         findings = []
         for j, f in enumerate(as_list(entry["findings"], f"{where}.findings", 1)):
             at = f"{where}.findings[{j}]"
-            as_object(f, at, ("kind",), ("id", "text", "question", "changes", "declined"))
+            as_object(f, at, ("kind",), ("id", "text", "question", "changes", "declined", "allowed"))
             if f["kind"] not in crazy_diamond.REPLY_KINDS:
                 raise TriageError(f"{at}.kind: {f['kind']!r} is not one of {', '.join(crazy_diamond.REPLY_KINDS)}")
             silent = f["kind"] == "agree" and not f.get("text")
@@ -304,6 +360,10 @@ def parse_input(raw):
             out.update({k: f[k] for k in ("question", "changes", "declined") if k in f})
             if f["kind"] != "needs_owner" and any(k in f for k in ("question", "changes", "declined")):
                 raise TriageError(f"{at}: question, changes, and declined belong to needs_owner")
+            if "allowed" in f:
+                if f["kind"] != ALLOWED:
+                    raise TriageError(f"{at}: allowed belongs to {ALLOWED}")
+                out["allowed"] = parse_allowed(f["allowed"], f"{at}.allowed")
             if any("<!-- crazy-diamond" in str(v) for v in f.values()):
                 raise TriageError(f"{at}: leave the hidden mark to this command")
             findings.append(out)
@@ -313,6 +373,22 @@ def parse_input(raw):
     if len(set(ids)) != len(ids):
         raise TriageError("replies: each comment gets one reply, so name it once")
     return entries
+
+
+def parse_allowed(raw, where):
+    """What the worker gave for a permission. A field it left out is no error: the reply is then not posted by itself."""
+    as_object(raw, where, (), ("sorted", "why_not_act", "quote", "read", "follow_up"))
+    out = dict(raw)
+    if "sorted" in raw and raw["sorted"] not in ("act", reply_permission.WAIT):
+        raise TriageError(f"{where}.sorted: must be act or {reply_permission.WAIT}, got {raw['sorted']!r}")
+    if raw.get("sorted") == "act":
+        raise TriageError(f"{where}.sorted: fix an act finding and report it as fixed; the permission changes nothing")
+    for key, check in (("why_not_act", as_line), ("quote", as_text), ("read", as_line)):
+        if key in raw:
+            out[key] = check(raw[key], f"{where}.{key}")
+    if raw.get("follow_up") is not None:
+        as_count(raw["follow_up"], f"{where}.follow_up")
+    return out
 
 
 def check_question(number, finding, where):
@@ -331,16 +407,24 @@ def check_question(number, finding, where):
 
 
 def merged(number, pr, old, entry, edited):
-    """The findings of a record after a worker's entry. An answer of the owner stays with the finding it was about."""
+    """The findings of a record after a worker's entry. An answer of the owner stays with the finding it was about, and so
+    does that they were asked. When the entry leaves out a finding they were asked about, one of its findings may be the
+    same, so they count as asked too, and so does a new one beside a finding they were asked about. The proof stays only
+    when the reply is posted, because it says how that came about."""
     before = {f["id"]: f for f in (old["findings"] if old else [])}
     named = [f["id"] for f in entry["findings"] if "id" in f]
     unknown = [i for i in named if i not in before]
     if unknown or len(set(named)) != len(named):
         raise TriageError(f"{entry['comment']}: findings have the id(s) {', '.join(before) or 'none yet'}, each once")
-    lost = [i for i, f in before.items() if i not in named and (f.get("owner") or f["kind"] == "needs_owner")]
+    left_out = {i: f for i, f in before.items() if i not in named}
+    any_asked = any(map(reply_ledger.with_owner, before.values()))
+    lost = [i for i, f in left_out.items() if reply_ledger.owner_spoke(f) or f["kind"] == "needs_owner"
+            or (f["kind"] == ALLOWED and any_asked)]
     if lost and not edited:
         raise TriageError(f"{entry['comment']}: name the finding(s) {', '.join(lost)} by id, because the owner was asked "
                           "about them; replies.py list prints them")
+    unnamed = any(map(reply_ledger.with_owner, left_out.values()))
+    maybe_asked = any_asked and not (old and reply_ledger.is_posted(old))
     out = []
     for given in entry["findings"]:
         prev = before.get(given.get("id"), {})
@@ -350,20 +434,39 @@ def merged(number, pr, old, entry, edited):
         if finding["kind"] == "needs_owner":
             finding = {**{k: prev[k] for k in ("question", "changes", "declined") if k in prev}, **finding}
             check_question(number, finding, f"{entry['comment']} {finding['id']}")
+        if finding["kind"] == ALLOWED and "allowed" in prev:
+            finding.setdefault("allowed", prev["allowed"])
+        if finding["kind"] == ALLOWED and "proof" in prev and reply_ledger.is_posted(old):
+            finding["proof"] = prev["proof"]
         if "heard" in prev:
             finding["heard"] = prev["heard"]
+        if prev.get("asked") or unnamed or (maybe_asked and not prev):  # it may be the one they were asked about
+            finding["asked"] = True
         decided = reply_ledger.decision(prev)
-        if decided and finding["kind"] == ("fixed" if decided == FIX else "wont_fix"):
+        if decided and finding["kind"] in (ALLOWED, "fixed" if decided == FIX else WONT_FIX):
             finding["owner"] = prev["owner"]
         out.append(finding)
     return out
 
 
+def read_facts(state, repo, number, threads):
+    """read_comments() of {comment id: its thread id, or None for the one an earlier write named}, and the threads"""
+    known = (reply_ledger.load(state)["prs"].get(f"{repo}#{number}") or {}).get("comments", {})
+    threads = {cid: thread or (known.get(cid) or {"comment": {}})["comment"].get("thread") for cid, thread in threads.items()}
+    return reply_github.read_comments(repo, number, threads), threads
+
+
+def read_thread(state, repo, number, comment, thread):
+    facts, threads = read_facts(state, repo, number, {comment: thread})
+    place = reply_github.read_places(threads)[comment]
+    return {"comment": comment, "url": facts[comment]["url"], "author": facts[comment]["author"],
+            "read": reply_permission.read_mark(place),
+            "said": [{"author": s.author, "url": s.url, "body": s.body, "by_commenter": s in place.own} for s in place.said]}
+
+
 def write(cfg, state, repo, number, raw):
     entries = parse_input(raw)
-    known = (reply_ledger.load(state)["prs"].get(f"{repo}#{number}") or {}).get("comments", {})
-    facts = reply_github.read_comments(repo, number, {
-        e["comment"]: e["thread"] or (known.get(e["comment"]) or {"comment": {}})["comment"].get("thread") for e in entries})
+    facts, _ = read_facts(state, repo, number, {e["comment"]: e["thread"] for e in entries})
     policies = policies_now(cfg, state, f"{repo}#{number}", facts.values())
     with writing(state) as ledger:
         pr = ledger["prs"].setdefault(f"{repo}#{number}", {"url": "", "next": 1, "comments": {}})
@@ -377,7 +480,7 @@ def write(cfg, state, repo, number, raw):
             record = {"comment": {k: fact[k] for k in ("id", "type", "url", "updated_at", "root", "author", "class")}
                       | {"thread": thread},
                       "policy": policies[cid], "changed_at": crazy_diamond.now_iso(), "findings": findings,
-                      "written": old["written"] if old else None, "why": old["why"] if old else None}
+                      "written": old["written"] if old else None, "why": old["why"] if old and is_final(old) else None}
             if (record["written"] or {}).get("as") == DROPPED and not same_text(body(record), body(old)):
                 record["written"] = None
             if goal(record) in (POST, DRAFT) and not any(f["text"] for f in findings):
@@ -404,7 +507,8 @@ def answer(cfg, state, repo, number, item, readings, bot_home, restart):
         pr = ledger["prs"].get(key) or {"comments": {}}
         renew_policies(pr, policies)
         by_id = {f["id"]: (r, f) for r in pr["comments"].values() for f in r["findings"]}
-        unknown = [fid for fid in readings if fid not in by_id or by_id[fid][1]["kind"] not in ("needs_owner", "wont_fix")]
+        by_owner = ("needs_owner", WONT_FIX, ALLOWED)
+        unknown = [fid for fid in readings if fid not in by_id or by_id[fid][1]["kind"] not in by_owner]
         if unknown:
             raise TriageError(f"{key} has no finding {', '.join(unknown)} that the owner decides")
         decided, unclear, held = [], [], set()
@@ -412,7 +516,7 @@ def answer(cfg, state, repo, number, item, readings, bot_home, restart):
         still_open |= {f["id"] for r in pr["comments"].values() for f in reply_ledger.open_questions(r)}
         for fid, (record, finding) in by_id.items():
             found = None
-            if finding["kind"] in ("needs_owner", "wont_fix") and not reply_ledger.is_posted(record):
+            if finding["kind"] in by_owner and not reply_ledger.is_posted(record):
                 found = reply_questions.read_answers(number, record, finding, events)
                 if not found and reply_ledger.decision(finding) == ANSWER_POST:
                     found = reply_questions.words_since_approval(number, finding, events)
@@ -435,7 +539,7 @@ def answer(cfg, state, repo, number, item, readings, bot_home, restart):
                 continue
             old_text = body(record)
             if found["decision"] != FIX:
-                finding.update(kind="wont_fix", text=reply_questions.line_of(finding))
+                finding.update(kind=ALLOWED if finding["kind"] == ALLOWED else WONT_FIX, text=reply_questions.line_of(finding))
                 for key_ in ("question", "changes", "declined"):
                     finding.pop(key_, None)
             finding.update(owner={**found, "item": item}, heard=found["event"])
@@ -575,9 +679,15 @@ def main(argv):
             replies = write(cfg, state, opts["--repo"], opts["--pr"], raw)
             emit({"replies": replies})
             return undone(replies)
+        if cmd == "thread":
+            opts = parse(args, (*pr_flags, "--comment"), ("--thread",))
+            emit(read_thread(state, opts["--repo"], opts["--pr"], opts["--comment"], opts.get("--thread")))
+            return 0
         if cmd == "ask":
             opts = parse(args, (*pr_flags, "--comment-file"), ("--max",), ("--append",))
             return ask(state, opts)
+        if cmd == "note":
+            return note(state, parse(args, (*pr_flags, "--item", "--comment-file")))
         if cmd == "answer":
             opts = parse(args, (*pr_flags, "--item", "--spec-file"), switches=("--restart",), many=("--read",))
             decided, unclear, replies, spec = answer(cfg, state, opts["--repo"], opts["--pr"], opts["--item"],
@@ -619,16 +729,33 @@ def main(argv):
     return crazy_diamond.usage_exit(USAGE)
 
 
+def note(state, opts):
+    pr = reply_ledger.load(state)["prs"].get(f"{opts['--repo']}#{opts['--pr']}") or {"comments": {}}
+    text = reply_questions.note(pr["comments"].values(), orca_item.events(opts["--item"]), reply_questions.MAX_COMMENT)
+    if not text:
+        print("the item says it all already", file=sys.stderr)
+        return 1
+    with open(opts["--comment-file"], "w", encoding="utf-8") as f:
+        f.write(text)
+    emit({"orca_args": ["--text-file", opts["--comment-file"]]})
+    return 0
+
+
 def ask(state, opts):
     path = opts["--comment-file"]
     before = ""
     if "--append" in opts:
         with open(path, encoding="utf-8") as f:
             before = f.read().rstrip("\n") + "\n\n"
-    pr = reply_ledger.load(state)["prs"].get(f"{opts['--repo']}#{opts['--pr']}") or {"comments": {}}
-    comment, ids, orca_args, left_out = reply_questions.ask(
-        opts["--pr"], pr["comments"].values(), min(opts.get("--max", reply_questions.MAX_ASKS), reply_questions.MAX_ASKS),
-        reply_questions.MAX_COMMENT - len(before))
+    with writing(state) as ledger:
+        pr = ledger["prs"].get(f"{opts['--repo']}#{opts['--pr']}") or {"comments": {}}
+        comment, ids, orca_args, left_out = reply_questions.ask(
+            opts["--pr"], pr["comments"].values(), min(opts.get("--max", reply_questions.MAX_ASKS), reply_questions.MAX_ASKS),
+            reply_questions.MAX_COMMENT - len(before))
+        for finding in (f for r in pr["comments"].values() for f in r["findings"] if f["id"] in ids):
+            finding["asked"] = True
+        if ids:
+            crazy_diamond.write_json(state.replies, ledger)
     if not ids:
         print(f"no question fits; {left_out} left out" if left_out else "no question about a reply is open", file=sys.stderr)
         return 1

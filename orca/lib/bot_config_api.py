@@ -515,7 +515,7 @@ def _set_yaml_path(
     list_items: Optional[list[str]] = None
     if not is_int_map:
         inline_val, list_items = _render_setting_value(field, value)
-    removes_key = not value and (is_int_map or field.empty_removes_key)
+    removes_key = not value and (is_int_map or field.empty_removes_key or field.inherits is not None)
 
     start, end, parent_indent = 0, len(lines), -1
     depth = 0
@@ -555,7 +555,9 @@ def _set_yaml_path(
 
         key_idx, val_end, key_indent, rest, trailing = found
         if is_leaf:
-            if removes_key:
+            if removes_key and field.inherits:
+                replacement = [f"{' ' * key_indent}{trailing.strip()}{newline}"] if trailing.strip() else []
+            elif removes_key:
                 replacement = [f"{' ' * key_indent}{segment}:{trailing}{newline}"] if trailing else []
             elif is_int_map:
                 replacement = _build_map_entry_lines(segment, key_indent, map_items, trailing, newline)
@@ -663,6 +665,8 @@ def _extract_automation_settings(data: dict[str, Any], spec: AutomationSettingsS
             raw = False
         if raw is not None and raw != "":
             explicit_keys.append(field.key)
+        elif field.inherits:
+            raw = _read_yaml_path(data, tuple(field.inherits.split(".")))
         settings[field.key] = _coerce_setting_from_yaml(field, raw)
     return settings, explicit_keys
 
@@ -683,7 +687,10 @@ def _validate_settings_patch(spec: AutomationSettingsSpec, raw_patch: Any) -> di
         elif field.field_type == "enum":
             if not isinstance(value, str):
                 raise ApiError("validation_error", f"patch.{key}: must be a string")
-            if value not in field.options and not (field.extra_pattern and re.fullmatch(field.extra_pattern, value)):
+            unset = value == "" and field.inherits is not None
+            if not unset and value not in field.options and not (
+                field.extra_pattern and re.fullmatch(field.extra_pattern, value)
+            ):
                 allowed = ", ".join(field.options)
                 extra_note = f" or match {field.extra_pattern}" if field.extra_pattern else ""
                 raise ApiError("validation_error", f"patch.{key}: {value!r} must be one of {allowed}{extra_note}")
