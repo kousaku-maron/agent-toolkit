@@ -128,11 +128,11 @@ held() { AUTO=1 expect "$1" "held list: $2" "$3"; }
 FREE="$(f modified README.md; f modified README.ja.md; f modified AGENTS.md; f modified CLAUDE.md
   f modified dev/check-repo.sh; f modified dev/run-all.sh; f modified dev/lib/check-language.pl
   f modified dev/japanese-allowlist.txt; f modified .claude-plugin/marketplace.json; f modified .claude/settings.json
-  f modified vscode-extensions/orca-build/package.json; f modified vscode-extensions/orca-build/package-lock.json
+  f modified apps/vscode-extension-review-desk/package.json; f modified apps/vscode-extension-review-desk/package-lock.json
   f modified plugins/mstack/skills/x-read/SKILL.md; f modified plugins/other/skills/x/SKILL.md
-  f modified overlays/pstack-out-of-tree/README.md; f modified overlays/pstack-out-of-tree/playbooks/wrapper-pr.md
-  f modified overlays/pstack-out-of-tree/recipes/ja-pr/ja-pr.md; f modified overlays/pstack-out-of-tree/wrapper-template/AGENTS.md
-  f modified overlays/pstack-out-of-tree/tests/test-install-wrapper.sh; f added overlays/pstack-out-of-tree/tests/fixtures/hook.json
+  f modified apps/pstack-out-of-tree/README.md; f modified apps/pstack-out-of-tree/playbooks/wrapper-pr.md
+  f modified apps/pstack-out-of-tree/recipes/ja-pr/ja-pr.md; f modified apps/pstack-out-of-tree/wrapper-template/AGENTS.md
+  f modified apps/pstack-out-of-tree/tests/test-install-wrapper.sh; f added apps/pstack-out-of-tree/tests/fixtures/hook.json
   f modified orca/lib/install.py; f modified orca/automations/aerosmith/scripts/state.py
   f modified orca/automations/harvest/scripts/compare.py; f modified orca/automations/hierophant-green/scripts/precheck.py
   f modified orca/automations/harvest/README.md; f modified orca/automations/harvest/config.example.yaml
@@ -157,15 +157,15 @@ $3"
   if [ -n "$missing" ] || [ -n "$extra" ]; then GOT="notice missing [$missing] extra [$extra]"; fi
   report off "held list ($1): $2"
 }
-hold hook "install.sh" "$(f modified overlays/pstack-out-of-tree/scripts/install.sh)"
-hold hook "the agent PreToolUse hook" "$(f modified overlays/pstack-out-of-tree/scripts/agent-hooks/pre-tool-use)"
-hold hook "the claude worktree hook" "$(f modified overlays/pstack-out-of-tree/scripts/claude-hooks/worktree-create)"
-hold hook "a git hook" "$(f added overlays/pstack-out-of-tree/scripts/git-hooks/pre-push)"
-hold hook "a helper the hooks source" "$(f modified overlays/pstack-out-of-tree/scripts/lib/exceptions.sh)"
-hold hook "a recipe gate and its hook registration" "$(f modified overlays/pstack-out-of-tree/recipes/ja-pr/ja-pr-gate.sh; f modified overlays/pstack-out-of-tree/recipes/ja-pr/claude-settings.json)"
-hold hook "the wrapper's hook registrations" "$(f modified overlays/pstack-out-of-tree/wrapper-template/.claude/settings.json; f modified overlays/pstack-out-of-tree/wrapper-template/.opencode/plugins/pstack-out-of-tree.js)"
-hold hook "the wrapper's guardrail shim" "$(f modified overlays/pstack-out-of-tree/wrapper-template/scripts/guardrail-runner.sh)"
-hold hook "a removed hook" "$(f removed overlays/pstack-out-of-tree/scripts/opencode/pre-tool-use.mjs)"
+hold hook "install.sh" "$(f modified apps/pstack-out-of-tree/scripts/install.sh)"
+hold hook "the agent PreToolUse hook" "$(f modified apps/pstack-out-of-tree/scripts/agent-hooks/pre-tool-use)"
+hold hook "the claude worktree hook" "$(f modified apps/pstack-out-of-tree/scripts/claude-hooks/worktree-create)"
+hold hook "a git hook" "$(f added apps/pstack-out-of-tree/scripts/git-hooks/pre-push)"
+hold hook "a helper the hooks source" "$(f modified apps/pstack-out-of-tree/scripts/lib/exceptions.sh)"
+hold hook "a recipe gate and its hook registration" "$(f modified apps/pstack-out-of-tree/recipes/ja-pr/ja-pr-gate.sh; f modified apps/pstack-out-of-tree/recipes/ja-pr/claude-settings.json)"
+hold hook "the wrapper's hook registrations" "$(f modified apps/pstack-out-of-tree/wrapper-template/.claude/settings.json; f modified apps/pstack-out-of-tree/wrapper-template/.opencode/plugins/pstack-out-of-tree.js)"
+hold hook "the wrapper's guardrail shim" "$(f modified apps/pstack-out-of-tree/wrapper-template/scripts/guardrail-runner.sh)"
+hold hook "a removed hook" "$(f removed apps/pstack-out-of-tree/scripts/opencode/pre-tool-use.mjs)"
 hold write "the connector transport" "$(f modified orca/lib/codex_connector/__init__.py)"
 hold write "the shared Notion session" "$(f modified orca/lib/notion_codex.py)"
 hold write "a bot skill" "$(f modified orca/automations/aerosmith/skills/aerosmith/SKILL.md)"
@@ -177,9 +177,9 @@ hold write "crazy-diamond's dispatch" "$(f modified orca/automations/crazy-diamo
 hold write "hierophant-green's Slack post" "$(f modified orca/automations/hierophant-green/scripts/slack_codex.py; f modified orca/automations/hierophant-green/scripts/hierophant.py)"
 hold write "a held file renamed out of the list" "$(f renamed orca/lib/notion_free.py orca/lib/notion_codex.py)" orca/lib/notion_codex.py
 hold write "a free file renamed into the list" "$(f renamed orca/lib/notion_codex.py orca/lib/other.py)" orca/lib/notion_codex.py
-hold deploy "the relay's code" "$(f modified services/bot-network/src/relay.ts)"
-hold deploy "the relay's packages and README" "$(f modified services/bot-network/package-lock.json; f modified services/bot-network/README.md)"
-hold deploy "a file moved out of the relay" "$(f renamed dev/relay.ts services/bot-network/src/relay.ts)" services/bot-network/src/relay.ts
+hold deploy "the relay's code" "$(f modified apps/bot-network/src/relay.ts)"
+hold deploy "the relay's packages and README" "$(f modified apps/bot-network/package-lock.json; f modified apps/bot-network/README.md)"
+hold deploy "a file moved out of the relay" "$(f renamed dev/relay.ts apps/bot-network/src/relay.ts)" apps/bot-network/src/relay.ts
 hold deploy "the workflow that deploys the relay" "$(f modified .github/workflows/deploy-bot-network.yml)"
 hold github "a workflow" "$(f modified .github/workflows/check.yml)"
 hold github "the ruleset" "$(f modified .github/rulesets/main.json)"
@@ -224,13 +224,13 @@ AUTO=1 AUTHOR=someone expect off "an author who is neither the owner nor Dependa
 AUTO=1 AUTHOR=o-impostor expect off "an author whose name only starts like the owner's" "$README"
 WORKFLOW="$(f modified .github/workflows/check.yml)"
 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch expect on "Dependabot: a patch update" "$WORKFLOW"
-AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-minor expect on "Dependabot: a minor update" "$(f modified vscode-extensions/orca-build/package.json)"
+AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-minor expect on "Dependabot: a minor update" "$(f modified apps/vscode-extension-review-desk/package.json)"
 AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-major expect off "Dependabot: a major update" "$WORKFLOW"
 AUTO=1 AUTHOR='dependabot[bot]' expect off "Dependabot: an update fetch-metadata could not verify" "$WORKFLOW"
 AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch OTHER_COMMITS=def456 expect off "Dependabot: a later commit by someone else" "$WORKFLOW"
 AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE=version-update:semver-patch OPTED_OUT=true expect off "Dependabot: the no-auto-merge label" "$WORKFLOW"
 # A merge deploys the relay, so its updates wait for the owner at any size.
-RELAY_LOCK="$(f modified services/bot-network/package-lock.json)"
+RELAY_LOCK="$(f modified apps/bot-network/package-lock.json)"
 for size in patch minor; do
   AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE="version-update:semver-$size" expect off "Dependabot: a $size update of the relay" "$RELAY_LOCK"
   AUTO=1 AUTHOR='dependabot[bot]' UPDATE_TYPE="version-update:semver-$size" expect off "Dependabot: a $size update of an action that the deploy workflow uses" "$WORKFLOW
@@ -251,7 +251,7 @@ API_DOWN=1 AUTO=1 expect refused "no pull request from GitHub: the run fails bef
 fresh "$README"
 run_cmd "$GATE"
 report on "a later push: the first event turns Auto-merge on"
-printf '%s\n' "$(f modified overlays/pstack-out-of-tree/scripts/install.sh)" >> "$FAKE/files"
+printf '%s\n' "$(f modified apps/pstack-out-of-tree/scripts/install.sh)" >> "$FAKE/files"
 run_cmd "$GATE"
 report off "a later push: adding install.sh turns Auto-merge off"
 if [ ! -f "$FAKE/auto" ] && [ ! -f "$FAKE/labeled" ]; then

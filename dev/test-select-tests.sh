@@ -42,18 +42,18 @@ for t in dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/tes
   orca/automations/bot-a/tests/test-bot-a.sh \
   orca/automations/bot-b/tests/test-bot-b.sh \
   orca/plugins/panel/tests/test-panel.sh \
-  overlays/pstack-out-of-tree/tests/test-framework.sh \
+  apps/pstack-out-of-tree/tests/test-framework.sh \
   plugins/mstack/tests/test-add-formal-verification-oracle.sh \
   plugins/mstack/tests/test-mstack.sh \
-  services/bot-network/tests/test-bot-network.sh; do
+  apps/bot-network/tests/test-bot-network.sh; do
   mkdir -p "$REPO/$(dirname "$t")"
   printf '#!/usr/bin/env bash\n' > "$REPO/$t"
   chmod +x "$REPO/$t"
 done
-ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh orca/plugins/panel/tests/test-panel.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh services/bot-network/tests/test-bot-network.sh"
-MAC_ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh services/bot-network/tests/test-bot-network.sh"
+ALL="dev/check-repo.sh apps/bot-network/tests/test-bot-network.sh apps/pstack-out-of-tree/tests/test-framework.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/bot-b/tests/test-bot-b.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh orca/plugins/panel/tests/test-panel.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
+MAC_ALL="dev/check-repo.sh apps/bot-network/tests/test-bot-network.sh apps/pstack-out-of-tree/tests/test-framework.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
 # workerd, which the relay's tests start, does not run in the container.
-BASH32_ALL="dev/check-repo.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh overlays/pstack-out-of-tree/tests/test-framework.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
+BASH32_ALL="dev/check-repo.sh apps/pstack-out-of-tree/tests/test-framework.sh dev/test-auto-merge.sh dev/test-check-repo.sh dev/test-marketplace.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
 # A shell script known only by its shebang, outside orca/.
 mkdir -p "$REPO/.agents/skills/s"
 printf '#!/bin/sh\necho run\n' > "$REPO/.agents/skills/s/run"
@@ -127,7 +127,7 @@ ORCA="dev/check-repo.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automati
 # Every test under orca/, and the two that check that orca/ files exist.
 ORCA_GONE="dev/check-repo.sh dev/test-auto-merge.sh ${ORCA#* } plugins/mstack/tests/test-add-formal-verification-oracle.sh"
 MSTACK="dev/check-repo.sh dev/test-marketplace.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh"
-FRAMEWORK="dev/check-repo.sh overlays/pstack-out-of-tree/tests/test-framework.sh"
+FRAMEWORK="dev/check-repo.sh apps/pstack-out-of-tree/tests/test-framework.sh"
 
 changed "one bot: its tests and those that check every bot, ubuntu only" "$BOT_A" "" \
   orca/automations/bot-a/scripts/run.py orca/automations/bot-a/README.md
@@ -190,16 +190,16 @@ changed "plugins/mstack code: its tests and the marketplace test, ubuntu and Bas
 changed "plugins/mstack Markdown: its tests and the marketplace test, ubuntu only" "$MSTACK" "" \
   plugins/mstack/skills/capture/SKILL.md
 changed "the framework: its tests, ubuntu and Bash 3.2" "$FRAMEWORK" "$FRAMEWORK" \
-  overlays/pstack-out-of-tree/scripts/install.sh
-changed "framework Markdown: its tests, ubuntu only" "$FRAMEWORK" "" overlays/pstack-out-of-tree/playbooks/wrapper-pr.md
+  apps/pstack-out-of-tree/scripts/install.sh
+changed "framework Markdown: its tests, ubuntu only" "$FRAMEWORK" "" apps/pstack-out-of-tree/playbooks/wrapper-pr.md
 changed "orca-build: dev/check-repo.sh, ubuntu only" dev/check-repo.sh "" \
-  vscode-extensions/orca-build/src/extension.ts
+  apps/vscode-extension-review-desk/src/extension.ts
 # The relay's tests and dev/check-repo.sh cost more than one shard's budget.
 UBUNTU_SHARDS=2
-changed "the relay: its tests, ubuntu only" "dev/check-repo.sh services/bot-network/tests/test-bot-network.sh" "" \
-  services/bot-network/src/index.ts
+changed "the relay: its tests, ubuntu only" "dev/check-repo.sh apps/bot-network/tests/test-bot-network.sh" "" \
+  apps/bot-network/src/index.ts
 changed "the relay's shell script: its tests, and only dev/check-repo.sh under Bash 3.2" \
-  "dev/check-repo.sh services/bot-network/tests/test-bot-network.sh" dev/check-repo.sh services/bot-network/tests/test-bot-network.sh
+  "dev/check-repo.sh apps/bot-network/tests/test-bot-network.sh" dev/check-repo.sh apps/bot-network/tests/test-bot-network.sh
 unset UBUNTU_SHARDS
 changed "orca/ and plugins/mstack together: both sets, and Bash 3.2 without orca/'s" \
   "dev/check-repo.sh dev/test-marketplace.sh orca/automations/bot-a/tests/test-bot-a.sh orca/automations/tests/test-owner-contact.sh orca/lib/tests/test-lib.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh plugins/mstack/tests/test-mstack.sh" \
@@ -232,7 +232,7 @@ changed "a shell script known by its shebang: Bash 3.2 too" \
   "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" \
   "dev/check-repo.sh plugins/mstack/tests/test-add-formal-verification-oracle.sh" .agents/skills/s/run
 UBUNTU_SHARDS=7 BASH32_SHARDS=3 MACOS_SHARDS=2
-for path in dev/run-all.sh .github/workflows/check.yml vscode-extensions/other/a newfolder/a; do
+for path in dev/run-all.sh .github/workflows/check.yml apps/other/a newfolder/a; do
   changed "$path: everything, and Bash 3.2 without orca/'s and the relay's tests" "$ALL" "$BASH32_ALL" orca/lib/lone.py "$path"
 done
 

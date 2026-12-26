@@ -1,6 +1,6 @@
 ------------------------- MODULE BotNetworkDelivery -------------------------
 (***************************************************************************)
-(* How services/bot-network delivers requests, replies, and notices.       *)
+(* How apps/bot-network delivers requests, replies, and notices.       *)
 (* Each action names the function in src/ that it copies.                  *)
 (*                                                                         *)
 (* The Durable Object runs each call and each sweep in one synchronous     *)

@@ -1,11 +1,11 @@
 ---
 name: bot-network-delivery
-description: bot-network の中継が、依頼を黙って消さないか、1つの依頼に返事を2つ付けないか、期限切れと返事を両方成立させないかを TLA+ のモデルと TLC で確かめる。services/bot-network/src/ の ledger.ts、registry.ts、relay.ts、wake.ts で、送信・受け取り・返事・期限・起こし直しを変えたときに使う。
+description: bot-network の中継が、依頼を黙って消さないか、1つの依頼に返事を2つ付けないか、期限切れと返事を両方成立させないかを TLA+ のモデルと TLC で確かめる。apps/bot-network/src/ の ledger.ts、registry.ts、relay.ts、wake.ts で、送信・受け取り・返事・期限・起こし直しを変えたときに使う。
 ---
 
 # bot-network delivery
 
-`BotNetworkDelivery.tla` models two bots, their requests, the replies and notices, the wake of each bot, and a small clock. Each action names the function in `services/bot-network/src/` that it copies.
+`BotNetworkDelivery.tla` models two bots, their requests, the replies and notices, the wake of each bot, and a small clock. Each action names the function in `apps/bot-network/src/` that it copies.
 
 ## Run
 

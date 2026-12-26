@@ -1,0 +1,424 @@
+{
+  "name": "orca-build",
+  "displayName": "Orca Build",
+  "description": "自分の開いている PR を VS Code のサイドバーに並べ、その PR のブランチの worktree を開く",
+  "version": "0.1.0",
+  "publisher": "kousaku-maron",
+  "icon": "resources/icon.png",
+  "private": true,
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kousaku-maron/dark-factory.git",
+    "directory": "apps/vscode-extension-review-desk"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true,
+      "description": "サイドバーはワークスペースの中身を読まず、実行するのはマシン単位の設定で決まる orca と、git・gh だけなので、制限モードでも動かす。差分の比較先（ステータスバー）は、リポジトリの設定で git がコマンドを実行しうるので、信頼したフォルダでだけ動く。"
+    },
+    "virtualWorkspaces": false
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "orcaBuild",
+          "title": "Orca Build",
+          "icon": "resources/orca-707b3002.svg"
+        }
+      ]
+    },
+    "views": {
+      "orcaBuild": [
+        {
+          "type": "webview",
+          "id": "orcaBuild.pullRequests",
+          "name": "Pull Requests",
+          "icon": "resources/orca-707b3002.svg"
+        }
+      ],
+      "explorer": [
+        {
+          "type": "webview",
+          "id": "orcaBuild.changes",
+          "name": "Orca Build",
+          "contextualTitle": "Orca Build"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "orcaBuild.refresh",
+        "title": "Refresh",
+        "category": "Orca Build",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "orcaBuild.openWorktreeInNewWindow",
+        "title": "Open in New Window",
+        "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.openWorktreeInSameWindow",
+        "title": "Open in This Window",
+        "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.addWorktreeToWorkspace",
+        "title": "Add Folder to Workspace",
+        "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.openPullRequest",
+        "title": "Open Pull Request in Browser",
+        "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.diffBase.pick",
+        "title": "Compare Changes Against...",
+        "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.diffBase.fetch",
+        "title": "Fetch to Update the Diff Base",
+        "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.viewed.mark",
+        "title": "Mark as Viewed (Orca Build)",
+        "icon": {
+          "light": "resources/viewed-off-light-846afdc8.svg",
+          "dark": "resources/viewed-off-dark-ae3a6fff.svg"
+        }
+      },
+      {
+        "command": "orcaBuild.viewed.unmark",
+        "title": "Mark as Unviewed (Orca Build)",
+        "icon": {
+          "light": "resources/viewed-on-light-048d191a.svg",
+          "dark": "resources/viewed-on-dark-1e843b8b.svg"
+        }
+      },
+      {
+        "command": "orcaBuild.comments.create",
+        "title": "Add Comment"
+      },
+      {
+        "command": "orcaBuild.comments.cancelCreate",
+        "title": "Cancel"
+      },
+      {
+        "command": "orcaBuild.comments.edit",
+        "title": "Edit Comment",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "orcaBuild.comments.delete",
+        "title": "Delete Comment",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "orcaBuild.comments.save",
+        "title": "Save"
+      },
+      {
+        "command": "orcaBuild.comments.cancelEdit",
+        "title": "Cancel"
+      },
+      {
+        "command": "orcaBuild.comments.copyAll",
+        "title": "Copy All Comments for AI",
+        "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.comments.copyCurrent",
+        "title": "Copy All Comments for AI (Excluding Outdated)",
+        "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.comments.deleteOutdated",
+        "title": "Delete Outdated Comments",
+        "category": "Orca Build"
+      },
+      {
+        "command": "orcaBuild.comments.deleteAll",
+        "title": "Delete All Comments",
+        "category": "Orca Build"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "orcaBuild.refresh",
+          "when": "view == orcaBuild.pullRequests",
+          "group": "navigation"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "orcaBuild.viewed.mark",
+          "when": "!explorerResourceIsFolder && resourcePath in orcaBuild.viewed.changed && resourcePath not in orcaBuild.viewed.viewed",
+          "group": "3_compare@10"
+        },
+        {
+          "command": "orcaBuild.viewed.unmark",
+          "when": "!explorerResourceIsFolder && resourcePath in orcaBuild.viewed.viewed",
+          "group": "3_compare@10"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "orcaBuild.viewed.mark",
+          "when": "resourcePath in orcaBuild.viewed.changed && resourcePath not in orcaBuild.viewed.viewed",
+          "group": "navigation"
+        },
+        {
+          "command": "orcaBuild.viewed.unmark",
+          "when": "resourcePath in orcaBuild.viewed.viewed",
+          "group": "navigation"
+        },
+        {
+          "submenu": "orcaBuild.comments.menu",
+          "when": "resourceScheme == file && orcaBuild.comments.enabled",
+          "group": "navigation"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "command": "orcaBuild.viewed.mark",
+          "when": "scmProvider == orcaBuild.diffBase && scmResourceState == unviewed",
+          "group": "inline"
+        },
+        {
+          "command": "orcaBuild.viewed.unmark",
+          "when": "scmProvider == orcaBuild.diffBase && scmResourceState == viewed",
+          "group": "inline"
+        },
+        {
+          "command": "orcaBuild.viewed.mark",
+          "when": "scmProvider == orcaBuild.diffBase && scmResourceState == unviewed",
+          "group": "viewed"
+        },
+        {
+          "command": "orcaBuild.viewed.unmark",
+          "when": "scmProvider == orcaBuild.diffBase && scmResourceState == viewed",
+          "group": "viewed"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "orcaBuild.openWorktreeInNewWindow",
+          "when": "false"
+        },
+        {
+          "command": "orcaBuild.openWorktreeInSameWindow",
+          "when": "false"
+        },
+        {
+          "command": "orcaBuild.addWorktreeToWorkspace",
+          "when": "false"
+        },
+        {
+          "command": "orcaBuild.openPullRequest",
+          "when": "false"
+        },
+        {
+          "command": "orcaBuild.viewed.mark",
+          "when": "resourcePath in orcaBuild.viewed.changed && resourcePath not in orcaBuild.viewed.viewed"
+        },
+        {
+          "command": "orcaBuild.viewed.unmark",
+          "when": "resourcePath in orcaBuild.viewed.viewed"
+        },
+        {
+          "command": "orcaBuild.comments.create",
+          "when": "false"
+        },
+        {
+          "command": "orcaBuild.comments.cancelCreate",
+          "when": "false"
+        },
+        {
+          "command": "orcaBuild.comments.edit",
+          "when": "false"
+        },
+        {
+          "command": "orcaBuild.comments.delete",
+          "when": "false"
+        },
+        {
+          "command": "orcaBuild.comments.save",
+          "when": "false"
+        },
+        {
+          "command": "orcaBuild.comments.cancelEdit",
+          "when": "false"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "orcaBuild.openWorktreeInSameWindow",
+          "when": "webviewId == 'orcaBuild.pullRequests' && webviewSection == 'pr'",
+          "group": "open@1"
+        },
+        {
+          "command": "orcaBuild.openWorktreeInNewWindow",
+          "when": "webviewId == 'orcaBuild.pullRequests' && webviewSection == 'pr'",
+          "group": "open@2"
+        },
+        {
+          "command": "orcaBuild.addWorktreeToWorkspace",
+          "when": "webviewId == 'orcaBuild.pullRequests' && webviewSection == 'pr'",
+          "group": "open@3"
+        },
+        {
+          "command": "orcaBuild.openPullRequest",
+          "when": "webviewId == 'orcaBuild.pullRequests' && webviewSection == 'pr'",
+          "group": "pr@1"
+        }
+      ],
+      "orcaBuild.comments.menu": [
+        {
+          "command": "orcaBuild.comments.copyAll",
+          "group": "1_copy@1"
+        },
+        {
+          "command": "orcaBuild.comments.copyCurrent",
+          "group": "1_copy@2"
+        },
+        {
+          "command": "orcaBuild.comments.deleteOutdated",
+          "group": "2_delete@1"
+        },
+        {
+          "command": "orcaBuild.comments.deleteAll",
+          "group": "2_delete@2"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "orcaBuild.comments.create",
+          "when": "commentController == orcaBuild.comments && commentThreadIsEmpty",
+          "group": "inline@1"
+        },
+        {
+          "command": "orcaBuild.comments.cancelCreate",
+          "when": "commentController == orcaBuild.comments && commentThreadIsEmpty",
+          "group": "inline@2"
+        }
+      ],
+      "comments/comment/title": [
+        {
+          "command": "orcaBuild.comments.edit",
+          "when": "commentController == orcaBuild.comments",
+          "group": "inline@1"
+        },
+        {
+          "command": "orcaBuild.comments.delete",
+          "when": "commentController == orcaBuild.comments",
+          "group": "inline@2"
+        }
+      ],
+      "comments/comment/context": [
+        {
+          "command": "orcaBuild.comments.save",
+          "when": "commentController == orcaBuild.comments",
+          "group": "inline@1"
+        },
+        {
+          "command": "orcaBuild.comments.cancelEdit",
+          "when": "commentController == orcaBuild.comments",
+          "group": "inline@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Orca Build",
+      "properties": {
+        "orcaBuild.orcaPath": {
+          "type": "string",
+          "default": "orca",
+          "markdownDescription": "`orca` コマンドの場所。PATH に無いときは絶対パス（例: `~/.config/orca/cli/bin/orca`）を指定する。",
+          "scope": "machine"
+        },
+        "orcaBuild.wrappedRepos": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "string"
+          },
+          "scope": "machine",
+          "markdownDescription": "pstack のラッパーのように、Orca のリポジトリの中に本体のチェックアウトがあるときの対応表。キーは Orca のリポジトリのパス、値は本体のフォルダ（絶対パスか、リポジトリからの相対パス）。本体の `git worktree list` の worktree の PR も一覧に出す。リポジトリの根元に `.pstack-wrapper`（`target_repo=<名前>`）があれば書かなくてよい。例: `{ \"~/workspace/foo-wrapped\": \"foo\" }`"
+        },
+        "orcaBuild.refreshIntervalSeconds": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0,
+          "markdownDescription": "ビューが見えている間、何秒ごとに Orca を読み直すか。`0` で自動更新しない。GitHub の PR は 5 分ごと（新しい worktree やブランチはすぐ）に読み直す。"
+        },
+        "orcaBuild.openIn": {
+          "type": "string",
+          "enum": [
+            "sameWindow",
+            "newWindow"
+          ],
+          "enumDescriptions": [
+            "今のウィンドウでフォルダを開き直す",
+            "新しいウィンドウで開く"
+          ],
+          "default": "sameWindow",
+          "markdownDescription": "PR をクリックしたときに worktree をどのウィンドウで開くか。右クリックからはもう一方も選べる。"
+        }
+      }
+    },
+    "submenus": [
+      {
+        "id": "orcaBuild.comments.menu",
+        "label": "Comments for AI (Orca Build)",
+        "icon": {
+          "light": "resources/comment-light-f115869c.svg",
+          "dark": "resources/comment-dark-3ccf74dd.svg"
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p src/webview && tsc --noEmit -p test/integration",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:integration": "npm run build && tsc -p test/integration && node out/test/integration/runTest.js",
+    "package": "vsce package --no-dependencies --skip-license --baseContentUrl https://github.com/kousaku-maron/dark-factory/blob/HEAD/apps/vscode-extension-review-desk --out orca-build.vsix",
+    "vscode:prepublish": "node scripts/build.mjs --production"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.20.8",
+    "@types/vscode": "~1.90.0",
+    "@vscode/codicons": "^0.0.46-24",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.17.0",
+    "mocha": "^12.0.3",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  }
+}
