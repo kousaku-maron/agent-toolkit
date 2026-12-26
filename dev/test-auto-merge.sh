@@ -172,6 +172,7 @@ hold write "a bot skill" "$(f modified orca/automations/aerosmith/skills/aerosmi
 hold write "a new bot's skill" "$(f added orca/automations/new-bot/skills/new-bot/SKILL.md)"
 hold write "a tests/ folder inside a skill" "$(f added orca/automations/harvest/skills/harvest/tests/run.sh)"
 hold write "aerosmith's Notion adapter" "$(f modified orca/automations/aerosmith/scripts/notion_codex_adapter.py)"
+hold write "aerosmith's PR comments" "$(f modified orca/automations/aerosmith/scripts/pr_links.py)"
 hold write "harvest's Notion adapter and the code that decides its writes" "$(f modified orca/automations/harvest/scripts/notion_adapter.py; f modified orca/automations/harvest/scripts/precheck.py; f modified orca/automations/harvest/scripts/ledger.py)"
 hold write "crazy-diamond's dispatch" "$(f modified orca/automations/crazy-diamond/scripts/state.py; f modified orca/automations/crazy-diamond/scripts/automation-precheck.sh)"
 hold write "hierophant-green's Slack post" "$(f modified orca/automations/hierophant-green/scripts/slack_codex.py; f modified orca/automations/hierophant-green/scripts/hierophant.py)"

@@ -123,13 +123,23 @@ class BotHome(unittest.TestCase):
             json.dump(fx, f)
 
     def write_gh(self, fx):
-        self.gh = fx
         with open(self.gh_fixture, "w") as f:
             json.dump(fx, f)
 
-    def set_pr(self, url, state="OPEN", draft=True, review=""):
-        prs = dict(self.gh.get("prs", {}), **{url: {"state": state, "isDraft": draft, "reviewDecision": review}})
+    @property
+    def gh(self):
+        """The fixture as it is on disk: the fake writes comments and edited descriptions to it."""
+        with open(self.gh_fixture) as f:
+            return json.load(f)
+
+    def edit_pr(self, url, **changes):
+        """Changes the PR's entry in the fake gh, or adds one."""
+        prs = self.gh.get("prs", {})
+        prs[url] = dict(prs.get(url, {}), **changes)
         self.write_gh(dict(self.gh, prs=prs))
+
+    def set_pr(self, url, state="OPEN", draft=True, review=""):
+        self.edit_pr(url, state=state, isDraft=draft, reviewDecision=review)
 
     def edit_rows(self, **changes):
         """Edits rows as a person would in Notion; the fixture on disk wins, since the fake writes appends to it."""
@@ -143,13 +153,16 @@ class BotHome(unittest.TestCase):
         with open(self.fixture) as f:
             return next(r for r in json.load(f)["rows"] if r["id"] == rid)
 
+    def env(self):
+        return dict(os.environ, CODEX_BIN=FAKE, FAKE_CODEX_FIXTURE=self.fixture, FAKE_CODEX_LOG=self.log,
+                    FAKE_GH_FIXTURE=self.gh_fixture, FAKE_GH_LOG=self.gh_log,
+                    PATH=self.bin + os.pathsep + os.environ.get("PATH", ""))
+
     def run_script(self, name, *args, stdin=""):
-        env = dict(os.environ, CODEX_BIN=FAKE, FAKE_CODEX_FIXTURE=self.fixture, FAKE_CODEX_LOG=self.log,
-                   FAKE_GH_FIXTURE=self.gh_fixture, FAKE_GH_LOG=self.gh_log,
-                   PATH=self.bin + os.pathsep + os.environ.get("PATH", ""))
         cmd = ([os.path.join(SCRIPTS, name)] if name.endswith(".sh")
                else [sys.executable, os.path.join(SCRIPTS, name), "--home", self.home])
-        return subprocess.run(cmd + list(args), input=stdin, capture_output=True, text=True, env=env, timeout=120)
+        return subprocess.run(cmd + list(args), input=stdin, capture_output=True, text=True, env=self.env(),
+                              timeout=120)
 
     def precheck(self):
         return self.run_script("precheck.py")
@@ -202,11 +215,25 @@ class BotHome(unittest.TestCase):
         self.ok("started", b["bundle"], "--item", str(item), "--dispatch", f"dispatch-{b['bundle']}")
         return b
 
-    def report(self, bundle, **report):
+    def done(self, bundle, **report):
+        """`done` with the report, whatever the PR's description says."""
         path = os.path.join(self.home, f"report-{bundle}.json")
         with open(path, "w") as f:
             json.dump(report, f)
-        return self.ok("done", bundle, "--report", path)
+        return self.run_script("state.py", "done", bundle, "--report", path)
+
+    def close_in(self, url, *tids):
+        """Adds a `Closes` line per issue task to the PR's description, as a worker does."""
+        old = self.gh.get("prs", {}).get(url, {}).get("body", "")
+        self.edit_pr(url, body=old + "".join(f"\nCloses {tid}\n" for tid in tids if not tid.endswith("#body")))
+
+    def report(self, bundle, **report):
+        """`done` for a worker that closed every issue it handled in the PR's description."""
+        if report.get("pr"):
+            self.close_in(report["pr"], *report.get("handled", []))
+        r = self.done(bundle, **report)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads(r.stdout)
 
     def calls(self, tool):
         if not os.path.exists(self.log):
@@ -549,10 +576,8 @@ class Goals(BotHome):
         self.agent_run()
 
     def target_pr(self, n, state="OPEN", draft=True, review="", author="owner", base="main", head=None):
-        prs = dict(self.gh.get("prs", {}), **{pr(n): {"state": state, "isDraft": draft, "reviewDecision": review,
-                                                       "author": author, "baseRefName": base,
-                                                       "headRefName": head or f"feature/{n}"}})
-        self.write_gh(dict(self.gh, prs=prs))
+        self.edit_pr(pr(n), state=state, isDraft=draft, reviewDecision=review, author=author, baseRefName=base,
+                     headRefName=head or f"feature/{n}")
 
     def add_issues(self, ticket, *ns, edited="2026-12-02T00:00:00.000Z"):
         self.edit_rows(**{ticket: {"body": " ".join(issue(n) for n in ns), "edited": edited}})
@@ -1086,6 +1111,12 @@ class Stops(BotHome):
         cfg["ask"] = {"feature_request": {"mode": "skip"}}
         self.write_config(cfg)
         self.assert_stop(10, "config", "ask: unknown key")
+
+    def test_post_fix_comments_is_true_or_false(self):
+        self.write_config(dict(base_config(), post_fix_comments="yes"))
+        r = self.precheck()
+        self.assertEqual(r.returncode, 10)
+        self.assertIn("post_fix_comments: must be true or false, not yes", r.stdout)
 
     def test_broken_yaml_names_the_line(self):
         with open(os.path.join(self.home, "config", "automations", "aerosmith.yaml"), "a") as f:

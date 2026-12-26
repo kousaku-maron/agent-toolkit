@@ -37,6 +37,8 @@ merge:                          # A task whose goal's bundle runs or has an open
   review: "ask"                 # ask: ask the owner on the ticket's item whether to put it in that PR or a new one
   approved: "ask"
 
+post_fix_comments: false        # true: when a bundle adds to a PR that was already open, comment on it once per issue with a link to the lines that fix it
+
 # Labels for tasks and what each does. Omit this to get the four below as defaults. Write it to use only the labels you write.
 # description is what Jev and the agent read to pick a label. action is one of:
 #   fix:     open the task for a bundle; a worker reproduces twice with /capture, fixes, confirms, and puts it in the PR

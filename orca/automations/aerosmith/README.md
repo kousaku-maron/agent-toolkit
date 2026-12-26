@@ -12,6 +12,7 @@ Like the stand Aerosmith, whose carbon dioxide radar finds its targets, it finds
 - The Automation's agent wakes only when there is work to do. It follows `skills/aerosmith/SKILL.md`: it gives each task one label ([Labels](#labels)) and a goal, the PR that caused it ([Goals](#goals)), puts the open tasks of one goal in a bundle, and has a worker settle the bundle in one PR, reproducing, fixing, and recording before and after as each task's label says.
 - At most `max_parallel_workers` bundle workers (default 2) run at once. Each worker's `/capture` starts a browser, so the limit keeps the machine responsive. Bundles over the limit wait as queued and start oldest first when a worker frees up.
 - A worker opens one draft PR for each bundle. When it adds to an open PR, it puts commits on that PR's branch and adds to its description. It never merges or force-pushes, and it never changes a ticket's status.
+- The PR's description closes (`Closes #N`) every issue the PR fixes completely, so the issue closes when the PR lands on the default branch. When a worker reports, `state.py done` checks this on GitHub, and the agent adds a line that is missing.
 - An Orca item is created only for a ticket whose bundle starts, for a ticket with a question for you, and for a precheck stop. It asks, for example, when it cannot tell a task's goal, when the goal PR closed without merging, and before it adds to an open PR that someone else wrote or that the config says to ask about. The agent never asks the owner how to classify a task.
 - For each bundle a worker settles, the agent adds one heading at the end of the body of each of its tickets that names the bundle's tasks, with before-and-after images or videos and the PR link. It never changes the original body.
 
@@ -100,7 +101,7 @@ Put the API key in `jev.api_key_file` (default `~/.config/typesafe/api-key`). If
 
 - Python 3 (standard library only)
 - Codex CLI, logged in under the `CODEX_HOME` the bot uses, with Notion connected.
-- The Orca CLI (`orca`) and the GitHub CLI (`gh`), logged in as you. The precheck reads issues, their comments and timelines, PRs, and branches with `gh`, and treats a PR whose author is the `gh` user as yours.
+- The Orca CLI (`orca`) and the GitHub CLI (`gh`), logged in as you. The precheck reads issues, their comments and timelines, PRs, and branches with `gh`, and treats a PR whose author is the `gh` user as yours. The workers push, open PRs, and edit their descriptions as you, and with `post_fix_comments` on, `state.py done` comments on PRs as you.
 - A "Last edited time" property (type `last_edited_time`) on the ticket database. It may stay hidden in every view. Without it the precheck stops with exit code 16, and the agent asks you once to add it.
 
 ## Install
@@ -167,6 +168,7 @@ When it stops with 10 or above, the reason stays in `state/aerosmith/stop.json`.
 | Setting | Default | Meaning |
 |---|---|---|
 | `merge.draft`, `merge.review`, `merge.approved` | `auto`, `ask`, `ask` | Whether a new task joins the goal's open bundle, or the open goal PR, by itself (`auto`) or after you answer (`ask`), by its PR's state ([Adding to an open PR](#adding-to-an-open-pr)) |
+| `post_fix_comments` | `false` | When a bundle adds to a PR that was already open, comment on it once per issue it fixes, with a link to the lines that fix it and the reason. The run that opens a PR posts none |
 | `max_parallel_workers` | 2 | How many bundle workers run at once. While the limit is reached, bundles wait as queued and start oldest first on the next run after a worker finishes. `workers` in `pending.json` shows how many are running, how many are waiting, and how many can start now |
 | `notion.url_properties` | none | Properties whose values are read for issue URLs, besides the body |
 | `notion.include` | none | A list of values per property name. Picks up only tickets that have one of the listed values in every property given |
