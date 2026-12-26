@@ -1,6 +1,6 @@
 name: Deploy bot-network
 
-# Deploys the relay (services/bot-network/) to Cloudflare when a change to it, or
+# Deploys the relay (apps/bot-network/) to Cloudflare when a change to it, or
 # to this file, reaches main. "Set it up" in its README says what the owner does
 # once before that. auto-merge-gate.sh holds every such change for the owner, and
 # an Auto-merge would start no push workflow anyway.
@@ -12,7 +12,7 @@ on:
   push:
     branches: [main]
     paths:
-      - services/bot-network/**
+      - apps/bot-network/**
       - .github/workflows/deploy-bot-network.yml
   workflow_dispatch:
 
@@ -46,7 +46,7 @@ jobs:
           node-version: 22
           package-manager-cache: false
       # Installs with npm ci --ignore-scripts, checks the types, and runs the tests.
-      - run: ./services/bot-network/tests/test-bot-network.sh
+      - run: ./apps/bot-network/tests/test-bot-network.sh
 
   deploy:
     name: Deploy bot-network
@@ -59,7 +59,7 @@ jobs:
       contents: read # to check out the code
     defaults:
       run:
-        working-directory: services/bot-network
+        working-directory: apps/bot-network
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -1,13 +1,13 @@
 # How to capture this app
 
-This repository has one app with a screen: the VS Code extension in `vscode-extensions/orca-build/`. It is captured in VS Code for the Web, with made-up Orca and GitHub data.
+This repository has one app with a screen: the VS Code extension in `apps/vscode-extension-review-desk/`. It is captured in VS Code for the Web, with made-up Orca and GitHub data.
 
 ## Startup
 
 - Build the extension and download the test VS Code once:
 
   ```bash
-  cd vscode-extensions/orca-build
+  cd apps/vscode-extension-review-desk
   npm ci && npm run build
   xvfb-run -a npm run test:integration   # downloads .vscode-test/, needed once
   ```

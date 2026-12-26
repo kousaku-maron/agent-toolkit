@@ -1,5 +1,5 @@
 // The orca-build sidebar lists my open PRs that have a local worktree, and clicking one opens that worktree.
-// Start the app with vscode-extensions/orca-build/scripts/serve-web-demo.mjs (see .agents/capture.md).
+// Start the app with apps/vscode-extension-review-desk/scripts/serve-web-demo.mjs (see .agents/capture.md).
 const webview = (page) => page.frameLocator("iframe.webview.ready").frameLocator("#active-frame")
 
 export default {

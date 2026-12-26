@@ -56,7 +56,7 @@ STANDINS="dev/check-repo.sh
 dev/test-check-repo.sh
 dev/test-a.sh
 orca/automations/aerosmith/tests/test-aerosmith.sh
-overlays/pstack-out-of-tree/tests/test-pre-tool-use.sh
+apps/pstack-out-of-tree/tests/test-pre-tool-use.sh
 orca/automations/harvest/tests/test-harvest.sh
 some/component/tests/test-b.sh"
 for t in $STANDINS; do
@@ -106,7 +106,7 @@ for cpus in 1 3; do
   check "--parallel on $cpus CPUs runs one entry point at a time" 1 "$(sort -n "$PEAK" | tail -n 1)"
   check "--parallel on $cpus CPUs runs the costliest first" "orca/automations/harvest/tests/test-harvest.sh
 dev/test-check-repo.sh
-overlays/pstack-out-of-tree/tests/test-pre-tool-use.sh
+apps/pstack-out-of-tree/tests/test-pre-tool-use.sh
 orca/automations/aerosmith/tests/test-aerosmith.sh
 dev/check-repo.sh
 dev/test-a.sh

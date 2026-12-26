@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Development-only static checks that enforce the AGENTS.md Non-Negotiables
-# for this repository. Lives in dev/, not overlays/pstack-out-of-tree/scripts/, which
+# for this repository. Lives in dev/, not apps/pstack-out-of-tree/scripts/, which
 # installed machines and wrappers run through ~/.config/pstack-out-of-tree.
 # Reads files only: it never runs install.sh or init-wrapper.sh and never
 # touches $HOME. Run it locally and in CI with the same command:
@@ -95,24 +95,24 @@ for f in "${FILES[@]}"; do
   if is_shell_file "$f"; then SHELL_FILES+=("$f"); fi
 done
 
-# Rule 1: this repository never links or copies overlays/pstack-out-of-tree/playbooks/
+# Rule 1: this repository never links or copies apps/pstack-out-of-tree/playbooks/
 # into its own .agents/playbooks/.
-RULE1_FIX="Delete it: overlays/pstack-out-of-tree/playbooks/wrapper-*.md are templates for wrapped repositories, and loading them here makes pstack require ./.pstack-wrapper (AGENTS.md rule 1)."
+RULE1_FIX="Delete it: apps/pstack-out-of-tree/playbooks/wrapper-*.md are templates for wrapped repositories, and loading them here makes pstack require ./.pstack-wrapper (AGENTS.md rule 1)."
 if [[ -L .agents/playbooks ]]; then
   fail ".agents/playbooks is a symlink. $RULE1_FIX"
 elif [[ -d .agents/playbooks ]]; then
   for e in .agents/playbooks/* .agents/playbooks/.[!.]*; do
     [[ -e "$e" || -L "$e" ]] || continue
     if [[ -L "$e" && "$(readlink "$e")" == *playbooks/* ]]; then
-      fail "$e links into overlays/pstack-out-of-tree/playbooks/. $RULE1_FIX"
-    elif [[ -f "overlays/pstack-out-of-tree/playbooks/${e##*/}" ]]; then
-      fail "$e copies overlays/pstack-out-of-tree/playbooks/${e##*/}. $RULE1_FIX"
+      fail "$e links into apps/pstack-out-of-tree/playbooks/. $RULE1_FIX"
+    elif [[ -f "apps/pstack-out-of-tree/playbooks/${e##*/}" ]]; then
+      fail "$e copies apps/pstack-out-of-tree/playbooks/${e##*/}. $RULE1_FIX"
     fi
   done
 fi
 
 # Rule 2: CLAUDE.md files are exactly the @AGENTS.md bridge.
-for f in CLAUDE.md overlays/pstack-out-of-tree/wrapper-template/CLAUDE.md; do
+for f in CLAUDE.md apps/pstack-out-of-tree/wrapper-template/CLAUDE.md; do
   if [[ ! -f "$f" ]]; then
     fail "$f is missing. It must contain exactly '@AGENTS.md' (AGENTS.md rule 2)."
   elif [[ "$(cat "$f")" != "@AGENTS.md" ]]; then
@@ -131,7 +131,7 @@ while IFS= read -r sheet; do
 done < <(find . -name .git -prune -o -name pstack-models.md -print)
 
 check_hits sheet-ref "references pstack-models.md" "Leave the sheet to /pstack:setup-pstack" 3 \
-  < <(grep -rn 'pstack-models' overlays/pstack-out-of-tree/scripts overlays/pstack-out-of-tree/wrapper-template 2>/dev/null || true)
+  < <(grep -rn 'pstack-models' apps/pstack-out-of-tree/scripts apps/pstack-out-of-tree/wrapper-template 2>/dev/null || true)
 
 # Rule 4: every shell script parses under the system bash (3.2 on macOS).
 for s in ${SHELL_FILES[@]+"${SHELL_FILES[@]}"}; do
@@ -195,7 +195,7 @@ for t in ${TEST_ENTRIES[@]+"${TEST_ENTRIES[@]}"}; do
   fi
   marker="$(grep -n 'check-repo: allow-unsandboxed-test' "$t" | head -n 1 || true)"
   if [[ -z "$marker" ]]; then
-    fail "$t runs scripts/ without a sandbox. Create it with SANDBOX=\"\$(mktemp -d)\" and isolate HOME with export HOME=\"\$SANDBOX/home\" (copy the setup in overlays/pstack-out-of-tree/tests/test-install-wrapper.sh), or, if it never writes outside its sandbox, $(exception_fix unsandboxed-test) (AGENTS.md rule 6)."
+    fail "$t runs scripts/ without a sandbox. Create it with SANDBOX=\"\$(mktemp -d)\" and isolate HOME with export HOME=\"\$SANDBOX/home\" (copy the setup in apps/pstack-out-of-tree/tests/test-install-wrapper.sh), or, if it never writes outside its sandbox, $(exception_fix unsandboxed-test) (AGENTS.md rule 6)."
   else
     status="$(exception_status unsandboxed-test "${marker#*:}")"
     [[ "$status" != none ]] || status="has a malformed allow-unsandboxed-test exception"
@@ -220,7 +220,7 @@ done
 for t in ${TEST_ENTRIES[@]+"${TEST_ENTRIES[@]}"}; do
   [[ "$t" == dev/* ]] || continue
   paths="$(grep -oE '[$][{]?(REPO_)?ROOT[}]?"?/[A-Za-z0-9_./-]+' "$t" | sed 's#^[^/]*/##; s#/*$##' | grep -vE '^dev(/|$)' || true)"
-  touched="$(printf '%s\n' "$paths" | sed 's#/.*##' | LC_ALL=C sort -u)"
+  touched="$(printf '%s\n' "$paths" | awk -F/ '{ print ($1 == "apps" && NF > 1) ? $1 "/" $2 : $1 }' | LC_ALL=C sort -u)"
   if [[ -n "$touched" && "$touched" != *$'\n'* && "$touched" != .* && -d "$touched" ]]; then
     shared="$(printf '%s\n' "$paths" | awk -F/ '
       NR == 1 { n = NF; for (i = 1; i <= n; i++) p[i] = $i; next }
@@ -331,6 +331,15 @@ if [[ -d .agents/skills ]]; then
     fi
   done
 fi
+
+# Rule 14: a part lives in one of four top-level folders. Tools choose the
+# names of dot folders, such as .github, so those pass.
+while IFS= read -r top; do
+  case "$top" in
+    "" | .* | orca | plugins | apps | dev) ;;
+    *) fail "$top/ is not one of this repository's top-level folders. Move what goes into an Orca bot to orca/, an agent skill to plugins/, what is installed and used on its own to apps/, and a test or tool of this repository to dev/ (AGENTS.md rule 14)." ;;
+  esac
+done < <(printf '%s\n' "${FILES[@]}" | awk -F/ 'NF > 1 { print $1 }' | LC_ALL=C sort -u)
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo "check-repo: $FAILURES failure(s)." >&2

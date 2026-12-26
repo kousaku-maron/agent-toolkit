@@ -15,7 +15,7 @@ updates:
   # The orca-build extension's npm packages: at most one pull request for minor
   # and patch updates and one for major updates.
   - package-ecosystem: npm
-    directory: /vscode-extensions/orca-build
+    directory: /apps/vscode-extension-review-desk
     schedule:
       interval: weekly
     cooldown:
@@ -28,7 +28,7 @@ updates:
         patterns: ["*"]
         update-types: [major]
     ignore:
-      # Must not be newer than engines.vscode in vscode-extensions/orca-build/package.json.
+      # Must not be newer than engines.vscode in apps/vscode-extension-review-desk/package.json.
       - dependency-name: "@types/vscode"
       # Updated by hand, together with node-version in orca-build.yml.
       - dependency-name: "@types/node"
@@ -43,7 +43,7 @@ updates:
   # The relay's npm packages. miniflare and the workers types follow the
   # wrangler version, so they move together.
   - package-ecosystem: npm
-    directory: /services/bot-network
+    directory: /apps/bot-network
     schedule:
       interval: weekly
     cooldown:
@@ -57,7 +57,7 @@ updates:
         update-types: [major]
     ignore:
       # Updated by hand, together with engines.node in
-      # services/bot-network/package.json.
+      # apps/bot-network/package.json.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
     commit-message:

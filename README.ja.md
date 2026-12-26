@@ -9,17 +9,17 @@
 
 ## pstack-out-of-tree
 
-[`overlays/pstack-out-of-tree/`](./overlays/pstack-out-of-tree/README.ja.md) は、[michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) を、自分専用の wrapper リポジトリからチームのリポジトリに対して使うためのフレームワークです。チームのリポジトリは wrapper の中にふつうに clone し、wrapper の git はそれを無視します。
+[`apps/pstack-out-of-tree/`](./apps/pstack-out-of-tree/README.ja.md) は、[michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) を、自分専用の wrapper リポジトリからチームのリポジトリに対して使うためのフレームワークです。チームのリポジトリは wrapper の中にふつうに clone し、wrapper の git はそれを無視します。
 
 - **自分の設定は wrapper に置きます。** 自分の `AGENTS.md`、playbook、ハーネスのフック、自分で書くチェックは wrapper にあります。wrapper を作るときに、チームのリポジトリの clone には何も書き込みません。
 - **出す前に guardrail runner が変更を確かめます。** チームのリポジトリのコミットか作業ツリーに、`.agents/`、`.claude/skills/`、`todo.md` などの wrapper やエージェントのファイルがあると失敗します。`./guardrails/` に足したチェックもここで動きます。
-- **エージェントの間違いを、手元を出る前にゲートが止めます。** Claude Code と[ゲートが対応するほかのハーネス](./overlays/pstack-out-of-tree/README.ja.md#claude-code-以外のハーネス)では、`git push` と `gh pr create` の前に guardrail runner を動かし、マージと force push は人が認めるまで止めます。チームのリポジトリが Claude の attribution をオフにしているときは、それを含むコミットと PR の説明を拒否します。ゲートはコマンドを文字列として読むので、[すり抜ける道があります](./overlays/pstack-out-of-tree/README.ja.md#pr-と-issue-の文)。
+- **エージェントの間違いを、手元を出る前にゲートが止めます。** Claude Code と[ゲートが対応するほかのハーネス](./apps/pstack-out-of-tree/README.ja.md#claude-code-以外のハーネス)では、`git push` と `gh pr create` の前に guardrail runner を動かし、マージと force push は人が認めるまで止めます。チームのリポジトリが Claude の attribution をオフにしているときは、それを含むコミットと PR の説明を拒否します。ゲートはコマンドを文字列として読むので、[すり抜ける道があります](./apps/pstack-out-of-tree/README.ja.md#pr-と-issue-の文)。
 
 ### クイックスタート
 
 git、Node.js、Claude Code が必要です。macOS、Linux、WSL2 で次を実行します。
 
-1. pstack-claude を入れます。ほかのハーネスでは[それぞれの入れ方](./overlays/pstack-out-of-tree/README.ja.md#claude-code-以外のハーネス)に従ってください。
+1. pstack-claude を入れます。ほかのハーネスでは[それぞれの入れ方](./apps/pstack-out-of-tree/README.ja.md#claude-code-以外のハーネス)に従ってください。
 
    ```bash
    claude plugin marketplace add michael-denyer/pstack-claude
@@ -31,18 +31,18 @@ git、Node.js、Claude Code が必要です。macOS、Linux、WSL2 で次を実�
    ```bash
    git clone https://github.com/kousaku-maron/dark-factory.git
    cd dark-factory
-   ./overlays/pstack-out-of-tree/scripts/install.sh
+   ./apps/pstack-out-of-tree/scripts/install.sh
    ```
 
 3. チームのリポジトリを包む wrapper を作り、wrapper からエージェントを起動します。
 
    ```bash
-   ./overlays/pstack-out-of-tree/scripts/init-wrapper.sh ~/work/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
+   ./apps/pstack-out-of-tree/scripts/init-wrapper.sh ~/work/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
    cd ~/work/wrap-my-app
    claude
    ```
 
-次に、wrapper の `AGENTS.md` の `## Project Notes` にチームの決まりごとを書きます。ほかのハーネス、wrapper のチェック、アップデートは [pstack-out-of-tree の README](./overlays/pstack-out-of-tree/README.ja.md) にあります。
+次に、wrapper の `AGENTS.md` の `## Project Notes` にチームの決まりごとを書きます。ほかのハーネス、wrapper のチェック、アップデートは [pstack-out-of-tree の README](./apps/pstack-out-of-tree/README.ja.md) にあります。
 
 ## このリポジトリのほかの部品
 
@@ -52,8 +52,8 @@ git、Node.js、Claude Code が必要です。macOS、Linux、WSL2 で次を実�
 |----------|------|------------------|
 | [`orca/`](./orca/README.ja.md) | Orca のボットが時刻やイベントで動かす Automation と、それを登録するインストーラー | [Automation を入れる](./orca/README.ja.md#automation-を入れる) |
 | [`plugins/mstack/`](./plugins/README.ja.md) | `/mstack:capture` など、どのリポジトリからも使えるスキル | [入れ方](./plugins/README.ja.md#入れ方) |
-| [`vscode-extensions/orca-build/`](./vscode-extensions/orca-build/README.ja.md) | 自分の開いている PR を VS Code のサイドバーに並べ、その worktree を開く拡張機能 | [入れ方](./vscode-extensions/orca-build/README.ja.md#ゲーミング-pc-の-vs-code-サーバーに入れる) |
-| [`services/bot-network/`](./services/bot-network/README.ja.md) | ベンダーの違う Bot が頼み事と返事をやり取りする、小さな Cloudflare Worker | [使い始める](./services/bot-network/README.ja.md#使い始める) |
+| [`apps/vscode-extension-review-desk/`](./apps/vscode-extension-review-desk/README.ja.md) | 自分の開いている PR を VS Code のサイドバーに並べ、その worktree を開く拡張機能 | [入れ方](./apps/vscode-extension-review-desk/README.ja.md#ゲーミング-pc-の-vs-code-サーバーに入れる) |
+| [`apps/bot-network/`](./apps/bot-network/README.ja.md) | ベンダーの違う Bot が頼み事と返事をやり取りする、小さな Cloudflare Worker | [使い始める](./apps/bot-network/README.ja.md#使い始める) |
 
 ## 向いている人
 

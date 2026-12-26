@@ -9,17 +9,17 @@
 
 ## pstack-out-of-tree
 
-[`overlays/pstack-out-of-tree/`](./overlays/pstack-out-of-tree/) runs [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against a team's repository from a private wrapper repository of your own. The team's repository is a plain clone inside the wrapper, and git ignores it there.
+[`apps/pstack-out-of-tree/`](./apps/pstack-out-of-tree/) runs [michael-denyer/pstack-claude](https://github.com/michael-denyer/pstack-claude) against a team's repository from a private wrapper repository of your own. The team's repository is a plain clone inside the wrapper, and git ignores it there.
 
 - **Your setup lives in the wrapper.** The wrapper holds your `AGENTS.md`, the playbooks, the harness hooks, and your checks. Setting up a wrapper writes nothing into the team's clone.
 - **A guardrail runner checks each change before it ships.** It fails when a commit or the working tree of the team's repository holds a wrapper or agent file, such as `.agents/`, `.claude/skills/`, or `todo.md`, and it runs the checks you add under `./guardrails/`.
-- **A gate stops agent mistakes before they leave your machine.** In Claude Code and [the other harnesses it supports](./overlays/pstack-out-of-tree/README.md#harnesses-other-than-claude-code), it runs the guardrail runner before `git push` and `gh pr create`, and stops merges and force pushes until you approve them. When the team's repository turns Claude's attribution off, it denies commits and pull request descriptions that carry it. The gate reads commands as text, so [some paths get past it](./overlays/pstack-out-of-tree/README.md#pull-request-and-issue-text).
+- **A gate stops agent mistakes before they leave your machine.** In Claude Code and [the other harnesses it supports](./apps/pstack-out-of-tree/README.md#harnesses-other-than-claude-code), it runs the guardrail runner before `git push` and `gh pr create`, and stops merges and force pushes until you approve them. When the team's repository turns Claude's attribution off, it denies commits and pull request descriptions that carry it. The gate reads commands as text, so [some paths get past it](./apps/pstack-out-of-tree/README.md#pull-request-and-issue-text).
 
 ### Quick Start
 
 You need git, Node.js, and Claude Code. On macOS, Linux, or WSL2:
 
-1. Install pstack-claude. For other harnesses, follow [its install commands](./overlays/pstack-out-of-tree/README.md#harnesses-other-than-claude-code).
+1. Install pstack-claude. For other harnesses, follow [its install commands](./apps/pstack-out-of-tree/README.md#harnesses-other-than-claude-code).
 
    ```bash
    claude plugin marketplace add michael-denyer/pstack-claude
@@ -31,18 +31,18 @@ You need git, Node.js, and Claude Code. On macOS, Linux, or WSL2:
    ```bash
    git clone https://github.com/kousaku-maron/dark-factory.git
    cd dark-factory
-   ./overlays/pstack-out-of-tree/scripts/install.sh
+   ./apps/pstack-out-of-tree/scripts/install.sh
    ```
 
 3. Create a wrapper around the team's repository and start your agent from the wrapper.
 
    ```bash
-   ./overlays/pstack-out-of-tree/scripts/init-wrapper.sh ~/work/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
+   ./apps/pstack-out-of-tree/scripts/init-wrapper.sh ~/work/wrap-my-app my-app --clone git@github.com:<org>/my-app.git
    cd ~/work/wrap-my-app
    claude
    ```
 
-Next, write your team's conventions under `## Project Notes` in the wrapper's `AGENTS.md`. The [pstack-out-of-tree README](./overlays/pstack-out-of-tree/README.md) covers the other harnesses, wrapper checks, and upgrades.
+Next, write your team's conventions under `## Project Notes` in the wrapper's `AGENTS.md`. The [pstack-out-of-tree README](./apps/pstack-out-of-tree/README.md) covers the other harnesses, wrapper checks, and upgrades.
 
 ## Also in this repo
 
@@ -52,8 +52,8 @@ Each part installs on its own, and none needs the others.
 |--------|---------------|------------|
 | [`orca/`](./orca/) | Automations that Orca bots run on a schedule or on an event, and the installer that registers them | [Install an automation](./orca/README.md#install-an-automation) |
 | [`plugins/mstack/`](./plugins/) | Agent skills that work from any repository, such as `/mstack:capture` | [Install](./plugins/README.md#install) |
-| [`vscode-extensions/orca-build/`](./vscode-extensions/orca-build/) | A VS Code extension that lists your open PRs in the sidebar and opens the worktree of each | [Install](./vscode-extensions/orca-build/README.md#install-on-the-gaming-pcs-vs-code-server) |
-| [`services/bot-network/`](./services/bot-network/) | A small Cloudflare Worker through which bots of different vendors send each other requests and replies | [Set it up](./services/bot-network/README.md#set-it-up) |
+| [`apps/vscode-extension-review-desk/`](./apps/vscode-extension-review-desk/) | A VS Code extension that lists your open PRs in the sidebar and opens the worktree of each | [Install](./apps/vscode-extension-review-desk/README.md#install-on-the-gaming-pcs-vs-code-server) |
+| [`apps/bot-network/`](./apps/bot-network/) | A small Cloudflare Worker through which bots of different vendors send each other requests and replies | [Set it up](./apps/bot-network/README.md#set-it-up) |
 
 ## Who this is for
 

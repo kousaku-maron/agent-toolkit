@@ -45,7 +45,7 @@ set -euo pipefail
 # container on ubuntu: for a shell script outside orca/, a file of a component
 # users run on macOS, or a file scope_of does not place.
 # Neither macOS nor the Bash 3.2 jobs run the tests under orca/, whose bots
-# run only on Linux. The Bash 3.2 jobs skip those of services/bot-network/ too:
+# run only on Linux. The Bash 3.2 jobs skip those of apps/bot-network/ too:
 # they start workerd, which has no build for the container's musl libc.
 #
 # Each kind of job gets one shard per BUDGET of cost (run-all.sh --cost), at
@@ -69,15 +69,15 @@ scope_of() {
       echo linux plugins/mstack/tests/test-add-formal-verification-oracle.sh \
         "$(bot_tests_of_skill "$(echo "$1" | cut -d/ -f3)")"
       ;;
-    overlays/pstack-out-of-tree/*.md) echo linux overlays/pstack-out-of-tree/tests/ ;;
-    overlays/pstack-out-of-tree/*) echo bash32 overlays/pstack-out-of-tree/tests/ ;;
+    apps/pstack-out-of-tree/*.md) echo linux apps/pstack-out-of-tree/tests/ ;;
+    apps/pstack-out-of-tree/*) echo bash32 apps/pstack-out-of-tree/tests/ ;;
     # dev/test-marketplace.sh checks how every plugin and skill is listed.
     plugins/mstack/*.md) echo linux plugins/mstack/tests/ dev/test-marketplace.sh ;;
     plugins/mstack/*) echo bash32 plugins/mstack/tests/ dev/test-marketplace.sh ;;
     plugins/README.md | plugins/README.ja.md | .claude-plugin/marketplace.json) echo linux dev/test-marketplace.sh ;;
     # .github/workflows/orca-build.yml builds and tests it.
-    vscode-extensions/orca-build/*) echo linux ;;
-    services/bot-network/*) echo linux services/bot-network/tests/ ;;
+    apps/vscode-extension-review-desk/*) echo linux ;;
+    apps/bot-network/*) echo linux apps/bot-network/tests/ ;;
     # dev/test-check-repo.sh appends to the allowlist.
     dev/japanese-allowlist.txt) echo linux dev/test-check-repo.sh ;;
     # Only dev/check-repo.sh reads these.
@@ -200,7 +200,7 @@ while IFS= read -r t; do
   tests="${tests:+$tests }$t"
   [[ "$t" != orca/* ]] || continue
   macos_all="${macos_all:+$macos_all }$t"
-  [[ "$t" == services/bot-network/* ]] || bash32_all="${bash32_all:+$bash32_all }$t"
+  [[ "$t" == apps/bot-network/* ]] || bash32_all="${bash32_all:+$bash32_all }$t"
 done <<EOF
 $(./dev/run-all.sh --list)
 EOF

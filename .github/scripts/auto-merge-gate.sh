@@ -29,7 +29,7 @@ LABEL="auto-merge"
 # decides, and the group "pass" holds nothing. dev/test-auto-merge.sh checks
 # that every pattern still matches a file of the repository.
 # - hook: install.sh links the framework into ~/.config and wires its hooks
-#   into every wrapper, so everything under overlays/pstack-out-of-tree/ runs
+#   into every wrapper, so everything under apps/pstack-out-of-tree/ runs
 #   for every agent on the machine once merged, except Markdown and tests.
 # - write: the code and agent instructions that write to the team's Notion,
 #   GitHub, or Slack as the owner: the connector transport, each write
@@ -38,14 +38,14 @@ LABEL="auto-merge"
 # - deploy: a merge to main deploys the relay (deploy-bot-network.yml), so what
 #   ends up on Cloudflare is decided by the merge. This group holds Dependabot's
 #   updates too. The workflow is in it because it runs with the Cloudflare
-#   token. Nothing else outside services/bot-network/ reaches the deployed
+#   token. Nothing else outside apps/bot-network/ reaches the deployed
 #   code: the workflow and deploy.ts name the lockfile's folder and the config,
 #   so no package.json or wrangler.json in a parent folder takes their place.
 # - github: the gate itself, CI, and the ruleset.
 HELD="
-pass	overlays/pstack-out-of-tree/tests/*
-pass	overlays/pstack-out-of-tree/*.md
-hook	overlays/pstack-out-of-tree/*
+pass	apps/pstack-out-of-tree/tests/*
+pass	apps/pstack-out-of-tree/*.md
+hook	apps/pstack-out-of-tree/*
 write	orca/lib/codex_connector/*
 write	orca/lib/notion_codex.py
 write	orca/automations/*/skills/*
@@ -58,7 +58,7 @@ write	orca/lib/pr_stack.py
 write	orca/lib/worker_runs.py
 write	orca/automations/hierophant-green/scripts/slack_codex.py
 write	orca/automations/hierophant-green/scripts/hierophant.py
-deploy	services/bot-network/*
+deploy	apps/bot-network/*
 deploy	.github/workflows/deploy-bot-network.yml
 github	.github/*
 "

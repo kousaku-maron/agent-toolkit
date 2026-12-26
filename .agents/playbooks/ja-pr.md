@@ -1,1 +1,1 @@
-../../overlays/pstack-out-of-tree/recipes/ja-pr/ja-pr.md
+../../apps/pstack-out-of-tree/recipes/ja-pr/ja-pr.md
