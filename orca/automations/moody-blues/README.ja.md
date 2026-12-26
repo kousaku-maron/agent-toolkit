@@ -4,16 +4,16 @@
 
 > [English (`README.md`)](./README.md) | **日本語 (`README.ja.md`)**
 
-自分の open な PR を Orca Bot が別コンテキストの読み取り専用環境で検証し、証明できた指摘を不変な JSON 証跡として保存する Automation。
+自分の open な PR を Orca Bot が別コンテキストの worker に検証させ、証明できた指摘を不変な JSON 証跡として保存する Automation。worker には、コードを変えず、push も投稿もしないように指示する。指示だけで、環境に書き込みの制限はない。
 
 スタンドのムーディー・ブルースが現場を再生して真実を暴くように、PR の変更を別コンテキストで検証し、見落とした破綻を証跡として残す。
 
 - precheck（LLM を使わない）が、解決された Coding Agent の環境に有効な `pstack` スキルが実在することを確認したうえで、定期的に GitHub の GraphQL を 1 回呼び、設定したリポジトリにある自分の open な PR を取得する。
-- 初回実行時（`seen.json` がないとき）は、現在 open な全 PR の `head_sha` を baseline として記録し、誰も起こさない。以降は新規 PR と新しいコミット（`head_sha` の変化）だけが検証対象になる。
+- 初回実行時（`seen.json` がないとき）は、現在 open な PR のうち更新の新しい20件までの `head_sha` を baseline として記録し、誰も起こさない。以降は新規 PR と新しいコミット（`head_sha` の変化）だけが検証対象になる。
 - baseline の `seen.json`、`exclude`、`require_ci_green`、任意の `path_globs`、および現在の `head_sha` の証跡ファイルがすでにあるかどうかで対象を絞る。
 - 積み重なった PR は下から順に検証する。同じスタックにない PR は並行して検証する。[次に検証する PR](#次に検証する-pr) を見る。
 - 新しい head がベースブランチを取り込んだだけで、PR 自身の差分が 1 バイトも変わっていなければ、precheck が worker なしで前回の結果を引き継ぐ。[結果の引き継ぎ](#結果の引き継ぎ) を見る。
-- 対象になった PR を、有効にした `pstack` の検証スキル（`interrogate`、`blast-radius`、`thermos`）を使って別コンテキストの読み取り専用ワーカーで検証する。
+- 対象になった PR を、有効にした `pstack` の検証スキル（`interrogate`、`blast-radius`、`thermos`）を使って別コンテキストの worker で検証する。
 - ワーカーはファイル編集、コミット、push、PR コメント、レビュー送信、ラベル変更、close/merge を一切しない。
 - 結果は `artifacts_dir`（既定 `state/verifications/`）に不変な `1 PR x 1 SHA = 1 JSON` ファイルとして残る。新しいコミット（`head_sha`）が積まれると、自動で再検証の対象になる。初回は `full` モードで全体検証し、2 回目以降のコミットは直近の検証済み証跡 SHA が祖先であれば `incremental` モードで差分検証する。
 
@@ -312,7 +312,7 @@ python3 scripts/moody-blues/precheck.py --home . [--agent ID] [--skills-home DIR
 
 #### 初回自動 baseline
 
-`state/moody-blues/seen.json` が存在しない初回実行では、除外対象・CI 未完了・`path_globs` 不一致も含むすべての open PR の現在の `head_sha` を ISO8601 UTC の `baseline_at` とともに `seen.json` に記録し、`baseline: recorded <N> PRs; only new PRs or new commits from now on wake the agent` を出力してエージェントを起こさずに終了コード `1` で終わる。
+`state/moody-blues/seen.json` が存在しない初回実行では、更新の新しい20件までの open PR（除外対象・CI 未完了・`path_globs` 不一致も含む）の現在の `head_sha` を ISO8601 UTC の `baseline_at` とともに `seen.json` に記録し、`baseline: recorded <N> PRs; only new PRs or new commits from now on wake the agent` を出力してエージェントを起こさずに終了コード `1` で終わる。
 
 - `pstack` スキルの事前実在チェックは baseline 記録より先に走る。スキルが欠けている間は `missing_skills` を報告するだけで `seen.json` は書かないため、スキル導入後の初回実行で正しく baseline が刻まれる。
 - `--dry-run` を付けると `seen.json`・`pending.json`・`missing_skills.json`・`outlook_unreadable.json`・`stop.json` の書き込みや削除を行わない。

@@ -13,7 +13,7 @@
 
 - **自分の設定は wrapper に置きます。** 自分の `AGENTS.md`、playbook、ハーネスのフック、自分で書くチェックは wrapper にあります。wrapper を作るときに、チームのリポジトリの clone には何も書き込みません。
 - **出す前に guardrail runner が変更を確かめます。** チームのリポジトリのコミットか作業ツリーに、`.agents/`、`.claude/skills/`、`todo.md` などの wrapper やエージェントのファイルがあると失敗します。`./guardrails/` に足したチェックもここで動きます。
-- **エージェントの間違いを、手元を出る前にゲートが止めます。** Claude Code と[ゲートが対応するほかのハーネス](./apps/pstack-out-of-tree/README.ja.md#claude-code-以外のハーネス)では、`git push` と `gh pr create` の前に guardrail runner を動かし、マージと force push は人が認めるまで止めます。チームのリポジトリが Claude の attribution をオフにしているときは、それを含むコミットと PR の説明を拒否します。ゲートはコマンドを文字列として読むので、[すり抜ける道があります](./apps/pstack-out-of-tree/README.ja.md#pr-と-issue-の文)。
+- **エージェントの間違いを、手元を出る前にゲートが止めます。** Claude Code と[ゲートが対応するほかのハーネス](./apps/pstack-out-of-tree/README.ja.md#claude-code-以外のハーネス)では、`git push` と `gh pr create` の前に guardrail runner を動かし、`gh pr merge`、MCP のマージツール、force push は人が認めるまで止めます。チームのリポジトリが Claude の attribution をオフにしているときは、それを含むコミットと PR の説明を拒否します。`gh pr new` の前には runner を動かさず、`gh api` でのマージは止めません。ゲートはコマンドを文字列として読むので、[ほかにもすり抜ける道があります](./apps/pstack-out-of-tree/README.ja.md#pr-と-issue-の文)。
 
 ### クイックスタート
 

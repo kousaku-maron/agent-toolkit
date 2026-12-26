@@ -11,7 +11,7 @@ Like the stand Crazy Diamond, which restores what is broken, it fixes your broke
 - A precheck (no LLM) makes one GitHub GraphQL call on a schedule. It looks at the open PRs you authored in the configured repositories for four kinds of change: a new merge conflict, a CI failure not reported yet for the head commit, a new or edited comment, and (when `verifier_artifacts_dir` is set) a verifier artifact for the head commit with `blocking` findings or untriaged `suggestion` findings.
 - The Automation's agent wakes only when there is a change. It follows `skills/crazy-diamond/SKILL.md` and gives each change to the PR's worker, one worker per PR.
 - PRs stacked on each other are fixed from the bottom up. PRs that are not in one stack are fixed at the same time. See [Which PR starts](#which-pr-starts). At most `max_parallel_workers` workers (default 4) run at once. A change on a PR whose worker is running goes to that worker.
-- Workers push only to the PR's own head branch, or to your own open stacked PR's head branch when propagating a change upward, and never force-push. By default they write replies as drafts in your pending review, and you submit it. `replies` in the config lets them post some replies as ordinary comments. They never submit, approve, or request changes on a review, and never open, merge, or close a PR.
+- Workers push only to the PR's own head branch, or to your own open stacked PR's head branch when propagating a change upward, and never force-push. By default they draft replies, and you send them, but they put a thumbs-up on a person's comment that only agrees or thanks right away. `replies` in the config lets them post some replies as ordinary comments. They never submit, approve, or request changes on a review, never resolve a review thread, and never open, mark ready, merge, or close a PR.
 - A worker starts on the next precheck after a change, and only while no one holds the PR. A CI failure first waits until no check runs on the head any more, for 6 hours at most, so that one worker gets all failures. A worker that finds that someone else pushed to the PR stops instead of working on top of them, and the next worker does the open work on the new head. See [Keeping crazy-diamond off a PR](#keeping-crazy-diamond-off-a-pr).
 
 ## Actions
@@ -282,7 +282,7 @@ Edit `<bot home>/config/automations/crazy-diamond.yaml`. The comments in `config
 | `exclude.branches` | none | PRs whose head branch matches one of these globs (such as `release/*`) wake nobody |
 | `exclude.drafts` | `"false"` | `"true"` makes draft PRs wake nobody |
 | `comment_authors` | everyone but you | Only comments from these logins count. `name[bot]` matches `name`, case does not matter, and your own comments never count |
-| `replies` | drafts only | Which comments count, and how a worker answers them. See [Replies](#replies) |
+| `replies` | drafts, and a thumbs-up on a person's comment that only agrees | Which comments count, and how a worker answers them. See [Replies](#replies) |
 | `actions` | as in [Actions](#actions) | The action for each kind of change |
 | `verifier_artifacts_dir` | unset (disabled) | Optional directory relative to the bot's home (for example `state/verifications`) holding verifier artifact JSON files (`<owner>__<repo>__<number>__<head_sha>.json`) |
 | `publish_pr_artifact` | `false` | When `true`, `state.py record-round`, `answer-question`, `record-triage`, and the precheck (for a PR whose head has past findings, or findings but nothing for a worker) publish a Markdown `verification-triage` report to GitHub Pull Request Artifacts via `gh api` |
@@ -300,7 +300,7 @@ cd ~/.orca/bots/<bot>
 python3 scripts/crazy-diamond/precheck.py --home .
 ```
 
-The first run records what is on your PRs now (conflicts, failing checks, comments) as the baseline and wakes nobody. Only changes after it wake the agent.
+The first run records what is on your PRs now (conflicts, failing checks, comments) as the baseline and wakes nobody. Changes after it wake the agent. A PR the precheck first sees later, because you added its repository or it first came among the 20 most recently updated PRs, counts the conflicts, failing checks, and comments it already has as new changes.
 
 | Exit code | Meaning |
 |---|---|

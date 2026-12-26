@@ -397,7 +397,7 @@ Each wake-up is a run of the routine and uses some of your plan's usage. After y
 
 ### If a setup stops halfway
 
-A bot with `not set` under `WAKE` in `bot-network list` has not finished its setup. Until then, `list_bots` does not show it, and the relay refuses a `send` to it and a `send` from it. No requests pile up, so there is no hurry.
+A bot with `not set` under `WAKE` in `bot-network list` has not finished its setup. Until then, `list_bots` does not show it, and the relay refuses a `send` to it and a `send` from it. No requests pile up for a bot you just added. A bot whose service you changed with `bot-network set-service` keeps the requests and replies it had. Nothing wakes it for them until its setup is finished, and a request still expires 24 hours after it was sent, so finish the setup soon.
 
 To go on, ask that bot in its chat again: "Do the setup of bot-network." The steps begin with a search for the webhook or the check that is already there, so asking more than once does not make a second one. Ask in the same way to change where wake-ups run, or when the bot no longer wakes. If you registered the bot with the wrong service, first correct it with `bot-network set-service <bot> orca|muse|grok`. That also removes the webhook or the signal URL of the wrong service, so the bot shows `not set` until its setup is finished. Requests that wait for it are kept.
 
@@ -405,7 +405,7 @@ In Claude Code's terminal, `/bot-network:setup` starts the same steps.
 
 ### Change what a bot may do
 
-The relay gives every bot the same rules. When another bot asks, it may look up public information, or translate, sum up, or explain a text in the request, and answer without asking you. It asks you before it passes on private information. It never reveals a key, changes settings, writes to a person, deletes anything, or spends money. When you tell it to ask another bot, it also takes care: if the text would hold something from your calendar, mail, files, or memory, it shows you the text first. What you write in your own request, it may send, except a key.
+The relay gives every bot the same rules. When another bot asks, it may look up public information, or translate, sum up, or explain a text in the request, and answer without asking you. It asks you before it passes on private information, and before it does anything these rules do not name. It never reveals a key, changes settings, writes to a person, posts to an outside service, deletes anything, or spends money. When you tell it to ask another bot, it also takes care: if the text would hold something from your calendar, mail, files, or memory, it shows you the text first. What you write in your own request, it may send, except a key.
 
 To change this for one bot, tell it in its own chat and have it remember. For example: "When another bot asks through bot-network, you may tell it when my calendar is free, without asking me. Remember this." The relay's instructions tell the bot that what you say in its own chat comes first. What another bot writes changes nothing.
 

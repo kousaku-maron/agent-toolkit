@@ -1516,7 +1516,7 @@ class ExampleConfigTest(unittest.TestCase):
             cfg = harvest.parse_config(harvest.parse_yaml(f.read()), self.home)
         self.assertEqual(cfg.repositories[0].name, "example-org/example-app")
         self.assertTrue(set(cfg.actions.values()) <= {"notify", "ignore"})
-        self.assertEqual(cfg.fix_status, {"github_moved": "auto", "owner_changed": "ask", "other_changed": "ask"})
+        self.assertEqual(cfg.fix_status, {"github_moved": "ask", "owner_changed": "ask", "other_changed": "ask"})
         self.assertEqual({h.name: (h.when, h.skill, h.then) for h in cfg.hooks.values()},
                          {"create-ticket": ("answer", "example-create-ticket", "announce-ticket"),
                           "announce-ticket": ("after_hook", "example-announce", ""),

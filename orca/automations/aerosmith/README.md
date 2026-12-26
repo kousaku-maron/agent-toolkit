@@ -11,7 +11,8 @@ Like the stand Aerosmith, whose carbon dioxide radar finds its targets, it finds
 - A precheck (no LLM) reads the whole list of your tickets on a schedule, with each ticket's last edit time. It reads the body only of a ticket that is new or was edited since, and turns each GitHub issue of the configured repository that the body or a URL property names into a task. A new ticket also gets a task for its body. A task added to an existing ticket, such as an issue linked when its PR merged, is found the same way.
 - The Automation's agent wakes only when there is work to do. It follows `skills/aerosmith/SKILL.md`: it gives each task one label ([Labels](#labels)) and a goal, the PR that caused it ([Goals](#goals)), puts the open tasks of one goal in a bundle, and has a worker settle the bundle in one PR, reproducing, fixing, and recording before and after as each task's label says.
 - At most `max_parallel_workers` bundle workers (default 2) run at once. Each worker's `/capture` starts a browser, so the limit keeps the machine responsive. Bundles over the limit wait as queued and start oldest first when a worker frees up.
-- An Orca item is created only for a ticket whose bundle starts or whose task's goal the agent cannot tell, and for a precheck stop. The agent never asks the owner how to classify a task.
+- A worker opens one draft PR for each bundle. When it adds to an open PR, it puts commits on that PR's branch and adds to its description. It never merges or force-pushes, and it never changes a ticket's status.
+- An Orca item is created only for a ticket whose bundle starts, for a ticket with a question for you, and for a precheck stop. It asks, for example, when it cannot tell a task's goal, when the goal PR closed without merging, and before it adds to an open PR that someone else wrote or that the config says to ask about. The agent never asks the owner how to classify a task.
 - For each bundle a worker settles, the agent adds one heading at the end of the body of each of its tickets that names the bundle's tasks, with before-and-after images or videos and the PR link. It never changes the original body.
 
 The bot connects to Notion through Codex's Notion connector, without running a model (`../../lib/codex_connector`). It can call only `notion.fetch`, `notion.query-data-sources`, `notion.notion-get-version-changes`, `notion.notion-update-page`, and `notion.notion-create-file-upload`. The only write is an append (`insert_content`) to the end of the body of a ticket while a bundle holding a task of it has a running worker, at most once per run of that bundle for each ticket. Images and videos (20 MiB each at most; any other file is refused) are uploaded to Notion with `notion-create-file-upload` and placed in the append. An append that contains tags that move pages or databases (such as `<page>`) is also refused.
@@ -26,7 +27,7 @@ The bot connects to Notion through Codex's Notion connector, without running a m
 | Bundle | The tasks of one goal that one worker settles in one PR. It may hold tasks of several tickets | `<goal>-b<n>` |
 
 - An issue is one task even when several tickets name it; the first ticket that names it holds it. An issue of another repository and a PR URL never become tasks.
-- An issue that is closed before work starts becomes `closed` and is never worked on.
+- An issue that is closed before it joins a bundle becomes `closed` and is never worked on. One that closes after that still goes to the worker, also when its bundle was only waiting.
 - `state.py route` puts a goal's open tasks in a new bundle when the goal has no open bundle, or in its queued bundle that has not started. When a bundle of the goal runs or its PR is open, `merge` in the config says, by the PR's state, whether new tasks join it or the agent asks you first ([Adding to an open PR](#adding-to-an-open-pr)). Once that PR merges or closes, new tasks go to a new bundle and a new PR.
 - A task with no goal yet waits (`awaiting_target`) while the agent asks you for it. Only that task waits.
 - The precheck follows each bundle's PR. When it merges, its tasks are merged. When it closes without merging, its tasks stop and the agent says so on the ticket's item; `state.py reopen-task <task>` opens one again.
@@ -159,7 +160,7 @@ python3 scripts/aerosmith/precheck.py --home .
 | 15 | `jev.enabled` is `true` but `jev.api_key_file` holds no API key |
 | 16 | The data source has no `last_edited_time` property. Add one; the precheck starts on its own once it is there |
 
-When it stops with 10 or above, the reason stays in `state/aerosmith/stop.json`. A stop writes nothing to `state.json` and starts no worker.
+When it stops with 10 or above, the reason stays in `state/aerosmith/stop.json`. While it is stopped, the precheck writes nothing to `state.json` and starts no new work. `state.py next` does not look at the stop, so when a running worker finishes, the agent still starts the next waiting bundle.
 
 ### Settings
 

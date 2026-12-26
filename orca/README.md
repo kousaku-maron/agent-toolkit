@@ -16,7 +16,7 @@ Parts for Orca bots. An automation is a reusable part that a bot runs on a sched
 | [`crazy-diamond`](./automations/crazy-diamond/README.md) | Watches your open PRs and has workers handle new conflicts, CI failures, and comments |
 | [`harvest`](./automations/harvest/README.md) | Finds where tracker tickets and GitHub issues and PRs disagree, and fixes a ticket's status when you allow it |
 | [`hierophant-green`](./automations/hierophant-green/README.md) | Answers every new message in a Slack thread you register with a command, until its deadline |
-| [`moody-blues`](./automations/moody-blues/README.md) | Verifies your open PRs in a separate read-only context and records proven failures as immutable artifacts |
+| [`moody-blues`](./automations/moody-blues/README.md) | Has a worker in a separate context, told not to change code, verify your open PRs, and records proven failures as immutable artifacts |
 
 ## Install an automation
 
