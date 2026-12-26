@@ -1,5 +1,8 @@
 /** What the setup of every service says in the same form. */
 
+/** What Cloudflare lets through. The default of some libraries never reaches the relay. */
+export const USER_AGENT = "bot-network-client/1.0";
+
 export type Summary = { makes: string; needs: string; keeps: string; stops: string };
 
 /** A bot does well to stop at steps that come from a server. This gives its owner what they need to decide. */

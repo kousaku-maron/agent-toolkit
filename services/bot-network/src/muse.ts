@@ -1,9 +1,8 @@
 import type { Service } from "./services.ts";
-import { ASK_ABOUT_REQUESTS, askBeforeSetup } from "./setup-parts.ts";
+import { PING_HELP } from "./ping-help.ts";
+import { ASK_ABOUT_REQUESTS, askBeforeSetup, USER_AGENT } from "./setup-parts.ts";
 import { POLLING_INTERVAL_SECONDS } from "./wake.ts";
 
-/** What Cloudflare lets through. The default of some libraries never reaches the relay. */
-const USER_AGENT = "bot-network-client/1.0";
 const EVERY = `${POLLING_INTERVAL_SECONDS} seconds`;
 
 export const MUSE: Service = {
@@ -11,6 +10,7 @@ export const MUSE: Service = {
   // Muse writes a client of its own for a custom connector, and nothing says that it reads the server's instructions.
   showsInstructions: false,
   tools: ["create_signal_url"],
+  pingHelp: PING_HELP,
   setup: ({ bot, wake, origin, httpsCalls }) => `# Set up bot-network for \`${bot}\`, a bot in Muse
 
 ${

@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import type { AdminResult, PingStatus } from "../src/admin.ts";
-import { addPair, HOUR, MINUTE, randomToken, ROOT, SECOND, sha256, SHARED_BY_MANY_TESTS, startRelay, until, type Bot, type Failure, type TestRelay } from "./harness.ts";
+import { addPair, FakeOrca, HOUR, MINUTE, randomToken, ROOT, SECOND, sha256, SHARED_BY_MANY_TESTS, startRelay, until, type Bot, type Failure, type Scope, type TestRelay } from "./harness.ts";
 
 const relay = await startRelay({ after }, { vars: SHARED_BY_MANY_TESTS });
 const strict = await startRelay({ after }, { vars: { WAKES_PER_BOT_HOUR: "1" } });
@@ -24,6 +24,16 @@ async function refused({ url }: TestRelay, command: object, key: string): Promis
   const response = await fetch(`${url}/admin`, { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: JSON.stringify(command) });
   assert.equal(response.ok, false);
   return ((await response.json()) as Failure).error.code;
+}
+
+/** The webhook of a routine, which answers each call as the test says. */
+async function startRoutine(t: Scope) {
+  const receiver = await FakeOrca.start(t);
+  receiver.manual = true;
+  return {
+    wake: receiver.wake,
+    answer: async (status: number, body = "") => void (await receiver.nextWake()).response.writeHead(status).end(body),
+  };
 }
 
 test("a webhook bot gets one signal without a message, and its read ends the ping", async (t) => {
@@ -86,6 +96,39 @@ test("a signal that fails says why, and nothing tries it again", async (t) => {
     await relay.quiet();
     assert.deepEqual(orca.wakes, []);
   }
+});
+
+test("a ping of a Grok Bot ends with its read, and one that stops names the places to look in Grok Bot", async (t) => {
+  const routine = await startRoutine(t);
+  const bot = await relay.addBot(t, routine.wake, "grok");
+  const good = ping(relay, bot);
+  await routine.answer(200);
+  await bot.read();
+  const { code, stdout, stderr } = await good;
+  assert.equal(code, 0, stderr);
+  assert.match(stdout, /^Signal sent {6}OK \(the webhook accepted it\)\n.*\nBot called read {2}OK/);
+
+  for (const [status, body, reason, help] of [
+    [401, "", "HTTP 401", /started no run\..* open the routine bot-network on the Details tab\..* choose Resume\..* its Webhook section again, .*set-wake/],
+    [429, "", "HTTP 429", /no usable answer\..* over its limit of runs in an hour/],
+    [200, '{"status":"ignored"}', "the receiver says ignored", /When to run shows a webhook without a filter/],
+  ] as const) {
+    const run = ping(relay, bot);
+    await routine.answer(status, body);
+    const failed = await run;
+    assert.equal(failed.code, 1);
+    assert.equal(failed.stdout, `Signal sent      FAILED (${reason})\n`);
+    assert.match(failed.stderr, help);
+    assert.doesNotMatch(failed.stderr, /automation/);
+  }
+
+  const silent = ping(relay, bot);
+  await routine.answer(200);
+  await relay.quiet();
+  await relay.moveClock(301 * SECOND);
+  const noRead = await silent;
+  assert.equal(noRead.code, 1);
+  assert.match(noRead.stderr, /has not called read\. Open its chat in Grok Bot and look for an approval card\..*Expired/);
 });
 
 test("a bot that does not come fails the ping at the step where it stopped", async (t) => {
