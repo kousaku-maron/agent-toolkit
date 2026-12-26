@@ -1094,6 +1094,7 @@ class AutomationSettingsApiTest(BotConfigApiFixtureTest):
         self.assertFalse(autos["aerosmith"]["settings"]["jev.enabled"])
         self.assertEqual(autos["aerosmith"]["settings"]["jev.timeout_seconds"], 15)
         self.assertEqual(autos["aerosmith"]["settings"]["merge.draft"], "auto")
+        self.assertFalse(autos["aerosmith"]["settings"]["post_fix_comments"])
         self.assertEqual(autos["aerosmith"]["settings"]["notion.exclude_statuses"], ["Done"])
 
         self.assertFalse(autos["hierophant-green"]["supportsWorkerModels"])
@@ -1240,6 +1241,7 @@ class AutomationSettingsApiTest(BotConfigApiFixtureTest):
                     "jev.timeout_seconds": 30,
                     "merge.draft": "ask",
                     "merge.review": "auto",
+                    "post_fix_comments": True,
                     "notion.exclude_statuses": ["Done", "Canceled"],
                 },
             },
@@ -1251,11 +1253,13 @@ class AutomationSettingsApiTest(BotConfigApiFixtureTest):
         self.assertIn("  timeout_seconds: 30\n", text)
         self.assertIn('  draft: "ask"\n', text)
         self.assertIn('  review: "auto"\n', text)
+        self.assertIn("\npost_fix_comments: true\n", text)
         self.assertIn("    # - Archived\n", text)
         self.assertTrue(text.endswith(wm_tail))
         autos = {a["name"]: a for a in saved["snapshot"]["bots"][0]["automations"]}
         self.assertTrue(autos["aerosmith"]["settings"]["jev.enabled"])
         self.assertEqual(autos["aerosmith"]["settings"]["merge.review"], "auto")
+        self.assertTrue(autos["aerosmith"]["settings"]["post_fix_comments"])
 
     def test_hierophant_green_round_trip_list_and_bool_and_duration(self) -> None:
         sha = _sha256_file(self.hg_path)
